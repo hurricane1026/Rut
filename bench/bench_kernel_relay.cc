@@ -1,6 +1,8 @@
 // Linux-only mechanism probe: identical TCP tunnel with copy or splice pumps.
 // No HTTP routing, TLS, policy, or production-runtime integration.
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/ebpf_handoff_bytecode.h"
+#include "rut/common/modular_int.h"
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/ebpf_handoff.h"
@@ -37,10 +39,12 @@ struct Direction {
     bool eof = false;
     bool shutdown_sent = false;
 };
+struct RelayGenerationTag {};
+
 struct Pair {
     int fds[2] = {-1, -1};
     Direction directions[2]{};
-    u32 generation = 0;
+    WrapSeq<RelayGenerationTag, u32> generation;
     bool active = false;
     bool connected = false;
     bool enrolled = false;
@@ -66,6 +70,11 @@ struct Counters {
 Pair pairs[kConnections];
 SlicePool pool;
 Counters counters;
+
+void count(u64& counter, u64 amount = 1) {
+    if (!try_add_to(&counter, amount)) RUT_TRAP("relay benchmark counter overflow");
+}
+
 int poll_fd = -1;
 bool use_splice = false;
 bool use_ebpf = false;
@@ -74,8 +83,9 @@ EbpfHandoffKernel kernel;
 void close_pair(Pair& pair) {
     if (pair.enrolled) {
         ebpf::HandoffState state{};
-        if (kernel.inspect(pair.source_cookie, state)) counters.kernel_bytes += state.control;
-        if (!kernel.retire(pair.source_cookie, pair.target_cookie)) ++counters.retirement_failures;
+        if (kernel.inspect(pair.source_cookie, state)) count(counters.kernel_bytes, state.control);
+        if (!kernel.retire(pair.source_cookie, pair.target_cookie))
+            count(counters.retirement_failures);
     }
     for (u32 side = 0; side < 2; ++side) {
         if (pair.fds[side] >= 0) {
@@ -98,16 +108,18 @@ void close_pair(Pair& pair) {
 // Nonblocking: a pending pipe/buffer is drained before accepting more input.
 // EOF only shuts down the peer's write side after all queued bytes are sent.
 bool pump(Pair& pair, u32 side) {
-    auto& dir = pair.directions[side];
-    const int kFrom = pair.fds[side];
-    const int kTo = pair.fds[1u - side];
+    range_int<0, 2> direction;
+    if (!direction.try_set(side)) return false;
+    auto& dir = direction.at(pair.directions);
+    const int kFrom = direction.at(pair.fds);
+    const int kTo = (range_constant<1>() - direction).at(pair.fds);
     if (use_ebpf && side == 1) {
         char byte;
         if (!dir.eof) {
             const ssize_t kN = recv(kFrom, &byte, 1, MSG_PEEK | MSG_DONTWAIT);
             if (kN < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return true;
             if (kN != 0) {
-                ++counters.io_failures;
+                count(counters.io_failures);
                 return false;
             }
             dir.eof = true;
@@ -116,10 +128,12 @@ bool pump(Pair& pair, u32 side) {
         u64 progress = 0;
         if (!kernel.inspect(pair.source_cookie, state) || state.failed ||
             !EbpfHandoffKernel::output_progress(kTo, progress)) {
-            ++counters.io_failures;
+            count(counters.io_failures);
             return false;
         }
-        pair.draining_output = progress < pair.output_start + state.control;
+        u64 elapsed = 0;
+        pair.draining_output =
+            sub_overflow(progress, pair.output_start, &elapsed) || elapsed < state.control;
         if (!pair.draining_output && !dir.shutdown_sent) {
             if (shutdown(kTo, SHUT_WR) != 0 && errno != ENOTCONN) return false;
             dir.shutdown_sent = true;
@@ -128,7 +142,7 @@ bool pump(Pair& pair, u32 side) {
     }
     for (u32 turn = 0; turn < 16; ++turn) {
         if (dir.pending != 0) {
-            ++counters.writes;
+            count(counters.writes);
             const ssize_t kN =
                 use_splice
                     ? splice(dir.pipe_fds[0], nullptr, kTo, nullptr, dir.pending, SPLICE_F_NONBLOCK)
@@ -136,15 +150,15 @@ bool pump(Pair& pair, u32 side) {
             if (kN < 0) {
                 if (errno == EINTR) continue;
                 if (errno == EAGAIN || errno == EWOULDBLOCK) return true;
-                ++counters.io_failures;
+                count(counters.io_failures);
                 return false;
             }
             if (kN == 0) return false;
             u32 sent;
-            if (!range_int(i64{kN}).to(&sent) || sent > dir.pending) return false;
-            dir.pending -= sent;
-            dir.offset += sent;
-            counters.written_bytes += sent;
+            if (!range_int(i64{kN}).to(&sent) || !try_subtract_from(&dir.pending, sent) ||
+                !try_add_to(&dir.offset, sent) || dir.offset > kBatch)
+                return false;
+            count(counters.written_bytes, sent);
             if (dir.pending != 0) continue;
             dir.offset = 0;
         }
@@ -155,14 +169,14 @@ bool pump(Pair& pair, u32 side) {
             }
             return true;
         }
-        ++counters.reads;
+        count(counters.reads);
         const ssize_t kN =
             use_splice ? splice(kFrom, nullptr, dir.pipe_fds[1], nullptr, kBatch, SPLICE_F_NONBLOCK)
                        : recv(kFrom, dir.bytes, kBatch, 0);
         if (kN < 0) {
             if (errno == EINTR) continue;
             if (errno == EAGAIN || errno == EWOULDBLOCK) return true;
-            ++counters.io_failures;
+            count(counters.io_failures);
             return false;
         }
         if (kN == 0) {
@@ -170,26 +184,30 @@ bool pump(Pair& pair, u32 side) {
             continue;
         }
         if (kN > kBatch || !range_int(i64{kN}).to(&dir.pending)) return false;
-        counters.read_bytes += dir.pending;
+        count(counters.read_bytes, dir.pending);
     }
     return true;
 }
 
 bool arm(Pair& pair, u32 index, u32 side, int operation) {
+    range_int<0, 2> direction;
+    range_int<0, kConnections> slot;
+    if (!direction.try_set(side) || !slot.try_set(index)) return false;
     epoll_event event{};
     if (!pair.connected) {
         event.events = side == 1 ? EPOLLOUT : 0;
     } else {
-        const auto& in = pair.directions[side];
-        const auto& out = pair.directions[1u - side];
+        const auto& in = direction.at(pair.directions);
+        const auto& out = (range_constant<1>() - direction).at(pair.directions);
         if (!in.eof && in.pending == 0) event.events |= EPOLLIN;
         if (out.pending != 0) event.events |= EPOLLOUT;
         // Avoid repeatedly waking on a half-close while the peer is blocked.
         if (!in.eof && in.pending == 0) event.events |= EPOLLRDHUP;
     }
-    const u64 generation = pair.generation;
-    event.data.u64 = (generation << 32u) | (index * 2u + side + 1u);
-    return epoll_ctl(poll_fd, operation, pair.fds[side], &event) == 0;
+    const u64 generation = pair.generation.raw();
+    const auto token = slot.scaled_by<2>() + direction + range_constant<1>();
+    event.data.u64 = (generation << 32u) | token.to_u64();
+    return epoll_ctl(poll_fd, operation, direction.at(pair.fds), &event) == 0;
 }
 
 bool accept_pair(int client, u16 origin_port) {
@@ -201,7 +219,8 @@ bool accept_pair(int client, u16 origin_port) {
     }
     auto& pair = pairs[index];
     pair.active = true;
-    if (++pair.generation == 0) ++pair.generation;
+    pair.generation = pair.generation.next();
+    if (pair.generation.raw() == 0) pair.generation = pair.generation.next();
     pair.fds[0] = client;
     pair.fds[1] = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     if (pair.fds[1] < 0) return false;
@@ -287,7 +306,7 @@ int main(int argc, char** argv) {
     fflush(stderr);
     while (!stopping) {
         epoll_event events[256]{};
-        ++counters.waits;
+        count(counters.waits);
         bool draining = false;
         for (const auto& pair : pairs) draining = draining || pair.draining_output;
         const int kCount = epoll_wait(poll_fd, events, 256, draining ? 1 : 100);
@@ -295,7 +314,7 @@ int main(int argc, char** argv) {
             if (errno == EINTR) continue;
             return 2;
         }
-        counters.events += range_int(kCount).max(range_int<0, 1>{}).to_u64();
+        count(counters.events, range_int(kCount).max(range_int<0, 1>{}).to_u64());
         for (int i = 0; i < kCount; ++i) {
             const u64 kToken = events[i].data.u64;
             if (kToken == 0) {
@@ -304,12 +323,12 @@ int main(int argc, char** argv) {
                         accept4(kListener, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
                     if (kClient < 0) {
                         if (errno == EINTR) continue;
-                        if (errno != EAGAIN && errno != EWOULDBLOCK) ++counters.setup_failures;
+                        if (errno != EAGAIN && errno != EWOULDBLOCK) count(counters.setup_failures);
                         break;
                     }
-                    ++counters.accepts;
+                    count(counters.accepts);
                     if (!accept_pair(kClient, origin_port)) {
-                        ++counters.setup_failures;
+                        count(counters.setup_failures);
                         for (auto& pair : pairs)
                             if (pair.active && pair.fds[0] == kClient) close_pair(pair);
                     }
@@ -317,13 +336,13 @@ int main(int argc, char** argv) {
                 continue;
             }
             const u32 encoded_slot = bounded_remainder<(u64{1} << 32)>(kToken).to<u32>();
-            if (encoded_slot == 0) return 2;
-            const u32 kSlot = encoded_slot - 1u;
+            u32 kSlot = 0;
+            if (sub_overflow(encoded_slot, 1u, &kSlot)) return 2;
             const u32 kIndex = kSlot / 2u;
             if (kIndex >= kConnections) return 2;
             auto& pair = pairs[kIndex];
             if (!pair.active ||
-                pair.generation != bounded_quotient<(u64{1} << 32)>(kToken).to<u32>())
+                pair.generation.raw() != bounded_quotient<(u64{1} << 32)>(kToken).to<u32>())
                 continue;
             if (!pair.connected) {
                 // EPOLLHUP is reported even for a zero interest mask. A client
@@ -338,7 +357,7 @@ int main(int argc, char** argv) {
                 // NOLINTNEXTLINE(misc-include-cleaner)
                 if (getsockopt(pair.fds[1], SOL_SOCKET, SO_ERROR, &error, &length) != 0 ||
                     error != 0) {
-                    ++counters.setup_failures;
+                    count(counters.setup_failures);
                     close_pair(pair);
                     continue;
                 }
@@ -358,19 +377,19 @@ int main(int argc, char** argv) {
                                    &pair.source_cookie,
                                    &pair.target_cookie,
                                    kIndex,
-                                   pair.generation)) {
+                                   pair.generation.raw())) {
                     const int kError = errno;
                     // A peer can disappear between the first peek and map
                     // insertion. Keep this distinct from setup failures; no
                     // request has reached the origin or kernel ownership yet.
                     const ssize_t kAfter = recv(pair.fds[0], &first, 1, MSG_PEEK | MSG_DONTWAIT);
                     if (kAfter == 0 || (kAfter < 0 && (errno == ECONNRESET || errno == ENOTCONN))) {
-                        ++counters.admission_peer_closes;
+                        count(counters.admission_peer_closes);
                         close_pair(pair);
                         continue;
                     }
                     fprintf(stderr, "enrollment failed: errno=%d slot=%u\n", kError, kIndex);
-                    ++counters.setup_failures;
+                    count(counters.setup_failures);
                     close_pair(pair);
                     continue;
                 }

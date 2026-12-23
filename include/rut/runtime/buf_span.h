@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rut/common/byte_span.h"
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/linear_type.h"
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
@@ -57,7 +58,8 @@ struct BufSpan {
         if (out == nullptr) return false;
         *out = Str{};
         if (!valid() || base == nullptr || base_len < 0 || current_epoch != epoch) return false;
-        if (offset > base_len || len > base_len - offset) return false;
+        i64 available = 0;
+        if (sub_overflow(base_len, offset, &available) || len > available) return false;
         range_int<0, kI64ExclusiveEnd> bounded_offset;
         StrLength bounded_len;
         if (!bounded_offset.try_set(offset) || !bounded_len.try_set(len)) return false;

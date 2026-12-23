@@ -33,6 +33,8 @@
 #include "rut/runtime/upstream_pool.h"
 #include "test.h"
 #include "test_helpers.h"
+
+#include "rut/common/modular_int.h"
 #include <iostream>
 
 static rut::u64 checked_rate_limit_key(rut::u64 id,
@@ -10612,7 +10614,7 @@ struct ScopedTlsRawSendLoop {
         cqe.user_data = IoUringBackend::encode_user_data(0, IoEventType::Send, generation);
         cqe.res = result;
         cqe.flags = flags;
-        __atomic_store_n(&cq_tail, tail + 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&cq_tail, wrap_seq<RingSeqTag>(tail).next().raw(), __ATOMIC_RELEASE);
         return true;
     }
 
@@ -13981,7 +13983,7 @@ TEST(iouring_send, send_file_continues_on_pollout_and_completes_once) {
         REQUIRE(backend.add_send_file(
             server2, 0, file, 512, 512, kGen + 2, /*shutdown_when_done=*/true, &wrote_all));
         CHECK(wrote_all);
-        REQUIRE_EQ(guard.sq_tail, guard.sq_head + 1u);
+        REQUIRE_EQ(guard.sq_tail, wrap_seq<RingSeqTag>(guard.sq_head).next().raw());
         CHECK_EQ(guard.sq_entries[guard.sq_head & guard.sq_mask].opcode, IORING_OP_NOP);
         CHECK_EQ(guard.sq_entries[guard.sq_head & guard.sq_mask].len, 512u);
         CHECK_EQ(backend.send_state[0].file_fd, -1);
@@ -14008,7 +14010,7 @@ TEST(iouring_send, send_file_continues_on_pollout_and_completes_once) {
     // Offset 16: the body chunk starts partway into the file.
     constexpr u32 kOff = 16;
     REQUIRE(backend.add_send_file(server, 0, file, kOff, kLen - kOff, kGen));
-    REQUIRE_EQ(guard.sq_tail, kBase + 1u);
+    REQUIRE_EQ(guard.sq_tail, wrap_seq<RingSeqTag>(kBase).next().raw());
     // Partial: waits for POLLOUT.
     CHECK_EQ(guard.sq_entries[kBase & guard.sq_mask].opcode, IORING_OP_POLL_ADD);
     CHECK_EQ(backend.send_state[0].file_fd, file);
@@ -14024,7 +14026,7 @@ TEST(iouring_send, send_file_continues_on_pollout_and_completes_once) {
         REQUIRE(guard.push_send_cqe(kGen, POLLOUT));
         IoEvent spurious{};
         CHECK_EQ(backend.wait(&spurious, 1, guard.loop->conns, 1), 0u);
-        CHECK_EQ(guard.sq_tail, guard.sq_head + 1u);
+        CHECK_EQ(guard.sq_tail, wrap_seq<RingSeqTag>(guard.sq_head).next().raw());
         CHECK_EQ(guard.sq_entries[(guard.sq_tail - 1) & guard.sq_mask].opcode, IORING_OP_POLL_ADD);
         CHECK_GE(backend.send_state[0].offset, offset_before);
         CHECK_EQ(backend.send_state[0].file_fd, file);
@@ -14154,7 +14156,7 @@ TEST(iouring_send, add_send_file_without_nop_inject_result_still_accounts_correc
     REQUIRE(backend.add_send_file(
         server, 0, file, 256, kCloseLen, kGen + 1, /*shutdown_when_done=*/true, &wrote_all));
     CHECK(wrote_all);
-    REQUIRE_EQ(guard.sq_tail, guard.sq_head + 1u);
+    REQUIRE_EQ(guard.sq_tail, wrap_seq<RingSeqTag>(guard.sq_head).next().raw());
     CHECK_EQ(guard.sq_entries[guard.sq_head & guard.sq_mask].opcode, IORING_OP_POLL_ADD);
     // The pre-existing bug: remaining is already 0 (every byte went out in
     // add_send_file's own sendfile(2) call) while file_fd is still live —
@@ -14266,7 +14268,7 @@ TEST(iouring_send, submit_send_file_guard_bounds_recursion_to_one_level) {
     // The guard forces the fallback path: no second synchronous completion,
     // however deep the (hypothetical) nesting — depth is bounded to 1.
     CHECK(outcome2 == SendFileOutcome::Armed);
-    CHECK_EQ(guard.sq_tail, sq_before_nested + 1u);
+    CHECK_EQ(guard.sq_tail, wrap_seq<RingSeqTag>(sq_before_nested).next().raw());
     CHECK_EQ(guard.sq_entries[sq_before_nested & guard.sq_mask].opcode, IORING_OP_NOP);
     CHECK(conn.send_armed);
     CHECK_EQ(conn.pending_ops, pending_before + 1u);
@@ -14401,7 +14403,7 @@ TEST(iouring_send, pipelined_burst_sync_completion_accounts_once_and_serves_next
     const u64 epoch_while_body_pending = epoch.epoch.load(std::memory_order_acquire);
     // Exactly one SQE so far: request 1's header send. The body chunk isn't
     // touched until that header send "completes".
-    CHECK_EQ(guard.sq_tail, sq_before_header1 + 1u);
+    CHECK_EQ(guard.sq_tail, wrap_seq<RingSeqTag>(sq_before_header1).next().raw());
     CHECK_EQ(guard.sq_entries[sq_before_header1 & guard.sq_mask].msg_flags,
              static_cast<u32>(MSG_NOSIGNAL | MSG_MORE));
 
@@ -14434,7 +14436,7 @@ TEST(iouring_send, pipelined_burst_sync_completion_accounts_once_and_serves_next
     // The body completed synchronously: zero SQEs for it. The only SQE
     // queued past this point is request 2's header send — the pipeline
     // advanced and served it from inside this same call.
-    CHECK_EQ(guard.sq_tail, sq_before_sendfile + 1u);
+    CHECK_EQ(guard.sq_tail, wrap_seq<RingSeqTag>(sq_before_sendfile).next().raw());
     CHECK_EQ(backend.send_state[conn->id].file_fd, -1);
     CHECK_EQ(metrics.requests_total, 1u);  // request 1 accounted exactly once
     CHECK_GT(epoch.epoch.load(std::memory_order_acquire), epoch_while_body_pending);
@@ -14628,7 +14630,7 @@ TEST(iouring_send, vector_resubmits_the_exact_suffix_at_the_span_boundary) {
             CHECK_EQ(guard.sq_tail, before);
             continue;
         }
-        REQUIRE_EQ(guard.sq_tail, before + 1u);
+        REQUIRE_EQ(guard.sq_tail, wrap_seq<RingSeqTag>(before).next().raw());
         const auto& retry = guard.sq_entries[before & guard.sq_mask];
         REQUIRE_EQ(retry.opcode, IORING_OP_SENDMSG);
         REQUIRE_EQ(retry.addr, reinterpret_cast<u64>(&vector.message));
@@ -14728,7 +14730,7 @@ TEST(tls_iouring, staged_502_uses_one_shot_ciphertext_submit_and_terminal_comple
     REQUIRE(successful->tls_send_owner_generation != 0);
     REQUIRE(successful->tls_out_inflight);
     CHECK_EQ(successful->pending_ops, 1u);
-    CHECK_EQ(guard.sq_tail, tail_before + 1u);
+    CHECK_EQ(guard.sq_tail, wrap_seq<RingSeqTag>(tail_before).next().raw());
     CHECK_EQ(loop.backend.pending, 1u);
     CHECK_EQ(successful->tls_pending_on_send,
              &on_validated_preconnect_failure_sent<IoUringEventLoop>);
@@ -15643,7 +15645,7 @@ TEST(tls_iouring, failed_raw_submit_is_atomic_and_encrypted_live_owner_blocks_re
     REQUIRE(closed.response_read_deadline_send_close_target_owned);
     REQUIRE(closed.response_read_deadline_send_close_cancel_owned);
     CHECK_NE(raw_generation, logical_generation);
-    CHECK_EQ(guard.sq_tail, sq_tail_after_submit + 1u);  // only the close cancel was submitted
+    CHECK_EQ(guard.sq_tail, wrap_seq<RingSeqTag>(sq_tail_after_submit).next().raw());  // only the close cancel was submitted
     CHECK_EQ(guard.sq_entries[sq_tail_after_submit].opcode, IORING_OP_ASYNC_CANCEL);
     CHECK_EQ(guard.sq_entries[sq_tail_after_submit].addr, guard.sq_entries[0].user_data);
     CHECK_EQ(loop.backend.send_state[0].src.data(), raw_src);
@@ -44990,7 +44992,7 @@ TEST(iouring_staged_local_send, first_attempt_success_does_not_flush) {
     CHECK_EQ(attempts, 1u);
     CHECK_EQ(flushes, 0u);
     CHECK_EQ(__atomic_load_n(loop->backend.sq_head, __ATOMIC_ACQUIRE), head_before);
-    CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), tail_before + 1u);
+    CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), wrap_seq<RingSeqTag>(tail_before).next().raw());
     CHECK_EQ(loop->backend.pending, backend_pending_before + 1u);
     CHECK_EQ(conn.pending_ops, conn_pending_before + 1u);
     CHECK(conn.send_armed);
@@ -45049,8 +45051,8 @@ TEST(iouring_staged_local_send, sq_full_flushes_once_and_retries_once) {
 
     CHECK_EQ(attempts, 2u);
     CHECK_EQ(flushes, 1u);
-    CHECK_EQ(__atomic_load_n(loop->backend.sq_head, __ATOMIC_ACQUIRE), head_before + 1u);
-    CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), full_tail + 1u);
+    CHECK_EQ(__atomic_load_n(loop->backend.sq_head, __ATOMIC_ACQUIRE), wrap_seq<RingSeqTag>(head_before).next().raw());
+    CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), wrap_seq<RingSeqTag>(full_tail).next().raw());
     CHECK_EQ(loop->backend.pending, loop->backend.sq_ring_entries);
     CHECK_EQ(conn.pending_ops, conn_pending_before + 1u);
     CHECK(conn.send_armed);
@@ -45089,7 +45091,7 @@ TEST(iouring_staged_local_send, flush_failure_leaves_response_unowned_and_closea
     const u32 conn_pending_before = conn.pending_ops;
     const auto send_before = loop->backend.send_state[conn.id];
     const u32 head = __atomic_load_n(loop->backend.sq_head, __ATOMIC_ACQUIRE);
-    __atomic_store_n(loop->backend.sq_tail, head + loop->backend.sq_ring_entries, __ATOMIC_RELEASE);
+    __atomic_store_n(loop->backend.sq_tail, wrap_seq<RingSeqTag>(head).next(loop->backend.sq_ring_entries).raw(), __ATOMIC_RELEASE);
     loop->backend.pending = 1;
     u32 attempts = 0;
     u32 flushes = 0;
@@ -45108,7 +45110,7 @@ TEST(iouring_staged_local_send, flush_failure_leaves_response_unowned_and_closea
     CHECK_EQ(flushes, 1u);
     CHECK_EQ(loop->backend.failure_code(), EBADF);
     CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE),
-             head + loop->backend.sq_ring_entries);
+             wrap_seq<RingSeqTag>(head).next(loop->backend.sq_ring_entries).raw());
     CHECK_EQ(loop->backend.pending, 1u);
     CHECK_EQ(conn.pending_ops, conn_pending_before);
     CHECK_FALSE(conn.send_armed);
@@ -45135,7 +45137,7 @@ TEST(iouring_staged_local_send, flush_failure_leaves_response_unowned_and_closea
     CHECK_EQ(conn.pending_ops, conn_pending_before);
     CHECK_EQ(__atomic_load_n(loop->backend.sq_head, __ATOMIC_ACQUIRE), head);
     CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE),
-             head + loop->backend.sq_ring_entries);
+             wrap_seq<RingSeqTag>(head).next(loop->backend.sq_ring_entries).raw());
 }
 
 TEST(iouring_staged_local_send, retry_still_full_leaves_response_unowned_and_closeable) {
@@ -45149,7 +45151,7 @@ TEST(iouring_staged_local_send, retry_still_full_leaves_response_unowned_and_clo
     const u32 conn_pending_before = conn.pending_ops;
     const auto send_before = loop->backend.send_state[conn.id];
     const u32 head = __atomic_load_n(loop->backend.sq_head, __ATOMIC_ACQUIRE);
-    __atomic_store_n(loop->backend.sq_tail, head + loop->backend.sq_ring_entries, __ATOMIC_RELEASE);
+    __atomic_store_n(loop->backend.sq_tail, wrap_seq<RingSeqTag>(head).next(loop->backend.sq_ring_entries).raw(), __ATOMIC_RELEASE);
     loop->backend.pending = 0;
     u32 attempts = 0;
     u32 enter_calls = 0;
@@ -45169,7 +45171,7 @@ TEST(iouring_staged_local_send, retry_still_full_leaves_response_unowned_and_clo
     CHECK_EQ(loop->backend.failure_code(), 0);
     CHECK_EQ(__atomic_load_n(loop->backend.sq_head, __ATOMIC_ACQUIRE), head);
     CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE),
-             head + loop->backend.sq_ring_entries);
+             wrap_seq<RingSeqTag>(head).next(loop->backend.sq_ring_entries).raw());
     CHECK_EQ(loop->backend.pending, 0u);
     CHECK_EQ(conn.pending_ops, conn_pending_before);
     CHECK_FALSE(conn.send_armed);
@@ -45188,7 +45190,7 @@ TEST(iouring_staged_local_send, zero_flush_result_retries_once_without_consuming
     const u8* const src = conn.response_header_buf.data();
     const u32 len = conn.response_header_buf.len();
     const u32 head = __atomic_load_n(loop->backend.sq_head, __ATOMIC_ACQUIRE);
-    const u32 full_tail = head + loop->backend.sq_ring_entries;
+    const u32 full_tail = wrap_seq<RingSeqTag>(head).next(loop->backend.sq_ring_entries).raw();
     __atomic_store_n(loop->backend.sq_tail, full_tail, __ATOMIC_RELEASE);
     loop->backend.pending = loop->backend.sq_ring_entries;
     const auto send_before = loop->backend.send_state[conn.id];
@@ -45225,7 +45227,7 @@ TEST(iouring_staged_local_send, over_return_is_sticky_protocol_error_without_pen
     const u8* const src = conn.response_header_buf.data();
     const u32 len = conn.response_header_buf.len();
     const u32 head = __atomic_load_n(loop->backend.sq_head, __ATOMIC_ACQUIRE);
-    const u32 full_tail = head + loop->backend.sq_ring_entries;
+    const u32 full_tail = wrap_seq<RingSeqTag>(head).next(loop->backend.sq_ring_entries).raw();
     __atomic_store_n(loop->backend.sq_tail, full_tail, __ATOMIC_RELEASE);
     loop->backend.pending = loop->backend.sq_ring_entries;
     const auto send_before = loop->backend.send_state[conn.id];
@@ -45641,7 +45643,7 @@ TEST(iouring_upstream_recv, one_shot_selector_is_narrow_and_episode_stable) {
     // An already-armed call is idempotent. Each simulated terminal one-shot
     // completion releases exactly one owner before the next arm acquires one.
     CHECK(loop->submit_recv_upstream(*conn));
-    CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), tail_before + 1u);
+    CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), wrap_seq<RingSeqTag>(tail_before).next().raw());
     for (u32 i = 0; i < 3; ++i) {
         consume_staged_upstream_recv(*conn);
         REQUIRE(loop->submit_recv_upstream(*conn));
@@ -46009,7 +46011,7 @@ TEST(iouring_upstream_response,
     CHECK_EQ(conn->state, ConnState::Sending);
     CHECK(conn->send_armed);
     const u32 sq_tail_after = __atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE);
-    REQUIRE_EQ(sq_tail_after, sq_tail_before + 1u);
+    REQUIRE_EQ(sq_tail_after, wrap_seq<RingSeqTag>(sq_tail_before).next().raw());
     const auto& send_sqe = loop->backend.sq_entries[sq_tail_before & *loop->backend.sq_ring_mask];
     CHECK(send_sqe.opcode == IORING_OP_SEND || send_sqe.opcode == IORING_OP_NOP);
     u32 decoded_conn = 0;
@@ -46130,7 +46132,7 @@ TEST(iouring_upstream_recv, one_shot_moves_slice_sized_chunks_through_dedicated_
             conn.id, episode, episode == conn.upstream_episode ? conn.recv_flight.generation() : 0);
         cqe.res = static_cast<i32>(len);
         cqe.flags = IORING_CQE_F_BUFFER | (static_cast<u32>(buf_id) << IORING_CQE_BUFFER_SHIFT);
-        __atomic_store_n(backend.cq_tail, cq_tail + 1u, __ATOMIC_RELEASE);
+        __atomic_store_n(backend.cq_tail, wrap_seq<RingSeqTag>(cq_tail).next().raw(), __ATOMIC_RELEASE);
     };
     auto large_bytes = [&](u16 buf_id) {
         return const_cast<u8*>(backend.provided_buffer_data(buf_id));
@@ -46212,7 +46214,7 @@ TEST(iouring_upstream_recv, direct_recv_commits_bytes_and_rejects_stale_episode)
             encode_upstream_event_token({conn.id, IoEventType::UpstreamRecv, episode, 0});
         cqe.res = static_cast<i32>(len);
         cqe.flags = 0;  // a direct recv's CQE never carries IORING_CQE_F_BUFFER
-        __atomic_store_n(backend.cq_tail, cq_tail + 1u, __ATOMIC_RELEASE);
+        __atomic_store_n(backend.cq_tail, wrap_seq<RingSeqTag>(cq_tail).next().raw(), __ATOMIC_RELEASE);
     };
 
     // A non-stale completion commits straight into the destination with no
@@ -46295,7 +46297,7 @@ TEST(iouring_upstream_recv, complete_buffered_direct_body_rejects_same_cqe_overr
             {conn.id, IoEventType::UpstreamRecv, conn.upstream_episode + 1u, 0});
         foreign.res = 7;
         foreign.flags = 0;
-        __atomic_store_n(backend.cq_tail, foreign_tail + 1u, __ATOMIC_RELEASE);
+        __atomic_store_n(backend.cq_tail, wrap_seq<RingSeqTag>(foreign_tail).next().raw(), __ATOMIC_RELEASE);
         backend.pending = 0;
         IoEvent events[2]{};
         REQUIRE_EQ(backend.wait(events, 2, loop->conns, IoUringEventLoop::kMaxConns), 1u);
@@ -46311,7 +46313,7 @@ TEST(iouring_upstream_recv, complete_buffered_direct_body_rejects_same_cqe_overr
             conn.id, conn.upstream_episode, conn.recv_flight.generation());
         cqe.res = static_cast<i32>(kLen);
         cqe.flags = 0;
-        __atomic_store_n(backend.cq_tail, cq_tail + 1u, __ATOMIC_RELEASE);
+        __atomic_store_n(backend.cq_tail, wrap_seq<RingSeqTag>(cq_tail).next().raw(), __ATOMIC_RELEASE);
         backend.pending = 0;
         REQUIRE_EQ(backend.wait(events, 2, loop->conns, IoUringEventLoop::kMaxConns), 1u);
         CHECK_EQ(events[0].result, static_cast<i32>(kLen));
@@ -46370,7 +46372,7 @@ TEST(iouring_upstream_recv, bounded_terminal_discards_late_direct_bytes_without_
         conn.id, conn.upstream_episode, conn.recv_flight.generation());
     cqe.res = static_cast<i32>(kLate);
     cqe.flags = 0;
-    __atomic_store_n(backend.cq_tail, tail + 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(backend.cq_tail, wrap_seq<RingSeqTag>(tail).next().raw(), __ATOMIC_RELEASE);
     backend.pending = 0;
     IoEvent events[2]{};
     REQUIRE_EQ(backend.wait(events, 2, loop->conns, IoUringEventLoop::kMaxConns), 1u);
@@ -46431,7 +46433,7 @@ TEST(iouring_upstream_recv, pending_close_retains_chain_target_until_late_write_
     cqe.user_data = encode_upstream_event_token({id, IoEventType::UpstreamRecv, episode, 0});
     cqe.res = static_cast<i32>(kLen);
     cqe.flags = 0;
-    __atomic_store_n(backend.cq_tail, cq_tail + 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(backend.cq_tail, wrap_seq<RingSeqTag>(cq_tail).next().raw(), __ATOMIC_RELEASE);
     backend.pending = 0;
     IoEvent event{};
     REQUIRE_EQ(backend.wait(&event, 1, loop->conns, IoUringEventLoop::kMaxConns), 1u);
@@ -46487,7 +46489,7 @@ TEST(iouring_upstream_recv, pending_close_cancel_releases_chain_target_once) {
     cqe.user_data = encode_upstream_event_token({id, IoEventType::UpstreamRecv, episode, 0});
     cqe.res = -ECANCELED;
     cqe.flags = 0;
-    __atomic_store_n(backend.cq_tail, cq_tail + 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(backend.cq_tail, wrap_seq<RingSeqTag>(cq_tail).next().raw(), __ATOMIC_RELEASE);
     backend.pending = 0;
     IoEvent event{};
     REQUIRE_EQ(backend.wait(&event, 1, loop->conns, IoUringEventLoop::kMaxConns), 1u);
@@ -46555,7 +46557,7 @@ TEST(iouring_upstream_recv, backend_marks_only_empty_ring_enobufs) {
             conn.id, conn.upstream_episode, conn.recv_flight.generation());
         cqe.res = res;
         cqe.flags = flags;
-        __atomic_store_n(backend.cq_tail, cq_tail + 1u, __ATOMIC_RELEASE);
+        __atomic_store_n(backend.cq_tail, wrap_seq<RingSeqTag>(cq_tail).next().raw(), __ATOMIC_RELEASE);
     };
     IoEvent events[2]{};
 
@@ -46963,7 +46965,7 @@ TEST(iouring_upstream_relay, full_submission_queue_defers_the_recv_to_send_compl
     // Leave exactly one free SQE: the relay's client send takes it.
     const u32 head = __atomic_load_n(loop->backend.sq_head, __ATOMIC_ACQUIRE);
     __atomic_store_n(
-        loop->backend.sq_tail, head + loop->backend.sq_ring_entries - 1u, __ATOMIC_RELEASE);
+        loop->backend.sq_tail, wrap_seq<RingSeqTag>(head).next(loop->backend.sq_ring_entries).prev().raw(), __ATOMIC_RELEASE);
 
     on_response_body_recvd<IoUringEventLoop>(loop, conn, relay_upstream_event(conn, kSlice));
     CHECK_GE(conn.fd, 0);
@@ -47048,7 +47050,7 @@ TEST(iouring_upstream_recv, terminal_dispatch_rearms_once_across_reuse_clear_and
     CHECK_EQ(conn.pending_ops, 1u);
     CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), fixture.sq_tail_before + 2u);
     const auto& second_sqe =
-        loop->backend.sq_entries[(fixture.sq_tail_before + 1u) & *loop->backend.sq_ring_mask];
+        loop->backend.sq_entries[wrap_seq<RingSeqTag>(fixture.sq_tail_before).next().raw() & *loop->backend.sq_ring_mask];
     CHECK_EQ(second_sqe.ioprio & IORING_RECV_MULTISHOT, 0u);
 
     loop->drain(5);  // mutable control-plane state must not change this episode's mode
@@ -47106,7 +47108,7 @@ TEST(iouring_upstream_recv, pipelined_header_rearm_preserves_send_stash_and_offs
                 loop->conns[id], sizeof(kFirst) - 1u, conn.upstream_episode, 0));
             CHECK(conn.upstream_recv_armed);
             CHECK_EQ(conn.pending_ops, 1u);
-            CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), tail_before + 1u);
+            CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), wrap_seq<RingSeqTag>(tail_before).next().raw());
             const auto& first_rearm =
                 loop->backend.sq_entries[tail_before & *loop->backend.sq_ring_mask];
             CHECK_EQ(first_rearm.ioprio & IORING_RECV_MULTISHOT, 0u);
@@ -47212,7 +47214,7 @@ TEST(iouring_upstream_recv, plaintext_body_rearm_failure_closes_connection) {
 
     const u32 sq_head = __atomic_load_n(loop->backend.sq_head, __ATOMIC_ACQUIRE);
     __atomic_store_n(
-        loop->backend.sq_tail, sq_head + loop->backend.sq_ring_entries, __ATOMIC_RELEASE);
+        loop->backend.sq_tail, wrap_seq<RingSeqTag>(sq_head).next(loop->backend.sq_ring_entries).raw(), __ATOMIC_RELEASE);
     loop->backend.pending = fixture.backend_pending_before + loop->backend.sq_ring_entries;
     const u32 tail_before = __atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE);
 
@@ -47313,7 +47315,7 @@ TEST(iouring_upstream_recv, ring_full_closes_initial_incomplete_and_tls_low_wate
             if (ring_full) {
                 const u32 sq_head = __atomic_load_n(loop->backend.sq_head, __ATOMIC_ACQUIRE);
                 __atomic_store_n(loop->backend.sq_tail,
-                                 sq_head + loop->backend.sq_ring_entries,
+                                 wrap_seq<RingSeqTag>(sq_head).next(loop->backend.sq_ring_entries).raw(),
                                  __ATOMIC_RELEASE);
                 loop->backend.pending =
                     fixture.backend_pending_before + loop->backend.sq_ring_entries;
@@ -47451,7 +47453,7 @@ TEST(iouring_retirement, strict_clean_success_callbacks_retire_live_recv_before_
         CHECK_EQ(retired.idle_return_fd, -1);
         CHECK_EQ(loop->pending_free_count, 1u);
         CHECK_EQ(loop->free_top, free_before);
-        CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), sq_tail_before + 1u);
+        CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), wrap_seq<RingSeqTag>(sq_tail_before).next().raw());
         UpstreamEventToken cancel_token{};
         REQUIRE(decode_upstream_event_token(
             loop->backend.sq_entries[sq_tail_before & *loop->backend.sq_ring_mask].user_data,
@@ -47608,7 +47610,7 @@ TEST(iouring_retirement, released_upstream_close_keeps_cancel_retry_under_sq_ful
     const i32 ring_fd = loop->backend.ring_fd;
     const u32 head = __atomic_load_n(loop->backend.sq_head, __ATOMIC_ACQUIRE);
     loop->backend.ring_fd = -1;  // the flush-and-retry inside the cancel also fails
-    __atomic_store_n(loop->backend.sq_tail, head + loop->backend.sq_ring_entries, __ATOMIC_RELEASE);
+    __atomic_store_n(loop->backend.sq_tail, wrap_seq<RingSeqTag>(head).next(loop->backend.sq_ring_entries).raw(), __ATOMIC_RELEASE);
     loop->close_released_upstream(*conn);
     loop->backend.ring_fd = ring_fd;
     __atomic_store_n(loop->backend.sq_tail, tail_before, __ATOMIC_RELEASE);
@@ -47631,7 +47633,7 @@ TEST(iouring_retirement, released_upstream_close_keeps_cancel_retry_under_sq_ful
     CHECK_EQ(conn->upstream_retirement_cancel_retry, 0u);
     CHECK_EQ(conn->upstream_retirement_cancel_owned, kUpstreamOpRecv);
     CHECK_EQ(conn->pending_ops, 2u);
-    CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), tail_before + 1u);
+    CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), wrap_seq<RingSeqTag>(tail_before).next().raw());
     UpstreamEventToken cancel_token{};
     REQUIRE(decode_upstream_event_token(
         loop->backend.sq_entries[tail_before & *loop->backend.sq_ring_mask].user_data,
@@ -47823,7 +47825,7 @@ bool harvest_http1_boundary_recv(IoUringEventLoop* loop,
     cqe.flags = more ? IORING_CQE_F_MORE : 0;
     if (result > 0)
         cqe.flags |= IORING_CQE_F_BUFFER | (static_cast<u32>(kBufId) << IORING_CQE_BUFFER_SHIFT);
-    __atomic_store_n(loop->backend.cq_tail, cq_tail + 1, __ATOMIC_RELEASE);
+    __atomic_store_n(loop->backend.cq_tail, wrap_seq<RingSeqTag>(cq_tail).next().raw(), __ATOMIC_RELEASE);
     loop->backend.pending = 0;
     IoEvent events[2]{};
     const u32 n = loop->backend.wait(events, 2, loop->conns, IoUringEventLoop::kMaxConns);
@@ -47902,7 +47904,7 @@ struct RawDownstreamRecvBatch {
         cqe.res = static_cast<i32>(len);
         cqe.flags = IORING_CQE_F_BUFFER | (static_cast<u32>(buf_id) << IORING_CQE_BUFFER_SHIFT) |
                     (more ? IORING_CQE_F_MORE : 0u);
-        __atomic_store_n(guard.loop->backend.cq_tail, cursor + 1u, __ATOMIC_RELEASE);
+        __atomic_store_n(guard.loop->backend.cq_tail, wrap_seq<RingSeqTag>(cursor).next().raw(), __ATOMIC_RELEASE);
         return true;
     }
 
@@ -47912,7 +47914,7 @@ struct RawDownstreamRecvBatch {
         cqe.user_data = encode_non_upstream_user_data({conn.id, IoEventType::Recv, 0});
         cqe.res = result;
         cqe.flags = more ? IORING_CQE_F_MORE : 0;
-        __atomic_store_n(guard.loop->backend.cq_tail, cursor + 1u, __ATOMIC_RELEASE);
+        __atomic_store_n(guard.loop->backend.cq_tail, wrap_seq<RingSeqTag>(cursor).next().raw(), __ATOMIC_RELEASE);
     }
 
     void append_send(Connection& conn,
@@ -47933,7 +47935,7 @@ struct RawDownstreamRecvBatch {
         cqe.user_data = encode_non_upstream_user_data({conn.id, IoEventType::Send, generation});
         cqe.res = result;
         cqe.flags = 0;
-        __atomic_store_n(guard.loop->backend.cq_tail, cursor + 1u, __ATOMIC_RELEASE);
+        __atomic_store_n(guard.loop->backend.cq_tail, wrap_seq<RingSeqTag>(cursor).next().raw(), __ATOMIC_RELEASE);
     }
 
     void append_close_cancel(Connection& conn, i32 result) {
@@ -47943,7 +47945,7 @@ struct RawDownstreamRecvBatch {
             IoUringBackend::encode_user_data(conn.id, IoEventType::Recv, kDownstreamCloseCancelAux);
         cqe.res = result;
         cqe.flags = 0;
-        __atomic_store_n(guard.loop->backend.cq_tail, cursor + 1u, __ATOMIC_RELEASE);
+        __atomic_store_n(guard.loop->backend.cq_tail, wrap_seq<RingSeqTag>(cursor).next().raw(), __ATOMIC_RELEASE);
     }
 
     void append_pause_cancel(Connection& conn, i32 result) {
@@ -47953,7 +47955,7 @@ struct RawDownstreamRecvBatch {
             conn.id, IoEventType::Recv, kRecvPauseBit | conn.recv_pause_generation);
         cqe.res = result;
         cqe.flags = 0;
-        __atomic_store_n(guard.loop->backend.cq_tail, cursor + 1u, __ATOMIC_RELEASE);
+        __atomic_store_n(guard.loop->backend.cq_tail, wrap_seq<RingSeqTag>(cursor).next().raw(), __ATOMIC_RELEASE);
     }
 
     void append_tagged_recv(Connection& conn, i32 result, u32 aux, u32 flags) {
@@ -47962,7 +47964,7 @@ struct RawDownstreamRecvBatch {
         cqe.user_data = IoUringBackend::encode_user_data(conn.id, IoEventType::Recv, aux);
         cqe.res = result;
         cqe.flags = flags;
-        __atomic_store_n(guard.loop->backend.cq_tail, cursor + 1u, __ATOMIC_RELEASE);
+        __atomic_store_n(guard.loop->backend.cq_tail, wrap_seq<RingSeqTag>(cursor).next().raw(), __ATOMIC_RELEASE);
     }
 
     void append_timeout(u32 witness) {
@@ -47971,7 +47973,7 @@ struct RawDownstreamRecvBatch {
         cqe.user_data = encode_non_upstream_user_data({0, IoEventType::Timeout, 0});
         cqe.res = static_cast<i32>(witness);
         cqe.flags = 0;
-        __atomic_store_n(guard.loop->backend.cq_tail, cursor + 1u, __ATOMIC_RELEASE);
+        __atomic_store_n(guard.loop->backend.cq_tail, wrap_seq<RingSeqTag>(cursor).next().raw(), __ATOMIC_RELEASE);
     }
 
     u32 wait(IoEvent* events, u32 max_events = 8) {
@@ -48840,7 +48842,7 @@ TEST(iouring_downstream_recv_barrier, tls_ciphertext_and_upstream_classification
         cqe.res = static_cast<i32>(len);
         cqe.flags = IORING_CQE_F_BUFFER | IORING_CQE_F_MORE |
                     (static_cast<u32>(buf_id) << IORING_CQE_BUFFER_SHIFT);
-        __atomic_store_n(fixture.guard.loop->backend.cq_tail, cursor + 1u, __ATOMIC_RELEASE);
+        __atomic_store_n(fixture.guard.loop->backend.cq_tail, wrap_seq<RingSeqTag>(cursor).next().raw(), __ATOMIC_RELEASE);
     };
     append_upstream(kOne, sizeof(kOne) - 1u, 201);
     append_upstream(kTwo, sizeof(kTwo) - 1u, 202);
@@ -48882,7 +48884,7 @@ TEST(iouring_downstream_recv_barrier, marker_mutation_and_invalid_buffer_fail_st
     invalid.res = 1;
     invalid.flags = IORING_CQE_F_BUFFER | IORING_CQE_F_MORE |
                     (static_cast<u32>(kProvidedBufCount) << IORING_CQE_BUFFER_SHIFT);
-    __atomic_store_n(fixture.guard.loop->backend.cq_tail, cursor + 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(fixture.guard.loop->backend.cq_tail, wrap_seq<RingSeqTag>(cursor).next().raw(), __ATOMIC_RELEASE);
     IoEvent event{};
     REQUIRE_EQ(fixture.wait(&event, 1), 1u);
     CHECK_EQ(fixture.guard.loop->backend.failure_code(), 0);
@@ -49446,7 +49448,7 @@ TEST(iouring_downstream_ring_empty, blocked_pause_bitmap_entry_does_not_starve_n
     CHECK_EQ(ready->pending_ops, 1u);
     CHECK_EQ(loop->recv_rearm_count, 1u);
     CHECK_EQ(loop->backend.pending, 1u);
-    CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), sq_tail_before + 1u);
+    CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), wrap_seq<RingSeqTag>(sq_tail_before).next().raw());
     const u32 sq_tail_after_ready = __atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE);
     loop->rearm_deferred_recvs(/*force=*/true);
     CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), sq_tail_after_ready);
@@ -49499,7 +49501,7 @@ static void raw_append_downstream_recv(RawDownstreamRecvBatch& fixture, u32 conn
     cqe.user_data = IoUringBackend::encode_user_data(conn_id, IoEventType::Recv, 0);
     cqe.res = result;
     cqe.flags = 0;
-    __atomic_store_n(backend.cq_tail, cursor + 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(backend.cq_tail, wrap_seq<RingSeqTag>(cursor).next().raw(), __ATOMIC_RELEASE);
 }
 
 static bool terminal_slot_live(RawDownstreamRecvBatch& fixture, u32 conn_id) {
@@ -50228,7 +50230,7 @@ bool stage_live_precise_request(
         // Leave exactly one SQ slot for the first upstream Recv. The precise
         // timeout submission that follows must observe a full queue.
         __atomic_store_n(
-            loop->backend.sq_tail, head + loop->backend.sq_ring_entries - 1u, __ATOMIC_RELEASE);
+            loop->backend.sq_tail, wrap_seq<RingSeqTag>(head).next(loop->backend.sq_ring_entries).prev().raw(), __ATOMIC_RELEASE);
     }
     loop->dispatch(make_upstream_send_event(*conn, sent_len, out->episode, 0));
     if (force_initial_timer_sq_full) {
@@ -55550,7 +55552,7 @@ TEST(iouring_validated_failure_pipeline,
 
     const u32 sq_head = __atomic_load_n(loop->backend.sq_head, __ATOMIC_ACQUIRE);
     __atomic_store_n(
-        loop->backend.sq_tail, sq_head + loop->backend.sq_ring_entries, __ATOMIC_RELEASE);
+        loop->backend.sq_tail, wrap_seq<RingSeqTag>(sq_head).next(loop->backend.sq_ring_entries).raw(), __ATOMIC_RELEASE);
     loop->backend.send_state[id].remaining = 0;
     const u32 response1_len = conn.response_header_buf.len();
     loop->dispatch(ordinary_send_event(loop->conns[id], response1_len));
@@ -59614,7 +59616,7 @@ TEST(iouring_response_read_timer,
             conn, ResponseReadTimerPhase::Armed, logical_generation, logical_episode));
         const u32 timer_generation = conn.response_read_timer_owner_generation;
         conn.req_start_us = monotonic_us();
-        conn.response_read_timer_last_progress_ns = monotonic_ns() - 6'000'000'000ull;
+        conn.response_read_timer_last_progress_ns = test_monotonic_ns_ago(6'000'000'000ull);
         REQUIRE_EQ(conn.upstream_recv_buf.write(kPartial, sizeof(kPartial) - 1u),
                    sizeof(kPartial) - 1u);
         const IoEvent progress =
@@ -59837,7 +59839,7 @@ TEST(iouring_response_read_timer,
             conn, ResponseReadTimerPhase::Armed, deadline_generation, episode));
         const u32 timer_generation = conn.response_read_timer_owner_generation;
         conn.req_start_us = monotonic_us();
-        conn.response_read_timer_last_progress_ns = monotonic_ns() - 6'000'000'000ull;
+        conn.response_read_timer_last_progress_ns = test_monotonic_ns_ago(6'000'000'000ull);
 
         const IoEvent timer = inert_response_read_timer_event(conn.id, timer_generation);
         loop->dispatch_batch(&timer, 1);
@@ -59944,7 +59946,7 @@ TEST(iouring_response_read_timer,
             REQUIRE(install_inert_response_read_timer_owner(
                 conn, ResponseReadTimerPhase::Armed, deadline_generation, episode));
             const u32 timer_generation = conn.response_read_timer_owner_generation;
-            conn.response_read_timer_last_progress_ns = monotonic_ns() - 6'000'000'000ull;
+            conn.response_read_timer_last_progress_ns = test_monotonic_ns_ago(6'000'000'000ull);
             REQUIRE_EQ(conn.upstream_recv_buf.write(kIncomplete, sizeof(kIncomplete) - 1u),
                        sizeof(kIncomplete) - 1u);
             const IoEvent response = response_read_copy_event(
@@ -60090,7 +60092,7 @@ TEST(iouring_response_read_timer,
             REQUIRE(install_inert_response_read_timer_owner(
                 conn, ResponseReadTimerPhase::Armed, deadline_generation, episode));
             const u32 timer_generation = conn.response_read_timer_owner_generation;
-            const u64 deadline_origin = monotonic_ns() - 6'000'000'000ull;
+            const u64 deadline_origin = test_monotonic_ns_ago(6'000'000'000ull);
             conn.response_read_timer_last_progress_ns = deadline_origin;
 
             REQUIRE_EQ(conn.upstream_recv_buf.write(kFirst, sizeof(kFirst) - 1u),
@@ -60211,7 +60213,7 @@ TEST(iouring_response_read_timer,
         const i32 ring_fd = loop->backend.ring_fd;
         loop->backend.ring_fd = -1;
         __atomic_store_n(
-            loop->backend.sq_tail, head + loop->backend.sq_ring_entries, __ATOMIC_RELEASE);
+            loop->backend.sq_tail, wrap_seq<RingSeqTag>(head).next(loop->backend.sq_ring_entries).raw(), __ATOMIC_RELEASE);
         loop->dispatch_batch(&terminal, 1);
         CHECK_EQ(conn.fd, -1);
         CHECK_EQ(conn.response_read_deadline_state, ResponseReadDeadlineState::None);
@@ -60269,7 +60271,7 @@ TEST(iouring_response_read_timer,
                 conn, ResponseReadTimerPhase::Armed, logical_generation, logical_episode));
             const u32 timer_generation = conn.response_read_timer_owner_generation;
             conn.req_start_us = monotonic_us();
-            conn.response_read_timer_last_progress_ns = monotonic_ns() - 6'000'000'000ull;
+            conn.response_read_timer_last_progress_ns = test_monotonic_ns_ago(6'000'000'000ull);
             IoEvent events[2] = {inert_response_read_timer_event(conn.id, timer_generation), {}};
             u32 event_count = 1;
             if (partial) {
@@ -60414,7 +60416,7 @@ TEST(iouring_response_read_timer,
     CHECK_EQ(conn.response_read_timer_deadline_generation, logical_generation);
     CHECK_EQ(conn.response_read_timer_upstream_episode, logical_episode);
     CHECK_EQ(conn.response_read_timer_last_progress_ns, deadline_origin);
-    CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), tail_before + 1u);
+    CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), wrap_seq<RingSeqTag>(tail_before).next().raw());
     CHECK_EQ(conn.timer_node.next, &conn.timer_node);
     CHECK_EQ(conn.timer_node.prev, &conn.timer_node);
 
@@ -60432,7 +60434,7 @@ TEST(iouring_response_read_timer,
     const u32 head = __atomic_load_n(loop->backend.sq_head, __ATOMIC_ACQUIRE);
     const i32 ring_fd = loop->backend.ring_fd;
     loop->backend.ring_fd = -1;
-    __atomic_store_n(loop->backend.sq_tail, head + loop->backend.sq_ring_entries, __ATOMIC_RELEASE);
+    __atomic_store_n(loop->backend.sq_tail, wrap_seq<RingSeqTag>(head).next(loop->backend.sq_ring_entries).raw(), __ATOMIC_RELEASE);
     loop->dispatch_batch(events, 2);
     CHECK_EQ(conn.fd, -1);
     CHECK_EQ(conn.response_read_deadline_state, ResponseReadDeadlineState::None);
@@ -60497,7 +60499,7 @@ TEST(iouring_response_read_timer, precise_early_etime_rearms_with_ceil_remaining
     CHECK_EQ(conn.response_read_timer_phase, ResponseReadTimerPhase::Armed);
     CHECK(conn.response_read_timer_target_owned);
     CHECK_EQ(conn.response_read_timer_last_progress_ns, last_progress);
-    CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), tail_before + 1u);
+    CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), wrap_seq<RingSeqTag>(tail_before).next().raw());
     CHECK_EQ(loop->backend.pending, pending_before + 1u);
     const io_uring_sqe& sqe = loop->backend.sq_entries[tail_before & *loop->backend.sq_ring_mask];
     CHECK_EQ(sqe.opcode, IORING_OP_TIMEOUT);
@@ -60558,7 +60560,7 @@ TEST(iouring_response_read_timer,
         CHECK_EQ(conn.response_read_timer_upstream_episode, logical_episode);
         CHECK_EQ(conn.response_read_timer_phase, ResponseReadTimerPhase::Armed);
         CHECK(conn.response_read_timer_target_owned);
-        CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), tail_before + 1u);
+        CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), wrap_seq<RingSeqTag>(tail_before).next().raw());
         CHECK_EQ(loop->backend.pending, pending_before + 1u);
         CHECK_EQ(conn.timer_node.next, &conn.timer_node);
         CHECK_EQ(conn.timer_node.prev, &conn.timer_node);
@@ -60585,7 +60587,7 @@ TEST(iouring_response_read_timer,
             conn, ResponseReadTimerPhase::Armed, logical_generation, logical_episode));
         const u32 timer_generation = conn.response_read_timer_owner_generation;
         conn.req_start_us = monotonic_us();
-        conn.response_read_timer_last_progress_ns = monotonic_ns() - 6'000'000'000ull;
+        conn.response_read_timer_last_progress_ns = test_monotonic_ns_ago(6'000'000'000ull);
         const u64 deadline_origin = conn.response_read_timer_last_progress_ns;
         REQUIRE_EQ(conn.upstream_recv_buf.write(kPartial, sizeof(kPartial) - 1u),
                    sizeof(kPartial) - 1u);
@@ -60828,7 +60830,7 @@ TEST(iouring_response_read_timer,
     REQUIRE_EQ(conn.response_read_deadline_progress_episode, conn.upstream_episode);
     REQUIRE_EQ(conn.response_read_deadline_progress_bytes, sizeof(kPartial) - 1u);
     conn.req_start_us = monotonic_us();
-    conn.response_read_timer_last_progress_ns = monotonic_ns() - 6'000'000'000ull;
+    conn.response_read_timer_last_progress_ns = test_monotonic_ns_ago(6'000'000'000ull);
     const IoEvent timeout = inert_response_read_timer_event(conn.id, timer_generation);
     loop->dispatch_batch(&timeout, 1);
 
@@ -60878,7 +60880,7 @@ TEST(iouring_response_read_timer, add_and_early_rearm_sq_full_fails_closed_witho
     const u32 head = __atomic_load_n(loop->backend.sq_head, __ATOMIC_ACQUIRE);
     const i32 ring_fd = loop->backend.ring_fd;
     loop->backend.ring_fd = -1;
-    __atomic_store_n(loop->backend.sq_tail, head + loop->backend.sq_ring_entries, __ATOMIC_RELEASE);
+    __atomic_store_n(loop->backend.sq_tail, wrap_seq<RingSeqTag>(head).next(loop->backend.sq_ring_entries).raw(), __ATOMIC_RELEASE);
     const IoEvent timer = inert_response_read_timer_event(conn.id, timer_generation);
     static constexpr u8 kPartial[] = "HTTP/1.1 200 OK\r\n";
     REQUIRE_EQ(conn.upstream_recv_buf.write(kPartial, sizeof(kPartial) - 1u),
@@ -61301,7 +61303,7 @@ TEST(response_read_deadline,
         CHECK_EQ(loop->backend.send_state[id].remaining, conn->send_buf.len());
         CHECK_EQ(loop->backend.upstream_send_state[id].remaining, 0u);
         CHECK_EQ(conn->upstream_fd, -1);
-        CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), sq_tail_before + 1u);
+        CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), wrap_seq<RingSeqTag>(sq_tail_before).next().raw());
 
         // Do not submit the witness send; return the fixture to a zero-owner
         // state so teardown cannot turn the legacy assertion into wire output.
@@ -61405,7 +61407,7 @@ TEST(response_read_deadline, fresh_arm_rejects_nonfresh_states_and_sq_pressure) 
 
     restore_owner();
     const u32 head = __atomic_load_n(loop->backend.sq_head, __ATOMIC_ACQUIRE);
-    __atomic_store_n(loop->backend.sq_tail, head + loop->backend.sq_ring_entries, __ATOMIC_RELEASE);
+    __atomic_store_n(loop->backend.sq_tail, wrap_seq<RingSeqTag>(head).next(loop->backend.sq_ring_entries).raw(), __ATOMIC_RELEASE);
     CHECK_FALSE(loop->arm_first_response_read_deadline(conn));
     CHECK_EQ(conn.response_read_deadline_state, ResponseReadDeadlineState::None);
     CHECK_EQ(conn.response_read_deadline_owner_generation, 0u);
@@ -61632,7 +61634,7 @@ TEST(response_read_deadline, terminal_first_batch_handles_complete_error_and_inc
         CHECK(result.upstream_recv_armed);
         CHECK_EQ(result.response_header_buf.len(), 0u);
         CHECK_EQ(loop->backend.send_state[id].remaining, 0u);
-        CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), sq_tail + 1u);
+        CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), wrap_seq<RingSeqTag>(sq_tail).next().raw());
         cleanup_prebuilt_d2(loop, fixture);
     }
 }
@@ -61918,7 +61920,7 @@ TEST(response_read_deadline, backend_copy_witness_is_atomic_and_reused_slots_cle
             aux);
         cqe.res = result;
         cqe.flags = flags;
-        __atomic_store_n(loop->backend.cq_tail, tail + 1u, __ATOMIC_RELEASE);
+        __atomic_store_n(loop->backend.cq_tail, wrap_seq<RingSeqTag>(tail).next().raw(), __ATOMIC_RELEASE);
         loop->backend.pending = 0;
     };
     inject_cqe(static_cast<i32>(sizeof(kFragment) - 1u),
@@ -62114,7 +62116,7 @@ TEST(response_read_deadline, tls_complete_get_copy_owner_requires_full_profile_w
             cqe.res = static_cast<i32>(sizeof(kResponse) - 1u);
             cqe.flags = IORING_CQE_F_BUFFER | IORING_CQE_F_MORE |
                         (static_cast<u32>(kBufferId) << IORING_CQE_BUFFER_SHIFT);
-            __atomic_store_n(loop->backend.cq_tail, tail + 1u, __ATOMIC_RELEASE);
+            __atomic_store_n(loop->backend.cq_tail, wrap_seq<RingSeqTag>(tail).next().raw(), __ATOMIC_RELEASE);
             // The fixture's SQEs are staged but intentionally never submitted.
             loop->backend.pending = 0;
         };
@@ -62450,7 +62452,7 @@ TEST(response_read_deadline, terminal_incomplete_sq_full_closes_and_refreshed_ow
         const u32 old_tail = __atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE);
         const u32 head = __atomic_load_n(loop->backend.sq_head, __ATOMIC_ACQUIRE);
         __atomic_store_n(
-            loop->backend.sq_tail, head + loop->backend.sq_ring_entries, __ATOMIC_RELEASE);
+            loop->backend.sq_tail, wrap_seq<RingSeqTag>(head).next(loop->backend.sq_ring_entries).raw(), __ATOMIC_RELEASE);
         loop->dispatch_batch(&terminal, 1);
         CHECK_EQ(loop->conns[id].fd, -1);
         CHECK_EQ(loop->conns[id].response_header_buf.len(), 0u);
@@ -62552,7 +62554,7 @@ TEST(response_read_deadline, terminal_continuation_completes_once_in_second_batc
     REQUIRE_EQ(conn.response_read_deadline_state, ResponseReadDeadlineState::Armed);
     REQUIRE(conn.upstream_recv_armed);
     CHECK_EQ(conn.response_read_deadline_progress_bytes, sizeof(kPartial) - 1u);
-    CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), sq_tail + 1u);
+    CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), wrap_seq<RingSeqTag>(sq_tail).next().raw());
 
     REQUIRE(conn.recv_flight.pending());
     CHECK_EQ(loop->backend.sq_entries[sq_tail & *loop->backend.sq_ring_mask].user_data,
@@ -62899,7 +62901,7 @@ TEST(iouring_timeout_policy, production_jit_forward_reaches_recv_only_timer_admi
                       conn->id, conn->upstream_episode, conn->recv_flight.generation());
         cqe.res = result;
         cqe.flags = 0;
-        __atomic_store_n(loop->backend.cq_tail, tail + 1u, __ATOMIC_RELEASE);
+        __atomic_store_n(loop->backend.cq_tail, wrap_seq<RingSeqTag>(tail).next().raw(), __ATOMIC_RELEASE);
         // Keep this focused test deterministic: the SQEs were produced by the
         // real loop and their connection ownership remains live, but the fake
         // CQE is harvested without submitting the test's unconnected socket.
@@ -64033,7 +64035,7 @@ bool complete_unreachable_fixed_upload_head_and_arm(IoUringEventLoop* loop,
         const u32 head = __atomic_load_n(loop->backend.sq_head, __ATOMIC_ACQUIRE);
         loop->backend.ring_fd = -1;
         __atomic_store_n(
-            loop->backend.sq_tail, head + loop->backend.sq_ring_entries - 1u, __ATOMIC_RELEASE);
+            loop->backend.sq_tail, wrap_seq<RingSeqTag>(head).next(loop->backend.sq_ring_entries).prev().raw(), __ATOMIC_RELEASE);
     }
     loop->dispatch(make_upstream_send_event(conn, upload_len, episode, 0));
     if (force_initial_timer_sq_full) {
@@ -66736,7 +66738,7 @@ TEST(response_read_deadline_fixed_upload,
             CHECK_FALSE(conn->upstream_recv_armed);
             CHECK(conn->recv_armed);
             CHECK_EQ(conn->pending_ops, 1u);
-            CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), sq_tail_before + 1u);
+            CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), wrap_seq<RingSeqTag>(sq_tail_before).next().raw());
             CHECK_EQ(loop->backend.pending, backend_pending_before + 1u);
             CHECK_EQ(loop->backend.upstream_send_state[id].remaining, 0u);
             CHECK_EQ(loop->backend.send_state[id].remaining, 0u);
@@ -67220,7 +67222,7 @@ TEST(response_read_deadline_fixed_upload,
                       conn->id, conn->upstream_episode, conn->recv_flight.generation());
         cqe.res = result;
         cqe.flags = 0;
-        __atomic_store_n(loop->backend.cq_tail, tail + 1u, __ATOMIC_RELEASE);
+        __atomic_store_n(loop->backend.cq_tail, wrap_seq<RingSeqTag>(tail).next().raw(), __ATOMIC_RELEASE);
         loop->backend.pending = 0;
         IoEvent events[2]{};
         const u32 count = loop->backend.wait(events, 2, loop->conns, IoUringEventLoop::kMaxConns);
@@ -67332,7 +67334,7 @@ TEST(response_read_deadline_fixed_upload,
                       conn->id, conn->upstream_episode, conn->recv_flight.generation());
         cqe.res = result;
         cqe.flags = 0;
-        __atomic_store_n(loop->backend.cq_tail, tail + 1u, __ATOMIC_RELEASE);
+        __atomic_store_n(loop->backend.cq_tail, wrap_seq<RingSeqTag>(tail).next().raw(), __ATOMIC_RELEASE);
         loop->backend.pending = 0;
         IoEvent events[2]{};
         const u32 count = loop->backend.wait(events, 2, loop->conns, IoUringEventLoop::kMaxConns);
@@ -68454,7 +68456,7 @@ TEST(response_read_deadline_fixed_upload,
         conn->id, IoEventType::UpstreamSend, conn->upstream_episode);
     cqe.res = sizeof(kPayload) + 1u;
     cqe.flags = 0;
-    __atomic_store_n(loop->backend.cq_tail, cq_tail + 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(loop->backend.cq_tail, wrap_seq<RingSeqTag>(cq_tail).next().raw(), __ATOMIC_RELEASE);
     loop->backend.pending = 0;
     IoEvent events[2]{};
     REQUIRE_EQ(loop->backend.wait(events, 2, loop->conns, IoUringEventLoop::kMaxConns), 1u);
@@ -70352,7 +70354,7 @@ TEST(response_buffering_runtime, bounded_reused_get_timeout_preserves_504_and_re
             loop->dispatch_batch(&progress, 1);
             REQUIRE_GE(conn.fd, 0);
         }
-        conn.response_read_timer_last_progress_ns = monotonic_ns() - 6'000'000'000ull;
+        conn.response_read_timer_last_progress_ns = test_monotonic_ns_ago(6'000'000'000ull);
         const IoEvent timer =
             inert_response_read_timer_event(conn.id, conn.response_read_timer_owner_generation);
         loop->dispatch_batch(&timer, 1);
@@ -70618,7 +70620,7 @@ TEST(iouring_response_read_timer,
             REQUIRE_EQ(conn.response_read_timer_phase, ResponseReadTimerPhase::Armed);
             REQUIRE(conn.response_read_timer_owner_is_valid());
 
-            conn.response_read_timer_last_progress_ns = monotonic_ns() - 6'000'000'000ull;
+            conn.response_read_timer_last_progress_ns = test_monotonic_ns_ago(6'000'000'000ull);
             const IoEvent timeout =
                 inert_response_read_timer_event(conn.id, conn.response_read_timer_owner_generation);
             const IoEvent eof = make_upstream_recv_event(conn, 0, conn.upstream_episode, 0);
@@ -70832,7 +70834,7 @@ TEST(iouring_response_read_timer,
         const IoEvent initial =
             response_read_copy_event(conn, initial_body, true, begin, conn.upstream_recv_buf.len());
         loop->dispatch_batch(&initial, 1);
-        conn.response_read_timer_last_progress_ns = monotonic_ns() - 6'000'000'000ull;
+        conn.response_read_timer_last_progress_ns = test_monotonic_ns_ago(6'000'000'000ull);
         const IoEvent timeout =
             inert_response_read_timer_event(conn.id, conn.response_read_timer_owner_generation);
         loop->dispatch_batch(&timeout, 1);
@@ -72339,7 +72341,7 @@ TEST(response_buffering_runtime,
     REQUIRE_GE(conn.fd, 0);
     REQUIRE_EQ(conn.response_read_deadline_post_commit_phase,
                ResponseReadDeadlinePostCommitPhase::Buffering);
-    conn.response_read_timer_last_progress_ns = monotonic_ns() - 6'000'000'000ull;
+    conn.response_read_timer_last_progress_ns = test_monotonic_ns_ago(6'000'000'000ull);
     const IoEvent timer =
         inert_response_read_timer_event(id, conn.response_read_timer_owner_generation);
     loop->dispatch_batch(&timer, 1);
@@ -72403,7 +72405,7 @@ TEST(response_buffering_runtime,
         loop->dispatch_batch(&response, 1);
         REQUIRE_EQ(conn.response_read_deadline_post_commit_phase,
                    ResponseReadDeadlinePostCommitPhase::Buffering);
-        conn.response_read_timer_last_progress_ns = monotonic_ns() - 6'000'000'000ull;
+        conn.response_read_timer_last_progress_ns = test_monotonic_ns_ago(6'000'000'000ull);
         const u32 generation = conn.response_read_timer_owner_generation;
         IoEvent timer = inert_response_read_timer_event(conn.id, generation);
         loop->prepare_response_read_deadline_batch(&timer, 1);
@@ -72469,7 +72471,7 @@ TEST(response_buffering_runtime, coherent_single_range_206_expiry_rejects_mutate
     const size_t range = wire.find("bytes 0-4/12");
     REQUIRE_NE(range, std::string::npos);
     conn.upstream_recv_slice.data()[range + sizeof("bytes 0-4/") - 1u] = u8{'3'};
-    conn.response_read_timer_last_progress_ns = monotonic_ns() - 6'000'000'000ull;
+    conn.response_read_timer_last_progress_ns = test_monotonic_ns_ago(6'000'000'000ull);
     const IoEvent timer =
         inert_response_read_timer_event(conn.id, conn.response_read_timer_owner_generation);
     loop->dispatch_batch(&timer, 1);
@@ -72504,7 +72506,7 @@ TEST(response_buffering_runtime,
         const u32 copy_begin = conn.upstream_recv_buf.len();
         REQUIRE_EQ(conn.upstream_recv_buf.write(kAdditional, sizeof(kAdditional)),
                    sizeof(kAdditional));
-        conn.response_read_timer_last_progress_ns = monotonic_ns() - 6'000'000'000ull;
+        conn.response_read_timer_last_progress_ns = test_monotonic_ns_ago(6'000'000'000ull);
         const IoEvent timer =
             inert_response_read_timer_event(conn.id, conn.response_read_timer_owner_generation);
         const IoEvent progress = response_read_copy_event(
@@ -72617,7 +72619,7 @@ TEST(response_buffering_runtime,
             REQUIRE_EQ(conn.response_read_deadline_post_commit_origin_received, 2u);
         }
         const u32 id = conn.id;
-        conn.response_read_timer_last_progress_ns = monotonic_ns() - 6'000'000'000ull;
+        conn.response_read_timer_last_progress_ns = test_monotonic_ns_ago(6'000'000'000ull);
         const IoEvent timer =
             inert_response_read_timer_event(id, conn.response_read_timer_owner_generation);
         loop->dispatch_batch(&timer, 1);
@@ -72654,7 +72656,7 @@ TEST(response_buffering_runtime,
             conn, sizeof(kIncomplete) - 1u, true, 0, sizeof(kIncomplete) - 1u);
         loop->dispatch_batch(&response, 1);
         if (expiry) {
-            conn.response_read_timer_last_progress_ns = monotonic_ns() - 6'000'000'000ull;
+            conn.response_read_timer_last_progress_ns = test_monotonic_ns_ago(6'000'000'000ull);
             const IoEvent timer =
                 inert_response_read_timer_event(conn.id, conn.response_read_timer_owner_generation);
             loop->dispatch_batch(&timer, 1);
@@ -73577,7 +73579,7 @@ TEST(response_read_deadline_get_304_metadata,
     const u32 old_episode = conn.upstream_episode;
     const u32 old_generation = conn.response_read_deadline_generation;
     const u32 timer_generation = conn.response_read_timer_owner_generation;
-    conn.response_read_timer_last_progress_ns = monotonic_ns() - 6'000'000'000ull;
+    conn.response_read_timer_last_progress_ns = test_monotonic_ns_ago(6'000'000'000ull);
     const IoEvent timer = inert_response_read_timer_event(id, timer_generation);
     loop->dispatch_batch(&timer, 1);
 
@@ -73765,7 +73767,7 @@ TEST(response_read_deadline_get_304_metadata,
             const u32 head = __atomic_load_n(loop->backend.sq_head, __ATOMIC_ACQUIRE);
             loop->backend.ring_fd = -1;
             __atomic_store_n(
-                loop->backend.sq_tail, head + loop->backend.sq_ring_entries, __ATOMIC_RELEASE);
+                loop->backend.sq_tail, wrap_seq<RingSeqTag>(head).next(loop->backend.sq_ring_entries).raw(), __ATOMIC_RELEASE);
         }
         loop->dispatch_batch(&response, 1);
         if (fault == Fault::SubmissionFailure) {
@@ -73915,7 +73917,7 @@ TEST(response_buffering_runtime,
         const u32 timer_generation = conn.response_read_timer_owner_generation;
         const u64 refreshed_origin = conn.response_read_timer_last_progress_ns;
         REQUIRE_NE(refreshed_origin, 0u);
-        if (due) conn.response_read_timer_last_progress_ns = monotonic_ns() - 6'000'000'000ull;
+        if (due) conn.response_read_timer_last_progress_ns = test_monotonic_ns_ago(6'000'000'000ull);
 
         const IoEvent target = inert_response_read_timer_event(conn.id, timer_generation);
         loop->dispatch_batch(&target, 1);
@@ -74011,7 +74013,7 @@ TEST(response_buffering_runtime,
         CHECK_EQ(conn.response_read_timer_phase, ResponseReadTimerPhase::Armed);
         CHECK(conn.response_read_timer_target_owned);
         CHECK_FALSE(conn.response_read_timer_cancel_owned);
-        CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), tail_before + 1u);
+        CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), wrap_seq<RingSeqTag>(tail_before).next().raw());
         CHECK_EQ(loop->backend.pending, pending_before + 1u);
         const io_uring_sqe& sqe =
             loop->backend.sq_entries[tail_before & *loop->backend.sq_ring_mask];
@@ -74574,7 +74576,7 @@ TEST(response_buffering_runtime, empty_provided_ring_rearms_without_losing_buffe
                     id, conn.upstream_episode, conn.recv_flight.generation());
                 cqe.res = -ENOBUFS;
                 cqe.flags = 0;
-                __atomic_store_n(backend.cq_tail, cq_tail + 1u, __ATOMIC_RELEASE);
+                __atomic_store_n(backend.cq_tail, wrap_seq<RingSeqTag>(cq_tail).next().raw(), __ATOMIC_RELEASE);
                 IoEvent harvested[2]{};
                 const u32 pending_ops = conn.pending_ops;
                 REQUIRE_EQ(backend.wait(harvested, 2, loop->conns, IoUringEventLoop::kMaxConns),
@@ -74761,7 +74763,7 @@ TEST(response_buffering_runtime,
         if (!body_submit) {
             const u32 head = __atomic_load_n(loop->backend.sq_head, __ATOMIC_ACQUIRE);
             __atomic_store_n(
-                loop->backend.sq_tail, head + loop->backend.sq_ring_entries, __ATOMIC_RELEASE);
+                loop->backend.sq_tail, wrap_seq<RingSeqTag>(head).next(loop->backend.sq_ring_entries).raw(), __ATOMIC_RELEASE);
         }
         loop->dispatch_batch(&response, 1);
         if (body_submit) {
@@ -74770,7 +74772,7 @@ TEST(response_buffering_runtime,
             IoEvent header = exact_response_deadline_send_event(loop, conn);
             const u32 head = __atomic_load_n(loop->backend.sq_head, __ATOMIC_ACQUIRE);
             __atomic_store_n(
-                loop->backend.sq_tail, head + loop->backend.sq_ring_entries, __ATOMIC_RELEASE);
+                loop->backend.sq_tail, wrap_seq<RingSeqTag>(head).next(loop->backend.sq_ring_entries).raw(), __ATOMIC_RELEASE);
             loop->dispatch_batch(&header, 1);
         }
         __atomic_store_n(loop->backend.sq_tail, old_tail, __ATOMIC_RELEASE);
@@ -75900,7 +75902,7 @@ TEST(response_buffering_runtime,
     prefix_cqe.res = sizeof(kPrefix) - 1u;
     prefix_cqe.flags = IORING_CQE_F_BUFFER | IORING_CQE_F_MORE |
                        (static_cast<u32>(prefix_buf_id) << IORING_CQE_BUFFER_SHIFT);
-    __atomic_store_n(backend.cq_tail, prefix_cq_tail + 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(backend.cq_tail, wrap_seq<RingSeqTag>(prefix_cq_tail).next().raw(), __ATOMIC_RELEASE);
     backend.pending = 0;
     IoEvent prefix_event{};
     REQUIRE_EQ(backend.wait(&prefix_event, 1, loop->conns, loop->connection_capacity), 1u);
@@ -75923,7 +75925,7 @@ TEST(response_buffering_runtime,
         conn.id, conn.upstream_episode, conn.recv_flight.generation());
     cqe.res = sizeof(kOverflow) - 1u;
     cqe.flags = IORING_CQE_F_BUFFER | (static_cast<u32>(buf_id) << IORING_CQE_BUFFER_SHIFT);
-    __atomic_store_n(backend.cq_tail, cq_tail + 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(backend.cq_tail, wrap_seq<RingSeqTag>(cq_tail).next().raw(), __ATOMIC_RELEASE);
     backend.pending = 0;
 
     IoEvent event{};
@@ -75958,7 +75960,7 @@ TEST(response_buffering_runtime,
     final_cqe.res = sizeof(kFinalBody) - 1u;
     final_cqe.flags =
         IORING_CQE_F_BUFFER | (static_cast<u32>(final_buf_id) << IORING_CQE_BUFFER_SHIFT);
-    __atomic_store_n(backend.cq_tail, final_cq_tail + 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(backend.cq_tail, wrap_seq<RingSeqTag>(final_cq_tail).next().raw(), __ATOMIC_RELEASE);
     backend.pending = 0;
     IoEvent final_event{};
     REQUIRE_EQ(backend.wait(&final_event, 1, loop->conns, loop->connection_capacity), 1u);
@@ -76043,7 +76045,7 @@ TEST(response_buffering_runtime, backend_wait_overflow_allocation_failure_is_ato
         conn.id, conn.upstream_episode, conn.recv_flight.generation());
     cqe.res = sizeof(kOverflow) - 1u;
     cqe.flags = IORING_CQE_F_BUFFER | (static_cast<u32>(buf_id) << IORING_CQE_BUFFER_SHIFT);
-    __atomic_store_n(loop->backend.cq_tail, cq_tail + 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(loop->backend.cq_tail, wrap_seq<RingSeqTag>(cq_tail).next().raw(), __ATOMIC_RELEASE);
     loop->backend.pending = 0;
     IoEvent event{};
     REQUIRE_EQ(loop->backend.wait(&event, 1, loop->conns, loop->connection_capacity), 1u);
@@ -76099,7 +76101,7 @@ TEST(response_buffering_runtime,
         cqe.user_data = IoUringBackend::encode_user_data(conn.id, IoEventType::Send, generation);
         cqe.res = static_cast<i32>(chunk_lengths[i]);
         cqe.flags = 0;
-        __atomic_store_n(backend.cq_tail, cq_tail + 1, __ATOMIC_RELEASE);
+        __atomic_store_n(backend.cq_tail, wrap_seq<RingSeqTag>(cq_tail).next().raw(), __ATOMIC_RELEASE);
 
         IoEvent events[4]{};
         const u32 count = backend.wait(events, 4, loop->conns, loop->connection_capacity);
@@ -76203,7 +76205,7 @@ TEST(response_buffering_runtime,
             IoUringBackend::encode_user_data(conn.id, IoEventType::Send, generation);
         partial_cqe.res = static_cast<i32>(header_len - 1u);
         partial_cqe.flags = 0;
-        __atomic_store_n(backend.cq_tail, cq_tail + 1u, __ATOMIC_RELEASE);
+        __atomic_store_n(backend.cq_tail, wrap_seq<RingSeqTag>(cq_tail).next().raw(), __ATOMIC_RELEASE);
         IoEvent events[2]{};
         CHECK_EQ(backend.wait(events, 2, loop->conns, loop->connection_capacity), 0u);
         CHECK_EQ(backend.send_state[conn.id].offset, header_len - 1u);
@@ -76228,7 +76230,7 @@ TEST(response_buffering_runtime,
             IoUringBackend::encode_user_data(conn.id, IoEventType::Send, generation);
         error_cqe.res = terminal_error;
         error_cqe.flags = 0;
-        __atomic_store_n(backend.cq_tail, cq_tail + 1u, __ATOMIC_RELEASE);
+        __atomic_store_n(backend.cq_tail, wrap_seq<RingSeqTag>(cq_tail).next().raw(), __ATOMIC_RELEASE);
         const u32 event_count = backend.wait(events, 2, loop->conns, loop->connection_capacity);
         REQUIRE_EQ(event_count, 1u);
         IoEvent failure = events[0];
@@ -76776,7 +76778,7 @@ TEST(response_read_deadline_get_positive_cl,
         if (mutation == Mutation::NonDue)
             conn.response_read_timer_last_progress_ns = monotonic_ns();
         else
-            conn.response_read_timer_last_progress_ns = monotonic_ns() - 6'000'000'000ull;
+            conn.response_read_timer_last_progress_ns = test_monotonic_ns_ago(6'000'000'000ull);
         const IoEvent timeout = inert_response_read_timer_event(conn.id, timer_generation);
         loop->dispatch_batch(&timeout, 1);
         if (mutation == Mutation::NonDue) {
@@ -76873,7 +76875,7 @@ TEST(response_read_deadline_get_positive_cl,
     CHECK_EQ(conn.upstream_recv_buf.len(), 0u);
     REQUIRE_EQ(conn.response_read_timer_phase, ResponseReadTimerPhase::Armed);
     const u32 timer_generation = conn.response_read_timer_owner_generation;
-    conn.response_read_timer_last_progress_ns = monotonic_ns() - 6'000'000'000ull;
+    conn.response_read_timer_last_progress_ns = test_monotonic_ns_ago(6'000'000'000ull);
 
     const IoEvent timeout = inert_response_read_timer_event(conn.id, timer_generation);
     loop->dispatch_batch(&timeout, 1);
@@ -76964,7 +76966,7 @@ TEST(response_read_deadline_get_positive_cl,
             const u32 head = __atomic_load_n(loop->backend.sq_head, __ATOMIC_ACQUIRE);
             loop->backend.ring_fd = -1;
             __atomic_store_n(
-                loop->backend.sq_tail, head + loop->backend.sq_ring_entries, __ATOMIC_RELEASE);
+                loop->backend.sq_tail, wrap_seq<RingSeqTag>(head).next(loop->backend.sq_ring_entries).raw(), __ATOMIC_RELEASE);
             conn.response_read_timer_last_progress_ns = monotonic_ns();
             const IoEvent early = inert_response_read_timer_event(conn.id, generation);
             loop->dispatch_batch(&early, 1);
@@ -77100,7 +77102,7 @@ TEST(response_read_deadline_get_positive_cl,
                 REQUIRE_EQ(conn.upstream_recv_buf.write(kExtra, extra_len), extra_len);
                 const IoEvent body = response_read_copy_event(
                     conn, extra_len, true, copy_begin, copy_begin + extra_len);
-                conn.response_read_timer_last_progress_ns = monotonic_ns() - 6'000'000'000ull;
+                conn.response_read_timer_last_progress_ns = test_monotonic_ns_ago(6'000'000'000ull);
                 const IoEvent timer =
                     inert_response_read_timer_event(conn.id, old_timer_generation);
                 const IoEvent events[2] = {timer_first ? timer : body, timer_first ? body : timer};
@@ -77111,7 +77113,7 @@ TEST(response_read_deadline_get_positive_cl,
                          complete ? 4u : 2u);
                 if (!complete) {
                     CHECK_GT(conn.response_read_timer_last_progress_ns,
-                             monotonic_ns() - 6'000'000'000ull);
+                             test_monotonic_ns_ago(6'000'000'000ull));
                     CHECK_EQ(conn.response_read_timer_phase, ResponseReadTimerPhase::Armed);
                     CHECK_EQ(conn.response_read_timer_owner_generation, old_timer_generation + 1u);
                     CHECK_NE(conn.response_read_deadline_post_commit_phase,
@@ -77468,7 +77470,7 @@ TEST(response_read_deadline_get_positive_cl,
         if (sq_full) {
             const u32 head = __atomic_load_n(loop->backend.sq_head, __ATOMIC_ACQUIRE);
             __atomic_store_n(
-                loop->backend.sq_tail, head + loop->backend.sq_ring_entries, __ATOMIC_RELEASE);
+                loop->backend.sq_tail, wrap_seq<RingSeqTag>(head).next(loop->backend.sq_ring_entries).raw(), __ATOMIC_RELEASE);
         }
         loop->dispatch_batch(&first_body, 1);
         if (sq_full) {
@@ -78173,7 +78175,7 @@ TEST(response_read_deadline_get_cl0, full_frame_send_errors_and_duplicates_do_no
         const u32 old_tail = __atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE);
         const u32 head = __atomic_load_n(loop->backend.sq_head, __ATOMIC_ACQUIRE);
         __atomic_store_n(
-            loop->backend.sq_tail, head + loop->backend.sq_ring_entries, __ATOMIC_RELEASE);
+            loop->backend.sq_tail, wrap_seq<RingSeqTag>(head).next(loop->backend.sq_ring_entries).raw(), __ATOMIC_RELEASE);
         loop->dispatch_batch(&response, 1);
         CHECK_EQ(loop->conns[id].fd, -1);
         CHECK_EQ(loop->backend.send_state[id].remaining, 0u);
@@ -78812,7 +78814,7 @@ TEST(iouring_final_response, full_submission_queue_writes_nothing_directly) {
     // No SQE is available for the completion: nothing may reach the wire.
     const u32 tail = __atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE);
     const u32 head = __atomic_load_n(loop->backend.sq_head, __ATOMIC_ACQUIRE);
-    __atomic_store_n(loop->backend.sq_tail, head + loop->backend.sq_ring_entries, __ATOMIC_RELEASE);
+    __atomic_store_n(loop->backend.sq_tail, wrap_seq<RingSeqTag>(head).next(loop->backend.sq_ring_entries).raw(), __ATOMIC_RELEASE);
     CHECK_FALSE(loop->backend.sq_has_room());
     CHECK_FALSE(loop->submit_send(*conn, conn->send_buf.data(), kLen));
     u8 probe[8];
@@ -78945,7 +78947,7 @@ TEST(iouring_retirement, provided_more_target_first_and_unowned_records_are_isol
     REQUIRE_FALSE(conn->upstream_retirement_cancel_retry);
     REQUIRE_EQ(conn->pending_ops, 2u);
     REQUIRE_EQ(loop->upstream_retirement_retry_count, 0u);
-    REQUIRE_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), sq_tail_before + 1u);
+    REQUIRE_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), wrap_seq<RingSeqTag>(sq_tail_before).next().raw());
     UpstreamEventToken cancel_token{};
     REQUIRE(decode_upstream_event_token(
         loop->backend.sq_entries[sq_tail_before & *loop->backend.sq_ring_mask].user_data,
@@ -78969,7 +78971,7 @@ TEST(iouring_retirement, provided_more_target_first_and_unowned_records_are_isol
     cqe.res = sizeof(kOldBytes) - 1;
     cqe.flags = IORING_CQE_F_BUFFER | IORING_CQE_F_MORE |
                 (static_cast<u32>(buf_id) << IORING_CQE_BUFFER_SHIFT);
-    __atomic_store_n(loop->backend.cq_tail, cq_tail + 1, __ATOMIC_RELEASE);
+    __atomic_store_n(loop->backend.cq_tail, wrap_seq<RingSeqTag>(cq_tail).next().raw(), __ATOMIC_RELEASE);
     // Keep the synthetic CQE isolated from the queued timer/cancel SQEs.
     loop->backend.pending = 0;
     IoEvent events[4]{};
@@ -79121,7 +79123,7 @@ TEST(iouring_retirement, cancel_submission_failure_retries_before_wait) {
     CHECK(conn->upstream_retirement_cancel_owned);
     CHECK_EQ(conn->pending_ops, 2u);
     CHECK_EQ(loop->upstream_retirement_retry_count, 0u);
-    CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), sq_tail_before + 1u);
+    CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), wrap_seq<RingSeqTag>(sq_tail_before).next().raw());
     UpstreamEventToken cancel_token{};
     REQUIRE(decode_upstream_event_token(
         loop->backend.sq_entries[sq_tail_before & *loop->backend.sq_ring_mask].user_data,
@@ -79489,7 +79491,7 @@ TEST(iouring_retirement, mixed_partial_cancel_failure_retries_or_collapses_exact
         // Send cancel is owned; the following Recv cancel becomes one retry bit.
         const u32 sq_head = __atomic_load_n(loop->backend.sq_head, __ATOMIC_ACQUIRE);
         __atomic_store_n(
-            loop->backend.sq_tail, sq_head + loop->backend.sq_ring_entries - 1u, __ATOMIC_RELEASE);
+            loop->backend.sq_tail, wrap_seq<RingSeqTag>(sq_head).next(loop->backend.sq_ring_entries).prev().raw(), __ATOMIC_RELEASE);
         loop->backend.pending = 0;
         const i32 ring_fd = loop->backend.ring_fd;
         loop->backend.ring_fd = -1;
@@ -79579,7 +79581,7 @@ TEST(iouring_retirement, retired_send_partial_cqe_cannot_mutate_or_resubmit) {
     cqe.user_data = encode_upstream_event_token({conn->id, IoEventType::UpstreamSend, kEpisode, 0});
     cqe.res = 1;
     cqe.flags = 0;
-    __atomic_store_n(loop->backend.cq_tail, cq_tail + 1, __ATOMIC_RELEASE);
+    __atomic_store_n(loop->backend.cq_tail, wrap_seq<RingSeqTag>(cq_tail).next().raw(), __ATOMIC_RELEASE);
     loop->backend.pending = 0;
     IoEvent event{};
     REQUIRE_EQ(loop->backend.wait(&event, 1, loop->conns, IoUringEventLoop::kMaxConns), 1u);
@@ -80091,7 +80093,7 @@ TEST(iouring_retirement, drained_latest_tombstone_replaces_twice_and_denies_olde
         old_recv_cqe.res = sizeof(kOldBytes) - 1;
         old_recv_cqe.flags = IORING_CQE_F_BUFFER | IORING_CQE_F_MORE |
                              (static_cast<u32>(kOldBufId) << IORING_CQE_BUFFER_SHIFT);
-        __atomic_store_n(loop->backend.cq_tail, cq_tail + 1, __ATOMIC_RELEASE);
+        __atomic_store_n(loop->backend.cq_tail, wrap_seq<RingSeqTag>(cq_tail).next().raw(), __ATOMIC_RELEASE);
         loop->backend.pending = 0;
         IoEvent harvested[2]{};
         REQUIRE_EQ(loop->backend.wait(harvested, 2, loop->conns, IoUringEventLoop::kMaxConns), 1u);
@@ -80117,7 +80119,7 @@ TEST(iouring_retirement, drained_latest_tombstone_replaces_twice_and_denies_olde
             encode_upstream_event_token({conn->id, IoEventType::UpstreamSend, kFirst, 0});
         old_send_cqe.res = 3;
         old_send_cqe.flags = 0;
-        __atomic_store_n(loop->backend.cq_tail, cq_tail + 1, __ATOMIC_RELEASE);
+        __atomic_store_n(loop->backend.cq_tail, wrap_seq<RingSeqTag>(cq_tail).next().raw(), __ATOMIC_RELEASE);
         loop->backend.pending = 0;
         REQUIRE_EQ(loop->backend.wait(harvested, 2, loop->conns, IoUringEventLoop::kMaxConns), 1u);
         CHECK_EQ(harvested[0].result, -ESTALE);
@@ -80600,7 +80602,7 @@ TEST(iouring_boundary, fragmented_terminal_recv_buffers_rearms_and_preserves_tim
     CHECK_EQ(conn->handler_gen, 0u);
     CHECK(conn->recv_armed);
     CHECK_EQ(conn->pending_ops, pending_before);  // old final retired, new recv owns one
-    CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), sq_tail_before + 1u);
+    CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), wrap_seq<RingSeqTag>(sq_tail_before).next().raw());
     CHECK_EQ(conn->timer_node.prev, timer_prev);
     CHECK_EQ(conn->timer_node.next, timer_next);
     CHECK_EQ(conn->timer_slot, timer_slot);
@@ -81021,7 +81023,7 @@ TEST(iouring_boundary, inactive_tombstone_routes_only_documented_current_success
     successor_cqe.res = sizeof(kSuccessorBytes) - 1;
     successor_cqe.flags =
         IORING_CQE_F_BUFFER | (static_cast<u32>(kSuccessorBufId) << IORING_CQE_BUFFER_SHIFT);
-    __atomic_store_n(loop->backend.cq_tail, successor_cq_tail + 1, __ATOMIC_RELEASE);
+    __atomic_store_n(loop->backend.cq_tail, wrap_seq<RingSeqTag>(successor_cq_tail).next().raw(), __ATOMIC_RELEASE);
     loop->backend.pending = 0;
     IoEvent successor_events[2]{};
     REQUIRE_EQ(loop->backend.wait(successor_events, 2, loop->conns, IoUringEventLoop::kMaxConns),
@@ -81095,7 +81097,7 @@ TEST(iouring_boundary, inactive_tombstone_routes_only_documented_current_success
     unowned_recv_cqe.res = sizeof(kUnownedRecvBytes) - 1;
     unowned_recv_cqe.flags = IORING_CQE_F_BUFFER | IORING_CQE_F_MORE |
                              (static_cast<u32>(kUnownedBufId) << IORING_CQE_BUFFER_SHIFT);
-    __atomic_store_n(loop->backend.cq_tail, unowned_cq_tail + 1, __ATOMIC_RELEASE);
+    __atomic_store_n(loop->backend.cq_tail, wrap_seq<RingSeqTag>(unowned_cq_tail).next().raw(), __ATOMIC_RELEASE);
     loop->backend.pending = 0;
     IoEvent unowned_events[2]{};
     REQUIRE_EQ(loop->backend.wait(unowned_events, 2, loop->conns, IoUringEventLoop::kMaxConns), 0u);
@@ -81120,7 +81122,7 @@ TEST(iouring_boundary, inactive_tombstone_routes_only_documented_current_success
         encode_upstream_event_token({conn->id, IoEventType::UpstreamSend, kCurrent, 0});
     unowned_send_cqe.res = 2;
     unowned_send_cqe.flags = 0;
-    __atomic_store_n(loop->backend.cq_tail, unowned_cq_tail + 1, __ATOMIC_RELEASE);
+    __atomic_store_n(loop->backend.cq_tail, wrap_seq<RingSeqTag>(unowned_cq_tail).next().raw(), __ATOMIC_RELEASE);
     loop->backend.pending = 0;
     REQUIRE_EQ(loop->backend.wait(unowned_events, 2, loop->conns, IoUringEventLoop::kMaxConns), 1u);
     CHECK_EQ(unowned_events[0].result, -ESTALE);
@@ -81147,7 +81149,7 @@ TEST(iouring_boundary, inactive_tombstone_routes_only_documented_current_success
     recv_cqe.res = sizeof(kForgedBytes) - 1;
     recv_cqe.flags = IORING_CQE_F_BUFFER | IORING_CQE_F_MORE |
                      (static_cast<u32>(kBufId) << IORING_CQE_BUFFER_SHIFT);
-    __atomic_store_n(loop->backend.cq_tail, cq_tail + 1, __ATOMIC_RELEASE);
+    __atomic_store_n(loop->backend.cq_tail, wrap_seq<RingSeqTag>(cq_tail).next().raw(), __ATOMIC_RELEASE);
     loop->backend.pending = 0;
     IoEvent harvested[2]{};
     REQUIRE_EQ(loop->backend.wait(harvested, 2, loop->conns, IoUringEventLoop::kMaxConns), 0u);
@@ -81170,7 +81172,7 @@ TEST(iouring_boundary, inactive_tombstone_routes_only_documented_current_success
         encode_upstream_event_token({conn->id, IoEventType::UpstreamSend, kCurrent, 99});
     send_cqe.res = 2;
     send_cqe.flags = 0;
-    __atomic_store_n(loop->backend.cq_tail, cq_tail + 1, __ATOMIC_RELEASE);
+    __atomic_store_n(loop->backend.cq_tail, wrap_seq<RingSeqTag>(cq_tail).next().raw(), __ATOMIC_RELEASE);
     loop->backend.pending = 0;
     REQUIRE_EQ(loop->backend.wait(harvested, 2, loop->conns, IoUringEventLoop::kMaxConns), 1u);
     CHECK_EQ(loop->backend.upstream_send_state[conn->id].offset, 0u);
@@ -81603,7 +81605,7 @@ TEST(iouring_retirement, production_paired_head_success_retires_before_old_preco
     cqe.res = sizeof(kOldBytes) - 1;
     cqe.flags = IORING_CQE_F_BUFFER | IORING_CQE_F_MORE |
                 (static_cast<u32>(kBufId) << IORING_CQE_BUFFER_SHIFT);
-    __atomic_store_n(loop->backend.cq_tail, cq_tail + 1, __ATOMIC_RELEASE);
+    __atomic_store_n(loop->backend.cq_tail, wrap_seq<RingSeqTag>(cq_tail).next().raw(), __ATOMIC_RELEASE);
     loop->backend.pending = 0;
     IoEvent events[2]{};
     REQUIRE_EQ(loop->backend.wait(events, 2, loop->conns, IoUringEventLoop::kMaxConns), 1u);
@@ -81667,7 +81669,7 @@ TEST(iouring_retirement, paired_head_timeout_closes_before_bytes_and_drains_live
     CHECK_EQ(closed.upstream_close_cancel_owned, kUpstreamOpRecv);
     CHECK_EQ(closed.pending_ops, 2u);
     CHECK_EQ(loop->pending_free_count, 1u);
-    CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), sq_tail_before + 1u);
+    CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), wrap_seq<RingSeqTag>(sq_tail_before).next().raw());
 
     loop->dispatch({id, -ECANCELED, 0, 0, IoEventType::UpstreamRecv, 0, 0, kEpisode});
     CHECK_EQ(closed.pending_ops, 1u);
@@ -81949,7 +81951,7 @@ struct UserspaceSendWaitFixture {
         cqe.user_data = IoUringBackend::encode_user_data(0, IoEventType::Send, generation);
         cqe.res = result;
         cqe.flags = flags;
-        __atomic_store_n(&cq_tail, tail + 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&cq_tail, wrap_seq<RingSeqTag>(tail).next().raw(), __ATOMIC_RELEASE);
         return true;
     }
 
@@ -82209,7 +82211,7 @@ TEST(iouring_episode, stale_partial_send_does_not_touch_reused_episode_state) {
         encode_upstream_event_token({kConnId, IoEventType::UpstreamSend, kOldEpisode, 0});
     cqe.res = 2;  // forced partial completion from the old episode
     cqe.flags = 0;
-    __atomic_store_n(backend.cq_tail, cq_tail + 1, __ATOMIC_RELEASE);
+    __atomic_store_n(backend.cq_tail, wrap_seq<RingSeqTag>(cq_tail).next().raw(), __ATOMIC_RELEASE);
 
     IoEvent events[8]{};
     const u32 count = backend.wait(events, 8, conns, 1);
@@ -82256,14 +82258,14 @@ TEST(iouring_episode, current_partial_send_resubmits_with_current_episode) {
     cqe.user_data = encode_upstream_event_token({kConnId, IoEventType::UpstreamSend, kEpisode, 0});
     cqe.res = 2;
     cqe.flags = 0;
-    __atomic_store_n(backend.cq_tail, cq_tail + 1, __ATOMIC_RELEASE);
+    __atomic_store_n(backend.cq_tail, wrap_seq<RingSeqTag>(cq_tail).next().raw(), __ATOMIC_RELEASE);
 
     IoEvent events[8]{};
     CHECK_EQ(backend.wait(events, 8, conns, 1), 0u);
     CHECK_EQ(backend.upstream_send_state[kConnId].offset, 2u);
     CHECK_EQ(backend.upstream_send_state[kConnId].remaining, static_cast<u32>(sizeof(payload) - 2));
     CHECK_EQ(backend.upstream_send_state[kConnId].upstream_episode, kEpisode);
-    CHECK_EQ(__atomic_load_n(backend.sq_tail, __ATOMIC_ACQUIRE), sq_tail_before + 1);
+    CHECK_EQ(__atomic_load_n(backend.sq_tail, __ATOMIC_ACQUIRE), wrap_seq<RingSeqTag>(sq_tail_before).next().raw());
     const u64 resubmitted = backend.sq_entries[sq_tail_before & *backend.sq_ring_mask].user_data;
     UpstreamEventToken decoded;
     REQUIRE(decode_upstream_event_token(resubmitted, &decoded));
@@ -82505,7 +82507,7 @@ TEST(iouring_episode, malformed_upstream_cqe_is_tagged_stale_and_returns_buffer)
         static_cast<u64>(static_cast<u8>(IoEventType::UpstreamRecv)) | (static_cast<u64>(0) << 8);
     cqe.res = 5;
     cqe.flags = IORING_CQE_F_BUFFER | (static_cast<u32>(buf_id) << IORING_CQE_BUFFER_SHIFT);
-    __atomic_store_n(backend.cq_tail, cq_tail + 1, __ATOMIC_RELEASE);
+    __atomic_store_n(backend.cq_tail, wrap_seq<RingSeqTag>(cq_tail).next().raw(), __ATOMIC_RELEASE);
 
     IoEvent events[8]{};
     const u32 count = backend.wait(events, 8, conns, 1);
@@ -91897,7 +91899,7 @@ TEST(response_read_deadline_fixed_upload_head_terminal_unreachable,
             CHECK_EQ(conn.upstream_fd, -1);
             CHECK(conn.upstream_abandoned);
             CHECK_EQ(loop->upstream_retirement_retry_count, 0u);
-            CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), sq_tail_before + 1u);
+            CHECK_EQ(__atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE), wrap_seq<RingSeqTag>(sq_tail_before).next().raw());
 
             const u32 pending_before_late = conn.pending_ops;
             const u32 response_len = conn.response_header_buf.len();
@@ -92911,7 +92913,7 @@ struct ScopedAcceptRearmLoop {
         cqe.user_data = IoUringBackend::encode_user_data(0, IoEventType::Accept);
         cqe.res = result;
         cqe.flags = flags;
-        __atomic_store_n(&cq_tail, tail + 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&cq_tail, wrap_seq<RingSeqTag>(tail).next().raw(), __ATOMIC_RELEASE);
     }
 
     void tick() {

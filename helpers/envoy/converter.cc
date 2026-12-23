@@ -1,5 +1,7 @@
 #include "rut/envoy/converter.h"
 
+#include "rut/common/checked_arithmetic.h"
+
 // Codex round-6 review (P1): only `LexedTokens::kMaxTokens` is used from this
 // header, to size this file's own conservative token-count estimate below
 // against the actual budget `rut`'s frontend lexer enforces. This is a
@@ -68,16 +70,15 @@ class Writer {
 public:
     explicit Writer(RutSource& output) : output_(output) {}
 
-    bool put_lit(const char* text, u32 len) {
-        if (len >= RutSource::kCapacity - output_.len) return false;
-        for (u32 i = 0; i < len; i++) output_.data[output_.len + i] = text[i];
-        output_.len += len;
+    bool put_lit(const char* text, size_t len) {
+        decltype(output_.len) end = 0;
+        if (add_overflow(output_.len, len, &end) || end >= RutSource::kCapacity) return false;
+        if (len != 0) __builtin_memcpy(output_.data + output_.len, text, len);
+        output_.len = end;
         return true;
     }
 
-    bool put_cstr(const char* text) {
-        return put_lit(text, static_cast<u32>(__builtin_strlen(text)));
-    }
+    bool put_cstr(const char* text) { return put_lit(text, __builtin_strlen(text)); }
 
     // Writes `text` into a RUT string literal body, escaping `\` and `"`.
     // Defense in depth only: `validate()` below now rejects both bytes in
@@ -89,8 +90,9 @@ public:
     // "make text literal-safe" helper, not one hand-tuned to its current
     // only caller's already-validated input.
     bool put_escaped(Str text) {
-        for (u32 i = 0; i < text.len; i++) {
-            const char c = text.ptr[i];
+        if (text.len == 0) return true;
+        for (const char *p = text.ptr, *end = p + text.len.value(); p != end; ++p) {
+            const char c = *p;
             if ((c == '"' || c == '\\') && !put_lit("\\", 1)) return false;
             if (!put_lit(&c, 1)) return false;
         }
@@ -99,45 +101,32 @@ public:
 
     bool put_u16(u16 value) {
         char digits[5];
-        u32 count = 0;
+        char* const end = digits + sizeof(digits);
+        char* cursor = end;
+        u32 remaining = value;
         do {
-            digits[count++] = static_cast<char>('0' + (value % 10));
-            value = static_cast<u16>(value / 10);
-        } while (value != 0);
-        if (count >= RutSource::kCapacity - output_.len) return false;
-        for (u32 i = 0; i < count; i++) output_.data[output_.len + i] = digits[count - i - 1];
-        output_.len += count;
-        return true;
+            *--cursor = (range_constant<'0'>() + bounded_remainder<10>(remaining)).to<char>();
+            remaining /= 10u;
+        } while (remaining != 0);
+        size_t length = 0;
+        return !add_overflow(end - cursor, 0, &length) && put_lit(cursor, length);
     }
 
     bool put_ipv4_host(u32 address) {
-        const u8 octets[4] = {
-            static_cast<u8>(address >> 24u),
-            static_cast<u8>(address >> 16u),
-            static_cast<u8>(address >> 8u),
-            static_cast<u8>(address),
+        const u8 octets[] = {
+            bounded_remainder<256>(address >> 24u).to<u8>(),
+            bounded_remainder<256>(address >> 16u).to<u8>(),
+            bounded_remainder<256>(address >> 8u).to<u8>(),
+            bounded_remainder<256>(address).to<u8>(),
         };
-        for (u32 i = 0; i < 4; i++) {
-            if (!put_u8(octets[i])) return false;
-            if (i != 3 && !put_lit(".", 1)) return false;
+        for (const u8* octet = octets; octet != octets + sizeof(octets); ++octet) {
+            if (octet != octets && !put_lit(".", 1)) return false;
+            if (!put_u16(*octet)) return false;
         }
         return true;
     }
 
 private:
-    bool put_u8(u8 value) {
-        char digits[3];
-        u32 count = 0;
-        do {
-            digits[count++] = static_cast<char>('0' + (value % 10));
-            value = static_cast<u8>(value / 10);
-        } while (value != 0);
-        if (count >= RutSource::kCapacity - output_.len) return false;
-        for (u32 i = 0; i < count; i++) output_.data[output_.len + i] = digits[count - i - 1];
-        output_.len += count;
-        return true;
-    }
-
     RutSource& output_;
 };
 
@@ -456,9 +445,7 @@ bool is_under(Str node, Str p) {
     if (node.eq(lit_str("/"))) return true;
     if (node.eq(p)) return true;
     if (p.len.value() <= node.len.value()) return false;
-    for (u32 i = 0; i < node.len.value(); i++) {
-        if (p.ptr[i] != node.ptr[i]) return false;
-    }
+    if (node.len != 0 && __builtin_memcmp(p.ptr, node.ptr, node.len.to_u64()) != 0) return false;
     return p.ptr[node.len.value()] == '/';
 }
 
@@ -645,7 +632,10 @@ FrontendResult<NodePlanResult> build_node_plan(
     }
     // Non-root: the last kept arm is always this node's own prefix arm (see
     // the algorithm comment, "Remainder"). Drop its condition.
-    result.arms[result.arms.len - 1].is_terminal = true;
+    u32 tail = 0;
+    if (sub_overflow(result.arms.len, 1u, &tail))
+        return unsupported(last_span, lit_str("missing terminal route arm"));
+    result.arms[tail].is_terminal = true;
     if (saw_own_exact) return result;  // the earlier exact arm already covers p == N
     // p == N has no Envoy route: same "no RUT form for a nested 404" problem
     // root hits below, PLUS `route exact` cannot stand in for it here either
@@ -661,6 +651,7 @@ FrontendResult<NodePlanResult> build_node_plan(
 }
 
 bool put_route_arms(Writer& w, const RouteArms& arms, u32 index, bool include_head_mode) {
+    if (index >= arms.len) return false;
     const RouteArm& arm = arms[index];
     if (arm.is_terminal) return put_forward_call(w, arm.cluster_index, include_head_mode);
     if (!w.put_cstr("    if req.pathOnly ")) return false;
@@ -668,7 +659,7 @@ bool put_route_arms(Writer& w, const RouteArms& arms, u32 index, bool include_he
     if (!w.put_escaped(arm.compare_text) || !w.put_cstr("\" {\n")) return false;
     if (!put_forward_call(w, arm.cluster_index, include_head_mode)) return false;
     if (!w.put_cstr("    } else {\n")) return false;
-    if (!put_route_arms(w, arms, index + 1u, include_head_mode)) return false;
+    if (!try_add_to(&index, 1u) || !put_route_arms(w, arms, index, include_head_mode)) return false;
     return w.put_cstr("    }\n");
 }
 
@@ -1072,8 +1063,9 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
         // drift apart.
         if (text.len > kMaxRouteMatchLen)
             return unsupported(match.span, lit_str("route match value exceeds 64 bytes"));
-        for (u32 c = 0; c < text.len; c++) {
-            const auto b = static_cast<unsigned char>(text.ptr[c]);
+        const char* const end = text.ptr + text.len.value();
+        for (const char* p = text.ptr; p != end; ++p) {
+            const auto b = static_cast<unsigned char>(*p);
             // `"` and `\` are additionally excluded here (beyond the parser's
             // own `route_match_byte_ok`, src/envoy/parser.cc): `put_escaped`
             // below inserts a `\` before either byte so the emitted RUT
@@ -1090,9 +1082,8 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
             // 4). The JSON-parsed path already can't carry these bytes --
             // `plain_string` rejects any escaped JSON string outright -- so
             // this only ever fires for a hand-built `Bootstrap` caller.
-            const bool byte_ok = b >= 0x21u && b <= 0x7eu && text.ptr[c] != '?' &&
-                                 text.ptr[c] != '#' && text.ptr[c] != '%' && text.ptr[c] != '"' &&
-                                 text.ptr[c] != '\\';
+            const bool byte_ok = b >= 0x21u && b <= 0x7eu && *p != '?' && *p != '#' && *p != '%' &&
+                                 *p != '"' && *p != '\\';
             if (!byte_ok)
                 return unsupported(match.span,
                                    lit_str("route match value must be printable ASCII excluding "
@@ -1138,8 +1129,8 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
             // then captures and forwards `/anything/x` where Envoy finds no
             // matching route at all. Reject rather than silently change the
             // match semantics.
-            for (u32 c = 0; c + 1u < text.len; c++) {
-                if (text.ptr[c] == '/' && text.ptr[c + 1u] == ':')
+            for (const char* p = text.ptr; p != end && p + 1 != end; ++p) {
+                if (*p == '/' && p[1] == ':')
                     return unsupported(
                         match.span,
                         lit_str("route match segments beginning with \":\" would become a RUT "
@@ -1159,8 +1150,8 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
             // "//" in any declared text) is the separate, broader
             // divergence already recorded as NOT_IMPLEMENTED in
             // docs/envoy-compatibility.md ("Path normalization").
-            for (u32 c = 0; c + 1u < text.len; c++) {
-                if (text.ptr[c] == '/' && text.ptr[c + 1u] == '/')
+            for (const char* p = text.ptr; p != end && p + 1 != end; ++p) {
+                if (*p == '/' && p[1] == '/')
                     return unsupported(
                         match.span,
                         lit_str("route match prefix contains \"//\", which Rut's route trie "
@@ -1416,50 +1407,34 @@ u32 estimate_conservative_token_count(Str text) {
     auto is_ident_continue = [&](char c) { return is_ident_start(c) || (c >= '0' && c <= '9'); };
     auto is_digit = [](char c) { return c >= '0' && c <= '9'; };
 
-    u32 count = 0;
-    u32 i = 0;
-    while (i < text.len) {
-        const char c = text.ptr[i];
-        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
-            i++;
+    // Every program also pays for the trailing EOF token.
+    u32 count = 1;
+    if (text.len == 0) return count;
+    const char* const end = text.ptr + text.len.value();
+    for (const char* p = text.ptr; p != end;) {
+        const char c = *p++;
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') continue;
+
+        // Comment text contributes no tokens.
+        if (c == '/' && p != end && *p == '/') {
+            ++p;
+            while (p != end && *p != '\n') ++p;
             continue;
         }
-        // The converter never emits a `//` line comment, but skip one the
-        // same way the real lexer does rather than mis-tokenizing it as
-        // punctuation, for the same never-under-count reason as above.
-        if (c == '/' && i + 1u < text.len && text.ptr[i + 1u] == '/') {
-            i += 2u;
-            while (i < text.len && text.ptr[i] != '\n') i++;
-            continue;
-        }
+        if (!try_add_to(&count, 1u)) return UINT32_MAX;
         if (c == '"') {
-            count++;
-            i++;
-            while (i < text.len && text.ptr[i] != '"') {
-                i += (text.ptr[i] == '\\' && i + 1u < text.len) ? 2u : 1u;
+            while (p != end && *p != '"') {
+                const bool escaped = *p++ == '\\';
+                if (escaped && p != end) ++p;
             }
-            if (i < text.len) i++;  // closing quote
-            continue;
+            if (p != end) ++p;
+        } else if (is_ident_start(c)) {
+            while (p != end && is_ident_continue(*p)) ++p;
+        } else if (is_digit(c)) {
+            while (p != end && is_digit(*p)) ++p;
         }
-        if (is_ident_start(c)) {
-            count++;
-            i++;
-            while (i < text.len && is_ident_continue(text.ptr[i])) i++;
-            continue;
-        }
-        if (is_digit(c)) {
-            count++;
-            i++;
-            while (i < text.len && is_digit(text.ptr[i])) i++;
-            continue;
-        }
-        count++;
-        i++;
     }
-    // `rut::lex` always appends one trailing EOF token to a successful
-    // result (`LexedTokens::kMaxTokens`'s own doc comment: "931 lexical
-    // tokens plus EOF"); every program pays this token regardless of shape.
-    return count + 1u;
+    return count;
 }
 
 // Shared by `lower_to_rut` and the test-only

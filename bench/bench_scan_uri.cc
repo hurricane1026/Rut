@@ -14,6 +14,7 @@
 
 #include "char_tables.h"  // kUriTable
 #include "runtime/simd/simd.h"
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include <chrono>
@@ -56,6 +57,11 @@ i64 scan_uri_scalar_ref(const u8* buf,
 // headers (so the SIMD loop has plenty of bytes after the SP — typical
 // of post-recv state where the buffer contains the full request).
 void make_buffer(u8* buf, i64 buf_size, i64 uri_len, bool with_qf) {
+    i64 start = 0;
+    i64 available = 0;
+    if (uri_len < 1 || add_overflow(uri_len, 1, &start) ||
+        sub_overflow(buf_size, start, &available) || available < 0)
+        RUT_TRAP("benchmark URI exceeds buffer capacity");
     // URI: '/' + rotating lowercase. Optionally insert '?' near the end
     // so canon_end detection has work to do.
     buf[0] = '/';
@@ -70,10 +76,8 @@ void make_buffer(u8* buf, i64 buf_size, i64 uri_len, bool with_qf) {
         " HTTP/1.1\r\nHost: bench.example.com\r\nUser-Agent: rut-bench/1.0\r\n"
         "Accept: */*\r\nAccept-Encoding: gzip, deflate\r\nConnection: keep-alive\r\n\r\n";
     const i64 kTailLen = sizeof(kTail) - 1;
-    const i64 kStart = uri_len + 1;
-    i64 copy = kTailLen;
-    if (kStart + copy > buf_size) copy = buf_size - kStart;
-    std::memcpy(buf + kStart, kTail, copy);
+    const i64 copy = available < kTailLen ? available : kTailLen;
+    std::memcpy(buf + start, kTail, copy);
 }
 
 template <typename Fn>

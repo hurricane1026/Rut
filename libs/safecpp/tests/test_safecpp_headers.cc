@@ -78,6 +78,14 @@ void test_checked_arithmetic_and_conversion() {
     EXPECT(!try_add_to(&total, INT64_MAX) && total == 12);
     EXPECT(try_subtract_from(&total, 2) && total == 10);
 
+    unsigned char result = 0;
+    EXPECT(try_unsigned_divide(1000u, 4u, &result) && result == 250);
+    EXPECT(!try_unsigned_divide(1000u, 0u, &result) && result == 250);
+    EXPECT(!try_unsigned_divide(1000u, 2u, &result) && result == 250);
+    EXPECT(try_unsigned_remainder(1000u, 17u, &result) && result == 14);
+    EXPECT(!try_unsigned_remainder(1000u, 0u, &result) && result == 14);
+    EXPECT(!try_unsigned_remainder(999u, 1000u, &result) && result == 14);
+
     i64 signed_val = 0;
     EXPECT(try_u64_to_i64(u64{42}, &signed_val) && signed_val == 42);
     EXPECT(!try_u64_to_i64(u64{1} << 63u, &signed_val));

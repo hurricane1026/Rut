@@ -1,5 +1,7 @@
 #include "rut/envoy/parser.h"
 
+#include "rut/common/checked_arithmetic.h"
+
 namespace rut::envoy {
 namespace {
 
@@ -312,28 +314,34 @@ private:
     }
 
     static bool parse_ipv4(Str text, u32* out) {
-        u32 pos = 0;
+        if (text.len < 7 || text.len > 15) return false;
+        const char* cursor = text.ptr;
+        const char* const end = cursor + text.len.value();
         u32 address = 0;
         for (u32 octet = 0; octet < 4u; octet++) {
-            const u32 start = pos;
+            const char* const start = cursor;
             u32 value = 0;
-            while (pos < text.len.value() && text.ptr[pos] >= '0' && text.ptr[pos] <= '9') {
-                if (pos - start == 3u) return false;
-                value = value * 10u + static_cast<u32>(text.ptr[pos] - '0');
-                if (value > 255u) return false;
-                pos++;
+            while (cursor != end && *cursor >= '0' && *cursor <= '9') {
+                if (cursor - start == 3 || !append_decimal_digit(*cursor, &value) || value > 255u)
+                    return false;
+                ++cursor;
             }
-            const u32 digits = pos - start;
-            if (digits == 0u || (digits > 1u && text.ptr[start] == '0')) return false;
+            if (cursor == start || (cursor != start + 1 && *start == '0')) return false;
             if (octet < 3u) {
-                if (pos >= text.len.value() || text.ptr[pos] != '.') return false;
-                pos++;
+                if (cursor == end || *cursor != '.') return false;
+                ++cursor;
             }
-            address = (address << 8u) | value;
+            if (mul_overflow(address, 256u, &address) || !try_add_to(&address, value)) return false;
         }
-        if (pos != text.len.value()) return false;
+        if (cursor != end) return false;
         *out = address;
         return true;
+    }
+
+    static bool append_decimal_digit(char digit, u32* value) {
+        u32 part = 0;
+        return !sub_overflow(digit, '0', &part) && !mul_overflow(*value, 10u, value) &&
+               try_add_to(value, part);
     }
 
     FrontendResult<bool> parse_duration(u32 node, Duration* out, bool allow_zero) {
@@ -341,43 +349,44 @@ private:
         if (!text) return core::make_unexpected(text.error());
         const Str s = text.value();
         const Span span = doc_.at(node).span;
-        if (s.len.value() < 2u || s.ptr[s.len.value() - 1u] != 's')
+        const auto format_error = [span] {
             return invalid(span, lit_str("duration must be decimal seconds with an s suffix"));
-        u32 pos = 0;
-        u64 seconds = 0;
-        const u32 int_start = pos;
-        while (pos < s.len.value() - 1u && s.ptr[pos] >= '0' && s.ptr[pos] <= '9') {
-            seconds = seconds * 10u + static_cast<u64>(s.ptr[pos] - '0');
-            if (seconds > 0xffffffffu / 1000u)
+        };
+        if (s.len < 2) return format_error();
+        const char* const suffix = s.ptr + s.len.value() - 1;
+        if (*suffix != 's') return format_error();
+        const char* cursor = s.ptr;
+        u32 seconds = 0;
+        while (cursor != suffix && *cursor >= '0' && *cursor <= '9') {
+            if (!append_decimal_digit(*cursor, &seconds) || seconds > UINT32_MAX / 1000u)
                 return unsupported(span, lit_str("duration is too large"));
-            pos++;
+            ++cursor;
         }
-        const u32 int_digits = pos - int_start;
-        if (int_digits == 0u || (int_digits > 1u && s.ptr[int_start] == '0'))
-            return invalid(span, lit_str("duration must be decimal seconds with an s suffix"));
+        if (cursor == s.ptr || (cursor != s.ptr + 1 && *s.ptr == '0')) return format_error();
         u32 millis = 0;
-        if (pos < s.len.value() - 1u && s.ptr[pos] == '.') {
-            pos++;
-            u32 frac_digits = 0;
+        if (cursor != suffix && *cursor == '.') {
+            ++cursor;
+            const char* const fraction_start = cursor;
             u32 scale = 100;
-            while (pos < s.len.value() - 1u && s.ptr[pos] >= '0' && s.ptr[pos] <= '9') {
-                if (frac_digits == 3u)
+            while (cursor != suffix && *cursor >= '0' && *cursor <= '9') {
+                if (scale == 0)
                     return unsupported(
                         span, lit_str("durations finer than milliseconds are unsupported"));
-                millis += static_cast<u32>(s.ptr[pos] - '0') * scale;
+                u32 part = 0;
+                if (sub_overflow(*cursor, '0', &part) || mul_overflow(part, scale, &part) ||
+                    !try_add_to(&millis, part))
+                    return unsupported(span, lit_str("duration is too large"));
                 scale /= 10u;
-                frac_digits++;
-                pos++;
+                ++cursor;
             }
-            if (frac_digits == 0u)
-                return invalid(span, lit_str("duration must be decimal seconds with an s suffix"));
+            if (cursor == fraction_start) return format_error();
         }
-        if (pos != s.len.value() - 1u)
-            return invalid(span, lit_str("duration must be decimal seconds with an s suffix"));
-        const u64 total = seconds * 1000u + millis;
+        if (cursor != suffix) return format_error();
+        u32 total = 0;
+        if (mul_overflow(seconds, 1000u, &total) || !try_add_to(&total, millis))
+            return unsupported(span, lit_str("duration is too large"));
         if (!allow_zero && total == 0u) return invalid(span, lit_str("duration must be positive"));
-        if (total > 0xffffffffu) return unsupported(span, lit_str("duration is too large"));
-        out->milliseconds = static_cast<u32>(total);
+        out->milliseconds = total;
         out->text = s;
         out->span = span;
         return true;
@@ -813,8 +822,9 @@ private:
     FrontendResult<bool> validate_route_match_bytes(Str text, Span span) {
         if (text.len.value() > kMaxRouteMatchLen)
             return unsupported(span, lit_str("route match value exceeds 64 bytes"));
-        for (u32 i = 0; i < text.len.value(); i++) {
-            if (!route_match_byte_ok(text.ptr[i]))
+        if (text.len == 0) return true;
+        for (const char *p = text.ptr, *end = p + text.len.value(); p != end; ++p) {
+            if (!route_match_byte_ok(*p))
                 return unsupported(
                     span,
                     lit_str("route match value must be printable ASCII excluding ?, #, and %"));

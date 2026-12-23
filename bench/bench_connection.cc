@@ -44,19 +44,20 @@ static u64 rss_bytes() {
     char buf[128];
     ssize_t n = read(fd, buf, sizeof(buf) - 1);
     close(fd);
-    if (n <= 0) return 0;
-    buf[n] = '\0';
+    range_int<1, sizeof(buf)> length;
+    if (!length.try_set(n)) return 0;
+    length.at(buf) = '\0';
     // statm format: "size resident shared text lib data dt"
     // Skip first field (vsize), read second (resident).
-    u32 i = 0;
-    while (buf[i] && buf[i] != ' ') i++;
-    while (buf[i] == ' ') i++;
+    const char* cursor = buf;
+    while (*cursor && *cursor != ' ') ++cursor;
+    while (*cursor == ' ') ++cursor;
     u64 pages = 0;
-    while (buf[i] >= '0' && buf[i] <= '9') {
-        const auto digit = bounded_remainder<16>(byte_value(buf[i]));
+    while (*cursor >= '0' && *cursor <= '9') {
+        const auto digit = bounded_remainder<16>(byte_value(*cursor));
         if (mul_overflow(pages, 10, &pages) || add_overflow(pages, digit.to_u64(), &pages))
             return 0;
-        i++;
+        ++cursor;
     }
     const long page_size = sysconf(_SC_PAGESIZE);
     u64 bytes;
@@ -101,13 +102,10 @@ int main() {
     b.warmup(1000);
     b.run("alloc_1000_free_1000", [&] {
         Connection* ptrs[1000];
-        u32 n = 0;
-        for (u32 i = 0; i < 1000; i++) {
-            ptrs[i] = loop->alloc_conn();
-            if (ptrs[i]) n++;
-        }
-        for (u32 i = 0; i < n; i++) loop->free_conn(*ptrs[i]);
-        do_not_optimize(&n);
+        for (Connection*& connection : ptrs) connection = loop->alloc_conn();
+        for (Connection* connection : ptrs)
+            if (connection) loop->free_conn(*connection);
+        do_not_optimize(ptrs);
     });
 
     // Memory footprint: allocate N connections, measure RSS
@@ -116,22 +114,27 @@ int main() {
     constexpr u32 kAllocCount = 10000;
     Connection* conns[kAllocCount];
     u32 alloc_count = 0;
-    for (u32 i = 0; i < kAllocCount; i++) {
-        conns[i] = loop->alloc_conn();
-        if (conns[i]) {
+    for (Connection*& connection : conns) {
+        connection = loop->alloc_conn();
+        if (connection) {
             // Touch the buffers to force page faults
-            if (conns[i]->recv_buf.write_avail() > 0) {
-                conns[i]->recv_buf.write_ptr()[0] = 0;
-                conns[i]->recv_buf.commit(1);
+            if (connection->recv_buf.write_avail() > 0) {
+                connection->recv_buf.write_ptr()[0] = 0;
+                connection->recv_buf.commit(1);
             }
-            if (conns[i]->send_buf.write_avail() > 0) {
-                conns[i]->send_buf.write_ptr()[0] = 0;
-                conns[i]->send_buf.commit(1);
+            if (connection->send_buf.write_avail() > 0) {
+                connection->send_buf.write_ptr()[0] = 0;
+                connection->send_buf.commit(1);
             }
-            alloc_count++;
+            if (!try_add_to(&alloc_count, 1u)) RUT_TRAP("connection count overflow");
         }
     }
-    u64 rss_after = rss_bytes();
+    const u64 rss_after = rss_bytes();
+    const bool decreased = rss_after < rss_before;
+    u64 rss_delta = 0;
+    if (sub_overflow(
+            decreased ? rss_before : rss_after, decreased ? rss_after : rss_before, &rss_delta))
+        RUT_TRAP("RSS delta exceeds its storage");
 
     out("  Allocated: ");
     out_u64(alloc_count);
@@ -143,17 +146,21 @@ int main() {
     out_u64_comma(rss_after / 1024);
     out(" KB\n");
     out("  RSS delta:  ");
-    out_u64_comma((rss_after - rss_before) / 1024);
+    if (decreased) out("-");
+    out_u64_comma(rss_delta / 1024);
     out(" KB\n");
     out("  Per-conn:   ");
-    if (alloc_count > 0) {
-        out_u64((rss_after - rss_before) / alloc_count);
+    u64 per_conn = 0;
+    if (safecpp::try_unsigned_divide(rss_delta, alloc_count, &per_conn)) {
+        if (decreased) out("-");
+        out_u64(per_conn);
     } else {
         out("N/A");
     }
     out(" bytes\n");
 
-    for (u32 i = 0; i < alloc_count; i++) loop->free_conn(*conns[i]);
+    for (Connection* connection : conns)
+        if (connection) loop->free_conn(*connection);
 
     loop->~NullLoop();
     munmap(mem, sizeof(NullLoop));

@@ -1,6 +1,8 @@
 #include "../testing/forked_control_tree.h"
 #include "downstream_publication_gate.h"
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/mapped_unique.h"
+#include "rut/common/trap.h"
 #include "rut/compiler/analyze.h"
 #include "rut/compiler/lexer.h"
 #include "rut/compiler/mir_build.h"
@@ -61,6 +63,24 @@ static bool read_request_length_access_file(const std::string& path,
                                             std::string& error);
 
 namespace {
+
+// Each test side uses adjacent frontend and backend port slots.
+static size_t paired_port_index(size_t side, size_t slot = 0) {
+    size_t index = 0;
+    if (rut::mul_overflow(side, 2u, &index) || !rut::try_add_to(&index, slot))
+        RUT_TRAP("test port index overflow");
+    return index;
+}
+
+static size_t fixture_position(size_t index) {
+    if (!rut::try_add_to(&index, 1u)) RUT_TRAP("test fixture position overflow");
+    return index;
+}
+
+static bool header_end_matches_size(size_t header_end, size_t request_size) {
+    size_t expected_end = 0;
+    return !rut::sub_overflow(request_size, 4u, &expected_end) && header_end == expected_end;
+}
 
 static constexpr const char* kNginxImage = RUT_PINNED_NGINX_IMAGE;
 static constexpr char kRequest[] =
@@ -11311,7 +11331,7 @@ static void dump_api_non_root_proxy_uri_oracle_observation(
         dump_wire(label, observation.wires[i]);
     }
     for (size_t i = 0; i < observation.forward_history.size(); i++) {
-        const std::string label = "api /v1/ oracle upstream " + std::to_string(i + 1u);
+        const std::string label = "api /v1/ oracle upstream " + std::to_string(fixture_position(i));
         dump_wire(label.c_str(), observation.forward_history[i]);
     }
 }
@@ -11333,7 +11353,8 @@ static void dump_service_root_proxy_uri_oracle_observation(
         dump_wire(label, observation.wires[i]);
     }
     for (size_t i = 0; i < observation.forward_history.size(); i++) {
-        const std::string label = "service / oracle upstream " + std::to_string(i + 1u);
+        const std::string label =
+            "service / oracle upstream " + std::to_string(fixture_position(i));
         dump_wire(label.c_str(), observation.forward_history[i]);
     }
 }
@@ -11383,7 +11404,8 @@ static bool run_pinned_clean_proxy_uri_oracle(u16 frontend_port,
             request.find("\r\nTE:") != std::string::npos ||
             request.find("\r\nExpect:") != std::string::npos ||
             request.find("\r\nUpgrade:") != std::string::npos || header_end == std::string::npos ||
-            header_end + 4u != request.size() || request.rfind("\r\n\r\n") != header_end) {
+            !header_end_matches_size(header_end, request.size()) ||
+            request.rfind("\r\n\r\n") != header_end) {
             error = std::string(profile.issue) +
                     " oracle vector escaped the fresh bodyless GET domain: " + target;
             return false;
@@ -11840,8 +11862,8 @@ static bool run_wildcard_service_no_uri_self_checks(std::string& error) {
         observation.access_path = observation.log_path;
         observation.process_identity = "rut-nginx-357-process-" + std::to_string(side);
         observation.access_scope = "rut-nginx-357-access-" + std::to_string(side);
-        observation.frontend_port = kPorts[side * 2u];
-        observation.backend_port = kPorts[side * 2u + 1u];
+        observation.frontend_port = kPorts[paired_port_index(side)];
+        observation.backend_port = kPorts[paired_port_index(side, 1u)];
         observation.config = make_pinned_clean_proxy_uri_config(observation.frontend_port,
                                                                 observation.backend_port,
                                                                 observation.access_scope,
@@ -12074,7 +12096,7 @@ static void dump_bounded_exact_local_path_oracle_observation(
         dump_wire(label, observation.wires[i]);
     }
     for (size_t i = 0; i < observation.forward_history.size(); i++) {
-        const std::string label = "healthz oracle upstream " + std::to_string(i + 1u);
+        const std::string label = "healthz oracle upstream " + std::to_string(fixture_position(i));
         dump_wire(label.c_str(), observation.forward_history[i]);
     }
 }
@@ -12114,7 +12136,8 @@ static bool capture_pinned_bounded_exact_local_path_order(
             request.find("\r\nTE:") != std::string::npos ||
             request.find("\r\nExpect:") != std::string::npos ||
             request.find("\r\nUpgrade:") != std::string::npos || header_end == std::string::npos ||
-            header_end + 4u != request.size() || request.rfind("\r\n\r\n") != header_end) {
+            !header_end_matches_size(header_end, request.size()) ||
+            request.rfind("\r\n\r\n") != header_end) {
             error = std::string(no_content_return204 ? "#328" : "#318") +
                     " oracle vector escaped the fresh bodyless GET domain: " + target;
             return false;
@@ -12466,7 +12489,7 @@ static bool run_pinned_bounded_exact_local_path_oracle(
         std::vector<char> root_wire = root_first.wires[i];
         if (!normalize_date(exact_wire) || !normalize_date(root_wire) || exact_wire != root_wire) {
             error = "#318 location declaration order changed normalized vector " +
-                    std::to_string(i + 1u);
+                    std::to_string(fixture_position(i));
             return false;
         }
     }
@@ -13419,7 +13442,7 @@ static void dump_exact_local_return204_oracle_observation(
     dump_wire("#324 GET /static return 204 oracle", observation.local_wire);
     dump_wire("#324 GET /fallback?q=1 client response", observation.fallback_wire);
     for (size_t i = 0; i < observation.fallback_history.size(); i++) {
-        const std::string label = "#324 fallback upstream " + std::to_string(i + 1u);
+        const std::string label = "#324 fallback upstream " + std::to_string(fixture_position(i));
         dump_wire(label.c_str(), observation.fallback_history[i]);
     }
 }
@@ -14868,7 +14891,8 @@ static bool parse_bounded_no_content_rut_access_log(const std::string& contents,
             (i < 2u && fields[8] != "s=0") ||
             (i >= 2u && (fields[8] != "nginx_upstream" || !exact_log_duration(fields[9]) ||
                          fields[10] != "s=0"))) {
-            error = "converter-generated #328 access record " + std::to_string(i + 1u) +
+            error = "converter-generated #328 access record " +
+                    std::to_string(fixture_position(i)) +
                     " lost target/order/status/size/outcome: " + records[i];
             return false;
         }
@@ -15465,9 +15489,8 @@ static bool run_bounded_no_content_four_way_self_checks(std::string& error) {
         values[side].forward_sends = 3u;
         for (const char* target : {"/healthz/", "/health", "/"}) {
             const std::string request =
-                std::string("GET ") + target +
-                " HTTP/1.1\r\nHost: 127.0.0.1:" + std::to_string(ports[side * 2u + 1u]) +
-                "\r\n\r\n";
+                std::string("GET ") + target + " HTTP/1.1\r\nHost: 127.0.0.1:" +
+                std::to_string(ports[paired_port_index(side, 1u)]) + "\r\n\r\n";
             values[side].forward_history.emplace_back(request.begin(), request.end());
         }
     }
@@ -15664,7 +15687,7 @@ static bool run_converter_bounded_no_content_path_differential(const std::string
                                       access_contents,
                                       error) ||
             !parse_bounded_no_content_path_access_log(
-                access_contents, prefix, ports[side * 2u + 1u], error))
+                access_contents, prefix, ports[paired_port_index(side, 1u)], error))
             return false;
         for (u32& access : observations[side].access_records) access = 1u;
     }
@@ -15727,7 +15750,7 @@ static void dump_normalized_exact_trailing_slash_oracle_observation(
         dump_wire(label, observation.wires[i]);
     }
     for (size_t i = 0; i < observation.forward_history.size(); i++) {
-        const std::string label = "#320 oracle upstream " + std::to_string(i + 1u);
+        const std::string label = "#320 oracle upstream " + std::to_string(fixture_position(i));
         dump_wire(label.c_str(), observation.forward_history[i]);
     }
 }
@@ -15787,7 +15810,8 @@ static bool capture_pinned_normalized_exact_trailing_slash_order(
             request.find("\r\nTE:") != std::string::npos ||
             request.find("\r\nExpect:") != std::string::npos ||
             request.find("\r\nUpgrade:") != std::string::npos || header_end == std::string::npos ||
-            header_end + 4u != request.size() || request.rfind("\r\n\r\n") != header_end) {
+            !header_end_matches_size(header_end, request.size()) ||
+            request.rfind("\r\n\r\n") != header_end) {
             error = std::string(issue) +
                     " oracle vector escaped the fresh bodyless GET domain: " + target;
             return false;
@@ -16189,7 +16213,7 @@ static bool run_pinned_normalized_exact_trailing_slash_oracle(
         std::vector<char> root_wire(root_first.wires[i].begin(), root_first.wires[i].end());
         if (!normalize_date(exact_wire) || !normalize_date(root_wire) || exact_wire != root_wire) {
             error = "#320 location declaration order changed normalized vector " +
-                    std::to_string(i + 1u);
+                    std::to_string(fixture_position(i));
             return false;
         }
     }
@@ -16234,7 +16258,7 @@ static void dump_trailing_no_content_oracle_observation(
     for (size_t i = 0u; i < observation.wires.size(); i++)
         dump_wire(i < 5u ? kLabels[i] : "#329 extra vector", observation.wires[i]);
     for (size_t i = 0u; i < observation.forward_history.size(); i++) {
-        const std::string label = "#329 fallback " + std::to_string(i + 1u);
+        const std::string label = "#329 fallback " + std::to_string(fixture_position(i));
         dump_wire(label.c_str(), observation.forward_history[i]);
     }
 }
@@ -16505,8 +16529,8 @@ static bool validate_trailing_no_content_pair(
         std::vector<char> left = exact_first.wires[i];
         std::vector<char> right = root_first.wires[i];
         if (!normalize_date(left) || !normalize_date(right) || left != right) {
-            error =
-                "#329 declaration order changed Date-normalized vector " + std::to_string(i + 1u);
+            error = "#329 declaration order changed Date-normalized vector " +
+                    std::to_string(fixture_position(i));
             return false;
         }
     }
@@ -17609,8 +17633,8 @@ static bool validate_bodyful_normalized_exact_pair(
         std::vector<char> left = observations[0].wires[i];
         std::vector<char> right = observations[1].wires[i];
         if (!normalize_date(left) || !normalize_date(right) || left != right) {
-            error =
-                "#331 declaration order changed Date-normalized vector " + std::to_string(i + 1u);
+            error = "#331 declaration order changed Date-normalized vector " +
+                    std::to_string(fixture_position(i));
             return false;
         }
     }
@@ -18209,7 +18233,8 @@ static bool parse_trailing_slash_no_content_rut_access_log(const std::string& co
             (i < 3u && fields[8] != "s=0") ||
             (i >= 3u && (fields[8] != "nginx_upstream" || !exact_log_duration(fields[9]) ||
                          fields[10] != "s=0"))) {
-            error = "converter-generated #329 Stage 2 access record " + std::to_string(i + 1u) +
+            error = "converter-generated #329 Stage 2 access record " +
+                    std::to_string(fixture_position(i)) +
                     " lost target/order/status/size/outcome: " + records[i];
             return false;
         }
@@ -18829,9 +18854,8 @@ static bool run_trailing_slash_no_content_four_way_self_checks(std::string& erro
         values[side].forward_sends = 2u;
         for (const char* target : {"/healthz", "/"}) {
             const std::string request =
-                std::string("GET ") + target +
-                " HTTP/1.1\r\nHost: 127.0.0.1:" + std::to_string(ports[side * 2u + 1u]) +
-                "\r\n\r\n";
+                std::string("GET ") + target + " HTTP/1.1\r\nHost: 127.0.0.1:" +
+                std::to_string(ports[paired_port_index(side, 1u)]) + "\r\n\r\n";
             values[side].forward_history.emplace_back(request.begin(), request.end());
         }
     }
@@ -19038,7 +19062,7 @@ static bool run_converter_trailing_slash_no_content_differential(
                                       access_contents,
                                       error) ||
             !parse_trailing_no_content_access_log(
-                access_contents, prefix, ports[side * 2u + 1u], error))
+                access_contents, prefix, ports[paired_port_index(side, 1u)], error))
             return false;
         for (u32& access : observations[side].access_records) access = 1u;
     }
@@ -19131,7 +19155,8 @@ static bool parse_max_boundary_rut_access_log(const std::string& contents,
             (i < 3u && fields[8] != "s=0") ||
             (i >= 3u && (fields[8] != "nginx_upstream" || !exact_log_duration(fields[9]) ||
                          fields[10] != "s=0"))) {
-            error = "converter-generated #330 Stage 4 access record " + std::to_string(i + 1u) +
+            error = "converter-generated #330 Stage 4 access record " +
+                    std::to_string(fixture_position(i)) +
                     " lost raw target/order/status/size/upstream outcome: " + records[i];
             return false;
         }
@@ -19655,7 +19680,8 @@ static bool validate_max_boundary_four_way(const MaxBoundaryNoContentObservation
     std::vector<std::string> resources;
     resources.reserve(20u);
     for (size_t side = 0u; side < 4u; side++) {
-        if (!validate_max_boundary_observation(observations[side], ports[side * 2u + 1u], error))
+        if (!validate_max_boundary_observation(
+                observations[side], ports[paired_port_index(side, 1u)], error))
             return false;
         total_wires += observations[side].wires.size();
         for (u32 count : observations[side].access_records) total_access += count;
@@ -20002,7 +20028,7 @@ static bool capture_pinned_exact_local_body_space_order_with_spec(
         request.find("\r\nTE:") != std::string::npos ||
         request.find("\r\nExpect:") != std::string::npos ||
         request.find("\r\nUpgrade:") != std::string::npos || header_end == std::string::npos ||
-        header_end + 4u != request.size()) {
+        !header_end_matches_size(header_end, request.size())) {
         error = issue +
                 " oracle request escaped the one fresh bodyless origin-form explicit-close "
                 "H1.1 GET domain";
@@ -20670,7 +20696,8 @@ static bool parse_bodyful_normalized_rut_access_log(
             (local && fields[8] != "s=0") ||
             (!local && (fields[8] != "nginx_upstream" || !exact_log_duration(fields[9]) ||
                         fields[10] != "s=0"))) {
-            error = "converter-generated #331 Stage 3 access record " + std::to_string(i + 1u) +
+            error = "converter-generated #331 Stage 3 access record " +
+                    std::to_string(fixture_position(i)) +
                     " lost raw target/order/status/size/upstream outcome: " + records[i];
             return false;
         }
@@ -21360,7 +21387,7 @@ static bool validate_bodyful_normalized_four_way(
     for (size_t side = 0u; side < 4u; side++) {
         if (observations[side].order != kOrders[side] ||
             !validate_bodyful_normalized_exact_observation(
-                observations[side], ports[side * 2u + 1u], error))
+                observations[side], ports[paired_port_index(side, 1u)], error))
             return false;
         total_wires += observations[side].wires.size();
         for (u32 count : observations[side].access_records) total_access += count;
@@ -21753,7 +21780,7 @@ static bool capture_generated_exact_local_body_space_order(
         request.find("\r\nTE:") != std::string::npos ||
         request.find("\r\nExpect:") != std::string::npos ||
         request.find("\r\nUpgrade:") != std::string::npos || header_end == std::string::npos ||
-        header_end + 4u != request.size()) {
+        !header_end_matches_size(header_end, request.size())) {
         error = "generated-RUT #321 request escaped the oracle's fresh bodyless explicit-close GET";
         return false;
     }
@@ -22169,7 +22196,7 @@ static bool capture_generated_exact_local_body_multiple_space_order(
         request.find("\r\nTE:") != std::string::npos ||
         request.find("\r\nExpect:") != std::string::npos ||
         request.find("\r\nUpgrade:") != std::string::npos || header_end == std::string::npos ||
-        header_end + 4u != request.size()) {
+        !header_end_matches_size(header_end, request.size())) {
         error = "generated-RUT #322 request escaped the fresh bodyless explicit-close GET";
         return false;
     }
@@ -22413,15 +22440,16 @@ static bool run_converter_exact_local_body_multiple_space_differential(
     std::string generated_sources[4];
     for (size_t i = 0; i < 4; i++) {
         const size_t side = i + 4u;
-        if (!capture_generated_exact_local_body_multiple_space_order(ports[side * 2u],
-                                                                     ports[side * 2u + 1u],
-                                                                     temps[side],
-                                                                     rut_path,
-                                                                     specs[i],
-                                                                     exact_first[i],
-                                                                     observations[side],
-                                                                     generated_sources[i],
-                                                                     error)) {
+        if (!capture_generated_exact_local_body_multiple_space_order(
+                ports[paired_port_index(side)],
+                ports[paired_port_index(side, 1u)],
+                temps[side],
+                rut_path,
+                specs[i],
+                exact_first[i],
+                observations[side],
+                generated_sources[i],
+                error)) {
             dump_log(temps[side].source, "#322 differential destroyed generated RUT source");
             dump_log(temps[side].rut_log, "#322 differential generated RUT log");
             dump_log(temps[side].rut_access_log, "#322 differential generated RUT access log");
@@ -22442,10 +22470,11 @@ static bool run_converter_exact_local_body_multiple_space_differential(
     for (size_t i = 0; i < 4; i++) {
         canonical[i] = generated_sources[i];
         const size_t side = i + 4u;
-        if (!replace_once(
-                canonical[i], "listen :" + std::to_string(ports[side * 2u]), "listen :FRONTEND") ||
+        if (!replace_once(canonical[i],
+                          "listen :" + std::to_string(ports[paired_port_index(side)]),
+                          "listen :FRONTEND") ||
             !replace_once(canonical[i],
-                          "127.0.0.1:" + std::to_string(ports[side * 2u + 1u]),
+                          "127.0.0.1:" + std::to_string(ports[paired_port_index(side, 1u)]),
                           "127.0.0.1:BACKEND")) {
             error = "#322 port normalization was not exact and unique in generated source";
             return false;
@@ -22604,7 +22633,8 @@ static bool capture_generated_bounded_exact_local_path_order(
             request.find("\r\nTE:") != std::string::npos ||
             request.find("\r\nExpect:") != std::string::npos ||
             request.find("\r\nUpgrade:") != std::string::npos || header_end == std::string::npos ||
-            header_end + 4u != request.size() || request.rfind("\r\n\r\n") != header_end) {
+            !header_end_matches_size(header_end, request.size()) ||
+            request.rfind("\r\n\r\n") != header_end) {
             error =
                 std::string("generated-RUT #318 vector escaped the fresh bodyless GET domain: ") +
                 target;
@@ -22865,7 +22895,7 @@ static bool run_converter_bounded_exact_local_path_differential(
             nginx_exact_wire != rut_root_wire || nginx_exact_first.access_records[i] != 1 ||
             nginx_root_first.access_records[i] != 1) {
             error = "#318 four-way Date-normalized wire/access mismatch at vector " +
-                    std::to_string(i + 1u);
+                    std::to_string(fixture_position(i));
             return false;
         }
     }
@@ -23358,7 +23388,7 @@ static bool run_converter_api_non_root_proxy_uri_differential(
         if (!normalize_date(nginx_normalized) || !normalize_date(rut_normalized) ||
             nginx_normalized != rut_normalized) {
             error = "#316 pinned-nginx and converter-generated RUT wire mismatch at vector " +
-                    std::to_string(i + 1u);
+                    std::to_string(fixture_position(i));
             return false;
         }
     }
@@ -23478,7 +23508,7 @@ static bool run_converter_service_root_proxy_uri_differential(
         if (!normalize_date(nginx_normalized) || !normalize_date(rut_normalized) ||
             nginx_normalized != rut_normalized) {
             error = "#317 pinned-nginx and converter-generated RUT wire mismatch at vector " +
-                    std::to_string(i + 1u);
+                    std::to_string(fixture_position(i));
             return false;
         }
     }
@@ -24039,8 +24069,8 @@ static bool validate_wildcard_service_no_uri_four_way(
     u16 ports[8]{};
     const std::string* resources[4][6]{};
     for (size_t side = 0u; side < 4u; side++) {
-        ports[side * 2u] = observations[side].frontend_port;
-        ports[side * 2u + 1u] = observations[side].backend_port;
+        ports[paired_port_index(side)] = observations[side].frontend_port;
+        ports[paired_port_index(side, 1u)] = observations[side].backend_port;
         resources[side][0] = &observations[side].temp_path;
         resources[side][1] = &observations[side].config_path;
         resources[side][2] = &observations[side].log_path;
@@ -24231,8 +24261,8 @@ static bool run_wildcard_service_no_uri_four_way_self_checks(std::string& error)
         value.access_path = generated ? value.temp_path + "/access.log" : value.log_path;
         value.process_identity = "rut-357-process-" + std::to_string(side);
         value.access_scope = "rut-357-access-" + std::to_string(side);
-        value.frontend_port = kPorts[side * 2u];
-        value.backend_port = kPorts[side * 2u + 1u];
+        value.frontend_port = kPorts[paired_port_index(side)];
+        value.backend_port = kPorts[paired_port_index(side, 1u)];
         value.config =
             generated ? make_wildcard_service_no_uri_fragment(
                             value.frontend_port, value.backend_port, listen_first)
@@ -24731,7 +24761,7 @@ static bool run_converter_wildcard_service_no_uri_differential(
                 return false;
             }
     for (size_t side = 0u; side < 2u; side++) {
-        const size_t endpoint = side * 2u;
+        const size_t endpoint = paired_port_index(side);
         for (size_t future = endpoint; future < std::size(ports); future++)
             if (!validate_held_loopback_port(reservations.fds[future],
                                              ports[future],
@@ -24755,7 +24785,7 @@ static bool run_converter_wildcard_service_no_uri_differential(
         if (reservations.fds[endpoint] >= 0 || reservations.fds[endpoint + 1u] >= 0) return false;
     }
     for (size_t side = 0u; side < 2u; side++) {
-        const size_t endpoint = 4u + side * 2u;
+        const size_t endpoint = paired_port_index(side, 4u);
         for (size_t future = endpoint; future < std::size(ports); future++)
             if (!validate_held_loopback_port(reservations.fds[future],
                                              ports[future],
@@ -25045,7 +25075,8 @@ static bool parse_max_proxy_prefix_nginx_access(
             "\" upstream_status=" + (forward ? "200" : "-");
         if (!take(expected) || cursor != records[i].size()) {
             error =
-                std::string(profile.issue) + " pinned access record " + std::to_string(i + 1u) +
+                std::string(profile.issue) + " pinned access record " +
+                std::to_string(fixture_position(i)) +
                 " lost raw target/order/status/request/response/upstream evidence: " + records[i];
             return false;
         }
@@ -25084,7 +25115,7 @@ static bool parse_max_proxy_prefix_rut_access(
             fields[7] != "127.0.0.1" || (forward && fields[8] != "nginx_upstream") ||
             (forward && !exact_log_duration(fields[9])) || fields[forward ? 10u : 8u] != "s=0") {
             error = std::string(profile.issue) + " generated access record " +
-                    std::to_string(i + 1u) +
+                    std::to_string(fixture_position(i)) +
                     " lost Complete target/order/status/size/upstream evidence: " + records[i];
             return false;
         }
@@ -25124,7 +25155,8 @@ static bool validate_max_proxy_prefix_observation(
                    : expected_clean_proxy_location_redirect(
                          frontend_port, max_proxy_prefix().c_str(), i == 3u ? "" : "?x=1");
         if (!normalize_date(normalized) || normalized != expected) {
-            error = "#335 observation wire/Location mismatch at vector " + std::to_string(i + 1u);
+            error = "#335 observation wire/Location mismatch at vector " +
+                    std::to_string(fixture_position(i));
             return false;
         }
     }
@@ -26020,7 +26052,7 @@ static bool validate_max_proxy_prefix_pair(
         std::vector<char> generated = observations[1].wires[i];
         if (!normalize_date(pinned) || !normalize_date(generated)) {
             error = "#335 pinned/generated wire lacked one strict Date at vector " +
-                    std::to_string(i + 1u);
+                    std::to_string(fixture_position(i));
             return false;
         }
         if (i >= 3u) {
@@ -26040,7 +26072,7 @@ static bool validate_max_proxy_prefix_pair(
         }
         if (pinned != generated) {
             error = "#335 pinned/generated Date-normalized wire mismatch at vector " +
-                    std::to_string(i + 1u);
+                    std::to_string(fixture_position(i));
             return false;
         }
     }
@@ -26048,9 +26080,10 @@ static bool validate_max_proxy_prefix_pair(
     for (size_t side = 0u; side < 2u; side++) {
         for (const auto& bytes : observations[side].forward_history) {
             std::string history(bytes.begin(), bytes.end());
-            if (!canonicalize_unique_port(history,
-                                          "127.0.0.1:" + std::to_string(ports[side * 2u + 1u]),
-                                          "127.0.0.1:BACKEND")) {
+            if (!canonicalize_unique_port(
+                    history,
+                    "127.0.0.1:" + std::to_string(ports[paired_port_index(side, 1u)]),
+                    "127.0.0.1:BACKEND")) {
                 error = "#335 backend port canonicalization was missing or duplicate";
                 return false;
             }
@@ -26569,7 +26602,7 @@ static bool parse_max_proxy_replacement_nginx_access(
             "\" upstream_status=" + (forward ? "200" : "-");
         if (!take(expected) || cursor != records[i].size()) {
             error =
-                "#336 pinned access record " + std::to_string(i + 1u) +
+                "#336 pinned access record " + std::to_string(fixture_position(i)) +
                 " lost raw target/order/status/request/response/upstream evidence: " + records[i];
             return false;
         }
@@ -26602,7 +26635,7 @@ static bool parse_max_proxy_replacement_rut_access(
             !decimal_field_equals(fields[6], observation.wires[i].size()) ||
             fields[7] != "127.0.0.1" || (forward && fields[8] != "nginx_upstream") ||
             (forward && !exact_log_duration(fields[9])) || fields[forward ? 10u : 8u] != "s=0") {
-            error = "#336 generated access record " + std::to_string(i + 1u) +
+            error = "#336 generated access record " + std::to_string(fixture_position(i)) +
                     " lost Complete target/order/status/size/upstream evidence: " + records[i];
             return false;
         }
@@ -26642,7 +26675,8 @@ static bool validate_max_proxy_replacement_observation(
                    : expected_clean_proxy_location_redirect(
                          frontend_port, "/api/", i == 3u ? "" : "?x=1");
         if (!normalize_date(normalized) || normalized != expected) {
-            error = "#336 observation wire/Location mismatch at vector " + std::to_string(i + 1u);
+            error = "#336 observation wire/Location mismatch at vector " +
+                    std::to_string(fixture_position(i));
             return false;
         }
     }
@@ -27077,7 +27111,7 @@ static bool validate_max_proxy_replacement_pair(
         std::vector<char> generated = observations[1].wires[i];
         if (!normalize_date(pinned) || !normalize_date(generated)) {
             error = "#336 pinned/generated wire lacked one strict Date at vector " +
-                    std::to_string(i + 1u);
+                    std::to_string(fixture_position(i));
             return false;
         }
         if (i >= 3u) {
@@ -27097,7 +27131,7 @@ static bool validate_max_proxy_replacement_pair(
         }
         if (pinned != generated) {
             error = "#336 pinned/generated Date-normalized wire mismatch at vector " +
-                    std::to_string(i + 1u);
+                    std::to_string(fixture_position(i));
             return false;
         }
     }
@@ -27105,9 +27139,10 @@ static bool validate_max_proxy_replacement_pair(
     for (size_t side = 0u; side < 2u; side++) {
         for (const auto& bytes : observations[side].forward_history) {
             std::string history(bytes.begin(), bytes.end());
-            if (!canonicalize_unique_port(history,
-                                          "127.0.0.1:" + std::to_string(ports[side * 2u + 1u]),
-                                          "127.0.0.1:BACKEND")) {
+            if (!canonicalize_unique_port(
+                    history,
+                    "127.0.0.1:" + std::to_string(ports[paired_port_index(side, 1u)]),
+                    "127.0.0.1:BACKEND")) {
                 error = "#336 backend port canonicalization was missing or duplicate";
                 return false;
             }
@@ -28940,7 +28975,7 @@ static bool validate_rut_iouring_startup_failure_log_contents(const std::string&
     for (size_t i = 0; i < std::size(expected); i++) {
         if (records[i] != expected[i]) {
             error = "RUT io_uring expected startup-failure runtime record " +
-                    std::to_string(i + 1u) + " was not exact";
+                    std::to_string(fixture_position(i)) + " was not exact";
             return false;
         }
     }
@@ -30378,7 +30413,8 @@ static bool capture_pinned_exact_local_order(u16 frontend_port,
         delete_request.find("\r\nTE:") != std::string::npos ||
         delete_request.find("\r\nExpect:") != std::string::npos ||
         delete_request.find("\r\nUpgrade:") != std::string::npos ||
-        delete_header_end == std::string::npos || delete_header_end + 4u != delete_request.size() ||
+        delete_header_end == std::string::npos ||
+        !header_end_matches_size(delete_header_end, delete_request.size()) ||
         delete_request.rfind("\r\n\r\n") != delete_header_end) {
         error = "pinned exact-local DELETE left the header-absent bounded domain";
         return false;
@@ -30403,7 +30439,8 @@ static bool capture_pinned_exact_local_order(u16 frontend_port,
         put_request.find("\r\nTE:") != std::string::npos ||
         put_request.find("\r\nExpect:") != std::string::npos ||
         put_request.find("\r\nUpgrade:") != std::string::npos ||
-        put_header_end == std::string::npos || put_header_end + 4u != put_request.size() ||
+        put_header_end == std::string::npos ||
+        !header_end_matches_size(put_header_end, put_request.size()) ||
         put_request.rfind("\r\n\r\n") != put_header_end) {
         error = "pinned exact-local PUT left the fresh header-absent bounded domain";
         return false;
@@ -30428,7 +30465,8 @@ static bool capture_pinned_exact_local_order(u16 frontend_port,
         patch_request.find("\r\nTE:") != std::string::npos ||
         patch_request.find("\r\nExpect:") != std::string::npos ||
         patch_request.find("\r\nUpgrade:") != std::string::npos ||
-        patch_header_end == std::string::npos || patch_header_end + 4u != patch_request.size() ||
+        patch_header_end == std::string::npos ||
+        !header_end_matches_size(patch_header_end, patch_request.size()) ||
         patch_request.rfind("\r\n\r\n") != patch_header_end) {
         error = "pinned exact-local PATCH left the fresh header-absent bounded domain";
         return false;
@@ -30450,7 +30488,8 @@ static bool capture_pinned_exact_local_order(u16 frontend_port,
         trace_request.find("\r\nTE:") != std::string::npos ||
         trace_request.find("\r\nExpect:") != std::string::npos ||
         trace_request.find("\r\nUpgrade:") != std::string::npos ||
-        trace_header_end == std::string::npos || trace_header_end + 4u != trace_request.size() ||
+        trace_header_end == std::string::npos ||
+        !header_end_matches_size(trace_header_end, trace_request.size()) ||
         trace_request.rfind("\r\n\r\n") != trace_header_end) {
         error = "pinned exact-local TRACE left the fresh header-absent bounded domain";
         return false;
@@ -30835,7 +30874,8 @@ static bool run_pinned_root_proxy_trace_oracle(u16 frontend_port,
         request.find("\r\nTE:") != std::string::npos ||
         request.find("\r\nExpect:") != std::string::npos ||
         request.find("\r\nUpgrade:") != std::string::npos || header_end == std::string::npos ||
-        header_end + 4u != request.size() || request.rfind("\r\n\r\n") != header_end) {
+        !header_end_matches_size(header_end, request.size()) ||
+        request.rfind("\r\n\r\n") != header_end) {
         error = "root-only TRACE oracle request escaped the fresh depth-zero bounded domain";
         return false;
     }
@@ -30997,7 +31037,8 @@ static bool run_pinned_api_proxy_trace_oracle(u16 frontend_port,
         request.find("\r\nTE:") != std::string::npos ||
         request.find("\r\nExpect:") != std::string::npos ||
         request.find("\r\nUpgrade:") != std::string::npos || header_end == std::string::npos ||
-        header_end + 4u != request.size() || request.rfind("\r\n\r\n") != header_end) {
+        !header_end_matches_size(header_end, request.size()) ||
+        request.rfind("\r\n\r\n") != header_end) {
         error = "accepted /api/ TRACE oracle request escaped the fresh depth-zero bounded domain";
         return false;
     }
@@ -31421,7 +31462,7 @@ static bool run_pinned_exact_absolute_redirect_oracle(u16 frontend_port,
         std::vector<char> normalized = *wires[i];
         if (!normalize_date(normalized) || normalized != normalized_reference) {
             error = "location order, request Host, or query changed normalized redirect vector " +
-                    std::to_string(i + 1u);
+                    std::to_string(fixture_position(i));
             return false;
         }
     }
@@ -31460,7 +31501,7 @@ static void dump_exact_absolute_redirect_302_observation(
         dump_wire(label, observation.wires[i]);
     }
     for (size_t i = 0; i < observation.forward_history.size(); i++) {
-        const std::string label = "302 oracle upstream " + std::to_string(i + 1u);
+        const std::string label = "302 oracle upstream " + std::to_string(fixture_position(i));
         dump_wire(label.c_str(), observation.forward_history[i]);
     }
 }
@@ -31524,7 +31565,8 @@ static bool capture_pinned_exact_absolute_redirect_302_order(
             request.find("\r\nTE:") != std::string::npos ||
             request.find("\r\nExpect:") != std::string::npos ||
             request.find("\r\nUpgrade:") != std::string::npos || header_end == std::string::npos ||
-            header_end + 4u != request.size() || request.rfind("\r\n\r\n") != header_end) {
+            !header_end_matches_size(header_end, request.size()) ||
+            request.rfind("\r\n\r\n") != header_end) {
             error = std::string(
                         "302 oracle vector escaped the fresh depth-zero bounded GET "
                         "domain: ") +
@@ -31843,7 +31885,7 @@ static bool run_pinned_exact_absolute_redirect_302_oracle(
         std::vector<char> root_wire = root_first.wires[i];
         if (!normalize_date(exact_wire) || !normalize_date(root_wire) || exact_wire != root_wire) {
             error = "302 location declaration order changed normalized vector " +
-                    std::to_string(i + 1u);
+                    std::to_string(fixture_position(i));
             return false;
         }
     }
@@ -31902,7 +31944,8 @@ static void dump_converter_exact_absolute_redirect_order(
             dump_wire(label.c_str(), value.wires[i]);
         }
         for (size_t i = 0; i < value.forward_history.size(); i++) {
-            const std::string label = std::string(side) + " upstream " + std::to_string(i + 1u);
+            const std::string label =
+                std::string(side) + " upstream " + std::to_string(fixture_position(i));
             dump_wire(label.c_str(), value.forward_history[i]);
         }
     };
@@ -32070,7 +32113,7 @@ static bool capture_converter_exact_absolute_redirect_order(
             request.find("\r\nTE:") != std::string::npos ||
             request.find("\r\nExpect:") != std::string::npos ||
             request.find("\r\nUpgrade:") != std::string::npos || header_end == std::string::npos ||
-            header_end + 4u != request.size()) {
+            !header_end_matches_size(header_end, request.size())) {
             error = std::string(
                         "converter exact absolute redirect vector escaped the fresh "
                         "depth-zero bounded GET domain: ") +
@@ -32499,7 +32542,7 @@ static bool run_converter_exact_absolute_redirect_differential(
             !normalize_date(exact_rut) || !normalize_date(root_rut) || exact_nginx != root_nginx ||
             exact_nginx != exact_rut || exact_nginx != root_rut) {
             error = "declaration order changed exact normalized redirect differential vector " +
-                    std::to_string(i + 1u);
+                    std::to_string(fixture_position(i));
             return false;
         }
     }
@@ -32635,7 +32678,8 @@ static bool run_converter_root_proxy_trace_differential(u16 frontend_port,
         request.find("\r\nTE:") != std::string::npos ||
         request.find("\r\nExpect:") != std::string::npos ||
         request.find("\r\nUpgrade:") != std::string::npos || header_end == std::string::npos ||
-        header_end + 4u != request.size() || request.rfind("\r\n\r\n") != header_end) {
+        !header_end_matches_size(header_end, request.size()) ||
+        request.rfind("\r\n\r\n") != header_end) {
         error =
             "root-only converter differential request escaped the exact fresh depth-zero "
             "header-absent domain";
@@ -32952,7 +32996,8 @@ static bool run_converter_api_proxy_trace_differential(u16 frontend_port,
         request.find("\r\nTE:") != std::string::npos ||
         request.find("\r\nExpect:") != std::string::npos ||
         request.find("\r\nUpgrade:") != std::string::npos || header_end == std::string::npos ||
-        header_end + 4u != request.size() || request.rfind("\r\n\r\n") != header_end) {
+        !header_end_matches_size(header_end, request.size()) ||
+        request.rfind("\r\n\r\n") != header_end) {
         error =
             "converter /api/ differential request escaped the exact fresh depth-zero "
             "header-absent domain (no query, framing, body, reuse or redirect target)";
@@ -33555,7 +33600,8 @@ static bool run_converter_exact_local_differential(
         trace_request.find("\r\nTE:") != std::string::npos ||
         trace_request.find("\r\nExpect:") != std::string::npos ||
         trace_request.find("\r\nUpgrade:") != std::string::npos ||
-        trace_header_end == std::string::npos || trace_header_end + 4u != trace_request.size() ||
+        trace_header_end == std::string::npos ||
+        !header_end_matches_size(trace_header_end, trace_request.size()) ||
         trace_request.rfind("\r\n\r\n") != trace_header_end) {
         error =
             "converter exact-local TRACE left the fresh depth-zero header-absent bounded domain";
@@ -33588,7 +33634,8 @@ static bool run_converter_exact_local_differential(
         cl0_post_request.find("\r\nTE:") != std::string::npos ||
         cl0_post_request.find("\r\nExpect:") != std::string::npos ||
         cl0_post_request.find("\r\nUpgrade:") != std::string::npos ||
-        header_end == std::string::npos || header_end + 4u != cl0_post_request.size() ||
+        header_end == std::string::npos ||
+        !header_end_matches_size(header_end, cl0_post_request.size()) ||
         cl0_post_request.rfind("\r\n\r\n") != header_end) {
         error = "converter exact-local CL0 POST request left the single-literal-CL0 bounded domain";
         return false;
@@ -33611,7 +33658,8 @@ static bool run_converter_exact_local_differential(
         query_request.find("\r\nTE:") != std::string::npos ||
         query_request.find("\r\nExpect:") != std::string::npos ||
         query_request.find("\r\nUpgrade:") != std::string::npos ||
-        query_header_end == std::string::npos || query_header_end + 4u != query_request.size() ||
+        query_header_end == std::string::npos ||
+        !header_end_matches_size(query_header_end, query_request.size()) ||
         query_request.rfind("\r\n\r\n") != query_header_end) {
         error = "converter exact-local query GET left the literal /static?x=1 bounded domain";
         return false;
@@ -33634,7 +33682,7 @@ static bool run_converter_exact_local_differential(
         options_request.find("\r\nExpect:") != std::string::npos ||
         options_request.find("\r\nUpgrade:") != std::string::npos ||
         options_header_end == std::string::npos ||
-        options_header_end + 4u != options_request.size() ||
+        !header_end_matches_size(options_header_end, options_request.size()) ||
         options_request.rfind("\r\n\r\n") != options_header_end) {
         error = "converter exact-local OPTIONS left the header-absent bounded domain";
         return false;
@@ -33657,7 +33705,8 @@ static bool run_converter_exact_local_differential(
         delete_request.find("\r\nTE:") != std::string::npos ||
         delete_request.find("\r\nExpect:") != std::string::npos ||
         delete_request.find("\r\nUpgrade:") != std::string::npos ||
-        delete_header_end == std::string::npos || delete_header_end + 4u != delete_request.size() ||
+        delete_header_end == std::string::npos ||
+        !header_end_matches_size(delete_header_end, delete_request.size()) ||
         delete_request.rfind("\r\n\r\n") != delete_header_end) {
         error = "converter exact-local DELETE left the fresh header-absent bounded domain";
         return false;
@@ -33680,7 +33729,8 @@ static bool run_converter_exact_local_differential(
         put_request.find("\r\nTE:") != std::string::npos ||
         put_request.find("\r\nExpect:") != std::string::npos ||
         put_request.find("\r\nUpgrade:") != std::string::npos ||
-        put_header_end == std::string::npos || put_header_end + 4u != put_request.size() ||
+        put_header_end == std::string::npos ||
+        !header_end_matches_size(put_header_end, put_request.size()) ||
         put_request.rfind("\r\n\r\n") != put_header_end) {
         error = "converter exact-local PUT left the fresh header-absent bounded domain";
         return false;
@@ -33703,7 +33753,8 @@ static bool run_converter_exact_local_differential(
         patch_request.find("\r\nTE:") != std::string::npos ||
         patch_request.find("\r\nExpect:") != std::string::npos ||
         patch_request.find("\r\nUpgrade:") != std::string::npos ||
-        patch_header_end == std::string::npos || patch_header_end + 4u != patch_request.size() ||
+        patch_header_end == std::string::npos ||
+        !header_end_matches_size(patch_header_end, patch_request.size()) ||
         patch_request.rfind("\r\n\r\n") != patch_header_end) {
         error = "converter exact-local PATCH left the fresh header-absent bounded domain";
         return false;
@@ -35686,7 +35737,7 @@ static bool run_converter_normalized_exact_trailing_slash_differential(
             nginx_exact_first.access_records[i] != 1 || nginx_root_first.access_records[i] != 1 ||
             rut_exact_first.access_records[i] != 1 || rut_root_first.access_records[i] != 1) {
             error = "#320 four-way Date-normalized wire/raw-access mismatch at vector " +
-                    std::to_string(i + 1u);
+                    std::to_string(fixture_position(i));
             return false;
         }
     }
@@ -36231,7 +36282,7 @@ static bool validate_static_query_proxy_observation(
             request.size() != profile.client_request_sizes[i]) {
             error = std::string(profile.issue) +
                     " static-query observation client request length mismatch at vector " +
-                    std::to_string(i + 1u);
+                    std::to_string(fixture_position(i));
             return false;
         }
         if (profile.proxy_hide_header_profile) {
@@ -36258,7 +36309,7 @@ static bool validate_static_query_proxy_observation(
         if (!normalize_date(normalized) || normalized != expected) {
             error = std::string(profile.issue) +
                     " static-query observation downstream wire mismatch at vector " +
-                    std::to_string(i + 1u);
+                    std::to_string(fixture_position(i));
             return false;
         }
         if (profile.proxy_hide_header_profile) {
@@ -36297,7 +36348,7 @@ static bool validate_static_query_proxy_observation(
                 error = std::string(profile.issue) +
                         " static-query observation upstream target/Host/header/order/length "
                         "mismatch at vector " +
-                        std::to_string(i + 1u);
+                        std::to_string(fixture_position(i));
                 return false;
             }
             if (profile.proxy_hide_header_profile) {
@@ -36352,7 +36403,7 @@ static bool parse_static_query_proxy_access(
             "\" upstream_status=" + (forwarded ? "200" : "-");
         if (records[i] != expected) {
             error = std::string(profile.issue) + " nginx-only oracle access record " +
-                    std::to_string(i + 1u) +
+                    std::to_string(fixture_position(i)) +
                     " lost raw target/order/status/size/upstream evidence: " + records[i];
             return false;
         }
@@ -36440,7 +36491,7 @@ static bool validate_static_query_proxy_pair(
             error = std::string(profile.issue) +
                     " nginx-only oracle declaration orders emitted different normalized "
                     "wires at vector " +
-                    std::to_string(i + 1u);
+                    std::to_string(fixture_position(i));
             return false;
         }
     }
@@ -36450,9 +36501,10 @@ static bool validate_static_query_proxy_pair(
         canonical_histories[side] = observations[side].forward_history;
         for (std::vector<char>& wire : canonical_histories[side]) {
             std::string text(wire.begin(), wire.end());
-            if (!canonicalize_unique_port(text,
-                                          "127.0.0.1:" + std::to_string(ports[side * 2u + 1u]),
-                                          "127.0.0.1:BACKEND")) {
+            if (!canonicalize_unique_port(
+                    text,
+                    "127.0.0.1:" + std::to_string(ports[paired_port_index(side, 1u)]),
+                    "127.0.0.1:BACKEND")) {
                 error = std::string(profile.issue) +
                         " nginx-only oracle backend port canonicalization failed";
                 return false;
@@ -37820,7 +37872,7 @@ static bool capture_static_query_proxy_oracle_side(
         if (poll_child(nginx.cli()) || !recorder_live(backend)) {
             error = std::string(profile.issue) +
                     " nginx-only oracle frontend/recorder was not live before vector " +
-                    std::to_string(i + 1u);
+                    std::to_string(fixture_position(i));
             return false;
         }
         struct ClientGuard {
@@ -38182,7 +38234,7 @@ static bool parse_static_query_proxy_rut_access(
                            fields[10] != "s=0")) ||
             (!forwarded && fields[8] != "s=0")) {
             error = std::string(profile.issue) + " generated access record " +
-                    std::to_string(i + 1u) +
+                    std::to_string(fixture_position(i)) +
                     " lost Complete raw-target/order/status/size/upstream evidence: " + records[i];
             return false;
         }
@@ -38658,11 +38710,14 @@ static bool validate_static_query_proxy_four_way(
         "listen-first", "location-first", "listen-first", "location-first"};
     u16 ports[8]{};
     for (size_t side = 0u; side < 4u; side++) {
-        ports[side * 2u] = observations[side].frontend_port;
-        ports[side * 2u + 1u] = observations[side].backend_port;
+        ports[paired_port_index(side)] = observations[side].frontend_port;
+        ports[paired_port_index(side, 1u)] = observations[side].backend_port;
         if (observations[side].side != kSides[side] || observations[side].order != kOrders[side] ||
-            !validate_static_query_proxy_observation(
-                observations[side], ports[side * 2u], ports[side * 2u + 1u], error, profile))
+            !validate_static_query_proxy_observation(observations[side],
+                                                     ports[paired_port_index(side)],
+                                                     ports[paired_port_index(side, 1u)],
+                                                     error,
+                                                     profile))
             return false;
     }
     for (size_t i = 0u; i < 8u; i++) {
@@ -38723,11 +38778,12 @@ static bool validate_static_query_proxy_four_way(
     std::string canonical_sources[2] = {generated_sources[0], generated_sources[1]};
     for (size_t side = 0u; side < 2u; side++) {
         if (!canonicalize_unique_port(canonical_sources[side],
-                                      ":" + std::to_string(ports[4u + side * 2u]),
+                                      ":" + std::to_string(ports[paired_port_index(side, 4u)]),
                                       ":FRONTEND") ||
-            !canonicalize_unique_port(canonical_sources[side],
-                                      "127.0.0.1:" + std::to_string(ports[5u + side * 2u]),
-                                      "127.0.0.1:BACKEND")) {
+            !canonicalize_unique_port(
+                canonical_sources[side],
+                "127.0.0.1:" + std::to_string(ports[paired_port_index(side, 5u)]),
+                "127.0.0.1:BACKEND")) {
             error = std::string(profile.issue) +
                     " generated source port canonicalization was missing or duplicate";
             return false;
@@ -38817,7 +38873,7 @@ static bool run_static_query_proxy_differential_self_checks(std::string& error) 
     std::string sources[2];
     for (size_t side = 0u; side < 2u; side++) {
         std::string input = make_static_query_proxy_fragment(
-            kPorts[4u + side * 2u], kPorts[5u + side * 2u], side == 0u);
+            kPorts[paired_port_index(side, 4u)], kPorts[paired_port_index(side, 5u)], side == 0u);
         const auto parsed = rut::nginx::parse({input.data(), static_cast<u32>(input.size())});
         if (!parsed) {
             error = "#339 self-check fixture failed genuine nginx parsing";
@@ -39070,7 +39126,7 @@ static bool run_zero_suffix_static_query_proxy_differential_self_checks(std::str
     std::string sources[2];
     for (size_t side = 0u; side < 2u; side++) {
         std::string input = make_static_query_proxy_fragment(
-            kPorts[4u + side * 2u], kPorts[5u + side * 2u], side == 0u);
+            kPorts[paired_port_index(side, 4u)], kPorts[paired_port_index(side, 5u)], side == 0u);
         const auto parsed = rut::nginx::parse({input.data(), static_cast<u32>(input.size())});
         if (!parsed) {
             error = "#341 self-check fixture failed genuine nginx parsing";
@@ -39662,7 +39718,7 @@ static bool run_converter_static_query_proxy_uri_differential(
         return false;
     }
     for (size_t side = 0u; side < 2u; side++) {
-        const size_t port = side * 2u;
+        const size_t port = paired_port_index(side);
         const std::string identity = std::string(rut_path) + " " + temps[side].source +
                                      " listen:" + std::to_string(generated_ports[port]);
         if (!capture_generated_static_query_proxy_side(generated_ports[port],
@@ -39690,13 +39746,13 @@ static void dump_static_query_proxy_oracle_observation(
               << " upstream=" << observation.forward_accepts << "/" << observation.forward_requests
               << "/" << observation.forward_sends << "\n";
     for (size_t i = 0u; i < observation.wires.size(); i++) {
-        const std::string label =
-            std::string(profile.issue) + " nginx-only downstream " + std::to_string(i + 1u);
+        const std::string label = std::string(profile.issue) + " nginx-only downstream " +
+                                  std::to_string(fixture_position(i));
         dump_wire(label.c_str(), observation.wires[i]);
     }
     for (size_t i = 0u; i < observation.forward_history.size(); i++) {
-        const std::string label =
-            std::string(profile.issue) + " nginx-only upstream " + std::to_string(i + 1u);
+        const std::string label = std::string(profile.issue) + " nginx-only upstream " +
+                                  std::to_string(fixture_position(i));
         dump_wire(label.c_str(), observation.forward_history[i]);
     }
     if (!observation.original_config.empty())
@@ -43203,7 +43259,7 @@ static bool validate_exact_loopback_fixed_redirect_observation(
         const size_t expected_size = i < 3u ? profile->response_size : 118u;
         if (observation.wires[i].size() != expected_size ||
             !validate_exact_normalized_response(observation.wires[i], expected, detail)) {
-            error = "#350 vector " + std::to_string(i + 1u) +
+            error = "#350 vector " + std::to_string(fixture_position(i)) +
                     " lost its exact Date-normalized status/reason/header/body/close/EOF wire: " +
                     detail;
             return false;
@@ -43349,8 +43405,8 @@ static bool run_exact_loopback_fixed_redirect_oracle_self_checks(std::string& er
         observation.access_path = observation.temp_path + "/access.log";
         observation.process_identity = "rut-nginx-350-self-" + std::to_string(side);
         observation.access_scope = "rut-nginx-350-self-scope-" + std::to_string(side);
-        observation.frontend_port = kPorts[side * 2u];
-        observation.backend_port = kPorts[side * 2u + 1u];
+        observation.frontend_port = kPorts[paired_port_index(side)];
+        observation.backend_port = kPorts[paired_port_index(side, 1u)];
         observation.negative_port = observation.frontend_port;
         observation.config = make_exact_loopback_fixed_redirect_config(observation.frontend_port,
                                                                        observation.backend_port,
@@ -43890,7 +43946,7 @@ static bool capture_pinned_exact_loopback_fixed_redirect_side(
     observation.negative_probe_before_quiet = true;
     for (size_t i = 0u; i < 3u; i++) {
         if (!send_vector(i) || !observe_count(0u, std::chrono::milliseconds(150)) ||
-            !wait_access_count(static_cast<u32>(i + 1u))) {
+            !wait_access_count(static_cast<u32>(fixture_position(i)))) {
             if (error.empty())
                 error = "#350 redirect vector caused upstream or access inventory mismatch";
             return false;
@@ -43905,7 +43961,7 @@ static bool capture_pinned_exact_loopback_fixed_redirect_side(
         const u32 expected_episodes = static_cast<u32>(i - 2u);
         if (!send_vector(i) || !wait_episode_count(expected_episodes) ||
             !observe_count(expected_episodes, std::chrono::milliseconds(250)) ||
-            !wait_access_count(static_cast<u32>(i + 1u))) {
+            !wait_access_count(static_cast<u32>(fixture_position(i)))) {
             if (error.empty())
                 error = "#350 fallback vector did not produce exactly one new forward episode";
             return false;
@@ -44040,11 +44096,11 @@ static void dump_exact_loopback_fixed_redirect_observation(
               << "/" << observation.forward_sends << " access=" << observation.access_records.size()
               << "\n";
     for (size_t i = 0u; i < observation.wires.size(); i++) {
-        const std::string label = "#350 response " + std::to_string(i + 1u);
+        const std::string label = "#350 response " + std::to_string(fixture_position(i));
         dump_wire(label.c_str(), observation.wires[i]);
     }
     for (size_t i = 0u; i < observation.forward_history.size(); i++) {
-        const std::string label = "#350 upstream " + std::to_string(i + 1u);
+        const std::string label = "#350 upstream " + std::to_string(fixture_position(i));
         dump_wire(label.c_str(), observation.forward_history[i]);
     }
     if (!observation.config_path.empty()) dump_log(observation.config_path, "#350 nginx config");
@@ -44256,7 +44312,7 @@ static bool parse_exact_loopback_fixed_redirect_rut_access(
             (forwarded && (fields[8] != "nginx_upstream" || !exact_log_duration(fields[9]) ||
                            fields[10] != "s=0")) ||
             (!forwarded && fields[8] != "s=0")) {
-            error = "#350 generated access record " + std::to_string(i + 1u) +
+            error = "#350 generated access record " + std::to_string(fixture_position(i)) +
                     " lost its exact target/status/downstream-field5/response/client/upstream/"
                     "outcome inventory";
             return false;
@@ -44317,7 +44373,7 @@ static bool validate_exact_loopback_fixed_redirect_generated_observation(
         const size_t expected_size = i < 3u ? profile->response_size : 118u;
         if (observation.wires[i].size() != expected_size ||
             !validate_exact_normalized_response(observation.wires[i], expected, detail)) {
-            error = "#350 generated vector " + std::to_string(i + 1u) +
+            error = "#350 generated vector " + std::to_string(fixture_position(i)) +
                     " lost its exact normalized wire/EOF: " + detail;
             return false;
         }
@@ -44358,7 +44414,8 @@ static bool validate_exact_loopback_fixed_redirect_four_way(
         "exact-before-root", "root-before-exact", "exact-before-root", "root-before-exact"};
     for (size_t i = 0u; i < 4u; i++) {
         if (observations[i].side != kSides[i] || observations[i].order != kOrders[i]) {
-            error = "#350 four-way side/order inventory changed at side " + std::to_string(i + 1u);
+            error = "#350 four-way side/order inventory changed at side " +
+                    std::to_string(fixture_position(i));
             return false;
         }
         if (i < 2u) {
@@ -44938,7 +44995,7 @@ static bool capture_generated_exact_loopback_fixed_redirect_side(
     observation.negative_probe_before_quiet = true;
     for (size_t i = 0u; i < 3u; i++) {
         if (!send_vector(i) || !observe_count(0u, std::chrono::milliseconds(150)) ||
-            !wait_access_count(static_cast<u32>(i + 1u))) {
+            !wait_access_count(static_cast<u32>(fixture_position(i)))) {
             if (error.empty()) error = "#350 generated redirect vector changed inventory";
             return false;
         }
@@ -44952,7 +45009,7 @@ static bool capture_generated_exact_loopback_fixed_redirect_side(
         const u32 expected_episodes = static_cast<u32>(i - 2u);
         if (!send_vector(i) || !wait_episode_count(expected_episodes) ||
             !observe_count(expected_episodes, std::chrono::milliseconds(250)) ||
-            !wait_access_count(static_cast<u32>(i + 1u))) {
+            !wait_access_count(static_cast<u32>(fixture_position(i)))) {
             if (error.empty()) error = "#350 generated fallback episode inventory mismatch";
             return false;
         }
@@ -45060,8 +45117,8 @@ static bool run_exact_loopback_fixed_redirect_four_way_self_checks(std::string& 
         observation.access_path = observation.temp_path + "/access.log";
         observation.process_identity = "rut-350-four-process-" + std::to_string(side);
         observation.access_scope = "rut-350-four-scope-" + std::to_string(side);
-        observation.frontend_port = kPorts[side * 2u];
-        observation.backend_port = kPorts[side * 2u + 1u];
+        observation.frontend_port = kPorts[paired_port_index(side)];
+        observation.backend_port = kPorts[paired_port_index(side, 1u)];
         observation.negative_port = observation.frontend_port;
         observation.config =
             side < 2u ? make_exact_loopback_fixed_redirect_config(observation.frontend_port,
@@ -45444,7 +45501,7 @@ static bool run_converter_exact_loopback_fixed_redirect_differential(
     }
     for (size_t side = 0u; side < 2u; side++) {
         const size_t base = side * 3u;
-        const size_t port = side * 2u;
+        const size_t port = paired_port_index(side);
         const std::string identity = std::string(rut_path) + " " + temps[side].source +
                                      " listen:" + std::to_string(generated_ports[port]);
         if (!capture_generated_exact_loopback_fixed_redirect_side(generated_ports[port],
@@ -45771,7 +45828,7 @@ static bool validate_exact_loopback_prefix_root_observation(
                 observation.wires[i],
                 std::string(expected.begin(), expected.end()).c_str(),
                 detail)) {
-            error = std::string(profile.issue) + " vector " + std::to_string(i + 1u) +
+            error = std::string(profile.issue) + " vector " + std::to_string(fixture_position(i)) +
                     " lost its exact status/Location/query/body/header/close/EOF wire: " + detail;
             return false;
         }
@@ -46009,8 +46066,8 @@ static bool run_exact_loopback_prefix_root_self_checks(std::string& error) {
         observation.access_path = observation.temp_path + "/access.log";
         observation.process_identity = "rut-nginx-353-process-" + std::to_string(side);
         observation.access_scope = "rut-nginx-353-scope-" + std::to_string(side);
-        observation.frontend_port = kPorts[side * 2u];
-        observation.backend_port = kPorts[side * 2u + 1u];
+        observation.frontend_port = kPorts[paired_port_index(side)];
+        observation.backend_port = kPorts[paired_port_index(side, 1u)];
         observation.negative_port = observation.frontend_port;
         observation.config = make_exact_loopback_prefix_root_config(observation.frontend_port,
                                                                     observation.backend_port,
@@ -46354,8 +46411,8 @@ static bool run_exact_loopback_api_v1_self_checks(std::string& error) {
         observation.access_path = observation.temp_path + "/access.log";
         observation.process_identity = "rut-nginx-354-process-" + std::to_string(side);
         observation.access_scope = "rut-nginx-354-scope-" + std::to_string(side);
-        observation.frontend_port = kPorts[side * 2u];
-        observation.backend_port = kPorts[side * 2u + 1u];
+        observation.frontend_port = kPorts[paired_port_index(side)];
+        observation.backend_port = kPorts[paired_port_index(side, 1u)];
         observation.negative_port = observation.frontend_port;
         observation.config = make_exact_loopback_prefix_root_config(observation.frontend_port,
                                                                     observation.backend_port,
@@ -47373,7 +47430,7 @@ static bool capture_pinned_exact_loopback_prefix_root_side(
     for (size_t i = 0u; i < 3u; i++) {
         if (!send_vector(i) || !wait_count(static_cast<u32>(i + 1u)) ||
             !observe_count(static_cast<u32>(i + 1u), std::chrono::milliseconds(150)) ||
-            !wait_access_count(static_cast<u32>(i + 1u))) {
+            !wait_access_count(static_cast<u32>(fixture_position(i)))) {
             if (error.empty())
                 error =
                     std::string(profile.issue) + " forward vector did not add exactly one episode";
@@ -47388,7 +47445,7 @@ static bool capture_pinned_exact_loopback_prefix_root_side(
     observation.forward_epoch_settled = true;
     for (size_t i = 3u; i < 5u; i++) {
         if (!send_vector(i) || !observe_count(3u, std::chrono::milliseconds(150)) ||
-            !wait_access_count(static_cast<u32>(i + 1u))) {
+            !wait_access_count(static_cast<u32>(fixture_position(i)))) {
             if (error.empty())
                 error = std::string(profile.issue) + " redirect vector added an upstream episode";
             return false;
@@ -47541,12 +47598,12 @@ static void dump_exact_loopback_prefix_root_observation(
               << "\n";
     for (size_t i = 0u; i < observation.wires.size(); i++) {
         const std::string label =
-            std::string(profile.issue) + " response " + std::to_string(i + 1u);
+            std::string(profile.issue) + " response " + std::to_string(fixture_position(i));
         dump_wire(label.c_str(), observation.wires[i]);
     }
     for (size_t i = 0u; i < observation.forward_history.size(); i++) {
         const std::string label =
-            std::string(profile.issue) + " upstream " + std::to_string(i + 1u);
+            std::string(profile.issue) + " upstream " + std::to_string(fixture_position(i));
         dump_wire(label.c_str(), observation.forward_history[i]);
     }
     if (!observation.config_path.empty())
@@ -47785,7 +47842,7 @@ static bool parse_exact_loopback_prefix_root_rut_access(
                            fields[10] != "s=0")) ||
             (!forwarded && fields[8] != "s=0")) {
             error = std::string(profile.issue) + " generated access record " +
-                    std::to_string(i + 1u) +
+                    std::to_string(fixture_position(i)) +
                     " lost its exact target/status/downstream-field5/response/client/upstream/"
                     "outcome inventory";
             return false;
@@ -47857,7 +47914,8 @@ static bool validate_exact_loopback_prefix_root_generated_observation(
         if (observation.wires[i].size() != expected.size() ||
             !validate_exact_normalized_response(
                 observation.wires[i], expected_text.c_str(), detail)) {
-            error = std::string(profile.issue) + " generated vector " + std::to_string(i + 1u) +
+            error = std::string(profile.issue) + " generated vector " +
+                    std::to_string(fixture_position(i)) +
                     " lost its exact downstream wire/EOF: " + detail;
             return false;
         }
@@ -48733,8 +48791,8 @@ static bool run_exact_loopback_prefix_root_four_way_self_checks(
             std::string(profile.semantics->access_tag) + "-process-" + std::to_string(side);
         value.access_scope =
             std::string(profile.semantics->access_tag) + "-scope-" + std::to_string(side);
-        value.frontend_port = kPorts[side * 2u];
-        value.backend_port = kPorts[side * 2u + 1u];
+        value.frontend_port = kPorts[paired_port_index(side)];
+        value.backend_port = kPorts[paired_port_index(side, 1u)];
         value.negative_port = value.frontend_port;
         value.config = generated
                            ? make_exact_loopback_prefix_root_fragment(
@@ -49219,7 +49277,7 @@ static bool run_converter_exact_loopback_prefix_root_differential(
     }
     for (size_t side = 0u; side < 2u; side++) {
         const size_t base = side * 3u;
-        const size_t port = side * 2u;
+        const size_t port = paired_port_index(side);
         const std::string identity = std::string(rut_path) + " " + temps[side].source +
                                      " listen:" + std::to_string(ports[port]);
         if (!capture_generated_exact_loopback_prefix_root_side(ports[port],
@@ -51611,8 +51669,8 @@ static bool validate_wildcard_listen_four_way(
         "listen-first", "location-first", "listen-first", "location-first"};
     u16 ports[8]{};
     for (size_t side = 0u; side < 4u; side++) {
-        ports[side * 2u] = observations[side].frontend_port;
-        ports[side * 2u + 1u] = observations[side].backend_port;
+        ports[paired_port_index(side)] = observations[side].frontend_port;
+        ports[paired_port_index(side, 1u)] = observations[side].backend_port;
         if (observations[side].side != kSides[side] || observations[side].order != kOrders[side] ||
             !(profile.exact_loopback_address
                   ? validate_exact_loopback_listen_observation(observations[side], error)
@@ -51667,12 +51725,11 @@ static bool validate_wildcard_listen_four_way(
     for (size_t side = 0u; side < 2u; side++) {
         const std::string listener =
             std::string(profile.exact_loopback_address ? "listen 127.0.0.1:" : "listen :") +
-            std::to_string(ports[4u + side * 2u]) + "\n";
+            std::to_string(ports[paired_port_index(side, 4u)]) + "\n";
         const std::string canonical_listener =
             profile.exact_loopback_address ? "listen 127.0.0.1:FRONTEND\n" : "listen :FRONTEND\n";
-        const std::string upstream =
-            "upstream nginx_upstream at \"127.0.0.1:" + std::to_string(ports[5u + side * 2u]) +
-            "\"\n";
+        const std::string upstream = "upstream nginx_upstream at \"127.0.0.1:" +
+                                     std::to_string(ports[paired_port_index(side, 5u)]) + "\"\n";
         if (!canonicalize_unique_port(
                 canonical_sources[side], listener, canonical_listener.c_str()) ||
             !canonicalize_unique_port(canonical_sources[side],
@@ -51753,8 +51810,8 @@ static bool run_wildcard_listen_differential_self_checks(
             "process-" + std::string(profile.issue + 1u) + "-" + value.side + "-" + value.order;
         value.access_scope =
             "scope-" + std::string(profile.issue + 1u) + "-" + value.side + "-" + value.order;
-        value.frontend_port = kPorts[side * 2u];
-        value.backend_port = kPorts[side * 2u + 1u];
+        value.frontend_port = kPorts[paired_port_index(side)];
+        value.backend_port = kPorts[paired_port_index(side, 1u)];
         value.client_host = profile.client_host;
         if (profile.exact_loopback_address) {
             value.listen_address = "127.0.0.1";
@@ -51790,10 +51847,16 @@ static bool run_wildcard_listen_differential_self_checks(
 
     std::string sources[2];
     for (size_t side = 0u; side < 2u; side++) {
-        std::string input = make_wildcard_listen_fragment(
-            kPorts[4u + side * 2u], kPorts[5u + side * 2u], side == 0u, profile);
-        if (!validate_wildcard_listen_config(
-                input, kPorts[4u + side * 2u], kPorts[5u + side * 2u], side == 0u, error, profile))
+        std::string input = make_wildcard_listen_fragment(kPorts[paired_port_index(side, 4u)],
+                                                          kPorts[paired_port_index(side, 5u)],
+                                                          side == 0u,
+                                                          profile);
+        if (!validate_wildcard_listen_config(input,
+                                             kPorts[paired_port_index(side, 4u)],
+                                             kPorts[paired_port_index(side, 5u)],
+                                             side == 0u,
+                                             error,
+                                             profile))
             return false;
         const auto parsed = rut::nginx::parse({input.data(), static_cast<u32>(input.size())});
         if (!parsed) {
@@ -52318,7 +52381,7 @@ static bool run_converter_wildcard_listen_differential(
         return false;
     }
     for (size_t side = 0u; side < 2u; side++) {
-        const size_t port = side * 2u;
+        const size_t port = paired_port_index(side);
         const size_t reservation_base = profile.exact_loopback_address ? side * 3u : port;
         const std::string identity = std::string(rut_path) + " " + temps[side].source +
                                      " listen:" + std::to_string(generated_ports[port]);
@@ -52371,8 +52434,8 @@ static bool validate_exact_loopback_return204_four_way(
     const std::string* resources[24]{};
     size_t resource_count = 0u;
     for (size_t side = 0u; side < 4u; side++) {
-        ports[side * 2u] = observations[side].frontend_port;
-        ports[side * 2u + 1u] = observations[side].backend_port;
+        ports[paired_port_index(side)] = observations[side].frontend_port;
+        ports[paired_port_index(side, 1u)] = observations[side].backend_port;
         if (observations[side].side != kSides[side] || observations[side].order != kOrders[side] ||
             !validate_exact_loopback_return204_observation(observations[side], error))
             return false;
@@ -52415,8 +52478,10 @@ static bool validate_exact_loopback_return204_four_way(
         return false;
     std::string canonical_sources[2] = {generated_sources[0], generated_sources[1]};
     for (size_t side = 0u; side < 2u; side++) {
-        const std::string listener = "listen 127.0.0.1:" + std::to_string(ports[4u + side * 2u]);
-        const std::string upstream = "127.0.0.1:" + std::to_string(ports[5u + side * 2u]);
+        const std::string listener =
+            "listen 127.0.0.1:" + std::to_string(ports[paired_port_index(side, 4u)]);
+        const std::string upstream =
+            "127.0.0.1:" + std::to_string(ports[paired_port_index(side, 5u)]);
         if (!canonicalize_unique_port(canonical_sources[side], listener, "listen EXACT:FRONTEND") ||
             !canonicalize_unique_port(canonical_sources[side], upstream, "EXACT:BACKEND")) {
             error = "#348 generated source endpoint canonicalization was not unique";
@@ -52469,8 +52534,8 @@ static bool validate_exact_loopback_bodyful_four_way(
     const std::string* resources[24]{};
     size_t resource_count = 0u;
     for (size_t side = 0u; side < 4u; side++) {
-        ports[side * 2u] = observations[side].frontend_port;
-        ports[side * 2u + 1u] = observations[side].backend_port;
+        ports[paired_port_index(side)] = observations[side].frontend_port;
+        ports[paired_port_index(side, 1u)] = observations[side].backend_port;
         const bool valid_side =
             side < 2u
                 ? validate_exact_loopback_bodyful_observation(observations[side], error)
@@ -52517,8 +52582,10 @@ static bool validate_exact_loopback_bodyful_four_way(
         return false;
     std::string canonical_sources[2] = {generated_sources[0], generated_sources[1]};
     for (size_t side = 0u; side < 2u; side++) {
-        const std::string listener = "listen 127.0.0.1:" + std::to_string(ports[4u + side * 2u]);
-        const std::string upstream = "127.0.0.1:" + std::to_string(ports[5u + side * 2u]);
+        const std::string listener =
+            "listen 127.0.0.1:" + std::to_string(ports[paired_port_index(side, 4u)]);
+        const std::string upstream =
+            "127.0.0.1:" + std::to_string(ports[paired_port_index(side, 5u)]);
         if (!canonicalize_unique_port(canonical_sources[side], listener, "listen EXACT:FRONTEND") ||
             !canonicalize_unique_port(canonical_sources[side], upstream, "EXACT:BACKEND")) {
             error = "#349 generated source endpoint canonicalization was not unique";
@@ -52611,8 +52678,8 @@ static bool run_exact_loopback_return204_four_way_self_checks(std::string& error
         value.access_path = value.temp_path + "/access.log";
         value.process_identity = "348-process-" + std::to_string(side);
         value.access_scope = "348-scope-" + std::to_string(side);
-        value.frontend_port = kPorts[side * 2u];
-        value.backend_port = kPorts[side * 2u + 1u];
+        value.frontend_port = kPorts[paired_port_index(side)];
+        value.backend_port = kPorts[paired_port_index(side, 1u)];
         value.negative_port = value.frontend_port;
         value.config = generated ? make_exact_loopback_return204_fragment(
                                        value.frontend_port, value.backend_port, exact_first)
@@ -52869,8 +52936,8 @@ static bool run_exact_loopback_bodyful_four_way_self_checks(std::string& error) 
         value.access_path = value.temp_path + "/access.log";
         value.process_identity = "process-349-" + std::to_string(side);
         value.access_scope = "scope-349-" + std::to_string(side);
-        value.frontend_port = kPorts[side * 2u];
-        value.backend_port = kPorts[side * 2u + 1u];
+        value.frontend_port = kPorts[paired_port_index(side)];
+        value.backend_port = kPorts[paired_port_index(side, 1u)];
         value.negative_port = value.frontend_port;
         value.config = generated
                            ? make_exact_loopback_pinned_fragment(value.frontend_port,
@@ -53209,7 +53276,7 @@ static bool run_converter_exact_loopback_return204_differential(
     }
     for (size_t side = 0u; side < 2u; side++) {
         const size_t base = side * 3u;
-        const size_t port = side * 2u;
+        const size_t port = paired_port_index(side);
         const std::string identity = std::string(rut_path) + " " + temps[side].source +
                                      " listen:" + std::to_string(generated_ports[port]);
         if (!capture_generated_exact_loopback_return204_side(generated_ports[port],
@@ -53274,7 +53341,7 @@ static bool run_converter_exact_loopback_bodyful_differential(
     }
     for (size_t side = 0u; side < 2u; side++) {
         const size_t base = side * 3u;
-        const size_t port = side * 2u;
+        const size_t port = paired_port_index(side);
         const std::string identity = std::string(rut_path) + " " + temps[side].source +
                                      " listen:" + std::to_string(generated_ports[port]);
         if (!capture_generated_exact_loopback_bodyful_side(generated_ports[port],
@@ -63158,7 +63225,7 @@ static bool run_fixed_upload_head_success_differential(const char* rut_path, std
     configure_fixed_upload_head_origin(origins[0]);
     configure_fixed_upload_head_origin(origins[1]);
     for (u32 side = 0u; side < 2u; side++) {
-        const u32 backend = side * 2u + 1u;
+        const u32 backend = paired_port_index(side, 1u);
         if (!handoff_held_loopback_port(&reservations.fds[backend],
                                         ports[backend],
                                         "#270 fixed-upload HEAD origin bind",
@@ -63400,7 +63467,7 @@ static bool run_fixed_upload_head_success_differential(const char* rut_path, std
             !origins[side].listener_failed.load(std::memory_order_acquire);
         origins[side].stop();
         const std::vector<char> expected =
-            expected_fixed_upload_head_upstream(ports[side * 2u + 1u]);
+            expected_fixed_upload_head_upstream(ports[paired_port_index(side, 1u)]);
         if (origins[side].history.size() == 1u) upstream[side] = origins[side].history[0];
         if (origins[side].history.size() != 1u || upstream[side] != expected ||
             origins[side].request != expected) {
@@ -63487,7 +63554,7 @@ static bool run_fixed_upload_head_zero_response_timeout_differential(const char*
         origins[side].read_exact_content_length_12_body = true;
         origins[side].zero_response_stall_first_only = true;
         origins[side].observe_extra_requests_until_stop = true;
-        const u32 backend = side * 2u + 1u;
+        const u32 backend = paired_port_index(side, 1u);
         if (!handoff_held_loopback_port(&reservations.fds[backend],
                                         ports[backend],
                                         "#270 fixed-upload HEAD zero-response origin bind",
@@ -63619,7 +63686,7 @@ static bool run_fixed_upload_head_zero_response_timeout_differential(const char*
         request_complete_ns[side] =
             origins[side].zero_response_stall_started_ns.load(std::memory_order_acquire);
         const std::vector<char> expected =
-            expected_fixed_upload_head_timeout_upstream(ports[side * 2u + 1u], false);
+            expected_fixed_upload_head_timeout_upstream(ports[paired_port_index(side, 1u)], false);
         if (!origins[side].zero_response_stall_ready.load(std::memory_order_acquire) ||
             request_complete_ns[side] == 0u ||
             origins[side].accepted.load(std::memory_order_acquire) != 1u ||
@@ -63813,9 +63880,9 @@ static bool run_fixed_upload_head_zero_response_timeout_differential(const char*
             !origins[side].listener_failed.load(std::memory_order_acquire);
         origins[side].stop();
         const auto expected_first =
-            expected_fixed_upload_head_timeout_upstream(ports[side * 2u + 1u], false);
+            expected_fixed_upload_head_timeout_upstream(ports[paired_port_index(side, 1u)], false);
         const auto expected_second =
-            expected_fixed_upload_head_timeout_upstream(ports[side * 2u + 1u], true);
+            expected_fixed_upload_head_timeout_upstream(ports[paired_port_index(side, 1u)], true);
         if (!live_before_stop || origins[side].thread_alive.load(std::memory_order_acquire) ||
             origins[side].listen_fd >= 0 || origins[side].history.size() != 2u ||
             origins[side].history[0] != expected_first ||
@@ -63837,9 +63904,9 @@ static bool run_fixed_upload_head_zero_response_timeout_differential(const char*
         canonical_upstream[side][0] = origins[side].history[0];
         canonical_upstream[side][1] = origins[side].history[1];
         if (!canonicalize_keepalive_timeout_upstream(canonical_upstream[side][0],
-                                                     ports[side * 2u + 1u]) ||
+                                                     ports[paired_port_index(side, 1u)]) ||
             !canonicalize_keepalive_timeout_upstream(canonical_upstream[side][1],
-                                                     ports[side * 2u + 1u])) {
+                                                     ports[paired_port_index(side, 1u)])) {
             error = "#270 fixed-upload zero could not canonicalize exact upstream Host";
             return false;
         }
@@ -63945,7 +64012,7 @@ static bool run_fixed_upload_head_incomplete_fragments_timeout_differential(
         origins[side].response_fragment_bytes[1] = kSecondIncompleteHeader;
         origins[side].response_fragment_lengths[1] = sizeof(kSecondIncompleteHeader) - 1u;
         origins[side].observe_extra_requests_until_stop = true;
-        const u32 backend = side * 2u + 1u;
+        const u32 backend = paired_port_index(side, 1u);
         if (!handoff_held_loopback_port(&reservations.fds[backend],
                                         ports[backend],
                                         "#270 fixed-upload HEAD incomplete-progress origin bind",
@@ -64101,7 +64168,7 @@ static bool run_fixed_upload_head_incomplete_fragments_timeout_differential(
         request_complete_ns[side] =
             origins[side].incomplete_first_request_completed_ns.load(std::memory_order_acquire);
         const std::vector<char> expected =
-            expected_fixed_upload_head_timeout_upstream(ports[side * 2u + 1u], false);
+            expected_fixed_upload_head_timeout_upstream(ports[paired_port_index(side, 1u)], false);
         if (request_complete_ns[side] == 0u ||
             request_complete_ns[side] < complete_upload_sent_ns[side] ||
             origins[side].accepted.load(std::memory_order_acquire) != 1u ||
@@ -64579,9 +64646,9 @@ static bool run_fixed_upload_head_incomplete_fragments_timeout_differential(
             !origins[side].listener_failed.load(std::memory_order_acquire);
         origins[side].stop();
         const auto expected_first =
-            expected_fixed_upload_head_timeout_upstream(ports[side * 2u + 1u], false);
+            expected_fixed_upload_head_timeout_upstream(ports[paired_port_index(side, 1u)], false);
         const auto expected_second =
-            expected_fixed_upload_head_timeout_upstream(ports[side * 2u + 1u], true);
+            expected_fixed_upload_head_timeout_upstream(ports[paired_port_index(side, 1u)], true);
         if (!live_before_stop || origins[side].thread_alive.load(std::memory_order_acquire) ||
             origins[side].listen_fd >= 0 || origins[side].history.size() != 2u ||
             origins[side].history[0] != expected_first ||
@@ -64606,9 +64673,9 @@ static bool run_fixed_upload_head_incomplete_fragments_timeout_differential(
         canonical_upstream[side][0] = origins[side].history[0];
         canonical_upstream[side][1] = origins[side].history[1];
         if (!canonicalize_keepalive_timeout_upstream(canonical_upstream[side][0],
-                                                     ports[side * 2u + 1u]) ||
+                                                     ports[paired_port_index(side, 1u)]) ||
             !canonicalize_keepalive_timeout_upstream(canonical_upstream[side][1],
-                                                     ports[side * 2u + 1u])) {
+                                                     ports[paired_port_index(side, 1u)])) {
             error = "#270 fixed-upload progress could not canonicalize exact upstream Host";
             return false;
         }
@@ -64757,7 +64824,7 @@ static bool run_converter_default_buffering_positive_get_differential(
     configure_positive_get_default_origin(origins[0]);
     configure_positive_get_default_origin(origins[1]);
     for (size_t side = 0u; side < 2u; side++) {
-        const size_t backend = side * 2u + 1u;
+        const size_t backend = paired_port_index(side, 1u);
         if (!handoff_held_loopback_port(&reservations.fds[backend],
                                         ports[backend],
                                         "#271 positive-GET origin bind",
@@ -65155,7 +65222,7 @@ static bool run_converter_default_buffering_incomplete_clean_eof_differential(
         origin.observe_extra_requests_until_stop = true;
     }
     for (size_t side = 0u; side < 2u; side++) {
-        const size_t backend = side * 2u + 1u;
+        const size_t backend = paired_port_index(side, 1u);
         if (!handoff_held_loopback_port(&reservations.fds[backend],
                                         ports[backend],
                                         "#271 incomplete-clean-EOF origin bind",
@@ -65684,7 +65751,7 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_di
         origin.observe_extra_requests_until_stop = true;
     }
     for (size_t side = 0u; side < 2u; side++) {
-        const size_t backend = side * 2u + 1u;
+        const size_t backend = paired_port_index(side, 1u);
         if (!handoff_held_loopback_port(
                 &reservations.fds[backend], ports[backend], "#271 inactivity origin bind", error) ||
             !origins[side].setup(ports[backend],
@@ -65771,7 +65838,7 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_di
     } clients;
     u64 request_sent_ns[2]{};
     for (size_t side = 0u; side < 2u; side++) {
-        clients.fds[side] = connect_once(ports[side * 2u]);
+        clients.fds[side] = connect_once(ports[paired_port_index(side)]);
         if (clients.fds[side] < 0 || !send_all(clients.fds[side],
                                                kDefaultBufferingTimeoutRequest,
                                                sizeof(kDefaultBufferingTimeoutRequest) - 1u)) {
@@ -66038,7 +66105,8 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_di
     std::vector<char> upstream[2];
     for (size_t side = 0u; side < 2u; side++) {
         const std::string expected_text = "GET /buffered-timeout?q=1 HTTP/1.1\r\nHost: 127.0.0.1:" +
-                                          std::to_string(ports[side * 2u + 1u]) + "\r\n\r\n";
+                                          std::to_string(ports[paired_port_index(side, 1u)]) +
+                                          "\r\n\r\n";
         const std::vector<char> expected(expected_text.begin(), expected_text.end());
         const auto& origin = origins[side];
         if (expected.size() != 60u || origin.thread_alive.load(std::memory_order_acquire) ||
@@ -66200,7 +66268,7 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_st
         origin.observe_extra_requests_until_stop = true;
     }
     for (size_t side = 0u; side < 2u; side++) {
-        const size_t backend = side * 2u + 1u;
+        const size_t backend = paired_port_index(side, 1u);
         if (!handoff_held_loopback_port(
                 &reservations.fds[backend], ports[backend], diagnostic.c_str(), error) ||
             !origins[side].setup(
@@ -66301,7 +66369,7 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_st
     } clients;
     u64 request_sent_ns[2]{};
     for (size_t side = 0u; side < 2u; side++) {
-        clients.fds[side] = connect_once(ports[side * 2u]);
+        clients.fds[side] = connect_once(ports[paired_port_index(side)]);
         if (clients.fds[side] < 0 || !send_all(clients.fds[side],
                                                kDefaultBufferingTimeoutRequest,
                                                sizeof(kDefaultBufferingTimeoutRequest) - 1u)) {
@@ -66589,7 +66657,8 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_st
     std::vector<char> upstream[2];
     for (size_t side = 0u; side < 2u; side++) {
         const std::string expected_text = "GET /buffered-timeout?q=1 HTTP/1.1\r\nHost: 127.0.0.1:" +
-                                          std::to_string(ports[side * 2u + 1u]) + "\r\n\r\n";
+                                          std::to_string(ports[paired_port_index(side, 1u)]) +
+                                          "\r\n\r\n";
         const std::vector<char> expected(expected_text.begin(), expected_text.end());
         const auto& origin = origins[side];
         if (expected.size() != 60u || origin.thread_alive.load(std::memory_order_acquire) ||
@@ -67175,7 +67244,7 @@ static bool run_pinned_nginx_explicit_buffering_on_baseline_oracle(
     for (size_t side = 0u; side < 2u; side++) {
         origins[side].wait_response_peer_close = true;
         origins[side].observe_extra_requests_until_stop = true;
-        const size_t backend_index = side * 2u + 1u;
+        const size_t backend_index = paired_port_index(side, 1u);
         if (!handoff_held_loopback_port(&reservations.fds[backend_index],
                                         ports[backend_index],
                                         "#271 explicit proxy_buffering on origin bind",
@@ -67207,7 +67276,7 @@ static bool run_pinned_nginx_explicit_buffering_on_baseline_oracle(
         DefaultBufferingTimeoutObservation observation;
         const std::string& access_path = side == 0u ? omitted_access_path : explicit_access_path;
         const std::string access_mount_dir(temp.path);
-        if (!capture_nginx_default_buffering_timeout(ports[side * 2u],
+        if (!capture_nginx_default_buffering_timeout(ports[paired_port_index(side)],
                                                      configs[side],
                                                      logs[side],
                                                      container_name + "-" + labels[side],
@@ -67219,7 +67288,7 @@ static bool run_pinned_nginx_explicit_buffering_on_baseline_oracle(
                                                      error,
                                                      &access_path,
                                                      &access_mount_dir,
-                                                     &reservations.fds[side * 2u])) {
+                                                     &reservations.fds[paired_port_index(side)])) {
             error = std::string("#271 explicit proxy_buffering on ") + labels[side] +
                     " baseline failed: " + error;
             return false;
@@ -67233,7 +67302,7 @@ static bool run_pinned_nginx_explicit_buffering_on_baseline_oracle(
         }
         const std::string expected_upstream =
             "GET /buffered-timeout?q=1 HTTP/1.1\r\nHost: 127.0.0.1:" +
-            std::to_string(ports[side * 2u + 1u]) + "\r\n\r\n";
+            std::to_string(ports[paired_port_index(side, 1u)]) + "\r\n\r\n";
         const std::vector<char> expected_wire(expected_upstream.begin(), expected_upstream.end());
         if (origins[side].history.size() != 1u || origins[side].history[0] != expected_wire ||
             origins[side].request != expected_wire ||
@@ -72932,9 +73001,11 @@ static bool run_converter_default_buffering_206_range_incomplete_body_inactivity
     for (size_t side = 0u; side < 2u; ++side) {
         origins[side].wait_response_peer_close = true;
         origins[side].observe_extra_requests_until_stop = true;
-        if (!handoff_held_loopback_port(
-                &reservations.fds[side * 2u + 1u], ports[side * 2u + 1u], kDiagnostic, error) ||
-            !origins[side].setup(ports[side * 2u + 1u],
+        if (!handoff_held_loopback_port(&reservations.fds[paired_port_index(side, 1u)],
+                                        ports[paired_port_index(side, 1u)],
+                                        kDiagnostic,
+                                        error) ||
+            !origins[side].setup(ports[paired_port_index(side, 1u)],
                                  1u,
                                  kDefaultBuffering206RangeOrigin,
                                  response_lengths[side])) {
@@ -73034,7 +73105,7 @@ static bool run_converter_default_buffering_206_range_incomplete_body_inactivity
         }
     } clients;
     for (size_t side = 0u; side < 2u; ++side) {
-        clients.fds[side] = connect_once(ports[side * 2u]);
+        clients.fds[side] = connect_once(ports[paired_port_index(side)]);
         if (clients.fds[side] < 0) {
             error = std::string(kDiagnostic) + " could not connect both clients";
             return false;
@@ -73326,7 +73397,7 @@ static bool run_converter_default_buffering_206_range_incomplete_body_inactivity
     bool exact_histories = origins_live_before_stop;
     for (size_t side = 0u; side < 2u; ++side) {
         const std::string expected_text = "GET /buffered-timeout?q=1 HTTP/1.1\r\nHost: 127.0.0.1:" +
-                                          std::to_string(ports[side * 2u + 1u]) +
+                                          std::to_string(ports[paired_port_index(side, 1u)]) +
                                           "\r\nRange: bytes=0-4\r\n\r\n";
         const std::vector<char> expected_request(expected_text.begin(), expected_text.end());
         const auto& origin = origins[side];
@@ -73486,7 +73557,7 @@ static bool run_converter_default_buffering_206_range_incomplete_clean_eof_diffe
         origin.observe_extra_requests_until_stop = true;
     }
     for (size_t side = 0u; side < 2u; side++) {
-        const size_t backend = side * 2u + 1u;
+        const size_t backend = paired_port_index(side, 1u);
         if (!handoff_held_loopback_port(
                 &reservations.fds[backend], ports[backend], kDiagnostic, error) ||
             !origins[side].setup(ports[backend])) {
@@ -73584,7 +73655,7 @@ static bool run_converter_default_buffering_206_range_incomplete_clean_eof_diffe
         }
     } clients;
     for (size_t side = 0u; side < 2u; side++) {
-        clients.fds[side] = connect_once(ports[side * 2u]);
+        clients.fds[side] = connect_once(ports[paired_port_index(side)]);
         if (clients.fds[side] < 0) {
             error = std::string(kDiagnostic) + " could not connect both clients";
             return false;
@@ -74030,7 +74101,7 @@ static bool run_converter_default_buffering_206_range_incomplete_clean_eof_diffe
         for (size_t side = 0u; side < 2u; side++) {
             const std::string expected_text =
                 "GET /buffered-timeout?q=1 HTTP/1.1\r\nHost: 127.0.0.1:" +
-                std::to_string(ports[side * 2u + 1u]) + "\r\nRange: bytes=0-4\r\n\r\n";
+                std::to_string(ports[paired_port_index(side, 1u)]) + "\r\nRange: bytes=0-4\r\n\r\n";
             const std::vector<char> expected(expected_text.begin(), expected_text.end());
             const auto& origin = origins[side];
             exact_histories = exact_histories && expected.size() == 78u &&
@@ -74209,7 +74280,7 @@ static bool run_converter_default_buffering_206_range_incomplete_clean_eof_diffe
     std::vector<char> upstream[2];
     for (size_t side = 0u; side < 2u; side++) {
         const std::string expected_text = "GET /buffered-timeout?q=1 HTTP/1.1\r\nHost: 127.0.0.1:" +
-                                          std::to_string(ports[side * 2u + 1u]) +
+                                          std::to_string(ports[paired_port_index(side, 1u)]) +
                                           "\r\nRange: bytes=0-4\r\n\r\n";
         const std::vector<char> expected(expected_text.begin(), expected_text.end());
         const auto& origin = origins[side];
@@ -74464,7 +74535,7 @@ static bool run_converter_default_buffering_304_content_length_metadata_differen
         origin.observe_extra_requests_until_stop = true;
     }
     for (size_t side = 0u; side < 2u; side++) {
-        const size_t backend = side * 2u + 1u;
+        const size_t backend = paired_port_index(side, 1u);
         if (!handoff_held_loopback_port(
                 &reservations.fds[backend], ports[backend], kDiagnostic, error) ||
             !origins[side].setup(ports[backend],
@@ -74567,7 +74638,7 @@ static bool run_converter_default_buffering_304_content_length_metadata_differen
     } clients;
     u64 request_sent_ns[2]{};
     for (size_t side = 0u; side < 2u; side++) {
-        clients.fds[side] = connect_once(ports[side * 2u]);
+        clients.fds[side] = connect_once(ports[paired_port_index(side)]);
         request_sent_ns[side] = steady_now_ns();
         if (clients.fds[side] < 0 || !send_all(clients.fds[side],
                                                kDefaultBuffering304MetadataRequest,
@@ -74865,7 +74936,7 @@ static bool run_converter_default_buffering_304_content_length_metadata_differen
     origins[1].stop();
     std::vector<char> canonical_upstream[2];
     for (size_t side = 0u; side < 2u; side++) {
-        const u16 backend_port = ports[side * 2u + 1u];
+        const u16 backend_port = ports[paired_port_index(side, 1u)];
         const std::string expected_text = "GET /buffered-timeout?q=1 HTTP/1.1\r\nHost: 127.0.0.1:" +
                                           std::to_string(backend_port) +
                                           "\r\nIf-None-Match: \"v1\"\r\n\r\n";
@@ -75047,7 +75118,7 @@ static bool run_converter_default_buffering_206_range_completion_differential(
         origin.observe_extra_requests_until_stop = true;
     }
     for (size_t side = 0u; side < 2u; side++) {
-        const size_t backend = side * 2u + 1u;
+        const size_t backend = paired_port_index(side, 1u);
         if (!handoff_held_loopback_port(
                 &reservations.fds[backend], ports[backend], kDiagnostic, error) ||
             !origins[side].setup(ports[backend],
@@ -75150,7 +75221,7 @@ static bool run_converter_default_buffering_206_range_completion_differential(
     } clients;
     u64 request_sent_ns[2]{};
     for (size_t side = 0u; side < 2u; side++) {
-        clients.fds[side] = connect_once(ports[side * 2u]);
+        clients.fds[side] = connect_once(ports[paired_port_index(side)]);
         request_sent_ns[side] = steady_now_ns();
         if (clients.fds[side] < 0 || !send_all(clients.fds[side],
                                                kDefaultBuffering206RangeRequest,
@@ -75427,7 +75498,7 @@ static bool run_converter_default_buffering_206_range_completion_differential(
     origins[1].stop();
     std::vector<char> canonical_upstream[2];
     for (size_t side = 0u; side < 2u; side++) {
-        const u16 backend_port = ports[side * 2u + 1u];
+        const u16 backend_port = ports[paired_port_index(side, 1u)];
         const std::string expected_text = "GET /buffered-timeout?q=1 HTTP/1.1\r\nHost: 127.0.0.1:" +
                                           std::to_string(backend_port) +
                                           "\r\nRange: bytes=0-4\r\n\r\n";
@@ -75626,7 +75697,7 @@ static bool run_converter_default_buffering_206_range_delayed_completion_differe
         origin.observe_extra_requests_until_stop = true;
     }
     for (size_t side = 0u; side < 2u; side++) {
-        const size_t backend = side * 2u + 1u;
+        const size_t backend = paired_port_index(side, 1u);
         if (!handoff_held_loopback_port(
                 &reservations.fds[backend], ports[backend], kDiagnostic, error) ||
             !origins[side].setup(ports[backend])) {
@@ -75726,7 +75797,7 @@ static bool run_converter_default_buffering_206_range_delayed_completion_differe
     } clients;
     u64 request_sent_ns[2]{};
     for (size_t side = 0u; side < 2u; side++) {
-        clients.fds[side] = connect_once(ports[side * 2u]);
+        clients.fds[side] = connect_once(ports[paired_port_index(side)]);
         request_sent_ns[side] = steady_now_ns();
         if (clients.fds[side] < 0 || !send_all(clients.fds[side],
                                                kDefaultBuffering206RangeRequest,
@@ -76241,7 +76312,7 @@ static bool run_converter_default_buffering_206_range_delayed_completion_differe
     origins[1].stop();
     std::vector<char> canonical_upstream[2];
     for (size_t side = 0u; side < 2u; side++) {
-        const u16 backend_port = ports[side * 2u + 1u];
+        const u16 backend_port = ports[paired_port_index(side, 1u)];
         const std::string expected_text = "GET /buffered-timeout?q=1 HTTP/1.1\r\nHost: 127.0.0.1:" +
                                           std::to_string(backend_port) +
                                           "\r\nRange: bytes=0-4\r\n\r\n";
@@ -76461,7 +76532,7 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
                    GatedFragmentPeerProbeResult::None;
     };
     for (size_t side = 0u; side < 2u; side++) {
-        const size_t backend = side * 2u + 1u;
+        const size_t backend = paired_port_index(side, 1u);
         if (!handoff_held_loopback_port(
                 &reservations.fds[backend], ports[backend], kDiagnostic, error) ||
             !origins[side].setup(ports[backend])) {
@@ -76561,7 +76632,7 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
     } clients;
     u64 request_sent_ns[2]{};
     for (size_t side = 0u; side < 2u; side++) {
-        clients.fds[side] = connect_once(ports[side * 2u]);
+        clients.fds[side] = connect_once(ports[paired_port_index(side)]);
         request_sent_ns[side] = steady_now_ns();
         if (clients.fds[side] < 0 || !send_all(clients.fds[side],
                                                kDefaultBuffering206RangeRequest,
@@ -77157,7 +77228,7 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
     origins[1].stop();
     std::vector<char> canonical_upstream[2];
     for (size_t side = 0u; side < 2u; side++) {
-        const u16 backend_port = ports[side * 2u + 1u];
+        const u16 backend_port = ports[paired_port_index(side, 1u)];
         const std::string expected_text = "GET /buffered-timeout?q=1 HTTP/1.1\r\nHost: 127.0.0.1:" +
                                           std::to_string(backend_port) +
                                           "\r\nRange: bytes=0-4\r\n\r\n";
@@ -80548,7 +80619,7 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
         origin.observe_extra_requests_until_stop = true;
     }
     for (size_t side = 0u; side < 2u; side++) {
-        const size_t backend = side * 2u + 1u;
+        const size_t backend = paired_port_index(side, 1u);
         if (!handoff_held_loopback_port(&reservations.fds[backend],
                                         ports[backend],
                                         "#271 three-publication differential origin bind",
@@ -80647,7 +80718,7 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
     } clients;
     u64 request_sent_ns[2]{};
     for (size_t side = 0u; side < 2u; side++) {
-        clients.fds[side] = connect_once(ports[side * 2u]);
+        clients.fds[side] = connect_once(ports[paired_port_index(side)]);
         if (clients.fds[side] < 0 || !send_all(clients.fds[side],
                                                kDefaultBufferingTimeoutRequest,
                                                sizeof(kDefaultBufferingTimeoutRequest) - 1u)) {
@@ -81129,7 +81200,7 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
         for (size_t side = 0u; side < 2u; side++) {
             const std::string expected_text =
                 "GET /buffered-timeout?q=1 HTTP/1.1\r\nHost: 127.0.0.1:" +
-                std::to_string(ports[side * 2u + 1u]) + "\r\n\r\n";
+                std::to_string(ports[paired_port_index(side, 1u)]) + "\r\n\r\n";
             const std::vector<char> expected(expected_text.begin(), expected_text.end());
             const auto& origin = origins[side];
             const std::string observed(origin.request.begin(), origin.request.end());
@@ -81400,7 +81471,8 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
     std::vector<char> upstream[2];
     for (size_t side = 0u; side < 2u; side++) {
         const std::string expected_text = "GET /buffered-timeout?q=1 HTTP/1.1\r\nHost: 127.0.0.1:" +
-                                          std::to_string(ports[side * 2u + 1u]) + "\r\n\r\n";
+                                          std::to_string(ports[paired_port_index(side, 1u)]) +
+                                          "\r\n\r\n";
         const std::vector<char> expected(expected_text.begin(), expected_text.end());
         const auto& origin = origins[side];
         if (expected.size() != 60u || origin.thread_alive.load(std::memory_order_acquire) ||
@@ -81536,7 +81608,7 @@ static bool run_converter_default_buffering_second_body_progress_refresh_differe
         origin.observe_extra_requests_until_stop = true;
     }
     for (size_t side = 0u; side < 2u; side++) {
-        const size_t backend = side * 2u + 1u;
+        const size_t backend = paired_port_index(side, 1u);
         if (!handoff_held_loopback_port(&reservations.fds[backend],
                                         ports[backend],
                                         "#271 second-body-progress origin bind",
@@ -81631,7 +81703,7 @@ static bool run_converter_default_buffering_second_body_progress_refresh_differe
     } clients;
     u64 request_sent_ns[2]{};
     for (size_t side = 0u; side < 2u; side++) {
-        clients.fds[side] = connect_once(ports[side * 2u]);
+        clients.fds[side] = connect_once(ports[paired_port_index(side)]);
         if (clients.fds[side] < 0 || !send_all(clients.fds[side],
                                                kDefaultBufferingTimeoutRequest,
                                                sizeof(kDefaultBufferingTimeoutRequest) - 1u)) {
@@ -81994,7 +82066,8 @@ static bool run_converter_default_buffering_second_body_progress_refresh_differe
     std::vector<char> upstream[2];
     for (size_t side = 0u; side < 2u; side++) {
         const std::string expected_text = "GET /buffered-timeout?q=1 HTTP/1.1\r\nHost: 127.0.0.1:" +
-                                          std::to_string(ports[side * 2u + 1u]) + "\r\n\r\n";
+                                          std::to_string(ports[paired_port_index(side, 1u)]) +
+                                          "\r\n\r\n";
         const std::vector<char> expected(expected_text.begin(), expected_text.end());
         const auto& origin = origins[side];
         if (expected.size() != 60u || origin.thread_alive.load(std::memory_order_acquire) ||

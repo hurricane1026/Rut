@@ -70,9 +70,8 @@ bool send_all(int fd, const void* data, size_t size) {
     while (size) {
         ssize_t const kN = send(fd, bytes, size, MSG_NOSIGNAL);
         if (kN < 0 && errno == EINTR) continue;
-        if (kN <= 0) return false;
+        if (kN <= 0 || !try_subtract_from(&size, kN)) return false;
         bytes += kN;
-        size -= range_int(i64{kN}).max(range_int<0, 1>{}).to_u64();
     }
     return true;
 }
@@ -80,13 +79,15 @@ bool read_exact(int fd, void* data, size_t length) {
     auto* bytes = reinterpret_cast<u8*>(data);
     size_t read = 0;
     while (read < length) {
-        const ssize_t kN = recv(fd, bytes + read, length - read, MSG_WAITALL);
+        size_t remaining = 0;
+        if (sub_overflow(length, read, &remaining)) return false;
+        const ssize_t kN = recv(fd, bytes + read, remaining, MSG_WAITALL);
         if (kN < 0 && errno == EINTR) continue;
         if (kN <= 0) {
             fprintf(stderr, "exact recv: %zu/%zu stopped %zd errno %d\n", read, length, kN, errno);
             return false;
         }
-        read += range_int(i64{kN}).max(range_int<0, 1>{}).to_u64();
+        if (!try_add_to(&read, kN) || read > length) return false;
     }
     return true;
 }
@@ -115,7 +116,7 @@ struct ThreadMeasurement {
     ~ThreadMeasurement() {
         rusage after{};
         getrusage(RUSAGE_THREAD, &after);
-        cpu = cpu_ns(after) - cpu_ns(before);
+        if (sub_overflow(cpu_ns(after), cpu_ns(before), &cpu)) cpu = 0;
     }
 };
 u8 payload(u32 offset) {
@@ -139,25 +140,32 @@ void* write_response(void* argument) {
     const ThreadMeasurement kMeasurement(writer.cpu);
     u8 initial[8192];
     const size_t kHeaderSize = strlen(writer.header);
-    if (kHeaderSize > sizeof(initial) || writer.prequeue > sizeof(initial) - kHeaderSize)
+    size_t initial_size = 0;
+    if (add_overflow(kHeaderSize, writer.prequeue, &initial_size) ||
+        initial_size > sizeof(initial) || writer.prequeue > writer.size)
         return nullptr;
     memcpy(initial, writer.header, kHeaderSize);
-    for (u32 i = 0; i < writer.prequeue; ++i) initial[kHeaderSize + i] = payload(i);
-    if (!send_all(writer.fd, initial, kHeaderSize + writer.prequeue)) return nullptr;
+    u8* const data = initial + kHeaderSize;
+    for (u32 i = 0; i < writer.prequeue; ++i) data[i] = payload(i);
+    if (!send_all(writer.fd, initial, initial_size)) return nullptr;
     if (writer.delay) usleep(writer.delay);
     constexpr char kSuccessor[] = "next-response-1234";
     u8 block[65536 + sizeof(kSuccessor) - 1];
     for (u32 offset = writer.prequeue; offset < writer.size;) {
-        const u32 kCount =
-            writer.size - offset < writer.chunk_bytes ? writer.size - offset : writer.chunk_bytes;
-        for (u32 i = 0; i < kCount; ++i) block[i] = payload(offset + i);
+        u32 left = 0;
+        if (sub_overflow(writer.size, offset, &left)) return nullptr;
+        const u32 kCount = left < writer.chunk_bytes ? left : writer.chunk_bytes;
+        if (kCount == 0 || kCount > 65536u) return nullptr;
+        for (u32 i = 0; i < kCount; ++i) {
+            block[i] = payload(offset);
+            if (!try_add_to(&offset, 1u)) return nullptr;
+        }
         u32 send_size = kCount;
-        if (writer.coalesced_tail && offset + kCount == writer.size) {
+        if (writer.coalesced_tail && offset == writer.size) {
             memcpy(block + kCount, kSuccessor, sizeof(kSuccessor) - 1);
-            send_size += sizeof(kSuccessor) - 1;
+            if (!try_add_to(&send_size, sizeof(kSuccessor) - 1)) return nullptr;
         }
         if (!send_all(writer.fd, block, send_size)) return nullptr;
-        offset += kCount;
     }
     if ((!writer.coalesced_tail || writer.prequeue == writer.size) &&
         !send_all(writer.fd, kSuccessor, sizeof(kSuccessor) - 1))
@@ -184,19 +192,22 @@ void* read_response(void* argument) {
         memcmp(block, reader.header, kHeaderSize) != 0)
         return nullptr;
     for (u32 offset = 0; offset < reader.size;) {
-        const u32 kCount =
-            reader.size - offset < reader.chunk_bytes ? reader.size - offset : reader.chunk_bytes;
+        u32 left = 0;
+        if (sub_overflow(reader.size, offset, &left)) return nullptr;
+        const u32 kCount = left < reader.chunk_bytes ? left : reader.chunk_bytes;
+        if (kCount == 0 || kCount > sizeof(block)) return nullptr;
         const ssize_t kReceived = recv(reader.fd, block, kCount, 0);
         if (kReceived < 0 && errno == EINTR) continue;
         u32 received;
         if (kReceived <= 0 || !range_int(i64{kReceived}).to(&received) || received > kCount)
             return nullptr;
-        for (u32 i = 0; i < received; ++i)
-            if (block[i] != payload(offset + i)) {
-                fprintf(stderr, "response mismatch at %u\n", offset + i);
+        for (u32 i = 0; i < received; ++i) {
+            if (block[i] != payload(offset)) {
+                fprintf(stderr, "response mismatch at %u\n", offset);
                 return nullptr;
             }
-        offset += received;
+            if (!try_add_to(&offset, 1u)) return nullptr;
+        }
     }
     reader.ok = true;
     return nullptr;
@@ -205,8 +216,9 @@ bool number(const char* text, u32& out) {
     if (!*text) return false;
     out = 0;
     for (; *text; ++text) {
-        if (*text < '0' || *text > '9' || out > (0xffffffffu - (*text - '0')) / 10u) return false;
-        out = out * 10u + bounded_remainder<16>(byte_value(*text)).to<u32>();
+        if (*text < '0' || *text > '9' || mul_overflow(out, 10u, &out) ||
+            !try_add_to(&out, bounded_remainder<16>(byte_value(*text)).to<u32>()))
+            return false;
     }
     return true;
 }
@@ -221,12 +233,11 @@ bool load_export(const char* prefix, const char* suffix, void* out, size_t size)
     while (size) {
         const ssize_t kN = read(kFd, cursor, size);
         if (kN < 0 && errno == EINTR) continue;
-        if (kN <= 0) {
+        if (kN <= 0 || !try_subtract_from(&size, kN)) {
             ok = false;
             break;
         }
         cursor += kN;
-        size -= range_int(i64{kN}).max(range_int<0, 1>{}).to_u64();
     }
     char extra = 0;
     ssize_t n;
@@ -278,7 +289,8 @@ bool control_selftest(EbpfHandoffKernel& kernel) {
            kernel.retire(source_cookie, target_cookie);
 }
 constexpr u32 notification_capacity(u32 ring_size) {
-    return (ring_size - 1u) / 24u;
+    u32 available = 0;
+    return sub_overflow(ring_size, 1u, &available) ? 0u : available / 24u;
 }
 static_assert(notification_capacity(4u * 1024u) == 170u);
 static_assert(notification_capacity(16u * 1024u) == 682u);
@@ -293,12 +305,16 @@ bool notification_selftest(EbpfHandoffKernel& kernel) {
     // Linux base page size. Keep this storage bounded and heap-free.
     constexpr u32 kMaxCapacity = notification_capacity(64u * 1024u);
     static u64 cookies[kMaxCapacity + 3u]{};
-    if (kCapacity > kMaxCapacity) return false;
-    for (u32 i = 0; i < kCapacity + 3u; ++i) {
+    u32 iterations = 0;
+    if (kCapacity > kMaxCapacity || add_overflow(kCapacity, 3u, &iterations)) return false;
+    for (u32 i = 0; i < iterations; ++i) {
         Connection source, target;
         u64 target_cookie = 0;
+        u32 generation = 0;
+        if (add_overflow(i, 1u, &generation)) return false;
         if (!source.open() || !target.open() ||
-            !kernel.enroll(source.relay, target.relay, &cookies[i], &target_cookie, 7, i + 1u) ||
+            !kernel.enroll(
+                source.relay, target.relay, &cookies[i], &target_cookie, 7, generation) ||
             kernel.commit(cookies[i], 0, 1) != EbpfHandoffKernel::Result::Committed)
             return false;
         // A packet crossing the body end passes intact to userspace and emits
@@ -318,8 +334,10 @@ bool notification_selftest(EbpfHandoffKernel& kernel) {
     }
     ebpf::HandoffNotification event{};
     for (u32 i = 0; i < kCapacity; ++i) {
-        if (!kernel.next_notification(event) || event.source_cookie != cookies[i] ||
-            event.connection_id != 7 || event.generation != i + 1u)
+        u32 generation = 0;
+        if (add_overflow(i, 1u, &generation) || !kernel.next_notification(event) ||
+            event.source_cookie != cookies[i] || event.connection_id != 7 ||
+            event.generation != generation)
             return false;
     }
     if (kernel.next_notification(event)) return false;
@@ -351,39 +369,42 @@ int main(int argc, char** argv) {
     const bool kSplice = !strcmp(mode, "splice");
     bool valid =
         !strcmp(mode, "off") || !strcmp(mode, "auto") || !strcmp(mode, "required") || kSplice;
-    for (int i = 2; valid && i < argc; ++i) {
-        if (!strcmp(argv[i], "--handoff-prefix") && !export_prefix && i + 1 < argc) {
-            export_prefix = argv[++i];
+    for (char **arg = argv + 2, **end = argv + argc; valid && arg != end; ++arg) {
+        if (!strcmp(*arg, "--handoff-prefix") && !export_prefix && arg + 1 != end) {
+            export_prefix = *++arg;
             continue;
         }
-        if (!strcmp(argv[i], "--packet-verdict") && !packet) {
+        if (!strcmp(*arg, "--packet-verdict") && !packet) {
             packet = true;
             continue;
         }
-        if (!strcmp(argv[i], "--coalesced-tail") && !coalesced_tail) {
+        if (!strcmp(*arg, "--coalesced-tail") && !coalesced_tail) {
             coalesced_tail = true;
             continue;
         }
-        if (!strcmp(argv[i], "--control-selftest") && !selftest) {
+        if (!strcmp(*arg, "--control-selftest") && !selftest) {
             selftest = true;
             continue;
         }
-        if (!strcmp(argv[i], "--notification-selftest") && !notifications) {
+        if (!strcmp(*arg, "--notification-selftest") && !notifications) {
             notifications = true;
             continue;
         }
         u32* value = nullptr;
-        if (!strcmp(argv[i], "--size")) value = &size;
-        if (!strcmp(argv[i], "--prequeue")) value = &prequeue;
-        if (!strcmp(argv[i], "--delay-us")) value = &delay;
-        if (!strcmp(argv[i], "--slow-reader-us")) value = &slow;
-        if (!strcmp(argv[i], "--chunk-bytes")) value = &chunk;
+        if (!strcmp(*arg, "--size")) value = &size;
+        if (!strcmp(*arg, "--prequeue")) value = &prequeue;
+        if (!strcmp(*arg, "--delay-us")) value = &delay;
+        if (!strcmp(*arg, "--slow-reader-us")) value = &slow;
+        if (!strcmp(*arg, "--chunk-bytes")) value = &chunk;
         if (!value) {
             valid = false;
             break;
         }
-        ++i;
-        if (i >= argc || !number(argv[i], *value)) valid = false;
+        ++arg;
+        if (arg == end || !number(*arg, *value)) {
+            valid = false;
+            break;
+        }
     }
     if (!valid || !size || size > ebpf::kHandoffBudgetMask || prequeue > 4096 || prequeue > size ||
         delay > 1000000 || slow > 1000000 || (notifications && (!packet || selftest)) ||
@@ -494,19 +515,40 @@ int main(int argc, char** argv) {
     char buffer[65536];
     bool ok =
         read_exact(source.relay, buffer, kHeaderSize) && memcmp(buffer, original, kHeaderSize) == 0;
-    if (ok && available && !packet)
-        ok = kernel.publish_limit(source_cookie, kHeaderSize + size) ==
-             EbpfHandoffKernel::Result::Committed;
+    if (ok && available && !packet) {
+        u64 limit = 0;
+        ok = !add_overflow(kHeaderSize, size, &limit) &&
+             kernel.publish_limit(source_cookie, limit) == EbpfHandoffKernel::Result::Committed;
+    }
     ok = ok && send_all(target.relay, rewritten, strlen(rewritten));
     const u64 kHeaderDone = now_ns();
     u64 control_ns = 0;
     u32 copied = 0, redirected = 0, spliced = 0, retries = 0;
     bool committed = false;
+    const auto time_expired = [kStarted] {
+        u64 age = 0;
+        return sub_overflow(now_ns(), kStarted, &age) || age > 5000000000ull;
+    };
     while (ok && copied < size) {
+        u32 left = 0;
+        if (sub_overflow(size, copied, &left)) {
+            ok = false;
+            break;
+        }
         if (available) {
+            u64 consumed = 0;
+            if (add_overflow(kHeaderSize, copied, &consumed)) {
+                ok = false;
+                break;
+            }
             const u64 kControlStart = now_ns();
-            const auto kResult = kernel.commit(source_cookie, kHeaderSize + copied, size - copied);
-            control_ns += now_ns() - kControlStart;
+            const auto kResult = kernel.commit(source_cookie, consumed, left);
+            u64 elapsed = 0;
+            if (sub_overflow(now_ns(), kControlStart, &elapsed) ||
+                !try_add_to(&control_ns, elapsed)) {
+                ok = false;
+                break;
+            }
             if (kResult == EbpfHandoffKernel::Result::Error) {
                 perror("commit");
                 ok = false;
@@ -514,15 +556,17 @@ int main(int argc, char** argv) {
             }
             if (kResult == EbpfHandoffKernel::Result::Committed) {
                 committed = true;
-                redirected = size - copied;
+                redirected = left;
                 break;
             }
-            ++retries;
+            if (!try_add_to(&retries, 1u)) {
+                ok = false;
+                break;
+            }
         }
-        const u32 kLeft = size - copied;
         if (kSplice) {
             const ssize_t kN =
-                splice(source.relay, nullptr, pipe.fds[1], nullptr, kLeft, SPLICE_F_MOVE);
+                splice(source.relay, nullptr, pipe.fds[1], nullptr, left, SPLICE_F_MOVE);
             if (kN < 0 && errno == EINTR) continue;
             if (kN <= 0) {
                 ok = false;
@@ -542,20 +586,21 @@ int main(int argc, char** argv) {
                     break;
                 }
                 u32 sent;
-                if (kSent > pending || !range_int(i64{kSent}).to(&sent) || sent > size - copied) {
+                u32 remaining = 0;
+                if (kSent > pending || !range_int(i64{kSent}).to(&sent) ||
+                    sub_overflow(size, copied, &remaining) || sent > remaining ||
+                    !try_subtract_from(&pending, kSent) || !try_add_to(&copied, sent) ||
+                    !try_add_to(&spliced, sent)) {
                     ok = false;
                     break;
                 }
-                pending -= kSent;
-                copied += sent;
-                spliced += sent;
             }
             continue;
         }
         const ssize_t kN =
-            recv(source.relay, buffer, kLeft < chunk ? kLeft : chunk, available ? MSG_DONTWAIT : 0);
+            recv(source.relay, buffer, left < chunk ? left : chunk, available ? MSG_DONTWAIT : 0);
         if (kN < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
-            if (now_ns() - kStarted > 5000000000ull) {
+            if (time_expired()) {
                 ok = false;
                 break;
             }
@@ -563,12 +608,11 @@ int main(int argc, char** argv) {
             continue;
         }
         u32 received;
-        if (kN <= 0 || !range_int(i64{kN}).to(&received) || received > kLeft ||
-            !send_all(target.relay, buffer, received)) {
+        if (kN <= 0 || !range_int(i64{kN}).to(&received) || received > left ||
+            !send_all(target.relay, buffer, received) || !try_add_to(&copied, received)) {
             ok = false;
             break;
         }
-        copied += received;
     }
     ebpf::HandoffState state{};
     const u64 kCopyDone = now_ns();
@@ -577,7 +621,7 @@ int main(int argc, char** argv) {
         pollfd ready{kernel.fds[EbpfHandoffKernel::Ring], POLLIN, 0};
         while (!kernel.next_notification(notification)) {
             const int kResult = poll(&ready, 1, 100);
-            if ((kResult < 0 && errno != EINTR) || now_ns() - kStarted > 5000000000ull) {
+            if ((kResult < 0 && errno != EINTR) || time_expired()) {
                 ok = false;
                 break;
             }
@@ -596,7 +640,7 @@ int main(int argc, char** argv) {
             ok = false;  // terminal notification must correspond to a terminal verdict
             break;
         }
-        if (now_ns() - kStarted > 5000000000ull) {
+        if (time_expired()) {
             ok = false;
             break;
         }
@@ -607,32 +651,33 @@ int main(int argc, char** argv) {
     u32 barrier_checks = 0;
     if (ok && committed && packet && state.tail_body) {
         const u64 kBarrierStart = now_ns();
-        const u64 kPrefix = output_start + strlen(rewritten) + size - state.tail_body;
+        u64 prefix = output_start;
+        u32 redirected_prefix = 0;
+        ok = !sub_overflow(size, state.tail_body, &redirected_prefix) &&
+             try_add_to(&prefix, strlen(rewritten)) && try_add_to(&prefix, redirected_prefix);
         while (ok) {
-            ++barrier_checks;
             u64 progress = 0;
-            if (!EbpfHandoffKernel::output_progress(target.relay, progress)) {
+            if (!try_add_to(&barrier_checks, 1u) ||
+                !EbpfHandoffKernel::output_progress(target.relay, progress)) {
                 ok = false;
                 break;
             }
-            if (progress >= kPrefix) break;
-            if (now_ns() - kStarted > 5000000000ull) {
+            if (progress >= prefix) break;
+            if (time_expired()) {
                 ok = false;
                 break;
             }
             usleep(100);
         }
-        barrier_ns = now_ns() - kBarrierStart;
+        if (sub_overflow(now_ns(), kBarrierStart, &barrier_ns)) ok = false;
         for (u32 left = state.tail_body; ok && left;) {
             const u32 kCount = left < sizeof(buffer) ? left : sizeof(buffer);
             if (!read_exact(source.relay, buffer, kCount) ||
-                !send_all(target.relay, buffer, kCount)) {
+                !send_all(target.relay, buffer, kCount) || !try_add_to(&copied, kCount) ||
+                !try_subtract_from(&redirected, kCount) || !try_subtract_from(&left, kCount)) {
                 ok = false;
                 break;
             }
-            copied += kCount;
-            redirected -= kCount;
-            left -= kCount;
         }
     }
     const u64 kTailDone = now_ns();
@@ -668,14 +713,27 @@ int main(int argc, char** argv) {
                         recv(target.client, &extra, 1, 0) == 0;
     bool retired = true;
     if (available) retired = kernel.retire(source_cookie, target_cookie);
-    const bool kPassed = ok && writer.ok && reader.ok && kBoundaryOk && kEofOk && retired;
     const u64 kFinished = now_ns();
-    const u64 kElapsed = kFinished - kStarted;
     rusage after{};
     getrusage(RUSAGE_SELF, &after);
     rusage relay_after{};
     getrusage(RUSAGE_THREAD, &relay_after);
-    relay_cpu = cpu_ns(relay_after) - cpu_ns(relay_before);
+    u32 copied_body = 0;
+    u64 elapsed = 0, cpu = 0, setup_ns = 0, header_ns = 0, copy_ns = 0, redirect_ns = 0,
+        tail_ns = 0, peer_ns = 0, retire_ns = 0;
+    const bool timestamps_ok =
+        !sub_overflow(kFinished, kStarted, &elapsed) &&
+        !sub_overflow(cpu_ns(after), cpu_ns(before), &cpu) &&
+        !sub_overflow(cpu_ns(relay_after), cpu_ns(relay_before), &relay_cpu) &&
+        !sub_overflow(kSetupDone, kStarted, &setup_ns) &&
+        !sub_overflow(kHeaderDone, kSetupDone, &header_ns) &&
+        !sub_overflow(kCopyDone, kHeaderDone, &copy_ns) &&
+        !sub_overflow(kRedirectDone, kCopyDone, &redirect_ns) &&
+        !sub_overflow(kTailDone, kRedirectDone, &tail_ns) &&
+        !sub_overflow(kPeerDone, kTailDone, &peer_ns) &&
+        !sub_overflow(kFinished, kPeerDone, &retire_ns);
+    const bool kPassed = !sub_overflow(copied, spliced, &copied_body) && timestamps_ok && ok &&
+                         writer.ok && reader.ok && kBoundaryOk && kEofOk && retired;
     kernel.destroy();
     printf(
         "{\"requested_mode\":\"%s\",\"available\":%s,\"backend\":\"%s\",\"transfer_ok\":%s,\"body_"
@@ -699,7 +757,7 @@ int main(int argc, char** argv) {
         committed ? "sockhash" : (kSplice ? "splice" : "copy"),
         kPassed ? "true" : "false",
         size,
-        copied - spliced,
+        copied_body,
         redirected,
         spliced,
         kTailOk ? sizeof(kSuccessor) - 1 : 0,
@@ -707,24 +765,24 @@ int main(int argc, char** argv) {
         retired ? "true" : "false",
         retries,
         unavailable,
-        kElapsed,
-        cpu_ns(after) - cpu_ns(before),
+        elapsed,
+        cpu,
         packet ? "true" : "false",
         state.tail_body,
         chunk,
         relay_cpu,
         writer.cpu,
         reader.cpu,
-        kSetupDone - kStarted,
-        kHeaderDone - kSetupDone,
-        kCopyDone - kHeaderDone,
+        setup_ns,
+        header_ns,
+        copy_ns,
         control_ns,
-        kRedirectDone - kCopyDone,
-        kTailDone - kRedirectDone,
+        redirect_ns,
+        tail_ns,
         barrier_ns,
         barrier_checks,
-        kPeerDone - kTailDone,
-        kFinished - kPeerDone);
+        peer_ns,
+        retire_ns);
     return kPassed ? 0 : 1;
 }
 // NOLINTEND(misc-include-cleaner)

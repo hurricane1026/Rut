@@ -433,6 +433,15 @@ jobs:
           python3 scripts/check_u64_to_i64.py build build/check_u64_to_i64.so --clang clang-23 \
             --jobs "$(nproc)" \
             --require-arithmetic-proofs --arithmetic-proof-base "$ARITHMETIC_PROOF_MIGRATION_BASE" \
+            --scan-all-arithmetic \
+            --strict-arithmetic-proofs-in src \
+            --strict-arithmetic-proofs-in include \
+            --strict-arithmetic-proofs-in libs/safecpp/include \
+            --strict-arithmetic-proofs-in bench \
+            --strict-arithmetic-proofs-in helpers/envoy \
+            --strict-arithmetic-proofs-in testing/bench.h \
+            --strict-arithmetic-proofs-in testing/test.h \
+            --strict-arithmetic-proofs-in testing/test_output.h \
             --arithmetic-inventory integer-arithmetic.txt --range-cast-inventory range-casts.txt \
             --nodiscard-inventory nodiscard.txt --strict-bench-casts --strict-prod-c-and-functional-casts --strict-prod-integer-static-casts --cast-inventory explicit-casts.txt \
             --explicit-i64-inventory explicit-i64-conversions.txt \

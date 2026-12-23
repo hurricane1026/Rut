@@ -53,7 +53,10 @@ constexpr i64 kRespHeaderCount = sizeof(kRespHeaders) / sizeof(kRespHeaders[0]);
 
 constexpr i64 header_bytes(const hpack::Header* hs, i64 n) {
     i64 t = 0;
-    for (i64 i = 0; i < n; i++) t += hs[i].name.len.value() + hs[i].value.len.value();
+    for (i64 i = 0; i < n; i++) {
+        if (!try_add_to(&t, hs[i].name.len.value()) || !try_add_to(&t, hs[i].value.len.value()))
+            RUT_TRAP("HPACK fixture exceeds header byte count");
+    }
     return t;
 }
 
@@ -82,8 +85,7 @@ int main() {
     for (i64 i = 0; i < kReqHeaderCount; i++) {
         const i64 n = hpack::encode_header(
             req_block + req_block_len, kReqHeaders[i].name, kReqHeaders[i].value);
-        if (n < 0) return 1;
-        req_block_len += n;
+        if (n < 0 || !try_add_to(&req_block_len, n) || req_block_len > kReqCapacity) return 1;
     }
 
     const char* const kLongValue =
@@ -185,9 +187,8 @@ int main() {
                 nghttp2_nv nv;
                 int flags = 0;
                 ssize_t rv = nghttp2_hd_inflate_hd2(inf, &nv, &flags, in, inlen, 1);
-                if (rv < 0) break;
+                if (rv < 0 || !try_subtract_from(&inlen, rv)) break;
                 in += rv;
-                inlen -= range_int(i64{rv}).max(range_int<0, 1>{}).to_u64();
                 bench::do_not_optimize(&nv);
                 if (flags & NGHTTP2_HD_INFLATE_FINAL) break;
                 if (rv == 0 && inlen == 0) break;
@@ -226,7 +227,10 @@ int main() {
             u8 out[kRespCapacity];
             i64 o = 0;
             for (i64 i = 0; i < kRespHeaderCount; i++) {
-                o += hpack::encode_header(out + o, kRespHeaders[i].name, kRespHeaders[i].value);
+                const i64 wrote =
+                    hpack::encode_header(out + o, kRespHeaders[i].name, kRespHeaders[i].value);
+                if (wrote < 0 || !try_add_to(&o, wrote) || o > kRespCapacity)
+                    RUT_TRAP("HPACK benchmark response exceeds output capacity");
             }
             bench::do_not_optimize(&o);
             bench::do_not_optimize(out);
@@ -241,7 +245,9 @@ int main() {
             u8 out[kRespCapacity];
             i64 o = 0;
             for (i64 i = 0; i < kRespHeaderCount; i++) {
-                o += renc.encode(out + o, kRespHeaders[i].name, kRespHeaders[i].value);
+                const i64 wrote = renc.encode(out + o, kRespHeaders[i].name, kRespHeaders[i].value);
+                if (wrote < 0 || !try_add_to(&o, wrote) || o > kRespCapacity)
+                    RUT_TRAP("HPACK benchmark response exceeds output capacity");
             }
             bench::do_not_optimize(&o);
             bench::do_not_optimize(out);

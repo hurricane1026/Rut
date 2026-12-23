@@ -14,6 +14,7 @@
 // Productized JIT (Phase 2 round 2): ~2.2× faster than scalar ART
 // even with method handling + canonicalization in IR.
 
+#include "rut/common/checked_index_range.h"
 #include "rut/jit/art_jit_codegen.h"
 #include "rut/jit/jit_engine.h"
 #include "rut/runtime/route_art.h"
@@ -66,16 +67,19 @@ static constexpr Str kRoutes[] = {
 };
 constexpr u32 kRouteCount = sizeof(kRoutes) / sizeof(kRoutes[0]);
 constexpr u32 kIters = 5'000'000;
+constexpr auto kWarmup = checked_index_range<50'000>::constant<50'000>();
+constexpr auto kMeasured = checked_index_range<kIters>::constant<kIters>();
 
-double bench_scalar_art(const ArtTrie& art, const Str* probes, u32 nprobes) {
+template <size_t N>
+double bench_scalar_art(const ArtTrie& art, const Str (&probes)[N]) {
     volatile u16 sink = 0;
-    for (u32 i = 0; i < 50000; i++) {
-        const Str p = probes[i % nprobes];
+    for (const auto i : kWarmup) {
+        const Str p = bounded_remainder<N>(i.to_u64()).at(probes);
         sink ^= art.match(p, 0);
     }
     auto start = std::chrono::high_resolution_clock::now();
-    for (u32 i = 0; i < kIters; i++) {
-        const Str p = probes[i % nprobes];
+    for (const auto i : kMeasured) {
+        const Str p = bounded_remainder<N>(i.to_u64()).at(probes);
         sink ^= art.match(p, 0);
     }
     auto end = std::chrono::high_resolution_clock::now();
@@ -83,18 +87,19 @@ double bench_scalar_art(const ArtTrie& art, const Str* probes, u32 nprobes) {
     return std::chrono::duration<double, std::nano>(end - start).count() / kIters;
 }
 
-double bench_jit_direct(jit::ArtJitMatchFn fn, const Str* canon_probes, u32 nprobes) {
+template <size_t N>
+double bench_jit_direct(jit::ArtJitMatchFn fn, const Str (&canon_probes)[N]) {
     // PR #50 round 6: JIT'd fn now expects pre-canonicalized input.
     // Bench pre-canonicalizes outside the timed loop so the
     // measurement reflects pure descent cost.
     volatile u16 sink = 0;
-    for (u32 i = 0; i < 50000; i++) {
-        const Str& p = canon_probes[i % nprobes];
+    for (const auto i : kWarmup) {
+        const Str& p = bounded_remainder<N>(i.to_u64()).at(canon_probes);
         sink ^= fn(p.ptr, p.len.value(), 0);
     }
     auto start = std::chrono::high_resolution_clock::now();
-    for (u32 i = 0; i < kIters; i++) {
-        const Str& p = canon_probes[i % nprobes];
+    for (const auto i : kMeasured) {
+        const Str& p = bounded_remainder<N>(i.to_u64()).at(canon_probes);
         sink ^= fn(p.ptr, p.len.value(), 0);
     }
     auto end = std::chrono::high_resolution_clock::now();
@@ -102,16 +107,17 @@ double bench_jit_direct(jit::ArtJitMatchFn fn, const Str* canon_probes, u32 npro
     return std::chrono::duration<double, std::nano>(end - start).count() / kIters;
 }
 
-double bench_jit_via_cfg(const RouteConfig& cfg, const Str* probes, u32 nprobes) {
+template <size_t N>
+double bench_jit_via_cfg(const RouteConfig& cfg, const Str (&probes)[N]) {
     volatile u16 sink = 0;
-    for (u32 i = 0; i < 50000; i++) {
-        const Str p = probes[i % nprobes];
+    for (const auto i : kWarmup) {
+        const Str p = bounded_remainder<N>(i.to_u64()).at(probes);
         const RouteEntry* r = cfg.match(reinterpret_cast<const u8*>(p.ptr), p.len.value(), 0);
         sink ^= reinterpret_cast<uintptr_t>(r);
     }
     auto start = std::chrono::high_resolution_clock::now();
-    for (u32 i = 0; i < kIters; i++) {
-        const Str p = probes[i % nprobes];
+    for (const auto i : kMeasured) {
+        const Str p = bounded_remainder<N>(i.to_u64()).at(probes);
         const RouteEntry* r = cfg.match(reinterpret_cast<const u8*>(p.ptr), p.len.value(), 0);
         sink ^= reinterpret_cast<uintptr_t>(r);
     }
@@ -125,15 +131,18 @@ double bench_jit_via_cfg(const RouteConfig& cfg, const Str* probes, u32 nprobes)
 // dispatch site calls cfg.match_canonical directly with a pre-canon'd
 // view (no canon scan, no strlen). The pre-canonicalization mirrors
 // what the parser does once per request — outside the timed loop.
-double bench_jit_via_cfg_canonical(const RouteConfig& cfg, const Str* canon_probes, u32 nprobes) {
+template <size_t N>
+double bench_jit_via_cfg_canonical(const RouteConfig& cfg, const Str (&canon_probes)[N]) {
     volatile u16 sink = 0;
-    for (u32 i = 0; i < 50000; i++) {
-        const RouteEntry* r = cfg.match_canonical(canon_probes[i % nprobes], 0);
+    for (const auto i : kWarmup) {
+        const RouteEntry* r =
+            cfg.match_canonical(bounded_remainder<N>(i.to_u64()).at(canon_probes), 0);
         sink ^= reinterpret_cast<uintptr_t>(r);
     }
     auto start = std::chrono::high_resolution_clock::now();
-    for (u32 i = 0; i < kIters; i++) {
-        const RouteEntry* r = cfg.match_canonical(canon_probes[i % nprobes], 0);
+    for (const auto i : kMeasured) {
+        const RouteEntry* r =
+            cfg.match_canonical(bounded_remainder<N>(i.to_u64()).at(canon_probes), 0);
         sink ^= reinterpret_cast<uintptr_t>(r);
     }
     auto end = std::chrono::high_resolution_clock::now();
@@ -252,10 +261,10 @@ int main() {
         canon_probes[i] = canonicalize_request(raw);
     }
 
-    const double t_scalar = bench_scalar_art(art, kRoutes, kRouteCount);
-    const double t_jit_direct = bench_jit_direct(jit_fn, canon_probes, kRouteCount);
-    const double t_jit_cfg = bench_jit_via_cfg(cfg, kRoutes, kRouteCount);
-    const double t_jit_cfg_canon = bench_jit_via_cfg_canonical(cfg, canon_probes, kRouteCount);
+    const double t_scalar = bench_scalar_art(art, kRoutes);
+    const double t_jit_direct = bench_jit_direct(jit_fn, canon_probes);
+    const double t_jit_cfg = bench_jit_via_cfg(cfg, kRoutes);
+    const double t_jit_cfg_canon = bench_jit_via_cfg_canonical(cfg, canon_probes);
 
     std::printf("\n=== Latency (ns/match, lower is better) ===\n");
     std::printf("  scalar ART  (ArtTrie::match)         : %7.2f ns\n", t_scalar);

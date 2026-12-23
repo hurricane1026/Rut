@@ -163,6 +163,10 @@ def in_cast_scope(path):
     return any(path.is_relative_to(ROOT / folder) for folder in CAST_FOLDERS)
 
 
+def in_arithmetic_scope(path):
+    return in_cast_scope(path) or path.is_relative_to(SAFECPP_ROOT / 'tests')
+
+
 def in_runtime_scope(path):
     return any(path.is_relative_to(ROOT / folder) for folder in ('include/rut/runtime', 'src/runtime'))
 
@@ -836,6 +840,10 @@ def main():
     parser.add_argument('--skip-self-tests', action='store_true',
                         help='reuse a separately validated plugin when testing the production driver')
     parser.add_argument('--inventory', type=Path)
+    parser.add_argument('--scan-all-arithmetic', action='store_true',
+                        help='include test, benchmark, and helper compile commands in the arithmetic audit')
+    parser.add_argument('--strict-arithmetic-proofs-in', type=Path, action='append', default=[],
+                        help='require arithmetic proofs in a reviewed source file or directory')
     parser.add_argument('--arithmetic-inventory', type=Path,
                         help='write native arithmetic sites that need a proof')
     parser.add_argument('--require-arithmetic-proofs', action='store_true',
@@ -946,6 +954,13 @@ def main():
     parser.add_argument('--explicit-i64-inventory', type=Path,
                         help='write unique explicit non-native-to-i64 diagnostics')
     args = parser.parse_args()
+    strict_arithmetic_paths = [(ROOT / item).resolve() for item in args.strict_arithmetic_proofs_in]
+    for path in strict_arithmetic_paths:
+        if not in_arithmetic_scope(path) or not path.exists():
+            parser.error(f'invalid strict arithmetic scope: {path}')
+    if any(not first_party(path) for path in strict_arithmetic_paths) and not args.scan_all_arithmetic:
+        parser.error('strict test, benchmark, and helper scopes require --scan-all-arithmetic')
+
     load_plugin = ['-fsyntax-only', '-Xclang', '-load', '-Xclang', str(args.plugin.resolve())]
     parameter_width_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-u32-parameters',
                              '-Xclang', '-plugin-arg-rut-u32-parameters', '-Xclang', str(ROOT)]
@@ -1179,7 +1194,8 @@ def main():
     for entry in entries:
         cwd = Path(entry['directory'])
         path = (cwd / entry['file']).resolve()
-        if not in_cast_scope(path) or path.suffix not in TU_EXTENSIONS:
+        eligible = in_arithmetic_scope(path) if args.scan_all_arithmetic else in_cast_scope(path)
+        if not eligible or path.suffix not in TU_EXTENSIONS:
             continue
         is_runtime = path.is_relative_to(ROOT / 'src/runtime')
         if path.is_relative_to(ROOT / 'src') and path.suffix != '.c':
@@ -1329,6 +1345,8 @@ def main():
                          *nodiscard_check, *address_check, *parameter_width_check]
         else:
             compiler += load_plugin
+            if args.scan_all_arithmetic and command not in gate_only:
+                compiler += arithmetic_check
         if production or args.uaf_coverage:
             compiler += uaf_checks
         if args.uaf_coverage and input_file.suffix != '.c':
@@ -1363,6 +1381,9 @@ def main():
             elif (message in UAF_FIELD_MESSAGES or message in UAF_ALLOCATOR_MESSAGES or
                   message in UAF_HEAP_MESSAGES or message in UAF_CFG_MESSAGES):
                 if not in_runtime_scope(path):
+                    continue
+            elif args.scan_all_arithmetic and message in ARITHMETIC_MESSAGES:
+                if not in_arithmetic_scope(path):
                     continue
             elif not first_party(path):
                 continue
@@ -1750,18 +1771,21 @@ def main():
                          if RANGE_COMMENT.search(entry)), None)
         rows.append(f'{path.relative_to(ROOT)}:{line}:{col}: {note or message}\n')
         first, last = (span[0], span[2]) if span else (line, line)
+        strict_arithmetic = any(path == scope or path.is_relative_to(scope)
+                                for scope in strict_arithmetic_paths)
         enforce_narrowing = message == NARROWING_MESSAGE and (
-            not args.arithmetic_narrowing_base or any(
+            (first_party(path) and not args.arithmetic_narrowing_base) or any(
                 interval and interval.start <= last and first < interval.stop
                 for interval in narrowing_changed.get(path, ())
             )
         )
-        if enforce_narrowing or (args.require_arithmetic_proofs and not note and (
-            not proof_base or any(
+        enforce_proof = args.require_arithmetic_proofs and (
+            not proof_base or (first_party(path) and any(
                 interval and interval.start <= last and first < interval.stop
                 for interval in proof_changed.get(path, ())
-            )
-        )):
+            ))
+        )
+        if enforce_narrowing or (not note and (strict_arithmetic or enforce_proof)):
             failures.append((path, line, col, span, message))
     if args.arithmetic_inventory:
         args.arithmetic_inventory.write_text(''.join(rows))

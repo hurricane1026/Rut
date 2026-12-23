@@ -8,12 +8,16 @@ extern "C" void rut_bench_ws_mask(unsigned char* output,
     __builtin_memcpy(&word_key, key, 4);
     const unsigned long long key64 = word_key;
     const unsigned long long kMask = key64 | (key64 << 32);
-    unsigned long offset = 0;
-    for (; offset + 8 <= length; offset += 8) {
+    const unsigned long words = length / 8;
+    for (unsigned long i = 0; i < words; ++i) {
         unsigned long long word;
-        __builtin_memcpy(&word, input + offset, 8);
+        __builtin_memcpy(&word, input, 8);
         word ^= kMask;
-        __builtin_memcpy(output + offset, &word, 8);
+        __builtin_memcpy(output, &word, 8);
+        input += 8;
+        output += 8;
     }
-    for (; offset < length; ++offset) output[offset] = input[offset] ^ key[offset & 3];
+    const unsigned long tail = length % 8;
+    for (unsigned long offset = 0; offset < tail; ++offset)
+        output[offset] = input[offset] ^ key[offset & 3];
 }

@@ -5,6 +5,7 @@
 #include "framing_selection_preflight_fixture.h"
 #include "receive_slice_fixture.h"
 #include "route_config_fixture.h"
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/mapped_unique.h"
 #include "rut/compiler/analyze.h"
 #include "rut/compiler/lexer.h"
@@ -948,7 +949,7 @@ TEST(metrics_endpoint, serves_prometheus_exposition) {
     while (total < sizeof(buf)) {
         i32 n = recv_timeout(c, buf + total, sizeof(buf) - total, 2000);
         if (n <= 0) break;
-        total += static_cast<u32>(n);
+        test::add_test_count(total, n);
         if (buf_contains(buf, total, "rut_request_duration_seconds_count", 34)) break;
     }
     close(c);
@@ -1722,14 +1723,16 @@ TEST(timer_dsl, static_loop_timer_aliases_execute_once_and_obey_break_continue) 
         auto& p = TimerControl::target<Probe>(context);
         if (p.scheduled >= 4) return -6;
         p.delays[p.scheduled] = delay;
-        ++p.scheduled;
-        p.token = 0x123456789abc + p.scheduled * 64;
+        i64 offset = 0;
+        if (!try_add_to(&p.scheduled, 1) || mul_overflow(p.scheduled, 64, &offset) ||
+            add_overflow(0x123456789abcLL, offset, &p.token))
+            return -EOVERFLOW;
         return p.token;
     };
     control.change = [](TimerControlContext* context, i64 token, i64, bool cancel) {
         auto& p = TimerControl::target<Probe>(context);
         if (!cancel || token != p.token) return false;
-        ++p.cancelled;
+        if (!try_add_to(&p.cancelled, 1)) return false;
         p.token = 0;
         return true;
     };
@@ -1786,14 +1789,16 @@ TEST(timer_dsl, static_loop_guard_failure_effects_execute_once_in_selected_itera
         auto& p = TimerControl::target<Probe>(context);
         if (p.scheduled >= 4) return -6;
         p.delays[p.scheduled] = delay;
-        ++p.scheduled;
-        p.token = 0x123456789abc + p.scheduled * 64;
+        i64 offset = 0;
+        if (!try_add_to(&p.scheduled, 1) || mul_overflow(p.scheduled, 64, &offset) ||
+            add_overflow(0x123456789abcLL, offset, &p.token))
+            return -EOVERFLOW;
         return p.token;
     };
     control.change = [](TimerControlContext* context, i64 token, i64, bool cancel) {
         auto& p = TimerControl::target<Probe>(context);
         if (!cancel || token != p.token) return false;
-        ++p.cancelled;
+        if (!try_add_to(&p.cancelled, 1)) return false;
         p.token = 0;
         return true;
     };
@@ -1849,14 +1854,16 @@ TEST(timer_dsl, static_loop_if_effects_run_only_on_selected_returning_branch) {
         auto& p = TimerControl::target<Probe>(context);
         if (p.scheduled >= 4) return -6;
         p.delays[p.scheduled] = delay;
-        ++p.scheduled;
-        p.token = 0x123456789abc + p.scheduled * 64;
+        i64 offset = 0;
+        if (!try_add_to(&p.scheduled, 1) || mul_overflow(p.scheduled, 64, &offset) ||
+            add_overflow(0x123456789abcLL, offset, &p.token))
+            return -EOVERFLOW;
         return p.token;
     };
     control.change = [](TimerControlContext* context, i64 token, i64, bool cancel) {
         auto& p = TimerControl::target<Probe>(context);
         if (!cancel || token != p.token) return false;
-        ++p.cancelled;
+        if (!try_add_to(&p.cancelled, 1)) return false;
         p.token = 0;
         return true;
     };
@@ -1912,14 +1919,16 @@ TEST(timer_dsl, compound_timer_continue_and_break_preserve_effect_counts) {
         auto& p = TimerControl::target<Probe>(context);
         if (p.scheduled >= 4) return -6;
         p.delays[p.scheduled] = delay;
-        ++p.scheduled;
-        p.token = 0x123456789abc + p.scheduled * 64;
+        i64 offset = 0;
+        if (!try_add_to(&p.scheduled, 1) || mul_overflow(p.scheduled, 64, &offset) ||
+            add_overflow(0x123456789abcLL, offset, &p.token))
+            return -EOVERFLOW;
         return p.token;
     };
     control.change = [](TimerControlContext* context, i64 token, i64, bool cancel) {
         auto& p = TimerControl::target<Probe>(context);
         if (!cancel || token != p.token) return false;
-        ++p.cancelled;
+        if (!try_add_to(&p.cancelled, 1)) return false;
         p.token = 0;
         return true;
     };
@@ -1975,14 +1984,16 @@ TEST(timer_dsl, compound_timer_break_targets_innermost_loop) {
         auto& p = TimerControl::target<Probe>(context);
         if (p.scheduled >= 4) return -6;
         p.delays[p.scheduled] = delay;
-        ++p.scheduled;
-        p.token = 0x123456789abc + p.scheduled * 64;
+        i64 offset = 0;
+        if (!try_add_to(&p.scheduled, 1) || mul_overflow(p.scheduled, 64, &offset) ||
+            add_overflow(0x123456789abcLL, offset, &p.token))
+            return -EOVERFLOW;
         return p.token;
     };
     control.change = [](TimerControlContext* context, i64 token, i64, bool cancel) {
         auto& p = TimerControl::target<Probe>(context);
         if (!cancel || token != p.token) return false;
-        ++p.cancelled;
+        if (!try_add_to(&p.cancelled, 1)) return false;
         p.token = 0;
         return true;
     };
@@ -2040,14 +2051,16 @@ TEST(timer_dsl, scalar_match_timer_continue_and_break_preserve_effect_counts) {
         auto& p = TimerControl::target<Probe>(context);
         if (p.scheduled >= 4) return -6;
         p.delays[p.scheduled] = delay;
-        ++p.scheduled;
-        p.token = 0x123456789abc + p.scheduled * 64;
+        i64 offset = 0;
+        if (!try_add_to(&p.scheduled, 1) || mul_overflow(p.scheduled, 64, &offset) ||
+            add_overflow(0x123456789abcLL, offset, &p.token))
+            return -EOVERFLOW;
         return p.token;
     };
     control.change = [](TimerControlContext* context, i64 token, i64, bool cancel) {
         auto& p = TimerControl::target<Probe>(context);
         if (!cancel || token != p.token) return false;
-        ++p.cancelled;
+        if (!try_add_to(&p.cancelled, 1)) return false;
         p.token = 0;
         return true;
     };
@@ -2103,14 +2116,16 @@ TEST(timer_dsl, scalar_match_timer_break_targets_innermost_loop) {
         auto& p = TimerControl::target<Probe>(context);
         if (p.scheduled >= 4) return -6;
         p.delays[p.scheduled] = delay;
-        ++p.scheduled;
-        p.token = 0x123456789abc + p.scheduled * 64;
+        i64 offset = 0;
+        if (!try_add_to(&p.scheduled, 1) || mul_overflow(p.scheduled, 64, &offset) ||
+            add_overflow(0x123456789abcLL, offset, &p.token))
+            return -EOVERFLOW;
         return p.token;
     };
     control.change = [](TimerControlContext* context, i64 token, i64, bool cancel) {
         auto& p = TimerControl::target<Probe>(context);
         if (!cancel || token != p.token) return false;
-        ++p.cancelled;
+        if (!try_add_to(&p.cancelled, 1)) return false;
         p.token = 0;
         return true;
     };
@@ -2169,14 +2184,16 @@ TEST(timer_dsl, static_loop_match_effects_respect_arm_and_prelude_guards) {
         auto& p = TimerControl::target<Probe>(context);
         if (p.scheduled >= 4) return -6;
         p.delays[p.scheduled] = delay;
-        ++p.scheduled;
-        p.token = 0x123456789abc + p.scheduled * 64;
+        i64 offset = 0;
+        if (!try_add_to(&p.scheduled, 1) || mul_overflow(p.scheduled, 64, &offset) ||
+            add_overflow(0x123456789abcLL, offset, &p.token))
+            return -EOVERFLOW;
         return p.token;
     };
     control.change = [](TimerControlContext* context, i64 token, i64, bool cancel) {
         auto& p = TimerControl::target<Probe>(context);
         if (!cancel || token != p.token) return false;
-        ++p.cancelled;
+        if (!try_add_to(&p.cancelled, 1)) return false;
         p.token = 0;
         return true;
     };
@@ -2232,14 +2249,16 @@ TEST(timer_dsl, timer_body_guard_failure_skips_later_effects_and_success_reuses_
         auto& p = TimerControl::target<Probe>(context);
         if (p.scheduled >= 4) return -6;
         p.delays[p.scheduled] = delay;
-        ++p.scheduled;
-        p.token = 0x123456789abc + p.scheduled * 64;
+        i64 offset = 0;
+        if (!try_add_to(&p.scheduled, 1) || mul_overflow(p.scheduled, 64, &offset) ||
+            add_overflow(0x123456789abcLL, offset, &p.token))
+            return -EOVERFLOW;
         return p.fail_admission ? -6 : p.token;
     };
     control.change = [](TimerControlContext* context, i64 token, i64, bool cancel) {
         auto& p = TimerControl::target<Probe>(context);
         if (!cancel || token != p.token) return false;
-        ++p.cancelled;
+        if (!try_add_to(&p.cancelled, 1)) return false;
         p.token = 0;
         return true;
     };
@@ -2301,12 +2320,12 @@ TEST(timer_dsl, wait_frame_preserves_handle_and_rejects_short_frames_before_effe
     control.context = TimerControl::encode(&probe);
     control.schedule = [](TimerControlContext* context, const char*, i64, i64) -> i64 {
         auto& p = TimerControl::target<Probe>(context);
-        ++p.scheduled;
+        if (!try_add_to(&p.scheduled, 1)) return -EOVERFLOW;
         return p.token;
     };
     control.change = [](TimerControlContext* context, i64 token, i64 delay, bool cancel) {
         auto& p = TimerControl::target<Probe>(context);
-        ++p.changed;
+        if (!try_add_to(&p.changed, 1)) return false;
         return token == p.token && (cancel || delay == 50);
     };
     ScopedTimerControl timer_scope(control);
@@ -3534,7 +3553,7 @@ TEST(throttle_e2e, downstream_paces_proxied_body) {
     while (total < 40000u) {
         i32 n = recv_timeout(c, buf, sizeof(buf), 5000);
         if (n <= 0) break;
-        total += static_cast<u32>(n);
+        test::add_test_count(total, n);
     }
     struct timespec t1;
     clock_gettime(CLOCK_MONOTONIC, &t1);
@@ -7316,7 +7335,7 @@ static u32 fill_socket_send_buffer(i32 fd, i32 peer) {
     for (;;) {
         const ssize_t n = ::send(fd, junk, sizeof(junk), MSG_DONTWAIT);
         if (n <= 0) break;
-        total += static_cast<u32>(n);
+        test::add_test_count(total, n);
         if (total > 4u * 1024u * 1024u) break;  // guard against an unbounded buffer
     }
     return total;
@@ -11000,7 +11019,7 @@ void run_buffered_recv_before_raw_send_completion(rut::test::TestCase* test_case
                                response + response_len,
                                static_cast<int>(sizeof(response) - 1u - response_len));
         if (n <= 0) break;
-        response_len += static_cast<u32>(n);
+        test::add_test_count(response_len, n);
     }
     CHECK_EQ(response_len, sizeof(kResponse) - 1u);
     CHECK(response_len == sizeof(kResponse) - 1u &&
@@ -11732,7 +11751,7 @@ TEST(shard, serves_http2_cleartext) {
         i32 got =
             recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         if (h2_response_status(resp, total) != 0) break;
     }
     // No RouteConfig attached → route-less fallback answers 200 (matches HTTP/1).
@@ -12018,7 +12037,7 @@ TEST(shard, serves_http2_cleartext_iouring) {
         i32 got =
             recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         if (h2_response_status(resp, total) != 0) break;
     }
     CHECK_EQ(h2_response_status(resp, total), 200u);
@@ -12168,7 +12187,7 @@ TEST(shard, serves_http2_routed) {
         i32 got =
             recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 5) != 0) break;
     }
     CHECK_EQ(h2_status_for_stream(resp, total, 1), 204u);  // matched static route
@@ -12224,7 +12243,7 @@ TEST(shard, serves_http2_firewall_denies) {
         i32 got =
             recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
     }
     CHECK_EQ(h2_status_for_stream(resp, total, 1), 403u);  // denied before reaching upstream
@@ -12263,7 +12282,7 @@ TEST(shard, serves_http2_concurrent_streams) {
         i32 got =
             recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 5) != 0) break;
     }
     CHECK_EQ(h2_status_for_stream(resp, total, 1), 200u);
@@ -12301,7 +12320,7 @@ TEST(shard, serves_http2_sequential_requests) {
         i32 got =
             recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
     }
     CHECK_EQ(h2_status_for_stream(resp, total, 1), 200u);
@@ -12363,7 +12382,7 @@ TEST(shard, serves_http2_many_sequential_streams_reuse_slots) {
             i32 got =
                 recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
             if (got <= 0) break;
-            total += static_cast<u32>(got);
+            test::add_test_count(total, got);
             if (h2_status_for_stream(resp, total, sid) != 0) break;
         }
         // Every request — including those past the 64th distinct stream id — gets a
@@ -12404,7 +12423,7 @@ TEST(shard, rejects_malformed_http2_request) {
         i32 got =
             recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
     }
     CHECK_EQ(h2_status_for_stream(resp, total, 1), 400u);
@@ -12455,7 +12474,7 @@ TEST(shard, serves_http2_over_tls_alpn) {
     for (int a = 0; a < 6 && total < sizeof(resp); a++) {
         i32 got = SSL_read(ssl, resp + total, static_cast<i32>(sizeof(resp) - total));
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
     }
     CHECK_EQ(h2_status_for_stream(resp, total, 1), 200u);
@@ -12513,7 +12532,7 @@ TEST(shard, serves_http2_over_tls_alpn_iouring) {
     for (int a = 0; a < 6 && total < sizeof(resp); a++) {
         i32 got = SSL_read(ssl, resp + total, static_cast<i32>(sizeof(resp) - total));
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
     }
     CHECK_EQ(h2_status_for_stream(resp, total, 1), 200u);
@@ -13251,7 +13270,7 @@ TEST(proxy_tls_iouring, large_body_streams_through_watermark) {
         const i32 n =
             SSL_read(resources.client_ssl, in + total, static_cast<i32>(sizeof(in) - total));
         if (n <= 0) break;
-        total += static_cast<u32>(n);
+        test::add_test_count(total, n);
         if (!hdr_done) {
             for (u32 i = 3; i < total; i++) {
                 if (in[i - 3] == '\r' && in[i - 2] == '\n' && in[i - 1] == '\r' && in[i] == '\n') {
@@ -13596,7 +13615,7 @@ static u32 run_keepalive_reuse(
             while (body_seen < kBody && total < sizeof(in)) {
                 const i32 n = SSL_read(ssl, in + total, static_cast<i32>(sizeof(in) - total));
                 if (n <= 0) break;  // a collision-cancelled recv surfaces here as a hang/EOF
-                total += static_cast<u32>(n);
+                test::add_test_count(total, n);
                 if (!hdr_done) {
                     for (u32 i = 3; i < total; i++) {
                         if (in[i - 3] == '\r' && in[i - 2] == '\n' && in[i - 1] == '\r' &&
@@ -13921,7 +13940,7 @@ TEST(proxy_tls_iouring, keepalive_latency_bench) {
                                body_seen);
                 break;
             }
-            total += static_cast<u32>(n);
+            test::add_test_count(total, n);
             if (!hdr_done) {
                 for (u32 i = 3; i < total; i++) {
                     if (in[i - 3] == '\r' && in[i - 2] == '\n' && in[i - 1] == '\r' &&
@@ -14234,7 +14253,7 @@ static void requires_verified_client_certificate_with_h2_alpn_body(rut::test::Te
             const i32 got =
                 SSL_read(ssl, response_bytes + response_len, sizeof(response_bytes) - response_len);
             if (got <= 0) return false;
-            response_len += static_cast<u32>(got);
+            test::add_test_count(response_len, got);
         }
         return h2_stream_response_complete(response_bytes, response_len, stream_id);
     };
@@ -14299,7 +14318,7 @@ static void requires_verified_client_certificate_with_h2_alpn_body(rut::test::Te
             dump_h2_tls_read_failure(
                 "mTLS concurrent H2", ssl, got, saved_errno, response_bytes, response_len);
         if (got <= 0) break;
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
     }
     CHECK(h2_stream_response_complete(response_bytes, response_len, 7));
     CHECK_EQ(h2_stream_reset_error(response_bytes, response_len, 9), 7u);
@@ -14320,7 +14339,7 @@ static void requires_verified_client_certificate_with_h2_alpn_body(rut::test::Te
             dump_h2_tls_read_failure(
                 "mTLS retry H2", ssl, got, saved_errno, response_bytes, response_len);
         REQUIRE_GT(got, 0);
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
     }
     CHECK_EQ(h2_status_for_stream(response_bytes, response_len, 13), 200u);
     request_len = h2_client_get_tls(request_bytes, sizeof(request_bytes), 15, "/wrong-pin", 10);
@@ -14337,7 +14356,7 @@ static void requires_verified_client_certificate_with_h2_alpn_body(rut::test::Te
             dump_h2_tls_read_failure(
                 "mTLS second retry H2", ssl, got, saved_errno, response_bytes, response_len);
         REQUIRE_GT(got, 0);
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
     }
     CHECK_EQ(h2_status_for_stream(response_bytes, response_len, 15), 403u);
     CHECK(test_bytes_contain(
@@ -14454,7 +14473,7 @@ TEST(shard, plain_tls_http2_concurrent_dynamic_routes_baseline) {
             dump_h2_tls_read_failure(
                 "plain TLS concurrent H2", ssl, got, saved_errno, response, response_len);
         if (got <= 0) break;
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
     }
     CHECK(h2_stream_response_complete(response, response_len, 1));
     CHECK_EQ(h2_stream_reset_error(response, response_len, 3), 7u);
@@ -14476,7 +14495,7 @@ TEST(shard, plain_tls_http2_concurrent_dynamic_routes_baseline) {
             dump_h2_tls_read_failure(
                 "plain TLS retry H2", ssl, got, saved_errno, response, response_len);
         REQUIRE_GT(got, 0);
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
     }
     CHECK_EQ(h2_status_for_stream(response, response_len, 7), 200u);
     request_len = 0;
@@ -14493,7 +14512,7 @@ TEST(shard, plain_tls_http2_concurrent_dynamic_routes_baseline) {
             dump_h2_tls_read_failure(
                 "plain TLS second retry H2", ssl, got, saved_errno, response, response_len);
         REQUIRE_GT(got, 0);
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
     }
     CHECK_EQ(h2_status_for_stream(response, response_len, 9), 403u);
     CHECK(test_bytes_contain(reinterpret_cast<const char*>(response), response_len, "two", 3));
@@ -16298,7 +16317,7 @@ TEST(shard, serves_http2_async_wait_head_then_get) {
         i32 got =
             recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
     }
     CHECK_EQ(h2_status_for_stream(resp, total, 1), 200u);
@@ -16313,7 +16332,7 @@ TEST(shard, serves_http2_async_wait_head_then_get) {
         i32 got =
             recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         u8 body[16];
         if (h2_status_for_stream(resp, total, 3) == 200 &&
             h2_body_for_stream(resp, total, 3, body, sizeof(body)) >= 5)
@@ -16396,7 +16415,7 @@ TEST(shard, serves_http2_async_wait_sequential) {
             i32 got =
                 recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
             if (got <= 0) break;
-            total += static_cast<u32>(got);
+            test::add_test_count(total, got);
             if (h2_status_for_stream(resp, total, stream_id) != 0) break;
         }
         return h2_status_for_stream(resp, total, stream_id);
@@ -16478,7 +16497,7 @@ TEST(shard, serves_http2_async_wait_coalesced) {
         i32 got =
             recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 3) != 0) break;
     }
     CHECK_EQ(h2_status_for_stream(resp, total, 1), 200u);  // first parked stream
@@ -17355,7 +17374,7 @@ TEST(shard, serves_http2_jit_handler_head_and_get_multiplexed) {
         i32 got =
             recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         u8 body[256];
         if (h2_status_for_stream(resp, total, 1) == 200 &&
             h2_status_for_stream(resp, total, 3) == 200 &&
@@ -18803,7 +18822,7 @@ static u32 run_delayed_close_upstream_reuse(
                         : recv_timeout(
                               c, reinterpret_cast<char*>(in) + total, sizeof(in) - total, 3000);
                 if (n <= 0) break;
-                total += static_cast<u32>(n);
+                test::add_test_count(total, n);
                 if (!hdr_done) {
                     for (u32 i = 3; i < total; i++) {
                         if (in[i - 3] == '\r' && in[i - 2] == '\n' && in[i - 1] == '\r' &&
@@ -20426,7 +20445,7 @@ TEST(shard, serves_http2_proxy) {
         i32 got =
             recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         blen = h2_body_for_stream(resp, total, 1, body, sizeof(body));
         if (h2_status_for_stream(resp, total, 1) != 0 && blen == 5) break;
     }
@@ -20493,7 +20512,7 @@ TEST(shard, serves_http2_jit_forward_with_response_mutations) {
         i32 got =
             recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
     }
     CHECK_EQ(h2_status_for_stream(resp, total, 1), 200u);
@@ -20551,7 +20570,7 @@ TEST(shard, serves_http2_jit_forward_stabilizes_route_param_mutation) {
         i32 got =
             recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
     }
     CHECK_EQ(h2_status_for_stream(resp, total, 1), 200u);
@@ -20614,7 +20633,7 @@ TEST(shard, serves_http2_jit_forward_after_timer_resume) {
         i32 got =
             recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         body_len = h2_body_for_stream(resp, total, 1, body, sizeof(body));
         if (h2_status_for_stream(resp, total, 1) != 0 && body_len == 2) break;
     }
@@ -20675,7 +20694,7 @@ TEST(shard, serves_http2_proxy_truncated_upstream) {
         i32 got =
             recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
     }
     CHECK_EQ(h2_status_for_stream(resp, total, 1), 502u);  // truncated → Bad Gateway
@@ -20734,7 +20753,7 @@ TEST(shard, serves_http2_proxy_rejects_request_body) {
         i32 got =
             recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
     }
     CHECK_EQ(h2_status_for_stream(resp, total, 1), 503u);  // rejected pre-forward, not 502
@@ -20786,7 +20805,7 @@ TEST(shard, serves_http2_jit_forward_rejects_request_body) {
         i32 got =
             recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
     }
     CHECK_EQ(h2_status_for_stream(resp, total, 1), 503u);
@@ -20843,7 +20862,7 @@ TEST(shard, serves_http2_jit_forward_accepts_deferred_empty_data) {
         i32 got =
             recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
     }
     CHECK_EQ(h2_status_for_stream(resp, total, 1), 200u);
@@ -20889,7 +20908,7 @@ TEST(shard, serves_http2_jit_forward_rejects_non_forwardable_headers) {
         i32 got =
             recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
     }
     CHECK_EQ(h2_status_for_stream(resp, total, 1), 400u);
@@ -20946,7 +20965,7 @@ TEST(shard, serves_http2_proxy_skips_1xx) {
         i32 got =
             recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         blen = h2_body_for_stream(resp, total, 1, body, sizeof(body));
         if (h2_status_for_stream(resp, total, 1) != 0 && blen == 2) break;
     }
@@ -20997,7 +21016,7 @@ TEST(shard, serves_http2_proxy_upstream_101) {
         i32 got =
             recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
     }
     CHECK_EQ(h2_status_for_stream(resp, total, 1), 502u);  // fail-fast, not a 504 stall
@@ -21045,7 +21064,7 @@ TEST(shard, serves_http2_proxy_no_body_status) {
         i32 got =
             recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
     }
     CHECK_EQ(h2_status_for_stream(resp, total, 1), 204u);  // reframed at headers, no hang
@@ -21097,7 +21116,7 @@ static void run_malformed_upstream_case(rut::test::TestCase* test_case,
     while (total < sizeof(buf)) {
         n = recv_timeout(client, buf + total, sizeof(buf) - total, 2000);
         if (n <= 0) break;
-        total += static_cast<u32>(n);
+        test::add_test_count(total, n);
         if (buf_contains(buf, total, "\r\n\r\n", 4)) break;
     }
     if (tc_cfg.expect_502) {
@@ -21204,7 +21223,7 @@ static u32 proxy_get_api(u16 port, char* buf, u32 cap) {
     while (total < cap) {
         i32 n = recv_timeout(client, buf + total, cap - total, 2000);
         if (n <= 0) break;
-        total += static_cast<u32>(n);
+        test::add_test_count(total, n);
         if (buf_contains(buf, total, "\r\n\r\n", 4)) break;
     }
     close(client);
@@ -21348,7 +21367,7 @@ TEST(proxy_e2e, upstream_timeout_returns_504) {
     while (total < sizeof(buf)) {
         i32 n = recv_timeout(client, buf + total, sizeof(buf) - total, 5000);
         if (n <= 0) break;
-        total += static_cast<u32>(n);
+        test::add_test_count(total, n);
         if (buf_contains(buf, total, "\r\n\r\n", 4)) break;
     }
     CHECK(total > 0);
@@ -21389,7 +21408,7 @@ TEST(proxy_e2e, serves_http2_proxy_upstream_timeout) {
         i32 got =
             recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 5000);
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
     }
     CHECK_EQ(h2_status_for_stream(resp, total, 1), 504u);  // upstream-timeout, reframed as h2
@@ -21427,7 +21446,7 @@ TEST(proxy_e2e, serves_http2_proxy_upstream_timeout_with_response_mutations) {
         i32 got =
             recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 5000);
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
     }
     CHECK_EQ(h2_status_for_stream(resp, total, 1), 504u);  // upstream-timeout, reframed as h2
@@ -21465,7 +21484,7 @@ static u32 recv_http_headers(i32 fd, char* buf, u32 cap) {
         // well over a second to round-trip. 2s flaked under load; 10s is safe headroom.
         i32 n = recv_timeout(fd, buf + total, static_cast<i32>(cap - total), 10000);
         if (n <= 0) break;
-        total += static_cast<u32>(n);
+        test::add_test_count(total, n);
         if (total >= 4 && buf_contains(buf, total, "\r\n\r\n", 4)) break;
     }
     return total;
@@ -23127,7 +23146,7 @@ TEST(shard, serves_http2_jit_handler_with_headers) {
         i32 got =
             recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
     }
     CHECK_EQ(h2_status_for_stream(resp, total, 1), 200u);
@@ -23285,7 +23304,7 @@ TEST(shard, serves_http2_request_body) {
         i32 got =
             recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
     }
     CHECK_EQ(h2_status_for_stream(resp, total, 1), 200u);  // handler saw "ping"
@@ -23362,7 +23381,7 @@ TEST(shard, serves_http2_head_with_deferred_request_body) {
         const i32 got = recv_timeout(
             c, reinterpret_cast<char*>(response + total), sizeof(response) - total, 2000);
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         if (h2_status_for_stream(response, total, 1) == 200) break;
     }
     CHECK_EQ(h2_status_for_stream(response, total, 1), 200u);
@@ -23401,7 +23420,7 @@ TEST(shard, serves_http2_head_with_deferred_request_body) {
         const i32 got = recv_timeout(
             c, reinterpret_cast<char*>(response + total), sizeof(response) - total, 2000);
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         u8 body[16];
         if (h2_status_for_stream(response, total, 3) == 200 &&
             h2_body_for_stream(response, total, 3, body, sizeof(body)) >= 4)
@@ -23471,7 +23490,7 @@ TEST(shard, serves_http2_body_defer_blocks_concurrent_async) {
         i32 got =
             recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0 && h2_status_for_stream(resp, total, 3) != 0)
             break;
     }
@@ -23528,7 +23547,7 @@ TEST(shard, serves_http2_request_body_with_synthesized_content_length) {
         i32 got =
             recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
     }
     CHECK_EQ(h2_status_for_stream(resp, total, 1), 200u);
@@ -23581,7 +23600,7 @@ TEST(shard, serves_http2_body_agnostic_jit_before_body_end) {
         i32 got =
             recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
     }
     CHECK_EQ(h2_status_for_stream(resp, total, 1), 401u);
@@ -23647,7 +23666,7 @@ TEST(shard, serves_http2_request_body_too_large) {
         i32 got =
             recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
     }
     CHECK_EQ(h2_status_for_stream(resp, total, 1), 413u);
@@ -23709,7 +23728,7 @@ TEST(shard, serves_http2_large_body_for_jit_that_ignores_body) {
         i32 got =
             recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
     }
     CHECK_EQ(h2_status_for_stream(resp, total, 1), 200u);
@@ -23763,7 +23782,7 @@ TEST(shard, rejects_http2_content_length_mismatch_on_body_agnostic_jit_route) {
         i32 got =
             recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
     }
     CHECK_EQ(h2_status_for_stream(resp, total, 1), 400u);
@@ -23817,7 +23836,7 @@ TEST(shard, rejects_http2_content_length_mismatch_on_static_route) {
         i32 got =
             recv_timeout(c, reinterpret_cast<char*>(resp + total), sizeof(resp) - total, 2000);
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
     }
     CHECK_EQ(h2_status_for_stream(resp, total, 1), 400u);
@@ -27087,7 +27106,7 @@ static u32 read_until_token(i32 fd, char* buf, u32 cap, const char* tok, u32 tok
     for (int a = 0; a < 6 && total < cap; a++) {
         i32 n = recv_timeout(fd, buf + total, cap - total, 1000);
         if (n <= 0) break;
-        total += static_cast<u32>(n);
+        test::add_test_count(total, n);
         if (buf_contains(buf, total, tok, toklen)) break;
     }
     return total;
@@ -27302,7 +27321,7 @@ struct PostEchoServer {
             while (total < sizeof(req)) {
                 i32 n = recv_timeout(client, req + total, sizeof(req) - total, 1000);
                 if (n <= 0) break;
-                total += static_cast<u32>(n);
+                test::add_test_count(total, n);
                 if (want == 0) {
                     for (u32 k = 0; k + 3 < total; k++) {
                         if (req[k] == '\r' && req[k + 1] == '\n' && req[k + 2] == '\r' &&
@@ -27450,7 +27469,7 @@ TEST(route, forward_set_path_streaming_post_body) {
         while (total < sizeof(buf)) {
             i32 n = recv_timeout(c, buf + total, sizeof(buf) - total, 2000);
             if (n <= 0) break;
-            total += static_cast<u32>(n);
+            test::add_test_count(total, n);
             if (buf_contains(buf, total, "\r\n\r\n", 4)) break;
         }
         close(c);
@@ -28867,7 +28886,7 @@ struct RecordingUpstream {
             while (total < sizeof(buf)) {
                 i32 n = recv_timeout(client, buf + total, sizeof(buf) - total, 1000);
                 if (n <= 0) break;
-                total += static_cast<u32>(n);
+                test::add_test_count(total, n);
                 if (want == 0 && buf_contains(buf, total, "\r\n\r\n", 4)) {
                     for (u32 k = 0; k + 3 < total; k++) {
                         if (buf[k] == '\r' && buf[k + 1] == '\n' && buf[k + 2] == '\r' &&
@@ -31555,7 +31574,7 @@ route GET "/compiled-sentinel" { return 204 }
                 const ssize_t n = write(fd, kSource + written, sizeof(kSource) - 1u - written);
                 if (n < 0 && errno == EINTR) continue;
                 if (n <= 0) return false;
-                written += static_cast<u32>(n);
+                test::add_test_count(written, n);
             }
             if (close(fd) != 0) return false;
             fd = -1;
@@ -31948,7 +31967,7 @@ route exact GET "/static" { return local_response({
                 const ssize_t n = write(fd, text.ptr + written, text.len.value() - written);
                 if (n < 0 && errno == EINTR) continue;
                 if (n <= 0) return false;
-                written += static_cast<u32>(n);
+                test::add_test_count(written, n);
             }
             if (close(fd) != 0) return false;
             fd = -1;
@@ -32240,7 +32259,7 @@ route exact "/static" { return local_response({
                 const ssize_t n = write(fd, text.ptr + written, text.len.value() - written);
                 if (n < 0 && errno == EINTR) continue;
                 if (n <= 0) return false;
-                written += static_cast<u32>(n);
+                test::add_test_count(written, n);
             }
             if (close(fd) != 0) return false;
             fd = -1;
@@ -32564,7 +32583,7 @@ route exact "/static" { return local_response({
                 const ssize_t n = write(fd, text.ptr + written, text.len.value() - written);
                 if (n < 0 && errno == EINTR) continue;
                 if (n <= 0) return false;
-                written += static_cast<u32>(n);
+                test::add_test_count(written, n);
             }
             if (close(fd) != 0) return false;
             fd = -1;
@@ -32890,7 +32909,7 @@ route exact "/static" { return local_response({
                 const ssize_t n = write(fd, text.ptr + written, text.len.value() - written);
                 if (n < 0 && errno == EINTR) continue;
                 if (n <= 0) return false;
-                written += static_cast<u32>(n);
+                test::add_test_count(written, n);
             }
             if (close(fd) != 0) return false;
             fd = -1;
@@ -33214,7 +33233,7 @@ route exact "/static" { return local_response({
                 const ssize_t n = write(fd, text.ptr + written, text.len.value() - written);
                 if (n < 0 && errno == EINTR) continue;
                 if (n <= 0) return false;
-                written += static_cast<u32>(n);
+                test::add_test_count(written, n);
             }
             if (close(fd) != 0) return false;
             fd = -1;
@@ -33601,7 +33620,7 @@ route "/" {
                 const ssize_t n = write(fd, text.ptr + written, text.len.value() - written);
                 if (n < 0 && errno == EINTR) continue;
                 if (n <= 0) return false;
-                written += static_cast<u32>(n);
+                test::add_test_count(written, n);
             }
             if (close(fd) != 0) return false;
             fd = -1;
@@ -33914,7 +33933,7 @@ TEST(shard, serves_http2_jit_target_transform_initial_fails_closed) {
                                      sizeof(response) - response_len,
                                      2000);
         if (got <= 0) break;
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
         if (h2_status_for_stream(response, response_len, 1) != 0) break;
     }
     CHECK_EQ(h2_status_for_stream(response, response_len, 1), 400u);
@@ -33983,7 +34002,7 @@ TEST(shard, serves_http2_jit_target_transform_after_timer_resume_fails_closed) {
                                      sizeof(response) - response_len,
                                      2000);
         if (got <= 0) break;
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
         if (h2_status_for_stream(response, response_len, 1) != 0) break;
     }
     CHECK_EQ(h2_status_for_stream(response, response_len, 1), 400u);
@@ -34584,7 +34603,7 @@ route GET "/fixed" {
             write(source.fd, source_text.data() + written, source_text.size() - written);
         if (n < 0 && errno == EINTR) continue;
         REQUIRE_GT(n, 0);
-        written += static_cast<u32>(n);
+        test::add_test_count(written, n);
     }
     REQUIRE_EQ(close(source.fd), 0);
     source.fd = -1;
@@ -35964,7 +35983,7 @@ TEST(route, forward_response_policy_upstream_order_wire) {
         while (total < want) {
             const i32 got = recv_timeout(fd, buf + total, want - total, 2000);
             if (got <= 0) return false;
-            total += static_cast<u32>(got);
+            test::add_test_count(total, got);
         }
         return true;
     };
@@ -36218,7 +36237,7 @@ TEST(route, envoy_milestone_s_local_replies_match_oracle) {
         while (total < cap) {
             const i32 got = recv_timeout(fd, buf + total, cap - total, 200);
             if (got <= 0) break;
-            total += static_cast<u32>(got);
+            test::add_test_count(total, got);
         }
         return total;
     };
@@ -36647,7 +36666,7 @@ TEST(shard, serves_http2_jit_request_policy_fails_closed) {
                                sizeof(response) - total,
                                2000);
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         if (h2_status_for_stream(response, total, 1) != 0) break;
     }
     CHECK_EQ(h2_status_for_stream(response, total, 1), 400u);
@@ -36814,7 +36833,7 @@ TEST(route, failure_policy_connect_error_serializes_binary_body_and_releases_slo
         while (total < cap) {
             const i32 n = recv_timeout(client, out + total, cap - total, 2000);
             if (n <= 0) return n;
-            total += static_cast<u32>(n);
+            test::add_test_count(total, n);
             if (body_start == 0) {
                 for (u32 i = 0; i + 3 < total; i++) {
                     if (out[i] == '\r' && out[i + 1] == '\n' && out[i + 2] == '\r' &&
@@ -36908,7 +36927,7 @@ TEST(route, failure_policy_connect_error_envoy_503_records_matching_resp_status)
     while (total < sizeof(response)) {
         const i32 n = recv_timeout(client, response + total, sizeof(response) - total, 2000);
         if (n <= 0) break;
-        total += static_cast<u32>(n);
+        test::add_test_count(total, n);
     }
     close(client);
     REQUIRE_GT(total, 0u);
@@ -36956,7 +36975,7 @@ TEST(route, failure_policy_close_intent_emits_close_and_eof) {
         const i32 got =
             recv_timeout(client, response + response_len, sizeof(response) - response_len, 2000);
         REQUIRE_GT(got, 0);
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
         if (body_start == 0) {
             for (u32 i = 0; i + 3 < response_len; i++) {
                 if (response[i] == '\r' && response[i + 1] == '\n' && response[i + 2] == '\r' &&
@@ -37075,7 +37094,7 @@ TEST(route, failure_policy_suppress_body_connect_error_serializes_head_bundle) {
                     close(client);
                     return false;
                 }
-                response_len += static_cast<u32>(got);
+                test::add_test_count(response_len, got);
                 for (u32 i = 0; i + 3 < response_len; i++) {
                     if (response_wire[i] == '\r' && response_wire[i + 1] == '\n' &&
                         response_wire[i + 2] == '\r' && response_wire[i + 3] == '\n') {
@@ -37222,7 +37241,7 @@ TEST(route, response_policy_suppress_body_serializes_explicit_close_head) {
                 close(client);
                 return false;
             }
-            response_len += static_cast<u32>(got);
+            test::add_test_count(response_len, got);
         }
         const bool has_header_end = buf_contains(response, response_len, "\r\n\r\n", 4);
         bool eof = false;
@@ -37365,7 +37384,7 @@ TEST(route, response_and_failure_bundle_suppress_head_serializes_live_success) {
             const i32 got = recv_timeout(
                 client.fd, response + response_len, sizeof(response) - response_len, 3000);
             REQUIRE_GT(got, 0);
-            response_len += static_cast<u32>(got);
+            test::add_test_count(response_len, got);
             if (buf_contains(response, response_len, "\r\n\r\n", 4)) {
                 for (u32 i = 0; i + 3 < response_len; i++) {
                     if (response[i] == '\r' && response[i + 1] == '\n' && response[i + 2] == '\r' &&
@@ -37453,7 +37472,7 @@ TEST(route, response_policy_suppress_body_rejects_coalesced_excess) {
         const i32 got =
             recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 2000);
         if (got <= 0) break;
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
     }
     CHECK_EQ(recv_timeout(client.fd, response, sizeof(response), 2000), 0);
 
@@ -37717,7 +37736,7 @@ TEST(route, response_policy_request_connection_preserves_client_intent) {
         while (total < capacity) {
             const i32 got = recv_timeout(fd, out + total, capacity - total, 2000);
             if (got <= 0) break;
-            total += static_cast<u32>(got);
+            test::add_test_count(total, got);
             if (buf_contains(out, total, "\r\n\r\nok", 6)) break;
         }
         return total;
@@ -38030,7 +38049,7 @@ TEST(route, response_policy_never_pools_and_short_body_closes) {
             for (u32 read = 0; read < 16 && total < sizeof(response); read++) {
                 const i32 got = recv_timeout(fd, response + total, sizeof(response) - total, 2000);
                 if (got <= 0) return false;
-                total += static_cast<u32>(got);
+                test::add_test_count(total, got);
                 if (buf_contains(response, total, "\r\n\r\nok", 6)) break;
             }
             return buf_contains(response, total, "HTTP/1.1 200", 12) &&
@@ -38082,7 +38101,7 @@ TEST(route, response_policy_never_pools_and_short_body_closes) {
                     break;
                 }
                 if (got < 0) break;
-                total += static_cast<u32>(got);
+                test::add_test_count(total, got);
             }
             CHECK(!buf_contains(response, total, "\r\n\r\nok", 6));
             CHECK(saw_eof);
@@ -38189,7 +38208,7 @@ TEST(shard, serves_http2_jit_response_policy_fails_closed) {
                                sizeof(response) - total,
                                2000);
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         if (h2_status_for_stream(response, total, 1) != 0) break;
     }
     CHECK_EQ(h2_status_for_stream(response, total, 1), 400u);
@@ -38248,7 +38267,7 @@ TEST(shard, serves_http2_timer_resume_response_policy_fails_closed) {
                                      sizeof(response) - total,
                                      2000);
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         if (h2_status_for_stream(response, total, 1) != 0) break;
     }
     CHECK_EQ(h2_status_for_stream(response, total, 1), 400u);
@@ -38315,7 +38334,7 @@ TEST(shard, serves_http2_response_policy_with_committed_mutation_fails_closed) {
                                sizeof(response) - total,
                                2000);
         if (got <= 0) break;
-        total += static_cast<u32>(got);
+        test::add_test_count(total, got);
         if (h2_status_for_stream(response, total, 1) != 0) break;
     }
     CHECK_EQ(h2_status_for_stream(response, total, 1), 400u);
@@ -39344,7 +39363,7 @@ route GET "/" {
                 const ssize_t n = write(fd, text.ptr + written, text.len.value() - written);
                 if (n < 0 && errno == EINTR) continue;
                 if (n <= 0) return false;
-                written += static_cast<u32>(n);
+                test::add_test_count(written, n);
             }
             if (close(fd) != 0) return false;
             fd = -1;
@@ -40149,7 +40168,7 @@ route GET "/" {
                 const ssize_t n = write(fd, text.ptr + written, text.len.value() - written);
                 if (n < 0 && errno == EINTR) continue;
                 if (n <= 0) return false;
-                written += static_cast<u32>(n);
+                test::add_test_count(written, n);
             }
             if (close(fd) != 0) return false;
             fd = -1;
@@ -41530,7 +41549,7 @@ TEST(route, public_ordinary_source_get_positive_cl_fragmented_response_deadline_
         const i32 got =
             recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
         REQUIRE_GT(got, 0);
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_len);
     }
     REQUIRE_EQ(response_len, expected_len);
@@ -41750,7 +41769,7 @@ TEST(
         const i32 got =
             recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
         REQUIRE_GT(got, 0);
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_one_len);
     }
     REQUIRE(normalize_public_date(response, response_len));
@@ -41811,7 +41830,7 @@ TEST(
         const i32 got =
             recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
         REQUIRE_GT(got, 0);
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_two_len);
     }
     REQUIRE(normalize_public_date(response, response_len));
@@ -41957,7 +41976,7 @@ TEST(route, public_ordinary_source_bounded_buffering_fragmented_success_reuses_d
         const i32 got =
             recv_timeout(client.fd, response + response_len, prefix_len - response_len, 5000);
         REQUIRE_GT(got, 0);
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
     }
     char normalized_prefix[sizeof(kExpectedHeader) + kBoundedResponseBufferBytes]{};
     memcpy(normalized_prefix, response, prefix_len);
@@ -41979,7 +41998,7 @@ TEST(route, public_ordinary_source_bounded_buffering_fragmented_success_reuses_d
         const i32 got =
             recv_timeout(client.fd, response + response_len, complete_len - response_len, 5000);
         REQUIRE_GT(got, 0);
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
     }
     REQUIRE(normalize_public_date(response, response_len));
     REQUIRE_EQ(response_len, complete_len);
@@ -42122,7 +42141,7 @@ TEST(route, public_ordinary_source_bounded_buffering_timeout_and_short_eof_after
                 downstream_eof = true;
                 break;
             }
-            response_len += static_cast<u32>(got);
+            test::add_test_count(response_len, got);
             REQUIRE_LE(response_len, sizeof(kExpectedHeader) - 1u + admitted_body);
         }
         REQUIRE(downstream_eof);
@@ -42300,7 +42319,7 @@ TEST(
         const i32 got =
             recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
         REQUIRE_GT(got, 0);
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_one_len);
     }
     REQUIRE(normalize_public_date(response, response_len));
@@ -42370,7 +42389,7 @@ TEST(
         const i32 got =
             recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
         REQUIRE_GT(got, 0);
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_two_len);
     }
     REQUIRE(normalize_public_date(response, response_len));
@@ -42452,7 +42471,7 @@ static void run_ordinary_source_local_response_request_persistence(rut::test::Te
                 const ssize_t n = write(fd, kSource + written, sizeof(kSource) - 1u - written);
                 if (n < 0 && errno == EINTR) continue;
                 if (n <= 0) return false;
-                written += static_cast<u32>(n);
+                test::add_test_count(written, n);
             }
             if (close(fd) != 0) return false;
             fd = -1;
@@ -42899,7 +42918,7 @@ TEST(
         const i32 got =
             recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 4000);
         REQUIRE_GT(got, 0);
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_one_len);
     }
     REQUIRE(normalize_public_date(response, response_len));
@@ -42945,7 +42964,7 @@ TEST(
         const i32 got =
             recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 4000);
         REQUIRE_GT(got, 0);
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_two_len);
     }
     REQUIRE(normalize_public_date(response, response_len));
@@ -43221,7 +43240,7 @@ TEST(
         const i32 got =
             recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 4000);
         REQUIRE_GT(got, 0);
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_keep_alive_len);
     }
     REQUIRE(normalize_public_date(response, response_len));
@@ -43244,7 +43263,7 @@ TEST(
         const i32 got =
             recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 4000);
         REQUIRE_GT(got, 0);
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_close_len);
     }
     REQUIRE(normalize_public_date(response, response_len));
@@ -45781,7 +45800,7 @@ TEST(
             recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 500);
         REQUIRE_GT(got, 0);
         if (first_downstream_byte_ns == 0) first_downstream_byte_ns = monotonic_ns();
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_len);
     }
     const u64 downstream_complete_ns = monotonic_ns();
@@ -46036,7 +46055,7 @@ route GET "/buffered" {
         const i32 got =
             recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 500);
         REQUIRE_GT(got, 0);
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_len);
     }
     REQUIRE(normalize_public_date(response, response_len));
@@ -46265,7 +46284,7 @@ TEST(
             break;
         }
         if (first_downstream_byte_ns == 0) first_downstream_byte_ns = monotonic_ns();
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
     }
     REQUIRE_NE(first_downstream_byte_ns, 0u);
     REQUIRE_NE(downstream_eof_ns, 0u);
@@ -46526,7 +46545,7 @@ TEST(
             break;
         }
         if (first_downstream_byte_ns == 0) first_downstream_byte_ns = monotonic_ns();
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
     }
     REQUIRE_NE(first_downstream_byte_ns, 0u);
     REQUIRE_NE(downstream_eof_ns, 0u);
@@ -46744,7 +46763,7 @@ TEST(
         const i32 got =
             recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
         REQUIRE_GT(got, 0);
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_one_len);
     }
     REQUIRE(normalize_public_date(response, response_len));
@@ -46814,7 +46833,7 @@ TEST(
         const i32 got =
             recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
         REQUIRE_GT(got, 0);
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_two_len);
     }
     REQUIRE(normalize_public_date(response, response_len));
@@ -46986,11 +47005,7 @@ TEST(
     __builtin_memcpy(
         request_one_prefix + sizeof(kRequestHeadOne) - 1u, kRequestBodyOne, kInitialRequestBody);
 
-    auto monotonic_ns = []() -> u64 {
-        struct timespec now{};
-        if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return 0;
-        return static_cast<u64>(now.tv_sec) * 1000000000ull + static_cast<u64>(now.tv_nsec);
-    };
+    const auto monotonic_ns = rut::monotonic_ns;
     REQUIRE(send_all(client.fd,
                      reinterpret_cast<const char*>(request_one_prefix),
                      static_cast<u32>(sizeof(request_one_prefix))));
@@ -47090,7 +47105,7 @@ TEST(
         const i32 got =
             recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
         REQUIRE_GT(got, 0);
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_one_len);
     }
     const u64 request_one_response_complete_ns = monotonic_ns();
@@ -47161,7 +47176,7 @@ TEST(
         const i32 got =
             recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
         REQUIRE_GT(got, 0);
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_two_len);
     }
     REQUIRE(normalize_public_date(response, response_len));
@@ -47360,11 +47375,7 @@ TEST(
     __builtin_memcpy(
         request_one_prefix + sizeof(kRequestHeadOne) - 1u, kRequestBodyOne, kInitialRequestBody);
 
-    auto monotonic_ns = []() -> u64 {
-        struct timespec now{};
-        if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return 0;
-        return static_cast<u64>(now.tv_sec) * 1000000000ull + static_cast<u64>(now.tv_nsec);
-    };
+    const auto monotonic_ns = rut::monotonic_ns;
     REQUIRE(send_all(client.fd,
                      reinterpret_cast<const char*>(request_one_prefix),
                      static_cast<u32>(sizeof(request_one_prefix))));
@@ -47474,7 +47485,7 @@ TEST(
         const i32 got =
             recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
         REQUIRE_GT(got, 0);
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_one_len);
     }
     const u64 request_one_response_complete_ns = monotonic_ns();
@@ -47542,7 +47553,7 @@ TEST(
         const i32 got =
             recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
         REQUIRE_GT(got, 0);
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_two_len);
     }
     REQUIRE(normalize_public_date(response, response_len));
@@ -47740,11 +47751,7 @@ TEST(
     __builtin_memcpy(
         request_one_prefix + sizeof(kRequestHeadOne) - 1u, kRequestBodyOne, kInitialRequestBody);
 
-    auto monotonic_ns = []() -> u64 {
-        struct timespec now{};
-        if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return 0;
-        return static_cast<u64>(now.tv_sec) * 1000000000ull + static_cast<u64>(now.tv_nsec);
-    };
+    const auto monotonic_ns = rut::monotonic_ns;
     REQUIRE(send_all(client.fd,
                      reinterpret_cast<const char*>(request_one_prefix),
                      static_cast<u32>(sizeof(request_one_prefix))));
@@ -47855,7 +47862,7 @@ TEST(
         const i32 got =
             recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
         REQUIRE_GT(got, 0);
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_one_len);
     }
     const u64 request_one_response_complete_ns = monotonic_ns();
@@ -47923,7 +47930,7 @@ TEST(
         const i32 got =
             recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
         REQUIRE_GT(got, 0);
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_two_len);
     }
     REQUIRE(normalize_public_date(response, response_len));
@@ -48122,11 +48129,7 @@ TEST(
     __builtin_memcpy(
         request_one_prefix + sizeof(kRequestHeadOne) - 1u, kRequestBodyOne, kInitialRequestBody);
 
-    auto monotonic_ns = []() -> u64 {
-        struct timespec now{};
-        if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return 0;
-        return static_cast<u64>(now.tv_sec) * 1000000000ull + static_cast<u64>(now.tv_nsec);
-    };
+    const auto monotonic_ns = rut::monotonic_ns;
     REQUIRE(send_all(client.fd,
                      reinterpret_cast<const char*>(request_one_prefix),
                      static_cast<u32>(sizeof(request_one_prefix))));
@@ -48237,7 +48240,7 @@ TEST(
         const i32 got =
             recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
         REQUIRE_GT(got, 0);
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_one_len);
     }
     const u64 request_one_response_complete_ns = monotonic_ns();
@@ -48305,7 +48308,7 @@ TEST(
         const i32 got =
             recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
         REQUIRE_GT(got, 0);
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_two_len);
     }
     REQUIRE(normalize_public_date(response, response_len));
@@ -48654,7 +48657,7 @@ TEST(
             recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
         REQUIRE_GT(got, 0);
         if (first_downstream_byte_ns == 0) first_downstream_byte_ns = monotonic_ns();
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_one_len);
     }
     REQUIRE_NE(first_downstream_byte_ns, 0u);
@@ -48700,7 +48703,7 @@ TEST(
         const i32 got =
             recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
         REQUIRE_GT(got, 0);
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_two_len);
     }
     REQUIRE(normalize_public_date(response, response_len));
@@ -49019,7 +49022,7 @@ TEST(
             break;
         }
         if (first_downstream_byte_ns == 0) first_downstream_byte_ns = monotonic_ns();
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
     }
     REQUIRE(saw_eof);
     REQUIRE_NE(first_downstream_byte_ns, 0u);
@@ -49277,7 +49280,7 @@ TEST(
             break;
         }
         if (first_downstream_byte_ns == 0) first_downstream_byte_ns = monotonic_ns();
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
     }
     REQUIRE(saw_eof);
     REQUIRE_NE(first_downstream_byte_ns, 0u);
@@ -49581,7 +49584,7 @@ TEST(
             recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
         REQUIRE_GT(got, 0);
         if (first_downstream_byte_ns == 0) first_downstream_byte_ns = monotonic_ns();
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_len);
     }
     REQUIRE_NE(first_downstream_byte_ns, 0u);
@@ -49953,7 +49956,7 @@ TEST(
             recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 6000);
         REQUIRE_GT(got, 0);
         if (first_downstream_byte_ns == 0) first_downstream_byte_ns = monotonic_ns();
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_len);
     }
     REQUIRE_NE(first_downstream_byte_ns, 0u);
@@ -50213,7 +50216,7 @@ TEST(
             break;
         }
         if (first_downstream_byte_ns == 0) first_downstream_byte_ns = monotonic_ns();
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
     }
     REQUIRE(saw_eof);
     REQUIRE_NE(first_downstream_byte_ns, 0u);
@@ -50437,7 +50440,7 @@ TEST(
             break;
         }
         if (first_downstream_byte_ns == 0) first_downstream_byte_ns = monotonic_ns();
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
     }
     REQUIRE(saw_eof);
     REQUIRE_NE(first_downstream_byte_ns, 0u);
@@ -50652,7 +50655,7 @@ TEST(
             break;
         }
         if (first_downstream_byte_ns == 0) first_downstream_byte_ns = monotonic_ns();
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
     }
     REQUIRE(saw_eof);
     REQUIRE_NE(first_downstream_byte_ns, 0u);
@@ -50881,7 +50884,7 @@ TEST(
             break;
         }
         if (first_downstream_byte_ns == 0) first_downstream_byte_ns = monotonic_ns();
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
     }
     REQUIRE(saw_eof);
     REQUIRE_NE(first_downstream_byte_ns, 0u);
@@ -51093,7 +51096,7 @@ TEST(
             saw_eof = true;
             break;
         }
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
     }
     REQUIRE(saw_eof);
     REQUIRE_EQ(response_len, expected_wire.size());
@@ -51224,7 +51227,7 @@ TEST(
             saw_eof = true;
             break;
         }
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
     }
     REQUIRE(saw_eof);
     const double elapsed = static_cast<double>(monotonic_ns() - wait_started_ns) / 1e9;
@@ -51338,7 +51341,7 @@ TEST(
             client.fd, response.data() + response_len, response.size() - response_len, 6000);
         REQUIRE_GE(got, 0);
         if (got == 0) break;
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
     }
     CHECK_FALSE(buf_contains(response.data(), response_len, "504 Response Read Deadline", 26));
     REQUIRE_EQ(response_len, expected_wire.size());
@@ -51531,7 +51534,7 @@ TEST(
             break;
         }
         if (first_downstream_byte_ns == 0) first_downstream_byte_ns = monotonic_ns();
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
     }
     REQUIRE(saw_eof);
     REQUIRE_NE(first_downstream_byte_ns, 0u);
@@ -52055,11 +52058,7 @@ TEST(route, public_ordinary_source_distinct_response_read_deadlines_iouring) {
     REQUIRE_NE(short_request_complete_ns, 0u);
     REQUIRE_NE(long_request_complete_ns, 0u);
 
-    auto monotonic_ns = []() -> u64 {
-        struct timespec now{};
-        if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return 0;
-        return static_cast<u64>(now.tv_sec) * 1000000000ull + static_cast<u64>(now.tv_nsec);
-    };
+    const auto monotonic_ns = rut::monotonic_ns;
     char short_response[512]{};
     char long_response[512]{};
     u32 short_response_len = 0;
@@ -53037,11 +53036,7 @@ TEST(route, public_ordinary_source_fixed_cl_post_deadline_starts_after_upload_io
     __builtin_memcpy(first_fragment, kRequestHead, sizeof(kRequestHead) - 1u);
     __builtin_memcpy(first_fragment + sizeof(kRequestHead) - 1u, kBody, kInitialBodyLen);
 
-    auto monotonic_ns = []() -> u64 {
-        struct timespec now{};
-        if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return 0;
-        return static_cast<u64>(now.tv_sec) * 1000000000ull + static_cast<u64>(now.tv_nsec);
-    };
+    const auto monotonic_ns = rut::monotonic_ns;
     const u64 body_wait_started_ns = monotonic_ns();
     REQUIRE_NE(body_wait_started_ns, 0u);
     REQUIRE(send_all(client.fd,
@@ -53514,7 +53509,7 @@ TEST(route, public_ordinary_source_fixed_cl_post_progress_then_response_deadline
         const i32 got =
             recv_timeout(client.fd, response + response_len, sizeof(response) - response_len, 8000);
         REQUIRE_GT(got, 0);
-        response_len += static_cast<u32>(got);
+        test::add_test_count(response_len, got);
         if (header_end == 0) {
             for (u32 i = 0; i + 3 < response_len; i++) {
                 if (response[i] == '\r' && response[i + 1] == '\n' && response[i + 2] == '\r' &&

@@ -21,6 +21,9 @@
 //       b.run("llhttp_parse", [&] { ... });
 //   }
 
+#include "rut/common/checked_arithmetic.h"
+#include "rut/common/range_int.h"
+#include "rut/common/trap.h"
 #include "rut/common/types.h"
 #include "test_output.h"
 
@@ -47,9 +50,7 @@ inline void clobber() {
 // ============================================================================
 
 inline void out(const char* s) {
-    size_t len = 0;
-    while (s[len]) len++;
-    testing::write_stdout(s, len);
+    testing::write_stdout(s, __builtin_strlen(s));
 }
 
 inline void out_u64(u64 v) {
@@ -61,7 +62,9 @@ inline void out_u64(u64 v) {
         *--cursor = kDigits[v % 10];
         v /= 10;
     } while (v != 0);
-    testing::write_stdout(cursor, end - cursor);
+    size_t length = 0;
+    if (add_overflow(end - cursor, 0, &length)) RUT_TRAP("invalid benchmark output length");
+    testing::write_stdout(cursor, length);
 }
 
 // Print u64 with commas: 1,234,567
@@ -70,17 +73,20 @@ inline void out_u64_comma(u64 v) {
     char buffer[26];
     char* const end = buffer + sizeof(buffer);
     char* cursor = end;
-    unsigned group_digits = 0;
+    range_int<0, 4> group_digits;
     do {
         if (group_digits == 3) {
             *--cursor = ',';
-            group_digits = 0;
+            group_digits = {};
         }
         *--cursor = kDigits[v % 10];
         v /= 10;
-        ++group_digits;
+        if (!group_digits.try_set((group_digits + range_constant<1>()).value()))
+            RUT_TRAP("invalid benchmark digit group");
     } while (v != 0);
-    testing::write_stdout(cursor, end - cursor);
+    size_t length = 0;
+    if (add_overflow(end - cursor, 0, &length)) RUT_TRAP("invalid benchmark output length");
+    testing::write_stdout(cursor, length);
 }
 
 // Print fixed-point: val is in nanoseconds, print as "X ns" or "X.YY us" or "X.YY ms"
@@ -136,9 +142,12 @@ inline void out_throughput(u64 bytes_per_sec) {
 // ============================================================================
 
 inline u64 now_ns() {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return static_cast<u64>(ts.tv_sec) * 1000000000ULL + static_cast<u64>(ts.tv_nsec);
+    timespec ts{};
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) RUT_TRAP("benchmark clock read failed");
+    u64 seconds_ns = 0;
+    if (mul_overflow(ts.tv_sec, 1000000000ULL, &seconds_ns) || !try_add_to(&seconds_ns, ts.tv_nsec))
+        RUT_TRAP("benchmark timestamp exceeds nanosecond capacity");
+    return seconds_ns;
 }
 
 // ============================================================================
@@ -146,14 +155,16 @@ inline u64 now_ns() {
 // ============================================================================
 
 inline void sort_u64(u64* arr, u32 n) {
-    for (u32 i = 1; i < n; i++) {
-        u64 key = arr[i];
-        u32 j = i;
-        while (j > 0 && arr[j - 1] > key) {
-            arr[j] = arr[j - 1];
-            j--;
+    if (n < 2) return;
+    u64* const end = arr + n;
+    for (u64* current = arr + 1; current != end; ++current) {
+        const u64 key = *current;
+        u64* position = current;
+        while (position != arr && *(position - 1) > key) {
+            *position = *(position - 1);
+            --position;
         }
-        arr[j] = key;
+        *position = key;
     }
 }
 
@@ -172,6 +183,16 @@ struct Result {
     u64 bytes_per_op;  // bytes processed per operation (for throughput)
 };
 
+[[nodiscard]] inline u64 scaled_ratio(u64 numerator, u32 scale, u64 denominator) {
+    __uint128_t scaled = 0;
+    if (mul_overflow(numerator, scale, &scaled))
+        RUT_TRAP("benchmark ratio numerator exceeds its storage");
+    u64 ratio = 0;
+    if (!safecpp::try_unsigned_divide(scaled, denominator, &ratio))
+        RUT_TRAP("benchmark ratio exceeds output capacity");
+    return ratio;
+}
+
 struct Bench {
     const char* title_ = "Benchmark";
     u64 min_iters_ = 100000;
@@ -187,15 +208,25 @@ struct Bench {
     void min_iterations(u64 n) { min_iters_ = n; }
     void warmup(u64 n) { warmup_iters_ = n; }
     void epochs(u32 n) {
-        epochs_ = n < 1 ? 1 : (n > kMaxEpochs ? kMaxEpochs : n);
-        if (epochs_ % 2 == 0) epochs_++;  // keep odd for clean median
+        constexpr u32 kMaxOddEpochs = kMaxEpochs - 1u;
+        const u32 bounded = n < 1u ? 1u : (n > kMaxOddEpochs ? kMaxOddEpochs : n);
+        epochs_ = bounded | 1u;
     }
     void bytes_per_op(u64 n) { bytes_per_op_ = n; }
 
     template <typename Fn>
     Result run(const char* name, Fn&& fn) {
-        u64 iters_per_epoch = epoch_iters_ ? epoch_iters_ : (min_iters_ / epochs_);
-        if (iters_per_epoch < 1) iters_per_epoch = 1;
+        const u32 epoch_count = epochs_;
+        if (epoch_count == 0 || epoch_count > kMaxEpochs)
+            RUT_TRAP("benchmark epoch count exceeds storage");
+        u64 iters_per_epoch = epoch_iters_;
+        if (iters_per_epoch == 0 &&
+            !safecpp::try_unsigned_divide(min_iters_, epoch_count, &iters_per_epoch))
+            RUT_TRAP("benchmark could not calculate iterations per epoch");
+        if (iters_per_epoch == 0) iters_per_epoch = 1;
+        u64 total_iterations = 0;
+        if (mul_overflow(iters_per_epoch, epoch_count, &total_iterations))
+            RUT_TRAP("benchmark iteration count overflow");
 
         // Warmup
         for (u64 i = 0; i < warmup_iters_; i++) {
@@ -207,37 +238,39 @@ struct Bench {
         u64 epoch_ns[kMaxEpochs];
         u64 total_ns = 0;
 
-        for (u32 e = 0; e < epochs_; e++) {
+        for (u32 e = 0; e < epoch_count; e++) {
             u64 t0 = now_ns();
             for (u64 i = 0; i < iters_per_epoch; i++) {
                 fn();
                 clobber();
             }
-            u64 t1 = now_ns();
-            epoch_ns[e] = (t1 - t0) / iters_per_epoch;  // ns per iteration
-            total_ns += (t1 - t0);
+            const u64 t1 = now_ns();
+            u64 elapsed = 0;
+            if (sub_overflow(t1, t0, &elapsed) || !try_add_to(&total_ns, elapsed) ||
+                !safecpp::try_unsigned_divide(elapsed, iters_per_epoch, &epoch_ns[e]))
+                RUT_TRAP("benchmark elapsed time exceeds its storage");
         }
 
         // Statistics
         u64 sorted[kMaxEpochs];
-        for (u32 i = 0; i < epochs_; i++) sorted[i] = epoch_ns[i];
-        sort_u64(sorted, epochs_);
+        for (u32 i = 0; i < epoch_count; i++) sorted[i] = epoch_ns[i];
+        sort_u64(sorted, epoch_count);
 
         Result r;
         r.name = name;
         r.min_ns = sorted[0];
-        r.median_ns = sorted[epochs_ / 2];
-        r.mean_ns = total_ns / (iters_per_epoch * epochs_);
-        r.iterations = iters_per_epoch * epochs_;
+        r.median_ns = sorted[epoch_count / 2];
+        if (!safecpp::try_unsigned_divide(total_ns, total_iterations, &r.mean_ns))
+            RUT_TRAP("benchmark cannot calculate a mean without iterations");
+        r.iterations = total_iterations;
         r.bytes_per_op = bytes_per_op_;
 
         // Print result
         out("  ");
         // Pad name to 24 chars
-        int name_len = 0;
-        while (name[name_len]) name_len++;
+        const size_t name_len = __builtin_strlen(name);
         out(name);
-        for (int i = name_len; i < 24; i++) out(" ");
+        for (size_t i = name_len; i < 24; i++) out(" ");
 
         out("  median: ");
         out_duration_ns(r.median_ns);
@@ -249,7 +282,7 @@ struct Bench {
         out_duration_ns(r.mean_ns);
 
         if (bytes_per_op_ > 0 && r.median_ns > 0) {
-            u64 bytes_per_sec = (bytes_per_op_ * 1000000000ULL) / r.median_ns;
+            const u64 bytes_per_sec = scaled_ratio(bytes_per_op_, 1000000000u, r.median_ns);
             out("  ");
             out_throughput(bytes_per_sec);
         }
@@ -259,7 +292,8 @@ struct Bench {
         out(" iters)\n");
 
         if (result_count_ < 32) {
-            results_[result_count_++] = r;
+            results_[result_count_] = r;
+            if (!try_add_to(&result_count_, 1u)) RUT_TRAP("benchmark result count overflow");
         }
 
         return r;
@@ -277,10 +311,9 @@ struct Bench {
 
         for (u32 i = 0; i < result_count_; i++) {
             out("  ");
-            int name_len = 0;
-            while (results_[i].name[name_len]) name_len++;
+            const size_t name_len = __builtin_strlen(results_[i].name);
             out(results_[i].name);
-            for (int j = name_len; j < 24; j++) out(" ");
+            for (size_t j = name_len; j < 24; j++) out(" ");
 
             if (i == 0) {
                 out("  baseline\n");
@@ -288,7 +321,7 @@ struct Bench {
                 u64 other_ns = results_[i].median_ns;
                 if (other_ns == 0) other_ns = 1;  // guard against div-by-zero
                 if (other_ns <= base_ns) {
-                    u64 ratio = (base_ns * 100) / other_ns;
+                    const u64 ratio = scaled_ratio(base_ns, 100u, other_ns);
                     out("  ");
                     out_u64(ratio / 100);
                     out(".");
@@ -297,7 +330,7 @@ struct Bench {
                     out_u64(frac);
                     out("x faster than ");
                 } else {
-                    u64 ratio = (other_ns * 100) / base_ns;
+                    const u64 ratio = scaled_ratio(other_ns, 100u, base_ns);
                     out("  ");
                     out_u64(ratio / 100);
                     out(".");

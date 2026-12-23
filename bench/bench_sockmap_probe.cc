@@ -1,5 +1,7 @@
 // Isolated Linux capability experiment. No Rut compiler/runtime integration.
 // Emits a bounded eBPF program directly; no ELF loader, libbpf, or LLVM linkage.
+#include "rut/common/checked_arithmetic.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/ebpf_bytecode.h"
 #include "rut/common/range_int.h"
 
@@ -152,17 +154,15 @@ bool artifact(const char* prefix, const char* suffix, void* bytes, size_t size, 
         open(path, writing ? O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC : O_RDONLY | O_CLOEXEC, 0600);
     if (fd < 0) return false;
     auto* data = reinterpret_cast<u8*>(bytes);
-    size_t done = 0;
-    while (done < size) {
-        ssize_t n =
-            writing ? write(fd, data + done, size - done) : read(fd, data + done, size - done);
+    while (size != 0) {
+        const ssize_t n = writing ? write(fd, data, size) : read(fd, data, size);
         if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) {
+        if (n <= 0 || !try_subtract_from(&size, n)) {
             close(fd);
             errno = EINVAL;
             return false;
         }
-        done += range_int(i64{n}).max(range_int<0, 1>{}).to_u64();
+        data += n;
     }
     char extra;
     const bool kOk = writing || read(fd, &extra, 1) == 0;
@@ -225,7 +225,8 @@ const char* setup(Resources& resources,
         attr.max_entries = 2;
         resources.fds[3] = bpf_call(BPF_MAP_CREATE, attr);
         if (resources.fds[3] < 0) return "budget_map_create";
-        for (uint32_t key = 0; key < 2; ++key) {
+        for (auto index : checked_index_range<2>::constant<2>()) {
+            const uint32_t key = index.to<uint32_t>();
             const uint32_t kValue = 1048576;
             attr = {};
             attr.map_fd = resources.fds[3];
@@ -272,9 +273,8 @@ bool send_all(int fd, const void* data, size_t size) {
     while (size) {
         ssize_t n = send(fd, bytes, size, MSG_NOSIGNAL);
         if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) return false;
+        if (n <= 0 || !try_subtract_from(&size, n)) return false;
         bytes += n;
-        size -= range_int(i64{n}).max(range_int<0, 1>{}).to_u64();
     }
     return true;
 }
@@ -289,13 +289,14 @@ void* copy_transfer(void* argument) {
     auto& transfer = *reinterpret_cast<Transfer*>(argument);
     char bytes[4096];
     while (transfer.copied < transfer.size) {
-        size_t left = transfer.size - transfer.copied;
+        size_t left = 0;
+        if (sub_overflow(transfer.size, transfer.copied, &left)) return nullptr;
         ssize_t n = recv(transfer.from, bytes, left < sizeof(bytes) ? left : sizeof(bytes), 0);
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0 ||
             !send_all(transfer.to, bytes, range_int(i64{n}).max(range_int<0, 1>{}).to_u64()))
             return nullptr;
-        transfer.copied += range_int(i64{n}).max(range_int<0, 1>{}).to_u64();
+        if (!try_add_to(&transfer.copied, n) || transfer.copied > transfer.size) return nullptr;
     }
     transfer.ok = true;
     return nullptr;
@@ -304,12 +305,11 @@ void* write_transfer(void* argument) {
     auto& transfer = *reinterpret_cast<Transfer*>(argument);
     u8 bytes[4113];
     for (size_t i = 0; i < sizeof(bytes); ++i) bytes[i] = bounded_remainder<251>(i % 4096).to<u8>();
-    for (size_t sent = 0; sent < transfer.size;) {
-        size_t left = transfer.size - sent;
+    for (size_t left = transfer.size; left != 0;) {
         // Put the last body bytes and successor in one send(), exercising a split at the budget.
         size_t n = left <= sizeof(bytes) ? left : 4096;
         if (!send_all(transfer.from, bytes, n)) return nullptr;
-        sent += n;
+        if (!try_subtract_from(&left, n)) return nullptr;
     }
     transfer.ok = true;
     return nullptr;
@@ -324,7 +324,10 @@ bool exchange(int sender,
               size_t& copied,
               size_t tail = 0,
               size_t prequeued = 0) {
-    Transfer writer{sender, -1, size + tail - prequeued};
+    size_t wire_bytes = 0;
+    if (add_overflow(size, tail, &wire_bytes) || !try_subtract_from(&wire_bytes, prequeued))
+        return false;
+    Transfer writer{sender, -1, wire_bytes};
     Transfer relay{relay_from, relay_to, size};
     pthread_t writer_thread{}, relay_thread{};
     if (!kernel && pthread_create(&relay_thread, nullptr, copy_transfer, &relay) != 0) return false;
@@ -337,8 +340,12 @@ bool exchange(int sender,
     size_t received = 0;
     bool ok = true;
     while (received < size) {
-        const size_t kLeft = size - received;
-        ssize_t n = recv(receiver, bytes, kLeft < sizeof(bytes) ? kLeft : sizeof(bytes), 0);
+        size_t left = 0;
+        if (sub_overflow(size, received, &left)) {
+            ok = false;
+            break;
+        }
+        ssize_t n = recv(receiver, bytes, left < sizeof(bytes) ? left : sizeof(bytes), 0);
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) {
             fprintf(stderr,
@@ -350,15 +357,24 @@ bool exchange(int sender,
             break;
         }
         const u64 count = range_int(i64{n}).max(range_int<0, 1>{}).to_u64();
-        for (size_t i = 0; i < count; ++i)
-            if (bytes[i] != bounded_remainder<251>((received + i) % 4096).to<u8>()) {
+        for (size_t i = 0; i < count; ++i) {
+            size_t position = 0;
+            if (add_overflow(received, i, &position)) {
+                ok = false;
+                break;
+            }
+            if (bytes[i] != bounded_remainder<251>(position % 4096).to<u8>()) {
                 if (ok) {
                     const unsigned byte = bytes[i];
-                    fprintf(stderr, "payload mismatch at %zu: %u\n", received + i, byte);
+                    fprintf(stderr, "payload mismatch at %zu: %u\n", position, byte);
                 }
                 ok = false;
             }
-        received += count;
+        }
+        if (!try_add_to(&received, count) || received > size) {
+            ok = false;
+            break;
+        }
     }
     pthread_join(writer_thread, nullptr);
     if (!kernel) pthread_join(relay_thread, nullptr);
@@ -377,8 +393,8 @@ bool exchange(int sender,
             (errno != EAGAIN && errno != EWOULDBLOCK))
             ok = false;
     }
-    copied += relay.copied;
-    return ok && writer.ok && (kernel || relay.ok) && received == size;
+    return try_add_to(&copied, relay.copied) && ok && writer.ok && (kernel || relay.ok) &&
+           received == size;
 }
 int configure_tls(int socket_fd) {
     if (setsockopt(socket_fd, IPPROTO_TCP, TCP_ULP, "tls", sizeof("tls")) != 0) return errno;
@@ -419,17 +435,17 @@ int main(int argc, char** argv) {
     const char* prefix = nullptr;
     bool valid =
         argc >= 2 && (!strcmp(mode, "off") || !strcmp(mode, "auto") || !strcmp(mode, "required"));
-    for (int i = 2; i < argc && valid; ++i) {
-        if (!strcmp(argv[i], "--fail-after-insert") && !inject)
+    for (char **arg = valid ? argv + 2 : argv, **end = argv + argc; valid && arg != end; ++arg) {
+        if (!strcmp(*arg, "--fail-after-insert") && !inject)
             inject = true;
-        else if (!strcmp(argv[i], "--prequeued-body") && !prequeued)
+        else if (!strcmp(*arg, "--prequeued-body") && !prequeued)
             prequeued = true;
-        else if (!strcmp(argv[i], "--bounded-body") && !bounded)
+        else if (!strcmp(*arg, "--bounded-body") && !bounded)
             bounded = true;
-        else if (!strcmp(argv[i], "--header-rewrite") && !header)
+        else if (!strcmp(*arg, "--header-rewrite") && !header)
             header = true;
-        else if (!strcmp(argv[i], "--bytecode") && !prefix && i + 1 < argc)
-            prefix = argv[++i];
+        else if (!strcmp(*arg, "--bytecode") && !prefix && arg + 1 != end)
+            prefix = *++arg;
         else
             valid = false;
     }
@@ -451,8 +467,9 @@ int main(int argc, char** argv) {
         char received[sizeof(kRewritten)]{};
         u8 queued[sizeof(kOriginal) - 1 + 4096];
         memcpy(queued, kOriginal, sizeof(kOriginal) - 1);
-        for (size_t i = 0; i < 4096; ++i)
-            queued[sizeof(kOriginal) - 1 + i] = bounded_remainder<251>(i).to<u8>();
+        u8* body = queued + sizeof(kOriginal) - 1;
+        for (auto i : checked_index_range<4096>::constant<4096>())
+            body[i.index()] = bounded_remainder<251>(i.to_u64()).to<u8>();
         if (!send_all(front.client, queued, sizeof(kOriginal) - 1 + (prequeued ? 4096 : 0)) ||
             recv(front.relay, received, sizeof(kOriginal) - 1, MSG_WAITALL) !=
                 sizeof(kOriginal) - 1 ||
@@ -487,7 +504,8 @@ int main(int argc, char** argv) {
                    error);
             if (!strcmp(mode, "required") && !kIneligible) return 1;
             if (resources.fds[0] >= 0) {
-                for (uint32_t key = 0; key < 2; ++key) {
+                for (auto index : checked_index_range<2>::constant<2>()) {
+                    const uint32_t key = index.to<uint32_t>();
                     if (!resources.inserted[key]) continue;
                     union bpf_attr remove{};
                     remove.map_fd = resources.fds[0];
