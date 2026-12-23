@@ -6168,7 +6168,8 @@ template <typename Predicate>
     }
     out.module.cache_instance_count = mir.caches.len;
 
-    if (mir.hashes.len > rir::Module::kMaxHashInstances) {
+    if (range_int{mir.hashes.len}.value() >
+        range_constant<rir::Module::kMaxHashInstances>().value()) {
         return frontend_error(FrontendError::TooManyItems,
                               mir.hashes.len > 0 ? mir.hashes[0].span : Span{});
     }

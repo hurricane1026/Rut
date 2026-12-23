@@ -246,7 +246,7 @@ bool compiler_path(char* path, u32 cap) {
 
 void NativeProgram::destroy() {
     cache_registry_unpublish_if_owner(this);
-    hash_registry_unpublish_if_owner(this);
+    [[maybe_unused]] const bool hash_unpublished = hash_registry_unpublish_if_owner(this);
     regex_handles.destroy();
     close_response_body_files(config);
     if (library) dlclose(library);
@@ -642,7 +642,8 @@ bool load_native_program(const char* source,
     memcpy(reinterpret_cast<u8*>(&c) + native::metadata_offset(c), metadata, h.metadata_size);
     if (c.upstream_count > c.kMaxUpstreams || c.timer_count > c.kMaxTimers ||
         c.cache_instance_count > c.kMaxCacheInstances ||
-        c.hash_instance_count > c.kMaxHashInstances ||
+        range_int{c.hash_instance_count}.value() >
+            range_constant<RouteConfig::kMaxHashInstances>().value() ||
         c.response_body_count > c.kMaxResponseBodies ||
         c.header_pool_used > c.kMaxHeaderPoolEntries ||
         c.response_policy_count > c.kMaxResponsePolicies ||
@@ -920,17 +921,25 @@ void activate_native_program(const NativeProgram& p) {
         ids[i] = cache_instance_identity(e.name, e.name_len);
     }
     cache_registry_publish(caps, ids, p.config.cache_instance_count, &p);
+    using HashCount = range_int<0, RouteConfig::kMaxHashInstances + 1>;
+    using HashSlot = range_int<0, RouteConfig::kMaxHashInstances>;
     i64 hcaps[RouteConfig::kMaxHashInstances]{};
     u64 hids[RouteConfig::kMaxHashInstances]{};
     HashKeyKind hkinds[RouteConfig::kMaxHashInstances]{};
     i64 hmax_kbs[RouteConfig::kMaxHashInstances]{};
-    for (i64 i = 0; i < range_int{p.config.hash_instance_count}.value(); i++) {
-        const auto& e = p.config.hash_instances[i];
-        hcaps[i] = e.capacity;
-        hkinds[i] = hash_key_kind_from_u8(e.key_kind);
-        hids[i] = hash_instance_identity(e.name, e.name_len, hkinds[i]);
-        hmax_kbs[i] = e.max_key_bytes;
+    HashCount hash_count;
+    if (!hash_count.try_set(p.config.hash_instance_count))
+        hash_count = range_constant<RouteConfig::kMaxHashInstances>();
+    for (HashCount i; i < hash_count.value(); ++i) {
+        HashSlot slot;
+        if (!slot.try_set(i.value())) break;
+        const auto& e = slot.at(p.config.hash_instances);
+        slot.at(hcaps) = e.capacity;
+        const HashKeyKind kind = hash_key_kind_from_u8(e.key_kind);
+        slot.at(hkinds) = kind;
+        slot.at(hids) = hash_instance_identity(e.name, e.name_len, kind);
+        slot.at(hmax_kbs) = e.max_key_bytes;
     }
-    hash_registry_publish(hcaps, hids, hkinds, hmax_kbs, p.config.hash_instance_count, &p);
+    hash_registry_publish(hcaps, hids, hkinds, hmax_kbs, hash_count.value(), &p);
 }
 }  // namespace rut

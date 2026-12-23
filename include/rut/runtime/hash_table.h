@@ -92,7 +92,7 @@ struct HashTable {
     using StrideBytes = range_int<0, kMaxStride + 1>;
     using MappedBytes = range_int<0, kMaxMappedBytes + 1>;
 
-    u8* storage = nullptr;  // mmap'd; zero-initialized (hash == 0 => empty)
+    u64* storage = nullptr;  // mmap'd; zero-initialized (hash == 0 => empty)
     CapacityCount capacity;
     CapacityCount live_count;
     SlotCount slot_count;  // power of two >= 4, or 0 when uninitialized
@@ -173,7 +173,7 @@ struct HashTable {
         void* mem = ::mmap(
             nullptr, native_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (mem == MAP_FAILED) return false;
-        storage = reinterpret_cast<u8*>(mem);
+        storage = reinterpret_cast<u64*>(mem);
         capacity = checked_cap;
         live_count = {};
         slot_count = slots;
@@ -214,26 +214,30 @@ struct HashTable {
         return h.bits() == 0 ? 1 : h.bits();
     }
 
-    [[nodiscard]] static u64 rotl64(u64 x, unsigned r) { return (x << r) | (x >> (64u - r)); }
+    template <u64 B>
+    [[nodiscard]] static constexpr u64 rotl64(u64 x) {
+        static_assert(B > 0u && B < 64u);
+        return (x << B) | (x >> (64u - B));
+    }
 
     static void sip_round(ModularBits<u64>& v0,
                           ModularBits<u64>& v1,
                           ModularBits<u64>& v2,
                           ModularBits<u64>& v3) {
         v0 += v1;
-        v1 = ModularBits<u64>{rotl64(v1.bits(), 13u)};
+        v1 = ModularBits<u64>{rotl64<13>(v1.bits())};
         v1 ^= v0;
-        v0 = ModularBits<u64>{rotl64(v0.bits(), 32u)};
+        v0 = ModularBits<u64>{rotl64<32>(v0.bits())};
         v2 += v3;
-        v3 = ModularBits<u64>{rotl64(v3.bits(), 16u)};
+        v3 = ModularBits<u64>{rotl64<16>(v3.bits())};
         v3 ^= v2;
         v0 += v3;
-        v3 = ModularBits<u64>{rotl64(v3.bits(), 21u)};
+        v3 = ModularBits<u64>{rotl64<21>(v3.bits())};
         v3 ^= v0;
         v2 += v1;
-        v1 = ModularBits<u64>{rotl64(v1.bits(), 17u)};
+        v1 = ModularBits<u64>{rotl64<17>(v1.bits())};
         v1 ^= v2;
-        v2 = ModularBits<u64>{rotl64(v2.bits(), 32u)};
+        v2 = ModularBits<u64>{rotl64<32>(v2.bits())};
     }
 
     // Keyed SipHash-2-4 for string keys (forced non-zero).
@@ -259,8 +263,8 @@ struct HashTable {
         const auto rem_start = full_blocks.scaled_by<8>();
         const auto rem = len - rem_start;
         for (range_int<0, 8> r; r < rem.value(); ++r) {
-            const u64 b = static_cast<u64>(byte_value(ptr[(rem_start + r).index()]));
-            tail |= b << (r.to_u64() * 8u);
+            const u64 b = range_int{byte_value(ptr[(rem_start + r).index()])}.to_u64();
+            tail |= b << r.scaled_by<8>().to_u64();
         }
         const ModularBits<u64> last{tail};
         v3 ^= last;
@@ -304,23 +308,24 @@ struct HashTable {
         return {};
     }
 
-    [[nodiscard]] u8* slot_ptr(SlotCount idx) const {
+    [[nodiscard]] u64* slot_words(SlotCount idx) const {
         const auto off = idx * slot_stride;
         MappedBytes byte_off;
         if (!byte_off.try_set(off.value())) return storage;
-        return storage + byte_off.index();
+        return storage + byte_off.divided_by<8>().index();
     }
 
     [[nodiscard]] IntSlot* int_slot(SlotCount idx) const {
-        return reinterpret_cast<IntSlot*>(slot_ptr(idx));
+        return reinterpret_cast<IntSlot*>(slot_words(idx));
     }
 
     [[nodiscard]] StrSlotHeader* str_header(SlotCount idx) const {
-        return reinterpret_cast<StrSlotHeader*>(slot_ptr(idx));
+        return reinterpret_cast<StrSlotHeader*>(slot_words(idx));
     }
 
     [[nodiscard]] char* str_key_buf(SlotCount idx) const {
-        return reinterpret_cast<char*>(slot_ptr(idx) + sizeof(StrSlotHeader));
+        static_assert(sizeof(StrSlotHeader) % sizeof(u64) == 0);
+        return reinterpret_cast<char*>(slot_words(idx) + (sizeof(StrSlotHeader) / sizeof(u64)));
     }
 
     [[nodiscard]] u64 slot_hash_at(SlotCount idx) const {
@@ -331,12 +336,12 @@ struct HashTable {
     void copy_slot(SlotCount dst, SlotCount src) {
         size_t stride_sz = 0;
         if (slot_stride.try_to_unsigned(&stride_sz))
-            ::memcpy(slot_ptr(dst), slot_ptr(src), stride_sz);
+            ::memcpy(slot_words(dst), slot_words(src), stride_sz);
     }
 
     void clear_slot(SlotCount idx) {
         size_t stride_sz = 0;
-        if (slot_stride.try_to_unsigned(&stride_sz)) ::memset(slot_ptr(idx), 0, stride_sz);
+        if (slot_stride.try_to_unsigned(&stride_sz)) ::memset(slot_words(idx), 0, stride_sz);
     }
 
     // Backward-shift deletion restoring linear-probing cluster invariants with zero tombstones.
@@ -347,9 +352,9 @@ struct HashTable {
         for (SlotCount step; step < slot_count.value(); ++step) {
             const u64 cur_hash = slot_hash_at(cur);
             if (cur_hash == 0) break;
-            const u64 home = cur_hash & mask;
-            const u64 dist_hole = (hole.to_u64() - home) & mask;
-            const u64 dist_cur = (cur.to_u64() - home) & mask;
+            const ModularBits<u64> home{cur_hash & mask};
+            const u64 dist_hole = (ModularBits<u64>{hole.to_u64()} - home).bits() & mask;
+            const u64 dist_cur = (ModularBits<u64>{cur.to_u64()} - home).bits() & mask;
             if (dist_hole < dist_cur) {
                 copy_slot(hole, cur);
                 hole = cur;
@@ -507,7 +512,7 @@ struct HashRegistry {
     std::atomic_flag writer_lock = ATOMIC_FLAG_INIT;
 };
 
-inline HashRegistry& hash_registry() {
+[[nodiscard]] inline HashRegistry& hash_registry() {
     static HashRegistry reg;
     return reg;
 }
@@ -618,7 +623,7 @@ inline void hash_registry_publish(const i64* capacities,
     hash_registry_unlock_writer(reg);
 }
 
-inline bool hash_registry_unpublish_if_owner(const void* owner) {
+[[nodiscard]] inline bool hash_registry_unpublish_if_owner(const void* owner) {
     if (owner == nullptr) return false;
     auto& reg = hash_registry();
     hash_registry_lock_writer(reg);

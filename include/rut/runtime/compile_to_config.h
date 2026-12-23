@@ -467,21 +467,26 @@ inline void cache_registry_publish_config(const RouteConfig& cfg, const void* ow
 }
 
 inline void hash_registry_publish_config(const RouteConfig& cfg, const void* owner = nullptr) {
+    using HashCount = range_int<0, RouteConfig::kMaxHashInstances + 1>;
+    using HashSlot = range_int<0, RouteConfig::kMaxHashInstances>;
     i64 caps[RouteConfig::kMaxHashInstances] = {};
     u64 idents[RouteConfig::kMaxHashInstances] = {};
     HashKeyKind kinds[RouteConfig::kMaxHashInstances] = {};
     i64 max_kbs[RouteConfig::kMaxHashInstances] = {};
-    const i64 n = cfg.hash_instance_count < RouteConfig::kMaxHashInstances
-                      ? cfg.hash_instance_count
-                      : RouteConfig::kMaxHashInstances;
-    for (i64 i = 0; i < n; i++) {
-        caps[i] = cfg.hash_instances[i].capacity;
-        kinds[i] = hash_key_kind_from_u8(cfg.hash_instances[i].key_kind);
-        idents[i] = hash_instance_identity(
-            cfg.hash_instances[i].name, cfg.hash_instances[i].name_len, kinds[i]);
-        max_kbs[i] = cfg.hash_instances[i].max_key_bytes;
+    HashCount bounded_n;
+    if (!bounded_n.try_set(cfg.hash_instance_count))
+        bounded_n = range_constant<RouteConfig::kMaxHashInstances>();
+    for (HashCount i; i < bounded_n.value(); ++i) {
+        HashSlot slot;
+        if (!slot.try_set(i.value())) break;
+        const auto& inst = slot.at(cfg.hash_instances);
+        slot.at(caps) = inst.capacity;
+        const HashKeyKind kind = hash_key_kind_from_u8(inst.key_kind);
+        slot.at(kinds) = kind;
+        slot.at(idents) = hash_instance_identity(inst.name, inst.name_len, kind);
+        slot.at(max_kbs) = inst.max_key_bytes;
     }
-    hash_registry_publish(caps, idents, kinds, max_kbs, n, owner);
+    hash_registry_publish(caps, idents, kinds, max_kbs, bounded_n.value(), owner);
 }
 
 namespace detail {

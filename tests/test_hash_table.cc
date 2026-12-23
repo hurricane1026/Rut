@@ -3,6 +3,7 @@
 #include "rut/runtime/hash_table.h"
 #include "test.h"
 
+#include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -126,7 +127,7 @@ TEST(hash_table, backward_shift_delete_preserves_clusters_over_churn) {
         char buf[32];
         for (i64 i = 0; i < 32; ++i) {
             const i64 id = round * 32 + i;
-            const int n = ::snprintf(buf, sizeof(buf), "k:%lld", static_cast<long long>(id));
+            const int n = ::snprintf(buf, sizeof(buf), "k:%" PRId64, id);
             REQUIRE(n > 0);
             REQUIRE(t.set_str(buf, n, id * 3));
         }
@@ -135,13 +136,13 @@ TEST(hash_table, backward_shift_delete_preserves_clusters_over_churn) {
         // Delete odd keys first, verify all even keys remain intact.
         for (i64 i = 1; i < 32; i += 2) {
             const i64 id = round * 32 + i;
-            const int n = ::snprintf(buf, sizeof(buf), "k:%lld", static_cast<long long>(id));
+            const int n = ::snprintf(buf, sizeof(buf), "k:%" PRId64, id);
             REQUIRE(t.del_str(buf, n));
         }
         CHECK_EQ(t.count(), 16);
         for (i64 i = 0; i < 32; i += 2) {
             const i64 id = round * 32 + i;
-            const int n = ::snprintf(buf, sizeof(buf), "k:%lld", static_cast<long long>(id));
+            const int n = ::snprintf(buf, sizeof(buf), "k:%" PRId64, id);
             i64 val = 0;
             REQUIRE(t.get_str(buf, n, &val));
             CHECK_EQ(val, id * 3);
@@ -150,7 +151,7 @@ TEST(hash_table, backward_shift_delete_preserves_clusters_over_churn) {
         // Delete remaining even keys; table must return to count == 0.
         for (i64 i = 0; i < 32; i += 2) {
             const i64 id = round * 32 + i;
-            const int n = ::snprintf(buf, sizeof(buf), "k:%lld", static_cast<long long>(id));
+            const int n = ::snprintf(buf, sizeof(buf), "k:%" PRId64, id);
             REQUIRE(t.del_str(buf, n));
         }
         CHECK_EQ(t.count(), 0);
