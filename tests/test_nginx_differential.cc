@@ -53,6 +53,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+using rut::i64;
 using rut::u16;
 using rut::u32;
 using rut::u64;
@@ -1000,7 +1001,9 @@ static void scan_proc_status_fd(int fd,
             return;
         }
         const size_t request_size =
-            std::min(sizeof(chunk), kDockerProcStatusScanMaxBytes - snapshot.status_bytes_scanned);
+            std::min(sizeof(chunk),
+                     rut::test::checked_test_difference<size_t>(kDockerProcStatusScanMaxBytes,
+                                                                snapshot.status_bytes_scanned));
         ssize_t count;
         do {
             count = read(fd, chunk, request_size);
@@ -1059,7 +1062,8 @@ static bool parse_proc_socket_inode(const char* target, size_t size, u64& inode)
 
 static void append_bounded(
     char* dst, size_t& dst_size, size_t limit, const char* data, size_t size, bool& truncated) {
-    const size_t available = limit > dst_size ? limit - dst_size : 0;
+    const size_t available =
+        limit > dst_size ? rut::test::checked_test_difference<size_t>(limit, dst_size) : 0;
     const size_t take = std::min(available, size);
     if (take != 0) memcpy(dst + dst_size, data, take);
     rut::test::add_test_count(dst_size, take);
@@ -1240,13 +1244,17 @@ static DockerProcSnapshot snapshot_docker_child_proc(
                 size_t at = 0;
                 while (at < count && fds[at] < number) ++at;
                 if (count < kDockerProcSnapshotFdLimit) {
-                    for (size_t move = count; move > at; --move) fds[move] = fds[move - 1];
+                    for (size_t move = count; move > at; --move)
+                        fds[move] = fds[rut::test::checked_test_difference<size_t>(move, 1)];
                     fds[at] = static_cast<int>(number);
                     ++count;
                 } else {
                     fd_output_limited = true;
                     if (at < count) {
-                        for (size_t move = count - 1; move > at; --move) fds[move] = fds[move - 1];
+                        for (size_t move = rut::test::checked_test_difference<size_t>(count, 1);
+                             move > at;
+                             --move)
+                            fds[move] = fds[rut::test::checked_test_difference<size_t>(move, 1)];
                         fds[at] = static_cast<int>(number);
                     }
                 }
@@ -1303,12 +1311,13 @@ static DockerProcSnapshot snapshot_docker_child_proc(
                                    " socket_inode=",
                                    sizeof(" socket_inode=") - 1,
                                    snapshot.truncated);
-                    append_bounded(snapshot.text,
-                                   snapshot.text_size,
-                                   kDockerProcSnapshotMaxBytes,
-                                   target + sizeof("socket:[") - 1,
-                                   target_size - sizeof("socket:["),
-                                   snapshot.truncated);
+                    append_bounded(
+                        snapshot.text,
+                        snapshot.text_size,
+                        kDockerProcSnapshotMaxBytes,
+                        target + sizeof("socket:[") - 1,
+                        rut::test::checked_test_difference<size_t>(target_size, sizeof("socket:[")),
+                        snapshot.truncated);
                 }
                 append_bounded(snapshot.text,
                                snapshot.text_size,
@@ -1392,7 +1401,8 @@ public:
         if (closed_) return;
         const auto* bytes = static_cast<const char*>(data);
         while (length != 0) {
-            const size_t take = std::min(sizeof(record_) - partial_size_, length);
+            const size_t take = std::min(
+                rut::test::checked_test_difference<size_t>(sizeof(record_), partial_size_), length);
             memcpy(reinterpret_cast<char*>(&record_) + partial_size_, bytes, take);
             rut::test::add_test_count(partial_size_, take);
             bytes += take;
@@ -1519,7 +1529,7 @@ static bool spawn_child(const std::vector<std::string>& args,
                         const std::string& log_path,
                         Child& child) {
     std::vector<char*> argv;
-    argv.reserve(args.size() + 1);
+    argv.reserve(rut::test::checked_test_sum<size_t>(args.size(), 1));
     for (const auto& arg : args) argv.push_back(const_cast<char*>(arg.c_str()));
     argv.push_back(nullptr);
     const pid_t pid = fork();
@@ -1639,7 +1649,7 @@ static DockerInfoResult run_docker_info_runner(const std::vector<std::string>& a
         }
     }
     std::vector<char*> argv;
-    argv.reserve(args.size() + 1);
+    argv.reserve(rut::test::checked_test_sum<size_t>(args.size(), 1));
     for (const auto& arg : args) argv.push_back(const_cast<char*>(arg.c_str()));
     argv.push_back(nullptr);
     const pid_t expected_parent = getpid();
@@ -2012,10 +2022,11 @@ static bool make_temp_directory_template(const char* configured_tmp,
         if (length == 1u) return true;
         size_t segment_start = 1u;
         const auto valid_segment = [&](size_t end) {
-            const size_t segment_len = end - segment_start;
+            const size_t segment_len =
+                rut::test::checked_test_difference<size_t>(end, segment_start);
             return segment_len != 0u && !(segment_len == 1u && root[segment_start] == '.') &&
                    !(segment_len == 2u && root[segment_start] == '.' &&
-                     root[segment_start + 1u] == '.');
+                     root[rut::test::checked_test_sum<size_t>(segment_start, 1u)] == '.');
         };
         for (size_t i = 1u; i < length; ++i) {
             if (root[i] != '/') {
@@ -2026,7 +2037,7 @@ static bool make_temp_directory_template(const char* configured_tmp,
                 continue;
             }
             if (!valid_segment(i)) return false;
-            segment_start = i + 1u;
+            segment_start = rut::test::checked_test_sum<size_t>(i, 1u);
         }
         if (segment_start == length) return root[length - 1u] == '/' && root[length - 2u] != '/';
         return valid_segment(length);
@@ -2036,18 +2047,25 @@ static bool make_temp_directory_template(const char* configured_tmp,
     size_t root_len = root == nullptr ? 0u : strnlen(root, 257u);
     bool valid =
         root != nullptr && root_len != 0u && root_len <= 256u && root_is_clean(root, root_len);
-    if (valid && root_len > 1u && root[root_len - 1u] == '/') --root_len;
+    if (valid && root_len > 1u &&
+        root[rut::test::checked_test_difference<size_t>(root_len, 1u)] == '/')
+        --root_len;
     size_t separator_len = root_len == 1u && root[0] == '/' ? 0u : 1u;
-    size_t candidate_len = root_len + separator_len + name_len;
-    valid = valid && candidate_len + suffix_len <= rut::nginx::kMaxAccessLogPathLen &&
-            candidate_len + 1u <= output_capacity;
+    size_t candidate_len = rut::test::checked_test_sum<size_t>(
+        rut::test::checked_test_sum<size_t>(root_len, separator_len), name_len);
+    valid = valid &&
+            rut::test::checked_test_sum<size_t>(candidate_len, suffix_len) <=
+                rut::nginx::kMaxAccessLogPathLen &&
+            rut::test::checked_test_sum<size_t>(candidate_len, 1u) <= output_capacity;
     if (!valid) {
         root = kFallbackRoot;
         root_len = sizeof(kFallbackRoot) - 1u;
         separator_len = 1u;
-        candidate_len = root_len + separator_len + name_len;
-        if (candidate_len + suffix_len > rut::nginx::kMaxAccessLogPathLen ||
-            candidate_len + 1u > output_capacity)
+        candidate_len = rut::test::checked_test_sum<size_t>(
+            rut::test::checked_test_sum<size_t>(root_len, separator_len), name_len);
+        if (rut::test::checked_test_sum<size_t>(candidate_len, suffix_len) >
+                rut::nginx::kMaxAccessLogPathLen ||
+            rut::test::checked_test_sum<size_t>(candidate_len, 1u) > output_capacity)
             return false;
     }
 
@@ -2128,7 +2146,8 @@ static bool write_file(const std::string& path, const char* data, size_t len) {
     if (fd < 0) return false;
     size_t off = 0;
     while (off < len) {
-        const ssize_t n = write(fd, data + off, len - off);
+        const ssize_t n =
+            write(fd, data + off, rut::test::checked_test_difference<size_t>(len, off));
         if (n > 0) {
             rut::test::add_test_count(off, n);
             continue;
@@ -2160,7 +2179,8 @@ static bool read_docker_snapshot(const std::string& path,
     }
     char buffer[1024];
     while (contents.size() < kMaxDiagnosticBytes) {
-        const size_t remaining = kMaxDiagnosticBytes - contents.size();
+        const size_t remaining =
+            rut::test::checked_test_difference<size_t>(kMaxDiagnosticBytes, contents.size());
         const size_t request = std::min(sizeof(buffer), remaining);
         const ssize_t count = read(fd, buffer, request);
         if (count > 0) {
@@ -2385,7 +2405,8 @@ static bool snapshot_fd_limit_self_check(DockerProcSnapshot& snapshot,
 
 static bool proc_fd_snapshot_matches_complete_entries(const DockerProcSnapshot& snapshot) {
     if (!snapshot.fd_scan_complete || snapshot.fd_scan_entries < 2) return false;
-    const size_t numeric_total = snapshot.fd_scan_entries - 2;  // Ignore `.` and `..`.
+    const size_t numeric_total = rut::test::checked_test_difference<size_t>(
+        snapshot.fd_scan_entries, 2);  // Ignore `.` and `..`.
     const size_t expected_count = std::min(kDockerProcSnapshotFdLimit, numeric_total);
     return snapshot.fd_count == expected_count &&
            snapshot.fd_output_truncated == (numeric_total > kDockerProcSnapshotFdLimit);
@@ -2615,7 +2636,8 @@ static bool run_docker_info_preflight_self_check(std::string& error,
         if (fd < 0) return DockerProcScanState::ReadError;
         size_t written = 0;
         while (written < size) {
-            const ssize_t n = write(fd, content + written, size - written);
+            const ssize_t n = write(
+                fd, content + written, rut::test::checked_test_difference<size_t>(size, written));
             if (n < 0 && errno == EINTR) continue;
             if (n <= 0) {
                 close(fd);
@@ -2651,7 +2673,9 @@ static bool run_docker_info_preflight_self_check(std::string& error,
     if (late_status_ok) {
         size_t written = 0;
         while (written < late_size) {
-            const ssize_t n = write(late_fd, late_status + written, late_size - written);
+            const ssize_t n = write(late_fd,
+                                    late_status + written,
+                                    rut::test::checked_test_difference<size_t>(late_size, written));
             if (n < 0 && errno == EINTR) continue;
             if (n <= 0) {
                 late_status_ok = false;
@@ -2783,7 +2807,8 @@ static bool run_docker_info_preflight_self_check(std::string& error,
         }
     }
     for (size_t i = 1; i < fd_limited_proc.fd_count; ++i) {
-        if (fd_limited_proc.fd_numbers[i - 1] >= fd_limited_proc.fd_numbers[i]) {
+        if (fd_limited_proc.fd_numbers[rut::test::checked_test_difference<size_t>(i, 1)] >=
+            fd_limited_proc.fd_numbers[i]) {
             error = "completed proc fd scan did not return sorted unique lowest descriptors";
             cleanup();
             return false;
@@ -2857,7 +2882,8 @@ static bool run_docker_info_preflight_self_check(std::string& error,
         return false;
     }
     for (size_t i = 1; i < entry_limited_proc.fd_count; ++i) {
-        if (entry_limited_proc.fd_numbers[i - 1] >= entry_limited_proc.fd_numbers[i]) {
+        if (entry_limited_proc.fd_numbers[rut::test::checked_test_difference<size_t>(i, 1)] >=
+            entry_limited_proc.fd_numbers[i]) {
             error = "partial proc fd scan descriptors were not sorted";
             cleanup();
             return false;
@@ -2879,15 +2905,17 @@ static bool run_docker_info_preflight_self_check(std::string& error,
         return false;
     }
     for (size_t i = 1; i < low_limit_proc.fd_count; ++i) {
-        if (low_limit_proc.fd_numbers[i - 1] >= low_limit_proc.fd_numbers[i] ||
+        if (low_limit_proc.fd_numbers[rut::test::checked_test_difference<size_t>(i, 1)] >=
+                low_limit_proc.fd_numbers[i] ||
             low_limit_proc.fd_numbers[i - 1] != static_cast<int>(i - 1)) {
             error = "low-RLIMIT proc fd result was not sorted";
             cleanup();
             return false;
         }
     }
-    if (low_limit_proc.fd_count == 0 || low_limit_proc.fd_numbers[low_limit_proc.fd_count - 1] !=
-                                            static_cast<int>(low_limit_proc.fd_count - 1)) {
+    if (low_limit_proc.fd_count == 0 ||
+        low_limit_proc.fd_numbers[rut::test::checked_test_difference<size_t>(
+            low_limit_proc.fd_count, 1)] != static_cast<int>(low_limit_proc.fd_count - 1)) {
         error = "low-RLIMIT proc fd result did not contain every low descriptor";
         cleanup();
         return false;
@@ -3435,17 +3463,20 @@ static bool is_io_uring_enomem_startup_log(const std::string& output) {
     while (line_begin < output.size()) {
         const size_t line_end = output.find('\n', line_begin);
         const size_t end = line_end == std::string::npos ? output.size() : line_end;
-        const std::string line = output.substr(line_begin, end - line_begin);
+        const std::string line =
+            output.substr(line_begin, rut::test::checked_test_difference<size_t>(end, line_begin));
         if (line.compare(0, sizeof(kPrefix) - 1u, kPrefix) == 0) {
             size_t digit = sizeof(kPrefix) - 1u;
             const size_t first_digit = digit;
             while (digit < line.size() && line[digit] >= '0' && line[digit] <= '9') digit++;
             if (digit > first_digit && line.compare(digit, sizeof(kFailure) - 1u, kFailure) == 0 &&
-                digit + sizeof(kFailure) - 1u == line.size())
+                rut::test::checked_test_difference<size_t>(
+                    rut::test::checked_test_sum<size_t>(digit, sizeof(kFailure)), 1u) ==
+                    line.size())
                 return true;
         }
         if (line_end == std::string::npos) break;
-        line_begin = line_end + 1u;
+        line_begin = rut::test::checked_test_sum<size_t>(line_end, 1u);
     }
     return false;
 }
@@ -3494,7 +3525,10 @@ static bool child_exit_readiness_diagnostic_self_check() {
         const auto parsed =
             rut::nginx::parse_http_profile({source, static_cast<u32>(static_cast<size_t>(length))});
         return parsed && parsed.value().access_log.path.len.value() ==
-                             strlen(temporary_path) + sizeof("/nginx-access.log") - 1u;
+                             rut::test::checked_test_difference<size_t>(
+                                 rut::test::checked_test_sum<size_t>(strlen(temporary_path),
+                                                                     sizeof("/nginx-access.log")),
+                                 1u);
     };
     const auto check_root = [&](const char* configured, const char* expected) {
         return make_temp_directory_template(
@@ -3761,7 +3795,9 @@ static bool run_forked_control_cleanup_self_check(std::string& error) {
                 ssize_t written = 0;
                 while (written < static_cast<ssize_t>(sizeof(payload))) {
                     const ssize_t n =
-                        write(ready_pipe[1], payload + written, sizeof(payload) - written);
+                        write(ready_pipe[1],
+                              payload + written,
+                              rut::test::checked_test_difference<size_t>(sizeof(payload), written));
                     if (n <= 0) _exit(48);
                     rut::test::add_test_count(written, n);
                 }
@@ -3780,7 +3816,9 @@ static bool run_forked_control_cleanup_self_check(std::string& error) {
         if (remaining_ms <= 0) break;
         pollfd ready_poll{ready_pipe[0], POLLIN, 0};
         if (poll(&ready_poll, 1, static_cast<int>(remaining_ms)) <= 0) break;
-        const ssize_t n = read(ready_pipe[0], ready + received, sizeof(ready) - received);
+        const ssize_t n = read(ready_pipe[0],
+                               ready + received,
+                               rut::test::checked_test_difference<size_t>(sizeof(ready), received));
         if (n <= 0) break;
         rut::test::add_test_count(received, n);
     }
@@ -4264,7 +4302,7 @@ static bool parse_pinned_nginx_container_state(const std::string& raw,
     for (size_t index = 0u; index < 4u; index++) {
         const size_t end = raw.find('|', begin);
         if (end == std::string::npos || end == begin) return false;
-        fields[index] = raw.substr(begin, end - begin);
+        fields[index] = raw.substr(begin, rut::test::checked_test_difference<size_t>(end, begin));
         begin = end + 1u;
     }
     fields[4] = raw.substr(begin);
@@ -4353,7 +4391,8 @@ static std::string read_pinned_nginx_diagnostic_file(const std::string& path) {
     std::string contents;
     char buffer[1024];
     while (contents.size() < 8192u) {
-        const size_t want = std::min(sizeof(buffer), 8192u - contents.size());
+        const size_t want = std::min(
+            sizeof(buffer), rut::test::checked_test_difference<size_t>(8192u, contents.size()));
         const ssize_t n = read(fd, buffer, want);
         if (n > 0) {
             contents.append(buffer, static_cast<size_t>(n));
@@ -4824,7 +4863,8 @@ static bool run_pinned_nginx_lifecycle_self_checks(std::string& error) {
 static bool send_all(int fd, const char* data, size_t len) {
     size_t off = 0;
     while (off < len) {
-        const ssize_t n = send(fd, data + off, len - off, MSG_NOSIGNAL);
+        const ssize_t n = send(
+            fd, data + off, rut::test::checked_test_difference<size_t>(len, off), MSG_NOSIGNAL);
         if (n > 0) {
             rut::test::add_test_count(off, n);
             continue;
@@ -5424,7 +5464,7 @@ struct Recorder {
                     if (end != 0) {
                         if (!self->read_exact_content_length_12_body) break;
                         if (!has_exact_single_content_length_12(wire, end)) break;
-                        if (wire.size() >= end + 12) break;
+                        if (wire.size() >= rut::test::checked_test_sum<size_t>(end, 12)) break;
                     }
                 } else if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) {
                     continue;
@@ -5433,10 +5473,11 @@ struct Recorder {
                 }
             }
             const size_t request_header_end = header_end(wire);
-            const bool complete = request_header_end != 0 &&
-                                  (!self->read_exact_content_length_12_body ||
-                                   (has_exact_single_content_length_12(wire, request_header_end) &&
-                                    wire.size() == request_header_end + 12));
+            const bool complete =
+                request_header_end != 0 &&
+                (!self->read_exact_content_length_12_body ||
+                 (has_exact_single_content_length_12(wire, request_header_end) &&
+                  wire.size() == rut::test::checked_test_sum<size_t>(request_header_end, 12)));
             bool response_sent = false;
             bool write_eof_this_response = false;
             if (complete) {
@@ -5518,7 +5559,7 @@ struct Recorder {
                                self->response_fragment_permit.load(std::memory_order_acquire) <=
                                    part) {
                             if (self->probe_before_gated_fragment && part > 0u) {
-                                const u32 ordinal = part + 1u;
+                                const u32 ordinal = rut::test::checked_test_sum<u32>(part, 1u);
                                 const u32 requested = self->gated_fragment_probe_request.load(
                                     std::memory_order_acquire);
                                 if (requested == ordinal &&
@@ -5550,7 +5591,7 @@ struct Recorder {
                         if (!response_sent) break;
                         bool peer_open = true;
                         if (self->probe_before_gated_fragment && part > 0u) {
-                            const u32 ordinal = part + 1u;
+                            const u32 ordinal = rut::test::checked_test_sum<u32>(part, 1u);
                             peer_open =
                                 self->gated_fragment_probe_request.load(
                                     std::memory_order_acquire) == ordinal &&
@@ -5574,7 +5615,8 @@ struct Recorder {
                                 .count());
                         self->response_fragment_sent_ns[part].store(sent_ns,
                                                                     std::memory_order_relaxed);
-                        self->response_fragments_sent.store(part + 1u, std::memory_order_release);
+                        self->response_fragments_sent.store(
+                            rut::test::checked_test_sum<u32>(part, 1u), std::memory_order_release);
                     }
                 } else if (self->permit_gated_complete_response) {
                     response_sent = true;
@@ -5597,7 +5639,8 @@ struct Recorder {
                                 .count());
                         self->response_fragment_sent_ns[part].store(sent_ns,
                                                                     std::memory_order_relaxed);
-                        self->response_fragments_sent.store(part + 1, std::memory_order_release);
+                        self->response_fragments_sent.store(
+                            rut::test::checked_test_sum<u32>(part, 1), std::memory_order_release);
                     }
                 } else {
                     self->response_send_all_calls.fetch_add(1, std::memory_order_relaxed);
@@ -7394,7 +7437,8 @@ struct TimeoutHeadPhaseRecorder {
                 const char* response = nullptr;
                 size_t response_size = 0u;
                 if (self->phase == TimeoutHeadPhase::DelayedPartialHeaderHold) {
-                    const u64 target_ns = complete_ns + kDelayedFragmentNs;
+                    const u64 target_ns =
+                        rut::test::checked_test_sum<size_t>(complete_ns, kDelayedFragmentNs);
                     while (self->running.load(std::memory_order_acquire) && now_ns() < target_ns)
                         usleep(1000);
                     response = kPartialHeader;
@@ -7950,7 +7994,7 @@ struct KeepAlivePinnedRecorder {
         while (self->running.load(std::memory_order_acquire)) {
             acknowledge_incomplete_abort();
             std::vector<pollfd> polls;
-            polls.reserve(active.size() + 1);
+            polls.reserve(rut::test::checked_test_sum<size_t>(active.size(), 1));
             polls.push_back({self->listen_fd, POLLIN, 0});
             for (const auto& item : active)
                 polls.push_back({item.fd, POLLIN | POLLERR | POLLHUP, 0});
@@ -7998,7 +8042,7 @@ struct KeepAlivePinnedRecorder {
                 }
             }
             for (size_t index = polled_active_count; index > 0; index--) {
-                Active& item = active[index - 1];
+                Active& item = active[rut::test::checked_test_difference<size_t>(index, 1)];
                 const size_t poll_index = index;
                 bool remove = false;
                 acknowledge_incomplete_abort();
@@ -8744,9 +8788,10 @@ static bool run_normalize_date_self_checks() {
         }
         return true;
     };
-    if (!expect_invalid("duplicate Date header",
-                        valid_wire.substr(0, valid_wire.size() - 2) +
-                            "Date: Tue, 01 Jan 2030 00:00:00 GMT\r\n\r\n") ||
+    if (!expect_invalid(
+            "duplicate Date header",
+            valid_wire.substr(0, rut::test::checked_test_difference<size_t>(valid_wire.size(), 2)) +
+                "Date: Tue, 01 Jan 2030 00:00:00 GMT\r\n\r\n") ||
         !expect_invalid(
             "invalid weekday",
             std::string(kValidPrefix) + "Xue, 01 Jan 2030 00:00:00 GMT" + kValidSuffix) ||
@@ -8814,7 +8859,9 @@ static void dump_log(const std::string& path, const char* label) {
     char buf[1024];
     size_t total = 0;
     while (total < 8192) {
-        const size_t want = sizeof(buf) < 8192 - total ? sizeof(buf) : 8192 - total;
+        const size_t want = sizeof(buf) < rut::test::checked_test_difference<size_t>(8192, total)
+                                ? sizeof(buf)
+                                : rut::test::checked_test_difference<size_t>(8192, total);
         const ssize_t n = read(fd, buf, want);
         if (n > 0) {
             std::cerr.write(buf, n);
@@ -8838,7 +8885,9 @@ static bool log_contains(const std::string& path, const char* needle) {
     char buf[1024];
     while (contents.size() < 8192) {
         const size_t want =
-            sizeof(buf) < 8192 - contents.size() ? sizeof(buf) : 8192 - contents.size();
+            sizeof(buf) < rut::test::checked_test_difference<size_t>(8192, contents.size())
+                ? sizeof(buf)
+                : rut::test::checked_test_difference<size_t>(8192, contents.size());
         const ssize_t n = read(fd, buf, want);
         if (n > 0) {
             contents.append(buf, static_cast<size_t>(n));
@@ -8861,7 +8910,9 @@ static bool log_count_line_with(const std::string& path,
     char buf[1024];
     while (contents.size() < 8192) {
         const size_t want =
-            sizeof(buf) < 8192 - contents.size() ? sizeof(buf) : 8192 - contents.size();
+            sizeof(buf) < rut::test::checked_test_difference<size_t>(8192, contents.size())
+                ? sizeof(buf)
+                : rut::test::checked_test_difference<size_t>(8192, contents.size());
         const ssize_t n = read(fd, buf, want);
         if (n > 0) {
             contents.append(buf, static_cast<size_t>(n));
@@ -8882,11 +8933,12 @@ static bool log_count_line_with(const std::string& path,
     for (size_t line_start = 0;;) {
         const size_t line_end = contents.find('\n', line_start);
         if (line_end == std::string::npos) break;
-        const std::string line = contents.substr(line_start, line_end - line_start);
+        const std::string line = contents.substr(
+            line_start, rut::test::checked_test_difference<size_t>(line_end, line_start));
         if (line.find(marker_text) != std::string::npos &&
             line.find(context_text) != std::string::npos)
             rut::test::add_test_count(count);
-        line_start = line_end + 1;
+        line_start = rut::test::checked_test_sum<size_t>(line_end, 1);
     }
     return true;
 }
@@ -9105,8 +9157,11 @@ static bool capture_nginx_default_buffering_timeout(u16 frontend_port,
     static constexpr u64 kMinimumTimeoutNs = 800'000'000ull;
     static constexpr u64 kMaximumTimeoutNs = 3'000'000'000ull;
     const auto in_timeout_class = [&](u64 event_ns) {
-        return event_ns >= origin_sent_ns && event_ns - origin_sent_ns >= kMinimumTimeoutNs &&
-               event_ns - origin_sent_ns < kMaximumTimeoutNs;
+        return event_ns >= origin_sent_ns &&
+               rut::test::checked_test_difference<size_t>(event_ns, origin_sent_ns) >=
+                   kMinimumTimeoutNs &&
+               rut::test::checked_test_difference<size_t>(event_ns, origin_sent_ns) <
+                   kMaximumTimeoutNs;
     };
     if (!in_timeout_class(observation.first_downstream_byte_ns) ||
         !in_timeout_class(observation.downstream_eof_ns) || !in_timeout_class(origin_closed_ns)) {
@@ -9240,7 +9295,8 @@ static bool capture_nginx_default_buffering_complete(
         }
         const u64 observation_complete_ns = steady_now_ns();
         if (observation_complete_ns < observation.request_prefix_sent_ns ||
-            observation_complete_ns - observation.request_prefix_sent_ns <
+            rut::test::checked_test_difference<size_t>(observation_complete_ns,
+                                                       observation.request_prefix_sent_ns) <
                 static_cast<u64>(request_buffering_observation_ms) * 1'000'000ull) {
             error = "default request-buffering observation ended before its required duration";
             return false;
@@ -9292,8 +9348,9 @@ static bool capture_nginx_default_buffering_complete(
                         : "nginx exposed a nonfinal default-buffered response: " + detail;
             return false;
         }
-        recorder.response_fragment_permit.store(part + 2, std::memory_order_release);
-        if (!wait_for_fragment(part + 2, 500)) {
+        recorder.response_fragment_permit.store(rut::test::checked_test_sum<u32>(part, 2),
+                                                std::memory_order_release);
+        if (!wait_for_fragment(rut::test::checked_test_sum<u32>(part, 2), 500)) {
             error = "origin did not publish the next permitted response fragment";
             return false;
         }
@@ -9304,14 +9361,21 @@ static bool capture_nginx_default_buffering_complete(
         fragment_ns[part] =
             recorder.response_fragment_sent_ns[part].load(std::memory_order_acquire);
         if (fragment_ns[part] == 0 ||
-            (part != 0 && (fragment_ns[part] <= fragment_ns[part - 1] ||
-                           fragment_ns[part] - fragment_ns[part - 1] < 350'000'000ull ||
-                           fragment_ns[part] - fragment_ns[part - 1] > 650'000'000ull))) {
+            (part != 0 &&
+             (fragment_ns[part] <= fragment_ns[rut::test::checked_test_difference<u32>(part, 1)] ||
+              rut::test::checked_test_difference<size_t>(
+                  fragment_ns[part],
+                  fragment_ns[rut::test::checked_test_difference<u32>(part, 1)]) < 350'000'000ull ||
+              rut::test::checked_test_difference<size_t>(
+                  fragment_ns[part],
+                  fragment_ns[rut::test::checked_test_difference<u32>(part, 1)]) >
+                  650'000'000ull))) {
             error = "permit-gated origin fragment timing left the required progress window";
             return false;
         }
     }
-    if (fragment_ns[3] - fragment_ns[0] <= 1'000'000'000ull) {
+    if (rut::test::checked_test_difference<size_t>(fragment_ns[3], fragment_ns[0]) <=
+        1'000'000'000ull) {
         error = "permit-gated response did not span more than one timeout interval";
         return false;
     }
@@ -9353,7 +9417,8 @@ static bool capture_nginx_default_buffering_complete(
             const size_t end = header_end(observation.downstream);
             size_t body_len = 0;
             if (end != 0 && parse_content_length(observation.downstream, end, body_len) &&
-                observation.downstream.size() == end + body_len) {
+                observation.downstream.size() ==
+                    rut::test::checked_test_sum<size_t>(end, body_len)) {
                 observation.downstream_complete_ns = recv_ns;
                 break;
             }
@@ -9369,8 +9434,10 @@ static bool capture_nginx_default_buffering_complete(
     }
     if (observation.first_downstream_byte_ns < fragment_ns[3] ||
         observation.downstream_complete_ns < fragment_ns[3] ||
-        observation.first_downstream_byte_ns - fragment_ns[3] >= 500'000'000ull ||
-        observation.downstream_complete_ns - fragment_ns[3] >= 500'000'000ull) {
+        rut::test::checked_test_difference<size_t>(observation.first_downstream_byte_ns,
+                                                   fragment_ns[3]) >= 500'000'000ull ||
+        rut::test::checked_test_difference<size_t>(observation.downstream_complete_ns,
+                                                   fragment_ns[3]) >= 500'000'000ull) {
         error = "completed buffered response left the post-final promptness window";
         return false;
     }
@@ -9397,7 +9464,8 @@ static bool capture_nginx_default_buffering_complete(
     if (eof) {
         observation.downstream_eof_ns = steady_now_ns();
         if (observation.downstream_eof_ns < observation.downstream_complete_ns ||
-            observation.downstream_eof_ns - fragment_ns[3] >= 500'000'000ull) {
+            rut::test::checked_test_difference<size_t>(observation.downstream_eof_ns,
+                                                       fragment_ns[3]) >= 500'000'000ull) {
             error = "explicit-close EOF left the post-final promptness window";
             return false;
         }
@@ -9548,7 +9616,8 @@ static bool capture_nginx_default_buffering_eof(u16 frontend_port,
         recorder.response_close_failed.load(std::memory_order_acquire) ||
         observation.origin_close_authorized_ns == 0 || origin_close_released_ns == 0 ||
         origin_close_released_ns < observation.origin_close_authorized_ns ||
-        origin_close_released_ns - observation.origin_close_authorized_ns >= 500'000'000ull ||
+        rut::test::checked_test_difference<size_t>(
+            origin_close_released_ns, observation.origin_close_authorized_ns) >= 500'000'000ull ||
         origin_close_released_ns < origin_sent_ns) {
         error = "origin did not complete the authorized clean EOF";
         return false;
@@ -9562,7 +9631,8 @@ static bool capture_nginx_default_buffering_eof(u16 frontend_port,
     for (;;) {
         const u64 loop_now_ns = steady_now_ns();
         if (loop_now_ns >= downstream_deadline_ns) break;
-        const u64 remaining_ns = downstream_deadline_ns - loop_now_ns;
+        const u64 remaining_ns =
+            rut::test::checked_test_difference<size_t>(downstream_deadline_ns, loop_now_ns);
         const int remaining_ms = static_cast<int>(remaining_ns / 1'000'000ull);
         pollfd p{client.fd, POLLIN | POLLHUP | POLLERR, 0};
         const int ready =
@@ -9597,9 +9667,12 @@ static bool capture_nginx_default_buffering_eof(u16 frontend_port,
     if (observation.first_downstream_byte_ns == 0 || observation.downstream_eof_ns == 0 ||
         observation.first_downstream_byte_ns < origin_close_released_ns ||
         observation.downstream_eof_ns < observation.first_downstream_byte_ns ||
-        observation.first_downstream_byte_ns - origin_close_released_ns >= 500'000'000ull ||
-        observation.downstream_eof_ns - origin_close_released_ns >= 500'000'000ull ||
-        observation.downstream_eof_ns - origin_sent_ns >= 900'000'000ull) {
+        rut::test::checked_test_difference<size_t>(observation.first_downstream_byte_ns,
+                                                   origin_close_released_ns) >= 500'000'000ull ||
+        rut::test::checked_test_difference<size_t>(observation.downstream_eof_ns,
+                                                   origin_close_released_ns) >= 500'000'000ull ||
+        rut::test::checked_test_difference<size_t>(observation.downstream_eof_ns, origin_sent_ns) >=
+            900'000'000ull) {
         error = "default-buffering EOF response left the prompt sub-timeout class";
         return false;
     }
@@ -10958,7 +11031,7 @@ static bool capture_api_side(u16 frontend_port,
         if (client >= 0) close(client);
         if (!ok) {
             error = std::string(pinned_nginx ? "nginx" : "RUT") + " API vector " +
-                    std::to_string(i + 1) +
+                    std::to_string(rut::test::checked_test_sum<size_t>(i, 1)) +
                     " failed: " + (vector_error.empty() ? "connect/send failed" : vector_error);
             return false;
         }
@@ -11132,7 +11205,7 @@ static bool capture_api_redirect_side(u16 frontend_port,
         responses.push_back(std::move(response));
         if (!ok) {
             error = std::string(pinned_nginx ? "nginx" : "RUT") + " API redirect vector " +
-                    std::to_string(i + 1) +
+                    std::to_string(rut::test::checked_test_sum<size_t>(i, 1)) +
                     " failed: " + (vector_error.empty() ? "connect/send failed" : vector_error);
             return false;
         }
@@ -11165,7 +11238,8 @@ static bool capture_api_redirect_side(u16 frontend_port,
             expected_api_redirect(frontend_port, kLocationSuffixes[i]);
         if (!normalize_date(normalized) || normalized != expected) {
             error = std::string(pinned_nginx ? "nginx" : "RUT") + " API redirect vector " +
-                    std::to_string(i + 1) + " did not match the exact pinned response baseline";
+                    std::to_string(rut::test::checked_test_sum<size_t>(i, 1)) +
+                    " did not match the exact pinned response baseline";
             return false;
         }
     }
@@ -11769,8 +11843,9 @@ static bool run_pinned_clean_proxy_uri_oracle(u16 frontend_port,
     while (begin < complete_log.size()) {
         const size_t end = complete_log.find('\n', begin);
         if (end == std::string::npos) break;
-        const std::string line = complete_log.substr(begin, end - begin);
-        begin = end + 1u;
+        const std::string line =
+            complete_log.substr(begin, rut::test::checked_test_difference<size_t>(end, begin));
+        begin = rut::test::checked_test_sum<size_t>(end, 1u);
         if (line.find(access_prefix) == std::string::npos) continue;
         if (observation.access_order.size() >= std::size(kExecutionOrder)) {
             error =
@@ -12602,7 +12677,9 @@ static bool read_exact_return204_log(const std::string& path,
             }
             break;
         }
-        const size_t want = std::min(sizeof(buffer), kExactReturn204LogLimit - contents.size());
+        const size_t want = std::min(
+            sizeof(buffer),
+            rut::test::checked_test_difference<size_t>(kExactReturn204LogLimit, contents.size()));
         const ssize_t n = read(fd, buffer, want);
         if (n > 0) {
             contents.append(buffer, static_cast<size_t>(n));
@@ -12637,7 +12714,8 @@ static bool read_exact_rut_source(const std::string& path,
     contents.clear();
     char buffer[1024];
     for (;;) {
-        const size_t remaining = kSourceLimit - contents.size();
+        const size_t remaining =
+            rut::test::checked_test_difference<size_t>(kSourceLimit, contents.size());
         const size_t want = std::min(sizeof(buffer), remaining);
         const ssize_t n = read(fd, buffer, want);
         if (n > 0) {
@@ -12812,7 +12890,8 @@ static bool parse_bounded_no_content_path_access_log(const std::string& contents
                 error = "#328 bounded fallback access log has malformed upstream port";
                 return false;
             }
-            const std::string port = record.substr(cursor, port_end - cursor);
+            const std::string port =
+                record.substr(cursor, rut::test::checked_test_difference<size_t>(port_end, cursor));
             size_t port_value = 0;
             if (!parse_decimal_field(port, port_value) || port_value > 65535u ||
                 port_value != backend_port || port != std::to_string(backend_port) ||
@@ -12821,7 +12900,8 @@ static bool parse_bounded_no_content_path_access_log(const std::string& contents
                 error = "#328 bounded fallback access log upstream port/status was not exact";
                 return false;
             }
-            cursor = port_end + strlen("\" upstream_status=200");
+            cursor =
+                rut::test::checked_test_sum<size_t>(port_end, strlen("\" upstream_status=200"));
         }
         if (cursor != record.size()) {
             error = "#328 bounded access log contained an unexpected tail";
@@ -12869,7 +12949,8 @@ static bool run_bounded_no_content_path_access_log_self_checks(std::string& erro
     if (!parse_bounded_no_content_path_access_log(valid, prefix, 54321, error)) return false;
     const std::pair<const char*, bool> mutations[] = {
         {"extra", rejects(valid + valid.substr(0, first_end))},
-        {"truncated", rejects(valid.substr(0, valid.size() - 1u))},
+        {"truncated",
+         rejects(valid.substr(0, rut::test::checked_test_difference<size_t>(valid.size(), 1u)))},
         {"order", rejects(swapped)},
         {"raw-target", rejects(wrong_target)},
         {"size", rejects(wrong_size)},
@@ -12900,7 +12981,7 @@ static bool run_bounded_no_content_path_wire_self_checks(std::string& error) {
     std::vector<char> tail = valid;
     tail.push_back('x');
     std::vector<char> missing_eof = valid;
-    missing_eof.resize(missing_eof.size() - 2u);
+    missing_eof.resize(rut::test::checked_test_difference<size_t>(missing_eof.size(), 2u));
     std::vector<char> wrong_header = valid;
     const std::string header(wrong_header.begin(), wrong_header.end());
     const size_t connection = header.find("Connection: close");
@@ -13170,12 +13251,13 @@ static bool run_pinned_bounded_no_content_path_oracle(
             const std::string marker = "\r\nHost: 127.0.0.1:";
             const size_t begin = text.find(marker);
             if (begin == std::string::npos) return std::vector<std::vector<char>>{};
-            const size_t digits = begin + marker.size();
+            const size_t digits = rut::test::checked_test_sum<size_t>(begin, marker.size());
             const size_t end = text.find("\r\n", digits);
             if (end == std::string::npos || end == digits) return std::vector<std::vector<char>>{};
             for (size_t i = digits; i < end; i++)
                 if (text[i] < '0' || text[i] > '9') return std::vector<std::vector<char>>{};
-            text.replace(digits, end - digits, "BACKEND");
+            text.replace(
+                digits, rut::test::checked_test_difference<size_t>(end, digits), "BACKEND");
             request.assign(text.begin(), text.end());
         }
         return result;
@@ -13220,12 +13302,13 @@ static bool split_exact_complete_log(const std::string& contents,
             error = std::string(label) + " contained a blank record";
             return false;
         }
-        records.emplace_back(contents.substr(start, end - start));
+        records.emplace_back(
+            contents.substr(start, rut::test::checked_test_difference<size_t>(end, start)));
         if (records.size() > expected_records) {
             error = std::string(label) + " contained an extra record";
             return false;
         }
-        start = end + 1u;
+        start = rut::test::checked_test_sum<size_t>(end, 1u);
     }
     if (records.size() != expected_records) {
         error = std::string(label) + " did not contain exactly " +
@@ -13252,9 +13335,12 @@ static bool decimal_field_equals(const std::string& field, size_t expected) {
 }
 
 static bool exact_log_duration(const std::string& field) {
-    if (field.size() <= 2u || field.compare(field.size() - 2u, 2u, "us") != 0) return false;
+    if (field.size() <= 2u ||
+        field.compare(rut::test::checked_test_difference<size_t>(field.size(), 2u), 2u, "us") != 0)
+        return false;
     size_t value = 0;
-    return parse_decimal_field(field.substr(0, field.size() - 2u), value);
+    return parse_decimal_field(
+        field.substr(0, rut::test::checked_test_difference<size_t>(field.size(), 2u)), value);
 }
 
 static bool exact_log_timestamp(const std::string& field) {
@@ -13277,8 +13363,9 @@ static bool split_space_fields(const std::string& record, std::vector<std::strin
     for (size_t start = 0; start < record.size();) {
         size_t end = record.find(' ', start);
         if (end == std::string::npos) end = record.size();
-        fields.emplace_back(record.substr(start, end - start));
-        start = end + 1u;
+        fields.emplace_back(
+            record.substr(start, rut::test::checked_test_difference<size_t>(end, start)));
+        start = rut::test::checked_test_sum<size_t>(end, 1u);
     }
     return true;
 }
@@ -13352,7 +13439,9 @@ static bool run_exact_return204_log_parser_self_checks(std::string& error) {
         error = "#324 access-log self-check fixture lost its positional size fields";
         return false;
     }
-    overflow_access.replace(local_size + 1u, 2u, "999999999999999999999999999999999");
+    overflow_access.replace(rut::test::checked_test_sum<size_t>(local_size, 1u),
+                            2u,
+                            "999999999999999999999999999999999");
     if (!parse_exact_return204_access_log(valid_access, 68u, 77u, 118u, error) ||
         !rejects_access(valid_access + kLocal) ||
         !rejects_access(std::string(kLocal) + "\n" + kFallback) ||
@@ -13360,7 +13449,8 @@ static bool run_exact_return204_log_parser_self_checks(std::string& error) {
         !rejects_access(std::string(kLocal).substr(0, sizeof(kLocal) - 2u) + " extra\n" +
                         kFallback) ||
         !rejects_access(std::string(kFallback) + kLocal) ||
-        !rejects_access(valid_access.substr(0, valid_access.size() - 1u)) ||
+        !rejects_access(valid_access.substr(
+            0, rut::test::checked_test_difference<size_t>(valid_access.size(), 1u))) ||
         !rejects_access(overflow_access + kFallback)) {
         error = "#324 access-log parser mutation self-check failed";
         return false;
@@ -13418,7 +13508,9 @@ static bool run_converter_exact_return204_query_access_log_self_checks(std::stri
         error = "#325 query converter access-log fixture lost request-size field";
         return false;
     }
-    overflow.replace(size_offset + 1u, 2u, "999999999999999999999999999999999");
+    overflow.replace(rut::test::checked_test_sum<size_t>(size_offset, 1u),
+                     2u,
+                     "999999999999999999999999999999999");
     std::string wrong_target = valid;
     const size_t target_offset = wrong_target.find("/static?x=1");
     if (target_offset == std::string::npos) {
@@ -13428,8 +13520,8 @@ static bool run_converter_exact_return204_query_access_log_self_checks(std::stri
     wrong_target.replace(target_offset, strlen("/static?x=1"), "/static");
     if (!parse_exact_return204_access_log(valid, 77u, 86u, 118u, error, true) ||
         !rejects(valid + kLocal) || !rejects(kFallback + std::string(kLocal)) ||
-        !rejects(valid.substr(0, valid.size() - 1u)) || !rejects(wrong_target) ||
-        !rejects(overflow + kFallback)) {
+        !rejects(valid.substr(0, rut::test::checked_test_difference<size_t>(valid.size(), 1u))) ||
+        !rejects(wrong_target) || !rejects(overflow + kFallback)) {
         error = "#325 converter query access-log parser mutation self-check failed";
         return false;
     }
@@ -13548,7 +13640,7 @@ static bool capture_pinned_exact_local_return204_order(
             text.find("\r\nTE:") != std::string::npos ||
             text.find("\r\nExpect:") != std::string::npos ||
             text.find("\r\nUpgrade:") != std::string::npos || headers_end == std::string::npos ||
-            headers_end + 4u != text.size()) {
+            rut::test::checked_test_sum<size_t>(headers_end, 4u) != text.size()) {
             error =
                 "#324 oracle request escaped the fresh bodyless origin-form explicit-close "
                 "H1.1 GET domain";
@@ -13589,7 +13681,10 @@ static bool capture_pinned_exact_local_return204_order(
     const size_t return204 = config.find("return 204;");
     if (config.find("location = /static { return 204; }") == std::string::npos ||
         return204 == std::string::npos ||
-        config.find("return 204;", return204 + sizeof("return 204;") - 1u) != std::string::npos ||
+        config.find("return 204;",
+                    rut::test::checked_test_difference<size_t>(
+                        rut::test::checked_test_sum<size_t>(return204, sizeof("return 204;")),
+                        1u)) != std::string::npos ||
         config.find("proxy_set_header") != std::string::npos ||
         !write_file(temp.nginx_config, config.data(), config.size())) {
         error = "#324 failed to preserve/write one literal return 204 nginx config";
@@ -13932,14 +14027,18 @@ static bool run_pinned_exact_local_return204_oracle(
         std::string result(wire.begin(), wire.end());
         static constexpr char kHostPrefix[] = "\r\nHost: 127.0.0.1:";
         const size_t port_begin = result.find(kHostPrefix);
-        const size_t digits_begin = port_begin == std::string::npos
-                                        ? std::string::npos
-                                        : port_begin + sizeof(kHostPrefix) - 1u;
+        const size_t digits_begin =
+            port_begin == std::string::npos
+                ? std::string::npos
+                : rut::test::checked_test_difference<size_t>(
+                      rut::test::checked_test_sum<size_t>(port_begin, sizeof(kHostPrefix)), 1u);
         const size_t port_end = digits_begin == std::string::npos
                                     ? std::string::npos
                                     : result.find("\r\n", digits_begin);
         if (port_end == std::string::npos) return std::string{};
-        result.replace(digits_begin, port_end - digits_begin, "BACKEND");
+        result.replace(digits_begin,
+                       rut::test::checked_test_difference<size_t>(port_end, digits_begin),
+                       "BACKEND");
         return result;
     };
     if (exact_first.fallback_history.size() != 1u || root_first.fallback_history.size() != 1u ||
@@ -14000,7 +14099,8 @@ static bool parse_exact_return204_query_access_log(const std::string& contents,
             if (!take("127.0.0.1:")) return false;
             const size_t port_end = record.find('"', cursor);
             if (port_end == std::string::npos || port_end == cursor) return false;
-            const std::string port = record.substr(cursor, port_end - cursor);
+            const std::string port =
+                record.substr(cursor, rut::test::checked_test_difference<size_t>(port_end, cursor));
             size_t port_value = 0;
             if (!parse_decimal_field(port, port_value) || port_value > 65535u ||
                 port != std::to_string(backend_port))
@@ -14055,24 +14155,25 @@ static bool run_exact_return204_query_access_log_self_checks(std::string& error)
             return value;
         };
     static constexpr char kOverflow[] = "999999999999999999999999999999999999999999";
-    const size_t local_status_offset =
-        prefix.size() + strlen(" raw=\"GET /static?x=1 HTTP/1.1\" status=");
-    const size_t local_bytes_offset =
-        prefix.size() + strlen(" raw=\"GET /static?x=1 HTTP/1.1\" status=204 bytes=");
-    const size_t fallback_status_offset =
-        prefix.size() + strlen(" raw=\"GET /fallback?q=1 HTTP/1.1\" status=");
-    const size_t fallback_bytes_offset =
-        prefix.size() + strlen(" raw=\"GET /fallback?q=1 HTTP/1.1\" status=200 bytes=");
-    const size_t fallback_port_offset = prefix.size() + strlen(
-                                                            " raw=\"GET /fallback?q=1 HTTP/1.1\" "
-                                                            "status=200 bytes=118 "
-                                                            "host=\"query-return204.example\" "
-                                                            "upstream_addr=\"127.0.0.1:");
-    const size_t fallback_upstream_status_offset =
-        prefix.size() + strlen(
-                            " raw=\"GET /fallback?q=1 HTTP/1.1\" status=200 bytes=118 "
-                            "host=\"query-return204.example\" upstream_addr=\"127.0.0.1:54321\" "
-                            "upstream_status=");
+    const size_t local_status_offset = rut::test::checked_test_sum<size_t>(
+        prefix.size(), strlen(" raw=\"GET /static?x=1 HTTP/1.1\" status="));
+    const size_t local_bytes_offset = rut::test::checked_test_sum<size_t>(
+        prefix.size(), strlen(" raw=\"GET /static?x=1 HTTP/1.1\" status=204 bytes="));
+    const size_t fallback_status_offset = rut::test::checked_test_sum<size_t>(
+        prefix.size(), strlen(" raw=\"GET /fallback?q=1 HTTP/1.1\" status="));
+    const size_t fallback_bytes_offset = rut::test::checked_test_sum<size_t>(
+        prefix.size(), strlen(" raw=\"GET /fallback?q=1 HTTP/1.1\" status=200 bytes="));
+    const size_t fallback_port_offset =
+        rut::test::checked_test_sum<size_t>(prefix.size(),
+                                            strlen(" raw=\"GET /fallback?q=1 HTTP/1.1\" "
+                                                   "status=200 bytes=118 "
+                                                   "host=\"query-return204.example\" "
+                                                   "upstream_addr=\"127.0.0.1:"));
+    const size_t fallback_upstream_status_offset = rut::test::checked_test_sum<size_t>(
+        prefix.size(),
+        strlen(" raw=\"GET /fallback?q=1 HTTP/1.1\" status=200 bytes=118 "
+               "host=\"query-return204.example\" upstream_addr=\"127.0.0.1:54321\" "
+               "upstream_status="));
     const std::string overflow_local_status =
         mutate_at(local, local_status_offset, "204", kOverflow);
     const std::string overflow_local_bytes = mutate_at(local, local_bytes_offset, "105", kOverflow);
@@ -14089,8 +14190,10 @@ static bool run_exact_return204_query_access_log_self_checks(std::string& error)
         overflow_fallback_port.empty() || overflow_fallback_upstream_status.empty() ||
         !parse_exact_return204_query_access_log(valid, prefix, 54321, error) ||
         !rejects(valid + local) || !rejects(fallback + local) ||
-        !rejects(valid.substr(0, valid.size() - 1u)) || !rejects(local + "\n" + fallback) ||
-        !rejects(local.substr(0, local.size() - 2u) + "x\n" + fallback) ||
+        !rejects(valid.substr(0, rut::test::checked_test_difference<size_t>(valid.size(), 1u))) ||
+        !rejects(local + "\n" + fallback) ||
+        !rejects(local.substr(0, rut::test::checked_test_difference<size_t>(local.size(), 2u)) +
+                 "x\n" + fallback) ||
         !rejects(overflow_local_status + fallback) || !rejects(overflow_local_bytes + fallback) ||
         !rejects(local + overflow_fallback_status) || !rejects(local + overflow_fallback_bytes) ||
         !rejects(local + overflow_fallback_port) ||
@@ -14209,12 +14312,13 @@ static bool run_pinned_exact_local_return204_query_oracle(
         const size_t begin = result.find(kHostPrefix);
         if (begin == std::string::npos || result.find(kHostPrefix, begin + 1u) != std::string::npos)
             return std::string{};
-        const size_t digits = begin + sizeof(kHostPrefix) - 1u;
+        const size_t digits = rut::test::checked_test_difference<size_t>(
+            rut::test::checked_test_sum<size_t>(begin, sizeof(kHostPrefix)), 1u);
         const size_t end = result.find("\r\n", digits);
         if (end == std::string::npos || end == digits) return std::string{};
         for (size_t i = digits; i < end; i++)
             if (result[i] < '0' || result[i] > '9') return std::string{};
-        result.replace(digits, end - digits, "BACKEND");
+        result.replace(digits, rut::test::checked_test_difference<size_t>(end, digits), "BACKEND");
         return result;
     };
     if (canonical_backend(exact_first.fallback_history[0]).empty() ||
@@ -14284,7 +14388,8 @@ static bool capture_generated_exact_local_return204_order(
         exact_location_offset == std::string::npos || exact_path_offset == std::string::npos ||
         return_offset == std::string::npos || status_offset == std::string::npos ||
         semicolon_offset == std::string::npos || exact_end == std::string::npos ||
-        server.span.start != 0 || server.span.end != fragment.size() - 1u ||
+        server.span.start != 0 ||
+        server.span.end != rut::test::checked_test_difference<size_t>(fragment.size(), 1u) ||
         server.listen.port != frontend_port || !root.path.eq(rut::lit_str("/")) ||
         root.path.ptr != fragment.data() + root_path_offset ||
         !same_source_base(root.path, root.path_span) || proxy.has_uri || proxy.address[0] != 127 ||
@@ -14704,8 +14809,11 @@ static bool run_converter_exact_local_return204_differential(const std::string& 
             } else {
                 dump_wire(i == 2 ? "#324 exact-first generated ordinary RUT source"
                                  : "#324 root-first generated ordinary RUT source",
-                          std::vector<char>(generated_sources[i - 2u].begin(),
-                                            generated_sources[i - 2u].end()));
+                          std::vector<char>(
+                              generated_sources[rut::test::checked_test_difference<size_t>(i, 2u)]
+                                  .begin(),
+                              generated_sources[rut::test::checked_test_difference<size_t>(i, 2u)]
+                                  .end()));
                 dump_log(temps[i].source, "#324 destroyed generated source remnant");
                 dump_log(temps[i].rut_log, "#324 generated RUT runtime log");
                 dump_log(temps[i].rut_access_log, "#324 generated RUT access log");
@@ -14833,10 +14941,11 @@ static bool run_converter_exact_local_return204_differential(const std::string& 
         const size_t begin = result.find(kPrefix);
         if (begin == std::string::npos || result.find(kPrefix, begin + 1u) != std::string::npos)
             return std::string{};
-        const size_t digits = begin + sizeof(kPrefix) - 1u;
+        const size_t digits = rut::test::checked_test_difference<size_t>(
+            rut::test::checked_test_sum<size_t>(begin, sizeof(kPrefix)), 1u);
         const size_t end = result.find("\r\n", digits);
         if (end == std::string::npos) return std::string{};
-        result.replace(digits, end - digits, "BACKEND");
+        result.replace(digits, rut::test::checked_test_difference<size_t>(end, digits), "BACKEND");
         return result;
     };
     const std::string expected_history = canonical_backend(observations[0].fallback_history[0]);
@@ -15102,7 +15211,8 @@ static bool capture_generated_bounded_no_content_path_order(
         exact_location == std::string::npos || exact_path == std::string::npos ||
         return_offset == std::string::npos || status_offset == std::string::npos ||
         semicolon == std::string::npos || exact_end == std::string::npos ||
-        server.span.start != 0u || server.span.end != fragment.size() - 1u ||
+        server.span.start != 0u ||
+        server.span.end != rut::test::checked_test_difference<size_t>(fragment.size(), 1u) ||
         server.listen.port != frontend_port || !root.path.eq(rut::lit_str("/")) ||
         root.path.ptr != fragment.data() + root_path || !same_source(root.path, root.path_span) ||
         proxy.has_uri || proxy.address[0] != 127u || proxy.address[1] != 0u ||
@@ -15161,7 +15271,7 @@ static bool capture_generated_bounded_no_content_path_order(
             requests[i].find("\r\nTE:") != std::string::npos ||
             requests[i].find("\r\nExpect:") != std::string::npos ||
             requests[i].find("\r\nUpgrade:") != std::string::npos || header == std::string::npos ||
-            header + 4u != requests[i].size()) {
+            rut::test::checked_test_sum<size_t>(header, 4u) != requests[i].size()) {
             error = "#328 generated request escaped the bounded fresh bodyless H1.1 domain";
             return false;
         }
@@ -15423,14 +15533,18 @@ static std::vector<std::vector<char>> canonicalize_bounded_backend_history(
         static constexpr char kMarker[] = "\r\nHost: 127.0.0.1:";
         const size_t begin = text.find(kMarker);
         if (begin == std::string::npos ||
-            text.find(kMarker, begin + sizeof(kMarker) - 1u) != std::string::npos)
+            text.find(kMarker,
+                      rut::test::checked_test_difference<size_t>(
+                          rut::test::checked_test_sum<size_t>(begin, sizeof(kMarker)), 1u)) !=
+                std::string::npos)
             return {};
-        const size_t digits = begin + sizeof(kMarker) - 1u;
+        const size_t digits = rut::test::checked_test_difference<size_t>(
+            rut::test::checked_test_sum<size_t>(begin, sizeof(kMarker)), 1u);
         const size_t end = text.find("\r\n", digits);
         if (end == std::string::npos || end == digits) return {};
         for (size_t i = digits; i < end; i++)
             if (text[i] < '0' || text[i] > '9') return {};
-        text.replace(digits, end - digits, "BACKEND");
+        text.replace(digits, rut::test::checked_test_difference<size_t>(end, digits), "BACKEND");
         request.assign(text.begin(), text.end());
     }
     return result;
@@ -15455,7 +15569,10 @@ static bool validate_bounded_no_content_four_way(
     }
     for (size_t i = 0u; i < 4u; i++) {
         if (!validate_bounded_no_content_path_observation(
-                observations[i], ports[i * 2u + 1u], error))
+                observations[i],
+                ports[rut::test::checked_test_sum<size_t>(
+                    rut::test::checked_test_product<size_t>(i, 2u), 1u)],
+                error))
             return false;
         if (observations[i].temp_path.empty() || observations[i].config_path.empty() ||
             observations[i].log_path.empty() || observations[i].access_path.empty() ||
@@ -15553,8 +15670,12 @@ static bool run_bounded_no_content_four_way_self_checks(std::string& error) {
     }
     std::string sources[2];
     for (size_t i = 0u; i < 2u; i++) {
-        std::string fragment =
-            make_bounded_no_content_path_fragment(ports[4u + i * 2u], ports[5u + i * 2u], i == 0u);
+        std::string fragment = make_bounded_no_content_path_fragment(
+            ports[rut::test::checked_test_sum<size_t>(
+                4u, rut::test::checked_test_product<size_t>(i, 2u))],
+            ports[rut::test::checked_test_sum<size_t>(
+                5u, rut::test::checked_test_product<size_t>(i, 2u))],
+            i == 0u);
         const auto parsed = rut::nginx::parse({fragment.data(), static_cast<u32>(fragment.size())});
         if (!parsed) return false;
         const auto lowered = rut::nginx::lower_to_rut(parsed.value());
@@ -15981,7 +16102,7 @@ static bool capture_pinned_normalized_exact_trailing_slash_order(
         }
         if (no_content_return204 && index < 3u &&
             (wire.size() != 105u || header_end == std::string::npos ||
-             wire_text.size() != header_end + 4u ||
+             wire_text.size() != rut::test::checked_test_sum<size_t>(header_end, 4u) ||
              wire_text.find("\r\nContent-Type:") != std::string::npos ||
              wire_text.find("\r\nContent-Length:") != std::string::npos ||
              wire_text.find("\r\nTransfer-Encoding:") != std::string::npos)) {
@@ -16384,7 +16505,8 @@ static bool parse_trailing_no_content_access_log(const std::string& contents,
                 error = "#329 fallback access record has malformed upstream port";
                 return false;
             }
-            const std::string port = record.substr(cursor, port_end - cursor);
+            const std::string port =
+                record.substr(cursor, rut::test::checked_test_difference<size_t>(port_end, cursor));
             size_t port_value = 0u;
             if (!parse_decimal_field(port, port_value) || port_value > 65535u ||
                 port_value != backend_port || port != std::to_string(backend_port) ||
@@ -16393,7 +16515,8 @@ static bool parse_trailing_no_content_access_log(const std::string& contents,
                 error = "#329 fallback access record upstream port/status was not exact";
                 return false;
             }
-            cursor = port_end + strlen("\" upstream_status=200");
+            cursor =
+                rut::test::checked_test_sum<size_t>(port_end, strlen("\" upstream_status=200"));
         }
         if (cursor != record.size()) {
             error = "#329 access record contained an unexpected tail";
@@ -16436,7 +16559,8 @@ static bool run_trailing_no_content_access_log_self_checks(std::string& error) {
     if (!parse_trailing_no_content_access_log(valid, prefix, 54321u, error)) return false;
     const std::pair<const char*, bool> mutations[] = {
         {"extra-record", rejects(valid + valid.substr(0u, first_end))},
-        {"truncated-record", rejects(valid.substr(0u, valid.size() - 1u))},
+        {"truncated-record",
+         rejects(valid.substr(0u, rut::test::checked_test_difference<size_t>(valid.size(), 1u)))},
         {"order", rejects(swapped)},
         {"raw-target", rejects(replace_once(valid, "/healthz//", "/healthz/"))},
         {"local-status", rejects(replace_once(valid, "status=204", "status=200"))},
@@ -16805,7 +16929,12 @@ static std::string max_boundary_trailing_key() {
 
 static std::vector<std::string> max_boundary_targets(bool trailing) {
     const std::string key = trailing ? max_boundary_trailing_key() : max_boundary_raw_key();
-    if (trailing) return {key, key + "?x=1", key + "/", key.substr(0u, key.size() - 1u), "/"};
+    if (trailing)
+        return {key,
+                key + "?x=1",
+                key + "/",
+                key.substr(0u, rut::test::checked_test_difference<size_t>(key.size(), 1u)),
+                "/"};
     std::string doubled = key;
     const size_t separator = doubled.find('/', 1u);
     if (separator != std::string::npos) doubled.insert(separator, "/");
@@ -16884,7 +17013,8 @@ static bool parse_max_boundary_access_log(const std::string& contents,
                 error = "#330 fallback access record had a malformed upstream port";
                 return false;
             }
-            const std::string port = record.substr(cursor, port_end - cursor);
+            const std::string port =
+                record.substr(cursor, rut::test::checked_test_difference<size_t>(port_end, cursor));
             size_t port_value = 0u;
             if (!parse_decimal_field(port, port_value) || port_value > 65535u ||
                 port_value != backend_port || port != std::to_string(backend_port) ||
@@ -16893,7 +17023,8 @@ static bool parse_max_boundary_access_log(const std::string& contents,
                 error = "#330 fallback access record upstream port/status was not exact";
                 return false;
             }
-            cursor = port_end + strlen("\" upstream_status=200");
+            cursor =
+                rut::test::checked_test_sum<size_t>(port_end, strlen("\" upstream_status=200"));
         }
         if (cursor != record.size()) {
             error = "#330 access record contained an unexpected tail";
@@ -17088,7 +17219,7 @@ static bool capture_pinned_max_boundary_side(u16 frontend_port,
             request.find("\r\nTE:") != std::string::npos ||
             request.find("\r\nExpect:") != std::string::npos ||
             request.find("\r\nUpgrade:") != std::string::npos || end == std::string::npos ||
-            end + 4u != request.size()) {
+            rut::test::checked_test_sum<size_t>(end, 4u) != request.size()) {
             error = "#330 request escaped the bounded fresh bodyless GET domain";
             return false;
         }
@@ -17366,10 +17497,15 @@ static bool run_max_boundary_access_self_checks(std::string& error) {
             return value;
         };
     const size_t first_end = valid_raw.find('\n');
-    const size_t last_begin = valid_raw.rfind('\n', valid_raw.size() - 2u) + 1u;
+    const size_t last_begin =
+        valid_raw.rfind('\n', rut::test::checked_test_difference<size_t>(valid_raw.size(), 2u)) +
+        1u;
     const std::pair<const char*, bool> mutations[] = {
         {"missing", rejects(valid_raw.substr(0u, last_begin), raw)},
-        {"extra", rejects(valid_raw + valid_raw.substr(0u, first_end + 1u), raw)},
+        {"extra",
+         rejects(
+             valid_raw + valid_raw.substr(0u, rut::test::checked_test_sum<size_t>(first_end, 1u)),
+             raw)},
         {"overflow",
          rejects(replace_once(valid_raw, "status=204", "status=999999999999999999999999999999999"),
                  raw)},
@@ -17770,7 +17906,7 @@ static bool capture_pinned_bodyful_normalized_exact_side(
             request.find("\r\nTE:") != std::string::npos ||
             request.find("\r\nExpect:") != std::string::npos ||
             request.find("\r\nUpgrade:") != std::string::npos || end == std::string::npos ||
-            end + 4u != request.size()) {
+            rut::test::checked_test_sum<size_t>(end, 4u) != request.size()) {
             error = "#331 request escaped the fresh bodyless origin-form GET domain";
             return false;
         }
@@ -17842,7 +17978,8 @@ static bool capture_pinned_bodyful_normalized_exact_side(
         }
         const size_t expected_size = index < 4u ? 144u : 175u;
         if (observation.wires[index].size() != expected_size ||
-            header_end(observation.wires[index]) + (index < 4u ? 2u : 8u) != expected_size ||
+            rut::test::checked_test_sum<size_t>(header_end(observation.wires[index]),
+                                                (index < 4u ? 2u : 8u)) != expected_size ||
             poll_child(nginx.child)) {
             error = "#331 vector gained a wrong body length, tail, or process state";
             return false;
@@ -18101,7 +18238,7 @@ static bool run_bodyful_normalized_exact_self_checks(std::string& error) {
         error = "#331 access self-check fixture lacked doubled-slash evidence";
         return false;
     }
-    missing_double.erase(doubled + 2u, 1u);
+    missing_double.erase(rut::test::checked_test_sum<size_t>(doubled, 2u), 1u);
     const std::string combined_record =
         prefix +
         " raw=\"GET /a//b?x=1 HTTP/1.1\" status=200 bytes=144 "
@@ -18114,22 +18251,27 @@ static bool run_bodyful_normalized_exact_self_checks(std::string& error) {
     std::string missing_combined = access;
     missing_combined.erase(combined, combined_record.size());
     std::string duplicate_combined = access;
-    duplicate_combined.insert(combined + combined_record.size(), combined_record);
+    duplicate_combined.insert(rut::test::checked_test_sum<size_t>(combined, combined_record.size()),
+                              combined_record);
     std::string combined_lost_query = access;
     const size_t combined_lost_query_at = combined_lost_query.find(" /a//b?x=1 ");
     if (combined_lost_query_at == std::string::npos) {
         error = "#337 access self-check fixture lacked the combined query boundary";
         return false;
     }
-    combined_lost_query.erase(combined_lost_query_at + strlen(" /a//b"), strlen("?x=1"));
+    combined_lost_query.erase(
+        rut::test::checked_test_sum<size_t>(combined_lost_query_at, strlen(" /a//b")),
+        strlen("?x=1"));
     std::string combined_collapsed = access;
     const size_t combined_collapsed_at = combined_collapsed.find(" /a//b?x=1 ");
     if (combined_collapsed_at == std::string::npos) {
         error = "#337 access self-check fixture lacked the combined slash boundary";
         return false;
     }
-    combined_collapsed.erase(combined_collapsed_at + strlen(" /a/"), 1u);
-    if (!access_rejects(access.substr(0u, access.size() - 1u)) ||
+    combined_collapsed.erase(
+        rut::test::checked_test_sum<size_t>(combined_collapsed_at, strlen(" /a/")), 1u);
+    if (!access_rejects(
+            access.substr(0u, rut::test::checked_test_difference<size_t>(access.size(), 1u))) ||
         !access_rejects(access + access.substr(0u, first_end)) || !access_rejects(reordered) ||
         !access_rejects(missing_double) || !access_rejects(missing_combined) ||
         !access_rejects(duplicate_combined) || !access_rejects(combined_lost_query) ||
@@ -18435,7 +18577,8 @@ static bool capture_generated_trailing_slash_no_content_order(
         exact_location == std::string::npos || exact_path == std::string::npos ||
         return_offset == std::string::npos || status_offset == std::string::npos ||
         semicolon == std::string::npos || exact_end == std::string::npos ||
-        server.span.start != 0u || server.span.end != fragment.size() - 1u ||
+        server.span.start != 0u ||
+        server.span.end != rut::test::checked_test_difference<size_t>(fragment.size(), 1u) ||
         server.listen.port != frontend_port || !root.path.eq(rut::lit_str("/")) ||
         root.path.ptr != fragment.data() + root_path || !same_source(root.path, root.path_span) ||
         proxy.has_uri || proxy.address[0] != 127u || proxy.address[1] != 0u ||
@@ -18495,7 +18638,7 @@ static bool capture_generated_trailing_slash_no_content_order(
             requests[i].find("\r\nTE:") != std::string::npos ||
             requests[i].find("\r\nExpect:") != std::string::npos ||
             requests[i].find("\r\nUpgrade:") != std::string::npos || header == std::string::npos ||
-            header + 4u != requests[i].size()) {
+            rut::test::checked_test_sum<size_t>(header, 4u) != requests[i].size()) {
             error = "#329 Stage 2 generated request escaped the bounded fresh bodyless H1.1 domain";
             return false;
         }
@@ -18768,14 +18911,18 @@ static std::vector<std::vector<char>> canonicalize_trailing_no_content_backend_h
         static constexpr char kMarker[] = "\r\nHost: 127.0.0.1:";
         const size_t begin = text.find(kMarker);
         if (begin == std::string::npos ||
-            text.find(kMarker, begin + sizeof(kMarker) - 1u) != std::string::npos)
+            text.find(kMarker,
+                      rut::test::checked_test_difference<size_t>(
+                          rut::test::checked_test_sum<size_t>(begin, sizeof(kMarker)), 1u)) !=
+                std::string::npos)
             return {};
-        const size_t digits = begin + sizeof(kMarker) - 1u;
+        const size_t digits = rut::test::checked_test_difference<size_t>(
+            rut::test::checked_test_sum<size_t>(begin, sizeof(kMarker)), 1u);
         const size_t end = text.find("\r\n", digits);
         if (end == std::string::npos || end == digits) return {};
         for (size_t i = digits; i < end; i++)
             if (text[i] < '0' || text[i] > '9') return {};
-        text.replace(digits, end - digits, "BACKEND");
+        text.replace(digits, rut::test::checked_test_difference<size_t>(end, digits), "BACKEND");
         request.assign(text.begin(), text.end());
     }
     return result;
@@ -18799,7 +18946,11 @@ static bool validate_trailing_slash_no_content_four_way(
         }
     }
     for (size_t i = 0u; i < 4u; i++) {
-        if (!validate_trailing_no_content_observation(observations[i], ports[i * 2u + 1u], error))
+        if (!validate_trailing_no_content_observation(
+                observations[i],
+                ports[rut::test::checked_test_sum<size_t>(
+                    rut::test::checked_test_product<size_t>(i, 2u), 1u)],
+                error))
             return false;
         if (observations[i].temp_path.empty() || observations[i].config_path.empty() ||
             observations[i].log_path.empty() || observations[i].access_path.empty() ||
@@ -18922,7 +19073,11 @@ static bool run_trailing_slash_no_content_four_way_self_checks(std::string& erro
     std::string sources[2];
     for (size_t i = 0u; i < 2u; i++) {
         std::string fragment = make_trailing_slash_no_content_fragment(
-            ports[4u + i * 2u], ports[5u + i * 2u], i == 0u);
+            ports[rut::test::checked_test_sum<size_t>(
+                4u, rut::test::checked_test_product<size_t>(i, 2u))],
+            ports[rut::test::checked_test_sum<size_t>(
+                5u, rut::test::checked_test_product<size_t>(i, 2u))],
+            i == 0u);
         const auto parsed = rut::nginx::parse({fragment.data(), static_cast<u32>(fragment.size())});
         if (!parsed) return false;
         const auto lowered = rut::nginx::lower_to_rut(parsed.value());
@@ -19241,7 +19396,7 @@ static bool run_max_boundary_generated_parser_self_checks(std::string& error) {
         std::vector<size_t> sizes(vector_count);
         std::string access;
         for (size_t i = 0u; i < vector_count; i++) {
-            sizes[i] = 70u + observation.targets[i].size();
+            sizes[i] = rut::test::checked_test_sum<size_t>(70u, observation.targets[i].size());
             access += "2026-08-26T21:13:05.248Z GET " + observation.targets[i] + " " +
                       (i < 3u ? "204" : "200") + " 361us " + std::to_string(sizes[i]) + " " +
                       (i < 3u ? "105" : "118") + " 127.0.0.1" +
@@ -19252,15 +19407,19 @@ static bool run_max_boundary_generated_parser_self_checks(std::string& error) {
             return !parse_max_boundary_rut_access_log(value, observation, sizes, detail);
         };
         const size_t first = access.find('\n');
-        const size_t second = access.find('\n', first + 1u);
+        const size_t second = access.find('\n', rut::test::checked_test_sum<size_t>(first, 1u));
         std::string swapped = access;
         swapped.replace(0u,
-                        second + 1u,
-                        access.substr(first + 1u, second - first) + access.substr(0u, first + 1u));
+                        rut::test::checked_test_sum<size_t>(second, 1u),
+                        access.substr(rut::test::checked_test_sum<size_t>(first, 1u),
+                                      rut::test::checked_test_difference<size_t>(second, first)) +
+                            access.substr(0u, rut::test::checked_test_sum<size_t>(first, 1u)));
         if (!parse_max_boundary_rut_access_log(access, observation, sizes, error) ||
-            !rejects_access(access + access.substr(0u, first + 1u)) ||
-            !rejects_access(access.substr(0u, access.size() - 1u)) || !rejects_access(swapped) ||
-            !rejects_access(replace_once(access, " 204 ", " 200 ")) ||
+            !rejects_access(access +
+                            access.substr(0u, rut::test::checked_test_sum<size_t>(first, 1u))) ||
+            !rejects_access(
+                access.substr(0u, rut::test::checked_test_difference<size_t>(access.size(), 1u))) ||
+            !rejects_access(swapped) || !rejects_access(replace_once(access, " 204 ", " 200 ")) ||
             !rejects_access(replace_once(access, " 105 ", " 106 ")) ||
             !rejects_access(replace_once(access,
                                          " " + observation.targets[0] + " ",
@@ -19382,7 +19541,8 @@ static bool capture_generated_max_boundary_side(u16 frontend_port,
         exact_location == std::string::npos || exact_path == std::string::npos ||
         return_offset == std::string::npos || status_offset == std::string::npos ||
         semicolon == std::string::npos || exact_end == std::string::npos ||
-        server.span.start != 0u || server.span.end != fragment.size() - 1u ||
+        server.span.start != 0u ||
+        server.span.end != rut::test::checked_test_difference<size_t>(fragment.size(), 1u) ||
         server.listen.port != frontend_port || !root.path.eq(rut::lit_str("/")) ||
         root.path.ptr != fragment.data() + root_path || !same_source(root.path, root.path_span) ||
         proxy.has_uri || proxy.address[0] != 127u || proxy.address[1] != 0u ||
@@ -19443,7 +19603,7 @@ static bool capture_generated_max_boundary_side(u16 frontend_port,
             requests[i].find("\r\nTE:") != std::string::npos ||
             requests[i].find("\r\nExpect:") != std::string::npos ||
             requests[i].find("\r\nUpgrade:") != std::string::npos || header == std::string::npos ||
-            header + 4u != requests[i].size()) {
+            rut::test::checked_test_sum<size_t>(header, 4u) != requests[i].size()) {
             error = "#330 Stage 4 generated request escaped the fresh bodyless H1.1 domain";
             return false;
         }
@@ -19755,7 +19915,7 @@ static bool validate_max_boundary_four_way(const MaxBoundaryNoContentObservation
             error = "#330 Stage 4 one side lacked owned wire observation storage";
             return false;
         }
-        for (size_t other = side + 1u; other < 4u; other++) {
+        for (size_t other = rut::test::checked_test_sum<size_t>(side, 1u); other < 4u; other++) {
             if (observations[side].wires.data() == observations[other].wires.data()) {
                 error = "#330 Stage 4 two sides aliased wire observation storage";
                 return false;
@@ -19826,8 +19986,12 @@ static bool run_max_boundary_four_way_self_checks(std::string& error) {
     std::string sources[2];
     for (size_t i = 0u; i < 2u; i++) {
         const bool trailing = i == 1u;
-        std::string fragment =
-            make_max_boundary_no_content_fragment(ports[2u + i * 4u], ports[3u + i * 4u], trailing);
+        std::string fragment = make_max_boundary_no_content_fragment(
+            ports[rut::test::checked_test_sum<size_t>(
+                2u, rut::test::checked_test_product<size_t>(i, 4u))],
+            ports[rut::test::checked_test_sum<size_t>(
+                3u, rut::test::checked_test_product<size_t>(i, 4u))],
+            trailing);
         const auto parsed = rut::nginx::parse({fragment.data(), static_cast<u32>(fragment.size())});
         if (!parsed) {
             error = "#330 Stage 4 four-way self-check fragment did not parse";
@@ -20493,14 +20657,16 @@ static bool run_pinned_exact_local_body_multiple_space_oracle(
                                                     "exact_local_body_multiple_space",
                                                     sides[i].content_length,
                                                     true};
-        if (!capture_pinned_exact_local_body_space_order_with_spec(ports[i * 2u],
-                                                                   ports[i * 2u + 1u],
-                                                                   *temps[i],
-                                                                   containers[i],
-                                                                   spec,
-                                                                   sides[i].exact_first,
-                                                                   *sides[i].observation,
-                                                                   error)) {
+        if (!capture_pinned_exact_local_body_space_order_with_spec(
+                ports[rut::test::checked_test_product<size_t>(i, 2u)],
+                ports[rut::test::checked_test_sum<size_t>(
+                    rut::test::checked_test_product<size_t>(i, 2u), 1u)],
+                *temps[i],
+                containers[i],
+                spec,
+                sides[i].exact_first,
+                *sides[i].observation,
+                error)) {
             dump_log(temps[i]->nginx_config, "#322 pinned nginx config");
             dump_log(temps[i]->nginx_log, "#322 pinned nginx log");
             return false;
@@ -21045,11 +21211,12 @@ static bool capture_generated_bodyful_normalized_exact_side(
         return_offset == std::string::npos || status_offset == std::string::npos ||
         body_offset == std::string::npos || semicolon == std::string::npos ||
         exact_end == std::string::npos || server.span.start != 0u ||
-        server.span.end != fragment.size() - 1u || server.listen.port != frontend_port ||
-        !root.path.eq(rut::lit_str("/")) || root.path.ptr != fragment.data() + root_path ||
-        !same_source(root.path, root.path_span) || proxy.has_uri || proxy.address[0] != 127u ||
-        proxy.address[1] != 0u || proxy.address[2] != 0u || proxy.address[3] != 1u ||
-        proxy.port != backend_port || !exact.present || !exact.path.eq(rut::lit_str("/a/b")) ||
+        server.span.end != rut::test::checked_test_difference<size_t>(fragment.size(), 1u) ||
+        server.listen.port != frontend_port || !root.path.eq(rut::lit_str("/")) ||
+        root.path.ptr != fragment.data() + root_path || !same_source(root.path, root.path_span) ||
+        proxy.has_uri || proxy.address[0] != 127u || proxy.address[1] != 0u ||
+        proxy.address[2] != 0u || proxy.address[3] != 1u || proxy.port != backend_port ||
+        !exact.present || !exact.path.eq(rut::lit_str("/a/b")) ||
         exact.path.ptr != fragment.data() + exact_path ||
         !same_source(exact.path, exact.path_span) || exact.span.start != exact_location ||
         exact.span.end != exact_end + 1u || response.status != 200u ||
@@ -21057,7 +21224,7 @@ static bool capture_generated_bodyful_normalized_exact_side(
         !response.body.eq(rut::lit_str("ok")) ||
         response.body.ptr != fragment.data() + body_offset ||
         !same_source(response.body, response.body_span) || status_offset < response.span.start ||
-        status_offset + 3u > response.span.end ||
+        rut::test::checked_test_sum<size_t>(status_offset, 3u) > response.span.end ||
         memcmp(fragment.data() + status_offset, "200", 3u) != 0 ||
         memcmp(fragment.data() + response.body_span.start, "ok", 2u) != 0 ||
         server.exact_no_content_return.present || server.exact_absolute_redirect.present ||
@@ -21107,7 +21274,7 @@ static bool capture_generated_bodyful_normalized_exact_side(
             requests[i].find("\r\nTE:") != std::string::npos ||
             requests[i].find("\r\nExpect:") != std::string::npos ||
             requests[i].find("\r\nUpgrade:") != std::string::npos || header == std::string::npos ||
-            header + 4u != requests[i].size()) {
+            rut::test::checked_test_sum<size_t>(header, 4u) != requests[i].size()) {
             error = "#331 Stage 3 generated request escaped the fresh bodyless H1.1 domain";
             return false;
         }
@@ -21227,7 +21394,8 @@ static bool capture_generated_bodyful_normalized_exact_side(
             return false;
         }
         if (observation.wires[index].size() != (index < 4u ? 144u : 175u) ||
-            header_end(observation.wires[index]) + (index < 4u ? 2u : 8u) !=
+            rut::test::checked_test_sum<size_t>(header_end(observation.wires[index]),
+                                                (index < 4u ? 2u : 8u)) !=
                 observation.wires[index].size() ||
             poll_child(runtime.child)) {
             error = "#331 Stage 3 generated vector gained wrong body/tail/process state";
@@ -21462,7 +21630,7 @@ static bool validate_bodyful_normalized_four_way(
             error = "#331 Stage 3 one side lacked owned wire storage";
             return false;
         }
-        for (size_t other = side + 1u; other < 4u; other++) {
+        for (size_t other = rut::test::checked_test_sum<size_t>(side, 1u); other < 4u; other++) {
             if (observations[side].wires.data() == observations[other].wires.data()) {
                 error = "#331 Stage 3 two sides aliased wire storage";
                 return false;
@@ -21547,8 +21715,12 @@ static bool run_bodyful_normalized_four_way_self_checks(std::string& error) {
             ports[7], "generated-root-before-exact", "stage3-generated-root")};
     std::string sources[2];
     for (size_t i = 0u; i < 2u; i++) {
-        std::string fragment =
-            make_bodyful_normalized_exact_fragment(ports[4u + i * 2u], ports[5u + i * 2u], i == 0u);
+        std::string fragment = make_bodyful_normalized_exact_fragment(
+            ports[rut::test::checked_test_sum<size_t>(
+                4u, rut::test::checked_test_product<size_t>(i, 2u))],
+            ports[rut::test::checked_test_sum<size_t>(
+                5u, rut::test::checked_test_product<size_t>(i, 2u))],
+            i == 0u);
         const auto parsed = rut::nginx::parse({fragment.data(), static_cast<u32>(fragment.size())});
         if (!parsed) return false;
         const auto lowered = rut::nginx::lower_to_rut(parsed.value());
@@ -21765,22 +21937,25 @@ static bool capture_generated_exact_local_body_space_order(
     const auto& response = exact.response;
     const char* exact_path = fragment.data() + exact.path_span.start;
     const char* body = fragment.data() + response.body_span.start;
-    if (server.span.start != 0 || server.span.end != fragment.size() - 1u ||
+    if (server.span.start != 0 ||
+        server.span.end != rut::test::checked_test_difference<size_t>(fragment.size(), 1u) ||
         server.listen.port != frontend_port || !root.path.eq(rut::lit_str("/")) ||
         root.path.ptr != fragment.data() + root.path_span.start || proxy.has_uri ||
         proxy.address[0] != 127 || proxy.address[1] != 0 || proxy.address[2] != 0 ||
         proxy.address[3] != 1 || proxy.port != backend_port || !exact.present ||
         !exact.path.eq(rut::lit_str("/static")) || exact.path.ptr != exact_path ||
-        exact.path_span.end - exact.path_span.start != exact.path.len.value() ||
+        rut::test::checked_test_difference<u32>(exact.path_span.end, exact.path_span.start) !=
+            exact.path.len.value() ||
         exact.span.start >= exact.path_span.start || exact.span.end <= response.span.end ||
         response.status != 200 || !response.body.eq(rut::lit_str("hello world")) ||
         response.body.ptr != body ||
-        response.body_span.end - response.body_span.start != response.body.len.value() ||
+        rut::test::checked_test_difference<u32>(response.body_span.end, response.body_span.start) !=
+            response.body.len.value() ||
         response.span.start >= response.body_span.start ||
         response.span.end <= response.body_span.end || response.body_span.start == 0 ||
         response.body_span.end >= fragment.size() ||
-        fragment[response.body_span.start - 1u] != '"' || fragment[response.body_span.end] != '"' ||
-        server.exact_absolute_redirect.present) {
+        fragment[rut::test::checked_test_difference<u32>(response.body_span.start, 1u)] != '"' ||
+        fragment[response.body_span.end] != '"' || server.exact_absolute_redirect.present) {
         error = "#321 nginx text did not retain the exact borrowed body/path/span/provenance model";
         return false;
     }
@@ -21991,7 +22166,7 @@ static bool run_converter_exact_local_body_space_differential(
         for (u16& port : ports) allocated = allocate_port(port) && allocated;
         ports_unique = allocated;
         for (size_t i = 0; i < 8 && ports_unique; i++) {
-            for (size_t j = i + 1; j < 8; j++) {
+            for (size_t j = rut::test::checked_test_sum<size_t>(i, 1); j < 8; j++) {
                 if (ports[i] == ports[j]) ports_unique = false;
             }
         }
@@ -22012,7 +22187,7 @@ static bool run_converter_exact_local_body_space_differential(
     }
     const TempDir* temps[] = {&nginx_exact_temp, &nginx_root_temp, &rut_exact_temp, &rut_root_temp};
     for (size_t i = 0; i < 4; i++) {
-        for (size_t j = i + 1; j < 4; j++) {
+        for (size_t j = rut::test::checked_test_sum<size_t>(i, 1); j < 4; j++) {
             if (strcmp(temps[i]->path, temps[j]->path) == 0 ||
                 temps[i]->source == temps[j]->source ||
                 temps[i]->nginx_config == temps[j]->nginx_config ||
@@ -22095,7 +22270,7 @@ static bool run_converter_exact_local_body_space_differential(
         }
     }
     for (size_t i = 0; i < 4; i++) {
-        for (size_t j = i + 1; j < 4; j++) {
+        for (size_t j = rut::test::checked_test_sum<size_t>(i, 1); j < 4; j++) {
             if (observations[i]->wire.data() == observations[j]->wire.data()) {
                 error = "#321 four sides did not retain independent response buffers";
                 return false;
@@ -22162,23 +22337,27 @@ static bool capture_generated_exact_local_body_multiple_space_order(
     const char* exact_path = fragment.data() + exact.path_span.start;
     const char* body = fragment.data() + response.body_span.start;
     if (strlen(spec.body) != spec.content_length || server.span.start != 0 ||
-        server.span.end != fragment.size() - 1u || server.listen.port != frontend_port ||
-        !root.path.eq(rut::lit_str("/")) || root.path.ptr != root_path ||
-        root.path_span.end - root.path_span.start != root.path.len.value() || proxy.has_uri ||
-        proxy.address[0] != 127 || proxy.address[1] != 0 || proxy.address[2] != 0 ||
-        proxy.address[3] != 1 || proxy.port != backend_port || !exact.present ||
-        !exact.path.eq(rut::lit_str("/static")) || exact.path.ptr != exact_path ||
-        exact.path_span.end - exact.path_span.start != exact.path.len.value() ||
+        server.span.end != rut::test::checked_test_difference<size_t>(fragment.size(), 1u) ||
+        server.listen.port != frontend_port || !root.path.eq(rut::lit_str("/")) ||
+        root.path.ptr != root_path ||
+        rut::test::checked_test_difference<u32>(root.path_span.end, root.path_span.start) !=
+            root.path.len.value() ||
+        proxy.has_uri || proxy.address[0] != 127 || proxy.address[1] != 0 ||
+        proxy.address[2] != 0 || proxy.address[3] != 1 || proxy.port != backend_port ||
+        !exact.present || !exact.path.eq(rut::lit_str("/static")) || exact.path.ptr != exact_path ||
+        rut::test::checked_test_difference<u32>(exact.path_span.end, exact.path_span.start) !=
+            exact.path.len.value() ||
         exact.span.start >= exact.path_span.start || exact.span.end <= response.span.end ||
         response.status != 200 || response.body.len.value() != spec.content_length ||
         memcmp(response.body.ptr, spec.body, spec.content_length) != 0 ||
         response.body.ptr != body ||
-        response.body_span.end - response.body_span.start != response.body.len.value() ||
+        rut::test::checked_test_difference<u32>(response.body_span.end, response.body_span.start) !=
+            response.body.len.value() ||
         response.span.start >= response.body_span.start ||
         response.span.end <= response.body_span.end || response.body_span.start == 0 ||
         response.body_span.end >= fragment.size() ||
-        fragment[response.body_span.start - 1u] != '"' || fragment[response.body_span.end] != '"' ||
-        server.exact_absolute_redirect.present) {
+        fragment[rut::test::checked_test_difference<u32>(response.body_span.start, 1u)] != '"' ||
+        fragment[response.body_span.end] != '"' || server.exact_absolute_redirect.present) {
         error = "#322 nginx text did not retain the exact borrowed body/path/span/source model";
         return false;
     }
@@ -22471,14 +22650,16 @@ static bool run_converter_exact_local_body_multiple_space_differential(
             "converter_exact_local_body_multiple_space",
             specs[i].content_length,
             true};
-        if (!capture_pinned_exact_local_body_space_order_with_spec(ports[i * 2u],
-                                                                   ports[i * 2u + 1u],
-                                                                   temps[i],
-                                                                   containers[i],
-                                                                   oracle_spec,
-                                                                   exact_first[i],
-                                                                   observations[i],
-                                                                   error)) {
+        if (!capture_pinned_exact_local_body_space_order_with_spec(
+                ports[rut::test::checked_test_product<size_t>(i, 2u)],
+                ports[rut::test::checked_test_sum<size_t>(
+                    rut::test::checked_test_product<size_t>(i, 2u), 1u)],
+                temps[i],
+                containers[i],
+                oracle_spec,
+                exact_first[i],
+                observations[i],
+                error)) {
             dump_log(temps[i].nginx_config, "#322 differential pinned nginx config");
             dump_log(temps[i].nginx_log, "#322 differential pinned nginx log");
             return false;
@@ -22487,7 +22668,7 @@ static bool run_converter_exact_local_body_multiple_space_differential(
 
     std::string generated_sources[4];
     for (size_t i = 0; i < 4; i++) {
-        const size_t side = i + 4u;
+        const size_t side = rut::test::checked_test_sum<size_t>(i, 4u);
         if (!capture_generated_exact_local_body_multiple_space_order(
                 ports[paired_port_index(side)],
                 ports[paired_port_index(side, 1u)],
@@ -22516,7 +22697,7 @@ static bool run_converter_exact_local_body_multiple_space_differential(
     std::string canonical[4];
     for (size_t i = 0; i < 4; i++) {
         canonical[i] = generated_sources[i];
-        const size_t side = i + 4u;
+        const size_t side = rut::test::checked_test_sum<size_t>(i, 4u);
         if (!replace_once(canonical[i],
                           "listen :" + std::to_string(ports[paired_port_index(side)]),
                           "listen :FRONTEND") ||
@@ -22561,7 +22742,7 @@ static bool run_converter_exact_local_body_multiple_space_differential(
 
     for (size_t i = 0; i < 4; i++) {
         std::vector<char> nginx_wire = observations[i].wire;
-        std::vector<char> rut_wire = observations[i + 4u].wire;
+        std::vector<char> rut_wire = observations[rut::test::checked_test_sum<size_t>(i, 4u)].wire;
         const size_t expected_size = specs[i].content_length == 12u ? 155u : 160u;
         const std::vector<char> expected(specs[i].expected_response,
                                          specs[i].expected_response + expected_size);
@@ -22617,10 +22798,12 @@ static bool capture_generated_bounded_exact_local_path_order(
         proxy.address[3] != 1 || proxy.port != backend_port || !exact.present ||
         !exact.path.eq(rut::lit_str("/healthz")) ||
         exact.path.ptr != fragment.data() + exact.path_span.start ||
-        exact.path_span.end - exact.path_span.start != exact.path.len.value() ||
+        rut::test::checked_test_difference<u32>(exact.path_span.end, exact.path_span.start) !=
+            exact.path.len.value() ||
         exact.response.status != 200 || !exact.response.body.eq(rut::lit_str("successor-static")) ||
         exact.response.body.ptr != fragment.data() + exact.response.body_span.start ||
-        exact.response.body_span.end - exact.response.body_span.start !=
+        rut::test::checked_test_difference<u32>(exact.response.body_span.end,
+                                                exact.response.body_span.start) !=
             exact.response.body.len.value() ||
         server.exact_absolute_redirect.present) {
         error = "#318 shared fragment did not reach the genuine bounded /healthz semantic model";
@@ -23363,7 +23546,8 @@ static bool run_converter_api_non_root_proxy_uri_differential(
         server.location.path.ptr != fragment.data() + server.location.path_span.start ||
         !proxy.has_uri || !proxy.uri.eq(rut::lit_str("/v1/")) ||
         proxy.uri.ptr != fragment.data() + proxy.uri_span.start ||
-        proxy.uri_span.end - proxy.uri_span.start != proxy.uri.len.value() ||
+        rut::test::checked_test_difference<u32>(proxy.uri_span.end, proxy.uri_span.start) !=
+            proxy.uri.len.value() ||
         proxy.uri_span.line != 4u || proxy.uri_span.start < proxy.span.start ||
         proxy.uri_span.end >= proxy.span.end || proxy.port != backend_port ||
         server.exact_local_return.present || server.exact_absolute_redirect.present) {
@@ -23457,13 +23641,15 @@ static bool run_converter_service_root_proxy_uri_differential(
     const auto& proxy = location.proxy_pass;
     if (server.listen.port != frontend_port || !location.path.eq(rut::lit_str("/service/")) ||
         location.path.ptr != fragment.data() + location.path_span.start ||
-        location.path_span.end - location.path_span.start != location.path.len.value() ||
+        rut::test::checked_test_difference<u32>(location.path_span.end, location.path_span.start) !=
+            location.path.len.value() ||
         location.path_span.line != 3u || location.path_span.col != 12u ||
         location.span.start >= location.path_span.start ||
         location.path_span.end >= proxy.span.start || !proxy.has_uri ||
         !proxy.uri.eq(rut::lit_str("/")) ||
         proxy.uri.ptr != fragment.data() + proxy.uri_span.start ||
-        proxy.uri_span.end - proxy.uri_span.start != proxy.uri.len.value() ||
+        rut::test::checked_test_difference<u32>(proxy.uri_span.end, proxy.uri_span.start) !=
+            proxy.uri.len.value() ||
         proxy.uri_span.line != 4u || proxy.uri_span.start < proxy.span.start ||
         proxy.uri_span.end >= proxy.span.end || proxy.port != backend_port ||
         server.exact_local_return.present || server.exact_absolute_redirect.present) {
@@ -23566,16 +23752,22 @@ static bool validate_wildcard_service_no_uri_generated_source(const std::string&
             const size_t length = (end == std::string::npos ? source.size() : end) - begin;
             size_t offset = 0u;
             while (offset < length &&
-                   (source[begin + offset] == ' ' || source[begin + offset] == '\t'))
+                   (source[rut::test::checked_test_sum<size_t>(begin, offset)] == ' ' ||
+                    source[rut::test::checked_test_sum<size_t>(begin, offset)] == '\t'))
                 offset++;
             const size_t keyword_len = strlen(keyword);
-            if (length - offset >= keyword_len &&
-                source.compare(begin + offset, keyword_len, keyword) == 0 &&
-                (length - offset == keyword_len || source[begin + offset + keyword_len] == ' ' ||
-                 source[begin + offset + keyword_len] == '\t'))
+            if (rut::test::checked_test_difference<size_t>(length, offset) >= keyword_len &&
+                source.compare(rut::test::checked_test_sum<size_t>(begin, offset),
+                               keyword_len,
+                               keyword) == 0 &&
+                (rut::test::checked_test_difference<size_t>(length, offset) == keyword_len ||
+                 source[rut::test::checked_test_sum<size_t>(
+                     rut::test::checked_test_sum<size_t>(begin, offset), keyword_len)] == ' ' ||
+                 source[rut::test::checked_test_sum<size_t>(
+                     rut::test::checked_test_sum<size_t>(begin, offset), keyword_len)] == '\t'))
                 rut::test::add_test_count(count);
             if (end == std::string::npos) break;
-            begin = end + 1u;
+            begin = rut::test::checked_test_sum<size_t>(end, 1u);
         }
         return count;
     };
@@ -23700,7 +23892,8 @@ static bool prepare_wildcard_service_no_uri_generated_side(
             !server.listen.value.eq({listen_value.data(), static_cast<u32>(listen_value.size())}) ||
             !borrowed(server.listen.value, server.listen.value_span) ||
             server.listen.span.start != listen_offset ||
-            server.listen.span.end != listen_offset + listen_directive.size() ||
+            server.listen.span.end !=
+                rut::test::checked_test_sum<size_t>(listen_offset, listen_directive.size()) ||
             server.listen.span.line != listen_line || server.listen.span.col != 3u ||
             server.listen.value_span.start != listen_value_offset ||
             server.listen.value_span.line != listen_line || server.listen.value_span.col != 10u ||
@@ -23709,7 +23902,8 @@ static bool prepare_wildcard_service_no_uri_generated_side(
             server.location.path_span.start != path_offset ||
             server.location.path_span.line != location_line ||
             server.location.path_span.col != 12u || proxy.span.start != proxy_offset ||
-            proxy.span.end != proxy_offset + proxy_directive.size() ||
+            proxy.span.end !=
+                rut::test::checked_test_sum<size_t>(proxy_offset, proxy_directive.size()) ||
             proxy.span.line != proxy_line || proxy.span.col != 5u || proxy.has_uri ||
             proxy.uri.ptr != nullptr || proxy.uri.len.value() != 0u || proxy.uri_span.start != 0u ||
             proxy.uri_span.end != 0u || proxy.port != backend_port || proxy.address[0] != 127u ||
@@ -23810,7 +24004,9 @@ static bool prepare_wildcard_service_no_uri_generated_side(
                 return false;
             const uintptr_t begin = reinterpret_cast<uintptr_t>(pool);
             const uintptr_t address = reinterpret_cast<uintptr_t>(value.ptr);
-            return address >= begin && address - begin <= used - value.len.value();
+            return address >= begin &&
+                   address - begin <=
+                       rut::test::checked_test_difference<size_t>(used, value.len.value());
         };
         const auto owned_program_state_is_canonical = [&]() {
             if (!program.has_listener || !program.listener.valid() ||
@@ -23842,7 +24038,9 @@ static bool prepare_wildcard_service_no_uri_generated_side(
                 !program.config.redirect_policy_id_is_valid(redirect_id) ||
                 !program.config.policy_bundle_id_is_valid(static_cast<u16>(bundle_id)))
                 return false;
-            const auto& redirect = program.config.redirect_policies[redirect_id - 1u];
+            const auto& redirect =
+                program.config
+                    .redirect_policies[rut::test::checked_test_difference<u32>(redirect_id, 1u)];
             if (!program.config.redirect_policy_strings_are_owned(redirect) ||
                 redirect.scheme != rut::RedirectPolicyScheme::Http ||
                 redirect.authority != rut::RedirectPolicyAuthority::RequestHost ||
@@ -23869,14 +24067,18 @@ static bool prepare_wildcard_service_no_uri_generated_side(
                               program.config.redirect_policy_bytes,
                               program.config.redirect_policy_bytes_used))
                     return false;
-            const auto& bundle = program.config.policy_bundles[bundle_id - 1u];
+            const auto& bundle =
+                program.config
+                    .policy_bundles[rut::test::checked_test_difference<u32>(bundle_id, 1u)];
             if (!program.config.response_policy_id_is_valid(bundle.response_policy_id) ||
                 !program.config.failure_policy_id_is_valid(bundle.failure_policy_id) ||
                 bundle.timeout_failure_policy_id != 0u ||
                 bundle.response_read_timeout_seconds != 0u ||
                 bundle.response_buffering != rut::ForwardResponseBufferingMode::None)
                 return false;
-            const auto& response = program.config.response_policies[bundle.response_policy_id - 1u];
+            const auto& response =
+                program.config.response_policies[rut::test::checked_test_difference<u32>(
+                    bundle.response_policy_id, 1u)];
             if (response.version != rut::ResponsePolicyVersion::Http11 ||
                 response.framing != rut::ResponsePolicyFraming::ContentLength ||
                 response.connection != rut::ResponsePolicyConnection::Request ||
@@ -23896,7 +24098,9 @@ static bool prepare_wildcard_service_no_uri_generated_side(
                               program.config.response_policy_bytes,
                               program.config.response_policy_bytes_used))
                     return false;
-            const auto& failure = program.config.failure_policies[bundle.failure_policy_id - 1u];
+            const auto& failure =
+                program.config.failure_policies[rut::test::checked_test_difference<u32>(
+                    bundle.failure_policy_id, 1u)];
             static constexpr char kFailureBody[] =
                 "<html>\r\n<head><title>502 Bad Gateway</title></head>\r\n"
                 "<body>\r\n<center><h1>502 Bad Gateway</h1></center>\r\n"
@@ -24126,7 +24330,7 @@ static bool validate_wildcard_service_no_uri_four_way(
             }
         }
     for (size_t left = 0u; left < 4u; left++)
-        for (size_t right = left + 1u; right < 4u; right++)
+        for (size_t right = rut::test::checked_test_sum<size_t>(left, 1u); right < 4u; right++)
             for (const std::string* left_resource : resources[left])
                 for (const std::string* right_resource : resources[right])
                     if (*left_resource == *right_resource) {
@@ -24370,10 +24574,13 @@ static bool run_wildcard_service_no_uri_four_way_self_checks(std::string& error)
             records[record] =
                 "2030-01-01T00:00:00.000Z GET " +
                 std::string(kWildcardServiceNoUriProxyOracleProfile.targets[vector]) + " " +
-                (forwarded ? "200" : "301") + " " + std::to_string(101u + record) + "us " +
+                (forwarded ? "200" : "301") + " " +
+                std::to_string(rut::test::checked_test_sum<size_t>(101u, record)) + "us " +
                 std::to_string(request_size) + " " + std::to_string(valid[2].wires[vector].size()) +
                 " 127.0.0.1" +
-                (forwarded ? " nginx_upstream " + std::to_string(201u + record) + "us s=0"
+                (forwarded ? " nginx_upstream " +
+                                 std::to_string(rut::test::checked_test_sum<size_t>(201u, record)) +
+                                 "us s=0"
                            : " s=0");
         }
         const auto join_records = [](const std::string(&lines)[5], size_t count = 5u) {
@@ -24461,18 +24668,22 @@ static bool run_wildcard_service_no_uri_four_way_self_checks(std::string& error)
                 " 103us " + std::to_string(valid[2].forward_history[0].size()) + " ",
                 "forwarded-field5",
                 "field-5") ||
-            !rejects_record_mutation(
-                0u,
-                " " + std::to_string(valid[2].wires[3].size()) + " 127.0.0.1 ",
-                " " + std::to_string(valid[2].wires[3].size() + 1u) + " 127.0.0.1 ",
-                "local-response-size",
-                "response size") ||
-            !rejects_record_mutation(
-                2u,
-                " " + std::to_string(valid[2].wires[0].size()) + " 127.0.0.1 ",
-                " " + std::to_string(valid[2].wires[0].size() + 1u) + " 127.0.0.1 ",
-                "forwarded-response-size",
-                "response size") ||
+            !rejects_record_mutation(0u,
+                                     " " + std::to_string(valid[2].wires[3].size()) + " 127.0.0.1 ",
+                                     " " +
+                                         std::to_string(rut::test::checked_test_sum<size_t>(
+                                             valid[2].wires[3].size(), 1u)) +
+                                         " 127.0.0.1 ",
+                                     "local-response-size",
+                                     "response size") ||
+            !rejects_record_mutation(2u,
+                                     " " + std::to_string(valid[2].wires[0].size()) + " 127.0.0.1 ",
+                                     " " +
+                                         std::to_string(rut::test::checked_test_sum<size_t>(
+                                             valid[2].wires[0].size(), 1u)) +
+                                         " 127.0.0.1 ",
+                                     "forwarded-response-size",
+                                     "response size") ||
             !rejects_record_mutation(
                 0u, " 127.0.0.1 s=0", " 127.0.0.2 s=0", "local-client", "client") ||
             !rejects_record_mutation(2u,
@@ -24797,7 +25008,7 @@ static bool run_converter_wildcard_service_no_uri_differential(
                 return false;
         if (!run_pinned_clean_proxy_uri_oracle(
                 ports[endpoint],
-                ports[endpoint + 1u],
+                ports[rut::test::checked_test_sum<size_t>(endpoint, 1u)],
                 temps[side],
                 container_prefix + (side == 0u ? "-listen-first" : "-location-first"),
                 side == 0u ? "listen-first" : "location-first",
@@ -24806,10 +25017,12 @@ static bool run_converter_wildcard_service_no_uri_differential(
                 error,
                 side == 0u,
                 &reservations.fds[endpoint],
-                &reservations.fds[endpoint + 1u]))
+                &reservations.fds[rut::test::checked_test_sum<size_t>(endpoint, 1u)]))
             return false;
         observations[side].side = "pinned-nginx";
-        if (reservations.fds[endpoint] >= 0 || reservations.fds[endpoint + 1u] >= 0) return false;
+        if (reservations.fds[endpoint] >= 0 ||
+            reservations.fds[rut::test::checked_test_sum<size_t>(endpoint, 1u)] >= 0)
+            return false;
     }
     for (size_t side = 0u; side < 2u; side++) {
         const size_t endpoint = paired_port_index(side, 4u);
@@ -24822,18 +25035,19 @@ static bool run_converter_wildcard_service_no_uri_differential(
         std::string borrowed_fragment;
         std::string fragment_identity;
         PublicPolicyOwnershipEvidence ownership_evidence;
-        if (!prepare_wildcard_service_no_uri_generated_side(ports[endpoint],
-                                                            ports[endpoint + 1u],
-                                                            temps[fixture_position(side, 2u)],
-                                                            side == 0u,
-                                                            borrowed_fragment,
-                                                            fragment_identity,
-                                                            generated_sources[side],
-                                                            ownership_evidence,
-                                                            error) ||
+        if (!prepare_wildcard_service_no_uri_generated_side(
+                ports[endpoint],
+                ports[rut::test::checked_test_sum<size_t>(endpoint, 1u)],
+                temps[fixture_position(side, 2u)],
+                side == 0u,
+                borrowed_fragment,
+                fragment_identity,
+                generated_sources[side],
+                ownership_evidence,
+                error) ||
             !run_generated_clean_proxy_uri_side(
                 ports[endpoint],
-                ports[endpoint + 1u],
+                ports[rut::test::checked_test_sum<size_t>(endpoint, 1u)],
                 temps[fixture_position(side, 2u)],
                 rut_path,
                 kWildcardServiceNoUriProxyOracleProfile,
@@ -24842,10 +25056,12 @@ static bool run_converter_wildcard_service_no_uri_differential(
                 side == 0u ? "listen-before-location" : "location-before-listen",
                 &fragment_identity,
                 &reservations.fds[endpoint],
-                &reservations.fds[endpoint + 1u],
+                &reservations.fds[rut::test::checked_test_sum<size_t>(endpoint, 1u)],
                 &ownership_evidence))
             return false;
-        if (reservations.fds[endpoint] >= 0 || reservations.fds[endpoint + 1u] >= 0) return false;
+        if (reservations.fds[endpoint] >= 0 ||
+            reservations.fds[rut::test::checked_test_sum<size_t>(endpoint, 1u)] >= 0)
+            return false;
     }
     for (const int fd : reservations.fds)
         if (fd >= 0) {
@@ -24874,7 +25090,7 @@ static const std::string& max_proxy_prefix() {
 
 static std::string max_proxy_route_key() {
     const std::string& prefix = max_proxy_prefix();
-    return prefix.substr(0u, prefix.size() - 1u);
+    return prefix.substr(0u, rut::test::checked_test_difference<size_t>(prefix.size(), 1u));
 }
 
 static std::vector<std::string> max_proxy_prefix_targets() {
@@ -24920,8 +25136,11 @@ static std::string max_proxy_forward_target(size_t index, const MaxProxyPrefixPr
 static size_t max_proxy_expected_source_size(u16 frontend_port,
                                              u16 backend_port,
                                              const MaxProxyPrefixProfile& profile) {
-    return profile.canonical_8080_9000_size - 8u + std::to_string(frontend_port).size() +
-           std::to_string(backend_port).size();
+    return rut::test::checked_test_sum<size_t>(
+        rut::test::checked_test_sum<size_t>(
+            rut::test::checked_test_difference<size_t>(profile.canonical_8080_9000_size, 8u),
+            std::to_string(frontend_port).size()),
+        std::to_string(backend_port).size());
 }
 
 static std::string make_max_proxy_prefix_fragment(
@@ -25404,7 +25623,8 @@ static bool prove_wildcard_max_no_uri_public_ownership(const std::string& source
             return false;
         const uintptr_t begin = reinterpret_cast<uintptr_t>(pool);
         const uintptr_t address = reinterpret_cast<uintptr_t>(value.ptr);
-        return address >= begin && address - begin <= used - value.len.value();
+        return address >= begin && address - begin <= rut::test::checked_test_difference<size_t>(
+                                                          used, value.len.value());
     };
     const auto owned_state_is_canonical = [&]() {
         if (!program.has_listener || !program.listener.valid() ||
@@ -25428,7 +25648,9 @@ static bool prove_wildcard_max_no_uri_public_ownership(const std::string& source
             !program.config.redirect_policy_id_is_valid(redirect_id) ||
             !program.config.policy_bundle_id_is_valid(bundle_id))
             return false;
-        const auto& redirect = program.config.redirect_policies[redirect_id - 1u];
+        const auto& redirect =
+            program.config
+                .redirect_policies[rut::test::checked_test_difference<u32>(redirect_id, 1u)];
         if (!program.config.redirect_policy_strings_are_owned(redirect) ||
             !redirect.target_path.eq(
                 {max_proxy_prefix().data(), static_cast<u32>(max_proxy_prefix().size())}) ||
@@ -25436,14 +25658,19 @@ static bool prove_wildcard_max_no_uri_public_ownership(const std::string& source
                       program.config.redirect_policy_bytes,
                       program.config.redirect_policy_bytes_used))
             return false;
-        const auto& bundle = program.config.policy_bundles[bundle_id - 1u];
+        const auto& bundle =
+            program.config.policy_bundles[rut::test::checked_test_difference<u32>(bundle_id, 1u)];
         if (!program.config.response_policy_id_is_valid(bundle.response_policy_id) ||
             !program.config.failure_policy_id_is_valid(bundle.failure_policy_id) ||
             bundle.timeout_failure_policy_id != 0u || bundle.response_read_timeout_seconds != 0u ||
             bundle.response_buffering != rut::ForwardResponseBufferingMode::None)
             return false;
-        const auto& response = program.config.response_policies[bundle.response_policy_id - 1u];
-        const auto& failure = program.config.failure_policies[bundle.failure_policy_id - 1u];
+        const auto& response =
+            program.config.response_policies[rut::test::checked_test_difference<u32>(
+                bundle.response_policy_id, 1u)];
+        const auto& failure =
+            program.config.failure_policies[rut::test::checked_test_difference<u32>(
+                bundle.failure_policy_id, 1u)];
         return response.server.eq(rut::lit_str("nginx/1.29.7")) &&
                owned_by(response.server,
                         program.config.response_policy_bytes,
@@ -25535,7 +25762,7 @@ static bool capture_max_proxy_prefix_side(
             requests[i].find("\r\nTE:") != std::string::npos ||
             requests[i].find("\r\nExpect:") != std::string::npos ||
             requests[i].find("\r\nUpgrade:") != std::string::npos || end == std::string::npos ||
-            end + 4u != requests[i].size()) {
+            rut::test::checked_test_sum<size_t>(end, 4u) != requests[i].size()) {
             error = "#335 request escaped the fresh bodyless explicit-close H1.1 GET domain";
             return false;
         }
@@ -25587,7 +25814,9 @@ static bool capture_max_proxy_prefix_side(
         const size_t uri_offset =
             profile.proxy_uri[0] == '\0'
                 ? std::string::npos
-                : borrowed_fragment.find("/;", proxy_offset + strlen("proxy_pass"));
+                : borrowed_fragment.find(
+                      "/;",
+                      rut::test::checked_test_sum<size_t>(proxy_offset, strlen("proxy_pass")));
         const uintptr_t source_base = reinterpret_cast<uintptr_t>(borrowed_fragment.data());
         const auto same_source = [&](rut::Str value, rut::Span span) {
             return value.ptr != nullptr && span.end >= span.start &&
@@ -26269,9 +26498,12 @@ static bool run_max_proxy_prefix_self_checks(std::string& error) {
         return !validate_max_proxy_prefix_generated_source(
             value, kPorts[2], "127.0.0.1", kPorts[3], detail);
     };
-    if (!rejects_source(replace_once(source,
-                                     "route \"" + route + "\" {",
-                                     "route \"" + route.substr(0u, route.size() - 1u) + "\" {")) ||
+    if (!rejects_source(replace_once(
+            source,
+            "route \"" + route + "\" {",
+            "route \"" +
+                route.substr(0u, rut::test::checked_test_difference<size_t>(route.size(), 1u)) +
+                "\" {")) ||
         !rejects_source(source + "route \"" + route + "\" { return response() }\n") ||
         !rejects_source(replace_once(
             source, "strip_prefix: \"" + prefix + "\"", "strip_prefix: \"" + route + "\"")) ||
@@ -26319,13 +26551,14 @@ static bool run_max_proxy_prefix_self_checks(std::string& error) {
         return !parse_max_proxy_prefix_rut_access(value, values[1], detail);
     };
     const size_t first = rut_access.find('\n');
-    const size_t second = rut_access.find('\n', first + 1u);
+    const size_t second = rut_access.find('\n', rut::test::checked_test_sum<size_t>(first, 1u));
     const size_t nginx_first = nginx_access.find('\n');
     std::string swapped = rut_access;
-    swapped.replace(
-        0u,
-        second + 1u,
-        rut_access.substr(first + 1u, second - first) + rut_access.substr(0u, first + 1u));
+    swapped.replace(0u,
+                    rut::test::checked_test_sum<size_t>(second, 1u),
+                    rut_access.substr(rut::test::checked_test_sum<size_t>(first, 1u),
+                                      rut::test::checked_test_difference<size_t>(second, first)) +
+                        rut_access.substr(0u, rut::test::checked_test_sum<size_t>(first, 1u)));
     const std::string target68 = values[1].targets[2];
     const std::string nginx_status_200 =
         "raw=\"GET " + values[0].targets[0] + " HTTP/1.1\" status=200 ";
@@ -26343,13 +26576,17 @@ static bool run_max_proxy_prefix_self_checks(std::string& error) {
         !parse_max_proxy_prefix_rut_access(rut_access, values[1], error) ||
         !rejects_nginx_access(nginx_access +
                               nginx_access.substr(0u, nginx_access.find('\n') + 1u)) ||
-        !rejects_nginx_access(nginx_access.substr(nginx_first + 1u)) ||
-        !rejects_nginx_access(nginx_access.substr(0u, nginx_access.size() - 1u)) ||
+        !rejects_nginx_access(
+            nginx_access.substr(rut::test::checked_test_sum<size_t>(nginx_first, 1u))) ||
+        !rejects_nginx_access(nginx_access.substr(
+            0u, rut::test::checked_test_difference<size_t>(nginx_access.size(), 1u))) ||
         !rejects_nginx_access(replace_once(nginx_access, nginx_status_200, nginx_status_0200)) ||
         !rejects_nginx_access(replace_once(nginx_access, target68, target68.substr(0u, 63u))) ||
-        !rejects_rut_access(rut_access + rut_access.substr(0u, first + 1u)) ||
-        !rejects_rut_access(rut_access.substr(first + 1u)) ||
-        !rejects_rut_access(rut_access.substr(0u, rut_access.size() - 1u)) ||
+        !rejects_rut_access(
+            rut_access + rut_access.substr(0u, rut::test::checked_test_sum<size_t>(first, 1u))) ||
+        !rejects_rut_access(rut_access.substr(rut::test::checked_test_sum<size_t>(first, 1u))) ||
+        !rejects_rut_access(rut_access.substr(
+            0u, rut::test::checked_test_difference<size_t>(rut_access.size(), 1u))) ||
         !rejects_rut_access(swapped) ||
         !rejects_rut_access(replace_once(rut_access, target68, target68.substr(0u, 63u))) ||
         !rejects_rut_access(replace_once(rut_access, target68, target68.substr(0u, 64u))) ||
@@ -26360,10 +26597,12 @@ static bool run_max_proxy_prefix_self_checks(std::string& error) {
                          rut_status_200 + "361us 999999999999999999999999999999999 118 ")) ||
         !rejects_rut_access(replace_once(
             rut_access, rut_upstream, rut_request_size + "127.0.0.1 other_upstream ")) ||
-        !rejects_rut_access(
-            replace_once(rut_access,
-                         rut_last_record,
-                         rut_last_record.substr(0u, rut_last_record.size() - 2u) + "1\n"))) {
+        !rejects_rut_access(replace_once(
+            rut_access,
+            rut_last_record,
+            rut_last_record.substr(
+                0u, rut::test::checked_test_difference<size_t>(rut_last_record.size(), 2u)) +
+                "1\n"))) {
         error = "#335 nginx/RUT access parser mutation self-check failed";
         return false;
     }
@@ -26676,11 +26915,13 @@ static bool validate_max_proxy_replacement_observation(
     if (max_proxy_replacement().size() != 128u || max_proxy_replacement_route_key() != "/api" ||
         expected_targets[0].size() != 5u || expected_targets[1].size() != 6u ||
         expected_targets[2].size() != 10u || expected_targets[3].size() != 4u ||
-        expected_targets[4].size() != 8u || max_proxy_replacement().size() + 1u != 129u ||
-        max_proxy_replacement().size() + 5u != 133u || observation.targets != expected_targets ||
-        observation.request_sizes.size() != 5u || observation.wires.size() != 5u ||
-        observation.forward_accepts != 3u || observation.forward_requests != 3u ||
-        observation.forward_sends != 3u || observation.forward_history.size() != 3u) {
+        expected_targets[4].size() != 8u ||
+        rut::test::checked_test_sum<size_t>(max_proxy_replacement().size(), 1u) != 129u ||
+        rut::test::checked_test_sum<size_t>(max_proxy_replacement().size(), 5u) != 133u ||
+        observation.targets != expected_targets || observation.request_sizes.size() != 5u ||
+        observation.wires.size() != 5u || observation.forward_accepts != 3u ||
+        observation.forward_requests != 3u || observation.forward_sends != 3u ||
+        observation.forward_history.size() != 3u) {
         error = "#336 observation lost its exact /api inventory or three growth episodes";
         return false;
     }
@@ -26766,7 +27007,7 @@ static bool capture_max_proxy_replacement_side(u16 frontend_port,
             requests[i].find("\r\nTE:") != std::string::npos ||
             requests[i].find("\r\nExpect:") != std::string::npos ||
             requests[i].find("\r\nUpgrade:") != std::string::npos || end == std::string::npos ||
-            end + 4u != requests[i].size()) {
+            rut::test::checked_test_sum<size_t>(end, 4u) != requests[i].size()) {
             error = "#336 request escaped the fresh bodyless explicit-close H1.1 GET domain";
             return false;
         }
@@ -26804,8 +27045,9 @@ static bool capture_max_proxy_replacement_side(u16 frontend_port,
         const size_t location_offset = borrowed_fragment.find("location ");
         const size_t path_offset = borrowed_fragment.find("/api/", location_offset);
         const size_t proxy_offset = borrowed_fragment.find("proxy_pass", path_offset);
-        const size_t uri_offset =
-            borrowed_fragment.find(max_proxy_replacement(), proxy_offset + strlen("proxy_pass"));
+        const size_t uri_offset = borrowed_fragment.find(
+            max_proxy_replacement(),
+            rut::test::checked_test_sum<size_t>(proxy_offset, strlen("proxy_pass")));
         const uintptr_t source_base = reinterpret_cast<uintptr_t>(borrowed_fragment.data());
         const auto same_source = [&](rut::Str value, rut::Span span) {
             return value.ptr != nullptr && span.end >= span.start &&
@@ -27342,9 +27584,12 @@ static bool run_max_proxy_replacement_self_checks(std::string& error) {
         return !validate_max_proxy_replacement_generated_source(
             value, kPorts[2], "127.0.0.1", kPorts[3], detail);
     };
-    if (!rejects_source(replace_once(source,
-                                     "route \"" + route + "\" {",
-                                     "route \"" + route.substr(0u, route.size() - 1u) + "\" {")) ||
+    if (!rejects_source(replace_once(
+            source,
+            "route \"" + route + "\" {",
+            "route \"" +
+                route.substr(0u, rut::test::checked_test_difference<size_t>(route.size(), 1u)) +
+                "\" {")) ||
         !rejects_source(source + "route \"" + route + "\" { return response() }\n") ||
         !rejects_source(
             replace_once(source, "strip_prefix: \"/api/\"", "strip_prefix: \"/api\"")) ||
@@ -27352,15 +27597,24 @@ static bool run_max_proxy_replacement_self_checks(std::string& error) {
         !rejects_source(replace_once(
             source,
             "replace_prefix: \"" + replacement + "\"",
-            "replace_prefix: \"" + replacement.substr(0u, replacement.size() - 2u) + "/\"")) ||
+            "replace_prefix: \"" +
+                replacement.substr(
+                    0u, rut::test::checked_test_difference<size_t>(replacement.size(), 2u)) +
+                "/\"")) ||
         !rejects_source(replace_once(
             source,
             "replace_prefix: \"" + replacement + "\"",
-            "replace_prefix: \"" + replacement.substr(0u, replacement.size() - 1u) + "R/\"")) ||
+            "replace_prefix: \"" +
+                replacement.substr(
+                    0u, rut::test::checked_test_difference<size_t>(replacement.size(), 1u)) +
+                "R/\"")) ||
         !rejects_source(replace_once(
             source,
             "replace_prefix: \"" + replacement + "\"",
-            "replace_prefix: \"" + replacement.substr(0u, replacement.size() - 1u) + "\"")) ||
+            "replace_prefix: \"" +
+                replacement.substr(
+                    0u, rut::test::checked_test_difference<size_t>(replacement.size(), 1u)) +
+                "\"")) ||
         !rejects_source(source + "# replace_prefix: \"" + replacement + "\"\n") ||
         !rejects_source(replace_once(
             source, "target_path: \"/api/\"", "target_path: \"" + replacement + "\"")) ||
@@ -27404,30 +27658,35 @@ static bool run_max_proxy_replacement_self_checks(std::string& error) {
         return !parse_max_proxy_replacement_rut_access(value, values[1], detail);
     };
     const size_t first = rut_access.find('\n');
-    const size_t second = rut_access.find('\n', first + 1u);
+    const size_t second = rut_access.find('\n', rut::test::checked_test_sum<size_t>(first, 1u));
     const size_t nginx_first = nginx_access.find('\n');
     std::string swapped = rut_access;
-    swapped.replace(
-        0u,
-        second + 1u,
-        rut_access.substr(first + 1u, second - first) + rut_access.substr(0u, first + 1u));
+    swapped.replace(0u,
+                    rut::test::checked_test_sum<size_t>(second, 1u),
+                    rut_access.substr(rut::test::checked_test_sum<size_t>(first, 1u),
+                                      rut::test::checked_test_difference<size_t>(second, first)) +
+                        rut_access.substr(0u, rut::test::checked_test_sum<size_t>(first, 1u)));
     const std::string longest_target = values[1].targets[2];
     if (!parse_max_proxy_replacement_nginx_access(
             nginx_access, "scope", values[0], kPorts[1], error) ||
         !parse_max_proxy_replacement_rut_access(rut_access, values[1], error) ||
         !rejects_nginx_access(nginx_access +
                               nginx_access.substr(0u, nginx_access.find('\n') + 1u)) ||
-        !rejects_nginx_access(nginx_access.substr(nginx_first + 1u)) ||
-        !rejects_nginx_access(nginx_access.substr(0u, nginx_access.size() - 1u)) ||
+        !rejects_nginx_access(
+            nginx_access.substr(rut::test::checked_test_sum<size_t>(nginx_first, 1u))) ||
+        !rejects_nginx_access(nginx_access.substr(
+            0u, rut::test::checked_test_difference<size_t>(nginx_access.size(), 1u))) ||
         !rejects_nginx_access(replace_once(nginx_access, " status=200 ", " status=0200 ")) ||
         !rejects_nginx_access(
             replace_once(nginx_access, " response_size=118 ", " response_size=119 ")) ||
         !rejects_nginx_access(
             replace_once(nginx_access, longest_target, longest_target.substr(0u, 9u))) ||
         !rejects_nginx_access(replace_once(nginx_access, "/api/x", replacement + "x")) ||
-        !rejects_rut_access(rut_access + rut_access.substr(0u, first + 1u)) ||
-        !rejects_rut_access(rut_access.substr(first + 1u)) ||
-        !rejects_rut_access(rut_access.substr(0u, rut_access.size() - 1u)) ||
+        !rejects_rut_access(
+            rut_access + rut_access.substr(0u, rut::test::checked_test_sum<size_t>(first, 1u))) ||
+        !rejects_rut_access(rut_access.substr(rut::test::checked_test_sum<size_t>(first, 1u))) ||
+        !rejects_rut_access(rut_access.substr(
+            0u, rut::test::checked_test_difference<size_t>(rut_access.size(), 1u))) ||
         !rejects_rut_access(swapped) ||
         !rejects_rut_access(
             replace_once(rut_access, longest_target, longest_target.substr(0u, 9u))) ||
@@ -27617,7 +27876,8 @@ static bool capture_api_invalid_case(u16 frontend_port,
         if (client >= 0) close(client);
         responses.push_back(std::move(response));
         if (!ok) {
-            error = "RUT invalid-target API vector " + std::to_string(i + 1) + " (" +
+            error = "RUT invalid-target API vector " +
+                    std::to_string(rut::test::checked_test_sum<size_t>(i, 1)) + " (" +
                     kInvalidTargets[i] +
                     ") failed: " + (vector_error.empty() ? "connect/send failed" : vector_error);
             return false;
@@ -28159,7 +28419,8 @@ struct RutIoUringGateRelease {
 static bool wait_for_downstream_gate_hook(rut_downstream_publication_gate& gate,
                                           int timeout_ms,
                                           std::string& error) {
-    const int64_t deadline = rut_downstream_gate_now_ms() + timeout_ms;
+    const int64_t deadline =
+        rut::test::checked_test_sum<i64>(rut_downstream_gate_now_ms(), timeout_ms);
     while (rut_downstream_gate_now_ms() < deadline) {
         if (rut_downstream_gate_load(&gate.state) == RUT_DOWNSTREAM_GATE_FAILED) {
             error = "preload hook reported startup failure " +
@@ -28220,9 +28481,10 @@ static bool read_two_responses_and_eof(int fd,
             const size_t end = header_end(suffix);
             size_t body_length = 0;
             if (end == 0 || !parse_content_length(suffix, end, body_length) ||
-                end + body_length > suffix.size())
+                rut::test::checked_test_sum<size_t>(end, body_length) > suffix.size())
                 return false;
-            next = offset + end + body_length;
+            next = rut::test::checked_test_sum<size_t>(
+                rut::test::checked_test_sum<size_t>(offset, end), body_length);
             frame.assign(wire.begin() + static_cast<ptrdiff_t>(offset),
                          wire.begin() + static_cast<ptrdiff_t>(next));
             return true;
@@ -28959,7 +29221,8 @@ static bool run_nginx_coalesced_ingress_gate_evidence(u16 frontend_port,
 static bool wait_for_rut_iouring_gate_hook(rut_iouring_gate& gate,
                                            int timeout_ms,
                                            std::string& error) {
-    const int64_t deadline = rut_downstream_gate_now_ms() + timeout_ms;
+    const int64_t deadline =
+        rut::test::checked_test_sum<i64>(rut_downstream_gate_now_ms(), timeout_ms);
     while (rut_downstream_gate_now_ms() < deadline) {
         if (rut_downstream_gate_load(&gate.state) == RUT_DOWNSTREAM_GATE_FAILED) {
             error =
@@ -29051,12 +29314,14 @@ static bool run_rut_iouring_startup_failure_self_checks(std::string& error) {
     };
     const size_t first_end = valid.find('\n') + 1u;
     const size_t second_end = valid.find('\n', first_end) + 1u;
-    std::string reordered = valid.substr(first_end, second_end - first_end) +
-                            valid.substr(0u, first_end) + valid.substr(second_end);
+    std::string reordered =
+        valid.substr(first_end, rut::test::checked_test_difference<size_t>(second_end, first_end)) +
+        valid.substr(0u, first_end) + valid.substr(second_end);
     if (!validate_rut_iouring_startup_failure_log_contents(valid, source, kPort, error) ||
         !log_rejects(valid.substr(first_end)) ||
         !log_rejects(valid.substr(0u, first_end) + valid) || !log_rejects(reordered) ||
-        !log_rejects(valid.substr(0u, valid.size() - 1u)) ||
+        !log_rejects(
+            valid.substr(0u, rut::test::checked_test_difference<size_t>(valid.size(), 1u))) ||
         !log_rejects(valid + "unexpected fifth record\n") ||
         !log_rejects("Loaded program: /tmp/wrong.rut (opt O2)\n" + valid.substr(first_end)) ||
         !log_rejects(valid.substr(0u, valid.find("Backend: io_uring")) + "Backend: epoll" +
@@ -29879,7 +30144,9 @@ static bool run_rut_coalesced_ingress_gate_evidence(u16 frontend_port,
         bool read_ok = true;
         while (contents.size() < 8192) {
             const size_t want =
-                sizeof(buf) < 8192 - contents.size() ? sizeof(buf) : 8192 - contents.size();
+                sizeof(buf) < rut::test::checked_test_difference<size_t>(8192, contents.size())
+                    ? sizeof(buf)
+                    : rut::test::checked_test_difference<size_t>(8192, contents.size());
             const ssize_t n = read(fd, buf, want);
             if (n > 0) {
                 contents.append(buf, static_cast<size_t>(n));
@@ -29894,14 +30161,15 @@ static bool run_rut_coalesced_ingress_gate_evidence(u16 frontend_port,
         for (size_t line_start = 0; line_start < contents.size();) {
             const size_t line_end = contents.find('\n', line_start);
             if (line_end == std::string::npos) break;
-            const size_t line_length = line_end - line_start + 1u;
+            const size_t line_length = rut::test::checked_test_sum<size_t>(
+                rut::test::checked_test_difference<size_t>(line_end, line_start), 1u);
             if (line_length == exact_backend_record.size() &&
                 contents.compare(line_start, line_length, exact_backend_record) == 0)
                 backend_record_ready = true;
             if (line_length == exact_listener_record.size() &&
                 contents.compare(line_start, line_length, exact_listener_record) == 0)
                 listener_record_ready = true;
-            line_start = line_end + 1u;
+            line_start = rut::test::checked_test_sum<size_t>(line_end, 1u);
         }
         return true;
     };
@@ -30865,7 +31133,7 @@ static bool run_pinned_exact_local_return_baseline(u16 frontend_port,
         std::vector<char> right = root_first.wires[i];
         if (!normalize_date(left) || !normalize_date(right) || left != right) {
             error = "exact-local location declaration order changed normalized vector " +
-                    std::to_string(i + 1);
+                    std::to_string(rut::test::checked_test_sum<size_t>(i, 1));
             return false;
         }
     }
@@ -31254,7 +31522,8 @@ static bool capture_pinned_exact_absolute_redirect_order(
                    request.find("\r\nTE:") == std::string::npos &&
                    request.find("\r\nExpect:") == std::string::npos &&
                    request.find("\r\nUpgrade:") == std::string::npos &&
-                   header_end != std::string::npos && header_end + 4u == request.size() &&
+                   header_end != std::string::npos &&
+                   rut::test::checked_test_sum<size_t>(header_end, 4u) == request.size() &&
                    request.rfind("\r\n\r\n") == header_end;
         };
     if (!bounded_request(candidate_request,
@@ -33532,7 +33801,7 @@ static bool run_converter_exact_local_differential(
                 line.rfind("route exact slash_normalized \"/static\"", 0) == 0;
         }
         if (line_end == std::string::npos) break;
-        line_begin = line_end + 1;
+        line_begin = rut::test::checked_test_sum<size_t>(line_end, 1);
     }
     const auto exact_contains = [&](const char* needle) {
         if (exact_begin == std::string::npos || exact_end == std::string::npos) return false;
@@ -34300,7 +34569,8 @@ static void dump_exact_strict_route_side(const char* side,
         dump_wire(label.c_str(), observation.wires[i]);
     }
     for (size_t i = 0; i < observation.upstream_history.size(); i++) {
-        const std::string label = std::string(side) + " upstream history " + std::to_string(i + 1);
+        const std::string label = std::string(side) + " upstream history " +
+                                  std::to_string(rut::test::checked_test_sum<size_t>(i, 1));
         dump_wire(label.c_str(), observation.upstream_history[i]);
     }
 }
@@ -34759,7 +35029,8 @@ route exact GET "/static" { return local_response({
             request_text.find("\r\nConnection: close\r\n") == std::string::npos ||
             request_text.find("\r\nContent-Length:") != std::string::npos ||
             request_text.find("\r\nTransfer-Encoding:") != std::string::npos ||
-            request_text.rfind("\r\n\r\n") != request_text.size() - 4u) {
+            request_text.rfind("\r\n\r\n") !=
+                rut::test::checked_test_difference<size_t>(request_text.size(), 4u)) {
             error =
                 "no-content production request escaped fresh bodyless explicit-close H1.1 scope";
             return false;
@@ -35028,7 +35299,9 @@ route exact GET "/static" { return local_response({
     std::string access_contents;
     char access_buf[1024];
     while (access_contents.size() < 8192u) {
-        const size_t want = std::min(sizeof(access_buf), 8192u - access_contents.size());
+        const size_t want =
+            std::min(sizeof(access_buf),
+                     rut::test::checked_test_difference<size_t>(8192u, access_contents.size()));
         const ssize_t n = read(access_fd, access_buf, want);
         if (n > 0) {
             access_contents.append(access_buf, static_cast<size_t>(n));
@@ -35050,7 +35323,8 @@ route exact GET "/static" { return local_response({
             if (byte < '0' || byte > '9') return false;
             const size_t digit = static_cast<size_t>(byte - '0');
             if (value > (SIZE_MAX - digit) / 10u) return false;
-            value = value * 10u + digit;
+            value = rut::test::checked_test_sum<size_t>(
+                rut::test::checked_test_product<size_t>(value, 10u), digit);
         }
         return value == expected;
     };
@@ -35061,8 +35335,9 @@ route exact GET "/static" { return local_response({
             error = "no-content production access log ended with an incomplete record";
             return false;
         }
-        const std::string line = access_contents.substr(line_start, line_end - line_start);
-        line_start = line_end + 1u;
+        const std::string line = access_contents.substr(
+            line_start, rut::test::checked_test_difference<size_t>(line_end, line_start));
+        line_start = rut::test::checked_test_sum<size_t>(line_end, 1u);
         if (line.empty()) continue;
         std::vector<std::string> fields;
         for (size_t begin = 0; begin < line.size();) {
@@ -35070,7 +35345,8 @@ route exact GET "/static" { return local_response({
             if (begin == line.size()) break;
             size_t end = line.find(' ', begin);
             if (end == std::string::npos) end = line.size();
-            fields.emplace_back(line.substr(begin, end - begin));
+            fields.emplace_back(
+                line.substr(begin, rut::test::checked_test_difference<size_t>(end, begin)));
             begin = end;
         }
         // Access text is: timestamp method path status duration request-size
@@ -35239,7 +35515,8 @@ route exact slash_normalized GET "/health/check/" { return local_response({
             request.find("\r\nConnection: close\r\n") == std::string::npos ||
             request.find("\r\nContent-Length:") != std::string::npos ||
             request.find("\r\nTransfer-Encoding:") != std::string::npos ||
-            request.rfind("\r\n\r\n") != request.size() - 4u) {
+            request.rfind("\r\n\r\n") !=
+                rut::test::checked_test_difference<size_t>(request.size(), 4u)) {
             error = std::string("vector escaped fresh bodyless explicit-close H1.1 scope: ") +
                     vector.name;
             return false;
@@ -35544,10 +35821,12 @@ static bool capture_generated_normalized_exact_trailing_slash_order(
         proxy.address[3] != 1 || proxy.port != backend_port || !exact.present ||
         !exact.path.eq(rut::lit_str("/health/check/")) ||
         exact.path.ptr != fragment.data() + exact.path_span.start ||
-        exact.path_span.end - exact.path_span.start != exact.path.len.value() ||
+        rut::test::checked_test_difference<u32>(exact.path_span.end, exact.path_span.start) !=
+            exact.path.len.value() ||
         exact.response.status != 200 || !exact.response.body.eq(rut::lit_str("successor-static")) ||
         exact.response.body.ptr != fragment.data() + exact.response.body_span.start ||
-        exact.response.body_span.end - exact.response.body_span.start !=
+        rut::test::checked_test_difference<u32>(exact.response.body_span.end,
+                                                exact.response.body_span.start) !=
             exact.response.body.len.value() ||
         server.exact_absolute_redirect.present) {
         error = "#320 nginx text did not reach the genuine normalized exact semantic model";
@@ -35695,14 +35974,18 @@ static bool run_converter_normalized_exact_trailing_slash_differential(
             std::string request(wire.begin(), wire.end());
             static constexpr char kHostPrefix[] = "\r\nHost: 127.0.0.1:";
             const size_t port_begin = request.find(kHostPrefix);
-            const size_t digits_begin = port_begin == std::string::npos
-                                            ? std::string::npos
-                                            : port_begin + sizeof(kHostPrefix) - 1u;
+            const size_t digits_begin =
+                port_begin == std::string::npos
+                    ? std::string::npos
+                    : rut::test::checked_test_difference<size_t>(
+                          rut::test::checked_test_sum<size_t>(port_begin, sizeof(kHostPrefix)), 1u);
             const size_t port_end = digits_begin == std::string::npos
                                         ? std::string::npos
                                         : request.find("\r\n", digits_begin);
             if (port_end == std::string::npos) return std::vector<std::string>{};
-            request.replace(digits_begin, port_end - digits_begin, "BACKEND");
+            request.replace(digits_begin,
+                            rut::test::checked_test_difference<size_t>(port_end, digits_begin),
+                            "BACKEND");
             result.push_back(std::move(request));
         }
         return result;
@@ -36260,7 +36543,8 @@ static bool validate_static_query_proxy_observation(
          observation.source_poison != expected_source_poison || observation.access_scope.empty() ||
          observation.origin_peer_close_count != 1u || observation.origin_response_sent_ns == 0u ||
          observation.origin_peer_closed_ns < observation.origin_response_sent_ns ||
-         observation.origin_peer_closed_ns - observation.origin_response_sent_ns >
+         rut::test::checked_test_difference<size_t>(observation.origin_peer_closed_ns,
+                                                    observation.origin_response_sent_ns) >
              2'000'000'000ull)) {
         error =
             "#373 observation lost config ownership, source poison, scope, or prompt origin FIN";
@@ -36298,7 +36582,9 @@ static bool validate_static_query_proxy_observation(
             i < profile.forward_count
                 ? expected_response
                 : static_query_expected_redirect(
-                      frontend_port, profile.redirect_suffixes[i - profile.forward_count]);
+                      frontend_port,
+                      profile.redirect_suffixes[rut::test::checked_test_difference<size_t>(
+                          i, profile.forward_count)]);
         if (!normalize_date(normalized) || normalized != expected) {
             error = std::string(profile.issue) +
                     " static-query observation downstream wire mismatch at vector " +
@@ -36357,7 +36643,8 @@ static bool validate_static_query_proxy_observation(
                     upstream.find("Connection:") != std::string::npos ||
                     upstream.find("Content-Length:") != std::string::npos ||
                     upstream.find("Transfer-Encoding:") != std::string::npos ||
-                    upstream.rfind("\r\n\r\n") != upstream.size() - 4u) {
+                    upstream.rfind("\r\n\r\n") !=
+                        rut::test::checked_test_difference<size_t>(upstream.size(), 4u)) {
                     error = "#373 upstream lost exact Host/duplicate-order/bodyless inventory";
                     return false;
                 }
@@ -36540,7 +36827,9 @@ static StaticQueryProxyOracleObservation make_static_query_proxy_self_check(
                 ? std::vector<char>(profile.normalized_response,
                                     profile.normalized_response + profile.normalized_response_size)
                 : static_query_expected_redirect(
-                      frontend_port, profile.redirect_suffixes[i - profile.forward_count]);
+                      frontend_port,
+                      profile.redirect_suffixes[rut::test::checked_test_difference<size_t>(
+                          i, profile.forward_count)]);
         const std::string marker(29u, 'X');
         const auto date = std::search(wire.begin(), wire.end(), marker.begin(), marker.end());
         if (date != wire.end())
@@ -36631,7 +36920,9 @@ static bool run_static_query_proxy_oracle_self_checks(std::string& error) {
     mutated[1] = valid[1];
     std::string forwarded_connection(mutated[1].forward_history[0].begin(),
                                      mutated[1].forward_history[0].end());
-    forwarded_connection.insert(forwarded_connection.size() - 2u, "Connection: close\r\n");
+    forwarded_connection.insert(
+        rut::test::checked_test_difference<size_t>(forwarded_connection.size(), 2u),
+        "Connection: close\r\n");
     mutated[1].forward_history[0].assign(forwarded_connection.begin(), forwarded_connection.end());
     if (!rejects_pair(mutated, kPorts, "forwarded-client-Connection")) return false;
 
@@ -36709,8 +37000,10 @@ static bool run_static_query_proxy_oracle_self_checks(std::string& error) {
         candidate.replace(first, needle.size(), replacement);
         return rejects_access(candidate, name);
     };
-    const std::string first_record = access.substr(0u, first_end + 1u);
-    const std::string second_record = access.substr(first_end + 1u);
+    const std::string first_record =
+        access.substr(0u, rut::test::checked_test_sum<size_t>(first_end, 1u));
+    const std::string second_record =
+        access.substr(rut::test::checked_test_sum<size_t>(first_end, 1u));
     const std::string first_request_size =
         std::to_string(static_query_proxy_request(kStaticQueryClientTargets[0]).size());
     const std::string response_size = std::to_string(valid[0].wires[0].size());
@@ -36729,10 +37022,11 @@ static bool run_static_query_proxy_oracle_self_checks(std::string& error) {
         !rejects_unique_replacement(
             first_prefix, "raw=\"GET /api/users HTTP/1.1\"", "raw-target-query-loss") ||
         !rejects_unique_replacement(first_status, first_prefix + " status=502", "wrong-status") ||
-        !rejects_unique_replacement(size_fields,
-                                    "request_size=" + first_request_size + " response_size=" +
-                                        std::to_string(valid[0].wires[0].size() + 1u),
-                                    "wrong-response-size") ||
+        !rejects_unique_replacement(
+            size_fields,
+            "request_size=" + first_request_size + " response_size=" +
+                std::to_string(rut::test::checked_test_sum<size_t>(valid[0].wires[0].size(), 1u)),
+            "wrong-response-size") ||
         !rejects_unique_replacement(
             upstream_fields,
             size_fields + " host=\"static-query.example\" upstream_addr=\"127.0.0.1:1\" "
@@ -36799,7 +37093,9 @@ static bool run_zero_suffix_static_query_proxy_oracle_self_checks(std::string& e
     std::string forwarded_connection(mutated[1].forward_history[0].begin(),
                                      mutated[1].forward_history[0].end());
     const std::string original_connection = forwarded_connection;
-    forwarded_connection.insert(forwarded_connection.size() - 2u, "Connection: close\r\n");
+    forwarded_connection.insert(
+        rut::test::checked_test_difference<size_t>(forwarded_connection.size(), 2u),
+        "Connection: close\r\n");
     if (forwarded_connection == original_connection) {
         error = "#341 nginx-only oracle Connection mutation did not change its fixture";
         return false;
@@ -36862,12 +37158,15 @@ static bool run_zero_suffix_static_query_proxy_oracle_self_checks(std::string& e
     if (!parse_static_query_proxy_access(access, scope, valid[0], kPorts[1], error, profile))
         return false;
     const size_t first_end = access.find('\n');
-    if (first_end == std::string::npos || access.find('\n', first_end + 1u) != access.size() - 1u) {
+    if (first_end == std::string::npos ||
+        access.find('\n', first_end + 1u) !=
+            rut::test::checked_test_difference<size_t>(access.size(), 1u)) {
         error = "#341 nginx-only oracle access self-check fixture was not exactly two records";
         return false;
     }
-    const std::string records[2] = {access.substr(0u, first_end + 1u),
-                                    access.substr(first_end + 1u)};
+    const std::string records[2] = {
+        access.substr(0u, rut::test::checked_test_sum<size_t>(first_end, 1u)),
+        access.substr(rut::test::checked_test_sum<size_t>(first_end, 1u))};
     const auto rejects_access = [&](const std::string& candidate, const char* name) {
         std::string detail;
         if (!parse_static_query_proxy_access(
@@ -36882,7 +37181,9 @@ static bool run_zero_suffix_static_query_proxy_oracle_self_checks(std::string& e
                                                 const char* name) {
         const size_t first = records[record].find(needle);
         if (needle.empty() || first == std::string::npos ||
-            records[record].find(needle, first + needle.size()) != std::string::npos) {
+            records[record].find(needle,
+                                 rut::test::checked_test_sum<size_t>(first, needle.size())) !=
+                std::string::npos) {
             error = std::string(
                         "#341 nginx-only oracle record-scoped mutation needle was not "
                         "unique: ") +
@@ -36916,11 +37217,12 @@ static bool run_zero_suffix_static_query_proxy_oracle_self_checks(std::string& e
         !rejects_record_replacement(
             0u, first_raw, "raw=\"GET /api/ HTTP/1.1\"", "wrong-raw-target") ||
         !rejects_record_replacement(0u, first_status, first_raw + " status=502", "wrong-status") ||
-        !rejects_record_replacement(0u,
-                                    size_fields,
-                                    "request_size=" + first_request_size + " response_size=" +
-                                        std::to_string(valid[0].wires[0].size() + 1u),
-                                    "wrong-response-size") ||
+        !rejects_record_replacement(
+            0u,
+            size_fields,
+            "request_size=" + first_request_size + " response_size=" +
+                std::to_string(rut::test::checked_test_sum<size_t>(valid[0].wires[0].size(), 1u)),
+            "wrong-response-size") ||
         !rejects_record_replacement(
             0u,
             upstream_fields,
@@ -36984,7 +37286,9 @@ static bool run_empty_query_proxy_oracle_self_checks(std::string& error) {
     mutated[1] = valid[1];
     std::string forwarded_connection(mutated[1].forward_history[0].begin(),
                                      mutated[1].forward_history[0].end());
-    forwarded_connection.insert(forwarded_connection.size() - 2u, "Connection: close\r\n");
+    forwarded_connection.insert(
+        rut::test::checked_test_difference<size_t>(forwarded_connection.size(), 2u),
+        "Connection: close\r\n");
     mutated[1].forward_history[0].assign(forwarded_connection.begin(), forwarded_connection.end());
     if (!rejects_pair(mutated, kPorts, "forwarded-client-Connection")) return false;
 
@@ -37046,11 +37350,14 @@ static bool run_empty_query_proxy_oracle_self_checks(std::string& error) {
         error = std::string("#360 nginx-only oracle access mutation accepted: ") + name;
         return false;
     };
-    if (!rejects_access(access.substr(records[0].size() + 1u), "missing-access") ||
+    if (!rejects_access(access.substr(rut::test::checked_test_sum<size_t>(records[0].size(), 1u)),
+                        "missing-access") ||
         !rejects_access(access + records[0] + "\n", "extra-access") ||
-        !rejects_access(records[1] + "\n" + records[0] + "\n" +
-                            access.substr(records[0].size() + records[1].size() + 2u),
-                        "reordered-access"))
+        !rejects_access(
+            records[1] + "\n" + records[0] + "\n" +
+                access.substr(rut::test::checked_test_sum<size_t>(
+                    rut::test::checked_test_sum<size_t>(records[0].size(), records[1].size()), 2u)),
+            "reordered-access"))
         return false;
     std::string wrong_redirect = access;
     const std::string redirect_fields = "raw=\"GET /api HTTP/1.1\" status=301";
@@ -37176,7 +37483,8 @@ static bool run_root_empty_query_proxy_oracle_self_checks(std::string& error) {
     mutated[0] = valid[0];
     mutated[1] = valid[1];
     wrong_header.assign(mutated[1].forward_history[0].begin(), mutated[1].forward_history[0].end());
-    wrong_header.insert(wrong_header.size() - 2u, "Connection: close\r\n");
+    wrong_header.insert(rut::test::checked_test_difference<size_t>(wrong_header.size(), 2u),
+                        "Connection: close\r\n");
     mutated[1].forward_history[0].assign(wrong_header.begin(), wrong_header.end());
     if (!rejects_pair(mutated, kPorts, "forwarded-client-Connection")) return false;
 
@@ -37267,7 +37575,9 @@ static bool run_root_empty_query_proxy_oracle_self_checks(std::string& error) {
                                                 const char* name) {
         const size_t offset = records[record].find(needle);
         if (needle.empty() || offset == std::string::npos ||
-            records[record].find(needle, offset + needle.size()) != std::string::npos) {
+            records[record].find(needle,
+                                 rut::test::checked_test_sum<size_t>(offset, needle.size())) !=
+                std::string::npos) {
             error = "#372 nginx-only oracle access mutation fixture was not unique";
             return false;
         }
@@ -37282,7 +37592,8 @@ static bool run_root_empty_query_proxy_oracle_self_checks(std::string& error) {
     for (size_t i = 2u; i < records.size(); i++) reordered += records[i] + "\n";
     const std::string request_size = "request_size=95";
     const std::string response_size = "response_size=" + std::to_string(valid[0].wires[0].size());
-    if (!rejects_access(access.substr(records[0].size() + 1u), "missing-access") ||
+    if (!rejects_access(access.substr(rut::test::checked_test_sum<size_t>(records[0].size(), 1u)),
+                        "missing-access") ||
         !rejects_access(access + records[0] + "\n", "extra-access") ||
         !rejects_access(reordered, "reordered-access") ||
         !rejects_record_replacement(
@@ -37295,7 +37606,8 @@ static bool run_root_empty_query_proxy_oracle_self_checks(std::string& error) {
         !rejects_record_replacement(
             0u,
             response_size,
-            "response_size=" + std::to_string(valid[0].wires[0].size() + 1u),
+            "response_size=" +
+                std::to_string(rut::test::checked_test_sum<size_t>(valid[0].wires[0].size(), 1u)),
             "wrong-response-size") ||
         !rejects_record_replacement(4u,
                                     "upstream_addr=\"-\" upstream_status=-",
@@ -37356,7 +37668,8 @@ static bool run_proxy_hide_header_oracle_self_checks(std::string& error) {
         std::string changed = fragments[0];
         const size_t at = changed.find(needle);
         if (at == std::string::npos ||
-            changed.find(needle, at + strlen(needle)) != std::string::npos) {
+            changed.find(needle, rut::test::checked_test_sum<size_t>(at, strlen(needle))) !=
+                std::string::npos) {
             error = "#373 config mutation target was absent or ambiguous";
             return false;
         }
@@ -37383,7 +37696,9 @@ static bool run_proxy_hide_header_oracle_self_checks(std::string& error) {
         error = "#373 config order mutation fixture was malformed";
         return false;
     }
-    reordered.replace(hide_at, hide_line.size() + proxy_line.size(), proxy_line + hide_line);
+    reordered.replace(hide_at,
+                      rut::test::checked_test_sum<size_t>(hide_line.size(), proxy_line.size()),
+                      proxy_line + hide_line);
     std::string reorder_detail;
     if (validate_proxy_hide_header_fragment(
             reordered, kPorts[0], kPorts[1], true, reorder_detail)) {
@@ -37504,7 +37819,9 @@ static bool run_proxy_hide_header_name_self_checks(std::string& error) {
         error = "#600 config order mutation fixture was malformed";
         return false;
     }
-    reordered.replace(hide_at, hide_line.size() + proxy_line.size(), proxy_line + hide_line);
+    reordered.replace(hide_at,
+                      rut::test::checked_test_sum<size_t>(hide_line.size(), proxy_line.size()),
+                      proxy_line + hide_line);
     std::string detail;
     if (validate_proxy_hide_header_fragment(
             reordered, kPorts[0], kPorts[1], true, detail, profile)) {
@@ -37695,7 +38012,7 @@ static bool capture_static_query_proxy_oracle_side(
             requests.back().find("\r\nTE:") != std::string::npos ||
             requests.back().find("\r\nExpect:") != std::string::npos ||
             requests.back().find("\r\nUpgrade:") != std::string::npos || end == std::string::npos ||
-            end + 4u != requests.back().size()) {
+            rut::test::checked_test_sum<size_t>(end, 4u) != requests.back().size()) {
             error = std::string(profile.issue) +
                     " nginx-only oracle request escaped the exact fresh bodyless "
                     "explicit-close H1.1 domain";
@@ -37886,7 +38203,9 @@ static bool capture_static_query_proxy_oracle_side(
                 ? std::vector<char>(profile.normalized_response,
                                     profile.normalized_response + profile.normalized_response_size)
                 : static_query_expected_redirect(
-                      frontend_port, profile.redirect_suffixes[i - profile.forward_count]);
+                      frontend_port,
+                      profile.redirect_suffixes[rut::test::checked_test_difference<size_t>(
+                          i, profile.forward_count)]);
         if (!normalize_date(normalized) || normalized != expected) {
             error = std::string(profile.issue) + " nginx-only oracle vector " +
                     profile.client_targets[i] +
@@ -38143,9 +38462,12 @@ static bool validate_static_query_proxy_generated_source(
         (source.rfind("pre_route ", 0u) == 0u ? 1u : 0u) + count_text(source, "\npre_route ");
     if ((profile.expected_generated_source_size != 0u &&
          (source.size() != profile.expected_generated_source_size ||
-          source.size() + 1u > rut::nginx::RutSource::kCapacity ||
-          rut::nginx::RutSource::kCapacity - source.size() - 1u !=
-              profile.expected_generated_source_headroom)) ||
+          rut::test::checked_test_sum<size_t>(source.size(), 1u) >
+              rut::nginx::RutSource::kCapacity ||
+          rut::test::checked_test_difference<size_t>(
+              rut::test::checked_test_difference<size_t>(rut::nginx::RutSource::kCapacity,
+                                                         source.size()),
+              1u) != profile.expected_generated_source_headroom)) ||
         count_text(source, listener) != 1u || count_text(source, upstream) != 1u ||
         count_text(source, "route \"/api\" {\n") != 1u || route_declarations != 1u ||
         pre_route_declarations != 1u || count_text(source, kStaticQueryCanonicalTraceHook) != 1u ||
@@ -38277,7 +38599,7 @@ static bool capture_generated_static_query_proxy_side(
             requests.back().find("\r\nTE:") != std::string::npos ||
             requests.back().find("\r\nExpect:") != std::string::npos ||
             requests.back().find("\r\nUpgrade:") != std::string::npos || end == std::string::npos ||
-            end + 4u != requests.back().size()) {
+            rut::test::checked_test_sum<size_t>(end, 4u) != requests.back().size()) {
             error = std::string(profile.issue) +
                     " generated request escaped the exact fresh bodyless explicit-close H1.1 "
                     "domain";
@@ -38388,9 +38710,10 @@ static bool capture_generated_static_query_proxy_side(
                     if (inst.op != rut::rir::Opcode::RetForwardBundle) continue;
                     rut::test::add_test_count(forward_returns);
                     if (instruction > 0u &&
-                        rir_block.insts[instruction - 1u].op ==
-                            rut::rir::Opcode::ReqSetTargetTransform &&
-                        rir_block.insts[instruction - 1u].imm.i32_val == 1)
+                        rir_block.insts[rut::test::checked_test_difference<u32>(instruction, 1u)]
+                                .op == rut::rir::Opcode::ReqSetTargetTransform &&
+                        rir_block.insts[rut::test::checked_test_difference<u32>(instruction, 1u)]
+                                .imm.i32_val == 1)
                         transform_precedes_forward = true;
                 }
             }
@@ -38404,7 +38727,8 @@ static bool capture_generated_static_query_proxy_side(
             const uintptr_t address = reinterpret_cast<uintptr_t>(value.ptr);
             return address >= pool && address - pool < program.config.target_transform_bytes_used &&
                    value.len.value() <=
-                       program.config.target_transform_bytes_used - (address - pool);
+                       rut::test::checked_test_difference<size_t>(
+                           program.config.target_transform_bytes_used, (address - pool));
         };
         const auto& owned_transform = program.config.target_transforms[0];
         const bool loaded_listener_exact =
@@ -38423,7 +38747,8 @@ static bool capture_generated_static_query_proxy_side(
             !str_is_owned_by_transform_pool(owned_transform.strip_prefix) ||
             !str_is_owned_by_transform_pool(owned_transform.replace_prefix) ||
             program.config.target_transform_bytes_used !=
-                strlen("/api/") + strlen(profile.configured_uri)) {
+                rut::test::checked_test_sum<size_t>(strlen("/api/"),
+                                                    strlen(profile.configured_uri))) {
             error = std::string(profile.issue) +
                     " public load lost listener, transform-ID-1 linkage or owned transform bytes";
             return false;
@@ -38603,7 +38928,9 @@ static bool capture_generated_static_query_proxy_side(
                       kSuccessResponseNormalized,
                       kSuccessResponseNormalized + sizeof(kSuccessResponseNormalized) - 1u)
                 : static_query_expected_redirect(
-                      frontend_port, profile.redirect_suffixes[i - profile.forward_count]);
+                      frontend_port,
+                      profile.redirect_suffixes[rut::test::checked_test_difference<size_t>(
+                          i, profile.forward_count)]);
         if (!normalize_date(normalized) || normalized != expected) {
             error = std::string(profile.issue) + " generated vector " +
                     std::string(profile.client_targets[i]) +
@@ -39046,8 +39373,8 @@ static bool run_static_query_proxy_differential_self_checks(std::string& error) 
         error = "#339 generated access self-check fixture was malformed";
         return false;
     }
-    const std::string first = access.substr(0u, first_end + 1u);
-    const std::string second = access.substr(first_end + 1u);
+    const std::string first = access.substr(0u, rut::test::checked_test_sum<size_t>(first_end, 1u));
+    const std::string second = access.substr(rut::test::checked_test_sum<size_t>(first_end, 1u));
     const auto rejects_access = [&](const std::string& candidate, const char* name) {
         if (candidate == access) {
             error = std::string("#339 access mutation was identical to canonical: ") + name;
@@ -39069,9 +39396,10 @@ static bool run_static_query_proxy_differential_self_checks(std::string& error) 
             .size();
     const std::string first_sizes = " 361us " + std::to_string(first_downstream_size) + " " +
                                     std::to_string(values[2].wires[0].size()) + " 127.0.0.1";
-    const std::string wrong_response_sizes = " 361us " + std::to_string(first_downstream_size) +
-                                             " " + std::to_string(values[2].wires[0].size() + 1u) +
-                                             " 127.0.0.1";
+    const std::string wrong_response_sizes =
+        " 361us " + std::to_string(first_downstream_size) + " " +
+        std::to_string(rut::test::checked_test_sum<size_t>(values[2].wires[0].size(), 1u)) +
+        " 127.0.0.1";
     if (first_downstream_size == values[2].forward_history[0].size()) {
         error = "#339 self-check no longer distinguishes downstream and rebuilt request sizes";
         return false;
@@ -39206,12 +39534,15 @@ static bool run_zero_suffix_static_query_proxy_differential_self_checks(std::str
     }
     if (!parse_static_query_proxy_rut_access(access, values[2], error, profile)) return false;
     const size_t first_end = access.find('\n');
-    if (first_end == std::string::npos || access.find('\n', first_end + 1u) != access.size() - 1u) {
+    if (first_end == std::string::npos ||
+        access.find('\n', first_end + 1u) !=
+            rut::test::checked_test_difference<size_t>(access.size(), 1u)) {
         error = "#341 generated access self-check fixture was not exactly two records";
         return false;
     }
-    const std::string records[2] = {access.substr(0u, first_end + 1u),
-                                    access.substr(first_end + 1u)};
+    const std::string records[2] = {
+        access.substr(0u, rut::test::checked_test_sum<size_t>(first_end, 1u)),
+        access.substr(rut::test::checked_test_sum<size_t>(first_end, 1u))};
     const auto rejects_access = [&](const std::string& candidate, const char* name) {
         if (candidate == access) {
             error = std::string("#341 access mutation was identical to canonical: ") + name;
@@ -39233,9 +39564,10 @@ static bool run_zero_suffix_static_query_proxy_differential_self_checks(std::str
         static_query_proxy_request(profile.client_targets[0], profile).size();
     const std::string first_sizes = " 361us " + std::to_string(first_downstream_size) + " " +
                                     std::to_string(values[2].wires[0].size()) + " 127.0.0.1";
-    const std::string wrong_response_sizes = " 361us " + std::to_string(first_downstream_size) +
-                                             " " + std::to_string(values[2].wires[0].size() + 1u) +
-                                             " 127.0.0.1";
+    const std::string wrong_response_sizes =
+        " 361us " + std::to_string(first_downstream_size) + " " +
+        std::to_string(rut::test::checked_test_sum<size_t>(values[2].wires[0].size(), 1u)) +
+        " 127.0.0.1";
     if (first_downstream_size == values[2].forward_history[0].size()) {
         error = "#341 self-check no longer distinguishes downstream and rebuilt request sizes";
         return false;
@@ -39292,7 +39624,10 @@ static bool run_empty_query_proxy_differential_self_checks(std::string& error) {
     std::string canonical[2];
     if (!lower(8080u, 9000u, true, canonical[0]) || !lower(8080u, 9000u, false, canonical[1]) ||
         canonical[0] != canonical[1] || canonical[0].size() != 3306u ||
-        rut::nginx::RutSource::kCapacity - canonical[0].size() - 1u != 9580u ||
+        rut::test::checked_test_difference<size_t>(
+            rut::test::checked_test_difference<size_t>(rut::nginx::RutSource::kCapacity,
+                                                       canonical[0].size()),
+            1u) != 9580u ||
         !validate_static_query_proxy_generated_source(canonical[0], 8080u, 9000u, error, profile) ||
         !validate_static_query_proxy_generated_source(canonical[1], 8080u, 9000u, error, profile)) {
         if (error.empty())
@@ -39411,7 +39746,8 @@ static bool run_empty_query_proxy_differential_self_checks(std::string& error) {
             }
             std::string candidate = records[0];
             candidate.replace(offset, from.size(), to);
-            candidate += "\n" + access.substr(records[0].size() + 1u);
+            candidate +=
+                "\n" + access.substr(rut::test::checked_test_sum<size_t>(records[0].size(), 1u));
             return rejects_access(candidate, name);
         };
     const size_t first_downstream_size =
@@ -39421,11 +39757,14 @@ static bool run_empty_query_proxy_differential_self_checks(std::string& error) {
         error = "#360 self-check no longer distinguishes downstream and rebuilt request sizes";
         return false;
     }
-    if (!rejects_access(access.substr(records[0].size() + 1u), "missing-record") ||
+    if (!rejects_access(access.substr(rut::test::checked_test_sum<size_t>(records[0].size(), 1u)),
+                        "missing-record") ||
         !rejects_access(access + records[0] + "\n", "extra-record") ||
-        !rejects_access(records[1] + "\n" + records[0] + "\n" +
-                            access.substr(records[0].size() + records[1].size() + 2u),
-                        "reordered-records") ||
+        !rejects_access(
+            records[1] + "\n" + records[0] + "\n" +
+                access.substr(rut::test::checked_test_sum<size_t>(
+                    rut::test::checked_test_sum<size_t>(records[0].size(), records[1].size()), 2u)),
+            "reordered-records") ||
         !rejects_first_record_mutation(
             "GET /api/ 200 ", "GET /api/ 0200 ", "noncanonical-status-spelling") ||
         !rejects_first_record_mutation(
@@ -39484,7 +39823,10 @@ static bool run_root_empty_query_proxy_differential_self_checks(std::string& err
     std::string canonical[2];
     if (!lower(8080u, 9000u, true, canonical[0]) || !lower(8080u, 9000u, false, canonical[1]) ||
         canonical[0] != canonical[1] || canonical[0].size() != 3312u ||
-        rut::nginx::RutSource::kCapacity - canonical[0].size() - 1u != 9574u ||
+        rut::test::checked_test_difference<size_t>(
+            rut::test::checked_test_difference<size_t>(rut::nginx::RutSource::kCapacity,
+                                                       canonical[0].size()),
+            1u) != 9574u ||
         !validate_static_query_proxy_generated_source(canonical[0], 8080u, 9000u, error, profile) ||
         !validate_static_query_proxy_generated_source(canonical[1], 8080u, 9000u, error, profile)) {
         if (error.empty()) error = "#372 canonical source lost exact 3312/9574 evidence";
@@ -39528,9 +39870,14 @@ static bool run_root_empty_query_proxy_differential_self_checks(std::string& err
                     return false;
                 }
                 if (to.size() > from.size())
-                    candidate.erase(padding_offset, to.size() - from.size());
+                    candidate.erase(
+                        padding_offset,
+                        rut::test::checked_test_difference<size_t>(to.size(), from.size()));
                 else
-                    candidate.insert(padding_offset, from.size() - to.size(), ' ');
+                    candidate.insert(
+                        padding_offset,
+                        rut::test::checked_test_difference<size_t>(from.size(), to.size()),
+                        ' ');
                 if (candidate.size() != sources[0].size()) {
                     error = "#372 source mutation did not preserve canonical length";
                     return false;
@@ -39711,18 +40058,19 @@ static bool run_converter_static_query_proxy_uri_differential(
         const size_t port = paired_port_index(side);
         const std::string identity = std::string(rut_path) + " " + temps[side].source +
                                      " listen:" + std::to_string(generated_ports[port]);
-        if (!capture_generated_static_query_proxy_side(generated_ports[port],
-                                                       generated_ports[fixture_position(port)],
-                                                       temps[side],
-                                                       identity,
-                                                       side == 0u,
-                                                       rut_path,
-                                                       observations[fixture_position(side, 2u)],
-                                                       generated_sources[side],
-                                                       error,
-                                                       &reservations.fds[port],
-                                                       &reservations.fds[port + 1u],
-                                                       profile))
+        if (!capture_generated_static_query_proxy_side(
+                generated_ports[port],
+                generated_ports[fixture_position(port)],
+                temps[side],
+                identity,
+                side == 0u,
+                rut_path,
+                observations[fixture_position(side, 2u)],
+                generated_sources[side],
+                error,
+                &reservations.fds[port],
+                &reservations.fds[rut::test::checked_test_sum<size_t>(port, 1u)],
+                profile))
             return false;
     }
     return validate_static_query_proxy_four_way(observations, generated_sources, error, profile);
@@ -40179,8 +40527,9 @@ static bool run_wildcard_listen_oracle_self_checks(std::string& error) {
         valid[i].access_path = valid[i].temp_path + "/access.log";
         valid[i].process_identity = "nginx-342-" + std::to_string(i);
         valid[i].access_scope = "rut-nginx-342-wildcard-listen-" + valid[i].order + "-123";
-        valid[i].frontend_port = kPorts[i * 2u];
-        valid[i].backend_port = kPorts[i * 2u + 1u];
+        valid[i].frontend_port = kPorts[rut::test::checked_test_product<size_t>(i, 2u)];
+        valid[i].backend_port = kPorts[rut::test::checked_test_sum<size_t>(
+            rut::test::checked_test_product<size_t>(i, 2u), 1u)];
         valid[i].wire = observed_wire();
         const std::string upstream = wildcard_listen_expected_upstream(valid[i].backend_port);
         valid[i].forward_history.emplace_back(upstream.begin(), upstream.end());
@@ -40539,9 +40888,10 @@ static bool count_exact_loopback_access_records(const std::string& path,
     for (size_t start = 0u;;) {
         const size_t end = contents.find('\n', start);
         if (end == std::string::npos) break;
-        const std::string line = contents.substr(start, end - start);
+        const std::string line =
+            contents.substr(start, rut::test::checked_test_difference<size_t>(end, start));
         if (line.find(scope) != std::string::npos) count++;
-        start = end + 1u;
+        start = rut::test::checked_test_sum<size_t>(end, 1u);
     }
     return true;
 }
@@ -40809,8 +41159,9 @@ static bool run_exact_loopback_listen_oracle_self_checks(std::string& error) {
         value.client_host = kExactLoopbackListenOracleProfile.client_host;
         value.listen_address = "127.0.0.1";
         value.negative_address = "127.0.0.2";
-        value.frontend_port = kPorts[i * 2u];
-        value.backend_port = kPorts[i * 2u + 1u];
+        value.frontend_port = kPorts[rut::test::checked_test_product<size_t>(i, 2u)];
+        value.backend_port = kPorts[rut::test::checked_test_sum<size_t>(
+            rut::test::checked_test_product<size_t>(i, 2u), 1u)];
         value.negative_port = value.frontend_port;
         value.wire = observed_wire();
         const std::string upstream = wildcard_listen_expected_upstream(value.backend_port);
@@ -41309,8 +41660,14 @@ struct ExactLoopbackReservations {
     bool reserve_side(size_t base, u16& frontend, u16& backend) {
         u16 negative = 0u;
         return bind_address(base, 0x7f000001u, 0u, frontend) &&
-               bind_address(base + 1u, 0x7f000002u, frontend, negative) && negative == frontend &&
-               bind_address(base + 2u, 0x7f000001u, 0u, backend) && backend != frontend;
+               bind_address(rut::test::checked_test_sum<size_t>(base, 1u),
+                            0x7f000002u,
+                            frontend,
+                            negative) &&
+               negative == frontend &&
+               bind_address(
+                   rut::test::checked_test_sum<size_t>(base, 2u), 0x7f000001u, 0u, backend) &&
+               backend != frontend;
     }
 };
 
@@ -41925,7 +42282,9 @@ static bool run_exact_loopback_return204_oracle_self_checks(std::string& error) 
         {"order", fallback_access + local_access},
         {"missing", local_access},
         {"duplicate", local_access + fallback_access + fallback_access},
-        {"incomplete", valid_access.substr(0u, valid_access.size() - 1u)},
+        {"incomplete",
+         valid_access.substr(0u,
+                             rut::test::checked_test_difference<size_t>(valid_access.size(), 1u))},
         {"local-status",
          replace_unique(valid_access, " status=204 ", " status=200 ", "access-local-status")},
         {"local-request-size",
@@ -41966,8 +42325,9 @@ static bool run_exact_loopback_return204_oracle_self_checks(std::string& error) 
         value.access_path = value.temp_path + "/access.log";
         value.process_identity = "nginx-348-" + std::to_string(i);
         value.access_scope = "rut-nginx-348-" + value.order + "-123";
-        value.frontend_port = kPorts[i * 2u];
-        value.backend_port = kPorts[i * 2u + 1u];
+        value.frontend_port = kPorts[rut::test::checked_test_product<size_t>(i, 2u)];
+        value.backend_port = kPorts[rut::test::checked_test_sum<size_t>(
+            rut::test::checked_test_product<size_t>(i, 2u), 1u)];
         value.negative_port = value.frontend_port;
         value.config = make_exact_loopback_return204_config(value.frontend_port,
                                                             value.backend_port,
@@ -42111,7 +42471,7 @@ static bool capture_pinned_exact_loopback_action_side(
             text.find("\r\nTE:") != std::string::npos ||
             text.find("\r\nExpect:") != std::string::npos ||
             text.find("\r\nUpgrade:") != std::string::npos || end == std::string::npos ||
-            end + 4u != text.size()) {
+            rut::test::checked_test_sum<size_t>(end, 4u) != text.size()) {
             error = std::string(profile.issue) +
                     " request escaped the fresh bodyless origin-form explicit-close H1.1 GET "
                     "domain";
@@ -42505,7 +42865,8 @@ static bool validate_exact_loopback_bodyful_observation(
             observation.local_wire, kExactLocalCloseResponseNormalized, detail) ||
         observation.local_wire.size() != sizeof(kExactLocalCloseResponseNormalized) - 1u ||
         local_header_end == 0u ||
-        local_header_end + strlen("successor-static") != observation.local_wire.size()) {
+        rut::test::checked_test_sum<size_t>(local_header_end, strlen("successor-static")) !=
+            observation.local_wire.size()) {
         error =
             "#349 local bodyful response was not the exact 200/CL16/body/close/EOF wire: " + detail;
         return false;
@@ -42751,7 +43112,9 @@ static bool run_exact_loopback_bodyful_oracle_self_checks(std::string& error) {
         {"order", fallback_access + "\n" + local_access + "\n"},
         {"missing", local_access + "\n"},
         {"duplicate", valid_access + fallback_access + "\n"},
-        {"incomplete", valid_access.substr(0u, valid_access.size() - 1u)},
+        {"incomplete",
+         valid_access.substr(0u,
+                             rut::test::checked_test_difference<size_t>(valid_access.size(), 1u))},
         {"local-status",
          replace_unique(valid_access,
                         "raw=\"GET /static HTTP/1.1\" status=200 request_size=",
@@ -42803,8 +43166,9 @@ static bool run_exact_loopback_bodyful_oracle_self_checks(std::string& error) {
         value.access_path = value.temp_path + "/access.log";
         value.process_identity = "nginx-349-" + std::to_string(i);
         value.access_scope = "rut-nginx-349-" + value.order + "-123";
-        value.frontend_port = kPorts[i * 2u];
-        value.backend_port = kPorts[i * 2u + 1u];
+        value.frontend_port = kPorts[rut::test::checked_test_product<size_t>(i, 2u)];
+        value.backend_port = kPorts[rut::test::checked_test_sum<size_t>(
+            rut::test::checked_test_product<size_t>(i, 2u), 1u)];
         value.negative_port = value.frontend_port;
         value.config = make_exact_loopback_pinned_config(value.frontend_port,
                                                          value.backend_port,
@@ -43582,7 +43946,8 @@ static bool run_exact_loopback_fixed_redirect_oracle_self_checks(std::string& er
         {"redirect-response-size",
          0u,
          " response_size=" + std::to_string(profile->response_size) + " ",
-         " response_size=" + std::to_string(profile->response_size + 1u) + " "},
+         " response_size=" +
+             std::to_string(rut::test::checked_test_sum<u32>(profile->response_size, 1u)) + " "},
         {"redirect-host",
          1u,
          "host=\"alternate-redirect-source.example\"",
@@ -43740,7 +44105,7 @@ static bool capture_pinned_exact_loopback_fixed_redirect_side(
             request.find("\r\nTE:") != std::string::npos ||
             request.find("\r\nExpect:") != std::string::npos ||
             request.find("\r\nUpgrade:") != std::string::npos || end == std::string::npos ||
-            end + 4u != request.size()) {
+            rut::test::checked_test_sum<size_t>(end, 4u) != request.size()) {
             error = std::string(
                         "#350 request escaped the fresh bodyless explicit-close H1.1 "
                         "GET domain: ") +
@@ -44432,8 +44797,9 @@ static bool validate_exact_loopback_fixed_redirect_four_way(
     }
     u16 ports[8]{};
     for (size_t i = 0u; i < 4u; i++) {
-        ports[i * 2u] = observations[i].frontend_port;
-        ports[i * 2u + 1u] = observations[i].backend_port;
+        ports[rut::test::checked_test_product<size_t>(i, 2u)] = observations[i].frontend_port;
+        ports[rut::test::checked_test_sum<size_t>(rut::test::checked_test_product<size_t>(i, 2u),
+                                                  1u)] = observations[i].backend_port;
     }
     for (size_t i = 0u; i < std::size(ports); i++) {
         for (size_t j = fixture_position(i); j < std::size(ports); j++) {
@@ -44578,12 +44944,14 @@ static bool capture_generated_exact_loopback_fixed_redirect_side(
         const size_t status_start = borrowed_fragment.find(status_lexeme, return_start);
         const size_t target_start =
             borrowed_fragment.find("http://redirect.example/new", return_start);
-        const size_t authority_start = target_start == std::string::npos
-                                           ? std::string::npos
-                                           : target_start + strlen("http://");
-        const size_t target_path = authority_start == std::string::npos
-                                       ? std::string::npos
-                                       : authority_start + strlen("redirect.example");
+        const size_t authority_start =
+            target_start == std::string::npos
+                ? std::string::npos
+                : rut::test::checked_test_sum<size_t>(target_start, strlen("http://"));
+        const size_t target_path =
+            authority_start == std::string::npos
+                ? std::string::npos
+                : rut::test::checked_test_sum<size_t>(authority_start, strlen("redirect.example"));
         const uintptr_t source_base = reinterpret_cast<uintptr_t>(borrowed_fragment.data());
         const auto col_of = [&](size_t offset) {
             const size_t line_start =
@@ -44613,10 +44981,12 @@ static bool capture_generated_exact_loopback_fixed_redirect_side(
             !server.listen.value.eq({listen_value.data(), static_cast<u32>(listen_value.size())}) ||
             !same_source(server.listen.value, server.listen.value_span) ||
             server.listen.span.start != listen_start ||
-            server.listen.span.end != listen_start + listen_directive.size() ||
+            server.listen.span.end !=
+                rut::test::checked_test_sum<size_t>(listen_start, listen_directive.size()) ||
             server.listen.span.line != 2u || server.listen.span.col != 3u ||
             server.listen.value_span.start != listen_value_start ||
-            server.listen.value_span.end != listen_value_start + listen_value.size() ||
+            server.listen.value_span.end !=
+                rut::test::checked_test_sum<size_t>(listen_value_start, listen_value.size()) ||
             server.listen.value_span.line != 2u || server.listen.value_span.col != 10u ||
             !server.location.path.eq(rut::lit_str("/")) ||
             !same_source(server.location.path, server.location.path_span) ||
@@ -44628,7 +44998,8 @@ static bool capture_generated_exact_loopback_fixed_redirect_side(
             server.location.span.end != root_close + 1u || server.location.span.line != root_line ||
             server.location.span.col != 3u ||
             server.location.proxy_pass.span.start != proxy_start ||
-            server.location.proxy_pass.span.end != proxy_start + proxy_directive.size() ||
+            server.location.proxy_pass.span.end !=
+                rut::test::checked_test_sum<size_t>(proxy_start, proxy_directive.size()) ||
             server.location.proxy_pass.span.line != root_line ||
             server.location.proxy_pass.span.col != col_of(proxy_start) ||
             server.location.proxy_pass.address[0] != 127u ||
@@ -44663,7 +45034,8 @@ static bool capture_generated_exact_loopback_fixed_redirect_side(
             !same_source(response.path, response.path_span) ||
             response.path_span.start != target_path || response.path_span.end != target_path + 4u ||
             response.span.start != return_start ||
-            response.span.end != return_start + return_directive.size() ||
+            response.span.end !=
+                rut::test::checked_test_sum<size_t>(return_start, return_directive.size()) ||
             response.span.line != exact_line || response.span.col != col_of(return_start) ||
             server.exact_local_return.present || server.exact_no_content_return.present ||
             server.pre_route_trace.profile !=
@@ -44762,7 +45134,9 @@ static bool capture_generated_exact_loopback_fixed_redirect_side(
             error = "#350 public load lost owned listener/linked redirect/root/upstream state";
             return false;
         }
-        const auto& policy = program.config.redirect_policies[redirect_policy_id - 1u];
+        const auto& policy =
+            program.config
+                .redirect_policies[rut::test::checked_test_difference<u32>(redirect_policy_id, 1u)];
         if (!program.config.redirect_policy_strings_are_owned(policy) ||
             policy.scheme != rut::RedirectPolicyScheme::Http ||
             policy.authority != rut::RedirectPolicyAuthority::Static ||
@@ -45266,10 +45640,12 @@ static bool run_exact_loopback_fixed_redirect_four_way_self_checks(std::string& 
                         0u,
                         " 1us 71 " + response_size + " ",
                         " 1us 70 " + response_size + " ") ||
-        !access_rejects("redirect-response",
-                        0u,
-                        " " + response_size + " 127.0.0.1 ",
-                        " " + std::to_string(profile->response_size + 1u) + " 127.0.0.1 ") ||
+        !access_rejects(
+            "redirect-response",
+            0u,
+            " " + response_size + " 127.0.0.1 ",
+            " " + std::to_string(rut::test::checked_test_sum<u32>(profile->response_size, 1u)) +
+                " 127.0.0.1 ") ||
         !access_rejects("redirect-client", 0u, " 127.0.0.1 s=0", " 127.0.0.2 s=0") ||
         !access_rejects("redirect-outcome", 0u, " s=0", " s=1") ||
         !access_rejects("forward-target", 3u, " GET /old/ 200 ", " GET /new/ 200 ") ||
@@ -45413,7 +45789,8 @@ static bool run_exact_loopback_fixed_redirect_four_way_self_checks(std::string& 
         return false;
     }
     const std::string harmless = sources[0] + "\n";
-    if (harmless.size() != sources[0].size() + 1u || harmless == sources[0] ||
+    if (harmless.size() != rut::test::checked_test_sum<size_t>(sources[0].size(), 1u) ||
+        harmless == sources[0] ||
         !validate_exact_loopback_fixed_redirect_generated_source_structure(
             harmless, kPorts[4], kPorts[5], detail, redirect_status)) {
         error = "#350 harmless length witness failed structural validation: " + detail;
@@ -45481,7 +45858,7 @@ static bool run_converter_exact_loopback_fixed_redirect_differential(
         return false;
     }
     for (size_t side = 0u; side < 2u; side++) {
-        const size_t base = side * 3u;
+        const size_t base = rut::test::checked_test_product<size_t>(side, 3u);
         const size_t port = paired_port_index(side);
         const std::string identity = std::string(rut_path) + " " + temps[side].source +
                                      " listen:" + std::to_string(generated_ports[port]);
@@ -45496,8 +45873,8 @@ static bool run_converter_exact_loopback_fixed_redirect_differential(
                 generated_sources[side],
                 error,
                 &reservations.fds[base],
-                &reservations.fds[base + 1u],
-                &reservations.fds[base + 2u],
+                &reservations.fds[rut::test::checked_test_sum<size_t>(base, 1u)],
+                &reservations.fds[rut::test::checked_test_sum<size_t>(base, 2u)],
                 redirect_status))
             return false;
     }
@@ -45647,8 +46024,9 @@ static bool validate_exact_loopback_prefix_root_structure(
             error = std::string(profile.issue) + " config structure contained an unterminated line";
             return false;
         }
-        const std::string line = config.substr(begin, end - begin);
-        begin = end + 1u;
+        const std::string line =
+            config.substr(begin, rut::test::checked_test_difference<size_t>(end, begin));
+        begin = rut::test::checked_test_sum<size_t>(end, 1u);
         if (line == "    # harmless format witness") continue;
         if (expected_index >= expected_lines.size() || line != expected_lines[expected_index]) {
             error = std::string(profile.issue) +
@@ -47212,7 +47590,7 @@ static bool capture_pinned_exact_loopback_prefix_root_side(
             request.find("\r\nTE:") != std::string::npos ||
             request.find("\r\nExpect:") != std::string::npos ||
             request.find("\r\nUpgrade:") != std::string::npos || end == std::string::npos ||
-            end + 4u != request.size()) {
+            rut::test::checked_test_sum<size_t>(end, 4u) != request.size()) {
             error = std::string(profile.issue) +
                     std::string(
                         " request escaped the fresh bodyless explicit-close H1.1 "
@@ -47621,7 +47999,11 @@ static u32 exact_loopback_prefix_expected_source_size(
         }
         return result;
     };
-    return profile.canonical_8080_9000_size - 8u + digits(frontend_port) + digits(backend_port);
+    return rut::test::checked_test_sum<u32>(
+        rut::test::checked_test_sum<u32>(
+            rut::test::checked_test_difference<u32>(profile.canonical_8080_9000_size, 8u),
+            digits(frontend_port)),
+        digits(backend_port));
 }
 
 static bool validate_exact_loopback_prefix_root_generated_source(
@@ -47638,7 +48020,8 @@ static bool validate_exact_loopback_prefix_root_generated_source(
         return (source.rfind(prefix, 0u) == 0u ? 1u : 0u) + count_text(source, "\n" + prefix);
     };
     const std::string location(profile.semantics->location);
-    const std::string route = location.substr(0u, location.size() - 1u);
+    const std::string route =
+        location.substr(0u, rut::test::checked_test_difference<size_t>(location.size(), 1u));
     const std::string route_decl = "route \"" + route + "\" {\n";
     const std::string redirect_if = "if req.method == GET && req.pathOnly == \"" + route + "\" {";
     const std::string redirect_target = "target_path: \"" + location + "\"";
@@ -47665,11 +48048,16 @@ static bool validate_exact_loopback_prefix_root_generated_source(
                                   const char* expected) {
         const size_t begin = candidate.find(begin_marker);
         if (begin == std::string::npos ||
-            candidate.find(begin_marker, begin + strlen(begin_marker)) != std::string::npos)
+            candidate.find(begin_marker,
+                           rut::test::checked_test_sum<size_t>(begin, strlen(begin_marker))) !=
+                std::string::npos)
             return false;
-        const size_t end = candidate.find(end_marker, begin + strlen(begin_marker));
-        return end != std::string::npos && strlen(expected) == end - begin &&
-               candidate.compare(begin, end - begin, expected) == 0;
+        const size_t end = candidate.find(
+            end_marker, rut::test::checked_test_sum<size_t>(begin, strlen(begin_marker)));
+        return end != std::string::npos &&
+               strlen(expected) == rut::test::checked_test_difference<size_t>(end, begin) &&
+               candidate.compare(
+                   begin, rut::test::checked_test_difference<size_t>(end, begin), expected) == 0;
     };
     const auto request_policy_is_canonical = [&](const std::string& candidate) {
         // This one admitted source object maps to RequestPolicyId::Http11FixedStrip: preserve
@@ -47964,8 +48352,9 @@ static bool validate_exact_loopback_prefix_root_four_way(
     }
     u16 ports[8]{};
     for (size_t i = 0u; i < 4u; i++) {
-        ports[i * 2u] = observations[i].frontend_port;
-        ports[i * 2u + 1u] = observations[i].backend_port;
+        ports[rut::test::checked_test_product<size_t>(i, 2u)] = observations[i].frontend_port;
+        ports[rut::test::checked_test_sum<size_t>(rut::test::checked_test_product<size_t>(i, 2u),
+                                                  1u)] = observations[i].backend_port;
     }
     for (size_t i = 0u; i < std::size(ports); i++) {
         for (size_t j = fixture_position(i); j < std::size(ports); j++) {
@@ -48095,7 +48484,8 @@ static bool capture_generated_exact_loopback_prefix_root_side(
         const size_t target_offset = borrowed_fragment.find("http://127.0.0.1:", proxy_offset);
         const size_t uri_offset =
             profile.uses_target_transform
-                ? borrowed_fragment.find('/', target_offset + strlen("http://"))
+                ? borrowed_fragment.find(
+                      '/', rut::test::checked_test_sum<size_t>(target_offset, strlen("http://")))
                 : std::string::npos;
         const uintptr_t base = reinterpret_cast<uintptr_t>(borrowed_fragment.data());
         const auto owned_borrow = [&](rut::Str text, rut::Span span) {
@@ -48127,7 +48517,8 @@ static bool capture_generated_exact_loopback_prefix_root_side(
             server.listen.value_span.start != listener_offset ||
             server.listen.value_span.line != listener_line || server.listen.value_span.col != 10u ||
             server.listen.span.start != listener_directive_offset ||
-            server.listen.span.end != listener_directive_offset + listener_directive.size() ||
+            server.listen.span.end != rut::test::checked_test_sum<size_t>(
+                                          listener_directive_offset, listener_directive.size()) ||
             server.listen.span.line != listener_line || server.listen.span.col != 3u ||
             !owned_borrow(server.location.path, server.location.path_span) ||
             !server.location.path.eq({profile.semantics->location,
@@ -48138,12 +48529,14 @@ static bool capture_generated_exact_loopback_prefix_root_side(
             server.location.span.end != location_close + 1u ||
             server.location.span.line != location_line || server.location.span.col != 3u ||
             proxy.span.start != proxy_offset ||
-            proxy.span.end != proxy_offset + proxy_directive.size() ||
+            proxy.span.end !=
+                rut::test::checked_test_sum<size_t>(proxy_offset, proxy_directive.size()) ||
             proxy.span.line != proxy_line || proxy.span.col != 5u ||
             (profile.uses_target_transform &&
              (!proxy.has_uri || !owned_borrow(proxy.uri, proxy.uri_span) ||
               proxy.uri_span.start != uri_offset ||
-              proxy.uri_span.end != uri_offset + strlen(profile.semantics->proxy_uri) ||
+              proxy.uri_span.end != rut::test::checked_test_sum<size_t>(
+                                        uri_offset, strlen(profile.semantics->proxy_uri)) ||
               !proxy.uri.eq({profile.semantics->proxy_uri,
                              static_cast<u32>(strlen(profile.semantics->proxy_uri))}) ||
               proxy.uri_span.line != proxy_line || proxy.uri_span.col != col_of(uri_offset))) ||
@@ -48332,7 +48725,9 @@ static bool capture_generated_exact_loopback_prefix_root_side(
                                     " public RIR forward lost its target-transform predecessor";
                             return false;
                         }
-                        const auto& transform = rir_block.insts[instruction - 1u];
+                        const auto& transform =
+                            rir_block
+                                .insts[rut::test::checked_test_difference<u32>(instruction, 1u)];
                         if (transform.op != rut::rir::Opcode::ReqSetTargetTransform ||
                             transform.imm.i32_val <= 0) {
                             error = std::string(profile.issue) +
@@ -48348,10 +48743,12 @@ static bool capture_generated_exact_loopback_prefix_root_side(
             program.listener.ipv4_host != 0x7f000001u || program.listener.port != frontend_port ||
             program.config.upstream_count != 1u || program.config.route_count != 1u ||
             program.config.routes[0].method != rut::kRouteMethodAny ||
-            program.config.routes[0].path_len != strlen(profile.semantics->location) - 1u ||
+            program.config.routes[0].path_len != rut::test::checked_test_difference<size_t>(
+                                                     strlen(profile.semantics->location), 1u) ||
             memcmp(program.config.routes[0].path,
                    profile.semantics->location,
-                   strlen(profile.semantics->location) - 1u) != 0 ||
+                   rut::test::checked_test_difference<size_t>(strlen(profile.semantics->location),
+                                                              1u)) != 0 ||
             program.config.routes[0].action != rut::RouteAction::JitHandler ||
             program.config.routes[0].needs_req_body ||
             program.rir.module.target_transform_count !=
@@ -48377,7 +48774,8 @@ static bool capture_generated_exact_loopback_prefix_root_side(
             const uintptr_t begin = reinterpret_cast<uintptr_t>(pool);
             const uintptr_t address = reinterpret_cast<uintptr_t>(value.ptr);
             return address >= begin && address - begin < used &&
-                   value.len.value() <= used - (address - begin);
+                   value.len.value() <=
+                       rut::test::checked_test_difference<size_t>(used, (address - begin));
         };
         const auto forward_policies_are_owned_and_canonical = [&]() {
             if (request_policy_id != static_cast<u16>(rut::RequestPolicyId::Http11FixedStrip) ||
@@ -48387,14 +48785,18 @@ static bool capture_generated_exact_loopback_prefix_root_side(
                 program.config.response_policy_count != 1u ||
                 program.config.failure_policy_count != 1u)
                 return false;
-            const auto& bundle = program.config.policy_bundles[bundle_id - 1u];
+            const auto& bundle =
+                program.config
+                    .policy_bundles[rut::test::checked_test_difference<u32>(bundle_id, 1u)];
             if (!program.config.response_policy_id_is_valid(bundle.response_policy_id) ||
                 !program.config.failure_policy_id_is_valid(bundle.failure_policy_id) ||
                 bundle.timeout_failure_policy_id != 0u ||
                 bundle.response_read_timeout_seconds != 0u ||
                 bundle.response_buffering != rut::ForwardResponseBufferingMode::None)
                 return false;
-            const auto& response = program.config.response_policies[bundle.response_policy_id - 1u];
+            const auto& response =
+                program.config.response_policies[rut::test::checked_test_difference<u32>(
+                    bundle.response_policy_id, 1u)];
             if (response.version != rut::ResponsePolicyVersion::Http11 ||
                 response.framing != rut::ResponsePolicyFraming::ContentLength ||
                 response.connection != rut::ResponsePolicyConnection::Request ||
@@ -48414,7 +48816,9 @@ static bool capture_generated_exact_loopback_prefix_root_side(
                                      program.config.response_policy_bytes_used))
                     return false;
             }
-            const auto& failure = program.config.failure_policies[bundle.failure_policy_id - 1u];
+            const auto& failure =
+                program.config.failure_policies[rut::test::checked_test_difference<u32>(
+                    bundle.failure_policy_id, 1u)];
             static constexpr char kFailureBody[] =
                 "<html>\r\n<head><title>502 Bad Gateway</title></head>\r\n"
                 "<body>\r\n<center><h1>502 Bad Gateway</h1></center>\r\n"
@@ -48439,7 +48843,9 @@ static bool capture_generated_exact_loopback_prefix_root_side(
             return true;
         };
         const auto owned_program_state_is_canonical = [&]() {
-            const auto& redirect = program.config.redirect_policies[redirect_id - 1u];
+            const auto& redirect =
+                program.config
+                    .redirect_policies[rut::test::checked_test_difference<u32>(redirect_id, 1u)];
             if (!program.config.redirect_policy_strings_are_owned(redirect) ||
                 redirect.authority != rut::RedirectPolicyAuthority::RequestHost ||
                 redirect.port != rut::RedirectPolicyPort::ActualListener ||
@@ -48451,7 +48857,9 @@ static bool capture_generated_exact_loopback_prefix_root_side(
             if (!profile.uses_target_transform)
                 return program.config.target_transform_count == 0u &&
                        program.config.target_transform_bytes_used == 0u;
-            const auto& transform = program.config.target_transforms[transform_id - 1u];
+            const auto& transform =
+                program.config
+                    .target_transforms[rut::test::checked_test_difference<u32>(transform_id, 1u)];
             return transform.strip_prefix.eq(
                        {profile.semantics->location,
                         static_cast<u32>(strlen(profile.semantics->location))}) &&
@@ -48857,7 +49265,8 @@ static bool run_exact_loopback_prefix_root_four_way_self_checks(
         return false;
     };
     const std::string location(profile.semantics->location);
-    const std::string route = location.substr(0u, location.size() - 1u);
+    const std::string route =
+        location.substr(0u, rut::test::checked_test_difference<size_t>(location.size(), 1u));
     const std::string alternate_route = route == "/service" ? "/servicf" : "/app";
     const std::string alternate_location = alternate_route + "/";
     const std::string replacement(profile.semantics->proxy_uri);
@@ -49255,13 +49664,13 @@ static bool run_converter_exact_loopback_prefix_root_differential(
         return false;
     }
     for (size_t side = 0u; side < 2u; side++) {
-        const size_t base = side * 3u;
+        const size_t base = rut::test::checked_test_product<size_t>(side, 3u);
         const size_t port = paired_port_index(side);
         const std::string identity = std::string(rut_path) + " " + temps[side].source +
                                      " listen:" + std::to_string(ports[port]);
         if (!capture_generated_exact_loopback_prefix_root_side(
                 ports[port],
-                ports[port + 1u],
+                ports[rut::test::checked_test_sum<size_t>(port, 1u)],
                 temps[side],
                 identity,
                 side == 0u,
@@ -49270,8 +49679,8 @@ static bool run_converter_exact_loopback_prefix_root_differential(
                 generated_sources[side],
                 error,
                 &reservations.fds[base],
-                &reservations.fds[base + 1u],
-                &reservations.fds[base + 2u],
+                &reservations.fds[rut::test::checked_test_sum<size_t>(base, 1u)],
+                &reservations.fds[rut::test::checked_test_sum<size_t>(base, 2u)],
                 profile))
             return false;
     }
@@ -49362,7 +49771,8 @@ static bool run_exact_max_proxy_prefix_self_checks(
             max_proxy_expected_source_size(65535u, 65535u, profile) ||
         maximum_ipv4_lowered.value().len != profile.maximum_exact_size ||
         profile.maximum_exact_size >= rut::nginx::RutSource::kCapacity ||
-        rut::nginx::RutSource::kCapacity - profile.maximum_exact_size !=
+        rut::test::checked_test_difference<size_t>(rut::nginx::RutSource::kCapacity,
+                                                   profile.maximum_exact_size) !=
             (profile.uses_target_transform ? 9336u : 9492u) ||
         maximum_ipv4_lowered.value().data[maximum_ipv4_lowered.value().len] != '\0') {
         error = std::string(profile.issue) +
@@ -49415,9 +49825,11 @@ static bool run_exact_max_proxy_prefix_self_checks(
     if (!validate_max_proxy_prefix_pair(values, source, kPorts, error, true, profile)) return false;
 
     const std::string route = max_proxy_route_key();
-    const std::string changed_route = route.substr(0u, route.size() - 1u) + "S";
+    const std::string changed_route =
+        route.substr(0u, rut::test::checked_test_difference<size_t>(route.size(), 1u)) + "S";
     const std::string prefix = max_proxy_prefix();
-    const std::string changed_prefix = prefix.substr(0u, prefix.size() - 2u) + "S/";
+    const std::string changed_prefix =
+        prefix.substr(0u, rut::test::checked_test_difference<size_t>(prefix.size(), 2u)) + "S/";
     std::vector<std::pair<const char*, std::string>> source_mutations = {
         {"listener-identity",
          replace_unique(source, "127.0.0.1:56362", "127.0.0.2:56362", "wrong-address")},
@@ -49609,13 +50021,16 @@ static bool run_exact_max_proxy_prefix_self_checks(
     }
     if (!profile.uses_target_transform) {
         const std::string p64 =
-            max_proxy_prefix().substr(0u, max_proxy_prefix().size() - 1u) + "x/";
+            max_proxy_prefix().substr(
+                0u, rut::test::checked_test_difference<size_t>(max_proxy_prefix().size(), 1u)) +
+            "x/";
         std::string p64_fragment =
             make_exact_max_proxy_prefix_fragment(kPorts[2], "127.0.0.1", kPorts[3], profile);
         const size_t path = p64_fragment.find(max_proxy_prefix());
         if (p64.size() != 64u || path == std::string::npos ||
-            p64_fragment.find(max_proxy_prefix(), path + max_proxy_prefix().size()) !=
-                std::string::npos) {
+            p64_fragment.find(max_proxy_prefix(),
+                              rut::test::checked_test_sum<size_t>(
+                                  path, max_proxy_prefix().size())) != std::string::npos) {
             error = "#356 P64 mutation was not uniquely constructible";
             return false;
         }
@@ -49829,8 +50244,10 @@ static bool run_wildcard_max_no_uri_prefix_self_checks(std::string& error) {
     const auto maximum_lowered = rut::nginx::lower_to_rut(maximum_parsed.value());
     if (!maximum_lowered || maximum_lowered.value().len != 3386u ||
         rut::nginx::RutSource::kCapacity != 12887u ||
-        rut::nginx::RutSource::kCapacity - maximum_lowered.value().len != 9501u ||
-        rut::nginx::RutSource::kCapacity - 1u - maximum_lowered.value().len != 9500u ||
+        rut::test::checked_test_difference<u32>(rut::nginx::RutSource::kCapacity,
+                                                maximum_lowered.value().len) != 9501u ||
+        rut::test::checked_test_difference<u32>(rut::nginx::RutSource::kCapacity - 1u,
+                                                maximum_lowered.value().len) != 9500u ||
         maximum_lowered.value().data[maximum_lowered.value().len] != '\0' ||
         !validate_max_proxy_prefix_generated_source(
             std::string(maximum_lowered.value().data, maximum_lowered.value().len),
@@ -49923,12 +50340,15 @@ static bool run_wildcard_max_no_uri_prefix_self_checks(std::string& error) {
     }
     MaxProxyPrefixObservation access_observation = values[1];
     const size_t first_record = rut_access.find('\n');
-    const size_t second_record = rut_access.find('\n', first_record + 1u);
+    const size_t second_record =
+        rut_access.find('\n', rut::test::checked_test_sum<size_t>(first_record, 1u));
     std::string reordered_access = rut_access;
-    reordered_access.replace(0u,
-                             second_record + 1u,
-                             rut_access.substr(first_record + 1u, second_record - first_record) +
-                                 rut_access.substr(0u, first_record + 1u));
+    reordered_access.replace(
+        0u,
+        rut::test::checked_test_sum<size_t>(second_record, 1u),
+        rut_access.substr(rut::test::checked_test_sum<size_t>(first_record, 1u),
+                          rut::test::checked_test_difference<size_t>(second_record, first_record)) +
+            rut_access.substr(0u, rut::test::checked_test_sum<size_t>(first_record, 1u)));
     if (!parse_max_proxy_prefix_nginx_access(nginx_access,
                                              "scope",
                                              values[0],
@@ -49963,9 +50383,12 @@ static bool run_wildcard_max_no_uri_prefix_self_checks(std::string& error) {
          {replace_unique(canonical,
                          "listen :" + std::to_string(kPorts[2]),
                          "listen 127.0.0.1:" + std::to_string(kPorts[2])),
-          replace_unique(canonical,
-                         "route \"" + route + "\" {",
-                         "route \"" + route.substr(0u, route.size() - 1u) + "S\" {"),
+          replace_unique(
+              canonical,
+              "route \"" + route + "\" {",
+              "route \"" +
+                  route.substr(0u, rut::test::checked_test_difference<size_t>(route.size(), 1u)) +
+                  "S\" {"),
           replace_unique(
               canonical, "target_path: \"" + prefix + "\"", "target_path: \"" + route + "\""),
           replace_unique(
@@ -50010,7 +50433,8 @@ static bool run_wildcard_max_no_uri_prefix_self_checks(std::string& error) {
         }
     }
 
-    const std::string p64 = prefix.substr(0u, prefix.size() - 1u) + "x/";
+    const std::string p64 =
+        prefix.substr(0u, rut::test::checked_test_difference<size_t>(prefix.size(), 1u)) + "x/";
     std::string p64_fragment =
         make_fragment(std::to_string(kPorts[2]), p64, "127.0.0.1", kPorts[3], true);
     const size_t p64_offset = p64_fragment.find(p64);
@@ -50021,7 +50445,8 @@ static bool run_wildcard_max_no_uri_prefix_self_checks(std::string& error) {
         !p64_parsed.error().detail.eq(
             rut::lit_str("location path is outside the bounded clean proxy profile")) ||
         p64_parsed.error().span.start != p64_offset ||
-        p64_parsed.error().span.end != p64_offset + p64.size() ||
+        p64_parsed.error().span.end !=
+            rut::test::checked_test_sum<size_t>(p64_offset, p64.size()) ||
         p64_parsed.error().span.line != 3u || p64_parsed.error().span.col != 12u) {
         error = "#357 converter frontend did not fail closed at P64 with the bounded-path span";
         return false;
@@ -50294,7 +50719,8 @@ static bool capture_generated_exact_loopback_action_side(
                     action.span.start == exact_offset && action.span.end == exact_close + 1u &&
                     action.span.line == exact_line && action.span.col == 5u &&
                     action.response.status == 204u && action.response.span.start == return_offset &&
-                    action.response.span.end == return_offset + return_directive.size() &&
+                    action.response.span.end == rut::test::checked_test_sum<size_t>(
+                                                    return_offset, return_directive.size()) &&
                     action.response.span.line == line_of(return_offset) &&
                     action.response.span.col == col_of(return_offset) &&
                     action.response.status_span.start == status_offset &&
@@ -50318,11 +50744,13 @@ static bool capture_generated_exact_loopback_action_side(
                     action.response.body.eq(rut::lit_str("successor-static")) &&
                     same_source(action.response.body, action.response.body_span) &&
                     action.response.body_span.start == body_offset &&
-                    action.response.body_span.end == body_offset + strlen("successor-static") &&
+                    action.response.body_span.end == rut::test::checked_test_sum<size_t>(
+                                                         body_offset, strlen("successor-static")) &&
                     action.response.body_span.line == line_of(body_offset) &&
                     action.response.body_span.col == col_of(body_offset) &&
                     action.response.span.start == return_offset &&
-                    action.response.span.end == return_offset + return_directive.size() &&
+                    action.response.span.end == rut::test::checked_test_sum<size_t>(
+                                                    return_offset, return_directive.size()) &&
                     action.response.span.line == line_of(return_offset) &&
                     action.response.span.col == col_of(return_offset) &&
                     !server.exact_no_content_return.present;
@@ -50339,10 +50767,12 @@ static bool capture_generated_exact_loopback_action_side(
             !server.listen.value.eq({listen_value.data(), static_cast<u32>(listen_value.size())}) ||
             !same_source(server.listen.value, server.listen.value_span) ||
             server.listen.span.start != listen_offset ||
-            server.listen.span.end != listen_offset + listen_directive.size() ||
+            server.listen.span.end !=
+                rut::test::checked_test_sum<size_t>(listen_offset, listen_directive.size()) ||
             server.listen.span.line != 2u || server.listen.span.col != 5u ||
             server.listen.value_span.start != listen_value_offset ||
-            server.listen.value_span.end != listen_value_offset + listen_value.size() ||
+            server.listen.value_span.end !=
+                rut::test::checked_test_sum<size_t>(listen_value_offset, listen_value.size()) ||
             server.listen.value_span.line != 2u || server.listen.value_span.col != 12u ||
             !server.location.path.eq(rut::lit_str("/")) ||
             !same_source(server.location.path, server.location.path_span) ||
@@ -50354,7 +50784,8 @@ static bool capture_generated_exact_loopback_action_side(
             server.location.span.end != root_close + 1u || server.location.span.line != root_line ||
             server.location.span.col != 5u ||
             server.location.proxy_pass.span.start != proxy_offset ||
-            server.location.proxy_pass.span.end != proxy_offset + proxy_directive.size() ||
+            server.location.proxy_pass.span.end !=
+                rut::test::checked_test_sum<size_t>(proxy_offset, proxy_directive.size()) ||
             server.location.proxy_pass.span.line != root_line ||
             server.location.proxy_pass.span.col != col_of(proxy_offset) ||
             server.location.proxy_pass.address[0] != 127u ||
@@ -50450,7 +50881,9 @@ static bool capture_generated_exact_loopback_action_side(
                     " public load lost owned exact listener/action/root-forward state";
             return false;
         }
-        const auto& policy = program.config.strict_local_response_policies[exact.policy_id - 1u];
+        const auto& policy =
+            program.config.strict_local_response_policies[rut::test::checked_test_difference<u32>(
+                exact.policy_id, 1u)];
         const bool policy_ok =
             profile.local_status == 204u
                 ? rut::strict_local_response_policy_profile(policy) ==
@@ -50806,7 +51239,8 @@ static bool validate_exact_loopback_bodyful_generated_observation(
             observation.local_wire, kExactLocalCloseResponseNormalized, detail) ||
         observation.local_wire.size() != sizeof(kExactLocalCloseResponseNormalized) - 1u ||
         local_header_end == 0u ||
-        local_header_end + strlen("successor-static") != observation.local_wire.size()) {
+        rut::test::checked_test_sum<size_t>(local_header_end, strlen("successor-static")) !=
+            observation.local_wire.size()) {
         error = "#349 generated local response lost its exact 159-byte bodyful wire: " + detail;
         return false;
     }
@@ -50988,9 +51422,12 @@ static bool validate_exact_loopback_conditional_get_structure(const std::string&
                          rut::ForwardResponseBufferingMode::CompleteContentLength)) &&
                    (!require_timeout ||
                     rut::complete_content_length_buffering_policies_valid(
-                        ast->response_policies[term.forward_response_policy_id - 1u],
-                        ast->failure_policies[term.forward_failure_policy_id - 1u],
-                        ast->failure_policies[term.forward_timeout_failure_policy_id - 1u]));
+                        ast->response_policies[rut::test::checked_test_difference<u32>(
+                            term.forward_response_policy_id, 1u)],
+                        ast->failure_policies[rut::test::checked_test_difference<u32>(
+                            term.forward_failure_policy_id, 1u)],
+                        ast->failure_policies[rut::test::checked_test_difference<u32>(
+                            term.forward_timeout_failure_policy_id, 1u)]));
         };
     if (!valid_bundle_term(head_term, 1u, false) || !valid_bundle_term(get_true, 1u, true) ||
         !valid_bundle_term(get_false, 3u, true) || !valid_bundle_term(any_term, 1u, false) ||
@@ -51031,8 +51468,10 @@ static bool run_exact_loopback_conditional_get_mutation_self_checks(const std::s
         "            retained_header_value: .trimSpPreserveHtab\n"
         "        },\n";
     const size_t get_start = source.find("route GET \"/\" {\n");
-    const size_t get_end = get_start == std::string::npos ? std::string::npos
-                                                          : source.find("\nroute ", get_start + 1u);
+    const size_t get_end =
+        get_start == std::string::npos
+            ? std::string::npos
+            : source.find("\nroute ", rut::test::checked_test_sum<size_t>(get_start, 1u));
     if (get_start == std::string::npos || get_end == std::string::npos) {
         error = std::string(issue) + " mutation self-check could not isolate exact GET route";
         return false;
@@ -51055,7 +51494,8 @@ static bool run_exact_loopback_conditional_get_mutation_self_checks(const std::s
     swapped.replace(retained_at, strlen(kRetained), "__RUT_RETAINED_BRANCH__");
     swapped.replace(fixed_at, strlen(kFixed), kRetained);
     const size_t placeholder =
-        swapped.find("__RUT_RETAINED_BRANCH__", fixed_at + strlen(kRetained));
+        swapped.find("__RUT_RETAINED_BRANCH__",
+                     rut::test::checked_test_sum<size_t>(fixed_at, strlen(kRetained)));
     if (placeholder == std::string::npos || placeholder >= get_end) {
         error = std::string(issue) + " mutation self-check could not swap GET branches";
         return false;
@@ -51270,7 +51710,8 @@ static bool capture_generated_wildcard_listen_side(
         const size_t listen_offset = borrowed_fragment.find(listen_directive);
         const size_t listen_value_offset = borrowed_fragment.find(listen_value);
         const size_t path_offset = borrowed_fragment.find("location /");
-        const size_t path_value_offset = path_offset + sizeof("location ") - 1u;
+        const size_t path_value_offset = rut::test::checked_test_difference<size_t>(
+            rut::test::checked_test_sum<size_t>(path_offset, sizeof("location ")), 1u);
         const size_t proxy_offset = borrowed_fragment.find("proxy_pass http://127.0.0.1:");
         const std::string proxy_directive =
             "proxy_pass http://127.0.0.1:" + std::to_string(backend_port) + ";";
@@ -51290,12 +51731,14 @@ static bool capture_generated_wildcard_listen_side(
             server.listen.address != expected_listener_address ||
             server.listen.ipv4_host != expected_listener_ipv4 ||
             server.listen.span.start != listen_offset ||
-            server.listen.span.end != listen_offset + listen_directive.size() ||
+            server.listen.span.end !=
+                rut::test::checked_test_sum<size_t>(listen_offset, listen_directive.size()) ||
             server.listen.span.line != (listen_first ? 2u : 3u) || server.listen.span.col != 3u ||
             !server.listen.value.eq({listen_value.data(), static_cast<u32>(listen_value.size())}) ||
             !same_source(server.listen.value, server.listen.value_span) ||
             server.listen.value_span.start != listen_value_offset ||
-            server.listen.value_span.end != listen_value_offset + listen_value.size() ||
+            server.listen.value_span.end !=
+                rut::test::checked_test_sum<size_t>(listen_value_offset, listen_value.size()) ||
             server.listen.value_span.line != (listen_first ? 2u : 3u) ||
             server.listen.value_span.col != 10u || !server.location.path.eq(rut::lit_str("/")) ||
             !same_source(server.location.path, server.location.path_span) ||
@@ -51304,7 +51747,8 @@ static bool capture_generated_wildcard_listen_side(
             server.location.path_span.line != (listen_first ? 3u : 2u) ||
             server.location.path_span.col != 12u ||
             server.location.proxy_pass.span.start != proxy_offset ||
-            server.location.proxy_pass.span.end != proxy_offset + proxy_directive.size() ||
+            server.location.proxy_pass.span.end !=
+                rut::test::checked_test_sum<size_t>(proxy_offset, proxy_directive.size()) ||
             server.location.proxy_pass.span.line != (listen_first ? 3u : 2u) ||
             server.location.proxy_pass.span.col != 16u || server.location.proxy_pass.has_uri ||
             server.location.proxy_pass.uri.len.value() != 0u ||
@@ -51337,7 +51781,8 @@ static bool capture_generated_wildcard_listen_side(
             const size_t wildcard_offset = comparison_fragment.find(wildcard_argument);
             if (wildcard_offset == std::string::npos ||
                 comparison_fragment.find(wildcard_argument,
-                                         wildcard_offset + wildcard_argument.size()) !=
+                                         rut::test::checked_test_sum<size_t>(
+                                             wildcard_offset, wildcard_argument.size())) !=
                     std::string::npos) {
                 error = std::string(profile.issue) + " " + label +
                         " comparison did not find one exact wildcard spelling";
@@ -52080,7 +52525,8 @@ static bool run_wildcard_listen_differential_self_checks(
                 return false;
             }
             const std::string candidate = sources[0] + suffix;
-            if (candidate.size() != sources[0].size() + suffix.size() ||
+            if (candidate.size() !=
+                    rut::test::checked_test_sum<size_t>(sources[0].size(), suffix.size()) ||
                 count_text(candidate, marker) != 1u) {
                 error = std::string("#342 appended source mutation was not exact: ") + label;
                 return false;
@@ -52158,7 +52604,10 @@ static bool run_wildcard_listen_differential_self_checks(
     precondition_error.clear();
     if (sources[1].find(kEqualityOnlyComment) != std::string::npos ||
         equality_sources[1] == sources[1] ||
-        equality_sources[1].size() != sources[1].size() + sizeof(kEqualityOnlyComment) - 1u ||
+        equality_sources[1].size() != rut::test::checked_test_difference<size_t>(
+                                          rut::test::checked_test_sum<size_t>(
+                                              sources[1].size(), sizeof(kEqualityOnlyComment)),
+                                          1u) ||
         count_text(equality_sources[1], kEqualityOnlyComment) != 1u ||
         !validate_wildcard_listen_generated_source(
             equality_sources[1], kPorts[6], kPorts[7], precondition_error, profile)) {
@@ -52311,8 +52760,13 @@ static bool run_converter_wildcard_listen_differential(
         bool reserve_exact_side(size_t base, u16& frontend, u16& backend) {
             u16 negative = 0u;
             return bind_address(base, 0x7f000001u, 0u, frontend) &&
-                   bind_address(base + 1u, 0x7f000002u, frontend, negative) &&
-                   negative == frontend && bind_address(base + 2u, 0x7f000001u, 0u, backend) &&
+                   bind_address(rut::test::checked_test_sum<size_t>(base, 1u),
+                                0x7f000002u,
+                                frontend,
+                                negative) &&
+                   negative == frontend &&
+                   bind_address(
+                       rut::test::checked_test_sum<size_t>(base, 2u), 0x7f000001u, 0u, backend) &&
                    backend != frontend;
         }
     } reservations;
@@ -52363,7 +52817,9 @@ static bool run_converter_wildcard_listen_differential(
     }
     for (size_t side = 0u; side < 2u; side++) {
         const size_t port = paired_port_index(side);
-        const size_t reservation_base = profile.exact_loopback_address ? side * 3u : port;
+        const size_t reservation_base = profile.exact_loopback_address
+                                            ? rut::test::checked_test_product<size_t>(side, 3u)
+                                            : port;
         const std::string identity = std::string(rut_path) + " " + temps[side].source +
                                      " listen:" + std::to_string(generated_ports[port]);
         if (!capture_generated_wildcard_listen_side(
@@ -52377,10 +52833,12 @@ static bool run_converter_wildcard_listen_differential(
                 generated_sources[side],
                 error,
                 &reservations.fds[reservation_base],
-                &reservations.fds[reservation_base + (profile.exact_loopback_address ? 2u : 1u)],
+                &reservations.fds[rut::test::checked_test_sum<size_t>(
+                    reservation_base, (profile.exact_loopback_address ? 2u : 1u))],
                 profile,
-                profile.exact_loopback_address ? &reservations.fds[reservation_base + 1u]
-                                               : nullptr))
+                profile.exact_loopback_address
+                    ? &reservations.fds[rut::test::checked_test_sum<size_t>(reservation_base, 1u)]
+                    : nullptr))
             return false;
     }
     if (profile.exact_loopback_address) {
@@ -53254,7 +53712,7 @@ static bool run_converter_exact_loopback_return204_differential(
         return false;
     }
     for (size_t side = 0u; side < 2u; side++) {
-        const size_t base = side * 3u;
+        const size_t base = rut::test::checked_test_product<size_t>(side, 3u);
         const size_t port = paired_port_index(side);
         const std::string identity = std::string(rut_path) + " " + temps[side].source +
                                      " listen:" + std::to_string(generated_ports[port]);
@@ -53269,8 +53727,8 @@ static bool run_converter_exact_loopback_return204_differential(
                 generated_sources[side],
                 error,
                 &reservations.fds[base],
-                &reservations.fds[base + 1u],
-                &reservations.fds[base + 2u]))
+                &reservations.fds[rut::test::checked_test_sum<size_t>(base, 1u)],
+                &reservations.fds[rut::test::checked_test_sum<size_t>(base, 2u)]))
             return false;
     }
     if (reservations.fds[0] >= 0 || reservations.fds[2] >= 0 || reservations.fds[3] >= 0 ||
@@ -53320,22 +53778,23 @@ static bool run_converter_exact_loopback_bodyful_differential(
         return false;
     }
     for (size_t side = 0u; side < 2u; side++) {
-        const size_t base = side * 3u;
+        const size_t base = rut::test::checked_test_product<size_t>(side, 3u);
         const size_t port = paired_port_index(side);
         const std::string identity = std::string(rut_path) + " " + temps[side].source +
                                      " listen:" + std::to_string(generated_ports[port]);
-        if (!capture_generated_exact_loopback_bodyful_side(generated_ports[port],
-                                                           generated_ports[fixture_position(port)],
-                                                           temps[side],
-                                                           identity,
-                                                           side == 0u,
-                                                           rut_path,
-                                                           observations[fixture_position(side, 2u)],
-                                                           generated_sources[side],
-                                                           error,
-                                                           &reservations.fds[base],
-                                                           &reservations.fds[base + 1u],
-                                                           &reservations.fds[base + 2u]) ||
+        if (!capture_generated_exact_loopback_bodyful_side(
+                generated_ports[port],
+                generated_ports[fixture_position(port)],
+                temps[side],
+                identity,
+                side == 0u,
+                rut_path,
+                observations[fixture_position(side, 2u)],
+                generated_sources[side],
+                error,
+                &reservations.fds[base],
+                &reservations.fds[rut::test::checked_test_sum<size_t>(base, 1u)],
+                &reservations.fds[rut::test::checked_test_sum<size_t>(base, 2u)]) ||
             !validate_exact_loopback_bodyful_generated_observation(
                 observations[fixture_position(side, 2u)], error))
             return false;
@@ -53563,7 +54022,9 @@ static bool run_rut_exact_ipv4_production_self_checks(std::string& error) {
         std::string candidate = exact;
         const size_t offset = candidate.find(mutation.first);
         if (offset == std::string::npos ||
-            candidate.find(mutation.first, offset + mutation.first.size()) != std::string::npos) {
+            candidate.find(mutation.first,
+                           rut::test::checked_test_sum<size_t>(offset, mutation.first.size())) !=
+                std::string::npos) {
             error = "#345 source self-check mutation target was absent or duplicate";
             return false;
         }
@@ -53680,7 +54141,9 @@ static bool run_rut_exact_ipv4_listener_production(TempDir& temp,
     std::string listener_only_mutation = exact_source;
     const size_t listener_offset = listener_only_mutation.find(exact_listener);
     if (listener_offset == std::string::npos ||
-        listener_only_mutation.find(exact_listener, listener_offset + exact_listener.size()) !=
+        listener_only_mutation.find(
+            exact_listener,
+            rut::test::checked_test_sum<size_t>(listener_offset, exact_listener.size())) !=
             std::string::npos) {
         error = "#345 exact source lacked one unique listener mutation target";
         return false;
@@ -53876,7 +54339,8 @@ static bool run_rut_exact_ipv4_listener_production(TempDir& temp,
         request_text.find("\r\nConnection: close\r\n") == std::string::npos ||
         request_text.find("\r\nContent-Length:") != std::string::npos ||
         request_text.find("\r\nTransfer-Encoding:") != std::string::npos ||
-        request_text.rfind("\r\n\r\n") != request_text.size() - 4u) {
+        request_text.rfind("\r\n\r\n") !=
+            rut::test::checked_test_difference<size_t>(request_text.size(), 4u)) {
         error = "#345 request escaped the exact fresh bodyless explicit-close H1.1 scope";
         return false;
     }
@@ -54113,7 +54577,9 @@ static bool run_request_length_oracle_self_checks(std::string& error) {
     const auto replace_once = [&](const char* from, const char* to) {
         std::string changed = valid;
         const size_t at = changed.find(from);
-        if (at == std::string::npos || changed.find(from, at + strlen(from)) != std::string::npos)
+        if (at == std::string::npos ||
+            changed.find(from, rut::test::checked_test_sum<size_t>(at, strlen(from))) !=
+                std::string::npos)
             return std::string{};
         changed.replace(at, strlen(from), to);
         return changed;
@@ -54164,7 +54630,8 @@ static bool validate_request_length_split_header(const std::string& first,
     if (first.empty() || second.empty() || first != exact_first || second != exact_second ||
         first.size() != 45u || second.size() != 57u ||
         first.find("\r\n\r\n") != std::string::npos || header_end(first_bytes) != 0u ||
-        first.rfind("client.exam") != first.size() - strlen("client.exam") ||
+        first.rfind("client.exam") !=
+            rut::test::checked_test_difference<size_t>(first.size(), strlen("client.exam")) ||
         second.rfind("ple.with.a.long.name\r\n", 0u) != 0u ||
         combined != kRequestLengthOracleClientRequest || combined.size() != 102u ||
         header_end(combined_bytes) != combined.size() ||
@@ -54816,7 +55283,11 @@ static std::vector<char> normalize_retained_response_date(const std::vector<char
     const size_t date = text.find("Date: ");
     const size_t end = date == std::string::npos ? std::string::npos : text.find("\r\n", date);
     if (date != std::string::npos && end != std::string::npos)
-        text.replace(date + 6u, end - (date + 6u), 29u, 'X');
+        text.replace(rut::test::checked_test_sum<size_t>(date, 6u),
+                     rut::test::checked_test_difference<size_t>(
+                         end, (rut::test::checked_test_sum<size_t>(date, 6u))),
+                     29u,
+                     'X');
     return std::vector<char>(text.begin(), text.end());
 }
 
@@ -54829,10 +55300,10 @@ static bool compare_retained_header_observations(const RetainedHeaderObservation
         std::string text(wire.begin(), wire.end());
         const size_t at = text.find("Host: 127.0.0.1:");
         if (at == std::string::npos) return std::string{};
-        const size_t port = at + strlen("Host: 127.0.0.1:");
+        const size_t port = rut::test::checked_test_sum<size_t>(at, strlen("Host: 127.0.0.1:"));
         const size_t end = text.find("\r\n", port);
         if (end == std::string::npos) return std::string{};
-        text.replace(port, end - port, "<port>");
+        text.replace(port, rut::test::checked_test_difference<size_t>(end, port), "<port>");
         return text;
     };
     const bool upstream_equal =
@@ -54870,7 +55341,7 @@ static bool retained_header_comparator_self_check(std::string& error) {
     b = a;
     const size_t port = std::string(b.upstream.begin(), b.upstream.end()).find("9000");
     if (port == std::string::npos) return false;
-    b.upstream[port + 3u] = '1';
+    b.upstream[rut::test::checked_test_sum<size_t>(port, 3u)] = '1';
     if (!compare_retained_header_observations(a, b, error) ||
         compare_retained_header_observations(a, b, error, true))
         return false;
@@ -55348,7 +55819,7 @@ static bool run_pinned_retained_header_whitespace_oracle(
                   legacy_suffix.begin(),
                   legacy_suffix.end());
     std::vector<char> htab_corruption = expected_upstream;
-    htab_corruption[suffix_offset + strlen("X-Test: ")] = ' ';
+    htab_corruption[rut::test::checked_test_sum<size_t>(suffix_offset, strlen("X-Test: "))] = ' ';
     if (!exact_comparator(origin.request) || exact_comparator(legacy) ||
         exact_comparator(htab_corruption) || legacy.size() != 66u) {
         error = std::string(kDiagnostic) + " exact comparator accepted a legacy/corrupt wire";
@@ -55417,7 +55888,8 @@ static bool validate_request_length_fixed_body_client(const std::string& request
     const std::string exact(kRequestLengthFixedBodyClientRequest);
     const std::vector<char> bytes(request.begin(), request.end());
     const size_t end = header_end(bytes);
-    if (request != exact || request.size() != 135u || end != 123u || request.size() - end != 12u ||
+    if (request != exact || request.size() != 135u || end != 123u ||
+        rut::test::checked_test_difference<size_t>(request.size(), end) != 12u ||
         request.compare(end, 12u, kRequestLengthFixedBody, 12u) != 0 ||
         count_text(request, kRequestLengthFixedBody) != 1u ||
         count_text(request, "\r\nHost:") != 1u ||
@@ -55440,7 +55912,7 @@ static bool run_request_length_fixed_body_self_checks(std::string& error) {
     const std::vector<char> upstream_bytes(upstream.begin(), upstream.end());
     const size_t upstream_header_end = header_end(upstream_bytes);
     if (upstream_header_end != 87u || upstream.size() != 99u || valid.size() == upstream.size() ||
-        upstream.size() - upstream_header_end != 12u ||
+        rut::test::checked_test_difference<size_t>(upstream.size(), upstream_header_end) != 12u ||
         upstream.compare(upstream_header_end, 12u, kRequestLengthFixedBody, 12u) != 0 ||
         count_text(upstream, kRequestLengthFixedBody) != 1u ||
         count_text(upstream, "Host: 127.0.0.1:9000\r\n") != 1u ||
@@ -55463,7 +55935,7 @@ static bool run_request_length_fixed_body_self_checks(std::string& error) {
         replace_once("Content-Length: 12", "Content-Length: 0"),
         replace_once("Content-Length: 12", "Content-Length: 11"),
         replace_once("Content-Length: 12", "Content-Length: 13"),
-        valid.substr(0u, valid.size() - 1u),
+        valid.substr(0u, rut::test::checked_test_difference<size_t>(valid.size(), 1u)),
         valid + "x",
         valid + kRequestLengthFixedBody,
         replace_once("Content-Length: 12\r\n", "Content-Length: 12\r\nContent-Length: 12\r\n"),
@@ -55763,7 +56235,8 @@ static bool run_pinned_request_length_fixed_body_oracle_impl(TempDir& temp,
     if (expected_header.size() != 87u || expected_upstream.size() != 99u ||
         sizeof(kRequestLengthFixedBodyClientRequest) - 1u == expected_upstream.size() ||
         backend.history.size() != 1u || backend.history[0] != expected_wire ||
-        actual_header_end != 87u || actual.size() - actual_header_end != 12u ||
+        actual_header_end != 87u ||
+        rut::test::checked_test_difference<size_t>(actual.size(), actual_header_end) != 12u ||
         count_text(actual, "Host: 127.0.0.1:") != 1u ||
         count_text(actual, "Content-Length: 12\r\n") != 1u ||
         count_text(actual, "X-Test: keep\r\n") != 1u ||
@@ -56241,7 +56714,8 @@ static bool validate_custom_hide_timeout_loaded_program(
             return false;
         const uintptr_t begin = reinterpret_cast<uintptr_t>(pool);
         const uintptr_t ptr = reinterpret_cast<uintptr_t>(value.ptr);
-        return ptr >= begin && ptr - begin <= used - value.len.value();
+        return ptr >= begin &&
+               ptr - begin <= rut::test::checked_test_difference<size_t>(used, value.len.value());
     };
     const auto policy_ok = [&](const rut::RouteConfig& config,
                                const rut::ForwardResponsePolicySpec& policy,
@@ -56300,20 +56774,26 @@ static bool validate_custom_hide_timeout_loaded_program(
             result.status_code != expected_request_policy || result.upstream_id != 0u ||
             result.next_state == 0u || result.next_state > program->config.policy_bundle_count)
             return false;
-        const auto& bundle = program->config.policy_bundles[result.next_state - 1u];
+        const auto& bundle =
+            program->config
+                .policy_bundles[rut::test::checked_test_difference<u32>(result.next_state, 1u)];
         if (bundle.response_read_timeout_seconds != expected_timeout_seconds ||
             bundle.response_buffering != buffering ||
             !program->config.response_policy_id_is_valid(bundle.response_policy_id) ||
             !program->config.failure_policy_id_is_valid(bundle.failure_policy_id) ||
             !program->config.timeout_failure_policy_id_is_valid(bundle.timeout_failure_policy_id) ||
             !policy_ok(program->config,
-                       program->config.response_policies[bundle.response_policy_id - 1u],
+                       program->config.response_policies[rut::test::checked_test_difference<u32>(
+                           bundle.response_policy_id, 1u)],
                        static_cast<rut::ResponsePolicyHeadMode>(expected_head),
                        custom_name))
             return false;
-        const auto& failure = program->config.failure_policies[bundle.failure_policy_id - 1u];
+        const auto& failure =
+            program->config.failure_policies[rut::test::checked_test_difference<u32>(
+                bundle.failure_policy_id, 1u)];
         const auto& timeout =
-            program->config.failure_policies[bundle.timeout_failure_policy_id - 1u];
+            program->config.failure_policies[rut::test::checked_test_difference<u32>(
+                bundle.timeout_failure_policy_id, 1u)];
         const auto failure_head =
             expected_head == static_cast<u16>(rut::ResponsePolicyHeadMode::SuppressBody)
                 ? rut::FailurePolicyHeadMode::SuppressBody
@@ -56408,13 +56888,16 @@ static bool validate_custom_hide_timeout_loaded_program(
             error = "#630 selected HEAD baseline did not resolve a valid bodyless bundle";
             return false;
         }
-        auto& selected_bundle = program->config.policy_bundles[selected_bundle_id - 1u];
+        auto& selected_bundle =
+            program->config
+                .policy_bundles[rut::test::checked_test_difference<u32>(selected_bundle_id, 1u)];
         if (!program->config.response_policy_id_is_valid(selected_bundle.response_policy_id)) {
             error = "#630 selected HEAD bundle response policy id was invalid";
             return false;
         }
         auto& selected_response_policy =
-            program->config.response_policies[selected_bundle.response_policy_id - 1u];
+            program->config.response_policies[rut::test::checked_test_difference<u32>(
+                selected_bundle.response_policy_id, 1u)];
         const auto same_result_identity = [&](const rut::jit::HandlerResult& result) {
             return result.action == selected_head.action &&
                    result.status_code == selected_head.status_code &&
@@ -56434,8 +56917,10 @@ static bool validate_custom_hide_timeout_loaded_program(
                            static_cast<u16>(rut::RequestPolicyId::Http11FixedStrip),
                            static_cast<u16>(rut::ResponsePolicyHeadMode::SuppressBody),
                            rut::ForwardResponseBufferingMode::None) ||
-                program->config.policy_bundles[restored.next_state - 1u].response_policy_id !=
-                    selected_response_policy_id) {
+                program->config
+                        .policy_bundles[rut::test::checked_test_difference<u32>(restored.next_state,
+                                                                                1u)]
+                        .response_policy_id != selected_response_policy_id) {
                 error = std::string("#630 selected HEAD restoration failed: ") + label;
                 return false;
             }
@@ -56497,8 +56982,11 @@ static bool validate_custom_hide_timeout_loaded_program(
             return false;
         }
         const auto original_timeout =
-            program->config.policy_bundles[get_bundle_id - 1u].response_read_timeout_seconds;
-        program->config.policy_bundles[get_bundle_id - 1u].response_read_timeout_seconds = 1u;
+            program->config
+                .policy_bundles[rut::test::checked_test_difference<u32>(get_bundle_id, 1u)]
+                .response_read_timeout_seconds;
+        program->config.policy_bundles[rut::test::checked_test_difference<u32>(get_bundle_id, 1u)]
+            .response_read_timeout_seconds = 1u;
         const auto mutated_get = invoke(*get, g, static_cast<u32>(strlen(g)));
         const bool mutant_rejected =
             !predicate(*get,
@@ -56509,8 +56997,8 @@ static bool validate_custom_hide_timeout_loaded_program(
         const bool mutant_kept_route_result =
             mutated_get.action == rg.action && mutated_get.status_code == rg.status_code &&
             mutated_get.upstream_id == rg.upstream_id && mutated_get.next_state == rg.next_state;
-        program->config.policy_bundles[get_bundle_id - 1u].response_read_timeout_seconds =
-            original_timeout;
+        program->config.policy_bundles[rut::test::checked_test_difference<u32>(get_bundle_id, 1u)]
+            .response_read_timeout_seconds = original_timeout;
         const auto restored_get = invoke(*get, g, static_cast<u32>(strlen(g)));
         const bool restored_positive =
             predicate(*get,
@@ -56555,11 +57043,16 @@ static bool validate_custom_hide_timeout_loaded_program(
     std::string mutant_source = captured_stdout;
     const std::string emitted_hide =
         "hide_headers: [\"Date\", \"Server\", \"X-Pad\", \"" + std::string(custom_name) + "\"]";
-    const std::string mutant_name = std::string(custom_name, strlen(custom_name) - 1u) +
-                                    (custom_name[strlen(custom_name) - 1u] == '0' ? '1' : '0');
+    const std::string mutant_name =
+        std::string(custom_name,
+                    rut::test::checked_test_difference<size_t>(strlen(custom_name), 1u)) +
+        (custom_name[rut::test::checked_test_difference<size_t>(strlen(custom_name), 1u)] == '0'
+             ? '1'
+             : '0');
     size_t replacement_count = 0u;
     for (size_t at = mutant_source.find(emitted_hide); at != std::string::npos;
-         at = mutant_source.find(emitted_hide, at + emitted_hide.size())) {
+         at = mutant_source.find(emitted_hide,
+                                 rut::test::checked_test_sum<size_t>(at, emitted_hide.size()))) {
         mutant_source.replace(
             at + emitted_hide.find(custom_name), strlen(custom_name), mutant_name);
         rut::test::add_test_count(replacement_count);
@@ -56619,30 +57112,38 @@ static bool validate_custom_hide_timeout_loaded_program(
         error = "#616 same-length custom-name mutant GET result was not a valid forward bundle";
         return false;
     }
-    const auto& mutant_bundle = mutant->config.policy_bundles[mutant_result.next_state - 1u];
+    const auto& mutant_bundle =
+        mutant->config
+            .policy_bundles[rut::test::checked_test_difference<u32>(mutant_result.next_state, 1u)];
     if (!mutant->config.response_policy_id_is_valid(mutant_bundle.response_policy_id)) {
         error = "#616 same-length custom-name mutant GET response policy was out of range";
         return false;
     }
     if (!policy_ok(mutant->config,
-                   mutant->config.response_policies[mutant_bundle.response_policy_id - 1u],
+                   mutant->config.response_policies[rut::test::checked_test_difference<u32>(
+                       mutant_bundle.response_policy_id, 1u)],
                    rut::ResponsePolicyHeadMode::Reject,
                    mutant_name.c_str())) {
         error = "#616 same-length custom-name mutant did not retain its changed name";
         return false;
     }
     if (policy_ok(mutant->config,
-                  mutant->config.response_policies[mutant_bundle.response_policy_id - 1u],
+                  mutant->config.response_policies[rut::test::checked_test_difference<u32>(
+                      mutant_bundle.response_policy_id, 1u)],
                   rut::ResponsePolicyHeadMode::Reject,
                   custom_name)) {
         error = "#616 same-length custom-name mutant retained the original semantic name";
         return false;
     }
     const u16 saved_response =
-        program->config.policy_bundles[rg.next_state - 1u].response_policy_id;
-    const u16 saved_failure = program->config.policy_bundles[rg.next_state - 1u].failure_policy_id;
+        program->config.policy_bundles[rut::test::checked_test_difference<u32>(rg.next_state, 1u)]
+            .response_policy_id;
+    const u16 saved_failure =
+        program->config.policy_bundles[rut::test::checked_test_difference<u32>(rg.next_state, 1u)]
+            .failure_policy_id;
     const u16 saved_timeout_failure =
-        program->config.policy_bundles[rg.next_state - 1u].timeout_failure_policy_id;
+        program->config.policy_bundles[rut::test::checked_test_difference<u32>(rg.next_state, 1u)]
+            .timeout_failure_policy_id;
     const u16 saved_states[] = {r0.next_state, r1.next_state, rg.next_state, ra.next_state};
     program->engine.shutdown();
     program->jit_inited = false;
@@ -56659,7 +57160,8 @@ static bool validate_custom_hide_timeout_loaded_program(
             error = "#616 loaded custom-hide timeout returned bundle did not survive teardown";
             return false;
         }
-        const auto& bundle = program->config.policy_bundles[state - 1u];
+        const auto& bundle =
+            program->config.policy_bundles[rut::test::checked_test_difference<u32>(state, 1u)];
         const bool suppress = state == r0.next_state;
         const auto response_head = suppress ? rut::ResponsePolicyHeadMode::SuppressBody
                                             : rut::ResponsePolicyHeadMode::Reject;
@@ -56669,14 +57171,17 @@ static bool validate_custom_hide_timeout_loaded_program(
             !program->config.failure_policy_id_is_valid(bundle.failure_policy_id) ||
             !program->config.timeout_failure_policy_id_is_valid(bundle.timeout_failure_policy_id) ||
             !policy_ok(program->config,
-                       program->config.response_policies[bundle.response_policy_id - 1u],
+                       program->config.response_policies[rut::test::checked_test_difference<u32>(
+                           bundle.response_policy_id, 1u)],
                        response_head,
                        custom_name) ||
-            !failure_ok(program->config.failure_policies[bundle.failure_policy_id - 1u],
+            !failure_ok(program->config.failure_policies[rut::test::checked_test_difference<u32>(
+                            bundle.failure_policy_id, 1u)],
                         502u,
                         failure_head,
                         "Bad Gateway") ||
-            !failure_ok(program->config.failure_policies[bundle.timeout_failure_policy_id - 1u],
+            !failure_ok(program->config.failure_policies[rut::test::checked_test_difference<u32>(
+                            bundle.timeout_failure_policy_id, 1u)],
                         504u,
                         failure_head,
                         "Gateway Time-out")) {
@@ -56688,14 +57193,17 @@ static bool validate_custom_hide_timeout_loaded_program(
         !program->config.failure_policy_id_is_valid(saved_failure) ||
         !program->config.timeout_failure_policy_id_is_valid(saved_timeout_failure) ||
         !policy_ok(program->config,
-                   program->config.response_policies[saved_response - 1u],
+                   program->config.response_policies[rut::test::checked_test_difference<u32>(
+                       saved_response, 1u)],
                    rut::ResponsePolicyHeadMode::Reject,
                    custom_name) ||
-        !failure_ok(program->config.failure_policies[saved_failure - 1u],
+        !failure_ok(program->config.failure_policies[rut::test::checked_test_difference<u32>(
+                        saved_failure, 1u)],
                     502u,
                     rut::FailurePolicyHeadMode::Reject,
                     "Bad Gateway") ||
-        !failure_ok(program->config.failure_policies[saved_timeout_failure - 1u],
+        !failure_ok(program->config.failure_policies[rut::test::checked_test_difference<u32>(
+                        saved_timeout_failure, 1u)],
                     504u,
                     rut::FailurePolicyHeadMode::Reject,
                     "Gateway Time-out")) {
@@ -56862,7 +57370,8 @@ static bool run_converter_request_length_rut_side(
             const auto owned = [&](rut::Str value) {
                 const uintptr_t begin =
                     reinterpret_cast<uintptr_t>(loaded.value->config.response_policy_bytes);
-                const uintptr_t end = begin + loaded.value->config.response_policy_bytes_used;
+                const uintptr_t end = rut::test::checked_test_sum<size_t>(
+                    begin, loaded.value->config.response_policy_bytes_used);
                 const uintptr_t ptr = reinterpret_cast<uintptr_t>(value.ptr);
                 return value.ptr != nullptr && ptr >= begin && ptr <= end &&
                        value.len.value() <= end - ptr;
@@ -56911,11 +57420,14 @@ static bool run_converter_request_length_rut_side(
                     result.upstream_id != 0u || result.next_state == 0u ||
                     result.next_state > loaded.value->config.policy_bundle_count)
                     return false;
-                const auto& bundle = loaded.value->config.policy_bundles[result.next_state - 1u];
+                const auto& bundle =
+                    loaded.value->config.policy_bundles[rut::test::checked_test_difference<u32>(
+                        result.next_state, 1u)];
                 return bundle.response_policy_id == expected_response_policy_id &&
                        bundle.response_policy_id <= loaded.value->config.response_policy_count &&
-                       exact_policy(
-                           loaded.value->config.response_policies[bundle.response_policy_id - 1u]);
+                       exact_policy(loaded.value->config
+                                        .response_policies[rut::test::checked_test_difference<u32>(
+                                            bundle.response_policy_id, 1u)]);
             };
             u32 root_route_count = 0u;
             u32 bound_get = 0u;
@@ -57310,7 +57822,8 @@ static bool run_converter_request_length_rut_side(
                           legacy_suffix.begin(),
                           legacy_suffix.end());
             std::vector<char> htab_corruption = expected_wire;
-            htab_corruption[suffix_offset + strlen("X-Test: ")] = ' ';
+            htab_corruption[rut::test::checked_test_sum<size_t>(suffix_offset,
+                                                                strlen("X-Test: "))] = ' ';
             retained_comparator_ok = exact_comparator(expected_wire) && !exact_comparator(legacy) &&
                                      !exact_comparator(htab_corruption) && legacy.size() == 66u;
         }
@@ -57617,13 +58130,14 @@ static bool run_converter_proxy_hide_header_name_differential(
     const std::string ordered_baseline_response(changed.response.begin(), changed.response.end());
     const size_t connection_at = ordered_baseline_response.find(connection);
     if (content_at == std::string::npos || connection_at == std::string::npos ||
-        connection_at != content_at + content_length.size()) {
+        connection_at != rut::test::checked_test_sum<size_t>(content_at, content_length.size())) {
         error = "#600 custom-hide response mutation fixture lacked ordered headers";
         return false;
     }
     std::string reordered(changed.response.begin(), changed.response.end());
-    reordered.replace(
-        content_at, content_length.size() + connection.size(), connection + content_length);
+    reordered.replace(content_at,
+                      rut::test::checked_test_sum<size_t>(content_length.size(), connection.size()),
+                      connection + content_length);
     changed.response.assign(reordered.begin(), reordered.end());
     if (!rejects_observation(changed, "header-order-change")) return false;
 
@@ -58217,7 +58731,8 @@ static bool run_converter_request_length_fixed_body_rut_side(TempDir& temp,
     if (expected_header.size() != 87u || expected_upstream.size() != 99u ||
         sizeof(kRequestLengthFixedBodyClientRequest) - 1u == expected_upstream.size() ||
         backend.history.size() != 1u || backend.history[0] != expected_wire ||
-        actual_header_end != 87u || actual.size() - actual_header_end != 12u ||
+        actual_header_end != 87u ||
+        rut::test::checked_test_difference<size_t>(actual.size(), actual_header_end) != 12u ||
         count_text(actual, "Host: 127.0.0.1:") != 1u ||
         count_text(actual, "Content-Length: 12\r\n") != 1u ||
         count_text(actual, "X-Test: keep\r\n") != 1u ||
@@ -58450,7 +58965,9 @@ static bool run_rut_initial_header_split_self_checks(std::string& error) {
         std::string changed = source;
         const size_t at = changed.find(mutation.first);
         if (at == std::string::npos ||
-            changed.find(mutation.first, at + strlen(mutation.first)) != std::string::npos) {
+            changed.find(mutation.first,
+                         rut::test::checked_test_sum<size_t>(at, strlen(mutation.first))) !=
+                std::string::npos) {
             error = "#371 source mutation target was absent or ambiguous";
             return false;
         }
@@ -58796,8 +59313,11 @@ static bool validate_proxy_hide_header_generated_source(const std::string& sourc
     const u32 forwards =
         count_text(source, "return forward(nginx_upstream, load_balance: .roundRobin");
     if (source.empty() || source.size() != 5341u || source.find('\0') != std::string::npos ||
-        source.size() + 1u > rut::nginx::RutSource::kCapacity ||
-        rut::nginx::RutSource::kCapacity - source.size() - 1u != 7545u ||
+        rut::test::checked_test_sum<size_t>(source.size(), 1u) > rut::nginx::RutSource::kCapacity ||
+        rut::test::checked_test_difference<size_t>(
+            rut::test::checked_test_difference<size_t>(rut::nginx::RutSource::kCapacity,
+                                                       source.size()),
+            1u) != 7545u ||
         count_text(source, listener) != 1u || count_text(source, upstream) != 1u || routes != 3u ||
         forwards != 3u || count_text(source, "route HEAD \"/\" {") != 1u ||
         count_text(source, "route GET \"/\" {") != 1u ||
@@ -58844,7 +59364,8 @@ static bool validate_proxy_hide_header_generated_model(const std::string& fragme
     const auto borrowed = [&](rut::Str value, rut::Span span) {
         return value.ptr != nullptr && span.end >= span.start &&
                span.end - span.start == value.len.value() &&
-               reinterpret_cast<uintptr_t>(value.ptr) == base + span.start;
+               reinterpret_cast<uintptr_t>(value.ptr) ==
+                   rut::test::checked_test_sum<size_t>(base, span.start);
     };
     const std::string listen_value = "127.0.0.1:" + std::to_string(frontend_port);
     const auto lowered = rut::nginx::lower_to_rut(server);
@@ -58871,7 +59392,7 @@ static bool validate_proxy_hide_header_generated_model(const std::string& fragme
         hidden.name_span.start < hidden.span.start || hidden.name_span.end >= hidden.span.end ||
         hidden.span.end > fragment.size() ||
         fragment.compare(hidden.span.start, 17u, "proxy_hide_header") != 0 ||
-        fragment[hidden.span.end - 1u] != ';' || !lowered) {
+        fragment[rut::test::checked_test_difference<u32>(hidden.span.end, 1u)] != ';' || !lowered) {
         error =
             "#373 parsed model lost exact listener/root/no-URI/hidden provenance or admitted an "
             "action/timeout";
@@ -58970,9 +59491,11 @@ static bool run_proxy_hide_header_source_self_checks(std::string& error) {
         error = "#373 hide mutation fixture missing directive";
         return false;
     }
-    if (!reject_fragment(candidate.substr(0u, hide_at) + candidate.substr(hide_at + hide.size()),
-                         true,
-                         "missing-hide") ||
+    if (!reject_fragment(
+            candidate.substr(0u, hide_at) +
+                candidate.substr(rut::test::checked_test_sum<size_t>(hide_at, hide.size())),
+            true,
+            "missing-hide") ||
         !reject_fragment(evidence[0].fragment + "\n", true, "length-change") ||
         !reject_fragment(
             std::string("server { proxy_hide_header X-Compat-Hidden; }\n") + evidence[0].fragment,
@@ -59014,7 +59537,7 @@ static bool run_proxy_hide_header_source_self_checks(std::string& error) {
         return false;
     }
     redirect_mutation += "\nreturn redirect(nginx_upstream)";
-    redirect_mutation.erase(body_at + strlen("body: b\""),
+    redirect_mutation.erase(rut::test::checked_test_sum<size_t>(body_at, strlen("body: b\"")),
                             strlen("\nreturn redirect(nginx_upstream)"));
     if (redirect_mutation.size() != evidence[0].source.size() ||
         count_text(redirect_mutation, "return forward(nginx_upstream, load_balance: .roundRobin") !=
@@ -59198,7 +59721,8 @@ static bool validate_proxy_hide_header_generated_observation(
         observation.response_peer_close_count != 1u || observation.upstream_history.size() != 1u ||
         observation.response_sent_ns == 0u ||
         observation.response_peer_closed_ns < observation.response_sent_ns ||
-        observation.response_peer_closed_ns - observation.response_sent_ns > 2'000'000'000ull ||
+        rut::test::checked_test_difference<size_t>(
+            observation.response_peer_closed_ns, observation.response_sent_ns) > 2'000'000'000ull ||
         !observation.response_peer_closed || observation.response_peer_unexpected_data ||
         observation.response_peer_observation_failed || !observation.stable_window ||
         !observation.exited_zero) {
@@ -59234,7 +59758,8 @@ static bool validate_proxy_hide_header_generated_observation(
         upstream.find("Connection:") != std::string::npos ||
         upstream.find("Content-Length:") != std::string::npos ||
         upstream.find("Transfer-Encoding:") != std::string::npos ||
-        upstream.rfind("\r\n\r\n") != upstream.size() - 4u) {
+        upstream.rfind("\r\n\r\n") !=
+            rut::test::checked_test_difference<size_t>(upstream.size(), 4u)) {
         error = "#373 generated observation changed exact request/response header semantics";
         return false;
     }
@@ -59900,8 +60425,10 @@ static bool canonicalize_generated_upstream_host(const std::vector<char>& wire,
     const size_t at = value.find(endpoint);
     if (at == std::string::npos || has_later_fixture_match(value, endpoint, at) ||
         at < strlen("Host: ") ||
-        value.compare(at - strlen("Host: "), strlen("Host: "), "Host: ") != 0 ||
-        value.compare(at + endpoint.size(), 2u, "\r\n") != 0) {
+        value.compare(rut::test::checked_test_difference<size_t>(at, strlen("Host: ")),
+                      strlen("Host: "),
+                      "Host: ") != 0 ||
+        value.compare(rut::test::checked_test_sum<size_t>(at, endpoint.size()), 2u, "\r\n") != 0) {
         error = "#373 generated pair upstream Host endpoint was not one complete validated token";
         return false;
     }
@@ -60015,8 +60542,10 @@ static bool validate_proxy_hide_header_generated_pair(const ProxyHideHeaderGener
         !second.access_enoent_final || first.response_sent_ns == 0u ||
         second.response_sent_ns == 0u || first.response_peer_closed_ns < first.response_sent_ns ||
         second.response_peer_closed_ns < second.response_sent_ns ||
-        first.response_peer_closed_ns - first.response_sent_ns > 2'000'000'000ull ||
-        second.response_peer_closed_ns - second.response_sent_ns > 2'000'000'000ull) {
+        rut::test::checked_test_difference<size_t>(first.response_peer_closed_ns,
+                                                   first.response_sent_ns) > 2'000'000'000ull ||
+        rut::test::checked_test_difference<size_t>(second.response_peer_closed_ns,
+                                                   second.response_sent_ns) > 2'000'000'000ull) {
         error =
             "#373 generated pair count/FIN/timestamp/EOF/stability/access/lifecycle contract "
             "failed";
@@ -61032,33 +61561,45 @@ static bool validate_explicit_timeout_head_generated_source(const std::string& s
         error = "#270 generated source lost exact HEAD/1s/None policy custody";
         return false;
     }
-    const std::string head_region = source.substr(head_start, get_start - head_start);
-    const std::string get_region = source.substr(get_start, any_start - get_start);
+    const std::string head_region = source.substr(
+        head_start, rut::test::checked_test_difference<size_t>(get_start, head_start));
+    const std::string get_region =
+        source.substr(get_start, rut::test::checked_test_difference<size_t>(any_start, get_start));
     const std::string any_region = source.substr(any_start);
     const size_t selector_start = head_region.find(kFramingSelector);
     const size_t else_start =
         selector_start == std::string::npos
             ? std::string::npos
-            : head_region.find(kFramingElse, selector_start + sizeof(kFramingSelector) - 1u);
+            : head_region.find(
+                  kFramingElse,
+                  rut::test::checked_test_difference<size_t>(
+                      rut::test::checked_test_sum<size_t>(selector_start, sizeof(kFramingSelector)),
+                      1u));
     if (selector_start == std::string::npos || else_start == std::string::npos ||
         selector_start >= else_start || head_region.size() < sizeof(kHeadRouteClose) - 1u ||
-        head_region.compare(head_region.size() - (sizeof(kHeadRouteClose) - 1u),
+        head_region.compare(rut::test::checked_test_difference<size_t>(
+                                head_region.size(), (sizeof(kHeadRouteClose) - 1u)),
                             sizeof(kHeadRouteClose) - 1u,
                             kHeadRouteClose) != 0) {
         error = "#270 generated HEAD route lost its exact framing selector branches";
         return false;
     }
-    const std::string content_length_head_region =
-        head_region.substr(selector_start + sizeof(kFramingSelector) - 1u,
-                           else_start - selector_start - (sizeof(kFramingSelector) - 1u));
-    const size_t bodyless_start = else_start + sizeof(kFramingElse) - 1u;
-    const size_t bodyless_end = head_region.size() - (sizeof(kHeadRouteClose) - 1u);
+    const std::string content_length_head_region = head_region.substr(
+        rut::test::checked_test_difference<size_t>(
+            rut::test::checked_test_sum<size_t>(selector_start, sizeof(kFramingSelector)), 1u),
+        rut::test::checked_test_difference<size_t>(
+            rut::test::checked_test_difference<size_t>(else_start, selector_start),
+            (sizeof(kFramingSelector) - 1u)));
+    const size_t bodyless_start = rut::test::checked_test_difference<size_t>(
+        rut::test::checked_test_sum<size_t>(else_start, sizeof(kFramingElse)), 1u);
+    const size_t bodyless_end = rut::test::checked_test_difference<size_t>(
+        head_region.size(), (sizeof(kHeadRouteClose) - 1u));
     if (bodyless_start > bodyless_end) {
         error = "#270 generated HEAD route framing branches overlap their exact close";
         return false;
     }
-    const std::string bodyless_head_region =
-        head_region.substr(bodyless_start, bodyless_end - bodyless_start);
+    const std::string bodyless_head_region = head_region.substr(
+        bodyless_start, rut::test::checked_test_difference<size_t>(bodyless_end, bodyless_start));
     std::string normalized_content_length_head_region = content_length_head_region;
     const size_t after_host_field = normalized_content_length_head_region.find(kAfterHostField);
     if (after_host_field == std::string::npos) {
@@ -61154,9 +61695,12 @@ static bool validate_explicit_timeout_head_generated_source(const std::string& s
             error = "#270 exact GET AST lost its ID1/direct-forward timeout bundle";
             return false;
         }
-        const auto& response = ast->response_policies[forward.forward_response_policy_id - 1u];
-        const auto& failure = ast->failure_policies[forward.forward_failure_policy_id - 1u];
-        const auto& timeout = ast->failure_policies[forward.forward_timeout_failure_policy_id - 1u];
+        const auto& response = ast->response_policies[rut::test::checked_test_difference<u32>(
+            forward.forward_response_policy_id, 1u)];
+        const auto& failure = ast->failure_policies[rut::test::checked_test_difference<u32>(
+            forward.forward_failure_policy_id, 1u)];
+        const auto& timeout = ast->failure_policies[rut::test::checked_test_difference<u32>(
+            forward.forward_timeout_failure_policy_id, 1u)];
         if (!rut::complete_content_length_buffering_policies_valid(response, failure, timeout) ||
             timeout.status_code != 504u) {
             error = "#270 exact GET AST policy bundle was not the complete 502/504 contract";
@@ -61315,7 +61859,8 @@ static bool validate_explicit_timeout_head_generated_source(const std::string& s
         return false;
     }
     const auto& rir_bundle =
-        rir.value.module.policy_bundles[rir_head->preflight_forward_policy_bundle_id - 1u];
+        rir.value.module.policy_bundles[rut::test::checked_test_difference<u32>(
+            rir_head->preflight_forward_policy_bundle_id, 1u)];
     if (rir_bundle.response_read_timeout_seconds != 1u ||
         rir_bundle.response_buffering != rut::ForwardResponseBufferingMode::None ||
         rir_bundle.response_policy_id == 0u || rir_bundle.failure_policy_id == 0u ||
@@ -61324,9 +61869,12 @@ static bool validate_explicit_timeout_head_generated_source(const std::string& s
         rir_bundle.failure_policy_id > rir.value.module.failure_policy_count ||
         rir_bundle.timeout_failure_policy_id > rir.value.module.failure_policy_count ||
         !rut::fixed_upload_head_timeout_policies_valid(
-            rir.value.module.response_policies[rir_bundle.response_policy_id - 1u],
-            rir.value.module.failure_policies[rir_bundle.failure_policy_id - 1u],
-            rir.value.module.failure_policies[rir_bundle.timeout_failure_policy_id - 1u])) {
+            rir.value.module.response_policies[rut::test::checked_test_difference<u32>(
+                rir_bundle.response_policy_id, 1u)],
+            rir.value.module.failure_policies[rut::test::checked_test_difference<u32>(
+                rir_bundle.failure_policy_id, 1u)],
+            rir.value.module.failure_policies[rut::test::checked_test_difference<u32>(
+                rir_bundle.timeout_failure_policy_id, 1u)])) {
         error = "#270 generated verified RIR lost the HEAD None/suppress-body timeout bundle";
         return false;
     }
@@ -61525,7 +62073,8 @@ static bool validate_explicit_timeout_get_generated_provenance(const std::string
         return false;
     }
     const auto& rir_bundle =
-        rir.value.module.policy_bundles[rir_get->preflight_forward_policy_bundle_id - 1u];
+        rir.value.module.policy_bundles[rut::test::checked_test_difference<u32>(
+            rir_get->preflight_forward_policy_bundle_id, 1u)];
     if (rir_bundle.response_read_timeout_seconds != 1u ||
         rir_bundle.response_buffering != rut::ForwardResponseBufferingMode::CompleteContentLength ||
         rir_bundle.response_policy_id == 0u || rir_bundle.failure_policy_id == 0u ||
@@ -61534,11 +62083,16 @@ static bool validate_explicit_timeout_get_generated_provenance(const std::string
         rir_bundle.failure_policy_id > rir.value.module.failure_policy_count ||
         rir_bundle.timeout_failure_policy_id > rir.value.module.failure_policy_count ||
         !rut::complete_content_length_buffering_policies_valid(
-            rir.value.module.response_policies[rir_bundle.response_policy_id - 1u],
-            rir.value.module.failure_policies[rir_bundle.failure_policy_id - 1u],
-            rir.value.module.failure_policies[rir_bundle.timeout_failure_policy_id - 1u]) ||
-        rir.value.module.failure_policies[rir_bundle.timeout_failure_policy_id - 1u].status_code !=
-            504u) {
+            rir.value.module.response_policies[rut::test::checked_test_difference<u32>(
+                rir_bundle.response_policy_id, 1u)],
+            rir.value.module.failure_policies[rut::test::checked_test_difference<u32>(
+                rir_bundle.failure_policy_id, 1u)],
+            rir.value.module.failure_policies[rut::test::checked_test_difference<u32>(
+                rir_bundle.timeout_failure_policy_id, 1u)]) ||
+        rir.value.module
+                .failure_policies[rut::test::checked_test_difference<u32>(
+                    rir_bundle.timeout_failure_policy_id, 1u)]
+                .status_code != 504u) {
         error = "#271 inactivity verified RIR lost complete 200/502/504 policy custody";
         return false;
     }
@@ -61578,10 +62132,12 @@ static bool validate_explicit_timeout_get_generated_provenance(const std::string
         cfg_get->action != rut::RouteAction::JitHandler || cfg_get->fn == nullptr ||
         cfg_get->preflight_forward_policy_bundle_id !=
             rir_get->preflight_forward_policy_bundle_id ||
-        cfg->policy_bundles[cfg_get->preflight_forward_policy_bundle_id - 1u]
+        cfg->policy_bundles[rut::test::checked_test_difference<u32>(
+                                cfg_get->preflight_forward_policy_bundle_id, 1u)]
                 .response_read_timeout_seconds != 1u ||
-        cfg->policy_bundles[cfg_get->preflight_forward_policy_bundle_id - 1u].response_buffering !=
-            rut::ForwardResponseBufferingMode::CompleteContentLength) {
+        cfg->policy_bundles[rut::test::checked_test_difference<u32>(
+                                cfg_get->preflight_forward_policy_bundle_id, 1u)]
+                .response_buffering != rut::ForwardResponseBufferingMode::CompleteContentLength) {
         error = "#271 inactivity generated O2 config lost exact GET endpoint/bundle custody";
         return false;
     }
@@ -61842,7 +62398,8 @@ static bool run_converter_explicit_timeout_head_generated_episode(const char* ru
                 error =
                     "#270 generated timeout episode emitted before the 800ms gate "
                     "(elapsed_ns=" +
-                    std::to_string(steady_now_ns() - stall_started_ns) +
+                    std::to_string(rut::test::checked_test_difference<size_t>(steady_now_ns(),
+                                                                              stall_started_ns)) +
                     ", recv=" + std::to_string(n) + ", origin_accepts=" +
                     std::to_string(origin.accepted.load(std::memory_order_acquire)) +
                     ", origin_requests=" +
@@ -61851,9 +62408,9 @@ static bool run_converter_explicit_timeout_head_generated_episode(const char* ru
                     std::to_string(
                         origin.zero_response_stall_peer_closed.load(std::memory_order_acquire)) +
                     ", origin_close_elapsed_ns=" +
-                    std::to_string(
-                        origin.zero_response_stall_peer_closed_ns.load(std::memory_order_acquire) -
-                        stall_started_ns) +
+                    std::to_string(rut::test::checked_test_difference<size_t>(
+                        origin.zero_response_stall_peer_closed_ns.load(std::memory_order_acquire),
+                        stall_started_ns)) +
                     ", child=" + child_status_description(runtime.child) + ")";
                 dump_log(temp.rut_log, "#270 generated timeout runtime log");
                 dump_wire("#270 generated timeout partial downstream", response);
@@ -61897,7 +62454,8 @@ static bool run_converter_explicit_timeout_head_generated_episode(const char* ru
                        : "#270 generated timeout episode response recv failed";
         return false;
     }
-    const u64 elapsed_ns = first_byte_ns - stall_started_ns;
+    const u64 elapsed_ns =
+        rut::test::checked_test_difference<size_t>(first_byte_ns, stall_started_ns);
     std::vector<char> normalized = response;
     const std::vector<char> expected(kExplicitTimeoutHeadResponseNormalized,
                                      kExplicitTimeoutHeadResponseNormalized +
@@ -61996,7 +62554,8 @@ static std::string timeout_head_phase_request(TimeoutHeadPhase phase) {
 static std::vector<char> timeout_head_expected_upstream(TimeoutHeadPhase phase, u16 backend_port) {
     const std::string downstream = timeout_head_phase_request(phase);
     const size_t target_end = downstream.find(" HTTP/1.1\r\n");
-    const std::string target = downstream.substr(5u, target_end - 5u);
+    const std::string target =
+        downstream.substr(5u, rut::test::checked_test_difference<size_t>(target_end, 5u));
     const std::string upstream = "HEAD " + target +
                                  " HTTP/1.1\r\nHost: 127.0.0.1:" + std::to_string(backend_port) +
                                  "\r\n\r\n";
@@ -62186,7 +62745,8 @@ static bool capture_timeout_head_phase_side(const char* rut_path,
         }
         observation.last_origin_fragment_ns =
             origin.last_fragment_sent_ns.load(std::memory_order_acquire);
-        const u64 delay_ns = observation.last_origin_fragment_ns - observation.request_complete_ns;
+        const u64 delay_ns = rut::test::checked_test_difference<size_t>(
+            observation.last_origin_fragment_ns, observation.request_complete_ns);
         if (observation.last_origin_fragment_ns < observation.request_complete_ns ||
             delay_ns < 350'000'000ull || delay_ns >= 650'000'000ull) {
             error = "#268 delayed phase fragment escaped the 350..650ms publication window";
@@ -62209,11 +62769,13 @@ static bool capture_timeout_head_phase_side(const char* rut_path,
             ", last_progress_ns=" + std::to_string(observation.last_progress_ns) +
             ", last_origin_fragment_ns=" + std::to_string(observation.last_origin_fragment_ns) +
             ", observation_ns=" + std::to_string(steady_now_ns()) + ", request_to_eof_ns=" +
-            std::to_string(observation.downstream_eof_ns - observation.request_complete_ns) +
+            std::to_string(rut::test::checked_test_difference<size_t>(
+                observation.downstream_eof_ns, observation.request_complete_ns)) +
             (observation.last_origin_fragment_ns == 0u
                  ? std::string()
-                 : ", fragment_to_eof_ns=" + std::to_string(observation.downstream_eof_ns -
-                                                            observation.last_origin_fragment_ns)) +
+                 : ", fragment_to_eof_ns=" +
+                       std::to_string(rut::test::checked_test_difference<size_t>(
+                           observation.downstream_eof_ns, observation.last_origin_fragment_ns))) +
             ")";
         if (!pinned_nginx) dump_log(temp.rut_log, "#268 generated RUT phase runtime log");
         return false;
@@ -62309,13 +62871,16 @@ static bool validate_timeout_head_phase_observation(const TimeoutHeadPhaseObserv
     }
     if (value.phase == TimeoutHeadPhase::DelayedPartialHeaderHold &&
         (value.last_origin_fragment_ns < value.request_complete_ns ||
-         value.last_origin_fragment_ns - value.request_complete_ns < 350'000'000ull ||
-         value.last_origin_fragment_ns - value.request_complete_ns >= 650'000'000ull ||
+         rut::test::checked_test_difference<size_t>(value.last_origin_fragment_ns,
+                                                    value.request_complete_ns) < 350'000'000ull ||
+         rut::test::checked_test_difference<size_t>(value.last_origin_fragment_ns,
+                                                    value.request_complete_ns) >= 650'000'000ull ||
          value.first_downstream_byte_ns < value.last_origin_fragment_ns)) {
         error = "#268 delayed partial-header origin fragment timestamp was not exact";
         return false;
     }
-    const u64 elapsed_ns = value.first_downstream_byte_ns - value.last_progress_ns;
+    const u64 elapsed_ns = rut::test::checked_test_difference<size_t>(
+        value.first_downstream_byte_ns, value.last_progress_ns);
     if (value.phase == TimeoutHeadPhase::CompleteHeadSuccess) {
         if (elapsed_ns >= 750'000'000ull) {
             error = "#268 complete HEAD success did not beat the timeout lower bound";
@@ -62348,7 +62913,8 @@ static bool run_explicit_timeout_head_phase_differential(const char* rut_path, s
             detail = "#268 upstream Host endpoint was absent";
             return false;
         }
-        const size_t digits = host + strlen("\r\nHost: 127.0.0.1:");
+        const size_t digits =
+            rut::test::checked_test_sum<size_t>(host, strlen("\r\nHost: 127.0.0.1:"));
         const size_t end = wire.find("\r\n", digits);
         if (end == std::string::npos) {
             detail = "#268 upstream Host endpoint was unterminated";
@@ -62356,7 +62922,8 @@ static bool run_explicit_timeout_head_phase_differential(const char* rut_path, s
         }
         char* parsed_end = nullptr;
         errno = 0;
-        const std::string port_text = wire.substr(digits, end - digits);
+        const std::string port_text =
+            wire.substr(digits, rut::test::checked_test_difference<size_t>(end, digits));
         const long parsed = strtol(port_text.c_str(), &parsed_end, 10);
         if (errno != 0 || parsed_end == nullptr || *parsed_end != '\0' || parsed <= 0 ||
             parsed > 65535) {
@@ -62416,8 +62983,10 @@ static bool run_explicit_timeout_head_phase_differential(const char* rut_path, s
             return false;
         }
         if (kPhases[index] != TimeoutHeadPhase::CompleteHeadSuccess) {
-            const u64 nginx_elapsed = nginx.first_downstream_byte_ns - nginx.last_progress_ns;
-            const u64 rut_elapsed = rut.first_downstream_byte_ns - rut.last_progress_ns;
+            const u64 nginx_elapsed = rut::test::checked_test_difference<size_t>(
+                nginx.first_downstream_byte_ns, nginx.last_progress_ns);
+            const u64 rut_elapsed = rut::test::checked_test_difference<size_t>(
+                rut.first_downstream_byte_ns, rut.last_progress_ns);
             const u64 delta = nginx_elapsed > rut_elapsed ? nginx_elapsed - rut_elapsed
                                                           : rut_elapsed - nginx_elapsed;
             if (delta > 350'000'000ull) {
@@ -62507,7 +63076,7 @@ static bool read_timed_fixed_response(
             bytes.insert(bytes.end(), buffer, buffer + n);
             const size_t end = header_end(bytes);
             if (end != 0u) {
-                const size_t expected = end + body_size;
+                const size_t expected = rut::test::checked_test_sum<size_t>(end, body_size);
                 if (bytes.size() > expected) {
                     error = "#270 keep-alive response included trailing bytes";
                     return false;
@@ -62782,8 +63351,8 @@ static bool capture_keepalive_timeout_side(const char* rut_path,
         error = "#270 keep-alive side lacked ordered request/partial timestamps";
         return false;
     }
-    const u64 partial_delay_ns =
-        observation.first_partial_sent_ns - observation.request_complete_ns[0];
+    const u64 partial_delay_ns = rut::test::checked_test_difference<size_t>(
+        observation.first_partial_sent_ns, observation.request_complete_ns[0]);
     const u64 minimum_partial_delay_ns = get_initial_deadline ? 550'000'000ull : 350'000'000ull;
     const u64 maximum_partial_delay_ns = get_initial_deadline ? 800'000'000ull : 650'000'000ull;
     if (partial_delay_ns < minimum_partial_delay_ns ||
@@ -62817,12 +63386,15 @@ static bool capture_keepalive_timeout_side(const char* rut_path,
         }
     }
     if (observation.first_downstream_byte_ns[0] < observation.request_complete_ns[0] ||
-        observation.first_downstream_byte_ns[0] - observation.request_complete_ns[0] <
+        rut::test::checked_test_difference<size_t>(observation.first_downstream_byte_ns[0],
+                                                   observation.request_complete_ns[0]) <
             750'000'000ull ||
-        observation.first_downstream_byte_ns[0] - observation.request_complete_ns[0] >=
+        rut::test::checked_test_difference<size_t>(observation.first_downstream_byte_ns[0],
+                                                   observation.request_complete_ns[0]) >=
             1'700'000'000ull ||
         observation.first_downstream_byte_ns[0] < observation.first_partial_sent_ns ||
-        observation.first_downstream_byte_ns[0] - observation.first_partial_sent_ns >=
+        rut::test::checked_test_difference<size_t>(observation.first_downstream_byte_ns[0],
+                                                   observation.first_partial_sent_ns) >=
             750'000'000ull) {
         error = "#270 keep-alive timeout escaped pinned initial-deadline bounds";
         return false;
@@ -62890,7 +63462,8 @@ static bool capture_keepalive_timeout_side(const char* rut_path,
         observation.request_complete_ns[1] == 0u ||
         observation.second_complete_sent_ns < observation.request_complete_ns[1] ||
         observation.first_downstream_byte_ns[1] < observation.request_complete_ns[1] ||
-        observation.first_downstream_byte_ns[1] - observation.request_complete_ns[1] >=
+        rut::test::checked_test_difference<size_t>(observation.first_downstream_byte_ns[1],
+                                                   observation.request_complete_ns[1]) >=
             750'000'000ull) {
         error = get_initial_deadline
                     ? "#270 keep-alive request 2 did not produce the exact prompt GET CL0 200"
@@ -63065,8 +63638,10 @@ static bool run_keepalive_timeout_differential(const char* rut_path,
             return false;
         }
     }
-    const u64 nginx_elapsed = nginx.first_downstream_byte_ns[0] - nginx.request_complete_ns[0];
-    const u64 rut_elapsed = rut.first_downstream_byte_ns[0] - rut.request_complete_ns[0];
+    const u64 nginx_elapsed = rut::test::checked_test_difference<size_t>(
+        nginx.first_downstream_byte_ns[0], nginx.request_complete_ns[0]);
+    const u64 rut_elapsed = rut::test::checked_test_difference<size_t>(
+        rut.first_downstream_byte_ns[0], rut.request_complete_ns[0]);
     const u64 delta =
         nginx_elapsed > rut_elapsed ? nginx_elapsed - rut_elapsed : rut_elapsed - nginx_elapsed;
     if (delta > 350'000'000ull) {
@@ -63385,7 +63960,8 @@ static bool run_fixed_upload_head_success_differential(const char* rut_path, std
     for (u32 side = 0u; side < 2u; side++) {
         const u64 closed_ns = origins[side].response_peer_closed_ns.load(std::memory_order_acquire);
         if (closed_ns < origin_sent_ns[side] ||
-            closed_ns - origin_sent_ns[side] >= 800'000'000ull ||
+            rut::test::checked_test_difference<size_t>(closed_ns, origin_sent_ns[side]) >=
+                800'000'000ull ||
             origins[side].response_peer_close_count.load(std::memory_order_acquire) != 1u) {
             error = "#270 fixed-upload HEAD origin retirement escaped the 800ms bound";
             return false;
@@ -63470,7 +64046,8 @@ static bool run_fixed_upload_head_success_differential(const char* rut_path, std
         }
     }
     std::vector<char> canonical_upstream[2] = {upstream[0], upstream[1]};
-    const std::string expected_access = std::to_string(prefix.size() + suffix.size()) + "\n";
+    const std::string expected_access =
+        std::to_string(rut::test::checked_test_sum<size_t>(prefix.size(), suffix.size())) + "\n";
     if (!canonicalize_keepalive_timeout_upstream(canonical_upstream[0], ports[1]) ||
         !canonicalize_keepalive_timeout_upstream(canonical_upstream[1], ports[3]) ||
         canonical_upstream[0] != canonical_upstream[1] || access_logs[0] != expected_access ||
@@ -63715,7 +64292,8 @@ static bool run_fixed_upload_head_zero_response_timeout_differential(const char*
             error = "#270 fixed-upload zero downstream preceded its completed origin request";
             return false;
         }
-        elapsed_ns[side] = first_byte_ns[side] - request_complete_ns[side];
+        elapsed_ns[side] = rut::test::checked_test_difference<size_t>(first_byte_ns[side],
+                                                                      request_complete_ns[side]);
         std::string detail;
         if (elapsed_ns[side] < 750'000'000ull || elapsed_ns[side] >= 1'700'000'000ull ||
             !validate_exact_normalized_response(
@@ -63733,8 +64311,10 @@ static bool run_fixed_upload_head_zero_response_timeout_differential(const char*
         error = "#270 fixed-upload zero Date-normalized nginx/RUT 504 wires differed";
         return false;
     }
-    const u64 timeout_delta = elapsed_ns[0] > elapsed_ns[1] ? elapsed_ns[0] - elapsed_ns[1]
-                                                            : elapsed_ns[1] - elapsed_ns[0];
+    const u64 timeout_delta =
+        elapsed_ns[0] > elapsed_ns[1]
+            ? rut::test::checked_test_difference<size_t>(elapsed_ns[0], elapsed_ns[1])
+            : rut::test::checked_test_difference<size_t>(elapsed_ns[1], elapsed_ns[0]);
     if (timeout_delta > 350'000'000ull) {
         error = "#270 fixed-upload zero nginx/RUT timeout delta exceeded 350ms";
         return false;
@@ -63804,7 +64384,8 @@ static bool run_fixed_upload_head_zero_response_timeout_differential(const char*
         std::vector<char> normalized = second_response[side];
         std::string detail;
         if (second_first_byte_ns[side] < request2_sent_ns[side] ||
-            second_first_byte_ns[side] - request2_sent_ns[side] >= 750'000'000ull ||
+            rut::test::checked_test_difference<size_t>(second_first_byte_ns[side],
+                                                       request2_sent_ns[side]) >= 750'000'000ull ||
             !validate_exact_normalized_response(
                 second_response[side], kHeadKeepAliveResponseNormalized, detail) ||
             !normalize_date(normalized) || normalized != expected_200 ||
@@ -63898,9 +64479,9 @@ static bool run_fixed_upload_head_zero_response_timeout_differential(const char*
             return false;
         }
     }
-    const std::string expected_access =
-        std::to_string(request1_prefix.size() + request_suffix.size()) + "\n" +
-        std::to_string(request2.size()) + "\n";
+    const std::string expected_access = std::to_string(rut::test::checked_test_sum<size_t>(
+                                            request1_prefix.size(), request_suffix.size())) +
+                                        "\n" + std::to_string(request2.size()) + "\n";
     if (canonical_upstream[0][0] != canonical_upstream[1][0] ||
         canonical_upstream[0][1] != canonical_upstream[1][1] || access[0] != expected_access ||
         access[1] != expected_access || temps[0].nginx_config == temps[1].source ||
@@ -64135,7 +64716,8 @@ static bool run_fixed_upload_head_incomplete_fragments_timeout_differential(
             return false;
         }
         complete_upload_sent_ns[side] = steady_now_ns();
-        const u64 upload_gap_ns = complete_upload_sent_ns[side] - partial_upload_sent_ns[side];
+        const u64 upload_gap_ns = rut::test::checked_test_difference<size_t>(
+            complete_upload_sent_ns[side], partial_upload_sent_ns[side]);
         if (upload_gap_ns < 1'200'000'000ull || upload_gap_ns >= 1'400'000'000ull) {
             error = "#270 fixed-upload progress split-upload gap escaped [1.2,1.4)s";
             return false;
@@ -64219,8 +64801,10 @@ static bool run_fixed_upload_head_incomplete_fragments_timeout_differential(
                 origins[side].response_fragment_sent_ns[0].load(std::memory_order_relaxed);
             std::string detail;
             if (fragment_sent_ns[side] < request_complete_ns[side] ||
-                fragment_sent_ns[side] - request_complete_ns[side] < 250'000'000ull ||
-                fragment_sent_ns[side] - request_complete_ns[side] >= 500'000'000ull ||
+                rut::test::checked_test_difference<size_t>(
+                    fragment_sent_ns[side], request_complete_ns[side]) < 250'000'000ull ||
+                rut::test::checked_test_difference<size_t>(
+                    fragment_sent_ns[side], request_complete_ns[side]) >= 500'000'000ull ||
                 origins[side].accepted.load(std::memory_order_acquire) != 1u ||
                 origins[side].requests.load(std::memory_order_acquire) != 1u ||
                 origins[side].response_send_all_calls.load(std::memory_order_acquire) != 0u ||
@@ -64318,11 +64902,15 @@ static bool run_fixed_upload_head_incomplete_fragments_timeout_differential(
             second_fragment_sent_ns[side] =
                 origins[side].response_fragment_sent_ns[1].load(std::memory_order_relaxed);
             if (second_fragment_sent_ns[side] < request_complete_ns[side] ||
-                second_fragment_sent_ns[side] - request_complete_ns[side] < 650'000'000ull ||
-                second_fragment_sent_ns[side] - request_complete_ns[side] >= 850'000'000ull ||
+                rut::test::checked_test_difference<size_t>(
+                    second_fragment_sent_ns[side], request_complete_ns[side]) < 650'000'000ull ||
+                rut::test::checked_test_difference<size_t>(
+                    second_fragment_sent_ns[side], request_complete_ns[side]) >= 850'000'000ull ||
                 second_fragment_sent_ns[side] < fragment_sent_ns[side] ||
-                second_fragment_sent_ns[side] - fragment_sent_ns[side] < 250'000'000ull ||
-                second_fragment_sent_ns[side] - fragment_sent_ns[side] >= 600'000'000ull ||
+                rut::test::checked_test_difference<size_t>(
+                    second_fragment_sent_ns[side], fragment_sent_ns[side]) < 250'000'000ull ||
+                rut::test::checked_test_difference<size_t>(
+                    second_fragment_sent_ns[side], fragment_sent_ns[side]) >= 600'000'000ull ||
                 origins[side].response_fragments_sent.load(std::memory_order_acquire) != 2u ||
                 origins[side].response_send_all_calls.load(std::memory_order_acquire) != 0u ||
                 !origins[side].response_send_succeeded.load(std::memory_order_acquire) ||
@@ -64335,7 +64923,8 @@ static bool run_fixed_upload_head_incomplete_fragments_timeout_differential(
 
         const u64 quiet_started_ns = steady_now_ns();
         u64 quiet_finished_ns = quiet_started_ns;
-        while (quiet_finished_ns - quiet_started_ns < 50'000'000ull) {
+        while (rut::test::checked_test_difference<size_t>(quiet_finished_ns, quiet_started_ns) <
+               50'000'000ull) {
             for (u32 side = 0u; side < 2u; side++) {
                 std::string access_log;
                 std::string detail;
@@ -64418,8 +65007,10 @@ static bool run_fixed_upload_head_incomplete_fragments_timeout_differential(
             std::string detail;
             if (origins[side].response_fragments_sent.load(std::memory_order_acquire) != 1u ||
                 fragment_sent_ns[side] < request_complete_ns[side] ||
-                fragment_sent_ns[side] - request_complete_ns[side] < 350'000'000ull ||
-                fragment_sent_ns[side] - request_complete_ns[side] >= 650'000'000ull ||
+                rut::test::checked_test_difference<size_t>(
+                    fragment_sent_ns[side], request_complete_ns[side]) < 350'000'000ull ||
+                rut::test::checked_test_difference<size_t>(
+                    fragment_sent_ns[side], request_complete_ns[side]) >= 650'000'000ull ||
                 origins[side].accepted.load(std::memory_order_acquire) != 1u ||
                 origins[side].requests.load(std::memory_order_acquire) != 1u ||
                 origins[side].response_send_all_calls.load(std::memory_order_acquire) != 0u ||
@@ -64450,7 +65041,8 @@ static bool run_fixed_upload_head_incomplete_fragments_timeout_differential(
             error = "#270 fixed-upload progress downstream preceded its completed origin request";
             return false;
         }
-        elapsed_ns[side] = first_byte_ns[side] - request_complete_ns[side];
+        elapsed_ns[side] = rut::test::checked_test_difference<size_t>(first_byte_ns[side],
+                                                                      request_complete_ns[side]);
         if (first_byte_ns[side] < fragment_sent_ns[side]) {
             error = "#270 fixed-upload progress downstream preceded its origin fragment";
             return false;
@@ -64460,9 +65052,12 @@ static bool run_fixed_upload_head_incomplete_fragments_timeout_differential(
             return false;
         }
         std::string detail;
-        const u64 fragment_elapsed_ns = first_byte_ns[side] - fragment_sent_ns[side];
+        const u64 fragment_elapsed_ns =
+            rut::test::checked_test_difference<size_t>(first_byte_ns[side], fragment_sent_ns[side]);
         const u64 second_fragment_elapsed_ns =
-            two_fragments ? first_byte_ns[side] - second_fragment_sent_ns[side] : 0u;
+            two_fragments ? rut::test::checked_test_difference<size_t>(
+                                first_byte_ns[side], second_fragment_sent_ns[side])
+                          : 0u;
         const std::string response_text(first_response[side].begin(), first_response[side].end());
         const bool timing_mismatch =
             two_fragments
@@ -64496,8 +65091,10 @@ static bool run_fixed_upload_head_incomplete_fragments_timeout_differential(
         error = "#270 fixed-upload progress Date-normalized nginx/RUT 504 wires differed";
         return false;
     }
-    const u64 timeout_delta = elapsed_ns[0] > elapsed_ns[1] ? elapsed_ns[0] - elapsed_ns[1]
-                                                            : elapsed_ns[1] - elapsed_ns[0];
+    const u64 timeout_delta =
+        elapsed_ns[0] > elapsed_ns[1]
+            ? rut::test::checked_test_difference<size_t>(elapsed_ns[0], elapsed_ns[1])
+            : rut::test::checked_test_difference<size_t>(elapsed_ns[1], elapsed_ns[0]);
     if (timeout_delta > 350'000'000ull) {
         error = "#270 fixed-upload progress nginx/RUT timeout delta exceeded 350ms";
         return false;
@@ -64542,8 +65139,9 @@ static bool run_fixed_upload_head_incomplete_fragments_timeout_differential(
     const std::vector<char> request2_prefix = fixed_upload_head_timeout_request_prefix(true);
     std::vector<char> request2 = request2_prefix;
     request2.insert(request2.end(), request_suffix.begin(), request_suffix.end());
-    if (two_fragments &&
-        (request1_prefix.size() + request_suffix.size() != 167u || request2.size() != 166u)) {
+    if (two_fragments && (rut::test::checked_test_sum<size_t>(request1_prefix.size(),
+                                                              request_suffix.size()) != 167u ||
+                          request2.size() != 166u)) {
         error = "#270 fixed-upload two-fragment downstream request sizes were not 167/166";
         return false;
     }
@@ -64571,7 +65169,8 @@ static bool run_fixed_upload_head_incomplete_fragments_timeout_differential(
         std::vector<char> normalized = second_response[side];
         std::string detail;
         if (second_first_byte_ns[side] < request2_sent_ns[side] ||
-            second_first_byte_ns[side] - request2_sent_ns[side] >= 750'000'000ull ||
+            rut::test::checked_test_difference<size_t>(second_first_byte_ns[side],
+                                                       request2_sent_ns[side]) >= 750'000'000ull ||
             second_response[side].size() != 121u ||
             !validate_exact_normalized_response(
                 second_response[side], kHeadKeepAliveResponseNormalized, detail) ||
@@ -64674,10 +65273,11 @@ static bool run_fixed_upload_head_incomplete_fragments_timeout_differential(
             return false;
         }
     }
-    const std::string expected_access =
-        two_fragments ? "167\n166\n"
-                      : std::to_string(request1_prefix.size() + request_suffix.size()) + "\n" +
-                            std::to_string(request2.size()) + "\n";
+    const std::string expected_access = two_fragments
+                                            ? "167\n166\n"
+                                            : std::to_string(rut::test::checked_test_sum<size_t>(
+                                                  request1_prefix.size(), request_suffix.size())) +
+                                                  "\n" + std::to_string(request2.size()) + "\n";
     if (canonical_upstream[0][0] != canonical_upstream[1][0] ||
         canonical_upstream[0][1] != canonical_upstream[1][1] || access[0] != expected_access ||
         access[1] != expected_access || temps[0].nginx_config == temps[1].source ||
@@ -64720,7 +65320,8 @@ static void configure_positive_get_default_origin(Recorder& origin) {
     origin.observe_extra_requests_until_stop = true;
     origin.permit_gated_complete_response = true;
     for (u32 part = 0u; part < 4u; part++) {
-        origin.response_fragment_bytes[part] = kPositiveGetDefaultOriginResponse + part * 33u;
+        origin.response_fragment_bytes[part] =
+            kPositiveGetDefaultOriginResponse + rut::test::checked_test_product<u32>(part, 33u);
         origin.response_fragment_lengths[part] = 33u;
     }
 }
@@ -65036,15 +65637,20 @@ static bool run_converter_default_buffering_positive_get_differential(
             }
             if (std::chrono::steady_clock::now() >= response_gate_deadline) break;
         }
-        origins[0].response_fragment_permit.store(part + 1u, std::memory_order_release);
-        origins[1].response_fragment_permit.store(part + 1u, std::memory_order_release);
+        origins[0].response_fragment_permit.store(rut::test::checked_test_sum<u32>(part, 1u),
+                                                  std::memory_order_release);
+        origins[1].response_fragment_permit.store(rut::test::checked_test_sum<u32>(part, 1u),
+                                                  std::memory_order_release);
         // Once the fourth application write completes, either frontend may
         // legitimately publish its fully buffered response before its peer.
         // The preceding 400 ms gate already proved that both downstreams were
         // quiet while only the first three fragments were available.
-        if (!wait_both_fragments(part + 1u, 500, part + 1u < 4u)) {
+        if (!wait_both_fragments(rut::test::checked_test_sum<u32>(part, 1u),
+                                 500,
+                                 rut::test::checked_test_sum<u32>(part, 1u) < 4u)) {
             if (error.empty())
-                error = "#271 origins did not reach response fragment " + std::to_string(part + 1u);
+                error = "#271 origins did not reach response fragment " +
+                        std::to_string(rut::test::checked_test_sum<u32>(part, 1u));
             return false;
         }
     }
@@ -65057,7 +65663,8 @@ static bool run_converter_default_buffering_positive_get_differential(
         }
         for (u32 part = 1u; part < 4u; part++) {
             const u64 before =
-                origin.response_fragment_sent_ns[part - 1u].load(std::memory_order_acquire);
+                origin.response_fragment_sent_ns[rut::test::checked_test_difference<u32>(part, 1u)]
+                    .load(std::memory_order_acquire);
             const u64 after =
                 origin.response_fragment_sent_ns[part].load(std::memory_order_acquire);
             if (after <= before || after - before < 350'000'000ull ||
@@ -65372,7 +65979,8 @@ static bool run_converter_default_buffering_incomplete_clean_eof_differential(
             // Complete a side only after a peek that itself reaches the
             // boundary, so no pre-probe timestamp can skip the final
             // non-consuming observation at 400 ms.
-            quiet_complete[side] = steady_now_ns() - origin_sent_ns[side] >= 400'000'000ull;
+            quiet_complete[side] = rut::test::checked_test_difference<size_t>(
+                                       steady_now_ns(), origin_sent_ns[side]) >= 400'000'000ull;
         }
         std::string access[2];
         if (!frontends_live() || !origins_live() ||
@@ -65402,7 +66010,8 @@ static bool run_converter_default_buffering_incomplete_clean_eof_differential(
         close_authorized_ns[side] = steady_now_ns();
         if (close_authorized_ns[side] <
                 rut::test::checked_test_sum<u64>(origin_sent_ns[side], 400'000'000ull) ||
-            close_authorized_ns[side] - origin_sent_ns[side] >= 800'000'000ull) {
+            rut::test::checked_test_difference<size_t>(close_authorized_ns[side],
+                                                       origin_sent_ns[side]) >= 800'000'000ull) {
             error = "#271 incomplete-clean-EOF authorization left the 400-800ms gate window";
             return false;
         }
@@ -65433,7 +66042,8 @@ static bool run_converter_default_buffering_incomplete_clean_eof_differential(
         origin_released_ns[side] =
             origins[side].response_close_released_ns.load(std::memory_order_acquire);
         if (origin_released_ns[side] < close_authorized_ns[side] ||
-            origin_released_ns[side] - close_authorized_ns[side] >= 500'000'000ull) {
+            rut::test::checked_test_difference<size_t>(
+                origin_released_ns[side], close_authorized_ns[side]) >= 500'000'000ull) {
             error = "#271 incomplete-clean-EOF gate release lacked prompt ordered custody";
             return false;
         }
@@ -65446,7 +66056,8 @@ static bool run_converter_default_buffering_incomplete_clean_eof_differential(
     while (!downstream_done[0] || !downstream_done[1]) {
         for (size_t side = 0u; side < 2u; side++) {
             if (downstream_done[side]) continue;
-            if (steady_now_ns() - origin_released_ns[side] >= 500'000'000ull) {
+            if (rut::test::checked_test_difference<size_t>(
+                    steady_now_ns(), origin_released_ns[side]) >= 500'000'000ull) {
                 error = std::string("#271 incomplete-clean-EOF ") + (side == 0u ? "nginx" : "RUT") +
                         " response/EOF missed the 500ms release budget";
                 return false;
@@ -65484,9 +66095,12 @@ static bool run_converter_default_buffering_incomplete_clean_eof_differential(
     for (size_t side = 0u; side < 2u; side++) {
         if (first_downstream_ns[side] < origin_released_ns[side] ||
             downstream_eof_ns[side] < first_downstream_ns[side] ||
-            first_downstream_ns[side] - origin_released_ns[side] >= 500'000'000ull ||
-            downstream_eof_ns[side] - origin_released_ns[side] >= 500'000'000ull ||
-            downstream_eof_ns[side] - origin_sent_ns[side] >= 900'000'000ull) {
+            rut::test::checked_test_difference<size_t>(
+                first_downstream_ns[side], origin_released_ns[side]) >= 500'000'000ull ||
+            rut::test::checked_test_difference<size_t>(
+                downstream_eof_ns[side], origin_released_ns[side]) >= 500'000'000ull ||
+            rut::test::checked_test_difference<size_t>(downstream_eof_ns[side],
+                                                       origin_sent_ns[side]) >= 900'000'000ull) {
             error = "#271 incomplete-clean-EOF downstream left the prompt sub-timeout class";
             return false;
         }
@@ -65612,8 +66226,8 @@ static bool run_converter_default_buffering_incomplete_clean_eof_differential(
         usleep(5000);
     }
 
-    const u64 access_stability_deadline_ns =
-        std::max(origin_sent_ns[0], origin_sent_ns[1]) + 1'200'000'000ull;
+    const u64 access_stability_deadline_ns = rut::test::checked_test_sum<unsigned long long>(
+        std::max(origin_sent_ns[0], origin_sent_ns[1]), 1'200'000'000ull);
     while (steady_now_ns() < access_stability_deadline_ns) {
         std::string access[2];
         if (!frontends_live() ||
@@ -65896,7 +66510,9 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_di
                 return false;
             }
             quiet_probe_ns[side] = steady_now_ns();
-            quiet_complete[side] = quiet_probe_ns[side] - origin_sent_ns[side] >= 800'000'000ull;
+            quiet_complete[side] =
+                rut::test::checked_test_difference<size_t>(quiet_probe_ns[side],
+                                                           origin_sent_ns[side]) >= 800'000'000ull;
         }
         std::string access[2];
         if (!frontends_live() || !origins_live() ||
@@ -65925,7 +66541,8 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_di
     while (!downstream_done[0] || !downstream_done[1]) {
         for (size_t side = 0u; side < 2u; side++) {
             if (downstream_done[side]) continue;
-            if (steady_now_ns() - origin_sent_ns[side] >= 2'000'000'000ull) {
+            if (rut::test::checked_test_difference<size_t>(steady_now_ns(), origin_sent_ns[side]) >=
+                2'000'000'000ull) {
                 error = std::string("#271 inactivity ") + (side == 0u ? "nginx" : "RUT") +
                         " downstream missed the 2s terminal budget";
                 return false;
@@ -65985,10 +66602,14 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_di
     for (size_t side = 0u; side < 2u; side++) {
         const u64 origin_closed_ns =
             origins[side].response_peer_closed_ns.load(std::memory_order_acquire);
-        const u64 first_elapsed = first_downstream_ns[side] - origin_sent_ns[side];
-        const u64 eof_elapsed = downstream_eof_ns[side] - origin_sent_ns[side];
-        const u64 peer_elapsed = origin_closed_ns - origin_sent_ns[side];
-        if (quiet_probe_ns[side] - origin_sent_ns[side] < 800'000'000ull ||
+        const u64 first_elapsed = rut::test::checked_test_difference<size_t>(
+            first_downstream_ns[side], origin_sent_ns[side]);
+        const u64 eof_elapsed = rut::test::checked_test_difference<size_t>(downstream_eof_ns[side],
+                                                                           origin_sent_ns[side]);
+        const u64 peer_elapsed =
+            rut::test::checked_test_difference<size_t>(origin_closed_ns, origin_sent_ns[side]);
+        if (rut::test::checked_test_difference<size_t>(quiet_probe_ns[side], origin_sent_ns[side]) <
+                800'000'000ull ||
             first_downstream_ns[side] < origin_sent_ns[side] || first_elapsed < 750'000'000ull ||
             first_elapsed >= 1'700'000'000ull ||
             downstream_eof_ns[side] < first_downstream_ns[side] || eof_elapsed < 750'000'000ull ||
@@ -65996,14 +66617,17 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_di
             peer_elapsed < 750'000'000ull || peer_elapsed >= 2'000'000'000ull) {
             error = std::string("#271 inactivity ") + (side == 0u ? "nginx" : "RUT") +
                     " events left the bounded one-second terminal class: quiet/first/EOF/peer " +
-                    std::to_string(quiet_probe_ns[side] - origin_sent_ns[side]) + "/" +
-                    std::to_string(first_elapsed) + "/" + std::to_string(eof_elapsed) + "/" +
+                    std::to_string(rut::test::checked_test_difference<size_t>(
+                        quiet_probe_ns[side], origin_sent_ns[side])) +
+                    "/" + std::to_string(first_elapsed) + "/" + std::to_string(eof_elapsed) + "/" +
                     std::to_string(peer_elapsed) + "ns";
             return false;
         }
     }
-    const u64 nginx_request_to_first = first_downstream_ns[0] - request_sent_ns[0];
-    const u64 rut_request_to_first = first_downstream_ns[1] - request_sent_ns[1];
+    const u64 nginx_request_to_first =
+        rut::test::checked_test_difference<size_t>(first_downstream_ns[0], request_sent_ns[0]);
+    const u64 rut_request_to_first =
+        rut::test::checked_test_difference<size_t>(first_downstream_ns[1], request_sent_ns[1]);
     const u64 first_delta = nginx_request_to_first > rut_request_to_first
                                 ? nginx_request_to_first - rut_request_to_first
                                 : rut_request_to_first - nginx_request_to_first;
@@ -66080,8 +66704,8 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_di
         usleep(5000);
     }
 
-    const u64 access_stability_deadline_ns =
-        std::max(origin_sent_ns[0], origin_sent_ns[1]) + 2'100'000'000ull;
+    const u64 access_stability_deadline_ns = rut::test::checked_test_sum<unsigned long long>(
+        std::max(origin_sent_ns[0], origin_sent_ns[1]), 2'100'000'000ull);
     while (steady_now_ns() < access_stability_deadline_ns) {
         std::string access[2];
         if (!frontends_live() || !origins_live() ||
@@ -66428,7 +67052,9 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_st
                 return false;
             }
             quiet_probe_ns[side] = steady_now_ns();
-            quiet_complete[side] = quiet_probe_ns[side] - origin_sent_ns[side] >= 800'000'000ull;
+            quiet_complete[side] =
+                rut::test::checked_test_difference<size_t>(quiet_probe_ns[side],
+                                                           origin_sent_ns[side]) >= 800'000'000ull;
         }
         std::string access[2];
         if (!frontends_live() || !origins_live() ||
@@ -66457,7 +67083,8 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_st
     while (!downstream_done[0] || !downstream_done[1]) {
         for (size_t side = 0u; side < 2u; side++) {
             if (downstream_done[side]) continue;
-            if (steady_now_ns() - origin_sent_ns[side] >= 2'000'000'000ull) {
+            if (rut::test::checked_test_difference<size_t>(steady_now_ns(), origin_sent_ns[side]) >=
+                2'000'000'000ull) {
                 error = diagnostic + " " + (side == 0u ? "nginx" : "RUT") +
                         " downstream missed the 2s terminal budget";
                 return false;
@@ -66516,10 +67143,14 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_st
     for (size_t side = 0u; side < 2u; side++) {
         const u64 origin_closed_ns =
             origins[side].response_peer_closed_ns.load(std::memory_order_acquire);
-        const u64 first_elapsed = first_downstream_ns[side] - origin_sent_ns[side];
-        const u64 eof_elapsed = downstream_eof_ns[side] - origin_sent_ns[side];
-        const u64 peer_elapsed = origin_closed_ns - origin_sent_ns[side];
-        if (quiet_probe_ns[side] - origin_sent_ns[side] < 800'000'000ull ||
+        const u64 first_elapsed = rut::test::checked_test_difference<size_t>(
+            first_downstream_ns[side], origin_sent_ns[side]);
+        const u64 eof_elapsed = rut::test::checked_test_difference<size_t>(downstream_eof_ns[side],
+                                                                           origin_sent_ns[side]);
+        const u64 peer_elapsed =
+            rut::test::checked_test_difference<size_t>(origin_closed_ns, origin_sent_ns[side]);
+        if (rut::test::checked_test_difference<size_t>(quiet_probe_ns[side], origin_sent_ns[side]) <
+                800'000'000ull ||
             first_downstream_ns[side] < origin_sent_ns[side] || first_elapsed < 750'000'000ull ||
             first_elapsed >= 1'700'000'000ull ||
             downstream_eof_ns[side] < first_downstream_ns[side] || eof_elapsed < 750'000'000ull ||
@@ -66527,14 +67158,16 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_st
             peer_elapsed < 750'000'000ull || peer_elapsed >= 2'000'000'000ull) {
             error = diagnostic + " " + (side == 0u ? "nginx" : "RUT") +
                     " events left the bounded one-second terminal class: quiet/first/EOF/peer " +
-                    std::to_string(quiet_probe_ns[side] - origin_sent_ns[side]) + "/" +
-                    std::to_string(first_elapsed) + "/" + std::to_string(eof_elapsed) + "/" +
+                    std::to_string(rut::test::checked_test_difference<size_t>(
+                        quiet_probe_ns[side], origin_sent_ns[side])) +
+                    "/" + std::to_string(first_elapsed) + "/" + std::to_string(eof_elapsed) + "/" +
                     std::to_string(peer_elapsed) + "ns";
             return false;
         }
     }
-    const u64 first_elapsed[2] = {first_downstream_ns[0] - origin_sent_ns[0],
-                                  first_downstream_ns[1] - origin_sent_ns[1]};
+    const u64 first_elapsed[2] = {
+        rut::test::checked_test_difference<size_t>(first_downstream_ns[0], origin_sent_ns[0]),
+        rut::test::checked_test_difference<size_t>(first_downstream_ns[1], origin_sent_ns[1])};
     const u64 first_delta = elapsed_distance(first_elapsed[0], first_elapsed[1]);
     if (first_delta > 350'000'000ull) {
         error = diagnostic + " W1-relative first-byte timings differed by over 350ms: " +
@@ -66921,7 +67554,9 @@ static bool run_pinned_nginx_default_buffering_201_incomplete_body_inactivity_ex
             if (error.empty()) error = "#271 201 inactivity pre-terminal custody failed";
             return false;
         }
-        if (pre_terminal_quiet_ns - origin_sent_ns >= 800'000'000ull) break;
+        if (rut::test::checked_test_difference<size_t>(pre_terminal_quiet_ns, origin_sent_ns) >=
+            800'000'000ull)
+            break;
     }
 
     std::vector<char> response;
@@ -66996,13 +67631,17 @@ static bool run_pinned_nginx_default_buffering_201_incomplete_body_inactivity_ex
         peer_close_ns < origin_sent_ns) {
         return fail_observation("#271 201 inactivity terminal timestamp ordering was invalid");
     }
-    const u64 first_elapsed = first_downstream_ns - origin_sent_ns;
-    const u64 eof_elapsed = downstream_eof_ns - origin_sent_ns;
-    const u64 peer_elapsed = peer_close_ns - origin_sent_ns;
-    if (pre_terminal_quiet_ns - origin_sent_ns < 800'000'000ull || first_elapsed < 750'000'000ull ||
-        first_elapsed >= 1'700'000'000ull || eof_elapsed < 750'000'000ull ||
-        eof_elapsed >= 2'000'000'000ull || peer_elapsed < 750'000'000ull ||
-        peer_elapsed >= 2'000'000'000ull) {
+    const u64 first_elapsed =
+        rut::test::checked_test_difference<size_t>(first_downstream_ns, origin_sent_ns);
+    const u64 eof_elapsed =
+        rut::test::checked_test_difference<size_t>(downstream_eof_ns, origin_sent_ns);
+    const u64 peer_elapsed =
+        rut::test::checked_test_difference<size_t>(peer_close_ns, origin_sent_ns);
+    if (rut::test::checked_test_difference<size_t>(pre_terminal_quiet_ns, origin_sent_ns) <
+            800'000'000ull ||
+        first_elapsed < 750'000'000ull || first_elapsed >= 1'700'000'000ull ||
+        eof_elapsed < 750'000'000ull || eof_elapsed >= 2'000'000'000ull ||
+        peer_elapsed < 750'000'000ull || peer_elapsed >= 2'000'000'000ull) {
         return fail_observation("#271 201 inactivity terminal timing missed its strict windows");
     }
 
@@ -67204,8 +67843,9 @@ static bool run_pinned_nginx_explicit_buffering_on_baseline_oracle(
         error = "#271 explicit proxy_buffering on baseline omitted mutant anchor missing";
         return false;
     }
-    omitted_to_off.insert(omitted_offset + strlen("proxy_read_timeout 1s;\n"),
-                          "      proxy_buffering off;\n");
+    omitted_to_off.insert(
+        rut::test::checked_test_sum<size_t>(omitted_offset, strlen("proxy_read_timeout 1s;\n")),
+        "      proxy_buffering off;\n");
     std::string explicit_on_to_off = explicit_config;
     const size_t on_offset = explicit_on_to_off.find("proxy_buffering on;");
     if (on_offset == std::string::npos) {
@@ -67219,16 +67859,18 @@ static bool run_pinned_nginx_explicit_buffering_on_baseline_oracle(
         error = "#271 explicit proxy_buffering on baseline duplicate mutant anchor missing";
         return false;
     }
-    duplicate_on.insert(duplicate_offset + strlen("proxy_buffering on;\n"),
-                        "      proxy_buffering on;\n");
+    duplicate_on.insert(
+        rut::test::checked_test_sum<size_t>(duplicate_offset, strlen("proxy_buffering on;\n")),
+        "      proxy_buffering on;\n");
     std::string extra_directive = explicit_config;
     const size_t extra_offset = extra_directive.find("proxy_buffering on;\n");
     if (extra_offset == std::string::npos) {
         error = "#271 explicit proxy_buffering on baseline extra mutant anchor missing";
         return false;
     }
-    extra_directive.insert(extra_offset + strlen("proxy_buffering on;\n"),
-                           "      proxy_http_version 1.1;\n");
+    extra_directive.insert(
+        rut::test::checked_test_sum<size_t>(extra_offset, strlen("proxy_buffering on;\n")),
+        "      proxy_http_version 1.1;\n");
     if (!require_rejected(omitted_to_off, ports[0], ports[1], omitted_access_path, false) ||
         !require_rejected(explicit_on_to_off, ports[2], ports[3], explicit_access_path, true) ||
         !require_rejected(duplicate_on, ports[2], ports[3], explicit_access_path, true) ||
@@ -67472,18 +68114,24 @@ static bool validate_explicit_off_observation(const ExplicitOffObservation& obse
         !ordered(observation.probe_ack_ns, observation.probe_authorized_ns) ||
         !ordered(observation.eof_ns, observation.probe_ack_ns) ||
         observation.eof_ns <= observation.probe_ack_ns ||
-        observation.prefix_complete_ns - publication >= 800'000'000ull ||
-        observation.probe_ack_ns - observation.probe_authorized_ns >= 100'000'000ull ||
+        rut::test::checked_test_difference<size_t>(observation.prefix_complete_ns, publication) >=
+            800'000'000ull ||
+        rut::test::checked_test_difference<size_t>(
+            observation.probe_ack_ns, observation.probe_authorized_ns) >= 100'000'000ull ||
         observation.probe_ack != 1u || observation.probe_observed_ns != observation.probe_ack_ns ||
         observation.probe_result != GatedFragmentPeerProbeResult::Open ||
         observation.retirement.state != LiveRetirementState::Ready ||
         observation.retirement.count != 1u || observation.retirement.timestamp_ns == 0u ||
         observation.retirement.timestamp_ns <= observation.probe_ack_ns ||
-        observation.retirement.timestamp_ns - publication < 750'000'000ull ||
-        observation.retirement.timestamp_ns - publication >= 2'000'000'000ull ||
-        observation.eof_ns - publication < 750'000'000ull ||
-        observation.eof_ns - publication >= 2'000'000'000ull || observation.accepted != 1u ||
-        observation.requests != 1u || observation.close_count != 1u ||
+        rut::test::checked_test_difference<size_t>(observation.retirement.timestamp_ns,
+                                                   publication) < 750'000'000ull ||
+        rut::test::checked_test_difference<size_t>(observation.retirement.timestamp_ns,
+                                                   publication) >= 2'000'000'000ull ||
+        rut::test::checked_test_difference<size_t>(observation.eof_ns, publication) <
+            750'000'000ull ||
+        rut::test::checked_test_difference<size_t>(observation.eof_ns, publication) >=
+            2'000'000'000ull ||
+        observation.accepted != 1u || observation.requests != 1u || observation.close_count != 1u ||
         observation.publication_count != 1u || !observation.publication_succeeded ||
         !observation.exact_ledger_seen || observation.ledger != "60\n" ||
         observation.retirement.timestamp_ns > observation.freeze_ns || !observation.frontend_live ||
@@ -67492,11 +68140,13 @@ static bool validate_explicit_off_observation(const ExplicitOffObservation& obse
         observation.ledger_phase != LiveAccessLedgerObserver::Phase::Complete ||
         observation.ledger_eof_ns != observation.eof_ns ||
         !ordered(observation.ledger_accepted_ns, observation.eof_ns) ||
-        observation.ledger_accepted_ns - observation.eof_ns >= 250'000'000ull ||
+        rut::test::checked_test_difference<size_t>(observation.ledger_accepted_ns,
+                                                   observation.eof_ns) >= 250'000'000ull ||
         observation.ledger_accepted_ns < observation.retirement.timestamp_ns ||
         !ordered(observation.stability_start_ns, observation.ledger_accepted_ns) ||
         observation.stability_deadline_ns < observation.stability_start_ns ||
-        observation.stability_deadline_ns - observation.stability_start_ns < 175'000'000ull ||
+        rut::test::checked_test_difference<size_t>(
+            observation.stability_deadline_ns, observation.stability_start_ns) < 175'000'000ull ||
         observation.freeze_ns < observation.stability_deadline_ns) {
         if (error.empty()) error = "#638 explicit-off observation contract rejected evidence";
         return false;
@@ -67559,23 +68209,25 @@ static void retime_explicit_off_observation(ExplicitOffObservation& observation,
     observation.probe_observed_ns = probe_ack_ns;
     observation.eof_ns = eof_ns;
     observation.retirement = {LiveRetirementState::Ready, 1u, retirement_ns};
-    const u64 accepted_ns = std::max(eof_ns, retirement_ns) + 1'000'000ull;
+    const u64 accepted_ns = rut::test::checked_test_sum<unsigned long long>(
+        std::max(eof_ns, retirement_ns), 1'000'000ull);
     const u64 stability_start_ns = rut::test::checked_test_sum<u64>(accepted_ns, 1'000'000ull);
-    observation.freeze_ns =
-        stability_start_ns + rut::test::checked_test_sum<u64>(stability_duration_ns, 1'000'000ull);
+    observation.freeze_ns = rut::test::checked_test_sum<size_t>(
+        stability_start_ns, rut::test::checked_test_sum<u64>(stability_duration_ns, 1'000'000ull));
     LiveAccessLedgerObserver ledger;
     ledger.freeze_eof(eof_ns);
     ledger.sample(accepted_ns, "60\n", true, true, true, true, true, true, true);
     ledger.begin_stability(stability_start_ns);
-    ledger.stable_sample(stability_start_ns + stability_duration_ns,
-                         "60\n",
-                         true,
-                         true,
-                         true,
-                         true,
-                         true,
-                         true,
-                         true);
+    ledger.stable_sample(
+        rut::test::checked_test_sum<size_t>(stability_start_ns, stability_duration_ns),
+        "60\n",
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true);
     observation.ledger = "60\n";
     observation.exact_ledger_seen = ledger.exact_ledger_seen;
     observation.ledger_phase = ledger.phase;
@@ -67788,7 +68440,8 @@ static bool run_explicit_off_observation_self_check(std::string& error) {
     ExplicitOffObservation duplicate_ready_retirement = positive;
     duplicate_ready_retirement.retirement.count = 2u;
     ExplicitOffObservation incomplete_freeze = positive;
-    incomplete_freeze.freeze_ns = incomplete_freeze.stability_deadline_ns - 1u;
+    incomplete_freeze.freeze_ns =
+        rut::test::checked_test_difference<size_t>(incomplete_freeze.stability_deadline_ns, 1u);
     const std::vector<std::pair<const char*, ExplicitOffObservation>> controls = {
         {"missing-prefix", missing_prefix},
         {"missing-publication-clock", missing_publication_clock},
@@ -67949,7 +68602,8 @@ static bool capture_explicit_off_episode(Recorder& origin,
     }
     if (response.size() != sizeof(kExplicitBufferingOffTimeoutResponseNormalized) - 1u ||
         first_ns == 0u || prefix_complete_ns == 0u ||
-        prefix_complete_ns - origin_sent_ns >= 800'000'000ull) {
+        rut::test::checked_test_difference<size_t>(prefix_complete_ns, origin_sent_ns) >=
+            800'000'000ull) {
         error = "#638 proxy_buffering off did not expose the exact 127-byte prefix before timeout";
         return false;
     }
@@ -68029,9 +68683,10 @@ static bool capture_explicit_off_episode(Recorder& origin,
     std::string detail;
     const bool eof_wire_valid = validate_exact_normalized_response(
         response, kExplicitBufferingOffTimeoutResponseNormalized, detail);
-    const bool eof_timing_valid = eof_ns != 0u && eof_ns > open_ack_ns &&
-                                  eof_ns - origin_sent_ns >= 750'000'000ull &&
-                                  eof_ns - origin_sent_ns < 2'000'000'000ull;
+    const bool eof_timing_valid =
+        eof_ns != 0u && eof_ns > open_ack_ns &&
+        rut::test::checked_test_difference<size_t>(eof_ns, origin_sent_ns) >= 750'000'000ull &&
+        rut::test::checked_test_difference<size_t>(eof_ns, origin_sent_ns) < 2'000'000'000ull;
     if (!eof_wire_valid || !eof_timing_valid) {
         const LiveRetirementSnapshot eof_failure_retirement =
             snapshot_live_retirement(origin.response_peer_closed,
@@ -68106,8 +68761,10 @@ static bool capture_explicit_off_episode(Recorder& origin,
         if (snapshot.state == LiveRetirementState::Invalid) return false;
         if (snapshot.state != LiveRetirementState::Ready) return !require_ready;
         return snapshot.timestamp_ns > open_ack_ns &&
-               snapshot.timestamp_ns - origin_sent_ns >= 750'000'000ull &&
-               snapshot.timestamp_ns - origin_sent_ns < 2'000'000'000ull;
+               rut::test::checked_test_difference<size_t>(snapshot.timestamp_ns, origin_sent_ns) >=
+                   750'000'000ull &&
+               rut::test::checked_test_difference<size_t>(snapshot.timestamp_ns, origin_sent_ns) <
+                   2'000'000'000ull;
     };
     bool ledger_ready = false;
     while (steady_now_ns() < ledger_deadline && !ledger_ready) {
@@ -68694,7 +69351,8 @@ static bool validate_explicit_off_loaded_program(const std::string& source_path,
             return false;
         const uintptr_t begin = reinterpret_cast<uintptr_t>(pool);
         const uintptr_t ptr = reinterpret_cast<uintptr_t>(value.ptr);
-        return ptr >= begin && ptr - begin <= used - value.len.value();
+        return ptr >= begin &&
+               ptr - begin <= rut::test::checked_test_difference<size_t>(used, value.len.value());
     };
     const auto policy_ok = [&](const rut::ForwardResponsePolicySpec& policy) {
         static constexpr rut::Str hidden[] = {
@@ -68787,9 +69445,11 @@ static bool validate_explicit_off_loaded_program(const std::string& source_path,
 
     const u16 baseline_state = result.next_state;
     const auto baseline_fn = get->fn;
-    auto& selected_bundle = program->config.policy_bundles[baseline_state - 1u];
+    auto& selected_bundle =
+        program->config.policy_bundles[rut::test::checked_test_difference<u32>(baseline_state, 1u)];
     auto& selected_response =
-        program->config.response_policies[selected_bundle.response_policy_id - 1u];
+        program->config.response_policies[rut::test::checked_test_difference<u32>(
+            selected_bundle.response_policy_id, 1u)];
     const u16 baseline_response_id = selected_bundle.response_policy_id;
     const u16 baseline_failure_id = selected_bundle.failure_policy_id;
     const u16 baseline_timeout_failure_id = selected_bundle.timeout_failure_policy_id;
@@ -68815,13 +69475,14 @@ static bool validate_explicit_off_loaded_program(const std::string& source_path,
             selected_response.head_mode == rut::ResponsePolicyHeadMode::Reject &&
             selected_bundle.response_buffering == rut::ForwardResponseBufferingMode::None &&
             policy_ok(selected_response) &&
-            failure_ok(program->config.failure_policies[selected_bundle.failure_policy_id - 1u],
+            failure_ok(program->config.failure_policies[rut::test::checked_test_difference<u32>(
+                           selected_bundle.failure_policy_id, 1u)],
                        502u,
                        "Bad Gateway") &&
-            failure_ok(
-                program->config.failure_policies[selected_bundle.timeout_failure_policy_id - 1u],
-                504u,
-                "Gateway Time-out");
+            failure_ok(program->config.failure_policies[rut::test::checked_test_difference<u32>(
+                           selected_bundle.timeout_failure_policy_id, 1u)],
+                       504u,
+                       "Gateway Time-out");
         if (shape != expect_valid) {
             error = std::string("#638 loaded explicit-off ") + label +
                     (expect_valid ? " baseline rejected" : " mutation accepted");
@@ -69203,7 +69864,9 @@ static bool run_pinned_nginx_default_buffering_202_incomplete_body_inactivity_ex
             if (error.empty()) error = "#271 202 inactivity pre-terminal custody failed";
             return false;
         }
-        if (pre_terminal_quiet_ns - origin_sent_ns >= 800'000'000ull) break;
+        if (rut::test::checked_test_difference<size_t>(pre_terminal_quiet_ns, origin_sent_ns) >=
+            800'000'000ull)
+            break;
     }
 
     std::vector<char> response;
@@ -69278,13 +69941,17 @@ static bool run_pinned_nginx_default_buffering_202_incomplete_body_inactivity_ex
         peer_close_ns < origin_sent_ns) {
         return fail_observation("#271 202 inactivity terminal timestamp ordering was invalid");
     }
-    const u64 first_elapsed = first_downstream_ns - origin_sent_ns;
-    const u64 eof_elapsed = downstream_eof_ns - origin_sent_ns;
-    const u64 peer_elapsed = peer_close_ns - origin_sent_ns;
-    if (pre_terminal_quiet_ns - origin_sent_ns < 800'000'000ull || first_elapsed < 750'000'000ull ||
-        first_elapsed >= 1'700'000'000ull || eof_elapsed < 750'000'000ull ||
-        eof_elapsed >= 2'000'000'000ull || peer_elapsed < 750'000'000ull ||
-        peer_elapsed >= 2'000'000'000ull) {
+    const u64 first_elapsed =
+        rut::test::checked_test_difference<size_t>(first_downstream_ns, origin_sent_ns);
+    const u64 eof_elapsed =
+        rut::test::checked_test_difference<size_t>(downstream_eof_ns, origin_sent_ns);
+    const u64 peer_elapsed =
+        rut::test::checked_test_difference<size_t>(peer_close_ns, origin_sent_ns);
+    if (rut::test::checked_test_difference<size_t>(pre_terminal_quiet_ns, origin_sent_ns) <
+            800'000'000ull ||
+        first_elapsed < 750'000'000ull || first_elapsed >= 1'700'000'000ull ||
+        eof_elapsed < 750'000'000ull || eof_elapsed >= 2'000'000'000ull ||
+        peer_elapsed < 750'000'000ull || peer_elapsed >= 2'000'000'000ull) {
         return fail_observation("#271 202 inactivity terminal timing missed its strict windows");
     }
 
@@ -69947,7 +70614,7 @@ static bool run_pinned_nginx_default_buffering_206_range_completion_oracle(
         kDefaultBuffering206RangeResponseNormalized +
             sizeof(kDefaultBuffering206RangeResponseNormalized) - 1u);
     if (!normalize_date(normalized) || normalized != expected_response ||
-        header_end(normalized) + 5u != normalized.size()) {
+        rut::test::checked_test_sum<size_t>(header_end(normalized), 5u) != normalized.size()) {
         return fail_observation(
             "#253 206 range completion exact normalized 168-byte response mismatch");
     }
@@ -70327,9 +70994,13 @@ static bool run_pinned_nginx_default_buffering_206_range_delayed_completion_orac
         usleep(1000);
     }
     const u64 second_write_ns = origin.response_fragment_sent_ns[1].load(std::memory_order_relaxed);
-    if (second_write_ns <= first_write_ns || second_write_ns - first_write_ns < 550'000'000ull ||
-        second_write_ns - first_write_ns >= 750'000'000ull ||
-        pre_second_quiet_ns - first_write_ns < 500'000'000ull ||
+    if (second_write_ns <= first_write_ns ||
+        rut::test::checked_test_difference<size_t>(second_write_ns, first_write_ns) <
+            550'000'000ull ||
+        rut::test::checked_test_difference<size_t>(second_write_ns, first_write_ns) >=
+            750'000'000ull ||
+        rut::test::checked_test_difference<size_t>(pre_second_quiet_ns, first_write_ns) <
+            500'000'000ull ||
         pre_second_origin_probe_ns < pre_second_quiet_ns ||
         origin.response_fragments_sent.load(std::memory_order_acquire) != 2u ||
         origin.response_send_all_calls.load(std::memory_order_acquire) != 0u) {
@@ -70416,7 +71087,7 @@ static bool run_pinned_nginx_default_buffering_206_range_delayed_completion_orac
         kDefaultBuffering206RangeResponseNormalized +
             sizeof(kDefaultBuffering206RangeResponseNormalized) - 1u);
     if (!normalize_date(normalized) || normalized != expected_response ||
-        header_end(normalized) + 5u != normalized.size()) {
+        rut::test::checked_test_sum<size_t>(header_end(normalized), 5u) != normalized.size()) {
         return fail_observation(
             "#253 delayed 206 range exact normalized 168-byte response mismatch");
     }
@@ -70778,7 +71449,7 @@ static bool run_pinned_nginx_default_buffering_206_range_three_publication_compl
     u64 write_ns[4]{};
     write_ns[1] = first_write_ns;
     const auto release_followup = [&](u32 ordinal) {
-        const u32 prior = ordinal - 1u;
+        const u32 prior = rut::test::checked_test_difference<u32>(ordinal, 1u);
         const u64 prior_write_ns = write_ns[prior];
         const u64 target_ns = rut::test::checked_test_sum<u64>(prior_write_ns, 600'000'000ull);
         const u64 deadline_ns = rut::test::checked_test_sum<u64>(prior_write_ns, 750'000'000ull);
@@ -70901,11 +71572,14 @@ static bool run_pinned_nginx_default_buffering_206_range_three_publication_compl
         }
         const u32 count = origin.response_fragments_sent.load(std::memory_order_acquire);
         write_ns[ordinal] =
-            origin.response_fragment_sent_ns[ordinal - 1u].load(std::memory_order_relaxed);
+            origin.response_fragment_sent_ns[rut::test::checked_test_difference<u32>(ordinal, 1u)]
+                .load(std::memory_order_relaxed);
         if (count != ordinal || write_ns[ordinal] <= prior_write_ns ||
-            write_ns[ordinal] - prior_write_ns < 550'000'000ull ||
-            write_ns[ordinal] - prior_write_ns >= 750'000'000ull || quiet_ns[ordinal] < target_ns ||
-            origin_probe_ns[ordinal] < quiet_ns[ordinal] ||
+            rut::test::checked_test_difference<size_t>(write_ns[ordinal], prior_write_ns) <
+                550'000'000ull ||
+            rut::test::checked_test_difference<size_t>(write_ns[ordinal], prior_write_ns) >=
+                750'000'000ull ||
+            quiet_ns[ordinal] < target_ns || origin_probe_ns[ordinal] < quiet_ns[ordinal] ||
             downstream_probe_ns[ordinal] < origin_probe_ns[ordinal] ||
             downstream_probe_ns[ordinal] > write_ns[ordinal] ||
             origin.gated_fragment_probe_request.load(std::memory_order_acquire) != ordinal ||
@@ -71015,7 +71689,7 @@ static bool run_pinned_nginx_default_buffering_206_range_three_publication_compl
         kDefaultBuffering206RangeResponseNormalized +
             sizeof(kDefaultBuffering206RangeResponseNormalized) - 1u);
     if (!normalize_date(normalized) || normalized != expected_response ||
-        header_end(normalized) + 5u != normalized.size()) {
+        rut::test::checked_test_sum<size_t>(header_end(normalized), 5u) != normalized.size()) {
         return fail_observation(
             "#253 three-publication 206 range exact normalized 168-byte response mismatch");
     }
@@ -71571,7 +72245,8 @@ static bool run_pinned_nginx_default_buffering_206_range_incomplete_clean_eof_or
         origin_terminal != GatedResponseWriteEofPeerTerminal::Fin ||
         origin_terminal_ns < shutdown_end_ns || origin_terminal_ns >= terminal_deadline_ns ||
         !normalize_date(normalized) || normalized != expected_response ||
-        header_end(normalized) != 163u || header_end(normalized) + 2u != normalized.size()) {
+        header_end(normalized) != 163u ||
+        rut::test::checked_test_sum<size_t>(header_end(normalized), 2u) != normalized.size()) {
         error = std::string(kDiagnostic) + " exact 165-byte wire/EOF/origin-FIN contract failed";
         dump_wire("#253 206 incomplete clean-EOF raw downstream", response);
         if (normalize_date(normalized))
@@ -71725,17 +72400,28 @@ static bool run_pinned_nginx_default_buffering_206_range_incomplete_clean_eof_or
     }
 
     std::cerr << "PASS evidence: #253 pinned 206 incomplete clean-EOF"
-              << " w1_to_quiet_ns=" << quiet_ns - first_write_ns
-              << " w1_to_probe_ns=" << origin_probe_ns - first_write_ns
-              << " w1_to_downstream_probe_ns=" << downstream_probe_ns - first_write_ns
-              << " w1_to_authorization_ns=" << authorization_ns - first_write_ns
-              << " w1_to_shutdown_begin_ns=" << shutdown_begin_ns - first_write_ns
-              << " w1_to_shutdown_end_ns=" << shutdown_end_ns - first_write_ns
+              << " w1_to_quiet_ns="
+              << rut::test::checked_test_difference<size_t>(quiet_ns, first_write_ns)
+              << " w1_to_probe_ns="
+              << rut::test::checked_test_difference<size_t>(origin_probe_ns, first_write_ns)
+              << " w1_to_downstream_probe_ns="
+              << rut::test::checked_test_difference<size_t>(downstream_probe_ns, first_write_ns)
+              << " w1_to_authorization_ns="
+              << rut::test::checked_test_difference<size_t>(authorization_ns, first_write_ns)
+              << " w1_to_shutdown_begin_ns="
+              << rut::test::checked_test_difference<size_t>(shutdown_begin_ns, first_write_ns)
+              << " w1_to_shutdown_end_ns="
+              << rut::test::checked_test_difference<size_t>(shutdown_end_ns, first_write_ns)
               << " shutdown_to_first_ns="
-              << (first_downstream_ns == 0u ? 0u : first_downstream_ns - shutdown_end_ns)
-              << " shutdown_to_full_ns=" << full_downstream_ns - shutdown_end_ns
-              << " shutdown_to_downstream_eof_ns=" << downstream_eof_ns - shutdown_end_ns
-              << " shutdown_to_origin_terminal_ns=" << origin_terminal_ns - shutdown_end_ns
+              << (first_downstream_ns == 0u ? 0u
+                                            : rut::test::checked_test_difference<size_t>(
+                                                  first_downstream_ns, shutdown_end_ns))
+              << " shutdown_to_full_ns="
+              << rut::test::checked_test_difference<size_t>(full_downstream_ns, shutdown_end_ns)
+              << " shutdown_to_downstream_eof_ns="
+              << rut::test::checked_test_difference<size_t>(downstream_eof_ns, shutdown_end_ns)
+              << " shutdown_to_origin_terminal_ns="
+              << rut::test::checked_test_difference<size_t>(origin_terminal_ns, shutdown_end_ns)
               << " accepted=1 requests=1 publications=1 shutdown_calls=1 access=78\\n retry=0\n";
     return true;
 }
@@ -71897,7 +72583,8 @@ static bool run_pinned_nginx_default_buffering_206_range_incomplete_body_inactiv
             if (error.empty()) error = std::string(kDiagnostic) + " pre-terminal custody failed";
             return false;
         }
-        if (quiet_ns - origin_sent_ns >= 800'000'000ull) break;
+        if (rut::test::checked_test_difference<size_t>(quiet_ns, origin_sent_ns) >= 800'000'000ull)
+            break;
     }
 
     std::vector<char> response;
@@ -71965,13 +72652,16 @@ static bool run_pinned_nginx_default_buffering_206_range_incomplete_body_inactiv
         peer_close_ns < origin_sent_ns) {
         return fail_observation(std::string(kDiagnostic) + " terminal timestamp ordering invalid");
     }
-    const u64 first_elapsed = first_downstream_ns - origin_sent_ns;
-    const u64 eof_elapsed = downstream_eof_ns - origin_sent_ns;
-    const u64 peer_elapsed = peer_close_ns - origin_sent_ns;
-    if (quiet_ns - origin_sent_ns < 800'000'000ull || first_elapsed < 750'000'000ull ||
-        first_elapsed >= 1'700'000'000ull || eof_elapsed < 750'000'000ull ||
-        eof_elapsed >= 2'000'000'000ull || peer_elapsed < 750'000'000ull ||
-        peer_elapsed >= 2'000'000'000ull) {
+    const u64 first_elapsed =
+        rut::test::checked_test_difference<size_t>(first_downstream_ns, origin_sent_ns);
+    const u64 eof_elapsed =
+        rut::test::checked_test_difference<size_t>(downstream_eof_ns, origin_sent_ns);
+    const u64 peer_elapsed =
+        rut::test::checked_test_difference<size_t>(peer_close_ns, origin_sent_ns);
+    if (rut::test::checked_test_difference<size_t>(quiet_ns, origin_sent_ns) < 800'000'000ull ||
+        first_elapsed < 750'000'000ull || first_elapsed >= 1'700'000'000ull ||
+        eof_elapsed < 750'000'000ull || eof_elapsed >= 2'000'000'000ull ||
+        peer_elapsed < 750'000'000ull || peer_elapsed >= 2'000'000'000ull) {
         return fail_observation(std::string(kDiagnostic) +
                                 " terminal timing missed strict windows");
     }
@@ -72289,7 +72979,7 @@ static bool run_rut_default_buffering_206_range_incomplete_body_inactivity_expir
             if (error.empty()) error = std::string(kDiagnostic) + " pre-expiry custody failed";
             return false;
         }
-        if (quiet_ns - w1_ns >= 800'000'000ull) break;
+        if (rut::test::checked_test_difference<size_t>(quiet_ns, w1_ns) >= 800'000'000ull) break;
     }
 
     std::vector<char> response;
@@ -72346,11 +73036,14 @@ static bool run_rut_default_buffering_206_range_incomplete_body_inactivity_expir
         kExpectedResponseNormalized,
         kExpectedResponseNormalized + sizeof(kExpectedResponseNormalized) - 1u);
     if (first_ns < w1_ns || eof_ns < w1_ns || peer_ns < w1_ns ||
-        quiet_ns - w1_ns < 800'000'000ull || first_ns - w1_ns < 750'000'000ull ||
-        first_ns - w1_ns >= 1'700'000'000ull || eof_ns - w1_ns < 750'000'000ull ||
-        eof_ns - w1_ns >= 2'000'000'000ull || peer_ns - w1_ns < 750'000'000ull ||
-        peer_ns - w1_ns >= 2'000'000'000ull || !normalize_date(normalized) ||
-        normalized != expected || header_end(normalized) != normalized.size()) {
+        rut::test::checked_test_difference<size_t>(quiet_ns, w1_ns) < 800'000'000ull ||
+        rut::test::checked_test_difference<size_t>(first_ns, w1_ns) < 750'000'000ull ||
+        rut::test::checked_test_difference<size_t>(first_ns, w1_ns) >= 1'700'000'000ull ||
+        rut::test::checked_test_difference<size_t>(eof_ns, w1_ns) < 750'000'000ull ||
+        rut::test::checked_test_difference<size_t>(eof_ns, w1_ns) >= 2'000'000'000ull ||
+        peer_ns - w1_ns < 750'000'000ull || peer_ns - w1_ns >= 2'000'000'000ull ||
+        !normalize_date(normalized) || normalized != expected ||
+        header_end(normalized) != normalized.size()) {
         close(client);
         error = std::string(kDiagnostic) + " exact 163-byte timing/wire mismatch";
         dump_wire(kDiagnostic, response);
@@ -72424,9 +73117,10 @@ static bool run_rut_default_buffering_206_range_incomplete_body_inactivity_expir
         if (error.empty()) error = std::string(kDiagnostic) + " final cleanup/access mismatch";
         return false;
     }
-    std::cerr << "PASS evidence: " << kDiagnostic
-              << " W1-to-first/EOF/retire(ms)=" << (first_ns - w1_ns) / 1'000'000ull << "/"
-              << (eof_ns - w1_ns) / 1'000'000ull << "/" << (peer_ns - w1_ns) / 1'000'000ull
+    std::cerr << "PASS evidence: " << kDiagnostic << " W1-to-first/EOF/retire(ms)="
+              << (rut::test::checked_test_difference<size_t>(first_ns, w1_ns)) / 1'000'000ull << "/"
+              << (rut::test::checked_test_difference<size_t>(eof_ns, w1_ns)) / 1'000'000ull << "/"
+              << (rut::test::checked_test_difference<size_t>(peer_ns, w1_ns)) / 1'000'000ull
               << " upstream=78 publication=141"
               << " access=78\\n retry=0\n";
     return true;
@@ -73206,7 +73900,9 @@ static bool run_converter_default_buffering_206_range_incomplete_body_inactivity
                     !read_request_length_access_file(access_path, live_access, detail) ||
                     !live_access.empty())
                     return fail("pre-expiry custody failed: " + detail);
-                if (observed.quiet_ns - observed.w1_ns >= 800'000'000ull) break;
+                if (rut::test::checked_test_difference<size_t>(observed.quiet_ns, observed.w1_ns) >=
+                    800'000'000ull)
+                    break;
             }
         } else {
             observed.quiet_ns = steady_now_ns();
@@ -73259,7 +73955,8 @@ static bool run_converter_default_buffering_206_range_incomplete_body_inactivity
             }
             observed.peer_ns = origin.response_peer_closed_ns.load(std::memory_order_acquire);
             if (observed.peer_ns < observed.w1_ns ||
-                observed.peer_ns - observed.w1_ns >= 750'000'000ull)
+                rut::test::checked_test_difference<size_t>(observed.peer_ns, observed.w1_ns) >=
+                    750'000'000ull)
                 return fail("complete negative RUT peer retirement exceeded 750ms");
         } else {
             while (observed.eof_ns == 0u) {
@@ -73302,12 +73999,16 @@ static bool run_converter_default_buffering_206_range_incomplete_body_inactivity
             observed.peer_ns = origin.response_peer_closed_ns.load(std::memory_order_acquire);
         }
         if (!asymmetric_negative || side == 0u) {
-            const u64 first_elapsed = observed.first_ns - observed.w1_ns;
-            const u64 eof_elapsed = observed.eof_ns - observed.w1_ns;
-            const u64 peer_elapsed = observed.peer_ns - observed.w1_ns;
+            const u64 first_elapsed =
+                rut::test::checked_test_difference<size_t>(observed.first_ns, observed.w1_ns);
+            const u64 eof_elapsed =
+                rut::test::checked_test_difference<size_t>(observed.eof_ns, observed.w1_ns);
+            const u64 peer_elapsed =
+                rut::test::checked_test_difference<size_t>(observed.peer_ns, observed.w1_ns);
             if (observed.first_ns < observed.w1_ns || observed.eof_ns < observed.w1_ns ||
                 observed.peer_ns < observed.w1_ns ||
-                observed.quiet_ns - observed.w1_ns < 800'000'000ull ||
+                rut::test::checked_test_difference<size_t>(observed.quiet_ns, observed.w1_ns) <
+                    800'000'000ull ||
                 first_elapsed < 750'000'000ull || first_elapsed >= 1'700'000'000ull ||
                 eof_elapsed < 750'000'000ull || eof_elapsed >= 2'000'000'000ull ||
                 peer_elapsed < 750'000'000ull || peer_elapsed >= 2'000'000'000ull)
@@ -73456,12 +74157,18 @@ static bool run_converter_default_buffering_206_range_incomplete_body_inactivity
             error = std::string(kDiagnostic) + " final cleanup/history/access failed";
         return false;
     }
-    std::cerr << "PASS evidence: " << kDiagnostic
-              << (asymmetric_negative ? " negative" : " positive") << " W1-to-first/EOF/peer(ms)="
-              << (evidence[0].first_ns - evidence[0].w1_ns) / 1'000'000ull << "/"
-              << (evidence[0].eof_ns - evidence[0].w1_ns) / 1'000'000ull << "/"
-              << (evidence[0].peer_ns - evidence[0].w1_ns) / 1'000'000ull
-              << " upstream=78/78 access=78\\n retry=0\n";
+    std::cerr
+        << "PASS evidence: " << kDiagnostic << (asymmetric_negative ? " negative" : " positive")
+        << " W1-to-first/EOF/peer(ms)="
+        << (rut::test::checked_test_difference<size_t>(evidence[0].first_ns, evidence[0].w1_ns)) /
+               1'000'000ull
+        << "/"
+        << (rut::test::checked_test_difference<size_t>(evidence[0].eof_ns, evidence[0].w1_ns)) /
+               1'000'000ull
+        << "/"
+        << (rut::test::checked_test_difference<size_t>(evidence[0].peer_ns, evidence[0].w1_ns)) /
+               1'000'000ull
+        << " upstream=78/78 access=78\\n retry=0\n";
     return true;
 }
 
@@ -74026,7 +74733,7 @@ static bool run_converter_default_buffering_206_range_incomplete_clean_eof_diffe
                                              GatedResponseWriteEofPeerTerminal terminal) {
         const std::string text(wire.begin(), wire.end());
         return wire == expected_response && header_end(wire) == 163u &&
-               header_end(wire) + 2u == wire.size() &&
+               rut::test::checked_test_sum<size_t>(header_end(wire), 2u) == wire.size() &&
                count_text(text, "HTTP/1.1 206 Partial Content\r\n") == 1u &&
                count_text(text, "Content-Length: 5\r\n") == 1u &&
                count_text(text, "Connection: keep-alive\r\n") == 1u &&
@@ -74404,13 +75111,17 @@ static bool run_converter_default_buffering_206_range_incomplete_clean_eof_diffe
 
     std::cerr << "PASS evidence: #546 paired 206 incomplete clean-EOF"
               << " nginx_w1_to_shutdown_ns="
-              << evidence[0].shutdown_end_ns - evidence[0].first_write_ns
+              << rut::test::checked_test_difference<size_t>(evidence[0].shutdown_end_ns,
+                                                            evidence[0].first_write_ns)
               << " rut_w1_to_shutdown_ns="
-              << evidence[1].shutdown_end_ns - evidence[1].first_write_ns
+              << rut::test::checked_test_difference<size_t>(evidence[1].shutdown_end_ns,
+                                                            evidence[1].first_write_ns)
               << " nginx_shutdown_to_eof_ns="
-              << evidence[0].downstream_eof_ns - evidence[0].shutdown_end_ns
+              << rut::test::checked_test_difference<size_t>(evidence[0].downstream_eof_ns,
+                                                            evidence[0].shutdown_end_ns)
               << " rut_shutdown_to_eof_ns="
-              << evidence[1].downstream_eof_ns - evidence[1].shutdown_end_ns
+              << rut::test::checked_test_difference<size_t>(evidence[1].downstream_eof_ns,
+                                                            evidence[1].shutdown_end_ns)
               << " accepted=1 requests=1 publications=1 shutdown=1 fin=1 access=78\\n retry=0\n";
     return true;
 }
@@ -74795,10 +75506,12 @@ static bool run_converter_default_buffering_304_content_length_metadata_differen
     u64 first_elapsed[2]{};
     for (size_t side = 0u; side < 2u; side++) {
         peer_close_ns[side] = origins[side].response_peer_closed_ns.load(std::memory_order_acquire);
-        first_elapsed[side] = first_downstream_ns[side] - request_sent_ns[side];
+        first_elapsed[side] = rut::test::checked_test_difference<size_t>(first_downstream_ns[side],
+                                                                         request_sent_ns[side]);
         if (first_downstream_ns[side] < request_sent_ns[side] ||
             first_elapsed[side] >= 750'000'000ull || peer_close_ns[side] < origin_sent_ns[side] ||
-            peer_close_ns[side] - request_sent_ns[side] >= 750'000'000ull) {
+            rut::test::checked_test_difference<size_t>(peer_close_ns[side],
+                                                       request_sent_ns[side]) >= 750'000'000ull) {
             error = std::string(kDiagnostic) + " " + (side == 0u ? "nginx" : "RUT") +
                     " prompt response/origin-close timing left the request-relative budget";
             return false;
@@ -74928,8 +75641,8 @@ static bool run_converter_default_buffering_304_content_length_metadata_differen
         }
     }
 
-    const u64 access_stability_deadline_ns =
-        std::max(origin_sent_ns[0], origin_sent_ns[1]) + 2'100'000'000ull;
+    const u64 access_stability_deadline_ns = rut::test::checked_test_sum<unsigned long long>(
+        std::max(origin_sent_ns[0], origin_sent_ns[1]), 2'100'000'000ull);
     for (;;) {
         std::string access_records[2];
         for (size_t side = 0u; side < 2u; side++) {
@@ -75386,13 +76099,16 @@ static bool run_converter_default_buffering_206_range_completion_differential(
     u64 full_elapsed[2]{};
     for (size_t side = 0u; side < 2u; side++) {
         peer_close_ns[side] = origins[side].response_peer_closed_ns.load(std::memory_order_acquire);
-        first_elapsed[side] = first_downstream_ns[side] - request_sent_ns[side];
-        full_elapsed[side] = full_downstream_ns[side] - request_sent_ns[side];
+        first_elapsed[side] = rut::test::checked_test_difference<size_t>(first_downstream_ns[side],
+                                                                         request_sent_ns[side]);
+        full_elapsed[side] = rut::test::checked_test_difference<size_t>(full_downstream_ns[side],
+                                                                        request_sent_ns[side]);
         if (first_downstream_ns[side] < request_sent_ns[side] ||
             full_downstream_ns[side] < first_downstream_ns[side] ||
             first_elapsed[side] >= 750'000'000ull || full_elapsed[side] >= 750'000'000ull ||
             peer_close_ns[side] < origin_sent_ns[side] ||
-            peer_close_ns[side] - request_sent_ns[side] >= 750'000'000ull) {
+            rut::test::checked_test_difference<size_t>(peer_close_ns[side],
+                                                       request_sent_ns[side]) >= 750'000'000ull) {
             error = std::string(kDiagnostic) + " " + (side == 0u ? "nginx" : "RUT") +
                     " prompt response/origin-close timing left the request-relative budget";
             return false;
@@ -75422,7 +76138,7 @@ static bool run_converter_default_buffering_206_range_completion_differential(
     for (const auto& response : normalized) {
         const std::string text(response.begin(), response.end());
         const size_t response_header_end = header_end(response);
-        if (response_header_end + 5u != response.size() ||
+        if (rut::test::checked_test_sum<size_t>(response_header_end, 5u) != response.size() ||
             count_text(text, "HTTP/1.1 206 Partial Content\r\n") != 1u ||
             count_text(text, "Content-Range: bytes 0-4/12\r\n") != 1u ||
             count_text(text, "Content-Length: 5\r\n") != 1u ||
@@ -76080,9 +76796,12 @@ static bool run_converter_default_buffering_206_range_delayed_completion_differe
         const auto& origin = origins[side];
         second_write_ns[side] = origin.response_fragment_sent_ns[1].load(std::memory_order_relaxed);
         if (second_write_ns[side] <= first_write_ns[side] ||
-            second_write_ns[side] - first_write_ns[side] < 550'000'000ull ||
-            second_write_ns[side] - first_write_ns[side] >= 750'000'000ull ||
-            pre_second_quiet_ns[side] - first_write_ns[side] < 600'000'000ull ||
+            rut::test::checked_test_difference<size_t>(second_write_ns[side],
+                                                       first_write_ns[side]) < 550'000'000ull ||
+            rut::test::checked_test_difference<size_t>(second_write_ns[side],
+                                                       first_write_ns[side]) >= 750'000'000ull ||
+            rut::test::checked_test_difference<size_t>(pre_second_quiet_ns[side],
+                                                       first_write_ns[side]) < 600'000'000ull ||
             pre_second_origin_probe_ns[side] < pre_second_quiet_ns[side] ||
             post_ack_downstream_probe_ns[side] < pre_second_origin_probe_ns[side] ||
             second_write_ns[side] < post_ack_downstream_probe_ns[side] ||
@@ -76180,13 +76899,16 @@ static bool run_converter_default_buffering_206_range_delayed_completion_differe
     u64 full_elapsed[2]{};
     for (size_t side = 0u; side < 2u; side++) {
         peer_close_ns[side] = origins[side].response_peer_closed_ns.load(std::memory_order_acquire);
-        first_elapsed[side] = first_downstream_ns[side] - second_write_ns[side];
-        full_elapsed[side] = full_downstream_ns[side] - second_write_ns[side];
+        first_elapsed[side] = rut::test::checked_test_difference<size_t>(first_downstream_ns[side],
+                                                                         second_write_ns[side]);
+        full_elapsed[side] = rut::test::checked_test_difference<size_t>(full_downstream_ns[side],
+                                                                        second_write_ns[side]);
         if (first_downstream_ns[side] < second_write_ns[side] ||
             full_downstream_ns[side] < first_downstream_ns[side] ||
             first_elapsed[side] >= 750'000'000ull || full_elapsed[side] >= 750'000'000ull ||
             peer_close_ns[side] < second_write_ns[side] ||
-            peer_close_ns[side] - second_write_ns[side] >= 750'000'000ull) {
+            rut::test::checked_test_difference<size_t>(peer_close_ns[side],
+                                                       second_write_ns[side]) >= 750'000'000ull) {
             error = std::string(kDiagnostic) + " " + (side == 0u ? "nginx" : "RUT") +
                     " prompt response/origin-close timing left the W2-relative budget";
             return false;
@@ -76216,7 +76938,7 @@ static bool run_converter_default_buffering_206_range_delayed_completion_differe
     for (const auto& response : normalized) {
         const std::string text(response.begin(), response.end());
         const size_t response_header_end = header_end(response);
-        if (response_header_end + 5u != response.size() ||
+        if (rut::test::checked_test_sum<size_t>(response_header_end, 5u) != response.size() ||
             count_text(text, "HTTP/1.1 206 Partial Content\r\n") != 1u ||
             count_text(text, "Content-Range: bytes 0-4/12\r\n") != 1u ||
             count_text(text, "Content-Length: 5\r\n") != 1u ||
@@ -76771,7 +77493,7 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
     for (size_t side = 0u; side < 2u; side++) write_ns[side][1] = first_write_ns[side];
 
     const auto release_followup = [&](u32 ordinal) {
-        const u32 prior = ordinal - 1u;
+        const u32 prior = rut::test::checked_test_difference<u32>(ordinal, 1u);
         bool quiet_complete[2] = {false, false};
         while (!quiet_complete[0] || !quiet_complete[1]) {
             for (size_t side = 0u; side < 2u; side++) {
@@ -76832,7 +77554,8 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
 
         for (size_t side = 0u; side < 2u; side++) {
             auto& origin = origins[side];
-            const u64 deadline_ns = write_ns[side][prior] + 750'000'000ull;
+            const u64 deadline_ns = rut::test::checked_test_sum<unsigned long long>(
+                write_ns[side][prior], 750'000'000ull);
             origin.gated_fragment_probe_request.store(ordinal, std::memory_order_release);
             for (;;) {
                 const u32 ack = origin.gated_fragment_probe_ack.load(std::memory_order_acquire);
@@ -76920,7 +77643,8 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
                 if (count > ordinal ||
                     origin.response_send_failed.load(std::memory_order_acquire) ||
                     (!published[side] &&
-                     steady_now_ns() >= write_ns[side][prior] + 750'000'000ull)) {
+                     steady_now_ns() >= rut::test::checked_test_sum<unsigned long long>(
+                                            write_ns[side][prior], 750'000'000ull))) {
                     error = std::string(kDiagnostic) + " W" + std::to_string(ordinal) +
                             " publication state/timing was invalid";
                     return false;
@@ -76939,11 +77663,16 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
             const auto& origin = origins[side];
             const u32 count = origin.response_fragments_sent.load(std::memory_order_acquire);
             write_ns[side][ordinal] =
-                origin.response_fragment_sent_ns[ordinal - 1u].load(std::memory_order_relaxed);
+                origin
+                    .response_fragment_sent_ns[rut::test::checked_test_difference<u32>(ordinal, 1u)]
+                    .load(std::memory_order_relaxed);
             if (count != ordinal || write_ns[side][ordinal] <= write_ns[side][prior] ||
-                write_ns[side][ordinal] - write_ns[side][prior] < 550'000'000ull ||
-                write_ns[side][ordinal] - write_ns[side][prior] >= 750'000'000ull ||
-                quiet_ns[side][ordinal] < write_ns[side][prior] + 600'000'000ull ||
+                rut::test::checked_test_difference<size_t>(
+                    write_ns[side][ordinal], write_ns[side][prior]) < 550'000'000ull ||
+                rut::test::checked_test_difference<size_t>(
+                    write_ns[side][ordinal], write_ns[side][prior]) >= 750'000'000ull ||
+                quiet_ns[side][ordinal] < rut::test::checked_test_sum<unsigned long long>(
+                                              write_ns[side][prior], 600'000'000ull) ||
                 origin_probe_ns[side][ordinal] < quiet_ns[side][ordinal] ||
                 downstream_probe_ns[side][ordinal] < origin_probe_ns[side][ordinal] ||
                 downstream_probe_ns[side][ordinal] > write_ns[side][ordinal] ||
@@ -77067,13 +77796,16 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
     u64 full_elapsed[2]{};
     for (size_t side = 0u; side < 2u; side++) {
         peer_close_ns[side] = origins[side].response_peer_closed_ns.load(std::memory_order_acquire);
-        first_elapsed[side] = first_downstream_ns[side] - third_write_ns[side];
-        full_elapsed[side] = full_downstream_ns[side] - third_write_ns[side];
+        first_elapsed[side] = rut::test::checked_test_difference<size_t>(first_downstream_ns[side],
+                                                                         third_write_ns[side]);
+        full_elapsed[side] = rut::test::checked_test_difference<size_t>(full_downstream_ns[side],
+                                                                        third_write_ns[side]);
         if (first_downstream_ns[side] < third_write_ns[side] ||
             full_downstream_ns[side] < first_downstream_ns[side] ||
             first_elapsed[side] >= 750'000'000ull || full_elapsed[side] >= 750'000'000ull ||
             peer_close_ns[side] < third_write_ns[side] ||
-            peer_close_ns[side] - third_write_ns[side] >= 750'000'000ull) {
+            rut::test::checked_test_difference<size_t>(peer_close_ns[side], third_write_ns[side]) >=
+                750'000'000ull) {
             error = std::string(kDiagnostic) + " " + (side == 0u ? "nginx" : "RUT") +
                     " prompt response/origin-close timing left the W3-relative budget";
             return false;
@@ -77104,7 +77836,7 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
     for (const auto& response : normalized) {
         const std::string text(response.begin(), response.end());
         const size_t response_header_end = header_end(response);
-        if (response_header_end + 5u != response.size() ||
+        if (rut::test::checked_test_sum<size_t>(response_header_end, 5u) != response.size() ||
             count_text(text, "HTTP/1.1 206 Partial Content\r\n") != 1u ||
             count_text(text, "Content-Range: bytes 0-4/12\r\n") != 1u ||
             count_text(text, "Content-Length: 5\r\n") != 1u ||
@@ -77947,7 +78679,9 @@ static bool run_pinned_nginx_custom_hide_timeout_probe(
         "Connection: keep-alive\r\n"
         "\r\n"
         "hello";
-    const size_t expected_w1_size = 187u + 2u * (strlen(custom_hide_name) - strlen("X-Powered-By"));
+    const size_t expected_w1_size = rut::test::checked_test_sum<size_t>(
+        187u - 2u * (sizeof("X-Powered-By") - 1u),
+        rut::test::checked_test_product<size_t>(2u, strlen(custom_hide_name)));
     if (origin_response.size() != expected_w1_size ||
         (strcmp(custom_hide_name, "X-Powered-By") == 0 && origin_response.size() != 187u)) {
         error = "#617 custom-hide timeout W1 length/authentication mismatch";
@@ -78170,7 +78904,7 @@ static bool run_pinned_nginx_custom_hide_timeout_probe(
         error = "#270 custom-hide timeout probe did not publish W1";
         return false;
     }
-    while (steady_now_ns() < first_ns + pre_fragment_probe_ns) {
+    while (steady_now_ns() < rut::test::checked_test_sum<size_t>(first_ns, pre_fragment_probe_ns)) {
         std::string detail;
         std::string access;
         if (!origin_live() || poll_child(nginx.child) ||
@@ -78184,7 +78918,8 @@ static bool run_pinned_nginx_custom_hide_timeout_probe(
         usleep(1000);
     }
     origin.gated_fragment_probe_request.store(2u, std::memory_order_release);
-    const u64 probe_deadline_ns = first_ns + cross_fragment_max_ns;
+    const u64 probe_deadline_ns =
+        rut::test::checked_test_sum<size_t>(first_ns, cross_fragment_max_ns);
     while (origin.gated_fragment_probe_ack.load(std::memory_order_acquire) != 2u) {
         if (!origin_live() || poll_child(nginx.child) ||
             origin.response_fragment_permit.load(std::memory_order_acquire) != 1u ||
@@ -78202,7 +78937,8 @@ static bool run_pinned_nginx_custom_hide_timeout_probe(
             GatedFragmentPeerProbeResult::Open ||
         origin.gated_fragment_probe_request.load(std::memory_order_acquire) != 2u ||
         origin.gated_fragment_probe_ack.load(std::memory_order_acquire) != 2u ||
-        probe_ns < first_ns + pre_fragment_probe_ns || probe_ns >= probe_deadline_ns) {
+        probe_ns < rut::test::checked_test_sum<size_t>(first_ns, pre_fragment_probe_ns) ||
+        probe_ns >= probe_deadline_ns) {
         close(client);
         error = "#270 custom-hide timeout probe W2 peer-open result was invalid";
         return false;
@@ -78221,7 +78957,7 @@ static bool run_pinned_nginx_custom_hide_timeout_probe(
         if (error.empty()) error = "#270 custom-hide timeout probe W2 pre-permit custody failed";
         return false;
     }
-    while (steady_now_ns() < first_ns + cross_fragment_min_ns) {
+    while (steady_now_ns() < rut::test::checked_test_sum<size_t>(first_ns, cross_fragment_min_ns)) {
         if (!origin_live() || poll_child(nginx.child) ||
             !observe_client_open_and_quiet_nonconsuming(client, 5, error)) {
             close(client);
@@ -78264,7 +79000,7 @@ static bool run_pinned_nginx_custom_hide_timeout_probe(
         return false;
     }
     if (!complete_after_w3) await_final_fragment_send_evidence();
-    const u64 w2_elapsed_ns = second_ns - first_ns;
+    const u64 w2_elapsed_ns = rut::test::checked_test_difference<size_t>(second_ns, first_ns);
     if (w2_elapsed_ns < cross_fragment_min_ns || w2_elapsed_ns >= cross_fragment_max_ns ||
         origin.response_send_failed.load(std::memory_order_acquire) ||
         origin.response_peer_closed.load(std::memory_order_acquire) ||
@@ -78277,8 +79013,9 @@ static bool run_pinned_nginx_custom_hide_timeout_probe(
         return false;
     }
     if (complete_after_w3) {
-        const u64 quiet_horizon_ns = std::max(first_ns + quiet_horizon_from_first_ns,
-                                              second_ns + quiet_horizon_from_second_ns);
+        const u64 quiet_horizon_ns =
+            std::max(rut::test::checked_test_sum<size_t>(first_ns, quiet_horizon_from_first_ns),
+                     rut::test::checked_test_sum<size_t>(second_ns, quiet_horizon_from_second_ns));
         while (steady_now_ns() < quiet_horizon_ns) {
             std::string quiet_access;
             if (!origin_live() || poll_child(nginx.child) ||
@@ -78298,7 +79035,8 @@ static bool run_pinned_nginx_custom_hide_timeout_probe(
             usleep(1000);
         }
         origin.gated_fragment_probe_request.store(3u, std::memory_order_release);
-        const u64 third_probe_deadline_ns = second_ns + cross_fragment_max_ns;
+        const u64 third_probe_deadline_ns =
+            rut::test::checked_test_sum<size_t>(second_ns, cross_fragment_max_ns);
         while (origin.gated_fragment_probe_ack.load(std::memory_order_acquire) != 3u) {
             if (!origin_live() || poll_child(nginx.child) ||
                 origin.response_fragment_permit.load(std::memory_order_acquire) != 2u ||
@@ -78315,8 +79053,10 @@ static bool run_pinned_nginx_custom_hide_timeout_probe(
         if (origin.gated_fragment_probe_result.load(std::memory_order_acquire) !=
                 GatedFragmentPeerProbeResult::Open ||
             origin.gated_fragment_probe_request.load(std::memory_order_acquire) != 3u ||
-            third_probe_ns < second_ns + (timeout_seconds == 2u ? cross_fragment_min_ns
-                                                                : pre_fragment_probe_ns) ||
+            third_probe_ns <
+                rut::test::checked_test_sum<size_t>(
+                    second_ns,
+                    (timeout_seconds == 2u ? cross_fragment_min_ns : pre_fragment_probe_ns)) ||
             third_probe_ns >= third_probe_deadline_ns ||
             !observe_client_open_and_quiet_nonconsuming(client, 5, error)) {
             close(client);
@@ -78363,18 +79103,23 @@ static bool run_pinned_nginx_custom_hide_timeout_probe(
             !origin.response_sent_open.load(std::memory_order_acquire) ||
             origin.response_send_failed.load(std::memory_order_acquire)) {
             close(client);
-            error = "#270 custom-hide completion W3 timing/publication failed fragments=" +
-                    std::to_string(origin.response_fragments_sent.load(std::memory_order_acquire)) +
-                    " w1-w2-ns=" + std::to_string(second_ns - first_ns) + " w2-w3-ns=" +
-                    (third_ns > second_ns ? std::to_string(third_ns - second_ns) : "none") +
-                    " timing=" + std::to_string(completion_timing_positive) +
-                    " mutants-rejected=" + std::to_string(completion_timing_mutants_rejected) +
-                    " send-succeeded=" +
-                    std::to_string(origin.response_send_succeeded.load(std::memory_order_acquire)) +
-                    " sent-open=" +
-                    std::to_string(origin.response_sent_open.load(std::memory_order_acquire)) +
-                    " send-failed=" +
-                    std::to_string(origin.response_send_failed.load(std::memory_order_acquire));
+            error =
+                "#270 custom-hide completion W3 timing/publication failed fragments=" +
+                std::to_string(origin.response_fragments_sent.load(std::memory_order_acquire)) +
+                " w1-w2-ns=" +
+                std::to_string(rut::test::checked_test_difference<size_t>(second_ns, first_ns)) +
+                " w2-w3-ns=" +
+                (third_ns > second_ns ? std::to_string(rut::test::checked_test_difference<size_t>(
+                                            third_ns, second_ns))
+                                      : "none") +
+                " timing=" + std::to_string(completion_timing_positive) +
+                " mutants-rejected=" + std::to_string(completion_timing_mutants_rejected) +
+                " send-succeeded=" +
+                std::to_string(origin.response_send_succeeded.load(std::memory_order_acquire)) +
+                " sent-open=" +
+                std::to_string(origin.response_sent_open.load(std::memory_order_acquire)) +
+                " send-failed=" +
+                std::to_string(origin.response_send_failed.load(std::memory_order_acquire));
             return false;
         }
         std::vector<char> response;
@@ -78445,7 +79190,8 @@ static bool run_pinned_nginx_custom_hide_timeout_probe(
             origin.response_connection_closed.load(std::memory_order_acquire);
         const u64 stability_start = steady_now_ns();
         bool stable = origin_retired && stability_start >= retired_ns;
-        const u64 stability_deadline = stability_start + 175'000'000ull;
+        const u64 stability_deadline =
+            rut::test::checked_test_sum<unsigned long long>(stability_start, 175'000'000ull);
         const auto success_snapshot_valid = [&]() {
             std::string stable_access;
             if (!origin_live() || poll_child(nginx.child) ||
@@ -78548,10 +79294,11 @@ static bool run_pinned_nginx_custom_hide_timeout_probe(
         error = "#270 custom-hide timeout probe lost downstream open state after W2";
         return false;
     }
-    const u64 quiet_horizon_ns = timeout_seconds == 2u
-                                     ? std::max(first_ns + quiet_horizon_from_first_ns,
-                                                second_ns + quiet_horizon_from_second_ns)
-                                     : rut::test::checked_test_sum<u64>(first_ns, 1'100'000'000ull);
+    const u64 quiet_horizon_ns =
+        timeout_seconds == 2u
+            ? std::max(rut::test::checked_test_sum<size_t>(first_ns, quiet_horizon_from_first_ns),
+                       rut::test::checked_test_sum<size_t>(second_ns, quiet_horizon_from_second_ns))
+            : rut::test::checked_test_sum<u64>(first_ns, 1'100'000'000ull);
     while (steady_now_ns() < quiet_horizon_ns) {
         std::string quiet_access;
         if (!origin_live() || poll_child(nginx.child) ||
@@ -78578,7 +79325,8 @@ static bool run_pinned_nginx_custom_hide_timeout_probe(
     bool response_read_error = false;
     u64 eof_ns = 0u;
     const auto response_deadline =
-        std::chrono::steady_clock::now() + std::chrono::seconds(timeout_seconds + 2u);
+        std::chrono::steady_clock::now() +
+        std::chrono::seconds(rut::test::checked_test_sum<u32>(timeout_seconds, 2u));
     while (std::chrono::steady_clock::now() < response_deadline) {
         pollfd state{client, POLLIN | POLLHUP | POLLERR, 0};
         const int ready = poll(&state, 1, 10);
@@ -78618,12 +79366,17 @@ static bool run_pinned_nginx_custom_hide_timeout_probe(
             second_ns,
             timeout_seconds == 2u ? rut::test::checked_test_sum<u64>(second_ns, 1'000'000'000ull)
                                   : rut::test::checked_test_sum<u64>(first_ns, 1'000'000'000ull)) &&
-        !expiry_timing_tuple_valid(first_ns, second_ns, second_ns + expiry_max_from_second_ns);
+        !expiry_timing_tuple_valid(
+            first_ns,
+            second_ns,
+            rut::test::checked_test_sum<size_t>(second_ns, expiry_max_from_second_ns));
     std::string access;
     const bool access_read = read_request_length_access_file(temp.nginx_access_log, access, error);
     u64 initial_access_sample_ns = 0u;
     const u64 expiry_elapsed_ns =
-        actual_eof && observed_ns > second_ns ? observed_ns - second_ns : 0u;
+        actual_eof && observed_ns > second_ns
+            ? rut::test::checked_test_difference<size_t>(observed_ns, second_ns)
+            : 0u;
     std::vector<char> normalized_response = response;
     const std::vector<char> expected_response(
         kExpectedExpiryResponseNormalized,
@@ -78797,7 +79550,9 @@ static bool run_pinned_nginx_custom_hide_timeout_probe(
                (count == 0 || errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK);
     };
     std::cerr << "PROBE #270 custom-hide W2-to-observation-ns="
-              << (actual_eof && observed_ns > second_ns ? observed_ns - second_ns : 0u)
+              << (actual_eof && observed_ns > second_ns
+                      ? rut::test::checked_test_difference<size_t>(observed_ns, second_ns)
+                      : 0u)
               << " response-bytes=" << response.size() << " actual-eof=" << actual_eof
               << " read-error=" << response_read_error << " access-bytes=" << access.size()
               << " origin-write-ns=" << first_ns << "," << second_ns
@@ -79208,12 +79963,14 @@ static bool validate_head_acceptance(const HeadAcceptanceObservation& o,
         detail = "publication was premature or outside the 1.15..1.40s window";
         return false;
     }
-    if (o.header_ns < o.publication_ns || o.header_ns - o.publication_ns >= 350'000'000ull) {
+    if (o.header_ns < o.publication_ns || rut::test::checked_test_difference<size_t>(
+                                              o.header_ns, o.publication_ns) >= 350'000'000ull) {
         detail = "header publication was late or preceded the origin publication";
         return false;
     }
     if (o.retirement_ns < o.publication_ns ||
-        o.retirement_ns - o.publication_ns >= 350'000'000ull) {
+        rut::test::checked_test_difference<size_t>(o.retirement_ns, o.publication_ns) >=
+            350'000'000ull) {
         detail = "origin retirement was late or preceded publication";
         return false;
     }
@@ -79401,7 +80158,8 @@ static bool capture_issue630_head_episode(u16 frontend_port,
     }
     const u64 publication_ns = origin.head_publication_ns.load();
     if (header_complete_ns == 0u || publication_ns == 0u || header_complete_ns < publication_ns ||
-        header_complete_ns - publication_ns >= 350'000'000ull ||
+        rut::test::checked_test_difference<size_t>(header_complete_ns, publication_ns) >=
+            350'000'000ull ||
         !validate_exact_normalized_response(response, kExpected, error)) {
         if (error.empty()) error = "#630 delayed HEAD header publication mismatch/timing";
         close(client);
@@ -79590,7 +80348,9 @@ static bool run_pinned_nginx_bodyless_head_delayed_completion_oracle(std::string
              x.downstream_eof = true;
          }},
         {"early response",
-         [](HeadAcceptanceObservation& x) { x.header_ns = x.publication_ns - 1u; }},
+         [](HeadAcceptanceObservation& x) {
+             x.header_ns = rut::test::checked_test_difference<size_t>(x.publication_ns, 1u);
+         }},
         {"hardcoded 1s/504",
          [](HeadAcceptanceObservation& x) {
              x.publication_ns = rut::test::checked_test_sum<u64>(x.origin_ns, 1'000'000'000ull);
@@ -79735,7 +80495,8 @@ static bool run_pinned_nginx_custom_hide_timeout_cli_differential(
                 error = "#617 timeout boundary rejection fixture lacked hide directive";
                 return false;
             }
-            config.insert(hide_end + 2u, "      proxy_read_timeout 1s;\n");
+            config.insert(rut::test::checked_test_sum<size_t>(hide_end, 2u),
+                          "      proxy_read_timeout 1s;\n");
             if (!write_file(negative_temp.nginx_config, config.data(), config.size())) {
                 error = "#617 timeout boundary CLI rejection could not persist input";
                 return false;
@@ -80148,8 +80909,10 @@ static bool run_pinned_nginx_default_buffering_three_publication_oracle_impl(
         }
         if (pre_third_quiet_ns >=
                 rut::test::checked_test_sum<u64>(second_write_ns, 600'000'000ull) &&
-            pre_third_quiet_ns - first_write_ns >= 1'100'000'000ull &&
-            pre_third_quiet_ns - second_write_ns >= 550'000'000ull)
+            rut::test::checked_test_difference<size_t>(pre_third_quiet_ns, first_write_ns) >=
+                1'100'000'000ull &&
+            rut::test::checked_test_difference<size_t>(pre_third_quiet_ns, second_write_ns) >=
+                550'000'000ull)
             break;
         if (pre_third_quiet_ns >=
             rut::test::checked_test_sum<u64>(second_write_ns, 750'000'000ull)) {
@@ -80181,8 +80944,10 @@ static bool run_pinned_nginx_default_buffering_three_publication_oracle_impl(
     if (third_count != 3u || third_write_ns <= second_write_ns ||
         third_write_ns - second_write_ns < 550'000'000ull ||
         third_write_ns - second_write_ns >= 750'000'000ull ||
-        pre_third_quiet_ns - first_write_ns < 1'100'000'000ull ||
-        pre_third_quiet_ns - second_write_ns < 550'000'000ull ||
+        rut::test::checked_test_difference<size_t>(pre_third_quiet_ns, first_write_ns) <
+            1'100'000'000ull ||
+        rut::test::checked_test_difference<size_t>(pre_third_quiet_ns, second_write_ns) <
+            550'000'000ull ||
         origin.response_send_all_calls.load(std::memory_order_acquire) != 0u) {
         error = "#271 three-publication W2-to-W3 timing/publication evidence mismatch";
         return false;
@@ -80208,8 +80973,10 @@ static bool run_pinned_nginx_default_buffering_three_publication_oracle_impl(
                 if (error.empty()) error = "#271 third-body-progress post-W3 quiet custody failed";
                 return false;
             }
-            if (post_third_quiet_ns - third_write_ns >= 700'000'000ull &&
-                post_third_quiet_ns - second_write_ns >= 1'250'000'000ull)
+            if (rut::test::checked_test_difference<size_t>(post_third_quiet_ns, third_write_ns) >=
+                    700'000'000ull &&
+                rut::test::checked_test_difference<size_t>(post_third_quiet_ns, second_write_ns) >=
+                    1'250'000'000ull)
                 break;
         }
 
@@ -80267,17 +81034,23 @@ static bool run_pinned_nginx_default_buffering_three_publication_oracle_impl(
             error = "#271 third-body-progress terminal timestamp ordering was invalid";
             return false;
         }
-        const u64 first_elapsed = first_downstream_ns - third_write_ns;
-        const u64 eof_elapsed = downstream_eof_ns - third_write_ns;
-        const u64 peer_elapsed = peer_close_ns - third_write_ns;
-        if (post_third_quiet_ns - third_write_ns < 700'000'000ull ||
-            post_third_quiet_ns - second_write_ns < 1'250'000'000ull ||
+        const u64 first_elapsed =
+            rut::test::checked_test_difference<size_t>(first_downstream_ns, third_write_ns);
+        const u64 eof_elapsed =
+            rut::test::checked_test_difference<size_t>(downstream_eof_ns, third_write_ns);
+        const u64 peer_elapsed =
+            rut::test::checked_test_difference<size_t>(peer_close_ns, third_write_ns);
+        if (rut::test::checked_test_difference<size_t>(post_third_quiet_ns, third_write_ns) <
+                700'000'000ull ||
+            rut::test::checked_test_difference<size_t>(post_third_quiet_ns, second_write_ns) <
+                1'250'000'000ull ||
             first_elapsed < 750'000'000ull || first_elapsed >= 1'700'000'000ull ||
             eof_elapsed < 750'000'000ull || eof_elapsed >= 2'000'000'000ull ||
             peer_elapsed < 750'000'000ull || peer_elapsed >= 2'000'000'000ull) {
             error = "#271 third-body-progress did not prove W3-relative refresh: " +
-                    std::to_string(third_write_ns - second_write_ns) + "/" +
-                    std::to_string(first_elapsed) + "/" + std::to_string(eof_elapsed) + "/" +
+                    std::to_string(rut::test::checked_test_difference<size_t>(third_write_ns,
+                                                                              second_write_ns)) +
+                    "/" + std::to_string(first_elapsed) + "/" + std::to_string(eof_elapsed) + "/" +
                     std::to_string(peer_elapsed) + "ns";
             return false;
         }
@@ -80458,8 +81231,10 @@ static bool run_pinned_nginx_default_buffering_three_publication_oracle_impl(
         }
     }
     if (first_downstream_ns < third_write_ns || full_response_ns < first_downstream_ns ||
-        first_downstream_ns - third_write_ns >= 750'000'000ull ||
-        full_response_ns - third_write_ns >= 750'000'000ull) {
+        rut::test::checked_test_difference<size_t>(first_downstream_ns, third_write_ns) >=
+            750'000'000ull ||
+        rut::test::checked_test_difference<size_t>(full_response_ns, third_write_ns) >=
+            750'000'000ull) {
         error = "#271 three-publication response timing/order was invalid";
         return false;
     }
@@ -80942,8 +81717,10 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
         const u32 count = origin.response_fragments_sent.load(std::memory_order_acquire);
         second_write_ns[side] = origin.response_fragment_sent_ns[1].load(std::memory_order_relaxed);
         if (count != 2u || second_write_ns[side] <= first_write_ns[side] ||
-            second_write_ns[side] - first_write_ns[side] < 550'000'000ull ||
-            second_write_ns[side] - first_write_ns[side] >= 750'000'000ull ||
+            rut::test::checked_test_difference<size_t>(second_write_ns[side],
+                                                       first_write_ns[side]) < 550'000'000ull ||
+            rut::test::checked_test_difference<size_t>(second_write_ns[side],
+                                                       first_write_ns[side]) >= 750'000'000ull ||
             origin.response_send_all_calls.load(std::memory_order_acquire) != 0u ||
             origin.response_send_succeeded.load(std::memory_order_acquire) ||
             origin.response_sent_open.load(std::memory_order_acquire) ||
@@ -80981,8 +81758,10 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
             pre_third_quiet_ns[side] = steady_now_ns();
             if (pre_third_quiet_ns[side] >=
                     rut::test::checked_test_sum<u64>(second_write_ns[side], 600'000'000ull) &&
-                pre_third_quiet_ns[side] - first_write_ns[side] >= 1'100'000'000ull &&
-                pre_third_quiet_ns[side] - second_write_ns[side] >= 550'000'000ull) {
+                rut::test::checked_test_difference<size_t>(
+                    pre_third_quiet_ns[side], first_write_ns[side]) >= 1'100'000'000ull &&
+                rut::test::checked_test_difference<size_t>(
+                    pre_third_quiet_ns[side], second_write_ns[side]) >= 550'000'000ull) {
                 origins[side].response_fragment_permit.store(3u, std::memory_order_release);
                 third_released[side] = true;
             } else if (pre_third_quiet_ns[side] >=
@@ -81020,10 +81799,14 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
         const u32 count = origin.response_fragments_sent.load(std::memory_order_acquire);
         third_write_ns[side] = origin.response_fragment_sent_ns[2].load(std::memory_order_relaxed);
         if (count != 3u || third_write_ns[side] <= second_write_ns[side] ||
-            third_write_ns[side] - second_write_ns[side] < 550'000'000ull ||
-            third_write_ns[side] - second_write_ns[side] >= 750'000'000ull ||
-            pre_third_quiet_ns[side] - first_write_ns[side] < 1'100'000'000ull ||
-            pre_third_quiet_ns[side] - second_write_ns[side] < 550'000'000ull ||
+            rut::test::checked_test_difference<size_t>(third_write_ns[side],
+                                                       second_write_ns[side]) < 550'000'000ull ||
+            rut::test::checked_test_difference<size_t>(third_write_ns[side],
+                                                       second_write_ns[side]) >= 750'000'000ull ||
+            rut::test::checked_test_difference<size_t>(pre_third_quiet_ns[side],
+                                                       first_write_ns[side]) < 1'100'000'000ull ||
+            rut::test::checked_test_difference<size_t>(pre_third_quiet_ns[side],
+                                                       second_write_ns[side]) < 550'000'000ull ||
             origin.response_send_all_calls.load(std::memory_order_acquire) != 0u ||
             !origin.response_send_succeeded.load(std::memory_order_acquire) ||
             !origin.response_sent_open.load(std::memory_order_acquire)) {
@@ -81049,8 +81832,10 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
                 }
                 quiet_probe_ns[side] = steady_now_ns();
                 quiet_complete[side] =
-                    quiet_probe_ns[side] - third_write_ns[side] >= 700'000'000ull &&
-                    quiet_probe_ns[side] - second_write_ns[side] >= 1'250'000'000ull;
+                    rut::test::checked_test_difference<size_t>(
+                        quiet_probe_ns[side], third_write_ns[side]) >= 700'000'000ull &&
+                    rut::test::checked_test_difference<size_t>(
+                        quiet_probe_ns[side], second_write_ns[side]) >= 1'250'000'000ull;
             }
             std::string access[2];
             if (!frontends_live() || !origins_live() ||
@@ -81079,7 +81864,8 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
             for (size_t side = 0u; side < 2u; side++) {
                 if (downstream_done[side]) continue;
                 if (!frontends_live() || !origins_live() ||
-                    steady_now_ns() - third_write_ns[side] >= 2'000'000'000ull) {
+                    rut::test::checked_test_difference<size_t>(
+                        steady_now_ns(), third_write_ns[side]) >= 2'000'000'000ull) {
                     error = std::string("#271 third-body-progress differential ") +
                             (side == 0u ? "nginx" : "RUT") + " downstream missed W3+2s budget";
                     return false;
@@ -81146,18 +81932,24 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
                 error = "#271 third-body-progress differential terminal timestamps were invalid";
                 return false;
             }
-            first_elapsed[side] = first_downstream_ns[side] - third_write_ns[side];
-            eof_elapsed[side] = downstream_eof_ns[side] - third_write_ns[side];
-            peer_elapsed[side] = origin_closed_ns - third_write_ns[side];
-            if (quiet_probe_ns[side] - third_write_ns[side] < 700'000'000ull ||
-                quiet_probe_ns[side] - second_write_ns[side] < 1'250'000'000ull ||
+            first_elapsed[side] = rut::test::checked_test_difference<size_t>(
+                first_downstream_ns[side], third_write_ns[side]);
+            eof_elapsed[side] = rut::test::checked_test_difference<size_t>(downstream_eof_ns[side],
+                                                                           third_write_ns[side]);
+            peer_elapsed[side] =
+                rut::test::checked_test_difference<size_t>(origin_closed_ns, third_write_ns[side]);
+            if (rut::test::checked_test_difference<size_t>(quiet_probe_ns[side],
+                                                           third_write_ns[side]) < 700'000'000ull ||
+                rut::test::checked_test_difference<size_t>(
+                    quiet_probe_ns[side], second_write_ns[side]) < 1'250'000'000ull ||
                 first_elapsed[side] < 750'000'000ull || first_elapsed[side] >= 1'700'000'000ull ||
                 eof_elapsed[side] < 750'000'000ull || eof_elapsed[side] >= 2'000'000'000ull ||
                 peer_elapsed[side] < 750'000'000ull || peer_elapsed[side] >= 2'000'000'000ull) {
                 error = std::string("#271 third-body-progress differential ") +
                         (side == 0u ? "nginx" : "RUT") + " did not prove W3-relative refresh: " +
-                        std::to_string(third_write_ns[side] - second_write_ns[side]) + "/" +
-                        std::to_string(first_elapsed[side]) + "/" +
+                        std::to_string(rut::test::checked_test_difference<size_t>(
+                            third_write_ns[side], second_write_ns[side])) +
+                        "/" + std::to_string(first_elapsed[side]) + "/" +
                         std::to_string(eof_elapsed[side]) + "/" +
                         std::to_string(peer_elapsed[side]) + "ns";
                 return false;
@@ -81239,8 +82031,8 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
             usleep(5000);
         }
 
-        const u64 access_stability_deadline_ns =
-            std::max(third_write_ns[0], third_write_ns[1]) + 2'100'000'000ull;
+        const u64 access_stability_deadline_ns = rut::test::checked_test_sum<unsigned long long>(
+            std::max(third_write_ns[0], third_write_ns[1]), 2'100'000'000ull);
         while (steady_now_ns() < access_stability_deadline_ns) {
             std::string access[2];
             if (!frontends_live() || !origins_live() ||
@@ -81401,8 +82193,10 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
             error = "#271 three-publication differential response timestamp ordering was invalid";
             return false;
         }
-        first_elapsed[side] = first_downstream_ns[side] - third_write_ns[side];
-        full_elapsed[side] = full_response_ns[side] - third_write_ns[side];
+        first_elapsed[side] = rut::test::checked_test_difference<size_t>(first_downstream_ns[side],
+                                                                         third_write_ns[side]);
+        full_elapsed[side] = rut::test::checked_test_difference<size_t>(full_response_ns[side],
+                                                                        third_write_ns[side]);
         if (first_elapsed[side] >= 750'000'000ull || full_elapsed[side] >= 750'000'000ull) {
             error = std::string("#271 three-publication differential ") +
                     (side == 0u ? "nginx" : "RUT") + " response timing exceeded W3+750ms";
@@ -81480,12 +82274,14 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
         const u64 peer_close_ns =
             origins[side].response_peer_closed_ns.load(std::memory_order_acquire);
         if (peer_close_ns < third_write_ns[side] ||
-            peer_close_ns - third_write_ns[side] >= 750'000'000ull ||
+            rut::test::checked_test_difference<size_t>(peer_close_ns, third_write_ns[side]) >=
+                750'000'000ull ||
             origins[side].response_peer_close_count.load(std::memory_order_acquire) != 1u) {
             error = "#271 three-publication differential origin close timing/multiplicity failed";
             return false;
         }
-        peer_elapsed[side] = peer_close_ns - third_write_ns[side];
+        peer_elapsed[side] =
+            rut::test::checked_test_difference<size_t>(peer_close_ns, third_write_ns[side]);
     }
     const auto no_retry_deadline =
         std::chrono::steady_clock::now() + std::chrono::milliseconds(175);
@@ -81918,8 +82714,10 @@ static bool run_converter_default_buffering_second_body_progress_refresh_differe
         const u32 count = origin.response_fragments_sent.load(std::memory_order_acquire);
         second_write_ns[side] = origin.response_fragment_sent_ns[1].load(std::memory_order_relaxed);
         if (count != 2u || second_write_ns[side] < first_write_ns[side] ||
-            second_write_ns[side] - first_write_ns[side] < 550'000'000ull ||
-            second_write_ns[side] - first_write_ns[side] >= 750'000'000ull ||
+            rut::test::checked_test_difference<size_t>(second_write_ns[side],
+                                                       first_write_ns[side]) < 550'000'000ull ||
+            rut::test::checked_test_difference<size_t>(second_write_ns[side],
+                                                       first_write_ns[side]) >= 750'000'000ull ||
             origin.response_send_all_calls.load(std::memory_order_acquire) != 0u ||
             !origin.response_send_succeeded.load(std::memory_order_acquire) ||
             !origin.response_sent_open.load(std::memory_order_acquire) ||
@@ -81941,8 +82739,11 @@ static bool run_converter_default_buffering_second_body_progress_refresh_differe
                 return false;
             }
             quiet_probe_ns[side] = steady_now_ns();
-            quiet_complete[side] = quiet_probe_ns[side] - second_write_ns[side] >= 700'000'000ull &&
-                                   quiet_probe_ns[side] - first_write_ns[side] >= 1'250'000'000ull;
+            quiet_complete[side] =
+                rut::test::checked_test_difference<size_t>(
+                    quiet_probe_ns[side], second_write_ns[side]) >= 700'000'000ull &&
+                rut::test::checked_test_difference<size_t>(
+                    quiet_probe_ns[side], first_write_ns[side]) >= 1'250'000'000ull;
         }
         std::string access[2];
         if (!frontends_live() || !origins_live() ||
@@ -81968,7 +82769,8 @@ static bool run_converter_default_buffering_second_body_progress_refresh_differe
     while (!downstream_done[0] || !downstream_done[1]) {
         for (size_t side = 0u; side < 2u; side++) {
             if (downstream_done[side]) continue;
-            if (steady_now_ns() - second_write_ns[side] >= 2'000'000'000ull) {
+            if (rut::test::checked_test_difference<size_t>(
+                    steady_now_ns(), second_write_ns[side]) >= 2'000'000'000ull) {
                 error = std::string("#271 second-body-progress ") + (side == 0u ? "nginx" : "RUT") +
                         " downstream missed W2+2s budget";
                 return false;
@@ -82033,19 +82835,26 @@ static bool run_converter_default_buffering_second_body_progress_refresh_differe
             error = "#271 second-body-progress terminal timestamp ordering was invalid";
             return false;
         }
-        first_elapsed[side] = first_downstream_ns[side] - second_write_ns[side];
-        eof_elapsed[side] = downstream_eof_ns[side] - second_write_ns[side];
-        peer_elapsed[side] = origin_closed_ns - second_write_ns[side];
-        if (quiet_probe_ns[side] - second_write_ns[side] < 700'000'000ull ||
-            quiet_probe_ns[side] - first_write_ns[side] < 1'250'000'000ull ||
+        first_elapsed[side] = rut::test::checked_test_difference<size_t>(first_downstream_ns[side],
+                                                                         second_write_ns[side]);
+        eof_elapsed[side] = rut::test::checked_test_difference<size_t>(downstream_eof_ns[side],
+                                                                       second_write_ns[side]);
+        peer_elapsed[side] =
+            rut::test::checked_test_difference<size_t>(origin_closed_ns, second_write_ns[side]);
+        if (rut::test::checked_test_difference<size_t>(quiet_probe_ns[side],
+                                                       second_write_ns[side]) < 700'000'000ull ||
+            rut::test::checked_test_difference<size_t>(quiet_probe_ns[side], first_write_ns[side]) <
+                1'250'000'000ull ||
             first_elapsed[side] < 750'000'000ull || first_elapsed[side] >= 1'700'000'000ull ||
             eof_elapsed[side] < 750'000'000ull || eof_elapsed[side] >= 2'000'000'000ull ||
             peer_elapsed[side] < 750'000'000ull || peer_elapsed[side] >= 2'000'000'000ull) {
             error = std::string("#271 second-body-progress ") + (side == 0u ? "nginx" : "RUT") +
                     " did not prove W2-relative refresh: " +
-                    std::to_string(second_write_ns[side] - first_write_ns[side]) + "/" +
-                    std::to_string(first_elapsed[side]) + "/" + std::to_string(eof_elapsed[side]) +
-                    "/" + std::to_string(peer_elapsed[side]) + "ns";
+                    std::to_string(rut::test::checked_test_difference<size_t>(
+                        second_write_ns[side], first_write_ns[side])) +
+                    "/" + std::to_string(first_elapsed[side]) + "/" +
+                    std::to_string(eof_elapsed[side]) + "/" + std::to_string(peer_elapsed[side]) +
+                    "ns";
             return false;
         }
     }
@@ -82121,8 +82930,8 @@ static bool run_converter_default_buffering_second_body_progress_refresh_differe
         usleep(5000);
     }
 
-    const u64 access_stability_deadline_ns =
-        std::max(second_write_ns[0], second_write_ns[1]) + 2'100'000'000ull;
+    const u64 access_stability_deadline_ns = rut::test::checked_test_sum<unsigned long long>(
+        std::max(second_write_ns[0], second_write_ns[1]), 2'100'000'000ull);
     while (steady_now_ns() < access_stability_deadline_ns) {
         std::string access[2];
         if (!frontends_live() || !origins_live() ||
@@ -82238,7 +83047,8 @@ static bool run_pinned_positive_cl_options_default_buffering_oracle(
     const auto occurs_once = [&](const char* needle) {
         const size_t first = config.find(needle);
         return first != std::string::npos &&
-               config.find(needle, first + strlen(needle)) == std::string::npos;
+               config.find(needle, rut::test::checked_test_sum<size_t>(first, strlen(needle))) ==
+                   std::string::npos;
     };
     if (!occurs_once("server {") || !occurs_once("listen 127.0.0.1:") ||
         !occurs_once("location / {") || !occurs_once("proxy_pass http://127.0.0.1:") ||
@@ -82327,7 +83137,8 @@ static bool run_pinned_positive_cl_options_default_buffering_oracle(
         final_fragment_ns - first_fragment_ns <= 1'000'000'000ull ||
         peer_closed_ns < final_fragment_ns ||
         observation.request_suffix_sent_ns < observation.request_prefix_sent_ns ||
-        observation.request_suffix_sent_ns - observation.request_prefix_sent_ns <
+        rut::test::checked_test_difference<size_t>(observation.request_suffix_sent_ns,
+                                                   observation.request_prefix_sent_ns) <
             1'200'000'000ull) {
         error = "#268 positive-CL OPTIONS exact wire, timing, retirement, or cleanup mismatch";
         dump_wire("expected #268 OPTIONS upstream", expected);
@@ -82371,7 +83182,8 @@ static bool run_pinned_positive_cl_head_default_buffering_oracle(
     const auto occurs_once = [&](const char* needle) {
         const size_t first = config.find(needle);
         return first != std::string::npos &&
-               config.find(needle, first + strlen(needle)) == std::string::npos;
+               config.find(needle, rut::test::checked_test_sum<size_t>(first, strlen(needle))) ==
+                   std::string::npos;
     };
     if (!occurs_once("server {") || !occurs_once("listen 127.0.0.1:") ||
         !occurs_once("location / {") || !occurs_once("proxy_pass http://127.0.0.1:") ||
@@ -86115,8 +86927,8 @@ int main(int argc, char** argv) {
         if (fifo_created) unlink(fifo_monitor.c_str());
         if (write_only_file_created) unlink(write_only_monitor.c_str());
         if (off_at == std::string::npos ||
-            off_config.substr(0u, off_at) +
-                    off_config.substr(off_at + expected_off_removed.size()) !=
+            off_config.substr(0u, off_at) + off_config.substr(rut::test::checked_test_sum<size_t>(
+                                                off_at, expected_off_removed.size())) !=
                 positive_temp.retained_config_snapshot ||
             !off_absent(off_observation.access) || off_absent(positive_observation.access) ||
             !missing_rejected || !directory_rejected || !write_only_rejected ||
@@ -89630,9 +90442,9 @@ int main(int argc, char** argv) {
     std::cerr
         << "PASS: pinned nginx default response buffering honors one explicit downstream close "
            "after incomplete-body inactivity (header/EOF/origin-close seconds="
-        << static_cast<double>(
-               default_buffering_close_timeout_observation.first_downstream_byte_ns -
-               close_timeout_origin_sent_ns) /
+        << static_cast<double>(rut::test::checked_test_difference<size_t>(
+               default_buffering_close_timeout_observation.first_downstream_byte_ns,
+               close_timeout_origin_sent_ns)) /
                1e9
         << "/"
         << static_cast<double>(default_buffering_close_timeout_observation.downstream_eof_ns -
@@ -89846,9 +90658,9 @@ int main(int argc, char** argv) {
         << ", origin-span/final-to-first/final-to-complete/final-to-EOF/"
            "final-to-origin-close seconds="
         << static_cast<double>(close_part4_origin_ns - close_part1_origin_ns) / 1e9 << "/"
-        << static_cast<double>(
-               default_buffering_close_complete_observation.first_downstream_byte_ns -
-               close_part4_origin_ns) /
+        << static_cast<double>(rut::test::checked_test_difference<size_t>(
+               default_buffering_close_complete_observation.first_downstream_byte_ns,
+               close_part4_origin_ns)) /
                1e9
         << "/"
         << static_cast<double>(default_buffering_close_complete_observation.downstream_complete_ns -
@@ -89975,9 +90787,9 @@ int main(int argc, char** argv) {
         << static_cast<double>(combined_part4_origin_ns - combined_part3_origin_ns) / 1e9
         << ", origin-span/final-to-first/final-to-complete/final-to-origin-close seconds="
         << static_cast<double>(combined_part4_origin_ns - combined_part1_origin_ns) / 1e9 << "/"
-        << static_cast<double>(
-               default_combined_buffering_post_observation.first_downstream_byte_ns -
-               combined_part4_origin_ns) /
+        << static_cast<double>(rut::test::checked_test_difference<size_t>(
+               default_combined_buffering_post_observation.first_downstream_byte_ns,
+               combined_part4_origin_ns)) /
                1e9
         << "/"
         << static_cast<double>(default_combined_buffering_post_observation.downstream_complete_ns -
@@ -90272,7 +91084,8 @@ int main(int argc, char** argv) {
         std::vector<char> normalized_rut_gateway = rut_gateway_responses[i];
         if (!normalize_date(normalized_nginx_gateway) || !normalize_date(normalized_rut_gateway) ||
             normalized_nginx_gateway != normalized_rut_gateway) {
-            std::cerr << "FAIL [gateway compare]: response " << (i + 1)
+            std::cerr << "FAIL [gateway compare]: response "
+                      << (rut::test::checked_test_sum<size_t>(i, 1))
                       << " differs after strict Date normalization\n";
             dump_wire("nginx sequential gateway response", nginx_gateway_responses[i]);
             dump_wire("RUT sequential gateway response", rut_gateway_responses[i]);
@@ -90372,8 +91185,8 @@ int main(int argc, char** argv) {
         const size_t expected_len = strlen(expected_keepalive_responses[i]);
         if (!normalize_date(normalized) || normalized.size() != expected_len ||
             memcmp(normalized.data(), expected_keepalive_responses[i], expected_len) != 0) {
-            std::cerr << "FAIL [pinned HEAD keep-alive]: exact response " << (i + 1)
-                      << " mismatch\n";
+            std::cerr << "FAIL [pinned HEAD keep-alive]: exact response "
+                      << (rut::test::checked_test_sum<size_t>(i, 1)) << " mismatch\n";
             dump_wire("expected pinned HEAD response",
                       std::vector<char>(expected_keepalive_responses[i],
                                         expected_keepalive_responses[i] + expected_len));
@@ -90386,8 +91199,8 @@ int main(int argc, char** argv) {
             "Host: 127.0.0.1:" + std::to_string(backend_port) + "\r\n\r\n";
         const std::vector<char> expected_wire(expected_request.begin(), expected_request.end());
         if (keepalive_recorder.history[i].wire != expected_wire) {
-            std::cerr << "FAIL [pinned HEAD keep-alive]: exact upstream request " << (i + 1)
-                      << " mismatch\n";
+            std::cerr << "FAIL [pinned HEAD keep-alive]: exact upstream request "
+                      << (rut::test::checked_test_sum<size_t>(i, 1)) << " mismatch\n";
             dump_wire("expected pinned upstream request", expected_wire);
             dump_wire("actual pinned upstream request", keepalive_recorder.history[i].wire);
             dump_pinned_history(keepalive_recorder);
@@ -90414,7 +91227,8 @@ int main(int argc, char** argv) {
                                             rut_keepalive_error)) {
         std::cerr << "FAIL [reusable HEAD success RUT]: " << rut_keepalive_error << "\n";
         for (size_t i = 0; i < rut_keepalive_responses.size(); i++) {
-            const std::string label = "RUT reusable HEAD success response " + std::to_string(i + 1);
+            const std::string label = "RUT reusable HEAD success response " +
+                                      std::to_string(rut::test::checked_test_sum<size_t>(i, 1));
             dump_wire(label.c_str(), rut_keepalive_responses[i]);
         }
         rut_keepalive_recorder.stop();
@@ -90451,7 +91265,8 @@ int main(int argc, char** argv) {
             keepalive_recorder.history[i].wire != expected_wire ||
             rut_keepalive_recorder.history[i].wire != expected_wire ||
             keepalive_recorder.history[i].wire != rut_keepalive_recorder.history[i].wire) {
-            std::cerr << "FAIL [reusable HEAD success differential]: request " << (i + 1)
+            std::cerr << "FAIL [reusable HEAD success differential]: request "
+                      << (rut::test::checked_test_sum<size_t>(i, 1))
                       << " nginx/RUT wire mismatch\n";
             dump_wire("expected reusable HEAD response",
                       std::vector<char>(expected_response, expected_response + expected_len));
@@ -90565,7 +91380,8 @@ int main(int argc, char** argv) {
             nginx_malformed_recorder.history[i].wire != expected_wire ||
             rut_malformed_recorder.history[i].wire != expected_wire ||
             nginx_malformed_recorder.history[i].wire != rut_malformed_recorder.history[i].wire) {
-            std::cerr << "FAIL [malformed HEAD differential]: request " << (i + 1)
+            std::cerr << "FAIL [malformed HEAD differential]: request "
+                      << (rut::test::checked_test_sum<size_t>(i, 1))
                       << " nginx/generated-RUT observable wire mismatch\n";
             dump_wire("expected malformed HEAD response",
                       std::vector<char>(expected_response, expected_response + expected_len));
@@ -90680,7 +91496,8 @@ int main(int argc, char** argv) {
             nginx_incomplete_recorder.history[i].wire != expected_wire ||
             rut_incomplete_recorder.history[i].wire != expected_wire ||
             nginx_incomplete_recorder.history[i].wire != rut_incomplete_recorder.history[i].wire) {
-            std::cerr << "FAIL [incomplete-EOF HEAD differential]: request " << (i + 1)
+            std::cerr << "FAIL [incomplete-EOF HEAD differential]: request "
+                      << (rut::test::checked_test_sum<size_t>(i, 1))
                       << " nginx/generated-RUT observable wire mismatch\n";
             dump_wire("expected incomplete-EOF HEAD response",
                       std::vector<char>(expected_response, expected_response + expected_len));
@@ -90742,8 +91559,8 @@ int main(int argc, char** argv) {
         const size_t expected_len = strlen(expected_gateway_responses[i]);
         if (!normalize_date(normalized) || normalized.size() != expected_len ||
             memcmp(normalized.data(), expected_gateway_responses[i], expected_len) != 0) {
-            std::cerr << "FAIL [pinned HEAD gateway keep-alive]: exact response " << (i + 1)
-                      << " mismatch\n";
+            std::cerr << "FAIL [pinned HEAD gateway keep-alive]: exact response "
+                      << (rut::test::checked_test_sum<size_t>(i, 1)) << " mismatch\n";
             dump_wire("actual pinned HEAD gateway response", keepalive_gateway_responses[i]);
             dump_log(temp.nginx_log, "pinned nginx HEAD gateway keep-alive log");
             return 1;
@@ -90769,7 +91586,8 @@ int main(int argc, char** argv) {
                                             rut_keepalive_gateway_error)) {
         std::cerr << "FAIL [reusable HEAD gateway RUT]: " << rut_keepalive_gateway_error << "\n";
         for (size_t i = 0; i < rut_keepalive_gateway_responses.size(); i++) {
-            const std::string label = "RUT reusable HEAD gateway response " + std::to_string(i + 1);
+            const std::string label = "RUT reusable HEAD gateway response " +
+                                      std::to_string(rut::test::checked_test_sum<size_t>(i, 1));
             dump_wire(label.c_str(), rut_keepalive_gateway_responses[i]);
         }
         dump_log(temp.nginx_log, "nginx reusable HEAD gateway log");
@@ -90790,7 +91608,8 @@ int main(int argc, char** argv) {
         if (!normalize_date(normalized_nginx) || !normalize_date(normalized_rut) ||
             normalized_nginx != normalized_rut || normalized_rut.size() != expected_len ||
             memcmp(normalized_rut.data(), expected_response, expected_len) != 0) {
-            std::cerr << "FAIL [reusable HEAD gateway differential]: response " << (i + 1)
+            std::cerr << "FAIL [reusable HEAD gateway differential]: response "
+                      << (rut::test::checked_test_sum<size_t>(i, 1))
                       << " nginx/RUT wire mismatch\n";
             dump_wire("expected reusable HEAD gateway response",
                       std::vector<char>(expected_response, expected_response + expected_len));
@@ -90986,10 +91805,15 @@ int main(int argc, char** argv) {
                           api_error)) {
         std::cerr << "FAIL [api differential]: " << api_error << "\n";
         for (size_t i = 0; i < nginx_api_responses.size(); i++)
-            dump_wire(("nginx API response " + std::to_string(i + 1)).c_str(),
-                      nginx_api_responses[i]);
+            dump_wire(
+                ("nginx API response " + std::to_string(rut::test::checked_test_sum<size_t>(i, 1)))
+                    .c_str(),
+                nginx_api_responses[i]);
         for (size_t i = 0; i < rut_api_responses.size(); i++)
-            dump_wire(("RUT API response " + std::to_string(i + 1)).c_str(), rut_api_responses[i]);
+            dump_wire(
+                ("RUT API response " + std::to_string(rut::test::checked_test_sum<size_t>(i, 1)))
+                    .c_str(),
+                rut_api_responses[i]);
         dump_log(temp.nginx_log, "nginx log");
         dump_log(temp.rut_log, "RUT log");
         return 1;
@@ -90998,7 +91822,8 @@ int main(int argc, char** argv) {
     static constexpr const char* kApiTargets[] = {"/", "/x", "/x?y=1"};
     for (size_t i = 0; i < 3; i++) {
         if (!starts_with_200(nginx_api_responses[i]) || !starts_with_200(rut_api_responses[i])) {
-            std::cerr << "FAIL [api compare " << (i + 1) << "]: expected HTTP/1.1 200 response\n";
+            std::cerr << "FAIL [api compare " << (rut::test::checked_test_sum<size_t>(i, 1))
+                      << "]: expected HTTP/1.1 200 response\n";
             dump_wire("nginx API response", nginx_api_responses[i]);
             dump_wire("RUT API response", rut_api_responses[i]);
             dump_log(temp.nginx_log, "nginx log");
@@ -91013,7 +91838,7 @@ int main(int argc, char** argv) {
             memcmp(normalized_nginx_api.data(),
                    kApiResponseNormalized,
                    sizeof(kApiResponseNormalized) - 1) != 0) {
-            std::cerr << "FAIL [api compare " << (i + 1)
+            std::cerr << "FAIL [api compare " << (rut::test::checked_test_sum<size_t>(i, 1))
                       << "]: downstream response mismatch after Date normalization\n";
             dump_wire("nginx API response", nginx_api_responses[i]);
             dump_wire("RUT API response", rut_api_responses[i]);
@@ -91029,7 +91854,7 @@ int main(int argc, char** argv) {
             "\r\n";
         const std::vector<char> expected_wire(expected_request.begin(), expected_request.end());
         if (nginx_api_requests[i] != expected_wire || rut_api_requests[i] != expected_wire) {
-            std::cerr << "FAIL [api compare " << (i + 1)
+            std::cerr << "FAIL [api compare " << (rut::test::checked_test_sum<size_t>(i, 1))
                       << "]: exact upstream request wire mismatch\n";
             dump_wire("expected API request", expected_wire);
             dump_wire("nginx API request", nginx_api_requests[i]);
@@ -91058,10 +91883,14 @@ int main(int argc, char** argv) {
                                    api_redirect_error)) {
         std::cerr << "FAIL [api redirect differential]: " << api_redirect_error << "\n";
         for (size_t i = 0; i < api_redirect_responses.size(); i++)
-            dump_wire(("nginx API redirect response " + std::to_string(i + 1)).c_str(),
+            dump_wire(("nginx API redirect response " +
+                       std::to_string(rut::test::checked_test_sum<size_t>(i, 1)))
+                          .c_str(),
                       api_redirect_responses[i]);
         for (size_t i = 0; i < rut_api_redirect_responses.size(); i++)
-            dump_wire(("RUT API redirect response " + std::to_string(i + 1)).c_str(),
+            dump_wire(("RUT API redirect response " +
+                       std::to_string(rut::test::checked_test_sum<size_t>(i, 1)))
+                          .c_str(),
                       rut_api_redirect_responses[i]);
         dump_log(temp.nginx_log, "nginx log");
         dump_log(temp.rut_log, "RUT log");
@@ -91081,7 +91910,9 @@ int main(int argc, char** argv) {
                                   invalid_api_error)) {
         std::cerr << "FAIL [api invalid-target boundary]: " << invalid_api_error << "\n";
         for (size_t i = 0; i < invalid_api_responses.size(); i++)
-            dump_wire(("RUT invalid-target API response " + std::to_string(i + 1)).c_str(),
+            dump_wire(("RUT invalid-target API response " +
+                       std::to_string(rut::test::checked_test_sum<size_t>(i, 1)))
+                          .c_str(),
                       invalid_api_responses[i]);
         dump_log(temp.rut_log, "RUT log");
         return 1;

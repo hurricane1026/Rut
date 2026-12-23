@@ -17,6 +17,7 @@
 #include "rut/runtime/listener.h"
 #include "rut/runtime/mapped_array.h"
 #include "test.h"
+#include "test_buffer.h"
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -42,7 +43,10 @@ bool change_fixture_length(Str& value, i64 delta) {
 
 u32 fixture_source_offset(const char* source, const char* position) {
     u32 offset = 0;
-    if (add_overflow(position - source, 0, &offset)) test::test_arithmetic_failure();
+    if (source == nullptr || position == nullptr ||
+        sub_overflow(
+            reinterpret_cast<uintptr_t>(position), reinterpret_cast<uintptr_t>(source), &offset))
+        test::test_arithmetic_failure();
     return offset;
 }
 
@@ -1017,9 +1021,10 @@ TEST(nginx_complete_converter, authenticates_complete_source_before_lowering) {
     CHECK(rejected.error().detail.eq(lit_str("http profile metadata does not match its source")));
 
     const Span local_location = parsed.value().http.server.location.span;
-    check_global_span(rejected.error().span,
-                      parsed.value().http_span.start + local_location.start,
-                      parsed.value().http_span.start + local_location.end);
+    check_global_span(
+        rejected.error().span,
+        test::checked_test_sum<u32>(parsed.value().http_span.start, local_location.start),
+        test::checked_test_sum<u32>(parsed.value().http_span.start, local_location.end));
 
     std::string alternate_path = "/";
     forged = parsed.value();
@@ -1028,7 +1033,7 @@ TEST(nginx_complete_converter, authenticates_complete_source_before_lowering) {
     REQUIRE_FALSE(rejected);
     forged = parsed.value();
     REQUIRE(forged.http.server.location.path.try_set_len(
-        forged.http.server.location.path.len.value() + 1));
+        test::checked_test_sum<u32>(forged.http.server.location.path.len.value(), 1u)));
     rejected = nginx::lower_to_rut(forged);
     REQUIRE_FALSE(rejected);
     forged = parsed.value();
@@ -1101,7 +1106,7 @@ TEST(nginx_complete_converter, rebases_lowering_diagnostics_to_complete_source) 
     const u32 token_start = static_cast<u32>(source.find("proxy_buffering"));
     check_global_span(rejected.error().span,
                       token_start,
-                      token_start + static_cast<u32>(strlen("proxy_buffering on;")));
+                      test::checked_test_sum<u32>(token_start, sizeof("proxy_buffering on;") - 1u));
     CHECK(rejected.error().detail.eq(
         lit_str("proxy_buffering on requires the bounded timeout proxy profile")));
 
@@ -1117,9 +1122,9 @@ TEST(nginx_complete_converter, rebases_lowering_diagnostics_to_complete_source) 
     const u32 compact_start = static_cast<u32>(compact.find("proxy_buffering"));
     CHECK_EQ(compact_rejected.error().span.start, compact_start);
     CHECK_EQ(compact_rejected.error().span.end,
-             compact_start + static_cast<u32>(strlen("proxy_buffering on;")));
+             test::checked_test_sum<u32>(compact_start, sizeof("proxy_buffering on;") - 1u));
     CHECK_EQ(compact_rejected.error().span.line, 1u);
-    CHECK_EQ(compact_rejected.error().span.col, compact_start + 1u);
+    CHECK_EQ(compact_rejected.error().span.col, test::checked_test_sum<u32>(compact_start, 1u));
 }
 
 TEST(nginx_complete_converter, authenticates_redirect_response_span_without_child_reads) {
@@ -1137,12 +1142,14 @@ TEST(nginx_complete_converter, authenticates_redirect_response_span_without_chil
     REQUIRE_FALSE(rejected);
     CHECK(rejected.error().detail.eq(lit_str("http profile metadata does not match its source")));
     const Span local_location = parsed.value().http.server.exact_absolute_redirect.span;
-    const u32 expected_start = parsed.value().http_span.start + local_location.start;
-    const u32 expected_end = parsed.value().http_span.start + local_location.end;
+    const u32 expected_start =
+        test::checked_test_sum<u32>(parsed.value().http_span.start, local_location.start);
+    const u32 expected_end =
+        test::checked_test_sum<u32>(parsed.value().http_span.start, local_location.end);
     CHECK_EQ(rejected.error().span.start, expected_start);
     CHECK_EQ(rejected.error().span.end, expected_end);
     CHECK_EQ(rejected.error().span.line, 1u);
-    CHECK_EQ(rejected.error().span.col, expected_start + 1u);
+    CHECK_EQ(rejected.error().span.col, test::checked_test_sum<u32>(expected_start, 1u));
 }
 
 TEST(nginx_http_profile_parser, models_borrowed_http_access_log_off_and_complete_envelope) {
@@ -1190,7 +1197,7 @@ TEST(nginx_http_profile_parser, models_borrowed_http_access_log_off_and_complete
     CHECK(profile.access_log.path.eq(lit_str("off")));
     CHECK_EQ(profile.access_log.path.ptr, suffix.data() + off_pos);
     CHECK_EQ(profile.access_log.path_span.start, static_cast<u32>(off_pos));
-    CHECK_EQ(profile.access_log.path_span.end, static_cast<u32>(off_pos + 3u));
+    CHECK_EQ(profile.access_log.path_span.end, test::checked_test_sum<u32>(off_pos, 3u));
     CHECK_EQ(profile.access_log.format_name.ptr, nullptr);
     CHECK_EQ(profile.access_log.format_name.len.value(), 0u);
     CHECK_EQ(profile.access_log.format_name_span.start, 0u);
@@ -1198,7 +1205,8 @@ TEST(nginx_http_profile_parser, models_borrowed_http_access_log_off_and_complete
     CHECK_EQ(profile.access_log.format_name_span.line, 1u);
     CHECK_EQ(profile.access_log.format_name_span.col, 1u);
     CHECK_EQ(profile.access_log.span.start, static_cast<u32>(access_pos));
-    CHECK_EQ(profile.access_log.span.end, static_cast<u32>(suffix.find(';', access_pos) + 1u));
+    CHECK_EQ(profile.access_log.span.end,
+             test::checked_test_sum<u32>(suffix.find(';', access_pos), 1u));
     CHECK_EQ(profile.access_log.span.line, 5u);
     CHECK_EQ(profile.access_log.span.col, 3u);
 
@@ -1230,7 +1238,7 @@ TEST(nginx_http_profile_parser, rejects_access_log_off_variants_and_mixtures) {
         CHECK_EQ(rejected.error().span.start, static_cast<u32>(token_start));
         if (access == "access_log off extra;")
             CHECK_EQ(rejected.error().span.end,
-                     static_cast<u32>(token_start + expected_token.size()));
+                     test::checked_test_sum<u32>(token_start, expected_token.size()));
     }
     const std::vector<std::string> rejected_sources = {
         "http { access_log off; access_log off; " + server + " }",
@@ -1471,7 +1479,7 @@ TEST(nginx_converter, authenticates_access_log_off_and_complete_envelope) {
     const std::string complete_owned(complete_lowered.value().data, complete_lowered.value().len);
     CHECK_EQ(complete_lowered.value().data[complete_lowered.value().len], '\0');
     auto forged_config = config.value();
-    forged_config.http.access_log.path_span.start++;
+    change_fixture_field(forged_config.http.access_log.path_span.start, 1);
     const auto config_rejected = nginx::lower_to_rut(forged_config);
     REQUIRE_FALSE(config_rejected);
     const size_t access_offset = complete.find("access_log");
@@ -1479,30 +1487,32 @@ TEST(nginx_converter, authenticates_access_log_off_and_complete_envelope) {
     const size_t access_end = complete.find(';', access_offset);
     REQUIRE(access_end != std::string::npos);
     CHECK_EQ(config_rejected.error().span.start, static_cast<u32>(access_offset));
-    CHECK_EQ(config_rejected.error().span.end, static_cast<u32>(access_end + 1u));
+    CHECK_EQ(config_rejected.error().span.end, test::checked_test_sum<u32>(access_end, 1u));
     CHECK_EQ(config_rejected.error().span.line, 3u);
     CHECK_EQ(config_rejected.error().span.col, 3u);
     forged_config = config.value();
-    forged_config.span.start++;
+    change_fixture_field(forged_config.span.start, 1);
     REQUIRE_FALSE(nginx::lower_to_rut(forged_config));
     forged_config = config.value();
-    forged_config.events_span.end--;
+    change_fixture_field(forged_config.events_span.end, -1);
     REQUIRE_FALSE(nginx::lower_to_rut(forged_config));
     forged_config = config.value();
-    forged_config.http_span.start++;
+    change_fixture_field(forged_config.http_span.start, 1);
     REQUIRE_FALSE(nginx::lower_to_rut(forged_config));
     forged_config = config.value();
     forged_config.http.source.ptr = reinterpret_cast<const char*>(static_cast<uintptr_t>(1));
     REQUIRE_FALSE(nginx::lower_to_rut(forged_config));
     forged_config = config.value();
-    REQUIRE(forged_config.http.source.try_set_len(forged_config.http.source.len.value() + 1));
+    REQUIRE(forged_config.http.source.try_set_len(
+        test::checked_test_sum<u32>(forged_config.http.source.len.value(), 1u)));
     REQUIRE_FALSE(nginx::lower_to_rut(forged_config));
     forged_config = config.value();
     forged_config.source.ptr = reinterpret_cast<const char*>(UINTPTR_MAX - 7u);
     REQUIRE(forged_config.source.try_set_len(UINT32_MAX));
     REQUIRE_FALSE(nginx::lower_to_rut(forged_config));
     forged_config = config.value();
-    REQUIRE(forged_config.source.try_set_len(forged_config.source.len.value() + 1));
+    REQUIRE(forged_config.source.try_set_len(
+        test::checked_test_sum<u32>(forged_config.source.len.value(), 1u)));
     REQUIRE_FALSE(nginx::lower_to_rut(forged_config));
 
     std::fill(complete.begin(), complete.end(), 'x');
@@ -1689,7 +1699,7 @@ TEST(nginx_http_profile_parser, enforces_bounded_clean_absolute_access_path_prof
     REQUIRE_FALSE(parsed);
     CHECK_EQ(parsed.error().code, FrontendError::UnsupportedSyntax);
     CHECK_EQ(parsed.error().span.start, static_cast<u32>(source.find(oversized)));
-    CHECK_EQ(parsed.error().span.end - parsed.error().span.start, nginx::kMaxAccessLogPathLen + 1u);
+    CHECK_EQ(fixture_span_length(parsed.error().span), nginx::kMaxAccessLogPathLen + 1u);
 
     const std::vector<std::string> rejected_paths = {
         "relative.log",
@@ -1858,7 +1868,10 @@ TEST(nginx_http_profile_parser, rejects_broader_root_logging_and_shell_inventory
     reject(replace_once("access.log compat;", "access.log compat"),
            FrontendError::UnsupportedSyntax,
            "server");
-    reject(base.substr(0u, base.size() - 1u), FrontendError::UnexpectedEof, "", 0u);
+    reject(base.substr(0u, test::checked_test_difference<size_t>(base.size(), 1u)),
+           FrontendError::UnexpectedEof,
+           "",
+           0u);
 }
 
 TEST(nginx_converter,
@@ -1920,7 +1933,7 @@ TEST(nginx_converter, http_profile_exact_maximum_payload_owns_terminal_capacity_
     CHECK_LT(server.value().len, nginx::RutSource::kCapacity);
     const auto lowered = nginx::lower_to_rut(parsed.value());
     REQUIRE(lowered);
-    CHECK_EQ(lowered.value().len - server.value().len,
+    CHECK_EQ(test::checked_test_difference<u32>(lowered.value().len, server.value().len),
              nginx::HttpProfileRutSource::kMaxAccessLogDeclarationLen);
     CHECK_EQ(lowered.value().len, 6239u);
     CHECK_LT(lowered.value().len, nginx::HttpProfileRutSource::kCapacity);
@@ -2178,7 +2191,7 @@ TEST(nginx_parser, models_exact_no_content_return_in_either_order_with_source_pr
         const auto line = [&](const char* ptr) {
             u32 result = 1;
             for (const char* it = source; it != ptr; ++it) {
-                if (*it == '\n') ++result;
+                if (*it == '\n') test::add_test_count(result);
             }
             return result;
         };
@@ -2443,8 +2456,7 @@ TEST(nginx_parser, rejects_excluded_exact_no_content_path_shapes_and_reserved_ac
         REQUIRE(exact != nullptr);
         const char* path = exact + strlen("location = ");
         CHECK_EQ(parsed.error().span.start, fixture_source_offset(source, path));
-        CHECK_EQ(parsed.error().span.end - parsed.error().span.start,
-                 static_cast<u32>(strlen(vector.path)));
+        CHECK_EQ(fixture_span_length(parsed.error().span), static_cast<u32>(strlen(vector.path)));
     }
 
     const char reserved[] =
@@ -2458,7 +2470,8 @@ TEST(nginx_parser, rejects_excluded_exact_no_content_path_shapes_and_reserved_ac
     const char* status = strstr(reserved, "204");
     REQUIRE(status != nullptr);
     CHECK_EQ(reserved_result.error().span.start, fixture_source_offset(reserved, status));
-    CHECK_EQ(reserved_result.error().span.end, static_cast<u32>(status - reserved + 3));
+    CHECK_EQ(reserved_result.error().span.end,
+             test::checked_test_sum<u32>(fixture_source_offset(reserved, status), 3u));
 }
 
 TEST(nginx_parser, models_one_internal_exact_local_body_space_in_either_order) {
@@ -2836,16 +2849,13 @@ TEST(nginx_parser, rejects_excluded_contextual_exact_local_body_forms_at_complet
     for (const auto& vector : vectors) {
         char source[512]{};
         u32 used = 0;
-        memcpy(source + used, kPrefix, sizeof(kPrefix) - 1u);
-        used += sizeof(kPrefix) - 1u;
+        test::append_test_bytes(source, used, kPrefix, sizeof(kPrefix) - 1u);
         const u32 opening_quote = used;
-        source[used++] = '"';
-        memcpy(source + used, vector.body, vector.len);
-        used += vector.len;
-        source[used++] = '"';
+        test::append_test_byte(source, used) = '"';
+        test::append_test_bytes(source, used, vector.body, vector.len);
+        test::append_test_byte(source, used) = '"';
         const u32 quoted_end = used;
-        memcpy(source + used, kSuffix, sizeof(kSuffix) - 1u);
-        used += sizeof(kSuffix) - 1u;
+        test::append_test_bytes(source, used, kSuffix, sizeof(kSuffix) - 1u);
 
         const auto rejected = nginx::parse({source, used});
         REQUIRE_FALSE(rejected);
@@ -2855,17 +2865,16 @@ TEST(nginx_parser, rejects_excluded_contextual_exact_local_body_forms_at_complet
         CHECK_EQ(rejected.error().span.start, opening_quote);
         CHECK_EQ(rejected.error().span.end, quoted_end);
         CHECK_EQ(rejected.error().span.line, 1u);
-        CHECK_EQ(rejected.error().span.col, opening_quote + 1u);
+        CHECK_EQ(rejected.error().span.col, test::checked_test_sum<u32>(opening_quote, 1u));
     }
 
     char unterminated[512]{};
     u32 unterminated_len = 0;
-    memcpy(unterminated + unterminated_len, kPrefix, sizeof(kPrefix) - 1u);
-    unterminated_len += sizeof(kPrefix) - 1u;
+    test::append_test_bytes(unterminated, unterminated_len, kPrefix, sizeof(kPrefix) - 1u);
     const u32 unterminated_start = unterminated_len;
     static constexpr char kUnterminatedTail[] = "\"hello world; } }";
-    memcpy(unterminated + unterminated_len, kUnterminatedTail, sizeof(kUnterminatedTail) - 1u);
-    unterminated_len += sizeof(kUnterminatedTail) - 1u;
+    test::append_test_bytes(
+        unterminated, unterminated_len, kUnterminatedTail, sizeof(kUnterminatedTail) - 1u);
     const auto missing_quote = nginx::parse({unterminated, unterminated_len});
     REQUIRE_FALSE(missing_quote);
     CHECK_EQ(missing_quote.error().code, FrontendError::UnsupportedSyntax);
@@ -2876,15 +2885,14 @@ TEST(nginx_parser, rejects_excluded_contextual_exact_local_body_forms_at_complet
 
     char final_backslash[512]{};
     u32 final_backslash_len = 0;
-    memcpy(final_backslash + final_backslash_len, kPrefix, sizeof(kPrefix) - 1u);
-    final_backslash_len += sizeof(kPrefix) - 1u;
+    test::append_test_bytes(final_backslash, final_backslash_len, kPrefix, sizeof(kPrefix) - 1u);
     const u32 final_backslash_start = final_backslash_len;
     static constexpr char kFinalBackslashTail[] = {'"', 'h', 'e', 'l', 'l', 'o', '\\'};
-    memcpy(final_backslash + final_backslash_len, kFinalBackslashTail, sizeof(kFinalBackslashTail));
-    final_backslash_len += sizeof(kFinalBackslashTail);
+    test::append_test_bytes(
+        final_backslash, final_backslash_len, kFinalBackslashTail, sizeof(kFinalBackslashTail));
     REQUIRE_EQ(final_backslash_len,
                static_cast<u32>(sizeof(kPrefix) - 1u + sizeof(kFinalBackslashTail)));
-    REQUIRE_EQ(final_backslash[final_backslash_len - 1u], '\\');
+    REQUIRE_EQ(final_backslash[test::checked_test_difference<u32>(final_backslash_len, 1u)], '\\');
     REQUIRE_EQ(final_backslash[final_backslash_len], '\0');
     const auto final_backslash_result = nginx::parse({final_backslash, final_backslash_len});
     REQUIRE_FALSE(final_backslash_result);
@@ -2896,19 +2904,19 @@ TEST(nginx_parser, rejects_excluded_contextual_exact_local_body_forms_at_complet
 
     char escaped_quote_eof[512]{};
     u32 escaped_quote_eof_len = 0;
-    memcpy(escaped_quote_eof + escaped_quote_eof_len, kPrefix, sizeof(kPrefix) - 1u);
-    escaped_quote_eof_len += sizeof(kPrefix) - 1u;
+    test::append_test_bytes(
+        escaped_quote_eof, escaped_quote_eof_len, kPrefix, sizeof(kPrefix) - 1u);
     const u32 escaped_quote_eof_start = escaped_quote_eof_len;
     static constexpr char kEscapedQuoteEofTail[] = {
         '"', 'h', 'e', 'l', 'l', 'o', '\\', '"', 'w', 'o', 'r', 'l', 'd'};
-    memcpy(escaped_quote_eof + escaped_quote_eof_len,
-           kEscapedQuoteEofTail,
-           sizeof(kEscapedQuoteEofTail));
-    escaped_quote_eof_len += sizeof(kEscapedQuoteEofTail);
+    test::append_test_bytes(escaped_quote_eof,
+                            escaped_quote_eof_len,
+                            kEscapedQuoteEofTail,
+                            sizeof(kEscapedQuoteEofTail));
     REQUIRE_EQ(escaped_quote_eof_len,
                static_cast<u32>(sizeof(kPrefix) - 1u + sizeof(kEscapedQuoteEofTail)));
-    REQUIRE_EQ(escaped_quote_eof[escaped_quote_eof_start + 6u], '\\');
-    REQUIRE_EQ(escaped_quote_eof[escaped_quote_eof_start + 7u], '"');
+    REQUIRE_EQ(escaped_quote_eof[test::checked_test_sum<u32>(escaped_quote_eof_start, 6u)], '\\');
+    REQUIRE_EQ(escaped_quote_eof[test::checked_test_sum<u32>(escaped_quote_eof_start, 7u)], '"');
     REQUIRE_EQ(escaped_quote_eof[escaped_quote_eof_len], '\0');
     const auto escaped_quote_eof_result = nginx::parse({escaped_quote_eof, escaped_quote_eof_len});
     REQUIRE_FALSE(escaped_quote_eof_result);
@@ -2930,7 +2938,8 @@ TEST(nginx_parser, rejects_excluded_contextual_exact_local_body_forms_at_complet
     REQUIRE(unquoted_body != nullptr);
     CHECK_EQ(unquoted_result.error().span.start, fixture_source_offset(unquoted, unquoted_body));
     CHECK_EQ(unquoted_result.error().span.end,
-             static_cast<u32>(unquoted_body - unquoted + sizeof("hello") - 1u));
+             test::checked_test_sum<u32>(fixture_source_offset(unquoted, unquoted_body),
+                                         sizeof("hello") - 1u));
 
     const char extra[] =
         "server { listen 8080; location / { proxy_pass http://127.0.0.1:9000; } "
@@ -2943,7 +2952,8 @@ TEST(nginx_parser, rejects_excluded_contextual_exact_local_body_forms_at_complet
     REQUIRE(extra_token != nullptr);
     CHECK_EQ(extra_result.error().span.start, fixture_source_offset(extra, extra_token));
     CHECK_EQ(extra_result.error().span.end,
-             static_cast<u32>(extra_token - extra + sizeof("extra") - 1u));
+             test::checked_test_sum<u32>(fixture_source_offset(extra, extra_token),
+                                         sizeof("extra") - 1u));
 
     const char embedded_quote[] =
         "server { listen 8080; location / { proxy_pass http://127.0.0.1:9000; } "
@@ -2958,7 +2968,8 @@ TEST(nginx_parser, rejects_excluded_contextual_exact_local_body_forms_at_complet
     CHECK_EQ(embedded_quote_result.error().span.start,
              fixture_source_offset(embedded_quote, quote_tail));
     CHECK_EQ(embedded_quote_result.error().span.end,
-             static_cast<u32>(quote_tail - embedded_quote + sizeof("world\"") - 1u));
+             test::checked_test_sum<u32>(fixture_source_offset(embedded_quote, quote_tail),
+                                         sizeof("world\"") - 1u));
 }
 
 TEST(nginx_parser, parses_bounded_clean_exact_local_return_path_in_either_order) {
@@ -3223,8 +3234,7 @@ TEST(nginx_parser, rejects_non_clean_exact_local_return_path_shapes) {
         CHECK_EQ(static_cast<u32>(strlen(vector.path)),
                  static_cast<u32>(strcspn(path, " \t\r\n{};#")));
         CHECK_EQ(result.error().span.start, fixture_source_offset(source, path));
-        CHECK_EQ(result.error().span.end - result.error().span.start,
-                 static_cast<u32>(strlen(vector.path)));
+        CHECK_EQ(fixture_span_length(result.error().span), static_cast<u32>(strlen(vector.path)));
     }
 
     const char adjacent_fragment[] =
@@ -3238,8 +3248,7 @@ TEST(nginx_parser, rejects_non_clean_exact_local_return_path_shapes) {
     const char* fragment_path = strstr(adjacent_fragment, "/healthz");
     REQUIRE(fragment_path != nullptr);
     CHECK_EQ(fragment.error().span.start, fixture_source_offset(adjacent_fragment, fragment_path));
-    CHECK_EQ(fragment.error().span.end - fragment.error().span.start,
-             static_cast<u32>(strlen("/healthz")));
+    CHECK_EQ(fixture_span_length(fragment.error().span), static_cast<u32>(strlen("/healthz")));
 
     char control_path[] = "/health\x01z";
     char control_source[384]{};
@@ -3258,7 +3267,7 @@ TEST(nginx_parser, rejects_non_clean_exact_local_return_path_shapes) {
     const char* control_at = strstr(control_source, "/health");
     REQUIRE(control_at != nullptr);
     CHECK_EQ(control.error().span.start, fixture_source_offset(control_source, control_at));
-    CHECK_EQ(control.error().span.end - control.error().span.start, 9u);
+    CHECK_EQ(fixture_span_length(control.error().span), 9u);
 
     const char non_ascii_path[] = {'/', 'h', static_cast<char>(0xc3), static_cast<char>(0xa9), 0};
     char non_ascii_source[384]{};
@@ -3277,7 +3286,7 @@ TEST(nginx_parser, rejects_non_clean_exact_local_return_path_shapes) {
     const char* non_ascii_at = strstr(non_ascii_source, "/h");
     REQUIRE(non_ascii_at != nullptr);
     CHECK_EQ(non_ascii.error().span.start, fixture_source_offset(non_ascii_source, non_ascii_at));
-    CHECK_EQ(non_ascii.error().span.end - non_ascii.error().span.start, 4u);
+    CHECK_EQ(fixture_span_length(non_ascii.error().span), 4u);
 
     const char whitespace[] =
         "server { listen 8080; location / { proxy_pass http://127.0.0.1:9000; } "
@@ -3397,7 +3406,8 @@ TEST(nginx_parser, parses_bounded_301_and_302_absolute_redirect_in_either_order)
             CHECK_EQ(fixture_span_length(response.target_span), response.target.len.value());
             CHECK_EQ(fixture_span_length(response.authority_span), response.authority.len.value());
             CHECK_EQ(fixture_span_length(response.path_span), response.path.len.value());
-            CHECK_EQ(response.authority_span.start, response.target_span.start + 7u);
+            CHECK_EQ(response.authority_span.start,
+                     test::checked_test_sum<u32>(response.target_span.start, 7u));
             CHECK_EQ(response.path_span.end, response.target_span.end);
             REQUIRE(server.pre_route_trace.profile ==
                     nginx::ImplicitPreRouteProfile::Nginx1297PreLocationTrace405);
@@ -3450,11 +3460,14 @@ TEST(nginx_parser, parses_bounded_proxy_read_timeout_in_either_directive_order) 
     REQUIRE(first_value != nullptr);
     REQUIRE(first_semicolon != nullptr);
     CHECK_EQ(first_timeout.span.start, fixture_source_offset(timeout_first, first_keyword));
-    CHECK_EQ(first_timeout.span.end, static_cast<u32>(first_semicolon - timeout_first + 1));
+    CHECK_EQ(
+        first_timeout.span.end,
+        test::checked_test_sum<u32>(fixture_source_offset(timeout_first, first_semicolon), 1u));
     CHECK_EQ(first_timeout.span.line, 4u);
     CHECK_EQ(first_timeout.span.col, 5u);
     CHECK_EQ(first_timeout.value_span.start, fixture_source_offset(timeout_first, first_value));
-    CHECK_EQ(first_timeout.value_span.end, static_cast<u32>(first_value - timeout_first + 2));
+    CHECK_EQ(first_timeout.value_span.end,
+             test::checked_test_sum<u32>(fixture_source_offset(timeout_first, first_value), 2u));
     CHECK_EQ(first_timeout.value_span.line, 4u);
     CHECK_EQ(first_timeout.value_span.col, 24u);
 
@@ -3473,9 +3486,11 @@ TEST(nginx_parser, parses_bounded_proxy_read_timeout_in_either_directive_order) 
     REQUIRE(last_value != nullptr);
     REQUIRE(last_semicolon != nullptr);
     CHECK_EQ(last_timeout.span.start, fixture_source_offset(timeout_last, last_keyword));
-    CHECK_EQ(last_timeout.span.end, static_cast<u32>(last_semicolon - timeout_last + 1));
+    CHECK_EQ(last_timeout.span.end,
+             test::checked_test_sum<u32>(fixture_source_offset(timeout_last, last_semicolon), 1u));
     CHECK_EQ(last_timeout.value_span.start, fixture_source_offset(timeout_last, last_value));
-    CHECK_EQ(last_timeout.value_span.end, static_cast<u32>(last_value - timeout_last + 3));
+    CHECK_EQ(last_timeout.value_span.end,
+             test::checked_test_sum<u32>(fixture_source_offset(timeout_last, last_value), 3u));
 }
 
 TEST(nginx_parser, rejects_proxy_read_timeout_bad_arity_and_bounded_values) {
@@ -3666,7 +3681,7 @@ TEST(nginx_parser, rejects_proxy_read_timeout_outside_exact_root_location_contex
     CHECK(transformed_result.error().detail.eq(
         lit_str("proxy_read_timeout is unsupported in transformed locations")));
     CHECK_EQ(transformed_result.error().span.start,
-             static_cast<u32>(strstr(transformed, "proxy_read_timeout") - transformed));
+             fixture_source_offset(transformed, strstr(transformed, "proxy_read_timeout")));
 
     const char other_location[] =
         "server { listen 8080; location /other { proxy_read_timeout 1s; proxy_pass "
@@ -3696,8 +3711,8 @@ TEST(nginx_parser, recognizes_root_proxy_buffering_on_with_complete_spans) {
         const auto& buffering = parsed.value().location.proxy_buffering;
         REQUIRE(buffering.present);
         CHECK_EQ(buffering.span.start,
-                 static_cast<u32>(strstr(source, "proxy_buffering") - source));
-        CHECK_EQ(buffering.value_span.start, static_cast<u32>(strstr(source, "on;") - source));
+                 fixture_source_offset(source, strstr(source, "proxy_buffering")));
+        CHECK_EQ(buffering.value_span.start, fixture_source_offset(source, strstr(source, "on;")));
         CHECK_EQ(fixture_span_length(buffering.value_span), 2u);
         CHECK_EQ(fixture_span_length(buffering.span),
                  static_cast<u32>(strchr(source + buffering.span.start, ';') + 1 -
@@ -3772,13 +3787,13 @@ TEST(nginx_parser, admits_bounded_explicit_proxy_buffering_off_timeout_profile) 
     erased.location.proxy_buffering = {};
     CHECK_FALSE(nginx::lower_to_rut(erased));
     auto shifted = parsed.value();
-    shifted.location.proxy_buffering.span.start++;
+    change_fixture_field(shifted.location.proxy_buffering.span.start, 1);
     CHECK_FALSE(nginx::lower_to_rut(shifted));
     auto shifted_timeout = parsed.value();
-    shifted_timeout.location.proxy_read_timeout.value_span.start++;
+    change_fixture_field(shifted_timeout.location.proxy_read_timeout.value_span.start, 1);
     CHECK_FALSE(nginx::lower_to_rut(shifted_timeout));
     auto changed_port = parsed.value();
-    changed_port.location.proxy_pass.port++;
+    change_fixture_field(changed_port.location.proxy_pass.port, 1);
     CHECK_FALSE(nginx::lower_to_rut(changed_port));
     auto changed_address = parsed.value();
     changed_address.location.proxy_pass.address[3] = 2u;
@@ -3838,11 +3853,16 @@ TEST(nginx_converter, authenticates_off_fragment_positions_borrows_and_wrapper_v
         CHECK_FALSE(nginx::lower_to_rut(candidate));
     };
     REQUIRE(nginx::lower_to_rut(parsed.value().server));
-    reject([](nginx::Server& s) { s.location.proxy_pass.span.start++; });
-    reject([](nginx::Server& s) { s.location.proxy_pass.span.line++; });
-    reject([](nginx::Server& s) { s.location.proxy_read_timeout.span.col++; });
-    reject([](nginx::Server& s) { s.location.proxy_buffering.value_span.line++; });
-    reject([](nginx::Server& s) { s.location.proxy_buffering.value_span.col++; });
+    reject([](nginx::Server& s) { change_fixture_field(s.location.proxy_pass.span.start, 1); });
+    reject([](nginx::Server& s) { change_fixture_field(s.location.proxy_pass.span.line, 1); });
+    reject(
+        [](nginx::Server& s) { change_fixture_field(s.location.proxy_read_timeout.span.col, 1); });
+    reject([](nginx::Server& s) {
+        change_fixture_field(s.location.proxy_buffering.value_span.line, 1);
+    });
+    reject([](nginx::Server& s) {
+        change_fixture_field(s.location.proxy_buffering.value_span.col, 1);
+    });
     reject([](nginx::Server& s) { s.location.path.ptr++; });
     reject([](nginx::Server& s) { s.listen.value.ptr++; });
     reject([](nginx::Server& s) { s.location.proxy_pass.uri_span.start = 1u; });
@@ -4022,7 +4042,7 @@ TEST(nginx_converter, admits_authenticated_explicit_proxy_buffering_on_timeout_f
     CHECK(combined_erased_hide_result.error().detail.eq(
         lit_str("proxy_hide_header metadata was erased")));
     auto combined_shifted_hide = combined.value();
-    combined_shifted_hide.location.proxy_hide_header.span.start++;
+    change_fixture_field(combined_shifted_hide.location.proxy_hide_header.span.start, 1);
     const auto combined_shifted_hide_result = nginx::lower_to_rut(combined_shifted_hide);
     REQUIRE_FALSE(combined_shifted_hide_result);
     auto combined_overlapping = combined.value();
@@ -4032,7 +4052,7 @@ TEST(nginx_converter, admits_authenticated_explicit_proxy_buffering_on_timeout_f
     REQUIRE_FALSE(combined_overlapping_result);
     auto combined_hide_precedence = combined.value();
     combined_hide_precedence.location.proxy_hide_header.name.ptr = nullptr;
-    combined_hide_precedence.location.proxy_buffering.span.start++;
+    change_fixture_field(combined_hide_precedence.location.proxy_buffering.span.start, 1);
     const auto combined_hide_precedence_result = nginx::lower_to_rut(combined_hide_precedence);
     REQUIRE_FALSE(combined_hide_precedence_result);
     CHECK(combined_hide_precedence_result.error().detail.eq(
@@ -4043,28 +4063,28 @@ TEST(nginx_converter, admits_authenticated_explicit_proxy_buffering_on_timeout_f
         REQUIRE_FALSE(result);
     };
     auto mutated = parsed.value();
-    mutated.location.proxy_buffering.span.start++;
+    change_fixture_field(mutated.location.proxy_buffering.span.start, 1);
     expect_rejected(mutated);
     mutated = parsed.value();
-    mutated.location.proxy_buffering.span.end--;
+    change_fixture_field(mutated.location.proxy_buffering.span.end, -1);
     expect_rejected(mutated);
     mutated = parsed.value();
-    mutated.location.proxy_buffering.value_span.start++;
+    change_fixture_field(mutated.location.proxy_buffering.value_span.start, 1);
     expect_rejected(mutated);
     mutated = parsed.value();
-    mutated.location.proxy_buffering.value_span.end--;
+    change_fixture_field(mutated.location.proxy_buffering.value_span.end, -1);
     expect_rejected(mutated);
     mutated = parsed.value();
-    mutated.location.proxy_buffering.span.line++;
+    change_fixture_field(mutated.location.proxy_buffering.span.line, 1);
     expect_rejected(mutated);
     mutated = parsed.value();
-    mutated.location.proxy_buffering.span.col++;
+    change_fixture_field(mutated.location.proxy_buffering.span.col, 1);
     expect_rejected(mutated);
     mutated = parsed.value();
-    mutated.location.proxy_buffering.value_span.line++;
+    change_fixture_field(mutated.location.proxy_buffering.value_span.line, 1);
     expect_rejected(mutated);
     mutated = parsed.value();
-    mutated.location.proxy_buffering.value_span.col++;
+    change_fixture_field(mutated.location.proxy_buffering.value_span.col, 1);
     expect_rejected(mutated);
 
     char wildcard_source[] =
@@ -4181,7 +4201,7 @@ TEST(nginx_converter, http_profile_compares_proxy_buffering_metadata_before_lowe
     CHECK(erased_result.error().detail.eq(
         lit_str("http profile metadata does not match its source")));
     auto shifted = parsed.value();
-    shifted.server.location.proxy_buffering.span.start++;
+    change_fixture_field(shifted.server.location.proxy_buffering.span.start, 1);
     const auto shifted_result = nginx::lower_to_rut(shifted);
     REQUIRE_FALSE(shifted_result);
     CHECK(shifted_result.error().detail.eq(
@@ -4204,14 +4224,16 @@ TEST(nginx_converter, http_profile_compares_proxy_buffering_metadata_before_lowe
     CHECK(explicit_hide_result.error().detail.eq(
         lit_str("http profile metadata does not match its source")));
     auto explicit_hide_shifted_buffering = explicit_hide.value();
-    explicit_hide_shifted_buffering.server.location.proxy_buffering.span.start++;
+    change_fixture_field(explicit_hide_shifted_buffering.server.location.proxy_buffering.span.start,
+                         1);
     const auto explicit_hide_shifted_buffering_result =
         nginx::lower_to_rut(explicit_hide_shifted_buffering);
     REQUIRE_FALSE(explicit_hide_shifted_buffering_result);
     CHECK(explicit_hide_shifted_buffering_result.error().detail.eq(
         lit_str("http profile metadata does not match its source")));
     auto explicit_hide_shifted_hide = explicit_hide.value();
-    explicit_hide_shifted_hide.server.location.proxy_hide_header.span.start++;
+    change_fixture_field(explicit_hide_shifted_hide.server.location.proxy_hide_header.span.start,
+                         1);
     const auto explicit_hide_shifted_hide_result = nginx::lower_to_rut(explicit_hide_shifted_hide);
     REQUIRE_FALSE(explicit_hide_shifted_hide_result);
     CHECK(explicit_hide_shifted_hide_result.error().detail.eq(
@@ -4318,7 +4340,8 @@ TEST(nginx_parser, parses_bounded_clean_proxy_location_with_exact_source_provena
     CHECK_EQ(location.path_span.line, 4u);
     CHECK_EQ(location.path_span.col, 14u);
     CHECK_EQ(location.span.start, fixture_source_offset(root_uri, location_keyword));
-    CHECK_EQ(location.span.end, static_cast<u32>(closing_brace - root_uri + 1));
+    CHECK_EQ(location.span.end,
+             test::checked_test_sum<u32>(fixture_source_offset(root_uri, closing_brace), 1u));
     CHECK_EQ(location.span.line, 4u);
     CHECK_EQ(location.span.col, 5u);
     CHECK_GE(location.path.ptr, root_uri);
@@ -4371,7 +4394,8 @@ TEST(nginx_parser, enforces_bounded_clean_proxy_location_capacity) {
     CHECK_EQ(accepted_location.span.start,
              fixture_source_offset(accepted_source, accepted_keyword));
     CHECK_EQ(accepted_location.span.end,
-             static_cast<u32>(accepted_closing_brace - accepted_source + 1));
+             test::checked_test_sum<u32>(
+                 fixture_source_offset(accepted_source, accepted_closing_brace), 1u));
     CHECK_EQ(accepted_location.span.line, 1u);
     CHECK_EQ(accepted_location.span.col, 23u);
 
@@ -4394,7 +4418,7 @@ TEST(nginx_parser, enforces_bounded_clean_proxy_location_capacity) {
     CHECK(rejected.error().detail.eq(
         lit_str("location path is outside the bounded clean proxy profile")));
     CHECK_EQ(rejected.error().span.start,
-             static_cast<u32>(strstr(rejected_source, rejected_path) - rejected_source));
+             fixture_source_offset(rejected_source, strstr(rejected_source, rejected_path)));
     CHECK_EQ(fixture_span_length(rejected.error().span), nginx::kMaxProxyLocationPathLen + 1u);
 }
 
@@ -4482,7 +4506,7 @@ TEST(nginx_parser, parsed_generic_proxy_location_reaches_ordinary_rut_lowering) 
     const char* path = strstr(service, "/service/");
     REQUIRE(path != nullptr);
     CHECK_EQ(parsed.value().location.path_span.start, fixture_source_offset(service, path));
-    CHECK_EQ(parsed.value().location.path_span.end - parsed.value().location.path_span.start, 9u);
+    CHECK_EQ(fixture_span_length(parsed.value().location.path_span), 9u);
 
     const char service_without_uri[] =
         "server { listen 8080; location /service/ { proxy_pass http://127.0.0.1:9000; } }";
@@ -4498,9 +4522,7 @@ TEST(nginx_parser, parsed_generic_proxy_location_reaches_ordinary_rut_lowering) 
     REQUIRE(missing_uri_path != nullptr);
     CHECK_EQ(missing_uri.value().location.path_span.start,
              fixture_source_offset(service_without_uri, missing_uri_path));
-    CHECK_EQ(
-        missing_uri.value().location.path_span.end - missing_uri.value().location.path_span.start,
-        9u);
+    CHECK_EQ(fixture_span_length(missing_uri.value().location.path_span), 9u);
 
     const char api[] =
         "server { listen 8080; location /api/ { proxy_pass http://127.0.0.1:9000/; } }";
@@ -4637,7 +4659,7 @@ TEST(nginx_parser, issue360_models_terminal_empty_query_with_exact_provenance_an
         CHECK_EQ(proxy.uri.ptr, replacement);
         CHECK_EQ(proxy.uri.ptr, source + proxy.uri_span.start);
         CHECK_EQ(proxy.uri_span.start, expected_start);
-        CHECK_EQ(proxy.uri_span.end, expected_start + 5u);
+        CHECK_EQ(proxy.uri_span.end, test::checked_test_sum<u32>(expected_start, 5u));
         CHECK_EQ(fixture_span_length(proxy.uri_span), 5u);
         CHECK_EQ(proxy.uri_span.line, expected_line);
         CHECK_EQ(proxy.uri_span.col, fixture_source_column(line_start, replacement));
@@ -5037,13 +5059,11 @@ TEST(nginx_parser, rejects_excluded_static_query_bytes_and_invalid_query_paths) 
 
     for (const auto& vector : rejected) {
         char source[512]{};
-        const u32 prefix_len = sizeof(kPrefix) - 1u;
-        const u32 suffix_len = sizeof(kSuffix) - 1u;
-        REQUIRE_LE(prefix_len + vector.len + suffix_len, static_cast<u32>(sizeof(source)));
-        memcpy(source, kPrefix, prefix_len);
-        memcpy(source + prefix_len, vector.uri, vector.len);
-        memcpy(source + prefix_len + vector.len, kSuffix, suffix_len);
-        const auto parsed = nginx::parse({source, prefix_len + vector.len + suffix_len});
+        u32 length = 0;
+        test::append_test_bytes(source, length, kPrefix, sizeof(kPrefix) - 1u);
+        test::append_test_bytes(source, length, vector.uri, vector.len);
+        test::append_test_bytes(source, length, kSuffix, sizeof(kSuffix) - 1u);
+        const auto parsed = nginx::parse({source, length});
         REQUIRE_FALSE(parsed);
     }
 
@@ -5105,7 +5125,7 @@ TEST(nginx_parser, enforces_bounded_clean_proxy_uri_capacity) {
     CHECK(
         rejected.error().detail.eq(lit_str("proxy_pass URI is outside the bounded clean profile")));
     CHECK_EQ(rejected.error().span.start,
-             static_cast<u32>(strstr(rejected_source, rejected_uri) - rejected_source));
+             fixture_source_offset(rejected_source, strstr(rejected_source, rejected_uri)));
     CHECK_EQ(fixture_span_length(rejected.error().span), nginx::kMaxProxyPassUriLen + 1u);
 }
 
@@ -5214,7 +5234,7 @@ TEST(nginx_parser, rejects_non_clean_proxy_uri_replacement_forms) {
             lit_str("proxy_pass URI is outside the bounded clean profile")));
         const char* uri = strstr(source, "http://127.0.0.1:1") + 18;
         CHECK_EQ(result.error().span.start, fixture_source_offset(source, uri));
-        CHECK_EQ(result.error().span.end - result.error().span.start, vector.len);
+        CHECK_EQ(fixture_span_length(result.error().span), vector.len);
     }
 
     const char whitespace[] =
@@ -5539,8 +5559,9 @@ TEST(nginx_parser, rejects_unbounded_or_malformed_exact_no_content_return_shapes
     CHECK(missing_semicolon_result.error().detail.eq(lit_str("expected ';' after return 204")));
     CHECK_EQ(missing_semicolon_result.error().span.start,
              fixture_source_offset(missing_semicolon, exact_close));
-    CHECK_EQ(missing_semicolon_result.error().span.end,
-             static_cast<u32>(exact_close - missing_semicolon + 1));
+    CHECK_EQ(
+        missing_semicolon_result.error().span.end,
+        test::checked_test_sum<u32>(fixture_source_offset(missing_semicolon, exact_close), 1u));
 
     const char eof_after_status[] =
         "server { listen 8080; location / { proxy_pass http://127.0.0.1:1; } location = "
@@ -5723,7 +5744,7 @@ TEST(nginx_parser, rejects_broader_exact_absolute_redirect_shapes) {
         const char* offending = strstr(source, vector.offending);
         REQUIRE(offending != nullptr);
         CHECK_EQ(result.error().span.start, fixture_source_offset(source, offending));
-        CHECK_EQ(result.error().span.end - result.error().span.start,
+        CHECK_EQ(fixture_span_length(result.error().span),
                  static_cast<u32>(strlen(vector.offending)));
     }
 
@@ -6196,8 +6217,8 @@ TEST(nginx_converter, validates_exact_no_content_return_before_dynamic_reads) {
         forged.exact_no_content_return.response.span.start =
             forged.exact_no_content_return.path_span.end;
         forged.exact_no_content_return.response.span.col =
-            forged.exact_no_content_return.path_span.col +
-            forged.exact_no_content_return.path.len.value();
+            test::checked_test_sum<u32>(forged.exact_no_content_return.path_span.col,
+                                        forged.exact_no_content_return.path.len.value());
         expect_rejected(forged,
                         lit_str("invalid exact no-content return directive span"),
                         forged.exact_no_content_return.response.span);
@@ -6219,7 +6240,7 @@ TEST(nginx_converter, validates_exact_no_content_return_before_dynamic_reads) {
         forged.exact_no_content_return.response.status_span.start =
             forged.exact_no_content_return.response.span.start;
         forged.exact_no_content_return.response.status_span.end =
-            forged.exact_no_content_return.response.span.start + 3u;
+            test::checked_test_sum<u32>(forged.exact_no_content_return.response.span.start, 3u);
         forged.exact_no_content_return.response.status_span.line =
             forged.exact_no_content_return.response.span.line;
         forged.exact_no_content_return.response.status_span.col =
@@ -6445,7 +6466,8 @@ TEST(nginx_converter, exact_no_content_return_rejects_forged_location_shell) {
         REQUIRE(parsed);
         const auto& action = parsed.value().exact_no_content_return;
         REQUIRE_LT(mutation.offset, fixture_span_length(action.span));
-        source[action.span.start + mutation.offset] = mutation.replacement;
+        source[test::checked_test_sum<u32>(action.span.start, mutation.offset)] =
+            mutation.replacement;
         const auto lowered = nginx::lower_to_rut(parsed.value());
         REQUIRE_FALSE(lowered);
         CHECK_EQ(lowered.error().code, FrontendError::UnsupportedSyntax);
@@ -6572,13 +6594,14 @@ TEST(nginx_converter, lowers_one_internal_exact_local_body_space_to_stable_rut) 
     CHECK(strstr(literal + sizeof(kBodyLiteral) - 1u, kBodyLiteral) == nullptr);
     const char* safe_literal = strstr(safe_lowered.value().data, "body: b\"hello-world\"");
     REQUIRE(safe_literal != nullptr);
-    const u32 literal_offset = static_cast<u32>(literal - root_lowered.value().data);
-    REQUIRE_EQ(literal_offset, static_cast<u32>(safe_literal - safe_lowered.value().data));
+    const u32 literal_offset = fixture_source_offset(root_lowered.value().data, literal);
+    REQUIRE_EQ(literal_offset, fixture_source_offset(safe_lowered.value().data, safe_literal));
     const u32 body_prefix_end = literal_offset + static_cast<u32>(sizeof("body: b\"") - 1u);
     CHECK((Str{root_lowered.value().data, body_prefix_end}.eq(
         {safe_lowered.value().data, body_prefix_end})));
-    const u32 body_end = literal_offset + sizeof(kBodyLiteral) - 1u;
-    const u32 safe_body_end = literal_offset + sizeof("body: b\"hello-world\"") - 1u;
+    const u32 body_end = test::checked_test_sum<u32>(literal_offset, sizeof(kBodyLiteral) - 1u);
+    const u32 safe_body_end =
+        test::checked_test_sum<u32>(literal_offset, sizeof("body: b\"hello-world\"") - 1u);
     REQUIRE_EQ(body_end, safe_body_end);
     CHECK((Str{root_lowered.value().data + body_end, root_lowered.value().len - body_end}.eq(
         {safe_lowered.value().data + safe_body_end, safe_lowered.value().len - safe_body_end})));
@@ -6642,8 +6665,8 @@ TEST(nginx_converter, lowers_exact_local_return_in_either_declaration_order_to_s
         for (size_t offset = 0;;) {
             offset = generated.find(literal, offset);
             if (offset == std::string::npos) return occurrences;
-            occurrences++;
-            offset += strlen(literal);
+            test::add_test_count(occurrences);
+            test::add_test_count(offset, strlen(literal));
         }
     };
     CHECK_EQ(count("route exact slash_normalized \"/static\" { return local_response({"), 1u);
@@ -6724,7 +6747,8 @@ TEST(nginx_converter, exact_local_return_maximum_path_and_body_fit_bounded_sourc
     const auto lowered = nginx::lower_to_rut(parsed.value());
     REQUIRE(lowered);
     CHECK_EQ(lowered.value().len, 9678u);
-    CHECK_EQ(nginx::RutSource::kCapacity - lowered.value().len, 3209u);
+    CHECK_EQ(test::checked_test_difference<u32>(nginx::RutSource::kCapacity, lowered.value().len),
+             3209u);
     CHECK_LT(lowered.value().len, nginx::RutSource::kCapacity);
     const auto lexed = lex(lowered.value().view());
     REQUIRE(lexed);
@@ -6749,7 +6773,8 @@ TEST(nginx_converter, normalized_exact_local_return_maximum_path_and_body_fit_bo
     const auto lowered = nginx::lower_to_rut(parsed.value());
     REQUIRE(lowered);
     CHECK_EQ(lowered.value().len, 9678u);
-    CHECK_EQ(nginx::RutSource::kCapacity - lowered.value().len, 3209u);
+    CHECK_EQ(test::checked_test_difference<u32>(nginx::RutSource::kCapacity, lowered.value().len),
+             3209u);
     CHECK_LT(lowered.value().len, nginx::RutSource::kCapacity);
     CHECK(strstr(lowered.value().data, "route exact slash_normalized \"") != nullptr);
     const auto lexed = lex(lowered.value().view());
@@ -6878,7 +6903,9 @@ TEST(nginx_converter, rejects_forged_exact_local_return_model_inconsistencies) {
     oversized_source += oversized_body;
     oversized_source.append(
         kSource + original_body_offset + original_body.len.value(),
-        sizeof(kSource) - 1u - original_body_offset - original_body.len.value());
+        test::checked_test_difference<size_t>(
+            test::checked_test_difference<size_t>(sizeof(kSource) - 1u, original_body_offset),
+            original_body.len.value()));
     auto long_body = parsed.value();
     range_int<0, __int128_t{UINT32_MAX} + 1> oversized_length;
     range_int<0, __int128_t{UINT32_MAX} + 1> original_length;
@@ -6893,14 +6920,14 @@ TEST(nginx_converter, rejects_forged_exact_local_return_model_inconsistencies) {
     rebase(long_body.location.path);
     rebase(long_body.location.proxy_pass.uri);
     rebase(long_body.exact_local_return.path);
-    long_body.span.end += growth;
-    long_body.exact_local_return.span.end += growth;
-    long_body.exact_local_return.response.span.end += growth;
+    test::add_test_count(long_body.span.end, growth);
+    test::add_test_count(long_body.exact_local_return.span.end, growth);
+    test::add_test_count(long_body.exact_local_return.response.span.end, growth);
     long_body.exact_local_return.response.body = {oversized_source.data() + original_body_offset,
                                                   static_cast<u32>(oversized_body.size())};
     long_body.exact_local_return.response.body_span.end =
-        long_body.exact_local_return.response.body_span.start +
-        long_body.exact_local_return.response.body.len.value();
+        test::checked_test_sum<u32>(long_body.exact_local_return.response.body_span.start,
+                                    long_body.exact_local_return.response.body.len.value());
     CHECK_EQ(fixture_span_length(long_body.exact_local_return.response.body_span),
              long_body.exact_local_return.response.body.len.value());
     CHECK_EQ(long_body.exact_local_return.response.body.ptr,
@@ -6930,12 +6957,13 @@ TEST(nginx_converter, rejects_forged_exact_local_return_model_inconsistencies) {
                     lit_str("invalid exact local return location span"),
                     bad_location_span.span);
     auto outside_server_span = parsed.value();
-    outside_server_span.exact_local_return.span.end = outside_server_span.span.end + 1u;
+    outside_server_span.exact_local_return.span.end =
+        test::checked_test_sum<u32>(outside_server_span.span.end, 1u);
     expect_rejected(outside_server_span,
                     lit_str("invalid exact local return location span"),
                     outside_server_span.exact_local_return.span);
     auto bad_path_length = parsed.value();
-    bad_path_length.exact_local_return.path_span.end++;
+    change_fixture_field(bad_path_length.exact_local_return.path_span.end, 1);
     expect_rejected(bad_path_length,
                     lit_str("invalid exact local return path span"),
                     bad_path_length.exact_local_return.path_span);
@@ -6945,7 +6973,7 @@ TEST(nginx_converter, rejects_forged_exact_local_return_model_inconsistencies) {
                     lit_str("invalid exact local return response span"),
                     bad_response_span.exact_local_return.span);
     auto bad_body_span = parsed.value();
-    bad_body_span.exact_local_return.response.body_span.end++;
+    change_fixture_field(bad_body_span.exact_local_return.response.body_span.end, 1);
     expect_rejected(bad_body_span,
                     lit_str("invalid exact local return body span"),
                     bad_body_span.exact_local_return.response.body_span);
@@ -6973,22 +7001,22 @@ TEST(nginx_converter, rejects_forged_exact_local_return_model_inconsistencies) {
                     lit_str("invalid pre-route TRACE profile model"),
                     unknown_trace_profile.pre_route_trace.span);
     auto bad_trace_start = parsed.value();
-    bad_trace_start.pre_route_trace.span.start++;
+    change_fixture_field(bad_trace_start.pre_route_trace.span.start, 1);
     expect_rejected(bad_trace_start,
                     lit_str("invalid pre-route TRACE spans"),
                     bad_trace_start.pre_route_trace.span);
     auto bad_trace_end = parsed.value();
-    bad_trace_end.pre_route_trace.span.end++;
+    change_fixture_field(bad_trace_end.pre_route_trace.span.end, 1);
     expect_rejected(bad_trace_end,
                     lit_str("invalid pre-route TRACE spans"),
                     bad_trace_end.pre_route_trace.span);
     auto bad_trace_line = parsed.value();
-    bad_trace_line.pre_route_trace.span.line++;
+    change_fixture_field(bad_trace_line.pre_route_trace.span.line, 1);
     expect_rejected(bad_trace_line,
                     lit_str("invalid pre-route TRACE spans"),
                     bad_trace_line.pre_route_trace.span);
     auto bad_trace_col = parsed.value();
-    bad_trace_col.pre_route_trace.span.col++;
+    change_fixture_field(bad_trace_col.pre_route_trace.span.col, 1);
     expect_rejected(bad_trace_col,
                     lit_str("invalid pre-route TRACE spans"),
                     bad_trace_col.pre_route_trace.span);
@@ -7004,22 +7032,22 @@ TEST(nginx_converter, rejects_forged_exact_local_return_model_inconsistencies) {
                     lit_str("invalid pre-route TRACE profile model"),
                     api_unknown_trace.pre_route_trace.span);
     auto api_bad_trace_start = api_server();
-    api_bad_trace_start.pre_route_trace.span.start++;
+    change_fixture_field(api_bad_trace_start.pre_route_trace.span.start, 1);
     expect_rejected(api_bad_trace_start,
                     lit_str("invalid pre-route TRACE spans"),
                     api_bad_trace_start.pre_route_trace.span);
     auto api_bad_trace_end = api_server();
-    api_bad_trace_end.pre_route_trace.span.end++;
+    change_fixture_field(api_bad_trace_end.pre_route_trace.span.end, 1);
     expect_rejected(api_bad_trace_end,
                     lit_str("invalid pre-route TRACE spans"),
                     api_bad_trace_end.pre_route_trace.span);
     auto api_bad_trace_line = api_server();
-    api_bad_trace_line.pre_route_trace.span.line++;
+    change_fixture_field(api_bad_trace_line.pre_route_trace.span.line, 1);
     expect_rejected(api_bad_trace_line,
                     lit_str("invalid pre-route TRACE spans"),
                     api_bad_trace_line.pre_route_trace.span);
     auto api_bad_trace_col = api_server();
-    api_bad_trace_col.pre_route_trace.span.col++;
+    change_fixture_field(api_bad_trace_col.pre_route_trace.span.col, 1);
     expect_rejected(api_bad_trace_col,
                     lit_str("invalid pre-route TRACE spans"),
                     api_bad_trace_col.pre_route_trace.span);
@@ -7122,7 +7150,8 @@ TEST(nginx_converter, validates_exact_local_return_before_dynamic_reads_and_late
     expect_rejected(forged, lit_str("invalid exact local return body span"), response_span);
 
     forged = parsed.value();
-    forged.exact_local_return.path_span.start = forged.exact_local_return.span.start - 1u;
+    forged.exact_local_return.path_span.start =
+        test::checked_test_difference<u32>(forged.exact_local_return.span.start, 1u);
     expect_rejected(forged,
                     lit_str("invalid exact local return path span"),
                     forged.exact_local_return.path_span);
@@ -7255,10 +7284,12 @@ TEST(nginx_converter, validates_exact_local_return_before_dynamic_reads_and_late
     expect_rejected(parsed.value(), lit_str("invalid exact local return body"), body_span);
     body[0] = saved_body_byte;
 
-    const char saved_last_body_byte = body[fixture_span_length(body_span) - 1u];
-    body[fixture_span_length(body_span) - 1u] = ' ';
+    const char saved_last_body_byte =
+        body[test::checked_test_difference<u32>(fixture_span_length(body_span), 1u)];
+    body[test::checked_test_difference<u32>(fixture_span_length(body_span), 1u)] = ' ';
     expect_rejected(parsed.value(), lit_str("invalid exact local return body"), body_span);
-    body[fixture_span_length(body_span) - 1u] = saved_last_body_byte;
+    body[test::checked_test_difference<u32>(fixture_span_length(body_span), 1u)] =
+        saved_last_body_byte;
 
     const char saved_second_space_byte = body[1];
     body[1] = ' ';
@@ -7295,7 +7326,7 @@ TEST(nginx_converter, validates_exact_local_return_before_dynamic_reads_and_late
     auto old_model = old_parsed.value();
     REQUIRE(old_model.exact_local_return.path.try_set_len(
         old_model.exact_local_return.path.len.value() - 1));
-    old_model.exact_local_return.path_span.end--;
+    change_fixture_field(old_model.exact_local_return.path_span.end, -1);
     expect_rejected(old_model,
                     lit_str("invalid bounded exact local return path model"),
                     old_model.exact_local_return.path_span);
@@ -7316,8 +7347,8 @@ TEST(nginx_converter, validates_exact_local_return_before_dynamic_reads_and_late
     REQUIRE(maximum_parsed);
     auto oversized = maximum_parsed.value();
     REQUIRE(oversized.exact_local_return.path.try_set_len(
-        oversized.exact_local_return.path.len.value() + 1));
-    oversized.exact_local_return.path_span.end++;
+        test::checked_test_sum<u32>(oversized.exact_local_return.path.len.value(), 1u)));
+    change_fixture_field(oversized.exact_local_return.path_span.end, 1);
     expect_rejected(oversized,
                     lit_str("invalid bounded exact local return path model"),
                     oversized.exact_local_return.path_span);
@@ -7396,7 +7427,8 @@ TEST(nginx_converter, lowers_exact_absolute_redirect_in_either_order_to_stable_r
     const char* legacy_any = strstr(legacy_get, "route \"/\" {");
     REQUIRE(legacy_forward != nullptr);
     REQUIRE(legacy_any != nullptr);
-    const u32 canonical_forward_len = static_cast<u32>(legacy_any - legacy_forward - 2);
+    const u32 canonical_forward_len =
+        test::checked_test_difference<u32>(fixture_source_offset(legacy_forward, legacy_any), 2u);
     CHECK((
         Str{generated_forward, canonical_forward_len}.eq({legacy_forward, canonical_forward_len})));
     const char* generated_close = generated_forward + canonical_forward_len;
@@ -7405,14 +7437,15 @@ TEST(nginx_converter, lowers_exact_absolute_redirect_in_either_order_to_stable_r
     CHECK((Str{generated_close, sizeof(kConditionalClose) - 1u}.eq(
         {kConditionalClose, sizeof(kConditionalClose) - 1u})));
     const u32 generated_suffix_len =
-        static_cast<u32>(root_lowered.value().data + root_lowered.value().len - generated_any);
+        fixture_source_offset(generated_any, root_lowered.value().data + root_lowered.value().len);
     const u32 legacy_suffix_len =
-        static_cast<u32>(legacy.value().data + legacy.value().len - legacy_any);
+        fixture_source_offset(legacy_any, legacy.value().data + legacy.value().len);
     REQUIRE_EQ(generated_suffix_len, legacy_suffix_len);
     CHECK((Str{generated_any, generated_suffix_len}.eq({legacy_any, legacy_suffix_len})));
 
-    const u32 generated_prefix_len = static_cast<u32>(redirect_route - root_lowered.value().data);
-    const u32 legacy_prefix_len = static_cast<u32>(legacy_get - legacy.value().data);
+    const u32 generated_prefix_len =
+        fixture_source_offset(root_lowered.value().data, redirect_route);
+    const u32 legacy_prefix_len = fixture_source_offset(legacy.value().data, legacy_get);
     REQUIRE_EQ(generated_prefix_len, legacy_prefix_len);
     CHECK((Str{root_lowered.value().data, generated_prefix_len}.eq(
         {legacy.value().data, legacy_prefix_len})));
@@ -7484,15 +7517,16 @@ TEST(nginx_converter, lowers_exact_302_absolute_redirect_to_exact_stable_rut) {
     // fallback action is compared to the canonical GET action whose complete
     // hard-coded golden is checked separately; only the conditional close is
     // new syntax around it.
-    const u32 prefix_len = static_cast<u32>(generated_route - root_lowered.value().data);
-    const u32 legacy_prefix_len = static_cast<u32>(legacy_get - legacy.value().data);
+    const u32 prefix_len = fixture_source_offset(root_lowered.value().data, generated_route);
+    const u32 legacy_prefix_len = fixture_source_offset(legacy.value().data, legacy_get);
     REQUIRE_EQ(prefix_len, legacy_prefix_len);
     CHECK((Str{root_lowered.value().data, prefix_len}.eq({legacy.value().data, prefix_len})));
     REQUIRE_EQ(fixture_source_offset(generated_route, generated_forward),
                static_cast<u32>(sizeof(kRedirectGolden) - 1u));
     CHECK((Str{generated_route, sizeof(kRedirectGolden) - 1u}.eq(
         {kRedirectGolden, sizeof(kRedirectGolden) - 1u})));
-    const u32 canonical_forward_len = static_cast<u32>(legacy_any - legacy_forward - 2);
+    const u32 canonical_forward_len =
+        test::checked_test_difference<u32>(fixture_source_offset(legacy_forward, legacy_any), 2u);
     CHECK((
         Str{generated_forward, canonical_forward_len}.eq({legacy_forward, canonical_forward_len})));
     const char* generated_close = generated_forward + canonical_forward_len;
@@ -7501,9 +7535,9 @@ TEST(nginx_converter, lowers_exact_302_absolute_redirect_to_exact_stable_rut) {
     CHECK((Str{generated_close, sizeof(kConditionalClose) - 1u}.eq(
         {kConditionalClose, sizeof(kConditionalClose) - 1u})));
     const u32 generated_suffix_len =
-        static_cast<u32>(root_lowered.value().data + root_lowered.value().len - generated_any);
+        fixture_source_offset(generated_any, root_lowered.value().data + root_lowered.value().len);
     const u32 legacy_suffix_len =
-        static_cast<u32>(legacy.value().data + legacy.value().len - legacy_any);
+        fixture_source_offset(legacy_any, legacy.value().data + legacy.value().len);
     REQUIRE_EQ(generated_suffix_len, legacy_suffix_len);
     CHECK((Str{generated_any, generated_suffix_len}.eq({legacy_any, legacy_suffix_len})));
     CHECK_EQ(root_lowered.value().len, 5869u);
@@ -7778,7 +7812,7 @@ TEST(nginx_converter, rejects_forged_exact_absolute_redirect_inventory) {
     forged.exact_absolute_redirect.span = {};
     expect_rejected(forged, lit_str("invalid exact absolute redirect location span"));
     forged = accepted;
-    forged.exact_absolute_redirect.span.end = forged.span.end + 1u;
+    forged.exact_absolute_redirect.span.end = test::checked_test_sum<u32>(forged.span.end, 1u);
     expect_rejected(forged,
                     lit_str("invalid exact absolute redirect location span"),
                     forged.exact_absolute_redirect.span);
@@ -7802,7 +7836,8 @@ TEST(nginx_converter, rejects_forged_exact_absolute_redirect_inventory) {
     forged.exact_absolute_redirect.response.span = {};
     expect_rejected(forged, lit_str("invalid exact absolute redirect response span"));
     forged = accepted;
-    forged.exact_absolute_redirect.response.span.end = forged.exact_absolute_redirect.span.end + 1u;
+    forged.exact_absolute_redirect.response.span.end =
+        test::checked_test_sum<u32>(forged.exact_absolute_redirect.span.end, 1u);
     expect_rejected(forged,
                     lit_str("invalid exact absolute redirect response span"),
                     forged.exact_absolute_redirect.response.span);
@@ -8653,7 +8688,8 @@ TEST(nginx_converter, exact_no_content_maximum_ports_fit_existing_source_capacit
     CHECK_EQ(lowered.value().len, 5532u);
     CHECK_LT(lowered.value().len, nginx::RutSource::kCapacity);
     CHECK_EQ(nginx::RutSource::kCapacity, 12887u);
-    CHECK_EQ(nginx::RutSource::kCapacity - lowered.value().len, 7355u);
+    CHECK_EQ(test::checked_test_difference<u32>(nginx::RutSource::kCapacity, lowered.value().len),
+             7355u);
     const auto lexed = lex(lowered.value().view());
     REQUIRE(lexed);
     auto ast = parse_file(lexed.value());
@@ -8669,7 +8705,8 @@ TEST(nginx_converter, bounded_exact_no_content_maximum_paths_fit_existing_source
     paths[1][0] = '/';
     for (u32 i = 1; i < nginx::kMaxExactLocalReturnPathLen; i++) {
         paths[0][i] = 'a';
-        paths[1][i] = i + 1u == nginx::kMaxExactLocalReturnPathLen ? '/' : 'b';
+        paths[1][i] =
+            test::checked_test_sum<u32>(i, 1u) == nginx::kMaxExactLocalReturnPathLen ? '/' : 'b';
     }
     const u32 expected_lengths[] = {5587u, 5587u};
     const u32 expected_headroom[] = {7300u, 7300u};
@@ -8693,7 +8730,9 @@ TEST(nginx_converter, bounded_exact_no_content_maximum_paths_fit_existing_source
         REQUIRE(lowered);
         CHECK_EQ(lowered.value().len, expected_lengths[vector]);
         CHECK_LT(lowered.value().len, nginx::RutSource::kCapacity);
-        CHECK_EQ(nginx::RutSource::kCapacity - lowered.value().len, expected_headroom[vector]);
+        CHECK_EQ(
+            test::checked_test_difference<u32>(nginx::RutSource::kCapacity, lowered.value().len),
+            expected_headroom[vector]);
         CHECK(strstr(lowered.value().data, expected_selectors[vector]) != nullptr);
         const auto lexed = lex(lowered.value().view());
         REQUIRE(lexed);
@@ -8717,7 +8756,8 @@ TEST(nginx_converter, exact_redirect_maximum_ports_fit_bounded_source_capacity) 
     const auto lowered = nginx::lower_to_rut(parsed.value());
     REQUIRE(lowered);
     CHECK_EQ(lowered.value().len, 5901u);
-    CHECK_EQ(nginx::RutSource::kCapacity - lowered.value().len, 6986u);
+    CHECK_EQ(test::checked_test_difference<u32>(nginx::RutSource::kCapacity, lowered.value().len),
+             6986u);
     CHECK_EQ(lowered.value().data[lowered.value().len], '\0');
     CHECK_LT(lowered.value().len, nginx::RutSource::kCapacity);
     const auto lexed = lex(lowered.value().view());
@@ -8733,7 +8773,7 @@ TEST(nginx_converter, exact_302_redirect_maximum_ports_fit_bounded_source_capaci
     const auto lowered = nginx::lower_to_rut(parsed.value());
     REQUIRE(lowered);
     CHECK_EQ(lowered.value().len, 5877u);
-    CHECK_EQ(lowered.value().len + 1u, 5878u);
+    CHECK_EQ(test::checked_test_sum<u32>(lowered.value().len, 1u), 5878u);
     CHECK_LT(lowered.value().len, nginx::RutSource::kCapacity);
     CHECK_EQ(nginx::RutSource::kCapacity, 12887u);
     const auto lexed = lex(lowered.value().view());
@@ -8900,13 +8940,13 @@ TEST(nginx_converter, emitted_no_content_source_reaches_independent_owned_runtim
             "server { listen 8080; location = /static { return 204; } "
             "location / { proxy_pass http://127.0.0.1:9000; } }";
         nginx_begin = reinterpret_cast<uintptr_t>(nginx_source);
-        nginx_end = nginx_begin + sizeof(nginx_source);
+        nginx_end = test::checked_test_sum<uintptr_t>(nginx_begin, sizeof(nginx_source));
         auto parsed = nginx::parse({nginx_source, sizeof(nginx_source) - 1u});
         REQUIRE(parsed);
         auto lowered = nginx::lower_to_rut(parsed.value());
         REQUIRE(lowered);
         rut_begin = reinterpret_cast<uintptr_t>(lowered.value().data);
-        rut_end = rut_begin + lowered.value().len;
+        rut_end = test::checked_test_sum<uintptr_t>(rut_begin, lowered.value().len);
         memset(nginx_source, 'x', sizeof(nginx_source) - 1u);
 
         auto lexed = lex(lowered.value().view());
@@ -8981,8 +9021,8 @@ TEST(nginx_converter, emitted_no_content_source_reaches_independent_owned_runtim
         size_t root_route_pos = 0;
         while ((root_route_pos = printed_text.find("  route: /\n", root_route_pos)) !=
                std::string::npos) {
-            root_route_count++;
-            root_route_pos++;
+            test::add_test_count(root_route_count);
+            test::add_test_count(root_route_pos);
         }
         CHECK_EQ(root_route_count, 3u);
         REQUIRE(populate_route_config(*populated, rir.module));
@@ -9076,14 +9116,14 @@ TEST(nginx_converter, emitted_no_content_paths_are_owned_with_normalized_selecti
         {
             std::string nginx_source = original;
             nginx_begin = reinterpret_cast<uintptr_t>(nginx_source.data());
-            nginx_end = nginx_begin + nginx_source.size();
+            nginx_end = test::checked_test_sum<uintptr_t>(nginx_begin, nginx_source.size());
             const auto parsed =
                 nginx::parse({nginx_source.data(), static_cast<u32>(nginx_source.size())});
             REQUIRE(parsed);
             auto lowered = nginx::lower_to_rut(parsed.value());
             REQUIRE(lowered);
             rut_begin = reinterpret_cast<uintptr_t>(lowered.value().data);
-            rut_end = rut_begin + sizeof(lowered.value().data);
+            rut_end = test::checked_test_sum<uintptr_t>(rut_begin, sizeof(lowered.value()).data);
             const std::string expected_route =
                 "route exact slash_normalized GET \"" + expected_path + "\"";
             CHECK(strstr(lowered.value().data, expected_route.c_str()) != nullptr);
@@ -9552,13 +9592,14 @@ TEST(nginx_converter, emitted_multiple_space_body_reaches_independent_owned_runt
             "server { listen 8080; location = /static { return 200 \"hello  world\"; } "
             "location / { proxy_pass http://127.0.0.1:9000; } }";
         nginx_source_begin = reinterpret_cast<uintptr_t>(nginx_source);
-        nginx_source_end = nginx_source_begin + sizeof(nginx_source);
+        nginx_source_end =
+            test::checked_test_sum<uintptr_t>(nginx_source_begin, sizeof(nginx_source));
         auto parsed = nginx::parse({nginx_source, sizeof(nginx_source) - 1u});
         REQUIRE(parsed);
         auto lowered = nginx::lower_to_rut(parsed.value());
         REQUIRE(lowered);
         rut_source_begin = reinterpret_cast<uintptr_t>(lowered.value().data);
-        rut_source_end = rut_source_begin + lowered.value().len;
+        rut_source_end = test::checked_test_sum<size_t>(rut_source_begin, lowered.value().len);
         CHECK(strstr(lowered.value().data, "body: b\"hello  world\"") != nullptr);
         memset(nginx_source, 'x', sizeof(nginx_source) - 1u);
 
@@ -9997,7 +10038,7 @@ TEST(nginx_converter, emitted_exact_redirect_reaches_owned_runtime_config) {
     REQUIRE_EQ(populated->response_policy_count, 2u);
     static constexpr Str kHiddenHeaders[] = {lit_str("Date"), lit_str("Server"), lit_str("X-Pad")};
     for (u32 i = 0; i < populated->response_policy_count; i++) {
-        REQUIRE(populated->response_policy_id_is_valid(static_cast<u16>(i + 1u)));
+        REQUIRE(populated->response_policy_id_is_valid(test::checked_test_sum<u16>(i, 1u)));
         const auto& policy = populated->response_policies[i];
         CHECK(policy.server.eq(lit_str("nginx/1.29.7")));
         CHECK(str_is_in_owned_pool(policy.server,
@@ -10015,9 +10056,10 @@ TEST(nginx_converter, emitted_exact_redirect_reaches_owned_runtime_config) {
     REQUIRE_EQ(populated->failure_policy_count, 3u);
     for (u32 i = 0; i < populated->failure_policy_count; i++) {
         if (i == 2)
-            REQUIRE(populated->timeout_failure_policy_id_is_valid(static_cast<u16>(i + 1u)));
+            REQUIRE(
+                populated->timeout_failure_policy_id_is_valid(test::checked_test_sum<u16>(i, 1u)));
         else
-            REQUIRE(populated->failure_policy_id_is_valid(static_cast<u16>(i + 1u)));
+            REQUIRE(populated->failure_policy_id_is_valid(test::checked_test_sum<u16>(i, 1u)));
         const auto& policy = populated->failure_policies[i];
         const bool timeout = i == 2;
         CHECK_EQ(policy.status_code, timeout ? 504u : 502u);
@@ -10316,7 +10358,7 @@ TEST(nginx_converter, emitted_source_reaches_rir_with_source_metadata) {
     const u8 expected_route_methods[] = {
         static_cast<u8>(TokenType::KwHead), static_cast<u8>(TokenType::KwGet), 0};
     for (u32 i = 0; i < 3; i++) {
-        const auto& route = ast_owned->items[6 + i].route;
+        const auto& route = ast_owned->items[test::checked_test_sum<u32>(6, i)].route;
         CHECK(route.path.eq(lit_str("/")));
         CHECK_EQ(route.method_is_any, i == 2);
         if (i != 2) CHECK_EQ(route.method, expected_route_methods[i]);
@@ -10587,7 +10629,7 @@ TEST(nginx_converter, emitted_source_reaches_rir_with_source_metadata) {
             for (u32 ii = 0; ii < block.inst_count; ii++) {
                 const auto& instruction = block.insts[ii];
                 if (instruction.op != rir::Opcode::RetForwardBundle) continue;
-                ret_count++;
+                test::add_test_count(ret_count);
                 REQUIRE_EQ(instruction.operand_count, 3u);
                 i32 upstream_id = -1;
                 i32 request_policy_id = -1;
@@ -11061,7 +11103,7 @@ static void check_query_replacement_reaches_owned_runtime_config(rut::test::Test
         auto lowered = nginx::lower_to_rut(parsed.value());
         REQUIRE(lowered);
         generated_begin = reinterpret_cast<uintptr_t>(lowered.value().data);
-        generated_end = generated_begin + lowered.value().len;
+        generated_end = test::checked_test_sum<uintptr_t>(generated_begin, lowered.value().len);
         memset(nginx_source, 'x', static_cast<u32>(nginx_source_len));
 
         auto lexed = lex(lowered.value().view());
@@ -11141,11 +11183,12 @@ static void check_query_replacement_reaches_owned_runtime_config(rut::test::Test
         CHECK(rir.module.target_transforms[0].replace_prefix.eq(expected_replacement));
         rir_strip_begin =
             reinterpret_cast<uintptr_t>(rir.module.target_transforms[0].strip_prefix.ptr);
-        rir_strip_end = rir_strip_begin + rir.module.target_transforms[0].strip_prefix.len.value();
+        rir_strip_end = test::checked_test_sum<size_t>(
+            rir_strip_begin, rir.module.target_transforms[0].strip_prefix.len.value());
         rir_replace_begin =
             reinterpret_cast<uintptr_t>(rir.module.target_transforms[0].replace_prefix.ptr);
-        rir_replace_end =
-            rir_replace_begin + rir.module.target_transforms[0].replace_prefix.len.value();
+        rir_replace_end = test::checked_test_sum<size_t>(
+            rir_replace_begin, rir.module.target_transforms[0].replace_prefix.len.value());
         REQUIRE_EQ(rir.module.response_policy_count, 1u);
         REQUIRE_EQ(rir.module.failure_policy_count, 1u);
         REQUIRE_EQ(rir.module.policy_bundle_count, 1u);
@@ -11369,7 +11412,7 @@ TEST(nginx_converter_issue252,
             const AstRouteDecl& route = ast_owned->items[item].route;
             if (route.method != static_cast<u8>(TokenType::KwGet) || route.method_is_any) continue;
             get_ast = &route;
-            get_ast_count++;
+            test::add_test_count(get_ast_count);
         }
         REQUIRE_EQ(get_ast_count, 1u);
         REQUIRE(get_ast != nullptr);
@@ -11387,7 +11430,7 @@ TEST(nginx_converter_issue252,
         for (u32 route_index = 0u; route_index < hir_owned->routes.len; route_index++) {
             if (hir_owned->routes[route_index].method != kRouteMethodGet) continue;
             get_hir = &hir_owned->routes[route_index];
-            get_hir_count++;
+            test::add_test_count(get_hir_count);
         }
         REQUIRE_EQ(get_hir_count, 1u);
         REQUIRE(get_hir != nullptr);
@@ -11422,7 +11465,7 @@ TEST(nginx_converter_issue252,
         for (u32 function = 0u; function < mir_owned->functions.len; function++) {
             if (mir_owned->functions[function].method != kRouteMethodGet) continue;
             get_mir = &mir_owned->functions[function];
-            get_mir_count++;
+            test::add_test_count(get_mir_count);
         }
         REQUIRE_EQ(get_mir_count, 1u);
         REQUIRE(get_mir != nullptr);
@@ -11447,7 +11490,7 @@ TEST(nginx_converter_issue252,
         for (u32 function = 0u; function < rir.module.func_count; function++) {
             if (rir.module.functions[function].http_method != kRouteMethodGet) continue;
             get_function = &rir.module.functions[function];
-            get_function_count++;
+            test::add_test_count(get_function_count);
         }
         REQUIRE_EQ(get_function_count, 1u);
         REQUIRE(get_function != nullptr);
@@ -11456,9 +11499,9 @@ TEST(nginx_converter_issue252,
         i32 branch_policy[2] = {-1, -1};
         i32 branch_bundle[2] = {-1, -1};
         for (u32 branch = 0; branch < 2u; branch++) {
-            const auto& block = get_function->blocks[branch + 1u];
+            const auto& block = get_function->blocks[test::checked_test_sum<u32>(branch, 1u)];
             REQUIRE_EQ(block.insts[block.inst_count - 1u].op, rir::Opcode::RetForwardBundle);
-            const auto& ret = block.insts[block.inst_count - 1u];
+            const auto& ret = block.insts[test::checked_test_difference<u32>(block.inst_count, 1u)];
             REQUIRE_EQ(ret.operand_count, 3u);
             REQUIRE(find_const_i32(*get_function, ret.operand(1), branch_policy[branch]));
             REQUIRE(find_const_i32(*get_function, ret.operand(2), branch_bundle[branch]));
@@ -11469,7 +11512,8 @@ TEST(nginx_converter_issue252,
         CHECK_EQ(branch_bundle[0], branch_bundle[1]);
         REQUIRE_GT(branch_bundle[0], 0);
         REQUIRE_LE(static_cast<u32>(branch_bundle[0]), rir.module.policy_bundle_count);
-        const auto& bundle = rir.module.policy_bundles[branch_bundle[0] - 1];
+        const auto& bundle =
+            rir.module.policy_bundles[test::checked_test_difference<int>(branch_bundle[0], 1)];
         CHECK_EQ(bundle.response_read_timeout_seconds, 60u);
         CHECK_EQ(bundle.response_buffering, ForwardResponseBufferingMode::CompleteContentLength);
 
@@ -11477,7 +11521,8 @@ TEST(nginx_converter_issue252,
         REQUIRE(populate_route_config(*populated, rir.module));
         REQUIRE_GT(branch_bundle[0], 0);
         REQUIRE_LE(static_cast<u32>(branch_bundle[0]), populated->policy_bundle_count);
-        const auto& populated_bundle = populated->policy_bundles[branch_bundle[0] - 1u];
+        const auto& populated_bundle =
+            populated->policy_bundles[test::checked_test_difference<u32>(branch_bundle[0], 1u)];
         CHECK_EQ(populated_bundle.response_read_timeout_seconds, 60u);
         CHECK_EQ(populated_bundle.response_buffering,
                  ForwardResponseBufferingMode::CompleteContentLength);
@@ -11593,7 +11638,7 @@ TEST(nginx_converter_issue468,
     i32 branch_policies[2] = {-1, -1};
     i32 branch_bundles[2] = {-1, -1};
     for (u32 branch = 0; branch < 2u; ++branch) {
-        const auto& block = function.blocks[branch + 1u];
+        const auto& block = function.blocks[test::checked_test_sum<u32>(branch, 1u)];
         REQUIRE_EQ(block.inst_count, 4u);
         const auto& forward = block.insts[3];
         REQUIRE_EQ(forward.op, rir::Opcode::RetForwardBundle);
@@ -11853,7 +11898,8 @@ TEST(nginx_converter, rejects_forged_non_root_proxy_uri_before_reading_untrusted
     expect_rejected(forged, lit_str("invalid proxy location spans"));
 
     forged = accepted;
-    forged.location.proxy_pass.uri_span.start = forged.location.proxy_pass.span.start - 1u;
+    forged.location.proxy_pass.uri_span.start =
+        test::checked_test_difference<u32>(forged.location.proxy_pass.span.start, 1u);
     expect_rejected(forged, lit_str("invalid proxy location spans"));
 
     forged = accepted;
@@ -11951,7 +11997,8 @@ TEST(nginx_converter, lowers_static_query_proxy_uri_to_exact_guarded_ordinary_ru
     static constexpr char kQueryReplacement[] = "            replace_prefix: \"/v1/?fixed=1\"\n";
     const size_t replacement_offset = expected.find(kSlashReplacement);
     REQUIRE_NE(replacement_offset, std::string::npos);
-    CHECK_EQ(expected.find(kSlashReplacement, replacement_offset + 1u), std::string::npos);
+    CHECK_EQ(expected.find(kSlashReplacement, test::checked_test_sum<u32>(replacement_offset, 1u)),
+             std::string::npos);
     expected.replace(replacement_offset, sizeof(kSlashReplacement) - 1u, kQueryReplacement);
     CHECK_EQ(expected, canonical);
     CHECK_EQ(canonical_lowered.value().len, slash_lowered.value().len + sizeof("v1/?fixed=1") - 1u);
@@ -12120,10 +12167,13 @@ TEST(nginx_converter, issue360_lowers_terminal_empty_query_to_exact_ordinary_rut
     static constexpr char kEmptyQueryReplacement[] = "            replace_prefix: \"/v1/?\"\n";
     const size_t replacement_offset = expected.find(kPathOnlyReplacement);
     REQUIRE_NE(replacement_offset, std::string::npos);
-    CHECK_EQ(expected.find(kPathOnlyReplacement, replacement_offset + 1u), std::string::npos);
+    CHECK_EQ(
+        expected.find(kPathOnlyReplacement, test::checked_test_sum<u32>(replacement_offset, 1u)),
+        std::string::npos);
     expected.replace(replacement_offset, sizeof(kPathOnlyReplacement) - 1u, kEmptyQueryReplacement);
     CHECK_EQ(expected, canonical);
-    CHECK_EQ(canonical_lowered.value().len, path_only_lowered.value().len + 1u);
+    CHECK_EQ(canonical_lowered.value().len,
+             test::checked_test_sum<u32>(path_only_lowered.value().len, 1u));
     CHECK_EQ(canonical_lowered.value().len, 3306u);
     CHECK_EQ(test::checked_test_difference<u32>(nginx::RutSource::kCapacity - 1u,
                                                 canonical_lowered.value().len),
@@ -12285,7 +12335,7 @@ TEST(nginx_converter, validates_generic_proxy_location_before_dynamic_reads_and_
                     accepted.location.proxy_pass.uri_span);
 
     forged = accepted;
-    forged.location.span.end = forged.span.end + 1u;
+    forged.location.span.end = test::checked_test_sum<u32>(forged.span.end, 1u);
     expect_rejected(forged, lit_str("invalid proxy location spans"), forged.location.span);
 
     forged = accepted;
@@ -12293,7 +12343,8 @@ TEST(nginx_converter, validates_generic_proxy_location_before_dynamic_reads_and_
     expect_rejected(forged, lit_str("invalid proxy location spans"), forged.location.path_span);
 
     forged = accepted;
-    forged.location.path_span.start = forged.location.span.start - 1u;
+    forged.location.path_span.start =
+        test::checked_test_difference<u32>(forged.location.span.start, 1u);
     expect_rejected(forged, lit_str("invalid proxy location spans"), forged.location.path_span);
 
     forged = accepted;
@@ -12303,12 +12354,14 @@ TEST(nginx_converter, validates_generic_proxy_location_before_dynamic_reads_and_
         forged, lit_str("invalid proxy location spans"), forged.location.proxy_pass.span);
 
     forged = accepted;
-    forged.location.proxy_pass.span.start = forged.location.span.start - 1u;
+    forged.location.proxy_pass.span.start =
+        test::checked_test_difference<u32>(forged.location.span.start, 1u);
     expect_rejected(
         forged, lit_str("invalid proxy location spans"), forged.location.proxy_pass.span);
 
     forged = accepted;
-    forged.location.proxy_pass.uri_span.start = forged.location.proxy_pass.span.start - 1u;
+    forged.location.proxy_pass.uri_span.start =
+        test::checked_test_difference<u32>(forged.location.proxy_pass.span.start, 1u);
     expect_rejected(
         forged, lit_str("invalid proxy location spans"), forged.location.proxy_pass.uri_span);
 
@@ -12457,8 +12510,8 @@ TEST(nginx_converter, lowers_clean_non_root_proxy_uri_to_full_byte_stable_source
     REQUIRE(v1_marker != nullptr);
     const char* slash_replacement = slash_marker + sizeof(kMarker) - 1u;
     const char* v1_replacement = v1_marker + sizeof(kMarker) - 1u;
-    const u32 prefix_len = static_cast<u32>(slash_replacement - slash_lowered.value().data);
-    CHECK_EQ(prefix_len, static_cast<u32>(v1_replacement - formatted_lowered.value().data));
+    const u32 prefix_len = fixture_source_offset(slash_lowered.value().data, slash_replacement);
+    CHECK_EQ(prefix_len, fixture_source_offset(formatted_lowered.value().data, v1_replacement));
     CHECK((Str{formatted_lowered.value().data, prefix_len}.eq(
         {slash_lowered.value().data, prefix_len})));
     CHECK((Str{v1_replacement, 4}.eq(lit_str("/v1/"))));
@@ -12466,7 +12519,7 @@ TEST(nginx_converter, lowers_clean_non_root_proxy_uri_to_full_byte_stable_source
     const char* slash_suffix = slash_replacement + 1;
     const char* v1_suffix = v1_replacement + 4;
     const u32 slash_suffix_len =
-        static_cast<u32>(slash_lowered.value().data + slash_lowered.value().len - slash_suffix);
+        fixture_source_offset(slash_suffix, slash_lowered.value().data + slash_lowered.value().len);
     const u32 v1_suffix_len = static_cast<u32>(formatted_lowered.value().data +
                                                formatted_lowered.value().len - v1_suffix);
     REQUIRE_EQ(v1_suffix_len, slash_suffix_len);
@@ -13174,8 +13227,7 @@ TEST(nginx_parser, issue348_combines_exact_loopback_no_content_and_root_proxy_wi
     CHECK_EQ(maximum.value().listen.ipv4_host, 0x7f000001u);
     CHECK_EQ(maximum.value().listen.value.ptr,
              maximum_source + maximum.value().listen.value_span.start);
-    CHECK_EQ(maximum.value().listen.value_span.end - maximum.value().listen.value_span.start,
-             strlen("127.0.0.1:65535"));
+    CHECK_EQ(fixture_span_length(maximum.value().listen.value_span), strlen("127.0.0.1:65535"));
     check_maximum_span(maximum.value().listen.value_span, maximum_endpoint, maximum_listen_end);
     check_maximum_span(maximum.value().listen.span, maximum_listen, maximum_listen_end + 1u);
     CHECK(maximum.value().location.path.eq(lit_str("/")));
@@ -13196,8 +13248,7 @@ TEST(nginx_parser, issue348_combines_exact_loopback_no_content_and_root_proxy_wi
              nginx::kMaxExactLocalReturnPathLen);
     CHECK_EQ(maximum.value().exact_no_content_return.path.ptr,
              maximum_source + maximum.value().exact_no_content_return.path_span.start);
-    CHECK_EQ(maximum.value().exact_no_content_return.path_span.end -
-                 maximum.value().exact_no_content_return.path_span.start,
+    CHECK_EQ(fixture_span_length(maximum.value().exact_no_content_return.path_span),
              nginx::kMaxExactLocalReturnPathLen);
     check_maximum_span(maximum.value().exact_no_content_return.path_span,
                        maximum_exact_path,
@@ -13205,9 +13256,7 @@ TEST(nginx_parser, issue348_combines_exact_loopback_no_content_and_root_proxy_wi
     check_maximum_span(
         maximum.value().exact_no_content_return.span, maximum_exact, maximum_exact_end + 1u);
     CHECK_EQ(maximum.value().exact_no_content_return.response.status, 204u);
-    CHECK_EQ(maximum.value().exact_no_content_return.response.status_span.end -
-                 maximum.value().exact_no_content_return.response.status_span.start,
-             3u);
+    CHECK_EQ(fixture_span_length(maximum.value().exact_no_content_return.response.status_span), 3u);
     check_maximum_span(maximum.value().exact_no_content_return.response.span,
                        maximum_return,
                        maximum_return_end + 1u);
@@ -13593,7 +13642,7 @@ TEST(nginx_parser,
     REQUIRE(maximum_proxy_end != nullptr);
     REQUIRE(maximum_root_end != nullptr);
     const auto maximum_offset = [&](const char* pointer) {
-        return static_cast<u32>(pointer - maximum_source.data());
+        return fixture_source_offset(maximum_source.data(), pointer);
     };
     const auto check_maximum_span = [&](Span span, const char* start, const char* end) {
         CHECK_EQ(span.start, maximum_offset(start));
@@ -14189,10 +14238,13 @@ TEST(nginx_parser,
     check_wildcard_at_length({kRepresentativeWildcard302, sizeof(kRepresentativeWildcard302) - 1u},
                              5869u,
                              representative_wildcard_302);
-    const u32 representative_exact_302 = representative_wildcard_302 + kExactListenerDelta;
+    const u32 representative_exact_302 =
+        test::checked_test_sum<u32>(representative_wildcard_302, kExactListenerDelta);
     CHECK_EQ(representative_exact_302, 5878u);
     CHECK_LT(representative_exact_302, nginx::RutSource::kCapacity);
-    CHECK_EQ(nginx::RutSource::kCapacity - representative_exact_302, 7009u);
+    CHECK_EQ(
+        test::checked_test_difference<u32>(nginx::RutSource::kCapacity, representative_exact_302),
+        7009u);
     check_exact_redirect({kRepresentativeExact302, sizeof(kRepresentativeExact302) - 1u},
                          302u,
                          8080u,
@@ -14210,10 +14262,12 @@ TEST(nginx_parser,
     u32 maximum_wildcard_302 = 0u;
     check_wildcard_at_length(
         {kMaximumWildcard302, sizeof(kMaximumWildcard302) - 1u}, 5877u, maximum_wildcard_302);
-    const u32 maximum_exact_302 = maximum_wildcard_302 + kExactListenerDelta;
+    const u32 maximum_exact_302 =
+        test::checked_test_sum<u32>(maximum_wildcard_302, kExactListenerDelta);
     CHECK_EQ(maximum_exact_302, 5886u);
     CHECK_LT(maximum_exact_302, nginx::RutSource::kCapacity);
-    CHECK_EQ(nginx::RutSource::kCapacity - maximum_exact_302, 7001u);
+    CHECK_EQ(test::checked_test_difference<u32>(nginx::RutSource::kCapacity, maximum_exact_302),
+             7001u);
     check_exact_redirect({kMaximumExact302, sizeof(kMaximumExact302) - 1u},
                          302u,
                          65535u,
@@ -14231,10 +14285,13 @@ TEST(nginx_parser,
     check_wildcard_at_length({kRepresentativeWildcard301, sizeof(kRepresentativeWildcard301) - 1u},
                              5893u,
                              representative_wildcard_301);
-    const u32 representative_exact_301 = representative_wildcard_301 + kExactListenerDelta;
+    const u32 representative_exact_301 =
+        test::checked_test_sum<u32>(representative_wildcard_301, kExactListenerDelta);
     CHECK_EQ(representative_exact_301, 5902u);
     CHECK_LT(representative_exact_301, nginx::RutSource::kCapacity);
-    CHECK_EQ(nginx::RutSource::kCapacity - representative_exact_301, 6985u);
+    CHECK_EQ(
+        test::checked_test_difference<u32>(nginx::RutSource::kCapacity, representative_exact_301),
+        6985u);
     check_exact_redirect({kRepresentativeExact301, sizeof(kRepresentativeExact301) - 1u},
                          301u,
                          8080u,
@@ -14252,7 +14309,8 @@ TEST(nginx_parser,
     u32 maximum_wildcard_301 = 0u;
     check_wildcard_at_length(
         {kMaximumWildcard301, sizeof(kMaximumWildcard301) - 1u}, 5901u, maximum_wildcard_301);
-    const u32 maximum_exact_301 = maximum_wildcard_301 + kExactListenerDelta;
+    const u32 maximum_exact_301 =
+        test::checked_test_sum<u32>(maximum_wildcard_301, kExactListenerDelta);
     CHECK_EQ(maximum_exact_301, 5910u);
     CHECK_EQ(maximum_exact_301, 5910u);
     CHECK_LT(maximum_exact_301, nginx::RutSource::kCapacity);
@@ -14557,7 +14615,7 @@ TEST(nginx_parser,
                            forged.location.path_span);
         forged = server;
         REQUIRE(forged.location.proxy_pass.uri.try_set_len(
-            forged.location.proxy_pass.uri.len.value() + 1));
+            test::checked_test_sum<u32>(forged.location.proxy_pass.uri.len.value(), 1u)));
         CHECK_NE(forged.location.proxy_pass.uri.len.value(), proxy.uri.len.value());
         expect_unsupported(
             forged, lit_str("invalid proxy location spans"), forged.location.proxy_pass.uri_span);
@@ -14748,7 +14806,8 @@ TEST(nginx_parser,
     REQUIRE(extra_path != nullptr);
     CHECK_EQ(extra_action.error().span.start, fixture_source_offset(kExtraAction, extra_path));
     CHECK_EQ(extra_action.error().span.end,
-             static_cast<u32>(extra_path - kExtraAction + strlen("/service/")));
+             test::checked_test_sum<u32>(fixture_source_offset(kExtraAction, extra_path),
+                                         strlen("/service/")));
 
     static constexpr u32 kWildcardListenPrefixLen = sizeof("listen :") - 1u;
     static constexpr u32 kExactListenPrefixLen = sizeof("listen 127.0.0.1:") - 1u;
@@ -14815,7 +14874,8 @@ TEST(nginx_parser,
     check_wildcard({kRepresentativeWildcard, sizeof(kRepresentativeWildcard) - 1u},
                    3318u,
                    representative_wildcard);
-    const u32 representative_exact = representative_wildcard + kExactListenerDelta;
+    const u32 representative_exact =
+        test::checked_test_sum<u32>(representative_wildcard, kExactListenerDelta);
     CHECK_EQ(representative_exact, 3327u);
     CHECK_LT(representative_exact, nginx::RutSource::kCapacity);
     check_exact({kRepresentativeExact, sizeof(kRepresentativeExact) - 1u},
@@ -14857,10 +14917,10 @@ TEST(nginx_parser,
     check_wildcard({maximum_wildcard_source, static_cast<u32>(maximum_wildcard_source_len)},
                    3542u,
                    maximum_wildcard);
-    const u32 maximum_exact = maximum_wildcard + kExactListenerDelta;
+    const u32 maximum_exact = test::checked_test_sum<u32>(maximum_wildcard, kExactListenerDelta);
     CHECK_EQ(maximum_exact, 3551u);
     CHECK_LT(maximum_exact, nginx::RutSource::kCapacity);
-    CHECK_EQ(nginx::RutSource::kCapacity - maximum_exact, 9336u);
+    CHECK_EQ(test::checked_test_difference<u32>(nginx::RutSource::kCapacity, maximum_exact), 9336u);
     check_exact({maximum_exact_source, static_cast<u32>(maximum_exact_source_len)},
                 65535u,
                 nginx::kMaxProxyLocationPathLen,
@@ -15458,10 +15518,13 @@ TEST(nginx_parser,
     check_wildcard({kRepresentativeWildcard, sizeof(kRepresentativeWildcard) - 1u},
                    3305u,
                    representative_wildcard);
-    const u32 representative_exact_projection = representative_wildcard + kExactListenerDelta;
+    const u32 representative_exact_projection =
+        test::checked_test_sum<u32>(representative_wildcard, kExactListenerDelta);
     CHECK_EQ(representative_exact_projection, 3314u);
     CHECK_LT(representative_exact_projection, nginx::RutSource::kCapacity);
-    CHECK_EQ(nginx::RutSource::kCapacity - representative_exact_projection, 9573u);
+    CHECK_EQ(test::checked_test_difference<u32>(nginx::RutSource::kCapacity,
+                                                representative_exact_projection),
+             9573u);
     check_exact({kRepresentativeExact, sizeof(kRepresentativeExact) - 1u},
                 8080u,
                 0x7f000001u,
@@ -15476,10 +15539,13 @@ TEST(nginx_parser,
         "http://255.255.255.255:65535/v1/; } }";
     u32 maximum_wildcard = 0u;
     check_wildcard({kMaximumWildcard, sizeof(kMaximumWildcard) - 1u}, 3313u, maximum_wildcard);
-    const u32 maximum_exact_projection = maximum_wildcard + kExactListenerDelta;
+    const u32 maximum_exact_projection =
+        test::checked_test_sum<u32>(maximum_wildcard, kExactListenerDelta);
     CHECK_EQ(maximum_exact_projection, 3322u);
     CHECK_LT(maximum_exact_projection, nginx::RutSource::kCapacity);
-    CHECK_EQ(nginx::RutSource::kCapacity - maximum_exact_projection, 9565u);
+    CHECK_EQ(
+        test::checked_test_difference<u32>(nginx::RutSource::kCapacity, maximum_exact_projection),
+        9565u);
     check_exact({kMaximumExact, sizeof(kMaximumExact) - 1u}, 65535u, 0xffffffffu, 65535u, 3322u);
 
     // A coherent wildcard counterpart isolates the scalar port-zero contract; the exact listener
@@ -15577,7 +15643,7 @@ TEST(nginx_converter,
         check_span(proxy.span, proxy_start, proxy_semicolon + 1u);
         CHECK_EQ(listener.span.line, listen_line);
         CHECK_EQ(location.span.line, location_line);
-        CHECK_EQ(proxy.span.line, location_line + 1u);
+        CHECK_EQ(proxy.span.line, test::checked_test_sum<u32>(location_line, 1u));
 
         REQUIRE(listener.address == ListenerAddress::IPv4Exact);
         REQUIRE_EQ(listener.ipv4_host, 0x7f000001u);
@@ -15883,7 +15949,8 @@ TEST(nginx_converter, issue355_exact_loopback_api_no_uri_has_canonical_no_transf
     REQUIRE(maximum);
     CHECK_EQ(maximum.value().len, 3221u);
     CHECK_LT(maximum.value().len, nginx::RutSource::kCapacity);
-    CHECK_EQ(nginx::RutSource::kCapacity - maximum.value().len, 9666u);
+    CHECK_EQ(test::checked_test_difference<u32>(nginx::RutSource::kCapacity, maximum.value().len),
+             9666u);
     CHECK_EQ(
         count_text(std::string(maximum.value().data, maximum.value().len), "target_transform:"),
         0u);
@@ -15941,8 +16008,10 @@ TEST(nginx_converter, issue355_exact_loopback_api_no_uri_has_canonical_no_transf
             return false;
         const size_t end =
             source.find(end_marker, test::checked_test_sum<size_t>(begin, strlen(begin_marker)));
-        return end != std::string::npos && strlen(expected_region) == end - begin &&
-               source.compare(begin, end - begin, expected_region) == 0;
+        return end != std::string::npos &&
+               strlen(expected_region) == test::checked_test_difference<size_t>(end, begin) &&
+               source.compare(
+                   begin, test::checked_test_difference<size_t>(end, begin), expected_region) == 0;
     };
     const auto request_policy_is_canonical = [&](const std::string& source) {
         static constexpr char kExpected[] =
@@ -16284,7 +16353,8 @@ TEST(nginx_converter,
         REQUIRE_EQ(source.rfind(listener, 0u), 0u);
         CHECK_EQ(count(source, listener), 1u);
         CHECK_EQ(count(source, upstream), 1u);
-        const std::string route = path.substr(0u, path.size() - 1u);
+        const std::string route =
+            path.substr(0u, test::checked_test_difference<size_t>(path.size(), 1u));
         CHECK_EQ(count(source, "route \"" + route + "\" {\n"), 1u);
         CHECK_EQ(count(source, "req.pathOnly == \"" + route + "\""), 1u);
         CHECK_EQ(count(source, "target_path: \"" + path + "\""), 1u);
@@ -16361,7 +16431,7 @@ TEST(nginx_converter,
     // route-key occurrences and the one redirect-target occurrence changed.  This pins every
     // policy and control-flow byte while keeping the dynamic path evidence explicit.
     std::string api_as_p63 = api;
-    const std::string route = p63.substr(0u, p63.size() - 1u);
+    const std::string route = p63.substr(0u, test::checked_test_difference<size_t>(p63.size(), 1u));
     const auto replace_exactly_once =
         [&](std::string& value, const std::string& from, const std::string& to) {
             const size_t offset = from.empty() ? std::string::npos : value.find(from);
@@ -16395,12 +16465,14 @@ TEST(nginx_converter,
         const size_t candidate_end = candidate.find(end_marker, candidate_begin);
         const size_t canonical_end = canonical.find(end_marker, canonical_begin);
         return candidate_end != std::string::npos && canonical_end != std::string::npos &&
-               candidate_end - candidate_begin == canonical_end - canonical_begin &&
-               candidate.compare(candidate_begin,
-                                 candidate_end - candidate_begin,
-                                 canonical,
-                                 canonical_begin,
-                                 canonical_end - canonical_begin) == 0;
+               test::checked_test_difference<size_t>(candidate_end, candidate_begin) ==
+                   test::checked_test_difference<size_t>(canonical_end, canonical_begin) &&
+               candidate.compare(
+                   candidate_begin,
+                   test::checked_test_difference<size_t>(candidate_end, candidate_begin),
+                   canonical,
+                   canonical_begin,
+                   test::checked_test_difference<size_t>(canonical_end, canonical_begin)) == 0;
     };
     const auto pre_route_is_canonical = [&](const std::string& candidate) {
         return count(candidate, "pre_route TRACE") == 1u &&
@@ -16536,7 +16608,8 @@ TEST(nginx_converter,
     REQUIRE(maximum);
     REQUIRE_EQ(maximum.value().len, 3395u);
     CHECK_LT(maximum.value().len, nginx::RutSource::kCapacity);
-    CHECK_EQ(nginx::RutSource::kCapacity - maximum.value().len, 9492u);
+    CHECK_EQ(test::checked_test_difference<u32>(nginx::RutSource::kCapacity, maximum.value().len),
+             9492u);
     CHECK_EQ(maximum.value().data[maximum.value().len], '\0');
     validate_shape(std::string(maximum.value().data, maximum.value().len),
                    p63,
@@ -16605,7 +16678,8 @@ TEST(nginx_converter,
     rejected = nginx::lower_to_rut(forged);
     REQUIRE_FALSE(rejected);
     CHECK(rejected.error().detail.eq(lit_str("invalid absent exact no-content return model")));
-    const u32 path_byte = nginx_parsed.value().location.path_span.start + 1u;
+    const u32 path_byte =
+        test::checked_test_sum<u32>(nginx_parsed.value().location.path_span.start, 1u);
     REQUIRE_LT(path_byte, frontend_source.size());
     const char saved_path_byte = frontend_source[path_byte];
     frontend_source[path_byte] = '%';
@@ -16681,8 +16755,8 @@ TEST(nginx_converter,
     REQUIRE(hir->routes[0].control.then_term.kind == HirTerminatorKind::Redirect);
     REQUIRE_NE(hir->routes[0].control.then_term.redirect_policy_id, 0u);
     REQUIRE_LE(hir->routes[0].control.then_term.redirect_policy_id, hir->redirect_policies.len);
-    const auto& hir_redirect =
-        hir->redirect_policies[hir->routes[0].control.then_term.redirect_policy_id - 1u];
+    const auto& hir_redirect = hir->redirect_policies[test::checked_test_difference<u32>(
+        hir->routes[0].control.then_term.redirect_policy_id, 1u)];
     CHECK(hir_redirect.target_path.eq({p63.data(), 63u}));
     const HirTerminator& hir_forward = hir->routes[0].control.else_term;
     REQUIRE(hir_forward.kind == HirTerminatorKind::ForwardUpstream);
@@ -16738,7 +16812,7 @@ TEST(nginx_converter,
             const auto& inst = rir_block.insts[instruction];
             CHECK(inst.op != rir::Opcode::ReqSetTargetTransform);
             if (inst.op == rir::Opcode::RetRedirect) {
-                saw_redirect++;
+                test::add_test_count(saw_redirect);
                 CHECK_EQ(inst.imm.i32_val, 1);
             }
             if (inst.op != rir::Opcode::RetForwardBundle) continue;
@@ -16791,7 +16865,8 @@ TEST(nginx_converter, issue357_wildcard_complete_clean_no_uri_prefix_class_is_ca
     const auto validate_source = [&](const std::string& source,
                                      const Boundary& boundary,
                                      const std::string& canonical) {
-        const std::string route = boundary.path.substr(0u, boundary.path.size() - 1u);
+        const std::string route = boundary.path.substr(
+            0u, test::checked_test_difference<size_t>(boundary.path.size(), 1u));
         const std::string listener = "listen :" + std::string(boundary.listen_port) + "\n";
         const std::string upstream =
             "upstream nginx_upstream at \"" + std::string(boundary.upstream) + "\"\n";
@@ -16942,7 +17017,8 @@ TEST(nginx_converter, issue357_wildcard_complete_clean_no_uri_prefix_class_is_ca
             return value;
         };
     Boundary p63_boundary{p63, "8080", "127.0.0.1:9000", 8080u, 3378u};
-    const std::string p63_route = p63.substr(0u, p63.size() - 1u);
+    const std::string p63_route =
+        p63.substr(0u, test::checked_test_difference<size_t>(p63.size(), 1u));
     std::string alternate_route = p63_route;
     alternate_route.back() = 'q';
     const std::string mutations[] = {
@@ -17117,8 +17193,8 @@ TEST(nginx_converter, issue357_wildcard_complete_clean_no_uri_prefix_class_is_ca
         for (u32 instruction = 0u; instruction < rir_block.inst_count; instruction++) {
             const auto& inst = rir_block.insts[instruction];
             CHECK(inst.op != rir::Opcode::ReqSetTargetTransform);
-            if (inst.op == rir::Opcode::RetRedirect) redirect_count++;
-            if (inst.op == rir::Opcode::RetForwardBundle) forward_count++;
+            if (inst.op == rir::Opcode::RetRedirect) test::add_test_count(redirect_count);
+            if (inst.op == rir::Opcode::RetForwardBundle) test::add_test_count(forward_count);
         }
     }
     CHECK_EQ(redirect_count, 1u);
@@ -17213,7 +17289,9 @@ TEST(nginx_converter,
     CHECK_EQ(maximum_exact.value().len, 3551u);
     CHECK_EQ(maximum_wildcard.value().len, 3542u);
     CHECK_LT(maximum_exact.value().len, nginx::RutSource::kCapacity);
-    CHECK_EQ(nginx::RutSource::kCapacity - maximum_exact.value().len, 9336u);
+    CHECK_EQ(
+        test::checked_test_difference<u32>(nginx::RutSource::kCapacity, maximum_exact.value().len),
+        9336u);
     std::string maximum_expected(maximum_wildcard.value().data, maximum_wildcard.value().len);
     REQUIRE_EQ(maximum_expected.rfind("listen :65535\n", 0u), 0u);
     maximum_expected.replace(0u, strlen("listen :65535"), "listen 127.0.0.1:65535");
@@ -17499,7 +17577,9 @@ TEST(nginx_converter, issue354_exact_loopback_fixed_replacement_has_canonical_or
     CHECK_EQ(maximum_exact.value().len, 3322u);
     CHECK_EQ(maximum_wildcard.value().len, 3313u);
     CHECK_LT(maximum_exact.value().len, nginx::RutSource::kCapacity);
-    CHECK_EQ(nginx::RutSource::kCapacity - maximum_exact.value().len, 9565u);
+    CHECK_EQ(
+        test::checked_test_difference<u32>(nginx::RutSource::kCapacity, maximum_exact.value().len),
+        9565u);
     std::string maximum_expected(maximum_wildcard.value().data, maximum_wildcard.value().len);
     REQUIRE_EQ(maximum_expected.rfind("listen :65535\n", 0u), 0u);
     maximum_expected.replace(0u, strlen("listen :65535"), "listen 127.0.0.1:65535");
@@ -17601,8 +17681,10 @@ TEST(nginx_converter, issue354_exact_loopback_fixed_replacement_has_canonical_or
             return false;
         const size_t end =
             source.find(end_marker, test::checked_test_sum<size_t>(begin, strlen(begin_marker)));
-        return end != std::string::npos && source.compare(begin, end - begin, expected) == 0 &&
-               strlen(expected) == end - begin;
+        return end != std::string::npos &&
+               source.compare(begin, test::checked_test_difference<size_t>(end, begin), expected) ==
+                   0 &&
+               strlen(expected) == test::checked_test_difference<size_t>(end, begin);
     };
     const auto request_policy_is_canonical = [&](const std::string& source) {
         static constexpr char kExpected[] =
@@ -18087,7 +18169,8 @@ TEST(nginx_converter, issue372_exact_loopback_root_empty_query_has_independent_c
     REQUIRE_EQ(maximum.value().len, 3320u);
     CHECK_EQ(std::string(maximum.value().data, maximum.value().len), maximum_expected);
     CHECK_EQ(maximum.value().data[maximum.value().len], '\0');
-    CHECK_EQ(nginx::RutSource::kCapacity - maximum.value().len, 9567u);
+    CHECK_EQ(test::checked_test_difference<u32>(nginx::RutSource::kCapacity, maximum.value().len),
+             9567u);
 
     static constexpr char kExactSlash[] =
         "server { listen 127.0.0.1:8080; location /api/ { proxy_pass "
@@ -18165,18 +18248,18 @@ TEST(nginx_converter, issue372_exact_composition_mutations_fail_closed_after_pro
     change_fixture_field(forged.location.path_span.start, 1);
     reject(forged, lit_str("invalid proxy location spans"), forged.location.path_span);
 
-    const char saved_path = source[path_span.start + 1u];
-    source[path_span.start + 1u] = 'x';
+    const char saved_path = source[test::checked_test_sum<u32>(path_span.start, 1u)];
+    source[test::checked_test_sum<u32>(path_span.start, 1u)] = 'x';
     reject(accepted, lit_str("invalid bounded proxy_pass URI model"), uri_span);
-    source[path_span.start + 1u] = saved_path;
-    const char saved_uri = source[uri_span.start + 1u];
-    source[uri_span.start + 1u] = '/';
+    source[test::checked_test_sum<u32>(path_span.start, 1u)] = saved_path;
+    const char saved_uri = source[test::checked_test_sum<u32>(uri_span.start, 1u)];
+    source[test::checked_test_sum<u32>(uri_span.start, 1u)] = '/';
     reject(accepted, lit_str("invalid bounded proxy_pass URI model"), uri_span);
-    source[uri_span.start + 1u] = saved_uri;
-    const char saved_delimiter = source[proxy_span.end - 1u];
-    source[proxy_span.end - 1u] = ':';
+    source[test::checked_test_sum<u32>(uri_span.start, 1u)] = saved_uri;
+    const char saved_delimiter = source[test::checked_test_difference<u32>(proxy_span.end, 1u)];
+    source[test::checked_test_difference<u32>(proxy_span.end, 1u)] = ':';
     reject(accepted, lit_str("invalid proxy_pass source syntax"), proxy_span);
-    source[proxy_span.end - 1u] = saved_delimiter;
+    source[test::checked_test_difference<u32>(proxy_span.end, 1u)] = saved_delimiter;
     forged = accepted;
     forged.location.proxy_pass.port = 9001u;
     reject(forged, lit_str("invalid proxy_pass source syntax"), proxy_span);
@@ -18361,7 +18444,8 @@ TEST(nginx_parser, rejects_malformed_exact_listen_endpoints) {
     CHECK_EQ(comment_result.error().span.start,
              fixture_source_offset(comment_split, comment_offending));
     CHECK_EQ(comment_result.error().span.end,
-             static_cast<u32>(comment_offending - comment_split + strlen("127.0.0.")));
+             test::checked_test_sum<u32>(fixture_source_offset(comment_split, comment_offending),
+                                         strlen("127.0.0.")));
     CHECK_EQ(comment_result.error().span.line, 1u);
     CHECK_EQ(
         comment_result.error().span.col,
@@ -18378,7 +18462,8 @@ TEST(nginx_parser, rejects_malformed_exact_listen_endpoints) {
     CHECK(option_result.error().detail.eq(lit_str("listen options are unsupported")));
     CHECK_EQ(option_result.error().span.start, fixture_source_offset(option, option_token));
     CHECK_EQ(option_result.error().span.end,
-             static_cast<u32>(option_token - option + strlen("default_server")));
+             test::checked_test_sum<u32>(fixture_source_offset(option, option_token),
+                                         strlen("default_server")));
 
     const char duplicate[] =
         "server { listen 127.0.0.1:8080; listen 8081; "
@@ -19142,8 +19227,10 @@ route "/" {
         const size_t pre_route = candidate.find("pre_route TRACE {");
         const size_t pre_route_end = candidate.find("}) }\n", pre_route);
         return pre_route != std::string::npos && pre_route_end != std::string::npos &&
-               count_text(candidate.substr(pre_route, pre_route_end - pre_route), "status: 405") ==
-                   1u &&
+               count_text(
+                   candidate.substr(
+                       pre_route, test::checked_test_difference<size_t>(pre_route_end, pre_route)),
+                   "status: 405") == 1u &&
                ((candidate.rfind("pre_route ", 0u) == 0u ? 1u : 0u) +
                 count_text(candidate, "\npre_route ")) == 1u;
     };
@@ -19382,7 +19469,8 @@ route "/" {
     CHECK_EQ(non_root_bodyful.error().span.start,
              fixture_source_offset(kNonRootBodyful, non_root_path));
     CHECK_EQ(non_root_bodyful.error().span.end,
-             static_cast<u32>(non_root_path - kNonRootBodyful + strlen("/api/")));
+             test::checked_test_sum<u32>(fixture_source_offset(kNonRootBodyful, non_root_path),
+                                         strlen("/api/")));
     CHECK_EQ(non_root_bodyful.error().span.line, 1u);
     CHECK_EQ(
         non_root_bodyful.error().span.col,
@@ -19493,10 +19581,14 @@ TEST(nginx_converter, issue348_exact_loopback_no_content_has_canonical_ordinary_
                ((candidate.rfind("pre_route ", 0u) == 0u ? 1u : 0u) +
                 count_text(candidate, "\npre_route ")) == 1u &&
                count_text(candidate, "pre_route TRACE { return local_response({\n") == 1u &&
-               count_text(candidate.substr(pre_route, pre_route_end - pre_route), "status: 405") ==
-                   1u &&
-               count_text(candidate.substr(pre_route, pre_route_end - pre_route),
-                          "reason: \"Not Allowed\"") == 1u &&
+               count_text(
+                   candidate.substr(
+                       pre_route, test::checked_test_difference<size_t>(pre_route_end, pre_route)),
+                   "status: 405") == 1u &&
+               count_text(
+                   candidate.substr(
+                       pre_route, test::checked_test_difference<size_t>(pre_route_end, pre_route)),
+                   "reason: \"Not Allowed\"") == 1u &&
                count_text(candidate, "unmatched OPTIONS {") == 1u &&
                count_text(candidate, "unmatched CONNECT {") == 1u &&
                count_text(candidate, "\nunmatched { return local_response({\n") == 1u;
@@ -19693,8 +19785,12 @@ TEST(nginx_converter, issue349_exact_loopback_bodyful_has_canonical_ordinary_rut
                ((candidate.rfind("pre_route ", 0u) == 0u ? 1u : 0u) +
                 count_text(candidate, "\npre_route ")) == 1u &&
                count_text(candidate, "pre_route TRACE { return local_response({\n") == 1u &&
-               count_text(candidate.substr(begin, end - begin), "status: 405") == 1u &&
-               count_text(candidate.substr(begin, end - begin), "reason: \"Not Allowed\"") == 1u &&
+               count_text(
+                   candidate.substr(begin, test::checked_test_difference<size_t>(end, begin)),
+                   "status: 405") == 1u &&
+               count_text(
+                   candidate.substr(begin, test::checked_test_difference<size_t>(end, begin)),
+                   "reason: \"Not Allowed\"") == 1u &&
                count_text(candidate, "unmatched OPTIONS {") == 1u &&
                count_text(candidate, "unmatched CONNECT {") == 1u &&
                count_text(candidate, "\nunmatched { return local_response({\n") == 1u;
@@ -20004,7 +20100,9 @@ TEST(nginx_converter, issue350_exact_loopback_302_has_canonical_ordinary_rut_gol
     CHECK_EQ(maximum_exact.value().len, 5886u);
     CHECK_EQ(maximum_wildcard.value().len, 5877u);
     CHECK_LT(maximum_exact.value().len, nginx::RutSource::kCapacity);
-    CHECK_EQ(nginx::RutSource::kCapacity - maximum_exact.value().len, 7001u);
+    CHECK_EQ(
+        test::checked_test_difference<u32>(nginx::RutSource::kCapacity, maximum_exact.value().len),
+        7001u);
     std::string maximum_wildcard_as_exact(maximum_wildcard.value().data,
                                           maximum_wildcard.value().len);
     maximum_wildcard_as_exact.replace(0u, strlen("listen :65535"), "listen 127.0.0.1:65535");
@@ -20030,8 +20128,12 @@ TEST(nginx_converter, issue350_exact_loopback_302_has_canonical_ordinary_rut_gol
                ((candidate.rfind("pre_route ", 0u) == 0u ? 1u : 0u) +
                 count_text(candidate, "\npre_route ")) == 1u &&
                count_text(candidate, "pre_route TRACE { return local_response({\n") == 1u &&
-               count_text(candidate.substr(begin, end - begin), "status: 405") == 1u &&
-               count_text(candidate.substr(begin, end - begin), "reason: \"Not Allowed\"") == 1u;
+               count_text(
+                   candidate.substr(begin, test::checked_test_difference<size_t>(end, begin)),
+                   "status: 405") == 1u &&
+               count_text(
+                   candidate.substr(begin, test::checked_test_difference<size_t>(end, begin)),
+                   "reason: \"Not Allowed\"") == 1u;
     };
     const auto redirect_is_canonical = [](const std::string& candidate) {
         return count_text(candidate, kRedirectPrefix) == 1u &&
@@ -20567,9 +20669,10 @@ TEST(nginx_converter, issue351_exact_loopback_301_has_canonical_ordinary_rut_gol
         for (u32 block = 0u; block < rir.module.functions[function].block_count; block++) {
             const auto& rir_block = rir.module.functions[function].blocks[block];
             for (u32 instruction = 0u; instruction < rir_block.inst_count; instruction++) {
-                if (rir_block.insts[instruction].op == rir::Opcode::RetRedirect) rir_redirects++;
+                if (rir_block.insts[instruction].op == rir::Opcode::RetRedirect)
+                    test::add_test_count(rir_redirects);
                 if (rir_block.insts[instruction].op == rir::Opcode::RetForwardBundle)
-                    rir_forwards++;
+                    test::add_test_count(rir_forwards);
             }
         }
     }
@@ -20894,7 +20997,9 @@ TEST(nginx_converter_issue373, hide_header_has_independent_full_source_golden) {
     REQUIRE_NE(third_new, std::string::npos);
     one_occurrence.replace(second_new, sizeof(kNewLine) - 1u, kOldLine);
     one_occurrence.replace(
-        third_new - (sizeof(kNewLine) - sizeof(kOldLine)), sizeof(kNewLine) - 1u, kOldLine);
+        test::checked_test_difference<size_t>(third_new, (sizeof(kNewLine) - sizeof(kOldLine))),
+        sizeof(kNewLine) - 1u,
+        kOldLine);
     CHECK_EQ(count_text(one_occurrence, "X-Compat-Hidden"), 1u);
     require_rejected_mutation(one_occurrence);
 
@@ -21193,9 +21298,9 @@ TEST(nginx_converter_issue600, bounded_custom_names_preserve_spelling_and_loweri
         REQUIRE(directive_at != std::string::npos);
         CHECK_EQ(header.name.ptr, source.data() + name_at);
         CHECK_EQ(header.name_span.start, static_cast<u32>(name_at));
-        CHECK_EQ(header.name_span.end, static_cast<u32>(name_at + name.size()));
+        CHECK_EQ(header.name_span.end, test::checked_test_sum<u32>(name_at, name.size()));
         CHECK_EQ(header.span.start, static_cast<u32>(directive_at));
-        CHECK_EQ(header.span.end, static_cast<u32>(source.find(';', name_at) + 1u));
+        CHECK_EQ(header.span.end, test::checked_test_sum<u32>(source.find(';', name_at), 1u));
         const auto lowered = nginx::lower_to_rut(parsed.value());
         REQUIRE(lowered);
         const std::string output(lowered.value().data, lowered.value().len);
@@ -21230,7 +21335,7 @@ TEST(nginx_converter_issue600, maximum_custom_name_preserves_legacy_output_at_ma
     size_t offset = 0u;
     while ((offset = expected.find("X-Compat-Hidden", offset)) != std::string::npos) {
         expected.replace(offset, 15u, custom_name);
-        offset += custom_name.size();
+        test::add_test_count(offset, custom_name.size());
     }
     CHECK_EQ(std::string(custom_lowered.value().data, custom_lowered.value().len), expected);
     CHECK_LT(custom_lowered.value().len, nginx::RutSource::kCapacity);
@@ -21600,7 +21705,7 @@ TEST(nginx_converter_issue270, explicit_root_timeout_is_emitted_on_all_proxy_for
                 config.failure_policies[test::checked_test_difference<u32>(timeout_id, 1u)]
                     .head_mode,
                 suppress ? FailurePolicyHeadMode::SuppressBody : FailurePolicyHeadMode::Reject);
-            ++i;
+            test::add_test_count(i);
         }
         for (u32 i = 0; i < config.policy_bundle_count; ++i)
             CHECK_EQ(config.policy_bundles[i].response_read_timeout_seconds,
@@ -21725,7 +21830,7 @@ TEST(nginx_converter_issue270, custom_hide_header_and_timeout_lower_together) {
             CHECK_EQ(lowered.value().data[lowered.value().len], '\0');
             if (timeout == 1u && order == 0u) one_second_output = output;
             if (timeout == 63u) order_outputs[order] = output;
-            ++order;
+            test::add_test_count(order);
         }
     }
     CHECK_EQ(order_outputs[0], order_outputs[1]);
@@ -21760,7 +21865,7 @@ TEST(nginx_converter_issue270, custom_hide_header_and_timeout_lower_together) {
             const rir::Instruction* forward = nullptr;
             for (u32 inst = 0u; inst < block.inst_count; inst++) {
                 if (block.insts[inst].op != rir::Opcode::RetForwardBundle) continue;
-                ++forwards;
+                test::add_test_count(forwards);
                 forward = &block.insts[inst];
             }
             REQUIRE_EQ(forwards, 1u);
@@ -21777,7 +21882,8 @@ TEST(nginx_converter_issue270, custom_hide_header_and_timeout_lower_together) {
             REQUIRE_GT(bundle_id, 0);
             REQUIRE_LE(static_cast<u32>(bundle_id), config.policy_bundle_count);
             if (observed_bundle_id != nullptr) *observed_bundle_id = bundle_id;
-            const auto& bundle = config.policy_bundles[bundle_id - 1];
+            const auto& bundle =
+                config.policy_bundles[test::checked_test_difference<int>(bundle_id, 1)];
             CHECK_EQ(bundle.response_read_timeout_seconds, seconds);
             CHECK_EQ(bundle.response_buffering,
                      buffered ? ForwardResponseBufferingMode::CompleteContentLength
@@ -21867,10 +21973,10 @@ TEST(nginx_converter_issue270, custom_hide_header_and_timeout_lower_together) {
             CHECK_EQ(config.policy_bundles[bundle_id].response_read_timeout_seconds, seconds);
             if (config.policy_bundles[bundle_id].response_buffering ==
                 ForwardResponseBufferingMode::CompleteContentLength)
-                ++complete_content_length;
+                test::add_test_count(complete_content_length);
             if (config.policy_bundles[bundle_id].response_buffering ==
                 ForwardResponseBufferingMode::None)
-                ++no_buffering;
+                test::add_test_count(no_buffering);
         }
         CHECK_EQ(complete_content_length, 1u);
         CHECK_EQ(no_buffering, 2u);
