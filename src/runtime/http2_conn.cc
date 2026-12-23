@@ -57,46 +57,64 @@ template <i64 Limit>
     return sec.try_set(ts.tv_sec) ? sec.value() : -1;
 }
 
-[[nodiscard]] bool consume_inbound_control_frame(Http2Conn& c, i64* cached_now_sec) {
-    if (cached_now_sec) {
-        if (*cached_now_sec < 0) *cached_now_sec = monotonic_control_sec();
-        if (*cached_now_sec >= 0) c.refill_inbound_control_budget(*cached_now_sec);
+template <i64 Limit, i64 RefillPerSec>
+void refill_token_bucket(i64* used, i64* last_refill_sec, i64 now_sec) {
+    range_int<0, kI64ExclusiveEnd> now;
+    if (!now.try_set(now_sec)) return;
+    range_int<0, kI64ExclusiveEnd> last;
+    if (!last.try_set(*last_refill_sec)) {
+        *last_refill_sec = now.value();
+        return;
     }
+    if (now.value() <= last.value()) return;
+    const auto elapsed = (now - last).max(range_constant<0>());
+    *last_refill_sec = now.value();
+    constexpr i64 kMaxElapsedToDrain = (Limit + RefillPerSec - 1) / RefillPerSec;
+    if (elapsed.value() >= kMaxElapsedToDrain) {
+        *used = 0;
+        return;
+    }
+    range_int<0, kMaxElapsedToDrain> bounded_elapsed;
+    if (!bounded_elapsed.try_set(elapsed.value())) {
+        *used = 0;
+        return;
+    }
+    const auto refill = bounded_elapsed.template scaled_by<RefillPerSec>();
+    range_int<0, Limit + 1> current;
+    if (!current.try_set(*used)) {
+        *used = Limit;
+        return;
+    }
+    *used = (current - refill).max(range_constant<0>()).value();
+}
+
+[[nodiscard]] bool resolve_cached_now_sec(i64* cached_now_sec) {
+    if (!cached_now_sec) return false;
+    if (*cached_now_sec < 0) *cached_now_sec = monotonic_control_sec();
+    return *cached_now_sec >= 0;
+}
+
+[[nodiscard]] bool consume_inbound_control_frame(Http2Conn& c, i64* cached_now_sec) {
+    if (resolve_cached_now_sec(cached_now_sec)) c.refill_inbound_control_budget(*cached_now_sec);
     return increment_bounded_counter<Http2Conn::kMaxInboundControlFrames>(
         &c.inbound_control_frames);
+}
+
+[[nodiscard]] bool consume_peer_rst_frame(Http2Conn& c, i64* cached_now_sec) {
+    if (resolve_cached_now_sec(cached_now_sec)) c.refill_peer_rst_budget(*cached_now_sec);
+    return increment_bounded_counter<Http2Conn::kMaxPeerRstStreams>(&c.peer_rst_count);
 }
 
 }  // namespace
 
 void Http2Conn::refill_inbound_control_budget(i64 now_sec) {
-    range_int<0, kI64ExclusiveEnd> now;
-    if (!now.try_set(now_sec)) return;
-    range_int<0, kI64ExclusiveEnd> last;
-    if (!last.try_set(inbound_control_refill_sec)) {
-        inbound_control_refill_sec = now.value();
-        return;
-    }
-    if (now.value() <= last.value()) return;
-    const auto elapsed = (now - last).max(range_constant<0>());
-    inbound_control_refill_sec = now.value();
-    constexpr i64 kMaxElapsedToDrain =
-        (kMaxInboundControlFrames + kInboundControlRefillPerSec - 1) / kInboundControlRefillPerSec;
-    if (elapsed.value() >= kMaxElapsedToDrain) {
-        inbound_control_frames = 0;
-        return;
-    }
-    range_int<0, kMaxElapsedToDrain> bounded_elapsed;
-    if (!bounded_elapsed.try_set(elapsed.value())) {
-        inbound_control_frames = 0;
-        return;
-    }
-    const auto refill = bounded_elapsed.scaled_by<kInboundControlRefillPerSec>();
-    range_int<0, kMaxInboundControlFrames + 1> current;
-    if (!current.try_set(inbound_control_frames)) {
-        inbound_control_frames = kMaxInboundControlFrames;
-        return;
-    }
-    inbound_control_frames = (current - refill).max(range_constant<0>()).value();
+    refill_token_bucket<kMaxInboundControlFrames, kInboundControlRefillPerSec>(
+        &inbound_control_frames, &inbound_control_refill_sec, now_sec);
+}
+
+void Http2Conn::refill_peer_rst_budget(i64 now_sec) {
+    refill_token_bucket<kMaxPeerRstStreams, kPeerRstRefillPerSec>(
+        &peer_rst_count, &peer_rst_refill_sec, now_sec);
 }
 
 void Http2Conn::init() {
@@ -127,6 +145,7 @@ void Http2Conn::init() {
     cont_refuse = false;
     cont_frame_count = 0;
     peer_rst_count = 0;
+    peer_rst_refill_sec = -1;
     empty_data_frames = 0;
     inbound_control_frames = 0;
     inbound_control_refill_sec = -1;
@@ -1472,8 +1491,7 @@ struct FrameResult {
             Http2Stream* s = c.find_stream(h.stream_id);
             if (!s && ((h.stream_id & 1u) == 0 || h.stream_id > c.last_stream_id))
                 return Http2Error::ProtocolError;
-            if (!increment_bounded_counter<Http2Conn::kMaxPeerRstStreams>(&c.peer_rst_count))
-                return Http2Error::EnhanceYourCalm;
+            if (!consume_peer_rst_frame(c, cached_now_sec)) return Http2Error::EnhanceYourCalm;
             clear_pending_upload(c, h.stream_id);
             if (s) s->state = Http2StreamState::Closed;
             if (c.on_reset) c.on_reset(cb_ctx, c, h.stream_id, Http2Error{read_u32(payload)});
