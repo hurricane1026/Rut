@@ -407,6 +407,11 @@ enum class Opcode : u8 {
     HashDelete,  // %r = hash.delete %key, inst=N     → bool
     HashCount,   // %r = hash.count inst=N            → i64
 
+    // ── Gauge state (per-shard exact indexed in-flight counter; eBPF ARRAY model) ──
+    GaugeGet,       // %r = gauge.get %slot, inst=N             → Optional(i64)
+    GaugeAcquire,   // %r = gauge.acquire %slot, %lim, inst=N   → bool
+    GaugeCapacity,  // %r = gauge.capacity inst=N               → i64
+
     // Background callback scheduling and local lifecycle controls.
     TimerSchedule,
     TimerHandleCancel,
@@ -812,6 +817,14 @@ struct Module {
     };
     HashInstance hash_instances[kMaxHashInstances];
     i64 hash_instance_count = 0;
+
+    static constexpr i64 kMaxGaugeInstances = 8;
+    struct GaugeInstance {
+        Str name;
+        i64 capacity = 0;
+    };
+    GaugeInstance gauge_instances[kMaxGaugeInstances];
+    i64 gauge_instance_count = 0;
 
     // Arena that owns all IR memory (mmap-backed, compiler use).
     MmapArena* arena;

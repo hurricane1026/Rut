@@ -51,6 +51,7 @@ void h2ws_open_sessions(Loop*, Connection&);
 bool h2_apply_forward_request_overrides(Connection& conn, const RouteConfig* config = nullptr);
 
 inline void h2_reset_request_mutations(Connection& conn, bool release_json_body = true) {
+    conn.release_gauge_leases();
     if (release_json_body) {
         conn.json_arena.destroy();
         conn.jit_response_body = {};

@@ -4746,6 +4746,62 @@ TEST(frontend, hash_decl_rejects_imported_module) {
     }
 }
 
+TEST(frontend, gauge_decl_and_ops_analyze_and_lower) {
+    const auto src = R"rut(
+let inflight = Gauge(capacity: 16)
+
+route GET "/g" {
+    guard inflight.acquire(0, 4) else { return 503 }
+    let cur = inflight.get(0).or(0)
+    let cap = inflight.capacity
+    if cur > 0 && cap == 16 { return 200 } else { return 500 }
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    REQUIRE_EQ(hir->gauges.len, 1u);
+    CHECK(hir->gauges[0].name.eq(lit("inflight")));
+    CHECK_EQ(hir->gauges[0].capacity, 16);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    REQUIRE_EQ(mir->gauges.len, 1u);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    CHECK_EQ(rir.module.gauge_instance_count, 1);
+    CHECK(function_has_op(rir.module.functions[0], rir::Opcode::GaugeAcquire));
+    CHECK(function_has_op(rir.module.functions[0], rir::Opcode::GaugeGet));
+    CHECK(function_has_op(rir.module.functions[0], rir::Opcode::GaugeCapacity));
+    rir.destroy();
+}
+
+TEST(frontend, gauge_decl_rejects_invalid_forms) {
+    const char* bad_sources[] = {
+        R"rut(let g = Gauge<i64>(capacity: 16)
+route GET "/x" { return 200 })rut",
+        R"rut(let g = Gauge(capacity: 0)
+route GET "/x" { return 200 })rut",
+        R"rut(let g = Gauge(capacity: 70000)
+route GET "/x" { return 200 })rut",
+        R"rut(let g = Gauge(capacity: 16)
+route GET "/x" { let v = g.get("bad").or(0) return 200 })rut",
+        R"rut(let g = Gauge(capacity: 16)
+route GET "/x" { let v = g.unknownProp return 200 })rut",
+    };
+    for (const char* src : bad_sources) {
+        auto lexed = lex(lit(src));
+        REQUIRE(lexed);
+        auto ast = parse_file_heap(lexed.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        CHECK_FALSE(hir.has_value());
+    }
+}
+
 TEST(frontend, cache_notify_accepts_default_int_shard) {
     const auto src = R"rut(
 let c = Cache<IP, i64>(capacity: 64)

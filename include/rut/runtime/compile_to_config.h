@@ -64,6 +64,7 @@
 #include "rut/jit/codegen.h"
 #include "rut/jit/jit_engine.h"
 #include "rut/runtime/cache_table.h"
+#include "rut/runtime/gauge_table.h"
 #include "rut/runtime/hash_table.h"
 #include "rut/runtime/route_table.h"
 
@@ -108,6 +109,8 @@ static_assert(HirModule::kMaxCaches <= RouteConfig::kMaxCacheInstances,
               "frontend cache cap must not exceed the runtime cache table");
 static_assert(HirModule::kMaxHashes <= RouteConfig::kMaxHashInstances,
               "frontend hash cap must not exceed the runtime hash table");
+static_assert(HirModule::kMaxGauges <= RouteConfig::kMaxGaugeInstances,
+              "frontend gauge cap must not exceed the runtime gauge table");
 
 inline bool rir_function_needs_req_body(const rir::Function& fn) {
     if (fn.blocks == nullptr) return false;
@@ -488,6 +491,20 @@ inline void hash_registry_publish_config(const RouteConfig& cfg, const void* own
         slot.at(max_kbs) = inst.max_key_bytes;
     }
     hash_registry_publish(caps, idents, kinds, max_kbs, bounded_n.value(), owner);
+}
+
+inline void gauge_registry_publish_config(const RouteConfig& cfg, const void* owner = nullptr) {
+    i64 caps[RouteConfig::kMaxGaugeInstances] = {};
+    u64 idents[RouteConfig::kMaxGaugeInstances] = {};
+    const i64 n = cfg.gauge_instance_count < RouteConfig::kMaxGaugeInstances
+                      ? cfg.gauge_instance_count
+                      : RouteConfig::kMaxGaugeInstances;
+    for (i64 i = 0; i < n; i++) {
+        caps[i] = cfg.gauge_instances[i].capacity;
+        idents[i] =
+            gauge_instance_identity(cfg.gauge_instances[i].name, cfg.gauge_instances[i].name_len);
+    }
+    gauge_registry_publish(caps, idents, n, owner);
 }
 
 namespace detail {
@@ -952,6 +969,14 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
         if (!cfg.add_hash_instance(
                 hi.name.ptr, hi.name.len.value(), hi.key_kind, hi.capacity, hi.max_key_bytes))
             return false;
+    }
+    if (cfg.gauge_instance_count != 0) return false;
+    if (mod.gauge_instance_count < 0 || mod.gauge_instance_count > RouteConfig::kMaxGaugeInstances)
+        return false;
+    for (i64 i = 0; i < mod.gauge_instance_count; i++) {
+        const auto& gi = mod.gauge_instances[i];
+        if (gi.name.len.value() > 0 && gi.name.ptr == nullptr) return false;
+        if (!cfg.add_gauge_instance(gi.name.ptr, gi.name.len.value(), gi.capacity)) return false;
     }
 
     // Target-transform metadata is copied last.  Every operation above can

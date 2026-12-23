@@ -1,0 +1,193 @@
+#pragma once
+
+#include "rut/common/range_int.h"
+#include "rut/common/types.h"
+#include <atomic>
+
+#include <sys/mman.h>
+
+// Gauge substrate — per-shard exact indexed in-flight concurrency counter
+// (docs/state-types.md D3, eBPF BPF_MAP_TYPE_ARRAY model).
+//
+// No hashing, no eviction, present from creation:
+//   - mmap-preallocated i64[capacity] array per shard (zero-initialized).
+//   - acquire(slot, limit) increments slots[slot] iff 0 <= slot < capacity and
+//     slots[slot] < limit, binding a value-only lease token to ConnectionBase
+//     so runtime request-completion / cancel / disconnect hooks release the
+//     slot exactly once without `defer` syntax.
+//   - get(slot) returns the current in-flight count (or false if out of range).
+namespace rut {
+
+struct GaugeLeaseToken {
+    i64 instance = 0;
+    u64 identity = 0;
+    u64 birth_generation = 0;
+    i64 slot = 0;
+};
+
+using GaugeLeaseReleaseFn = void (*)(i64 instance, u64 identity, u64 birth_generation, i64 slot);
+
+inline std::atomic<GaugeLeaseReleaseFn>& gauge_lease_release_hook() {
+    static std::atomic<GaugeLeaseReleaseFn> hook{nullptr};
+    return hook;
+}
+
+inline void register_gauge_lease_release_hook(GaugeLeaseReleaseFn fn) {
+    gauge_lease_release_hook().store(fn, std::memory_order_release);
+}
+
+inline void release_gauge_lease_token(const GaugeLeaseToken& token) {
+    const GaugeLeaseReleaseFn fn = gauge_lease_release_hook().load(std::memory_order_acquire);
+    if (fn != nullptr) fn(token.instance, token.identity, token.birth_generation, token.slot);
+}
+
+struct GaugeTable {
+    static constexpr i64 kMaxCapacity = 65536;  // 64K slots = 512 KiB/instance/shard
+    static constexpr i64 kMaxMappedBytes = kMaxCapacity * 8;
+
+    using SlotCount = range_int<0, kMaxCapacity + 1>;
+    using MappedBytes = range_int<0, kMaxMappedBytes + 1>;
+
+    i64* slots = nullptr;
+    SlotCount capacity;
+    MappedBytes mapped_bytes;
+
+    [[nodiscard]] bool init(i64 requested_capacity) {
+        destroy();
+        if (requested_capacity <= 0 || requested_capacity > kMaxCapacity) return false;
+        SlotCount cap;
+        if (!cap.try_set(requested_capacity)) return false;
+        const auto bytes = cap.scaled_by<8>();
+        MappedBytes checked_bytes;
+        size_t native_size = 0;
+        if (!checked_bytes.try_set(bytes.value()) || !checked_bytes.try_to_unsigned(&native_size))
+            return false;
+        void* mem = ::mmap(
+            nullptr, native_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (mem == MAP_FAILED) return false;
+        slots = reinterpret_cast<i64*>(mem);
+        capacity = cap;
+        mapped_bytes = checked_bytes;
+        return true;
+    }
+
+    void destroy() {
+        if (slots != nullptr) {
+            size_t native_size = 0;
+            if (mapped_bytes.try_to_unsigned(&native_size)) ::munmap(slots, native_size);
+        }
+        slots = nullptr;
+        capacity = {};
+        mapped_bytes = {};
+    }
+
+    [[nodiscard]] bool get(i64 slot_idx, i64* out) const {
+        if (slots == nullptr || out == nullptr || slot_idx < 0 || slot_idx >= capacity.value())
+            return false;
+        SlotCount idx;
+        if (!idx.try_set(slot_idx)) return false;
+        *out = slots[idx.index()];
+        return true;
+    }
+
+    [[nodiscard]] bool try_acquire(i64 slot_idx, i64 limit) {
+        if (slots == nullptr || slot_idx < 0 || slot_idx >= capacity.value() || limit <= 0)
+            return false;
+        SlotCount idx;
+        if (!idx.try_set(slot_idx)) return false;
+        i64& cur = slots[idx.index()];
+        if (cur >= limit || cur == INT64_MAX) return false;
+        cur = cur + 1;
+        return true;
+    }
+
+    void release(i64 slot_idx) {
+        if (slots == nullptr || slot_idx < 0 || slot_idx >= capacity.value()) return;
+        SlotCount idx;
+        if (!idx.try_set(slot_idx)) return;
+        i64& cur = slots[idx.index()];
+        if (cur > 0) cur = cur - 1;
+    }
+};
+
+struct GaugeRegistry {
+    static constexpr i64 kMaxInstances = 8;
+    std::atomic<u64> generation{0};  // 0 = never published; odd = publishing
+    std::atomic<i64> count{0};
+    std::atomic<i64> capacities[kMaxInstances]{};
+    std::atomic<u64> identities[kMaxInstances]{};
+    std::atomic<u64> birth_generations[kMaxInstances]{};
+    std::atomic<uintptr_t> owner{0};
+    std::atomic_flag writer_lock = ATOMIC_FLAG_INIT;
+};
+
+[[nodiscard]] inline GaugeRegistry& gauge_registry() {
+    static GaugeRegistry reg;
+    return reg;
+}
+
+[[nodiscard]] inline u64 gauge_instance_identity(const char* name, i64 name_len) {
+    ModularBits<u64> h{0xCBF29CE484222325ull};
+    for (i64 i = 0; i < name_len; i++) {
+        h ^= ModularBits<u64>{byte_value(name[i])};
+        h *= ModularBits<u64>{0x100000001B3ull};
+    }
+    return h.bits() == 0 ? 1 : h.bits();
+}
+
+inline void gauge_registry_lock_writer(GaugeRegistry& reg) {
+    while (reg.writer_lock.test_and_set(std::memory_order_acquire)) {
+    }
+}
+
+inline void gauge_registry_unlock_writer(GaugeRegistry& reg) {
+    reg.writer_lock.clear(std::memory_order_release);
+}
+
+inline void gauge_registry_publish_locked(GaugeRegistry& reg,
+                                          const i64* capacities,
+                                          const u64* identities,
+                                          i64 count,
+                                          const void* owner) {
+    if (count < 0 || (count != 0 && (!capacities || !identities))) return;
+    if (count > GaugeRegistry::kMaxInstances) count = GaugeRegistry::kMaxInstances;
+    const u64 prev_gen = reg.generation.fetch_add(1, std::memory_order_acq_rel);
+    const u64 next_gen = (ModularBits<u64>{prev_gen} + ModularBits<u64>{2}).bits();
+    const i64 old_count = reg.count.load(std::memory_order_relaxed);
+    for (i64 i = 0; i < count; i++) {
+        const bool same = i < old_count &&
+                          reg.identities[i].load(std::memory_order_relaxed) == identities[i] &&
+                          reg.capacities[i].load(std::memory_order_relaxed) == capacities[i];
+        if (!same) reg.birth_generations[i].store(next_gen, std::memory_order_relaxed);
+        reg.capacities[i].store(capacities[i], std::memory_order_relaxed);
+        reg.identities[i].store(identities[i], std::memory_order_relaxed);
+    }
+    reg.count.store(count, std::memory_order_relaxed);
+    reg.owner.store(reinterpret_cast<uintptr_t>(owner), std::memory_order_relaxed);
+    reg.generation.store(next_gen, std::memory_order_release);
+}
+
+inline void gauge_registry_publish(const i64* capacities,
+                                   const u64* identities,
+                                   i64 count,
+                                   const void* owner = nullptr) {
+    auto& reg = gauge_registry();
+    gauge_registry_lock_writer(reg);
+    gauge_registry_publish_locked(reg, capacities, identities, count, owner);
+    gauge_registry_unlock_writer(reg);
+}
+
+[[nodiscard]] inline bool gauge_registry_unpublish_if_owner(const void* owner) {
+    if (owner == nullptr) return false;
+    auto& reg = gauge_registry();
+    gauge_registry_lock_writer(reg);
+    if (reg.owner.load(std::memory_order_relaxed) != reinterpret_cast<uintptr_t>(owner)) {
+        gauge_registry_unlock_writer(reg);
+        return false;
+    }
+    gauge_registry_publish_locked(reg, nullptr, nullptr, 0, nullptr);
+    gauge_registry_unlock_writer(reg);
+    return true;
+}
+
+}  // namespace rut

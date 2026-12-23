@@ -520,6 +520,15 @@ void print_opcode(PrintBuf& buf, Opcode op) {
         case Opcode::HashCount:
             buf.put_cstr("hash.count");
             break;
+        case Opcode::GaugeGet:
+            buf.put_cstr("gauge.get");
+            break;
+        case Opcode::GaugeAcquire:
+            buf.put_cstr("gauge.acquire");
+            break;
+        case Opcode::GaugeCapacity:
+            buf.put_cstr("gauge.capacity");
+            break;
         case Opcode::TimerSchedule:
             buf.put_cstr("timer.schedule");
             break;
@@ -1267,6 +1276,9 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
         case Opcode::HashSet:
         case Opcode::HashDelete:
         case Opcode::HashCount:
+        case Opcode::GaugeGet:
+        case Opcode::GaugeAcquire:
+        case Opcode::GaugeCapacity:
             buf.put(' ');
             for (u32 i = 0; i < inst.operand_count; ++i) {
                 if (i != 0) buf.put_cstr(", ");

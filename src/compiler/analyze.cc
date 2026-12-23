@@ -24,6 +24,7 @@
 #include "rut/runtime/es256_policy.h"
 #include "rut/runtime/format_integer.h"
 #include "rut/runtime/forward_auth.h"
+#include "rut/runtime/gauge_table.h"
 #include "rut/runtime/hash.h"
 #include "rut/runtime/hash_table.h"
 #include "rut/runtime/http_call.h"
@@ -7576,6 +7577,69 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
             out.type = HirTypeKind::Bool;
             return out;
         }
+        i64 gauge_index = -1;
+        for (i64 gi = 0; gi < range_int{mod.gauges.len}.value(); gi++) {
+            if (mod.gauges[gi].name.eq(expr.lhs->name)) {
+                gauge_index = gi;
+                break;
+            }
+        }
+        if (gauge_index >= 0) {
+            const bool is_get = expr.name.eq({"get", 3});
+            const bool is_acq = expr.name.eq({"acquire", 7});
+            if (!is_get && !is_acq)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    expr.span,
+                    lit_str("Gauge supports get(slot), acquire(slot, limit), and .capacity"));
+            const i64 expected_args = is_acq ? 2 : 1;
+            if (range_int{expr.args.len}.value() != expected_args || expr.args[0] == nullptr ||
+                (is_acq && expr.args[1] == nullptr))
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      expr.span,
+                                      lit_str("Gauge method called with invalid argument count"));
+            auto slot = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
+            if (!slot) return core::make_unexpected(slot.error());
+            if (slot->bare_integer || slot->type == HirTypeKind::Int) {
+                auto conversion = convert_integer(*slot, HirTypeKind::I64, *route);
+                if (!conversion) return core::make_unexpected(conversion.error());
+            }
+            if (slot->type != HirTypeKind::I64 || slot->may_nil || slot->may_error)
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      expr.span,
+                                      lit_str("Gauge slot index must be a non-optional i64"));
+            HirExpr out{};
+            out.span = expr.span;
+            out.cache_index = range_int{gauge_index}
+                                  .max(range_constant<0>())
+                                  .min(range_constant<HirModule::kMaxGauges>())
+                                  .to<decltype(out.cache_index)>();
+            if (!route->exprs.push(slot.value()))
+                return frontend_error(FrontendError::OutOfMemory, expr.span);
+            out.lhs = &route->exprs.back();
+            if (is_get) {
+                out.kind = HirExprKind::GaugeGet;
+                out.type = HirTypeKind::I64;
+                out.may_nil = true;
+                return out;
+            }
+            auto limit = analyze_expr(*expr.args[1], route, mod, locals, local_count, binding);
+            if (!limit) return core::make_unexpected(limit.error());
+            if (limit->bare_integer || limit->type == HirTypeKind::Int) {
+                auto conversion = convert_integer(*limit, HirTypeKind::I64, *route);
+                if (!conversion) return core::make_unexpected(conversion.error());
+            }
+            if (limit->type != HirTypeKind::I64 || limit->may_nil || limit->may_error)
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      expr.span,
+                                      lit_str("Gauge.acquire limit must be a non-optional i64"));
+            if (!route->exprs.push(limit.value()))
+                return frontend_error(FrontendError::OutOfMemory, expr.span);
+            out.rhs = &route->exprs.back();
+            out.kind = HirExprKind::GaugeAcquire;
+            out.type = HirTypeKind::Bool;
+            return out;
+        }
     }
 
     // Builtin `time` namespace — nowMicros() and nowUnix(). Same shadowing rule as
@@ -10718,8 +10782,9 @@ static FrontendResult<void> collect_function_response_effects(HirFunction* fn,
     for (u32 li = 0; li < scratch.locals.len; li++) {
         const auto kind = scratch.locals[li].init.kind;
         if (kind == HirExprKind::CacheSet || kind == HirExprKind::HashSet ||
-            kind == HirExprKind::HashDelete || kind == HirExprKind::ReqSetHeader ||
-            kind == HirExprKind::ReqAddHeader || kind == HirExprKind::ReqRemoveHeader) {
+            kind == HirExprKind::HashDelete || kind == HirExprKind::GaugeAcquire ||
+            kind == HirExprKind::ReqSetHeader || kind == HirExprKind::ReqAddHeader ||
+            kind == HirExprKind::ReqRemoveHeader) {
             fn->has_non_response_statement_effect = true;
             continue;
         }
@@ -16002,6 +16067,22 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 count_expr.span = expr.span;
                 count_expr.cache_index = slot.to<decltype(count_expr.cache_index)>();
                 return count_expr;
+            }
+            for (i64 gi = 0; gi < range_int{mod.gauges.len}.value(); gi++) {
+                if (!mod.gauges[gi].name.eq(expr.lhs->name)) continue;
+                if (!expr.name.eq({"capacity", 8}))
+                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                          expr.span,
+                                          lit_str("Gauge supports only the .capacity property"));
+                HirExpr cap_expr{};
+                cap_expr.kind = HirExprKind::GaugeCapacity;
+                cap_expr.type = HirTypeKind::I64;
+                cap_expr.span = expr.span;
+                cap_expr.cache_index = range_int{gi}
+                                           .max(range_constant<0>())
+                                           .min(range_constant<HirModule::kMaxGauges>())
+                                           .to<decltype(cap_expr.cache_index)>();
+                return cap_expr;
             }
         }
         if (expr.name.eq({"value", 5}) || expr.name.eq({"overflow", 8})) {
@@ -23033,6 +23114,7 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                                               value->kind == HirExprKind::CacheSet ||
                                               value->kind == HirExprKind::HashSet ||
                                               value->kind == HirExprKind::HashDelete ||
+                                              value->kind == HirExprKind::GaugeAcquire ||
                                               value->kind == HirExprKind::ReqSetHeader ||
                                               value->kind == HirExprKind::ReqAddHeader ||
                                               value->kind == HirExprKind::ReqRemoveHeader;
@@ -29529,7 +29611,8 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
             expr.kind == HirExprKind::CacheGet || expr.kind == HirExprKind::CacheSet ||
             expr.kind == HirExprKind::HashGet || expr.kind == HirExprKind::HashSet ||
             expr.kind == HirExprKind::HashDelete || expr.kind == HirExprKind::HashCount ||
-            expr.kind == HirExprKind::RespHeader)
+            expr.kind == HirExprKind::GaugeGet || expr.kind == HirExprKind::GaugeAcquire ||
+            expr.kind == HirExprKind::GaugeCapacity || expr.kind == HirExprKind::RespHeader)
             return true;
         if (expr.lhs != nullptr && self(self, *expr.lhs)) return true;
         if (expr.rhs != nullptr && self(self, *expr.rhs)) return true;
@@ -29941,6 +30024,11 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                 return frontend_error(
                     FrontendError::UnsupportedSyntax, item.state.span, kCacheDupNameDetail);
         }
+        for (i64 j = 0; j < range_int{mod.gauges.len}.value(); j++) {
+            if (mod.gauges[j].name.eq(item.state.name))
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax, item.state.span, kCacheDupNameDetail);
+        }
         if (init->name.eq({"Cache", 5})) {
             // This slice supports exactly Cache<IP, i64>.
             const bool args_ok = init->type_args.len == 2 &&
@@ -30040,6 +30128,28 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
             decl.capacity = capacity_val;
             decl.max_key_bytes = max_key_bytes_val;
             if (!mod.hashes.push(decl))
+                return frontend_error(FrontendError::TooManyItems, item.state.span);
+            continue;
+        }
+        if (init->name.eq({"Gauge", 5})) {
+            if (init->type_args.len != 0)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    item.state.span,
+                    lit_str("Gauge does not take type arguments; use Gauge(capacity: N)"));
+            if (init->field_inits.len != 1 || !init->field_inits[0].name.eq({"capacity", 8}) ||
+                init->field_inits[0].value == nullptr ||
+                init->field_inits[0].value->kind != AstExprKind::IntLit ||
+                init->field_inits[0].value->int_value <= 0 ||
+                init->field_inits[0].value->int_value > GaugeTable::kMaxCapacity)
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      item.state.span,
+                                      lit_str("Gauge requires capacity: 1..65536"));
+            HirGaugeDecl decl{};
+            decl.span = item.state.span;
+            decl.name = item.state.name;
+            decl.capacity = init->field_inits[0].value->int_value;
+            if (!mod.gauges.push(decl))
                 return frontend_error(FrontendError::TooManyItems, item.state.span);
             continue;
         }
@@ -33657,6 +33767,14 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                                   mod.hashes[slot.index()].span,
                                   kCacheNameCollisionDetail);
     }
+    for (i64 gi = 0; gi < range_int{mod.gauges.len}.value(); gi++) {
+        const Str name = mod.gauges[gi].name;
+        const bool reserved = name.eq({"bitwise", 7}) || name.eq({"time", 4}) ||
+                              name.eq({"req", 3}) || name.eq({"resp", 4});
+        if (reserved || user_bound_ident_name(mod, nullptr, 0, nullptr, name))
+            return frontend_error(
+                FrontendError::UnsupportedSyntax, mod.gauges[gi].span, kCacheNameCollisionDetail);
+    }
 
     u32 timer_count = 0;
     range_int<0, HirModule::kMaxRoutes + 1> http_route_count;
@@ -34348,7 +34466,8 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                     return frontend_error(
                         FrontendError::UnsupportedSyntax, stmt.span, kCacheStmtDetail);
                 if (value->kind != HirExprKind::CacheSet && value->kind != HirExprKind::HashSet &&
-                    value->kind != HirExprKind::HashDelete)
+                    value->kind != HirExprKind::HashDelete &&
+                    value->kind != HirExprKind::GaugeAcquire)
                     return frontend_error(
                         FrontendError::UnsupportedSyntax, stmt.span, kCacheStmtDetail);
                 // Reuse the local-materialization pipeline via a synthetic,

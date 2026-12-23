@@ -37,6 +37,7 @@
 #include "rut/runtime/compile_to_config.h"
 #include "rut/runtime/connection.h"
 #include "rut/runtime/crypto_c.h"
+#include "rut/runtime/gauge_table.h"
 #include "rut/runtime/hash_table.h"
 #include "rut/runtime/http_call.h"
 #include "rut/runtime/jit_dispatch.h"
@@ -5508,6 +5509,79 @@ route GET "/any_once" {
     CHECK_EQ(r.status_code, 200);
 
     CHECK(hash_registry_unpublish_if_owner(&owner));
+    engine.shutdown();
+    rir.destroy();
+}
+
+TEST(jit, frontend_gauge_acquire_and_connection_release_executes) {
+    const auto src = R"rut(
+let inflight = Gauge(capacity: 4)
+
+route GET "/acq" {
+    guard inflight.acquire(1, 2) else { return 503 }
+    let n = inflight.get(1).or(0)
+    if n == 1 { return 201 } else { return 202 }
+}
+
+route GET "/val" {
+    guard let n = inflight.get(1) else { return 500 }
+    if n == 0 { return 200 } else { return 202 }
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+
+    auto acq_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+    auto val_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_1"));
+    REQUIRE(acq_fn != nullptr);
+    REQUIRE(val_fn != nullptr);
+
+    const i64 caps[1] = {4};
+    const u64 idents[1] = {gauge_instance_identity("inflight", 8)};
+    const int owner = 1;
+    gauge_registry_publish(caps, idents, 1, &owner);
+
+    Connection c1;
+    c1.reset();
+    Connection c2;
+    c2.reset();
+    Connection c3;
+    c3.reset();
+
+    // c1 acquires slot 1 -> count becomes 1 (201).
+    CHECK_EQ(HandlerResult::unpack(acq_fn(&c1, nullptr, nullptr, 0, nullptr)).status_code, 201);
+    CHECK_EQ(c1.gauge_lease_count, 1);
+    // c2 acquires slot 1 -> count becomes 2 (202).
+    CHECK_EQ(HandlerResult::unpack(acq_fn(&c2, nullptr, nullptr, 0, nullptr)).status_code, 202);
+    // c3 hits limit 2 -> rejected (503) with no lease recorded.
+    CHECK_EQ(HandlerResult::unpack(acq_fn(&c3, nullptr, nullptr, 0, nullptr)).status_code, 503);
+    CHECK_EQ(c3.gauge_lease_count, 0);
+
+    // Releasing c1 and c2 via reset() brings count back to 0 (200) and is idempotent.
+    c1.reset();
+    c1.reset();
+    c2.reset();
+    CHECK_EQ(HandlerResult::unpack(val_fn(&c3, nullptr, nullptr, 0, nullptr)).status_code, 200);
+
+    // c3 can now acquire slot 1 cleanly.
+    CHECK_EQ(HandlerResult::unpack(acq_fn(&c3, nullptr, nullptr, 0, nullptr)).status_code, 201);
+    c3.reset();
+    CHECK_EQ(HandlerResult::unpack(val_fn(&c3, nullptr, nullptr, 0, nullptr)).status_code, 200);
+
+    CHECK(gauge_registry_unpublish_if_owner(&owner));
     engine.shutdown();
     rir.destroy();
 }

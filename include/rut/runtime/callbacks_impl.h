@@ -48,6 +48,7 @@
 
 namespace rut {
 inline void release_completed_jit_json(Connection& conn) {
+    conn.release_gauge_leases();
     conn.json_arena.destroy();
     conn.jit_response_body = {};
     conn.jit_response_body_valid = false;
@@ -3961,6 +3962,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
     conn.forward_load_balance = {};
     conn.upstream_attempted_backends = 0;
     conn.req_start_us = monotonic_us();
+    conn.release_gauge_leases();
     conn.json_arena.destroy();
     conn.jit_response_body = {};
     conn.jit_response_body_valid = false;
