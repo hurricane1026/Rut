@@ -78,20 +78,20 @@ void make_full_transform(char (&strip)[129], char (&replace)[129], u32 n) {
         strip[i] = 'a';
         replace[i] = 'b';
     }
-    strip[1] = static_cast<char>('a' + n);
-    replace[1] = static_cast<char>('A' + n);
+    strip[1] = test::checked_test_sum<char>('a', n);
+    replace[1] = test::checked_test_sum<char>('A', n);
 }
 
 void make_full_query_transform(char (&strip)[129], char (&replace)[129], u32 n) {
     strip[0] = '/';
     strip[127] = '/';
     for (u32 i = 1; i < 127; i++) strip[i] = 'a';
-    strip[1] = static_cast<char>('a' + n);
+    strip[1] = test::checked_test_sum<char>('a', n);
 
     replace[0] = '/';
     replace[1] = '?';
     for (u32 i = 2; i < 128; i++) replace[i] = 'b';
-    replace[2] = static_cast<char>('A' + n);
+    replace[2] = test::checked_test_sum<char>('A', n);
 }
 
 }  // namespace
@@ -155,7 +155,7 @@ TEST(target_transform, duplicate_add_is_stable_and_does_not_consume_storage) {
     CHECK_EQ(cfg.target_transform_bytes_used, bytes);
     REQUIRE_EQ(cfg.add_target_transform(transform({other_strip, 7}, {other_replace, 4})), 2u);
     CHECK_EQ(cfg.target_transform_count, 2u);
-    CHECK_EQ(cfg.target_transform_bytes_used, bytes + 11u);
+    CHECK_EQ(cfg.target_transform_bytes_used, test::checked_test_sum<u32>(bytes, 11u));
 }
 
 TEST(target_transform, query_bearing_populate_owns_and_duplicate_add_reuses_storage) {
@@ -344,7 +344,7 @@ TEST(target_transform, count_and_aggregate_caps_are_bounded) {
     for (u32 i = 0; i < kMaxForwardTargetTransforms; i++) {
         make_short_transform(strips[i], replaces[i], i);
         REQUIRE_EQ(count_cfg.add_target_transform(transform({strips[i], 4}, {replaces[i], 4})),
-                   i + 1);
+                   (range_int{i} + range_constant<1>()).value());
     }
     CHECK_EQ(count_cfg.target_transform_count, kMaxForwardTargetTransforms);
     char extra_strip[] = "/extra/";
@@ -362,7 +362,9 @@ TEST(target_transform, count_and_aggregate_caps_are_bounded) {
     CHECK_FALSE(forward_target_transform_table_valid(exact, 9));
 
     RouteConfig aggregate_cfg{};
-    for (u32 i = 0; i < 8; i++) REQUIRE_EQ(aggregate_cfg.add_target_transform(exact[i]), i + 1);
+    for (u32 i = 0; i < 8; i++)
+        REQUIRE_EQ(aggregate_cfg.add_target_transform(exact[i]),
+                   (range_int{i} + range_constant<1>()).value());
     CHECK_EQ(aggregate_cfg.target_transform_bytes_used, kForwardTargetTransformBytes);
     CHECK_EQ(aggregate_cfg.add_target_transform(exact[8]), 0u);
 }
@@ -379,7 +381,9 @@ TEST(target_transform, query_bearing_table_and_aggregate_caps_are_bounded) {
     CHECK_FALSE(forward_target_transform_table_valid(specs, 9));
 
     RouteConfig cfg{};
-    for (u32 i = 0; i < 8; i++) REQUIRE_EQ(cfg.add_target_transform(specs[i]), i + 1);
+    for (u32 i = 0; i < 8; i++)
+        REQUIRE_EQ(cfg.add_target_transform(specs[i]),
+                   (range_int{i} + range_constant<1>()).value());
     CHECK_EQ(cfg.target_transform_count, 8u);
     CHECK_EQ(cfg.target_transform_bytes_used, kForwardTargetTransformBytes);
     CHECK_EQ(cfg.add_target_transform(specs[8]), 0u);

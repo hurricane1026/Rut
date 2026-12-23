@@ -102,7 +102,7 @@ struct ProbeRig {
 
     Connection* probe() {
         const auto slots = initialized_slots();
-        for (u32 i = 0; i < slots; ++i) {
+        for (u32 i = 0; i < slots; test::add_test_count(i)) {
             auto& c = loop->conns[i];
             if (c.is_health_probe && c.upstream_fd >= 0) return &c;
         }

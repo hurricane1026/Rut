@@ -137,6 +137,20 @@ template <typename Integer, typename Value>
     return result;
 }
 
+template <typename Integer, typename Left, typename Right>
+[[nodiscard]] constexpr Integer checked_test_sum(Left a, Right b) {
+    Integer result{};
+    if (safecpp::add_overflow(a, b, &result)) test_arithmetic_failure();
+    return result;
+}
+
+template <typename Integer, typename Left, typename Right>
+[[nodiscard]] constexpr Integer checked_test_product(Left a, Right b) {
+    Integer result{};
+    if (safecpp::mul_overflow(a, b, &result)) test_arithmetic_failure();
+    return result;
+}
+
 template <typename Counter, typename Increment = int>
 inline void add_test_count(Counter& counter, Increment increment = 1) {
     if (!safecpp::try_add_to(&counter, increment)) test_arithmetic_failure();
