@@ -1,3 +1,4 @@
+#include "rut/common/checked_index_range.h"
 #include "rut/common/exact_path_view.h"
 #include "rut/common/http_header_validation.h"
 #include "rut/common/uri_normalize.h"
@@ -4535,26 +4536,40 @@ TEST(http_parser, request_header_raw_and_trimmed_spans_preserve_whitespace) {
     CHECK_EQ(req.headers[1].raw_value.len.value(), 0);
 }
 
-static ParseStatus parse_incremental_i64(const u8* raw,
-                                         i64 len,
-                                         ParsedRequest* req,
-                                         HttpParser* parser) {
+[[nodiscard]] static ParseStatus parse_incremental_i64(const u8* raw,
+                                                       i64 len,
+                                                       ParsedRequest* req,
+                                                       HttpParser* parser) {
     parser->reset();
-    for (i64 i = 1; i <= len; i++) {
-        const ParseStatus s = parser->parse(raw, i, req);
+    range_int<0> input_len;
+    if (!input_len.try_set(len)) RUT_TRAP("parse_incremental_i64 length out of range");
+    range_int<1> i;
+    while (i.value() <= input_len.value()) {
+        const ParseStatus s = parser->parse(raw, i.value(), req);
         if (s != ParseStatus::Incomplete) return s;
+        if (i.value() == input_len.value()) break;
+        range_int<1, INT64_MAX> prev;
+        if (!prev.try_set(i.value())) RUT_TRAP("parse_incremental_i64 cursor overflow");
+        i = prev + range_constant<1>();
     }
     return ParseStatus::Incomplete;
 }
 
-static ParseStatus parse_response_incremental_i64(const u8* raw,
-                                                  i64 len,
-                                                  ParsedResponse* resp,
-                                                  HttpResponseParser* parser) {
+[[nodiscard]] static ParseStatus parse_response_incremental_i64(const u8* raw,
+                                                                i64 len,
+                                                                ParsedResponse* resp,
+                                                                HttpResponseParser* parser) {
     parser->reset();
-    for (i64 i = 1; i <= len; i++) {
-        const ParseStatus s = parser->parse(raw, i, resp);
+    range_int<0> input_len;
+    if (!input_len.try_set(len)) RUT_TRAP("parse_response_incremental_i64 length out of range");
+    range_int<1> i;
+    while (i.value() <= input_len.value()) {
+        const ParseStatus s = parser->parse(raw, i.value(), resp);
         if (s != ParseStatus::Incomplete) return s;
+        if (i.value() == input_len.value()) break;
+        range_int<1, INT64_MAX> prev;
+        if (!prev.try_set(i.value())) RUT_TRAP("parse_response_incremental_i64 cursor overflow");
+        i = prev + range_constant<1>();
     }
     return ParseStatus::Incomplete;
 }
@@ -4565,14 +4580,8 @@ static ParseStatus parse_response_incremental_i64(const u8* raw,
 
 namespace {
 
-[[nodiscard]] u8 sec_byte(i64 value) {
-    u8 out = 0;
-    if (!range_int{value}.to(&out)) RUT_TRAP("test byte out of range");
-    return out;
-}
-
-[[nodiscard]] char sec_char(i64 value) {
-    const u8 byte = sec_byte(value);
+[[nodiscard]] char sec_char(range_int<0, 256> value) {
+    const u8 byte = value.to<u8>();
     char ch = 0;
     __builtin_memcpy(&ch, &byte, 1);
     return ch;
@@ -4584,15 +4593,88 @@ namespace {
     return len.value();
 }
 
-[[nodiscard]] size_t sec_count(i64 value) {
-    StrLength len;
-    if (!len.try_set(value)) RUT_TRAP("test count out of range");
-    return len.to_u64();
-}
+template <size_t Cap>
+struct SecBuf {
+    char data[Cap]{};
+    range_int<0, __int128_t{Cap} + 1> len{};
+
+    void append_bytes(const char* src, i64 count) {
+        range_int<0, __int128_t{Cap} + 1> n;
+        if (!n.try_set(count)) RUT_TRAP("test buffer append count out of range");
+        range_int<0, __int128_t{Cap} + 1> next;
+        if (!next.try_set((len + n).value())) RUT_TRAP("test buffer overflow");
+        checked_index_range<Cap> copy_range;
+        if (!decltype(copy_range)::try_make(n.value(), &copy_range))
+            RUT_TRAP("test buffer append range out of bounds");
+        for (const auto i : copy_range) {
+            range_int<0, Cap> dst;
+            if (!dst.try_set((len + i).value())) RUT_TRAP("test buffer index out of bounds");
+            dst.at(data) = src[i.index()];
+        }
+        len = next;
+    }
+
+    void append(const char* lit) { append_bytes(lit, sec_len_i64(strlen(lit))); }
+
+    void append_repeat(i64 count, char ch) {
+        range_int<0, __int128_t{Cap} + 1> n;
+        if (!n.try_set(count)) RUT_TRAP("test buffer repeat count out of range");
+        range_int<0, __int128_t{Cap} + 1> next;
+        if (!next.try_set((len + n).value())) RUT_TRAP("test buffer overflow");
+        checked_index_range<Cap> fill_range;
+        if (!decltype(fill_range)::try_make(n.value(), &fill_range))
+            RUT_TRAP("test buffer repeat range out of bounds");
+        for (const auto i : fill_range) {
+            range_int<0, Cap> dst;
+            if (!dst.try_set((len + i).value())) RUT_TRAP("test buffer index out of bounds");
+            dst.at(data) = ch;
+        }
+        len = next;
+    }
+
+    void push(char ch) {
+        range_int<0, Cap> dst;
+        if (!dst.try_set(len.value())) RUT_TRAP("test buffer push overflow");
+        dst.at(data) = ch;
+        if (!len.try_increment()) RUT_TRAP("test buffer push length overflow");
+    }
+
+    void append_index(i64 value) {
+        range_int<0> v;
+        if (!v.try_set(value)) RUT_TRAP("test buffer index value negative");
+        char digits[24]{};
+        range_int<0, sizeof(digits) + 1> write_pos;
+        if (!write_pos.try_set(sizeof(digits))) RUT_TRAP("test buffer digits init failed");
+        if (v.value() == 0) {
+            if (!write_pos.try_decrement()) RUT_TRAP("test buffer digits underflow");
+            range_int<0, sizeof(digits)> slot;
+            if (!slot.try_set(write_pos.value())) RUT_TRAP("test buffer digits slot invalid");
+            slot.at(digits) = '0';
+        } else {
+            while (v.value() > 0) {
+                const auto digit = bounded_remainder<10>(v.to_u64());
+                if (!write_pos.try_decrement()) RUT_TRAP("test buffer digits underflow");
+                range_int<0, sizeof(digits)> slot;
+                if (!slot.try_set(write_pos.value())) RUT_TRAP("test buffer digits slot invalid");
+                slot.at(digits) = sec_char(range_constant<'0'>() + digit);
+                v = v.divided_by<10>();
+            }
+        }
+        const auto digit_len = range_constant<sizeof(digits)>() - write_pos;
+        range_int<0, sizeof(digits)> start_slot;
+        if (!start_slot.try_set(write_pos.value())) RUT_TRAP("test buffer digits start invalid");
+        append_bytes(digits + start_slot.index(), digit_len.value());
+    }
+
+    [[nodiscard]] const u8* bytes() const { return reinterpret_cast<const u8*>(data); }
+    [[nodiscard]] i64 size() const { return len.value(); }
+    [[nodiscard]] Str str() const { return Str{data, len.value()}; }
+};
 
 }  // namespace
 
 TEST(parser_security, exhaustive_256_byte_matrix_h1_request_line_and_headers) {
+    constexpr auto kBytes = checked_index_range<256>::constant<256>();
     HttpParser parser;
     ParsedRequest req;
 
@@ -4600,14 +4682,14 @@ TEST(parser_security, exhaustive_256_byte_matrix_h1_request_line_and_headers) {
     const i64 kPrefixLens[] = {1, 15, 16, 17, 31, 32, 33};
     for (const i64 prefix_len : kPrefixLens) {
         // 1. Request target bytes: visible ASCII (0x21..0x7E) only.
-        for (i64 b = 0; b < 256; b++) {
-            std::string raw = "GET /";
-            raw.append(sec_count(prefix_len), 'a');
-            raw.push_back(sec_char(b));
-            raw += "b HTTP/1.1\r\nHost: x\r\n\r\n";
-            const ParseStatus s = parser.parse(
-                reinterpret_cast<const u8*>(raw.data()), sec_len_i64(raw.size()), &req);
-            const bool expect_ok = (b >= 0x21 && b <= 0x7e);
+        for (const auto b : kBytes) {
+            SecBuf<128> raw;
+            raw.append("GET /");
+            raw.append_repeat(prefix_len, 'a');
+            raw.push(sec_char(b));
+            raw.append("b HTTP/1.1\r\nHost: x\r\n\r\n");
+            const ParseStatus s = parser.parse(raw.bytes(), raw.size(), &req);
+            const bool expect_ok = (b.value() >= 0x21 && b.value() <= 0x7e);
             if (expect_ok) {
                 CHECK_EQ(s, ParseStatus::Complete);
             } else {
@@ -4616,14 +4698,14 @@ TEST(parser_security, exhaustive_256_byte_matrix_h1_request_line_and_headers) {
         }
 
         // 2. Header name bytes: RFC 9110 tchar only.
-        for (i64 b = 0; b < 256; b++) {
-            std::string raw = "GET / HTTP/1.1\r\nX-";
-            raw.append(sec_count(prefix_len), 'a');
-            raw.push_back(sec_char(b));
-            raw += "z: val\r\n\r\n";
-            const ParseStatus s = parser.parse(
-                reinterpret_cast<const u8*>(raw.data()), sec_len_i64(raw.size()), &req);
-            const bool expect_ok = is_http_tchar(sec_byte(b)) || b == ':';
+        for (const auto b : kBytes) {
+            SecBuf<128> raw;
+            raw.append("GET / HTTP/1.1\r\nX-");
+            raw.append_repeat(prefix_len, 'a');
+            raw.push(sec_char(b));
+            raw.append("z: val\r\n\r\n");
+            const ParseStatus s = parser.parse(raw.bytes(), raw.size(), &req);
+            const bool expect_ok = is_http_tchar(b.to<u8>()) || b.value() == ':';
             // Note: b == ':' splits header name earlier and puts "z: val" in value,
             // which is valid HTTP header syntax; every non-tchar non-':' byte must fail.
             if (expect_ok) {
@@ -4635,14 +4717,14 @@ TEST(parser_security, exhaustive_256_byte_matrix_h1_request_line_and_headers) {
 
         // 3. Header value bytes: HTAB, SP..0x7E, and obs-text (0x80..0xFF).
         // Rejects NUL, CR, LF, all other C0 controls, and DEL (0x7F).
-        for (i64 b = 0; b < 256; b++) {
-            std::string raw = "GET / HTTP/1.1\r\nX-Val: ";
-            raw.append(sec_count(prefix_len), 'v');
-            raw.push_back(sec_char(b));
-            raw += "end\r\n\r\n";
-            const ParseStatus s = parser.parse(
-                reinterpret_cast<const u8*>(raw.data()), sec_len_i64(raw.size()), &req);
-            const bool expect_ok = (b == '\t') || (b >= 0x20 && b != 0x7f);
+        for (const auto b : kBytes) {
+            SecBuf<128> raw;
+            raw.append("GET / HTTP/1.1\r\nX-Val: ");
+            raw.append_repeat(prefix_len, 'v');
+            raw.push(sec_char(b));
+            raw.append("end\r\n\r\n");
+            const ParseStatus s = parser.parse(raw.bytes(), raw.size(), &req);
+            const bool expect_ok = (b.value() == '\t') || (b.value() >= 0x20 && b.value() != 0x7f);
             if (expect_ok) {
                 CHECK_EQ(s, ParseStatus::Complete);
             } else {
@@ -4653,18 +4735,19 @@ TEST(parser_security, exhaustive_256_byte_matrix_h1_request_line_and_headers) {
 }
 
 TEST(parser_security, exhaustive_256_byte_matrix_h1_response_reason_and_headers) {
+    constexpr auto kBytes = checked_index_range<256>::constant<256>();
     HttpResponseParser parser;
     ParsedResponse resp;
 
     // 1. Response status-line reason phrase: RFC 9112 §4 forbids NUL, bare LF,
     // other C0 controls (except HTAB), and DEL.
-    for (i64 b = 0; b < 256; b++) {
-        std::string raw = "HTTP/1.1 200 O";
-        raw.push_back(sec_char(b));
-        raw += "K\r\nContent-Length: 0\r\n\r\n";
-        const ParseStatus s =
-            parser.parse(reinterpret_cast<const u8*>(raw.data()), sec_len_i64(raw.size()), &resp);
-        const bool expect_ok = (b == '\t') || (b >= 0x20 && b != 0x7f);
+    for (const auto b : kBytes) {
+        SecBuf<128> raw;
+        raw.append("HTTP/1.1 200 O");
+        raw.push(sec_char(b));
+        raw.append("K\r\nContent-Length: 0\r\n\r\n");
+        const ParseStatus s = parser.parse(raw.bytes(), raw.size(), &resp);
+        const bool expect_ok = (b.value() == '\t') || (b.value() >= 0x20 && b.value() != 0x7f);
         if (expect_ok) {
             CHECK_EQ(s, ParseStatus::Complete);
         } else {
@@ -4682,14 +4765,14 @@ TEST(parser_security, exhaustive_256_byte_matrix_h1_response_reason_and_headers)
 
     // 2. Response header value bytes across SIMD boundary.
     for (const i64 prefix_len : {1, 16, 33}) {
-        for (i64 b = 0; b < 256; b++) {
-            std::string raw = "HTTP/1.1 200 OK\r\nX-Resp: ";
-            raw.append(sec_count(prefix_len), 'r');
-            raw.push_back(sec_char(b));
-            raw += "z\r\n\r\n";
-            const ParseStatus s = parser.parse(
-                reinterpret_cast<const u8*>(raw.data()), sec_len_i64(raw.size()), &resp);
-            const bool expect_ok = (b == '\t') || (b >= 0x20 && b != 0x7f);
+        for (const auto b : kBytes) {
+            SecBuf<128> raw;
+            raw.append("HTTP/1.1 200 OK\r\nX-Resp: ");
+            raw.append_repeat(prefix_len, 'r');
+            raw.push(sec_char(b));
+            raw.append("z\r\n\r\n");
+            const ParseStatus s = parser.parse(raw.bytes(), raw.size(), &resp);
+            const bool expect_ok = (b.value() == '\t') || (b.value() >= 0x20 && b.value() != 0x7f);
             if (expect_ok) {
                 CHECK_EQ(s, ParseStatus::Complete);
             } else {
@@ -4797,38 +4880,45 @@ TEST(parser_security, streaming_splits_and_simd_scalar_oracle_parity) {
         if (whole_req.path_canon.ptr) CHECK(inc_req.path_canon.eq(whole_req.path_canon));
 
         // Verify active SIMD scanners match scalar semantics across every sub-offset.
+        constexpr i64 kMaxOracleLen = 512;
+        checked_index_range<kMaxOracleLen> offsets;
+        REQUIRE(decltype(offsets)::try_make(len, &offsets));
         simd::ScanExtent limit;
         REQUIRE(limit.try_set(len));
-        for (i64 off = 0; off < len; off++) {
+        for (const auto off : offsets) {
             simd::ScanExtent start;
-            REQUIRE(start.try_set(off));
+            REQUIRE(start.try_set(off.value()));
             i64 simd_canon = -1;
             const i64 simd_uri = simd::scan_uri(bytes, start, limit, &simd_canon);
             // Reference scalar scan_uri
-            i64 ref_canon = len;
+            range_int<0, kMaxOracleLen + 1> ref_canon;
+            REQUIRE(ref_canon.try_set(len));
             i64 ref_uri = len;
-            for (i64 p = off; p < len; p++) {
-                const u8 ch = bytes[p];
+            for (const auto p : offsets) {
+                if (p.value() < off.value()) continue;
+                const u8 ch = bytes[p.index()];
                 if (ch == ' ') {
-                    if (ref_canon == len) ref_canon = p;
-                    ref_uri = p;
+                    if (ref_canon.value() == len) REQUIRE(ref_canon.try_set(p.value()));
+                    ref_uri = p.value();
                     break;
                 }
                 if (ch < 0x21 || ch > 0x7e) {
                     ref_uri = -1;
                     break;
                 }
-                if ((ch == '?' || ch == '#') && ref_canon == len) ref_canon = p;
+                if ((ch == '?' || ch == '#') && ref_canon.value() == len)
+                    REQUIRE(ref_canon.try_set(p.value()));
             }
             CHECK_EQ(simd_uri, ref_uri);
-            if (ref_uri >= 0) CHECK_EQ(simd_canon, ref_canon);
+            if (ref_uri >= 0) CHECK_EQ(simd_canon, ref_canon.value());
 
             const i64 simd_val = simd::scan_header_value(bytes, start, limit);
             i64 ref_val = len;
-            for (i64 p = off; p < len; p++) {
-                const u8 ch = bytes[p];
+            for (const auto p : offsets) {
+                if (p.value() < off.value()) continue;
+                const u8 ch = bytes[p.index()];
                 if (ch == '\r') {
-                    ref_val = p;
+                    ref_val = p.value();
                     break;
                 }
                 if ((ch < 0x20 && ch != '\t') || ch == 0x7f) {
@@ -4842,20 +4932,25 @@ TEST(parser_security, streaming_splits_and_simd_scalar_oracle_parity) {
 }
 
 TEST(parser_security, uri_normalize_exhaustive_percent_never_decodes_crlf_or_controls) {
+    constexpr auto kBytes = checked_index_range<256>::constant<256>();
     static constexpr char kHex[] = "0123456789abcdef";
     char out[256];
     i64 out_len = 0;
 
     // Every %00..%FF byte encoded in a path must never produce raw control/space/DEL bytes.
-    for (i64 b = 0; b < 256; b++) {
-        char raw[8] = {'/', 'a', '/', '%', kHex[(b >> 4) & 0xf], kHex[b & 0xf], 'z', '\0'};
+    for (const auto b : kBytes) {
+        const auto hi = b.divided_by<16>();
+        const auto lo = bounded_remainder<16>(b.to_u64());
+        char raw[8] = {'/', 'a', '/', '%', hi.at(kHex), lo.at(kHex), 'z', '\0'};
         const Str input{raw, 7};
         REQUIRE(forward_target_valid(input));
         REQUIRE(normalize_forward_target(input, out, sizeof(out), &out_len));
         REQUIRE(out_len > 0);
-        CHECK_EQ(out[0], '/');
-        for (i64 i = 0; i < out_len; i++) {
-            const u8 ch = byte_value(out[i]);
+        CHECK_EQ(range_constant<0>().at(out), '/');
+        checked_index_range<sizeof(out)> out_range;
+        REQUIRE(decltype(out_range)::try_make(out_len, &out_range));
+        for (const auto i : out_range) {
+            const u8 ch = byte_value(i.at(out));
             // Unlike NGINX $uri, Rut's normalizer must NEVER decode %0d/%0a/%00 into raw CRLF/NUL.
             CHECK(ch >= 0x21 && ch <= 0x7e);
         }
@@ -4975,18 +5070,17 @@ TEST(parser_security, h1_response_adversarial_status_framing_and_streaming_split
 }
 
 TEST(parser_security, h1_method_capacity_and_64byte_simd_lane_boundaries) {
+    constexpr auto kBytes = checked_index_range<256>::constant<256>();
     HttpParser parser;
     ParsedRequest req;
 
     // 1. Method 256-byte matrix: any bogus method byte must reject.
-    for (i64 b = 0; b < 256; b++) {
-        if (b == 'G') continue;
-        std::string raw;
-        raw.push_back(sec_char(b));
-        raw += "ET / HTTP/1.1\r\nHost: x\r\n\r\n";
-        CHECK_EQ(
-            parser.parse(reinterpret_cast<const u8*>(raw.data()), sec_len_i64(raw.size()), &req),
-            ParseStatus::Error);
+    for (const auto b : kBytes) {
+        if (b.value() == 'G') continue;
+        SecBuf<64> raw;
+        raw.push(sec_char(b));
+        raw.append("ET / HTTP/1.1\r\nHost: x\r\n\r\n");
+        CHECK_EQ(parser.parse(raw.bytes(), raw.size(), &req), ParseStatus::Error);
     }
     // Non-standard / malformed method tokens and OPTIONS/CONNECT target forms.
     const char* kBadMethods[] = {
@@ -5010,91 +5104,102 @@ TEST(parser_security, h1_method_capacity_and_64byte_simd_lane_boundaries) {
 
     // 2. Exact kMaxHeaders (64) vs kMaxHeaders + 1 (65) on request & response.
     {
-        const i64 kMaxHeadersI64 = range_int{kMaxHeaders}.value();
-        std::string req64 = "GET / HTTP/1.1\r\n";
-        for (i64 i = 0; i < kMaxHeadersI64; i++) {
-            req64 += "X-H" + std::to_string(i) + ": v\r\n";
+        constexpr auto kMaxHeadersVal = range_constant<kMaxHeaders>();
+        constexpr auto kReqSlots = checked_index_range<kMaxHeaders>::constant<kMaxHeaders>();
+        constexpr auto kRespSlots =
+            checked_index_range<kMaxHeaders + 1>::constant<kMaxHeaders + 1>();
+        SecBuf<2048> req64;
+        req64.append("GET / HTTP/1.1\r\n");
+        for (const auto i : kReqSlots) {
+            req64.append("X-H");
+            req64.append_index(i.value());
+            req64.append(": v\r\n");
         }
-        std::string req65 = req64 + "X-Overflow: v\r\n\r\n";
-        req64 += "\r\n";
-        REQUIRE_EQ(parser.parse(
-                       reinterpret_cast<const u8*>(req64.data()), sec_len_i64(req64.size()), &req),
-                   ParseStatus::Complete);
-        CHECK_EQ(range_int{req.header_count}.value(), kMaxHeadersI64);
-        CHECK_EQ(parser.parse(
-                     reinterpret_cast<const u8*>(req65.data()), sec_len_i64(req65.size()), &req),
-                 ParseStatus::Error);
+        SecBuf<2048> req65 = req64;
+        req65.append("X-Overflow: v\r\n\r\n");
+        req64.append("\r\n");
+        REQUIRE_EQ(parser.parse(req64.bytes(), req64.size(), &req), ParseStatus::Complete);
+        CHECK_EQ(range_int{req.header_count}.value(), kMaxHeadersVal.value());
+        CHECK_EQ(parser.parse(req65.bytes(), req65.size(), &req), ParseStatus::Error);
 
         // Response allows >kMaxHeaders while setting headers_truncated = true.
-        std::string resp65 = "HTTP/1.1 200 OK\r\n";
-        for (i64 i = 0; i < kMaxHeadersI64 + 1; i++) {
-            resp65 += "X-R" + std::to_string(i) + ": v\r\n";
+        SecBuf<2048> resp65;
+        resp65.append("HTTP/1.1 200 OK\r\n");
+        for (const auto i : kRespSlots) {
+            resp65.append("X-R");
+            resp65.append_index(i.value());
+            resp65.append(": v\r\n");
         }
-        resp65 += "\r\n";
+        resp65.append("\r\n");
         HttpResponseParser rp;
         ParsedResponse pr;
-        REQUIRE_EQ(
-            rp.parse(reinterpret_cast<const u8*>(resp65.data()), sec_len_i64(resp65.size()), &pr),
-            ParseStatus::Complete);
+        REQUIRE_EQ(rp.parse(resp65.bytes(), resp65.size(), &pr), ParseStatus::Complete);
         CHECK(pr.headers_truncated);
-        CHECK_EQ(range_int{pr.header_count}.value(), kMaxHeadersI64);
+        CHECK_EQ(range_int{pr.header_count}.value(), kMaxHeadersVal.value());
     }
 
     // 3. Long URI / header name / header value crossing 64-byte AVX-512 lanes (63..129, 4096).
     const i64 kLongOffsets[] = {63, 64, 65, 127, 128, 129, 4096};
+    const range_int<0, 256> kEvilBytes[] = {
+        range_constant<0x00>(),
+        range_constant<0x0a>(),
+        range_constant<0x1f>(),
+        range_constant<0x7f>(),
+    };
     for (const i64 off : kLongOffsets) {
         // Valid long URI, header name, and header value.
-        std::string ok = "GET /";
-        ok.append(sec_count(off), 'p');
-        ok += " HTTP/1.1\r\nX-";
-        ok.append(sec_count(off), 'n');
-        ok += ": ";
-        ok.append(sec_count(off), 'v');
-        ok += "\r\n\r\n";
-        CHECK_EQ(parser.parse(reinterpret_cast<const u8*>(ok.data()), sec_len_i64(ok.size()), &req),
-                 ParseStatus::Complete);
+        SecBuf<16384> ok;
+        ok.append("GET /");
+        ok.append_repeat(off, 'p');
+        ok.append(" HTTP/1.1\r\nX-");
+        ok.append_repeat(off, 'n');
+        ok.append(": ");
+        ok.append_repeat(off, 'v');
+        ok.append("\r\n\r\n");
+        CHECK_EQ(parser.parse(ok.bytes(), ok.size(), &req), ParseStatus::Complete);
 
         // Plant NUL / LF / DEL right at offset `off` inside URI, name, and value.
-        for (const i64 evil : {i64{0x00}, i64{0x0a}, i64{0x1f}, i64{0x7f}}) {
-            std::string bad_uri = "GET /";
-            bad_uri.append(sec_count(off), 'p');
-            bad_uri.push_back(sec_char(evil));
-            bad_uri += "z HTTP/1.1\r\nHost: x\r\n\r\n";
-            CHECK_EQ(
-                parser.parse(
-                    reinterpret_cast<const u8*>(bad_uri.data()), sec_len_i64(bad_uri.size()), &req),
-                ParseStatus::Error);
+        for (const auto evil : kEvilBytes) {
+            SecBuf<8192> bad_uri;
+            bad_uri.append("GET /");
+            bad_uri.append_repeat(off, 'p');
+            bad_uri.push(sec_char(evil));
+            bad_uri.append("z HTTP/1.1\r\nHost: x\r\n\r\n");
+            CHECK_EQ(parser.parse(bad_uri.bytes(), bad_uri.size(), &req), ParseStatus::Error);
 
-            std::string bad_val = "GET / HTTP/1.1\r\nX-V: ";
-            bad_val.append(sec_count(off), 'v');
-            bad_val.push_back(sec_char(evil));
-            bad_val += "z\r\n\r\n";
-            CHECK_EQ(
-                parser.parse(
-                    reinterpret_cast<const u8*>(bad_val.data()), sec_len_i64(bad_val.size()), &req),
-                ParseStatus::Error);
+            SecBuf<8192> bad_val;
+            bad_val.append("GET / HTTP/1.1\r\nX-V: ");
+            bad_val.append_repeat(off, 'v');
+            bad_val.push(sec_char(evil));
+            bad_val.append("z\r\n\r\n");
+            CHECK_EQ(parser.parse(bad_val.bytes(), bad_val.size(), &req), ParseStatus::Error);
         }
     }
 }
 
 TEST(parser_security, uri_normalize_and_exact_path_boundaries_and_aliasing) {
+    constexpr auto kBytes = checked_index_range<256>::constant<256>();
+
     // 1. Exact kMaxForwardTargetBytes (8192 accepted, 8193 rejected) & capacity/null guards.
-    std::string max_ok(sec_count(kMaxForwardTargetBytes), 'a');
-    max_ok[0] = '/';
-    std::string too_long(sec_count(kMaxForwardTargetBytes + 1), 'a');
-    too_long[0] = '/';
+    constexpr auto kMaxTarget = range_constant<kMaxForwardTargetBytes>();
+    constexpr auto kTargetMinusOne = kMaxTarget - range_constant<1>();
+    constexpr auto kTargetPlusOne = kMaxTarget + range_constant<1>();
+    SecBuf<kMaxForwardTargetBytes + 2> max_ok;
+    max_ok.push('/');
+    max_ok.append_repeat(kTargetMinusOne.value(), 'a');
+    SecBuf<kMaxForwardTargetBytes + 2> too_long;
+    too_long.push('/');
+    too_long.append_repeat(kMaxTarget.value(), 'a');
     char big_out[kMaxForwardTargetBytes + 2];
     i64 out_len = 0;
 
-    CHECK(forward_target_valid({max_ok.data(), kMaxForwardTargetBytes}));
-    CHECK(normalize_forward_target(
-        {max_ok.data(), kMaxForwardTargetBytes}, big_out, kMaxForwardTargetBytes, &out_len));
-    CHECK_EQ(out_len, kMaxForwardTargetBytes);
-    CHECK_FALSE(normalize_forward_target(
-        {max_ok.data(), kMaxForwardTargetBytes}, big_out, kMaxForwardTargetBytes - 1, &out_len));
-    CHECK_FALSE(forward_target_valid({too_long.data(), kMaxForwardTargetBytes + 1}));
-    CHECK_FALSE(normalize_forward_target(
-        {too_long.data(), kMaxForwardTargetBytes + 1}, big_out, sizeof(big_out), &out_len));
+    CHECK(forward_target_valid(max_ok.str()));
+    CHECK(normalize_forward_target(max_ok.str(), big_out, kMaxTarget.value(), &out_len));
+    CHECK_EQ(out_len, kMaxTarget.value());
+    CHECK_FALSE(normalize_forward_target(max_ok.str(), big_out, kTargetMinusOne.value(), &out_len));
+    CHECK_FALSE(forward_target_valid(too_long.str()));
+    CHECK_EQ(too_long.size(), kTargetPlusOne.value());
+    CHECK_FALSE(normalize_forward_target(too_long.str(), big_out, sizeof(big_out), &out_len));
     CHECK_FALSE(normalize_forward_target(lit_str("/ok"), nullptr, 16, &out_len));
     CHECK_FALSE(normalize_forward_target(lit_str("/ok"), big_out, 16, nullptr));
 
@@ -5123,11 +5228,11 @@ TEST(parser_security, uri_normalize_and_exact_path_boundaries_and_aliasing) {
     char exact_out[128];
     auto exact_len = kMaxExactPathViewLen;
     exact_len = 0;
-    for (i64 b = 0; b < 256; b++) {
+    for (const auto b : kBytes) {
         char raw[5] = {'/', 'a', sec_char(b), 'b', '\0'};
         const auto res =
             normalize_exact_path_slashes({raw, 4}, exact_out, sizeof(exact_out), &exact_len);
-        const bool expect_ok = (b >= 0x20 && b != 0x7f && b != '#');
+        const bool expect_ok = (b.value() >= 0x20 && b.value() != 0x7f && b.value() != '#');
         CHECK_EQ(res == ExactPathNormalizationResult::Success, expect_ok);
     }
     // Leading double-slash must fail closed.
@@ -5135,21 +5240,17 @@ TEST(parser_security, uri_normalize_and_exact_path_boundaries_and_aliasing) {
         normalize_exact_path_slashes(lit_str("//api"), exact_out, sizeof(exact_out), &exact_len),
         ExactPathNormalizationResult::InvalidInput);
     // Exact kMaxExactPathViewLen (62) vs 63 overflow.
-    const i64 kMaxExactI64 = range_int{kMaxExactPathViewLen}.value();
-    std::string exact62(sec_count(kMaxExactI64), 'x');
-    exact62[0] = '/';
-    std::string exact63(sec_count(kMaxExactI64 + 1), 'x');
-    exact63[0] = '/';
-    CHECK_EQ(normalize_exact_path_slashes({exact62.data(), sec_len_i64(exact62.size())},
-                                          exact_out,
-                                          sizeof(exact_out),
-                                          &exact_len),
+    constexpr auto kMaxExact = range_constant<kMaxExactPathViewLen>();
+    SecBuf<kMaxExactPathViewLen + 2> exact62;
+    exact62.push('/');
+    exact62.append_repeat((kMaxExact - range_constant<1>()).value(), 'x');
+    SecBuf<kMaxExactPathViewLen + 2> exact63;
+    exact63.push('/');
+    exact63.append_repeat(kMaxExact.value(), 'x');
+    CHECK_EQ(normalize_exact_path_slashes(exact62.str(), exact_out, sizeof(exact_out), &exact_len),
              ExactPathNormalizationResult::Success);
     CHECK_EQ(exact_len, kMaxExactPathViewLen);
-    CHECK_EQ(normalize_exact_path_slashes({exact63.data(), sec_len_i64(exact63.size())},
-                                          exact_out,
-                                          sizeof(exact_out),
-                                          &exact_len),
+    CHECK_EQ(normalize_exact_path_slashes(exact63.str(), exact_out, sizeof(exact_out), &exact_len),
              ExactPathNormalizationResult::OutputOverflow);
     // Aliased input/output ranges must be rejected transactionally.
     char alias_buf[16] = "/a//b";

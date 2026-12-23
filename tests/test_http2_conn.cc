@@ -1717,14 +1717,14 @@ TEST(h2_request, canon_strips_query_and_trailing_slash) {
     struct PathCase {
         Str raw;
         Str canonical;
-        i64 leading_slashes;
+        range_int<0, 5> leading_slashes;
         bool fragment;
     };
     const PathCase paths[] = {
-        {lit_str("/api/users/?id=1"), lit_str("api/users"), 1, false},
-        {lit_str("//api///?id=1#late"), lit_str("api"), 2, true},
-        {lit_str("/api///#first?query"), lit_str("api"), 1, true},
-        {lit_str("////?id=1"), lit_str(""), 4, false},
+        {lit_str("/api/users/?id=1"), lit_str("api/users"), range_constant<1>(), false},
+        {lit_str("//api///?id=1#late"), lit_str("api"), range_constant<2>(), true},
+        {lit_str("/api///#first?query"), lit_str("api"), range_constant<1>(), true},
+        {lit_str("////?id=1"), lit_str(""), range_constant<4>(), false},
     };
     for (const auto& path : paths) {
         const hpack::Header hs[] = {{lit_str(":method"), lit_str("GET")},
@@ -1732,7 +1732,7 @@ TEST(h2_request, canon_strips_query_and_trailing_slash) {
         ParsedRequest req;
         REQUIRE(h2_headers_to_request(hs, 2, &req));
         CHECK(req.path_canon.eq(path.canonical));
-        CHECK(req.path_canon.ptr == path.raw.ptr + path.leading_slashes);
+        CHECK(req.path_canon.ptr == path.raw.ptr + path.leading_slashes.index());
         CHECK_EQ(req.target_has_fragment, path.fragment);
     }
     // Non-origin-form ":path: ?query" must be rejected for GET (matches H1).
@@ -5078,14 +5078,8 @@ TEST(grpc_contract, invalid_output_consumption_preserves_buffer) {
 
 namespace {
 
-[[nodiscard]] u8 h2_sec_byte(i64 value) {
-    u8 out = 0;
-    if (!range_int{value}.to(&out)) RUT_TRAP("h2 test byte out of range");
-    return out;
-}
-
-[[nodiscard]] char h2_sec_char(i64 value) {
-    const u8 byte = h2_sec_byte(value);
+[[nodiscard]] char h2_sec_char(range_int<0, 256> value) {
+    const u8 byte = value.to<u8>();
     char ch = 0;
     __builtin_memcpy(&ch, &byte, 1);
     return ch;
@@ -5107,10 +5101,11 @@ namespace {
 }  // namespace
 
 TEST(h2_parser_security, exhaustive_256_byte_matrix_pseudo_and_regular_headers) {
+    constexpr auto kBytes = checked_index_range<256>::constant<256>();
     ParsedRequest req;
 
     // 1. :path bytes — must match H1 kUriTable (visible ASCII 0x21..0x7E only).
-    for (i64 b = 0; b < 256; b++) {
+    for (const auto b : kBytes) {
         char path_buf[4] = {'/', 'a', h2_sec_char(b), 'b'};
         hpack::Header hs[] = {
             {{":method", 7}, {"GET", 3}},
@@ -5119,13 +5114,13 @@ TEST(h2_parser_security, exhaustive_256_byte_matrix_pseudo_and_regular_headers) 
             {{":path", 5}, {path_buf, 4}},
         };
         const bool ok = h2_headers_to_request(hs, 4, &req);
-        const bool expect_ok = (b >= 0x21 && b <= 0x7e);
+        const bool expect_ok = (b.value() >= 0x21 && b.value() <= 0x7e);
         CHECK_EQ(ok, expect_ok);
     }
 
     // 2. Regular header value bytes — HTAB, SP..0x7E, obs-text (0x80..0xFF).
     // Rejects NUL, CR, LF, all other C0 controls, and DEL (0x7F).
-    for (i64 b = 0; b < 256; b++) {
+    for (const auto b : kBytes) {
         char val_buf[3] = {'a', h2_sec_char(b), 'b'};
         hpack::Header hs[] = {
             {{":method", 7}, {"GET", 3}},
@@ -5133,7 +5128,7 @@ TEST(h2_parser_security, exhaustive_256_byte_matrix_pseudo_and_regular_headers) 
             {{"x-val", 5}, {val_buf, 3}},
         };
         const bool ok = h2_headers_to_request(hs, 3, &req);
-        const bool expect_ok = (b == '\t') || (b >= 0x20 && b != 0x7f);
+        const bool expect_ok = (b.value() == '\t') || (b.value() >= 0x20 && b.value() != 0x7f);
         CHECK_EQ(ok, expect_ok);
     }
 
@@ -5149,7 +5144,7 @@ TEST(h2_parser_security, exhaustive_256_byte_matrix_pseudo_and_regular_headers) 
     }
 
     // 3. Regular header name bytes — lowercase RFC token chars only.
-    for (i64 b = 0; b < 256; b++) {
+    for (const auto b : kBytes) {
         char name_buf[4] = {'x', '-', h2_sec_char(b), 'a'};
         hpack::Header hs[] = {
             {{":method", 7}, {"GET", 3}},
@@ -5157,12 +5152,13 @@ TEST(h2_parser_security, exhaustive_256_byte_matrix_pseudo_and_regular_headers) 
             {{name_buf, 4}, {"ok", 2}},
         };
         const bool ok = h2_headers_to_request(hs, 3, &req);
-        const bool is_lower_tchar = is_http_tchar(h2_sec_byte(b)) && !(b >= 'A' && b <= 'Z');
+        const bool is_lower_tchar =
+            is_http_tchar(b.to<u8>()) && !(b.value() >= 'A' && b.value() <= 'Z');
         CHECK_EQ(ok, is_lower_tchar);
     }
 
     // 4. :scheme bytes — RFC 3986 ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ).
-    for (i64 b = 0; b < 256; b++) {
+    for (const auto b : kBytes) {
         char scheme_buf[3] = {'h', h2_sec_char(b), 'p'};
         hpack::Header hs[] = {
             {{":method", 7}, {"GET", 3}},
@@ -5170,8 +5166,9 @@ TEST(h2_parser_security, exhaustive_256_byte_matrix_pseudo_and_regular_headers) 
             {{":path", 5}, {"/", 1}},
         };
         const bool ok = h2_headers_to_request(hs, 3, &req);
-        const bool expect_ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') ||
-                               (b >= '0' && b <= '9') || b == '+' || b == '-' || b == '.';
+        const i64 v = b.value();
+        const bool expect_ok = (v >= 'a' && v <= 'z') || (v >= 'A' && v <= 'Z') ||
+                               (v >= '0' && v <= '9') || v == '+' || v == '-' || v == '.';
         CHECK_EQ(ok, expect_ok);
     }
     // Empty or non-alpha-start :scheme must fail.
@@ -5388,12 +5385,13 @@ TEST(h2_parser_security, authority_and_host_smuggling_matrix) {
 }
 
 TEST(h2_parser_security, exhaustive_256_byte_matrix_h2_authority) {
+    constexpr auto kBytes = checked_index_range<256>::constant<256>();
     ParsedRequest req;
 
     // 256-byte matrix inside :authority ("ex<B>ample.com"): every control byte,
     // space, '@', '/', '?', '#', '\\', '*', '[', ']', non-ASCII, and invalid ':'
     // must be rejected by both h2_headers_to_request and h2_proxy_request_forwardable.
-    for (i64 b = 0; b < 256; b++) {
+    for (const auto b : kBytes) {
         char auth_buf[12] = {'e', 'x', h2_sec_char(b), 'a', 'm', 'p', 'l', 'e', '.', 'c', 'o', 'm'};
         hpack::Header hs[] = {
             {{":method", 7}, {"GET", 3}},
@@ -5405,16 +5403,17 @@ TEST(h2_parser_security, exhaustive_256_byte_matrix_h2_authority) {
         const bool ok_fwd = h2_proxy_request_forwardable(hs, 4);
         CHECK_EQ(ok_parse, ok_fwd);
 
+        const i64 v = b.value();
         const bool allowed_reg_name =
-            (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') ||
-            b == '-' || b == '.' || b == '_' || b == '~' || b == '!' || b == '$' || b == '&' ||
-            b == '\'' || b == '(' || b == ')' || b == '+' || b == ',' || b == ';' || b == '=';
+            (v >= 'a' && v <= 'z') || (v >= 'A' && v <= 'Z') || (v >= '0' && v <= '9') ||
+            v == '-' || v == '.' || v == '_' || v == '~' || v == '!' || v == '$' || v == '&' ||
+            v == '\'' || v == '(' || v == ')' || v == '+' || v == ',' || v == ';' || v == '=';
         CHECK_EQ(ok_parse, allowed_reg_name);
     }
 
     // 256-byte matrix at the start of :authority ("<B>example.com"): must never admit
     // leading control, space, '@', '/', '[', '*', ':', or non-ASCII bytes.
-    for (i64 b = 0; b < 256; b++) {
+    for (const auto b : kBytes) {
         char auth_buf[12] = {h2_sec_char(b), 'e', 'x', 'a', 'm', 'p', 'l', 'e', '.', 'c', 'o', 'm'};
         hpack::Header hs[] = {
             {{":method", 7}, {"GET", 3}},
@@ -5426,10 +5425,11 @@ TEST(h2_parser_security, exhaustive_256_byte_matrix_h2_authority) {
         const bool ok_fwd = h2_proxy_request_forwardable(hs, 4);
         CHECK_EQ(ok_parse, ok_fwd);
 
+        const i64 v = b.value();
         const bool allowed_reg_name =
-            (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') ||
-            b == '-' || b == '.' || b == '_' || b == '~' || b == '!' || b == '$' || b == '&' ||
-            b == '\'' || b == '(' || b == ')' || b == '+' || b == ',' || b == ';' || b == '=';
+            (v >= 'a' && v <= 'z') || (v >= 'A' && v <= 'Z') || (v >= '0' && v <= '9') ||
+            v == '-' || v == '.' || v == '_' || v == '~' || v == '!' || v == '$' || v == '&' ||
+            v == '\'' || v == '(' || v == ')' || v == '+' || v == ',' || v == ';' || v == '=';
         CHECK_EQ(ok_parse, allowed_reg_name);
     }
 }
@@ -5517,13 +5517,18 @@ TEST(h2_parser_security, binary_frame_and_hpack_adversarial_corpus) {
         Capture cap;
         setup(c, cap);
         u8 frames[128];
-        i64 pos = 0;
+        range_int<0, sizeof(frames) + 1> pos;
+        range_int<0, sizeof(frames) + 1> step;
         const u8 frag[] = {0x82};
-        pos += put_frame(frames + pos, Http2FrameType::Headers, 0, 1, frag, sizeof(frag));
+        REQUIRE(step.try_set(
+            put_frame(frames + pos.index(), Http2FrameType::Headers, 0, 1, frag, sizeof(frag))));
+        REQUIRE(pos.try_set((pos + step).value()));
         const u8 ping[8] = {1, 2, 3, 4, 5, 6, 7, 8};
-        pos += put_frame(frames + pos, Http2FrameType::Ping, 0, 0, ping, sizeof(ping));
+        REQUIRE(step.try_set(
+            put_frame(frames + pos.index(), Http2FrameType::Ping, 0, 0, ping, sizeof(ping))));
+        REQUIRE(pos.try_set((pos + step).value()));
         u8 wire[256];
-        const i64 wlen = with_preface(wire, frames, h2_sec_frame_len(pos));
+        const i64 wlen = with_preface(wire, frames, h2_sec_frame_len(pos.value()));
         u8 out[256];
         i64 out_len = 0;
         const auto res = c.process(wire, wlen, out, sizeof(out), &out_len, &cap);
@@ -5537,34 +5542,54 @@ TEST(h2_parser_security, binary_frame_and_hpack_adversarial_corpus) {
         Capture cap;
         setup(c, cap);
         u8 hblock[128];
-        i64 hlen = 0;
-        hlen += hpack::encode_header(hblock + hlen, lit_str(":method"), lit_str("GET"));
-        hlen += hpack::encode_header(hblock + hlen, lit_str(":scheme"), lit_str("https"));
-        hlen += hpack::encode_header(hblock + hlen, lit_str(":authority"), lit_str("example.com"));
-        hlen += hpack::encode_header(hblock + hlen, lit_str(":path"), lit_str("/a HTTP/1.1"));
-        const i64 split = hlen / 2;
+        range_int<0, sizeof(hblock) + 1> hlen;
+        range_int<0, sizeof(hblock) + 1> hstep;
+        REQUIRE(hstep.try_set(
+            hpack::encode_header(hblock + hlen.index(), lit_str(":method"), lit_str("GET"))));
+        REQUIRE(hlen.try_set((hlen + hstep).value()));
+        REQUIRE(hstep.try_set(
+            hpack::encode_header(hblock + hlen.index(), lit_str(":scheme"), lit_str("https"))));
+        REQUIRE(hlen.try_set((hlen + hstep).value()));
+        REQUIRE(hstep.try_set(hpack::encode_header(
+            hblock + hlen.index(), lit_str(":authority"), lit_str("example.com"))));
+        REQUIRE(hlen.try_set((hlen + hstep).value()));
+        REQUIRE(hstep.try_set(
+            hpack::encode_header(hblock + hlen.index(), lit_str(":path"), lit_str("/a HTTP/1.1"))));
+        REQUIRE(hlen.try_set((hlen + hstep).value()));
+        const auto split = hlen.divided_by<2>();
+        range_int<0, sizeof(hblock) + 1> tail_len;
+        REQUIRE(tail_len.try_set((hlen - split).value()));
 
         u8 frames[256];
-        i64 pos = 0;
-        pos +=
-            put_frame(frames + pos, Http2FrameType::Headers, 0, 1, hblock, h2_sec_frame_len(split));
-        pos += put_frame(frames + pos,
-                         Http2FrameType::Continuation,
-                         http2_flag::kEndHeaders,
-                         1,
-                         hblock + split,
-                         h2_sec_frame_len(hlen - split));
+        range_int<0, sizeof(frames) + 1> pos;
+        range_int<0, sizeof(frames) + 1> fstep;
+        REQUIRE(fstep.try_set(put_frame(frames + pos.index(),
+                                        Http2FrameType::Headers,
+                                        0,
+                                        1,
+                                        hblock,
+                                        h2_sec_frame_len(split.value()))));
+        REQUIRE(pos.try_set((pos + fstep).value()));
+        REQUIRE(fstep.try_set(put_frame(frames + pos.index(),
+                                        Http2FrameType::Continuation,
+                                        http2_flag::kEndHeaders,
+                                        1,
+                                        hblock + split.index(),
+                                        h2_sec_frame_len(tail_len.value()))));
+        REQUIRE(pos.try_set((pos + fstep).value()));
         u8 wire[384];
-        const i64 wlen = with_preface(wire, frames, h2_sec_frame_len(pos));
+        const i64 wlen = with_preface(wire, frames, h2_sec_frame_len(pos.value()));
         u8 out[256];
         i64 out_len = 0;
         const auto res = c.process(wire, wlen, out, sizeof(out), &out_len, &cap);
         CHECK_FALSE(res.close);
         REQUIRE_EQ(cap.headers_calls, 1u);
         REQUIRE_EQ(cap.nh, 4);
+        checked_index_range<4> captured_slots;
+        REQUIRE(decltype(captured_slots)::try_make(cap.nh, &captured_slots));
         hpack::Header captured[4];
-        for (i64 i = 0; i < cap.nh; i++) {
-            captured[i] = {{cap.names[i], cap.nlen[i]}, {cap.vals[i], cap.vlen[i]}};
+        for (const auto i : captured_slots) {
+            i.at(captured) = {{i.at(cap.names), i.at(cap.nlen)}, {i.at(cap.vals), i.at(cap.vlen)}};
         }
         // Decoded header block must be rejected by h2_headers_to_request (space in :path).
         ParsedRequest parsed;
@@ -5628,7 +5653,8 @@ TEST(h2_parser_security, binary_frame_and_hpack_adversarial_corpus) {
         // HPACK Bomb: repeated indexed fields exceeding max_headers or scratch budget must fail
         // closed.
         u8 bomb[128];
-        for (i64 i = 0; i < 128; i++) bomb[i] = 0x82;  // 128x ":method: GET"
+        constexpr auto kBombBytes = checked_index_range<sizeof(bomb)>::constant<sizeof(bomb)>();
+        for (const auto i : kBombBytes) i.at(bomb) = 0x82;  // 128x ":method: GET"
         CHECK_FALSE(hpack::decode_header_block(
             dyn, bomb, sizeof(bomb), scratch, sizeof(scratch), hdrs, 16, &hcount));
     }
@@ -5645,8 +5671,9 @@ TEST(h2_parser_security, binary_frame_and_hpack_adversarial_corpus) {
         };
         u8 synth[256];
         const i64 exact = h2_synth_h1_request(hs, 6, synth, sizeof(synth));
-        REQUIRE(exact > 0);
-        CHECK_EQ(h2_synth_h1_request(hs, 6, synth, exact), exact);
-        CHECK_EQ(h2_synth_h1_request(hs, 6, synth, exact - 1), 0);
+        range_int<1> exact_len;
+        REQUIRE(exact_len.try_set(exact));
+        CHECK_EQ(h2_synth_h1_request(hs, 6, synth, exact_len.value()), exact_len.value());
+        CHECK_EQ(h2_synth_h1_request(hs, 6, synth, (exact_len - range_constant<1>()).value()), 0);
     }
 }
