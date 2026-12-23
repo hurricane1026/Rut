@@ -5362,24 +5362,32 @@ TEST(parser_security, seam_special_methods_upgrade_100continue_and_response_pois
     // 5. Informational 100/103 response chained directly before 200 OK in the same read buffer:
     // header_end must land cleanly on byte 0 of the final response without consuming any of it.
     {
-        const char* info_part = "HTTP/1.1 100 Continue\r\n\r\n";
-        const char* chained =
+        static constexpr char kInfoPart[] = "HTTP/1.1 100 Continue\r\n\r\n";
+        static constexpr char kChained[] =
             "HTTP/1.1 100 Continue\r\n\r\n"
             "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
-        const auto* bytes = reinterpret_cast<const u8*>(chained);
-        const i64 total = sec_len_i64(strlen(chained));
-        const i64 info_len = sec_len_i64(strlen(info_part));
-        REQUIRE_EQ(resp_parser.parse(bytes, total, &resp), ParseStatus::Complete);
+        constexpr i64 kChainedLen = range_constant<sizeof(kChained) - 1>().value();
+        constexpr i64 kInfoLen = range_constant<sizeof(kInfoPart) - 1>().value();
+        constexpr i64 kFinalLen =
+            (range_constant<sizeof(kChained) - 1>() - range_constant<sizeof(kInfoPart) - 1>())
+                .value();
+        const auto* bytes = reinterpret_cast<const u8*>(kChained);
+        REQUIRE_EQ(resp_parser.parse(bytes, kChainedLen, &resp), ParseStatus::Complete);
         CHECK_EQ(resp.status_code, 100u);
-        CHECK_EQ(range_int{resp_parser.header_end}.value(), info_len);
+        CHECK_EQ(range_int{resp_parser.header_end}.value(), kInfoLen);
 
         ParsedResponse final_resp;
-        REQUIRE_EQ(resp_parser.parse(bytes + info_len, total - info_len, &final_resp),
+        REQUIRE_EQ(resp_parser.parse(bytes + kInfoLen, kFinalLen, &final_resp),
                    ParseStatus::Complete);
         CHECK_EQ(final_resp.status_code, 200u);
         CHECK(final_resp.has_content_length);
         CHECK_EQ(final_resp.content_length, 2);
-        CHECK_EQ(chained[info_len + range_int{resp_parser.header_end}.value()], 'o');
+        range_int<0, sizeof(kChained)> final_hdr_end;
+        REQUIRE(final_hdr_end.try_set(resp_parser.header_end));
+        range_int<0, sizeof(kChained)> body_off;
+        REQUIRE(body_off.try_set((range_constant<kInfoLen>() + final_hdr_end).value()));
+        REQUIRE_LT(body_off.value(), kChainedLen);
+        CHECK_EQ(body_off.at(kChained), 'o');
     }
 
     // 6. HEAD response carrying Content-Length: header_end stays strictly at end of headers.

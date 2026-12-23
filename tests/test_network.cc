@@ -5,6 +5,7 @@
 #include "rut/runtime/mapped_array.h"
 // Mock tests — no real sockets. Ported from libuv/libevent scenarios.
 #include "fault_injection.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/http_query.h"
 #include "rut/runtime/arena.h"
 #include "rut/runtime/callbacks_h2.h"
@@ -25504,33 +25505,55 @@ TEST(parser_callback_gate, h1_upstream_response_framing_rejected_before_forwardi
 
     // Truncation-bypass proofs (> kMaxHeaders = 64 headers):
     // Semantic framing headers appearing AFTER header #64 must still be audited.
-    auto make_truncated_response = [](const char* tail_header) {
-        std::string out = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n";
-        for (i64 i = 0; i < 66; ++i) out += "X-Pad: v\r\n";
-        out += tail_header;
-        out += "\r\nhello";
+    constexpr size_t kTruncBufCap = 1024;
+    using TruncLen = range_int<0, __int128_t{kTruncBufCap} + 1>;
+    using TruncIdx = range_int<0, kTruncBufCap>;
+    struct TruncatedRespBuf {
+        char data[kTruncBufCap]{};
+        TruncLen len{};
+    };
+    auto append_str = [&](TruncatedRespBuf& out, Str part) {
+        TruncLen count;
+        REQUIRE(count.try_set(part.len.value()));
+        TruncLen next;
+        REQUIRE(next.try_set((out.len + count).value()));
+        checked_index_range<kTruncBufCap> copy_range;
+        REQUIRE(decltype(copy_range)::try_make(count.value(), &copy_range));
+        for (const auto i : copy_range) {
+            TruncIdx dst;
+            REQUIRE(dst.try_set((out.len + i).value()));
+            dst.at(out.data) = part.ptr[i.index()];
+        }
+        out.len = next;
+    };
+    auto make_truncated_response = [&](Str tail_header) {
+        TruncatedRespBuf out{};
+        append_str(out, lit_str("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n"));
+        constexpr auto kPadHeaders = checked_index_range<66>::constant<66>();
+        for ([[maybe_unused]] const auto i : kPadHeaders) {
+            append_str(out, lit_str("X-Pad: v\r\n"));
+        }
+        append_str(out, tail_header);
+        append_str(out, lit_str("\r\nhello"));
         return out;
     };
     {
-        const std::string hidden_te = make_truncated_response("Transfer-Encoding: chunked\r\n");
-        range_int<0, 8192> hidden_te_len;
-        REQUIRE(hidden_te_len.try_set(hidden_te.size()));
-        verify_upstream_rejected(reinterpret_cast<const u8*>(hidden_te.data()),
-                                 hidden_te_len.value());
+        const TruncatedRespBuf hidden_te =
+            make_truncated_response(lit_str("Transfer-Encoding: chunked\r\n"));
+        verify_upstream_rejected(reinterpret_cast<const u8*>(hidden_te.data),
+                                 hidden_te.len.value());
 
-        const std::string hidden_cl = make_truncated_response("Content-Length: 9\r\n");
-        range_int<0, 8192> hidden_cl_len;
-        REQUIRE(hidden_cl_len.try_set(hidden_cl.size()));
-        verify_upstream_rejected(reinterpret_cast<const u8*>(hidden_cl.data()),
-                                 hidden_cl_len.value());
+        const TruncatedRespBuf hidden_cl =
+            make_truncated_response(lit_str("Content-Length: 9\r\n"));
+        verify_upstream_rejected(reinterpret_cast<const u8*>(hidden_cl.data),
+                                 hidden_cl.len.value());
 
-        const std::string hidden_close = make_truncated_response("Connection: close\r\n");
-        range_int<0, 8192> hidden_close_len;
-        REQUIRE(hidden_close_len.try_set(hidden_close.size()));
+        const TruncatedRespBuf hidden_close =
+            make_truncated_response(lit_str("Connection: close\r\n"));
         HttpResponseParser rp;
         ParsedResponse pr{};
         auto permit = HttpResponseAdmissionLedger::try_admit(
-            reinterpret_cast<const u8*>(hidden_close.data()), hidden_close_len.value(), &rp, &pr);
+            reinterpret_cast<const u8*>(hidden_close.data), hidden_close.len.value(), &rp, &pr);
         if (!permit) {
             CHECK(false);
         } else {
