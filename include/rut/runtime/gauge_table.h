@@ -28,7 +28,7 @@ struct GaugeLeaseToken {
 
 using GaugeLeaseReleaseFn = void (*)(i64 instance, u64 identity, u64 birth_generation, i64 slot);
 
-inline std::atomic<GaugeLeaseReleaseFn>& gauge_lease_release_hook() {
+[[nodiscard]] inline std::atomic<GaugeLeaseReleaseFn>& gauge_lease_release_hook() {
     static std::atomic<GaugeLeaseReleaseFn> hook{nullptr};
     return hook;
 }

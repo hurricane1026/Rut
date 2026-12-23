@@ -6837,7 +6837,7 @@ void h2_test_release_gauge_hook(i64, u64, u64, i64 slot) {
 using NativeRequestLength = u32;  // RUT_32BIT: ABI jit::HandlerFn request-length parameter.
 u64 h2_gauge_acquire_status_handler(
     void* conn_ptr, jit::HandlerCtx*, const u8*, NativeRequestLength, void*) {
-    auto* conn = static_cast<Connection*>(conn_ptr);
+    auto* conn = reinterpret_cast<Connection*>(conn_ptr);
     if (!g_h2_gauge_test_table || !g_h2_gauge_test_table->try_acquire(0, 1))
         return jit::HandlerResult::make_status(503).pack();
     if (!conn->record_gauge_lease(GaugeLeaseToken{0, 42, 1, 0})) {
@@ -6849,7 +6849,7 @@ u64 h2_gauge_acquire_status_handler(
 
 u64 h2_gauge_acquire_wait_handler(
     void* conn_ptr, jit::HandlerCtx*, const u8*, NativeRequestLength, void*) {
-    auto* conn = static_cast<Connection*>(conn_ptr);
+    auto* conn = reinterpret_cast<Connection*>(conn_ptr);
     if (!g_h2_gauge_test_table || !g_h2_gauge_test_table->try_acquire(0, 1))
         return jit::HandlerResult::make_status(503).pack();
     if (!conn->record_gauge_lease(GaugeLeaseToken{0, 42, 1, 0})) {
@@ -7052,7 +7052,7 @@ i64 g_h2_gauge_slot1_calls = 0;
 u64 h2_gauge_slot1_wait_handler(
     void* conn_ptr, jit::HandlerCtx*, const u8*, NativeRequestLength, void*) {
     ++g_h2_gauge_slot1_calls;
-    auto* conn = static_cast<Connection*>(conn_ptr);
+    auto* conn = reinterpret_cast<Connection*>(conn_ptr);
     if (!g_h2_gauge_test_table || !g_h2_gauge_test_table->try_acquire(1, 1))
         return jit::HandlerResult::make_status(503).pack();
     if (!conn->record_gauge_lease(GaugeLeaseToken{0, 42, 1, 1})) {
@@ -7136,7 +7136,7 @@ TEST(h2_serving, gauge_resume_coalesced_stream_preserves_distinct_stream_ids) {
     fh.flags = http2_flag::kEndHeaders | http2_flag::kEndStream;
     fh.stream_id = 3;
     REQUIRE_EQ(write_frame_header(frame, fh), kFrameHeaderSize);
-    memcpy(frame + kFrameHeaderSize, hpack_buf, static_cast<size_t>(hpack_len));
+    memcpy(frame + kFrameHeaderSize, hpack_buf, fh.length.to_u64());
 
     u8 recv_storage[512]{};
     u8 send_storage[16384]{};

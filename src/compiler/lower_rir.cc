@@ -6244,7 +6244,8 @@ template <typename Predicate>
     }
     out.module.hash_instance_count = mir.hashes.len;
 
-    if (mir.gauges.len > rir::Module::kMaxGaugeInstances) {
+    if (range_int{mir.gauges.len}.value() >
+        range_constant<rir::Module::kMaxGaugeInstances>().value()) {
         return frontend_error(FrontendError::TooManyItems,
                               mir.gauges.len > 0 ? mir.gauges[0].span : Span{});
     }

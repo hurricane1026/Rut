@@ -494,17 +494,21 @@ inline void hash_registry_publish_config(const RouteConfig& cfg, const void* own
 }
 
 inline void gauge_registry_publish_config(const RouteConfig& cfg, const void* owner = nullptr) {
+    using GaugeCount = range_int<0, RouteConfig::kMaxGaugeInstances + 1>;
+    using GaugeSlot = range_int<0, RouteConfig::kMaxGaugeInstances>;
     i64 caps[RouteConfig::kMaxGaugeInstances] = {};
     u64 idents[RouteConfig::kMaxGaugeInstances] = {};
-    const i64 n = cfg.gauge_instance_count < RouteConfig::kMaxGaugeInstances
-                      ? cfg.gauge_instance_count
-                      : RouteConfig::kMaxGaugeInstances;
-    for (i64 i = 0; i < n; i++) {
-        caps[i] = cfg.gauge_instances[i].capacity;
-        idents[i] =
-            gauge_instance_identity(cfg.gauge_instances[i].name, cfg.gauge_instances[i].name_len);
+    GaugeCount bounded_n;
+    if (!bounded_n.try_set(cfg.gauge_instance_count))
+        bounded_n = range_constant<RouteConfig::kMaxGaugeInstances>();
+    for (GaugeCount i; i < bounded_n.value(); ++i) {
+        GaugeSlot slot;
+        if (!slot.try_set(i.value())) break;
+        const auto& inst = slot.at(cfg.gauge_instances);
+        slot.at(caps) = inst.capacity;
+        slot.at(idents) = gauge_instance_identity(inst.name, inst.name_len);
     }
-    gauge_registry_publish(caps, idents, n, owner);
+    gauge_registry_publish(caps, idents, bounded_n.value(), owner);
 }
 
 namespace detail {
