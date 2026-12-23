@@ -2750,33 +2750,60 @@ struct CidrSetRegistrySnapshot {
     rut::CacheLocalState::ShardTables& t_state = *t_state_ptr;
     CidrSetRegistrySnapshot snapshot;
     if (!read_cidr_set_registry(snapshot)) return nullptr;
+    using SetCount = range_int<0, rut::CidrSetRegistry::kMaxInstances + 1>;
+    using SetSlot = range_int<0, rut::CidrSetRegistry::kMaxInstances>;
     const u64 gen = snapshot.generation;
-    const i64 live_count = snapshot.count;
+    SetCount live_count;
+    if (!live_count.try_set(snapshot.count)) return nullptr;
     if (gen != t_state.set_generation) {
-        for (range_int<0, rut::CidrSetRegistry::kMaxInstances + 1> i;
-             i < rut::CidrSetRegistry::kMaxInstances;
-             ++i) {
-            range_int<0, rut::CidrSetRegistry::kMaxInstances> slot;
+        rut::CidrSetTable old_tables[rut::CidrSetRegistry::kMaxInstances]{};
+        u64 old_identities[rut::CidrSetRegistry::kMaxInstances] = {};
+        u8 old_kinds[rut::CidrSetRegistry::kMaxInstances] = {};
+        u64 old_births[rut::CidrSetRegistry::kMaxInstances] = {};
+        for (SetCount i; i < rut::CidrSetRegistry::kMaxInstances; ++i) {
+            SetSlot slot;
             if (!slot.try_set(i.value())) break;
-            if (slot.at(t_state.set_tables).nodes == nullptr) continue;
-            const bool kLive =
-                slot < live_count &&
-                slot.at(snapshot.identities) == slot.at(t_state.set_identities) &&
-                slot.at(snapshot.births) == slot.at(t_state.set_birth_generations) &&
-                slot.at(snapshot.capacities) == slot.at(t_state.set_tables).capacity.value() &&
-                slot.at(snapshot.kinds) == slot.at(t_state.set_kinds);
-            if (!kLive) {
-                slot.at(t_state.set_tables).destroy();
-                slot.at(t_state.set_identities) = 0;
-                slot.at(t_state.set_kinds) = 0;
-                slot.at(t_state.set_birth_generations) = 0;
+            slot.at(old_tables) = slot.at(t_state.set_tables);
+            slot.at(old_identities) = slot.at(t_state.set_identities);
+            slot.at(old_kinds) = slot.at(t_state.set_kinds);
+            slot.at(old_births) = slot.at(t_state.set_birth_generations);
+            slot.at(t_state.set_tables) = {};
+            slot.at(t_state.set_identities) = 0;
+            slot.at(t_state.set_kinds) = 0;
+            slot.at(t_state.set_birth_generations) = 0;
+            slot.at(t_state.set_alloc_failed_logged) = false;
+        }
+        for (SetCount i; i < rut::CidrSetRegistry::kMaxInstances; ++i) {
+            SetSlot old_slot;
+            if (!old_slot.try_set(i.value())) break;
+            auto& old_table = old_slot.at(old_tables);
+            if (old_table.nodes == nullptr) continue;
+            bool retained = false;
+            for (SetCount new_index; new_index < live_count.value(); ++new_index) {
+                SetSlot new_slot;
+                if (!new_slot.try_set(new_index.value())) break;
+                if (new_slot.at(snapshot.identities) != old_slot.at(old_identities) ||
+                    new_slot.at(snapshot.births) != old_slot.at(old_births) ||
+                    new_slot.at(snapshot.capacities) != old_table.capacity.value() ||
+                    new_slot.at(snapshot.kinds) != old_slot.at(old_kinds) ||
+                    new_slot.at(t_state.set_tables).nodes != nullptr)
+                    continue;
+                new_slot.at(t_state.set_tables) = old_table;
+                new_slot.at(t_state.set_identities) = new_slot.at(snapshot.identities);
+                new_slot.at(t_state.set_kinds) = new_slot.at(snapshot.kinds);
+                new_slot.at(t_state.set_birth_generations) = new_slot.at(snapshot.births);
+                new_slot.at(t_state.set_alloc_failed_logged) = false;
+                old_table = {};
+                retained = true;
+                break;
             }
+            if (!retained) old_table.destroy();
         }
         t_state.set_generation = gen;
     }
     instance = snapshot.resolve(expected_identity, instance);
-    range_int<0, rut::CidrSetRegistry::kMaxInstances> slot;
-    if (instance < 0 || instance >= live_count || !slot.try_set(instance)) return nullptr;
+    SetSlot slot;
+    if (!slot.try_set(instance) || slot.value() >= live_count.value()) return nullptr;
     const i64 cap = slot.at(snapshot.capacities);
     const u8 kind_raw = slot.at(snapshot.kinds);
     if (cap <= 0 || kind_raw > 1u) return nullptr;

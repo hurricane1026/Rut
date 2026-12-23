@@ -434,16 +434,43 @@ inline void cidr_set_registry_publish_locked(CidrSetRegistry& reg,
     const u64 prev_gen = reg.generation.fetch_add(1, std::memory_order_acq_rel);
     const u64 next_gen = (ModularBits<u64>{prev_gen} + ModularBits<u64>{2}).bits();
     const i64 old_count = reg.count.load(std::memory_order_relaxed);
+    i64 old_capacities[CidrSetRegistry::kMaxInstances] = {};
+    u64 old_identities[CidrSetRegistry::kMaxInstances] = {};
+    u8 old_kinds[CidrSetRegistry::kMaxInstances] = {};
+    u64 old_births[CidrSetRegistry::kMaxInstances] = {};
+    bool old_matched[CidrSetRegistry::kMaxInstances] = {};
+    range_int<0, CidrSetRegistry::kMaxInstances + 1> bounded_old_count;
+    if (!bounded_old_count.try_set(old_count)) {
+        reg.generation.store(next_gen, std::memory_order_release);
+        return;
+    }
+    for (range_int<0, CidrSetRegistry::kMaxInstances + 1> i; i < bounded_old_count.value(); ++i) {
+        range_int<0, CidrSetRegistry::kMaxInstances> slot;
+        if (!slot.try_set(i.value())) break;
+        slot.at(old_capacities) = slot.at(reg.capacities).load(std::memory_order_relaxed);
+        slot.at(old_identities) = slot.at(reg.identities).load(std::memory_order_relaxed);
+        slot.at(old_kinds) = slot.at(reg.kinds).load(std::memory_order_relaxed);
+        slot.at(old_births) = slot.at(reg.birth_generations).load(std::memory_order_relaxed);
+    }
     for (range_int<0, CidrSetRegistry::kMaxInstances + 1> i; i < bounded_count.value(); ++i) {
         range_int<0, CidrSetRegistry::kMaxInstances> slot;
         if (!slot.try_set(i.value())) break;
         const u8 kind_raw = cidr_set_kind_to_u8(kinds[slot.index()]);
-        const bool same =
-            i < old_count &&
-            slot.at(reg.identities).load(std::memory_order_relaxed) == identities[slot.index()] &&
-            slot.at(reg.capacities).load(std::memory_order_relaxed) == capacities[slot.index()] &&
-            slot.at(reg.kinds).load(std::memory_order_relaxed) == kind_raw;
-        if (!same) slot.at(reg.birth_generations).store(next_gen, std::memory_order_relaxed);
+        u64 birth = next_gen;
+        for (range_int<0, CidrSetRegistry::kMaxInstances + 1> old; old < bounded_old_count.value();
+             ++old) {
+            range_int<0, CidrSetRegistry::kMaxInstances> old_slot;
+            if (!old_slot.try_set(old.value())) break;
+            if (old_slot.at(old_matched) ||
+                old_slot.at(old_identities) != identities[slot.index()] ||
+                old_slot.at(old_capacities) != capacities[slot.index()] ||
+                old_slot.at(old_kinds) != kind_raw)
+                continue;
+            old_slot.at(old_matched) = true;
+            birth = old_slot.at(old_births);
+            break;
+        }
+        slot.at(reg.birth_generations).store(birth, std::memory_order_relaxed);
         slot.at(reg.capacities).store(capacities[slot.index()], std::memory_order_relaxed);
         slot.at(reg.identities).store(identities[slot.index()], std::memory_order_relaxed);
         slot.at(reg.kinds).store(kind_raw, std::memory_order_relaxed);

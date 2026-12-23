@@ -108,6 +108,47 @@ TEST(cidr_set, ip_set_churn_reclaims_nodes_with_zero_leak) {
     s.destroy();
 }
 
+TEST(cidr_set, registry_birth_tracks_identity_capacity_kind_and_reappearance) {
+    CidrSetRegistry reg{};
+    const int owner = 9;
+    const u64 id_a = cidr_set_instance_identity("birth-a", 7);
+    const u64 id_b = cidr_set_instance_identity("birth-b", 7);
+    const i64 first_caps[] = {4, 8};
+    const u64 first_ids[] = {id_a, id_b};
+    const CidrSetKind first_kinds[] = {CidrSetKind::Cidr, CidrSetKind::IP};
+    cidr_set_registry_publish_locked(reg, first_caps, first_ids, first_kinds, 2, &owner);
+    const u64 birth_a = reg.birth_generations[0].load();
+    const u64 birth_b = reg.birth_generations[1].load();
+    REQUIRE(birth_a != 0);
+    REQUIRE(birth_b != 0);
+
+    const i64 reordered_caps[] = {8, 2, 4};
+    const u64 reordered_ids[] = {id_b, cidr_set_instance_identity("birth-c", 7), id_a};
+    const CidrSetKind reordered_kinds[] = {CidrSetKind::IP, CidrSetKind::Cidr, CidrSetKind::Cidr};
+    cidr_set_registry_publish_locked(
+        reg, reordered_caps, reordered_ids, reordered_kinds, 3, &owner);
+    CHECK_EQ(reg.birth_generations[0].load(), birth_b);
+    CHECK_EQ(reg.birth_generations[2].load(), birth_a);
+
+    const i64 changed_kind_caps[] = {4};
+    const u64 changed_kind_ids[] = {id_a};
+    const CidrSetKind changed_kind[] = {CidrSetKind::IP};
+    cidr_set_registry_publish_locked(
+        reg, changed_kind_caps, changed_kind_ids, changed_kind, 1, &owner);
+    const u64 changed_kind_birth = reg.birth_generations[0].load();
+    CHECK(changed_kind_birth != birth_a);
+
+    const i64 changed_capacity[] = {5};
+    const CidrSetKind same_kind[] = {CidrSetKind::IP};
+    cidr_set_registry_publish_locked(reg, changed_capacity, changed_kind_ids, same_kind, 1, &owner);
+    const u64 changed_capacity_birth = reg.birth_generations[0].load();
+    CHECK(changed_capacity_birth != changed_kind_birth);
+
+    cidr_set_registry_publish_locked(reg, nullptr, nullptr, nullptr, 0, nullptr);
+    cidr_set_registry_publish_locked(reg, changed_capacity, changed_kind_ids, same_kind, 1, &owner);
+    CHECK(reg.birth_generations[0].load() != changed_capacity_birth);
+}
+
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
 }

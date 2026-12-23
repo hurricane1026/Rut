@@ -55,6 +55,7 @@
 #include <filesystem>
 #include <fstream>
 
+#include <arpa/inet.h>
 #include <llvm-c/Core.h>
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
@@ -5961,6 +5962,91 @@ route GET "/count" {
     CHECK(cidr_set_registry_unpublish_if_owner(&owner));
     engine.shutdown();
     rir.destroy();
+}
+
+TEST(jit, cidr_set_reload_preserves_matching_tables_and_resets_new_births) {
+    const int owner = 17;
+    const u64 id_cidr = cidr_set_instance_identity("reload-cidr", 11);
+    const u64 id_ip = cidr_set_instance_identity("reload-ip", 9);
+    const u64 id_inserted = cidr_set_instance_identity("reload-inserted", 15);
+    const i64 initial_caps[] = {4, 4};
+    const u64 initial_ids[] = {id_cidr, id_ip};
+    const CidrSetKind initial_kinds[] = {CidrSetKind::Cidr, CidrSetKind::IP};
+    cidr_set_registry_publish(initial_caps, initial_ids, initial_kinds, 2, &owner);
+
+    const u64 ip_10 = htonl(0x0A010203u);
+    const u64 ip_192 = htonl(0xC0A80105u);
+    const u64 ip_8 = htonl(0x08080808u);
+    const u64 ip_10_gateway = htonl(0x0A000001u);
+    CHECK_EQ(rut_helper_set_add_cidr_bound(0, id_cidr, "10.0.0.0/8", 10), 1u);
+    CHECK_EQ(rut_helper_set_add_ip_bound(1, id_ip, ip_192), 1u);
+    CHECK_EQ(rut_helper_set_count_bound(0, id_cidr), 1);
+    CHECK_EQ(rut_helper_set_count_bound(1, id_ip), 1);
+
+    // Reorder both live sets and insert a new one. Old ordinal hints and current
+    // ordinal hints must resolve to the same tables without losing trie state.
+    const i64 reordered_caps[] = {4, 2, 4};
+    const u64 reordered_ids[] = {id_ip, id_inserted, id_cidr};
+    const CidrSetKind reordered_kinds[] = {CidrSetKind::IP, CidrSetKind::IP, CidrSetKind::Cidr};
+    cidr_set_registry_publish(reordered_caps, reordered_ids, reordered_kinds, 3, &owner);
+    CHECK_EQ(rut_helper_set_contains_ip_bound(0, id_cidr, ip_10), 1u);
+    CHECK_EQ(rut_helper_set_contains_ip_bound(2, id_cidr, ip_10), 1u);
+    CHECK_EQ(rut_helper_set_count_bound(0, id_cidr), 1);
+    CHECK_EQ(rut_helper_set_contains_ip_bound(1, id_ip, ip_192), 1u);
+    CHECK_EQ(rut_helper_set_contains_ip_bound(0, id_ip, ip_192), 1u);
+    CHECK_EQ(rut_helper_set_count_bound(0, id_ip), 1);
+    CHECK_EQ(rut_helper_set_add_ip_bound(1, id_inserted, ip_8), 1u);
+
+    CHECK_EQ(rut_helper_set_add_cidr_bound(0, id_cidr, "192.168.0.0/16", 14), 1u);
+    CHECK_EQ(rut_helper_set_remove_cidr_bound(2, id_cidr, "10.0.0.0/8", 10), 1u);
+    CHECK_EQ(rut_helper_set_count_bound(2, id_cidr), 1);
+    CHECK_EQ(rut_helper_set_add_ip_bound(0, id_ip, ip_10_gateway), 1u);
+    CHECK_EQ(rut_helper_set_remove_ip_bound(1, id_ip, ip_192), 1u);
+    CHECK_EQ(rut_helper_set_count_bound(1, id_ip), 1);
+
+    // Same name with a different kind or capacity has a fresh birth and empty table.
+    const i64 kind_change_caps[] = {4};
+    const u64 kind_change_ids[] = {id_cidr};
+    const CidrSetKind kind_change_kinds[] = {CidrSetKind::IP};
+    cidr_set_registry_publish(kind_change_caps, kind_change_ids, kind_change_kinds, 1, &owner);
+    CHECK_EQ(rut_helper_set_count_bound(0, id_cidr), 0);
+    CHECK_EQ(rut_helper_set_add_ip_bound(0, id_cidr, ip_10), 1u);
+    const i64 capacity_change_caps[] = {5};
+    cidr_set_registry_publish(capacity_change_caps, kind_change_ids, kind_change_kinds, 1, &owner);
+    CHECK_EQ(rut_helper_set_count_bound(0, id_cidr), 0);
+    CHECK_EQ(rut_helper_set_add_ip_bound(0, id_cidr, ip_10), 1u);
+
+    // Remove and re-add with no intervening table lookup: the old birth cannot return.
+    cidr_set_registry_publish(nullptr, nullptr, nullptr, 0, nullptr);
+    cidr_set_registry_publish(capacity_change_caps, kind_change_ids, kind_change_kinds, 1, &owner);
+    CHECK_EQ(rut_helper_set_count_bound(0, id_cidr), 0);
+    CHECK_EQ(rut_helper_set_add_ip_bound(0, id_cidr, ip_10), 1u);
+
+    // An eight-entry publication with no matching identity must destroy the old table once.
+    const i64 full_caps[CidrSetRegistry::kMaxInstances] = {1, 1, 1, 1, 1, 1, 1, 1};
+    const char* full_names[CidrSetRegistry::kMaxInstances] = {"reload-full-0",
+                                                              "reload-full-1",
+                                                              "reload-full-2",
+                                                              "reload-full-3",
+                                                              "reload-full-4",
+                                                              "reload-full-5",
+                                                              "reload-full-6",
+                                                              "reload-full-7"};
+    u64 full_ids[CidrSetRegistry::kMaxInstances] = {};
+    CidrSetKind full_kinds[CidrSetRegistry::kMaxInstances] = {};
+    for (range_int<0, CidrSetRegistry::kMaxInstances + 1> i; i < CidrSetRegistry::kMaxInstances;
+         ++i) {
+        range_int<0, CidrSetRegistry::kMaxInstances> slot;
+        if (!slot.try_set(i.value())) break;
+        slot.at(full_ids) = cidr_set_instance_identity(full_names[slot.index()], 13);
+        slot.at(full_kinds) = CidrSetKind::IP;
+    }
+    cidr_set_registry_publish(
+        full_caps, full_ids, full_kinds, CidrSetRegistry::kMaxInstances, &owner);
+    CHECK_EQ(rut_helper_set_count_bound(0, full_ids[0]), 0);
+    CHECK_EQ(rut_helper_set_add_ip_bound(0, full_ids[0], ip_8), 1u);
+    CHECK_EQ(rut_helper_set_count_bound(0, full_ids[0]), 1);
+    CHECK(cidr_set_registry_unpublish_if_owner(&owner));
 }
 
 TEST(jit, frontend_set_helper_lexical_mutation) {
