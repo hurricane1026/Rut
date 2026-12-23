@@ -6244,23 +6244,29 @@ template <typename Predicate>
     }
     out.module.hash_instance_count = mir.hashes.len;
 
-    if (range_int{mir.gauges.len}.value() >
-        range_constant<rir::Module::kMaxGaugeInstances>().value()) {
+    using GaugeCount = range_int<0, rir::Module::kMaxGaugeInstances + 1>;
+    using GaugeSlot = range_int<0, rir::Module::kMaxGaugeInstances>;
+    GaugeCount gauge_count;
+    if (!gauge_count.try_set(mir.gauges.len)) {
         return frontend_error(FrontendError::TooManyItems,
                               mir.gauges.len > 0 ? mir.gauges[0].span : Span{});
     }
-    for (i64 i = 0; i < range_int{mir.gauges.len}.value(); i++) {
-        const Str src_name = mir.gauges[i].name;
+    for (GaugeCount i; i.value() < gauge_count.value(); ++i) {
+        GaugeSlot slot;
+        if (!slot.try_set(i.value())) return frontend_error(FrontendError::TooManyItems, Span{});
+        const Str src_name = mir.gauges[slot.index()].name;
         char* name_buf = nullptr;
         if (src_name.len.value() > 0) {
             name_buf = alloc_string_bytes(*out.module.arena, src_name);
-            if (!name_buf) return frontend_error(FrontendError::OutOfMemory, mir.gauges[i].span);
-            for (i64 k = 0; k < src_name.len.value(); k++) name_buf[k] = src_name.ptr[k];
+            if (!name_buf)
+                return frontend_error(FrontendError::OutOfMemory, mir.gauges[slot.index()].span);
+            for (range_int<0, __int128_t{INT64_MAX} + 1> k; k.value() < src_name.len.value(); ++k)
+                name_buf[k.index()] = src_name.ptr[k.index()];
         }
-        out.module.gauge_instances[i].name = {name_buf, src_name.len.value()};
-        out.module.gauge_instances[i].capacity = mir.gauges[i].capacity;
+        slot.at(out.module.gauge_instances).name = {name_buf, src_name.len.value()};
+        slot.at(out.module.gauge_instances).capacity = mir.gauges[slot.index()].capacity;
     }
-    out.module.gauge_instance_count = mir.gauges.len;
+    out.module.gauge_instance_count = gauge_count.value();
 
     VariantLoweringInfo variant_infos[MirModule::kMaxVariants]{};
     TupleLoweringInfo tuple_infos[64]{};

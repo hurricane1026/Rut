@@ -975,10 +975,14 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
             return false;
     }
     if (cfg.gauge_instance_count != 0) return false;
-    if (mod.gauge_instance_count < 0 || mod.gauge_instance_count > RouteConfig::kMaxGaugeInstances)
-        return false;
-    for (i64 i = 0; i < mod.gauge_instance_count; i++) {
-        const auto& gi = mod.gauge_instances[i];
+    using GaugeCount = range_int<0, RouteConfig::kMaxGaugeInstances + 1>;
+    using GaugeSlot = range_int<0, RouteConfig::kMaxGaugeInstances>;
+    GaugeCount gauge_count;
+    if (!gauge_count.try_set(mod.gauge_instance_count)) return false;
+    for (GaugeCount i; i < gauge_count.value(); ++i) {
+        GaugeSlot slot;
+        if (!slot.try_set(i.value())) return false;
+        const auto& gi = slot.at(mod.gauge_instances);
         if (gi.name.len.value() > 0 && gi.name.ptr == nullptr) return false;
         if (!cfg.add_gauge_instance(gi.name.ptr, gi.name.len.value(), gi.capacity)) return false;
     }

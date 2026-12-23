@@ -857,6 +857,7 @@ struct MirModule {
           redirect_policies(other.redirect_policies),
           caches(other.caches),
           hashes(other.hashes),
+          gauges(other.gauges),
           structs(other.structs),
           variants(other.variants),
           functions(other.functions),
@@ -880,6 +881,7 @@ struct MirModule {
         redirect_policies = other.redirect_policies;
         caches = other.caches;
         hashes = other.hashes;
+        gauges = other.gauges;
         structs = other.structs;
         variants = other.variants;
         functions = other.functions;
@@ -895,6 +897,7 @@ struct MirModule {
           redirect_policies(other.redirect_policies),
           caches(other.caches),
           hashes(other.hashes),
+          gauges(other.gauges),
           structs(other.structs),
           variants(other.variants),
           functions(other.functions),
@@ -918,6 +921,7 @@ struct MirModule {
         redirect_policies = other.redirect_policies;
         caches = other.caches;
         hashes = other.hashes;
+        gauges = other.gauges;
         structs = other.structs;
         variants = other.variants;
         functions = other.functions;

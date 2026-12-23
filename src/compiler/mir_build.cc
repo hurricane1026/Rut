@@ -2010,11 +2010,14 @@ struct BlockPlan {
         hi.max_key_bytes = src.max_key_bytes;
         if (!mir->hashes.push(hi)) return frontend_error(FrontendError::TooManyItems, {});
     }
-    for (i64 i = 0; i < range_int{module.gauges.len}.value(); i++) {
+    range_int<0, HirModule::kMaxGauges + 1> gauge_count;
+    if (!gauge_count.try_set(module.gauges.len))
+        return frontend_error(FrontendError::TooManyItems, {});
+    for (range_int<0, HirModule::kMaxGauges + 1> i; i.value() < gauge_count.value(); ++i) {
         MirGaugeInstance gi{};
-        gi.span = module.gauges[i].span;
-        gi.name = module.gauges[i].name;
-        gi.capacity = module.gauges[i].capacity;
+        gi.span = module.gauges[i.index()].span;
+        gi.name = module.gauges[i.index()].name;
+        gi.capacity = module.gauges[i.index()].capacity;
         if (!mir->gauges.push(gi)) return frontend_error(FrontendError::TooManyItems, {});
     }
     for (u32 i = 0; i < module.upstreams.len; i++) {

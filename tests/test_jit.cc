@@ -5652,6 +5652,69 @@ route GET "/check" {
     rir.destroy();
 }
 
+TEST(jit, frontend_gauge_helper_lexical_mutation) {
+    const auto src = R"rut(
+let g = Gauge(capacity: 4)
+
+func touch() -> str {
+    let ignored = g.acquire(0, 1)
+    "ok"
+}
+
+route GET "/helper" {
+    let s = touch()
+    if s == "ok" && g.get(0).or(0) == 1 { return 200 } else { return 500 }
+}
+
+route GET "/check" {
+    guard let n = g.get(0) else { return 500 }
+    if n == 0 { return 200 } else { return 201 }
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+
+    auto helper_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+    auto check_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_1"));
+    REQUIRE(helper_fn != nullptr);
+    REQUIRE(check_fn != nullptr);
+
+    const i64 caps[1] = {4};
+    const u64 idents[1] = {gauge_instance_identity("g", 1)};
+    const int owner = 1;
+    gauge_registry_publish(caps, idents, 1, &owner);
+
+    Connection c1;
+    c1.reset();
+    Connection c2;
+    c2.reset();
+
+    // Helper's unused let binding must retain and execute g.acquire(0, 1).
+    CHECK_EQ(HandlerResult::unpack(helper_fn(&c1, nullptr, nullptr, 0, nullptr)).status_code, 200);
+    CHECK_EQ(c1.gauge_lease_count, 1);
+    CHECK_EQ(HandlerResult::unpack(check_fn(&c2, nullptr, nullptr, 0, nullptr)).status_code, 201);
+
+    c1.reset();
+    CHECK_EQ(HandlerResult::unpack(check_fn(&c2, nullptr, nullptr, 0, nullptr)).status_code, 200);
+
+    CHECK(gauge_registry_unpublish_if_owner(&owner));
+    engine.shutdown();
+    rir.destroy();
+}
+
 TEST(jit, frontend_cache_counter_pattern_executes) {
     // The first real algorithm-in-Rut: a per-IP request counter. Three
     // invocations of the same handler → 200, 200, 429; a different IP

@@ -132,8 +132,10 @@ struct GaugeRegistry {
 
 [[nodiscard]] inline u64 gauge_instance_identity(const char* name, i64 name_len) {
     ModularBits<u64> h{0xCBF29CE484222325ull};
-    for (i64 i = 0; i < name_len; i++) {
-        h ^= ModularBits<u64>{byte_value(name[i])};
+    range_int<0, __int128_t{INT64_MAX} + 1> len;
+    if (!name || !len.try_set(name_len)) return h.bits() == 0 ? 1 : h.bits();
+    for (range_int<0, __int128_t{INT64_MAX} + 1> i; i.value() < len.value(); ++i) {
+        h ^= ModularBits<u64>{byte_value(name[i.index()])};
         h *= ModularBits<u64>{0x100000001B3ull};
     }
     return h.bits() == 0 ? 1 : h.bits();

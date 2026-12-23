@@ -7578,10 +7578,14 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
             return out;
         }
         i64 gauge_index = -1;
-        for (i64 gi = 0; gi < range_int{mod.gauges.len}.value(); gi++) {
-            if (mod.gauges[gi].name.eq(expr.lhs->name)) {
-                gauge_index = gi;
-                break;
+        range_int<0, HirModule::kMaxGauges + 1> gauge_count;
+        if (gauge_count.try_set(mod.gauges.len)) {
+            for (range_int<0, HirModule::kMaxGauges + 1> gi; gi.value() < gauge_count.value();
+                 ++gi) {
+                if (mod.gauges[gi.index()].name.eq(expr.lhs->name)) {
+                    gauge_index = gi.value();
+                    break;
+                }
             }
         }
         if (gauge_index >= 0) {
@@ -9607,14 +9611,17 @@ template <typename Predicate>
 
 [[nodiscard]] static bool hir_contains_hash_mutation(const HirExpr& value) {
     return hir_expr_matches_bounded(value, [](HirExprKind kind) {
-        return kind == HirExprKind::HashSet || kind == HirExprKind::HashDelete;
+        return kind == HirExprKind::HashSet || kind == HirExprKind::HashDelete ||
+               kind == HirExprKind::GaugeAcquire;
     });
 }
 
 [[nodiscard]] static bool hir_contains_hash_op(const HirExpr& value) {
     return hir_expr_matches_bounded(value, [](HirExprKind kind) {
         return kind == HirExprKind::HashGet || kind == HirExprKind::HashSet ||
-               kind == HirExprKind::HashDelete || kind == HirExprKind::HashCount;
+               kind == HirExprKind::HashDelete || kind == HirExprKind::HashCount ||
+               kind == HirExprKind::GaugeGet || kind == HirExprKind::GaugeAcquire ||
+               kind == HirExprKind::GaugeCapacity;
     });
 }
 
@@ -16068,21 +16075,26 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 count_expr.cache_index = slot.to<decltype(count_expr.cache_index)>();
                 return count_expr;
             }
-            for (i64 gi = 0; gi < range_int{mod.gauges.len}.value(); gi++) {
-                if (!mod.gauges[gi].name.eq(expr.lhs->name)) continue;
-                if (!expr.name.eq({"capacity", 8}))
-                    return frontend_error(FrontendError::UnsupportedSyntax,
-                                          expr.span,
-                                          lit_str("Gauge supports only the .capacity property"));
-                HirExpr cap_expr{};
-                cap_expr.kind = HirExprKind::GaugeCapacity;
-                cap_expr.type = HirTypeKind::I64;
-                cap_expr.span = expr.span;
-                cap_expr.cache_index = range_int{gi}
-                                           .max(range_constant<0>())
-                                           .min(range_constant<HirModule::kMaxGauges>())
-                                           .to<decltype(cap_expr.cache_index)>();
-                return cap_expr;
+            range_int<0, HirModule::kMaxGauges + 1> gauge_count;
+            if (gauge_count.try_set(mod.gauges.len)) {
+                for (range_int<0, HirModule::kMaxGauges + 1> gi; gi.value() < gauge_count.value();
+                     ++gi) {
+                    if (!mod.gauges[gi.index()].name.eq(expr.lhs->name)) continue;
+                    if (!expr.name.eq({"capacity", 8}))
+                        return frontend_error(
+                            FrontendError::UnsupportedSyntax,
+                            expr.span,
+                            lit_str("Gauge supports only the .capacity property"));
+                    HirExpr cap_expr{};
+                    cap_expr.kind = HirExprKind::GaugeCapacity;
+                    cap_expr.type = HirTypeKind::I64;
+                    cap_expr.span = expr.span;
+                    cap_expr.cache_index = range_int{gi}
+                                               .max(range_constant<0>())
+                                               .min(range_constant<HirModule::kMaxGauges>())
+                                               .to<decltype(cap_expr.cache_index)>();
+                    return cap_expr;
+                }
             }
         }
         if (expr.name.eq({"value", 5}) || expr.name.eq({"overflow", 8})) {
@@ -30024,10 +30036,13 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                 return frontend_error(
                     FrontendError::UnsupportedSyntax, item.state.span, kCacheDupNameDetail);
         }
-        for (i64 j = 0; j < range_int{mod.gauges.len}.value(); j++) {
-            if (mod.gauges[j].name.eq(item.state.name))
-                return frontend_error(
-                    FrontendError::UnsupportedSyntax, item.state.span, kCacheDupNameDetail);
+        range_int<0, HirModule::kMaxGauges + 1> gauge_count;
+        if (gauge_count.try_set(mod.gauges.len)) {
+            for (range_int<0, HirModule::kMaxGauges + 1> j; j.value() < gauge_count.value(); ++j) {
+                if (mod.gauges[j.index()].name.eq(item.state.name))
+                    return frontend_error(
+                        FrontendError::UnsupportedSyntax, item.state.span, kCacheDupNameDetail);
+            }
         }
         if (init->name.eq({"Cache", 5})) {
             // This slice supports exactly Cache<IP, i64>.
@@ -33769,13 +33784,18 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                                   mod.hashes[slot.index()].span,
                                   kCacheNameCollisionDetail);
     }
-    for (i64 gi = 0; gi < range_int{mod.gauges.len}.value(); gi++) {
-        const Str name = mod.gauges[gi].name;
-        const bool reserved = name.eq({"bitwise", 7}) || name.eq({"time", 4}) ||
-                              name.eq({"req", 3}) || name.eq({"resp", 4});
-        if (reserved || user_bound_ident_name(mod, nullptr, 0, nullptr, name))
-            return frontend_error(
-                FrontendError::UnsupportedSyntax, mod.gauges[gi].span, kCacheNameCollisionDetail);
+    range_int<0, HirModule::kMaxGauges + 1> gauge_decl_count;
+    if (gauge_decl_count.try_set(mod.gauges.len)) {
+        for (range_int<0, HirModule::kMaxGauges + 1> gi; gi.value() < gauge_decl_count.value();
+             ++gi) {
+            const Str name = mod.gauges[gi.index()].name;
+            const bool reserved = name.eq({"bitwise", 7}) || name.eq({"time", 4}) ||
+                                  name.eq({"req", 3}) || name.eq({"resp", 4});
+            if (reserved || user_bound_ident_name(mod, nullptr, 0, nullptr, name))
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      mod.gauges[gi.index()].span,
+                                      kCacheNameCollisionDetail);
+        }
     }
 
     u32 timer_count = 0;
