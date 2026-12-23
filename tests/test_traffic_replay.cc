@@ -1494,7 +1494,8 @@ TEST(replay_gap, method_enum_vs_raw_bytes) {
     CHECK_EQ(result.actual_status, 200);  // matched on raw 'G', not enum Post
 }
 
-// G8. Malformed request → req_path defaults to "/" → hits catch-all
+// G8. Malformed request → rejected with 400 at the HTTP/1.1 admission gate
+// before route matching (never falls through to "/" catch-all).
 TEST(replay_gap, malformed_request_hits_catchall) {
     RouteConfig cfg;
     cfg.add_static("/", 0, 404);
@@ -1502,11 +1503,11 @@ TEST(replay_gap, malformed_request_hits_catchall) {
     RoutedLoop rl;
     rl.setup(&cfg);
 
-    // Completely garbage headers — parser will fail, req_path stays "/"
-    CaptureEntry entry = make_captured_request("GARBAGE\r\n\r\n", 404);
+    // Completely garbage headers — parser fails, admission gate returns 400.
+    CaptureEntry entry = make_captured_request("GARBAGE\r\n\r\n", 400);
     ReplayResult result = replay_one(rl.loop, entry, 42);
     CHECK(result.replayed);
-    CHECK_EQ(result.actual_status, 404);  // "/" catch-all
+    CHECK_EQ(result.actual_status, 400);
 }
 
 // G9. Upstream name truncation at Connection::kMaxUpstreamNameLen boundary
