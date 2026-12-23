@@ -508,6 +508,18 @@ void print_opcode(PrintBuf& buf, Opcode op) {
         case Opcode::CacheSet:
             buf.put_cstr("cache.set");
             break;
+        case Opcode::HashGet:
+            buf.put_cstr("hash.get");
+            break;
+        case Opcode::HashSet:
+            buf.put_cstr("hash.set");
+            break;
+        case Opcode::HashDelete:
+            buf.put_cstr("hash.delete");
+            break;
+        case Opcode::HashCount:
+            buf.put_cstr("hash.count");
+            break;
         case Opcode::TimerSchedule:
             buf.put_cstr("timer.schedule");
             break;
@@ -1251,6 +1263,10 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
         case Opcode::CacheGet:
         case Opcode::CacheSet:
         case Opcode::CacheNotify:
+        case Opcode::HashGet:
+        case Opcode::HashSet:
+        case Opcode::HashDelete:
+        case Opcode::HashCount:
             buf.put(' ');
             for (u32 i = 0; i < inst.operand_count; ++i) {
                 if (i != 0) buf.put_cstr(", ");

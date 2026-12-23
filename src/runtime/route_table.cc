@@ -205,6 +205,49 @@ bool RouteConfig::refresh_timer_generation() {
     return true;
 }
 
+[[nodiscard]] bool RouteConfig::add_hash_instance(
+    const char* name, i64 name_len, u8 key_kind, i64 capacity, i64 max_key_bytes) {
+    range_int<0, sizeof(HashInstanceEntry::name)> length;
+    range_int<1, __int128_t{kMaxHashCapacity} + 1> slots;
+    range_int<0, __int128_t{kMaxHashKeyBytes} + 1> key_bytes;
+    range_int<0, kMaxHashInstances> slot;
+    if (!slot.try_set(hash_instance_count) || !length.try_set(name_len) ||
+        !slots.try_set(capacity) || !key_bytes.try_set(max_key_bytes) ||
+        (!name && length.value() != 0) || key_kind > 2u ||
+        (key_kind == 2u && key_bytes.value() == 0) || (key_kind != 2u && key_bytes.value() != 0))
+        return false;
+    range_int<0, kMaxHashInstances> i;
+    while (i < slot.value()) {
+        const HashInstanceEntry& e = i.at(hash_instances);
+        if (range_int{e.name_len}.value() == length.value()) {
+            bool same = true;
+            range_int<0, sizeof(HashInstanceEntry::name)> c;
+            while (c < length.value()) {
+                if (c.at(e.name) != name[c.index()]) {
+                    same = false;
+                    break;
+                }
+                if (!c.try_set_at_most(c + range_constant<1>(), length)) return false;
+            }
+            if (same) return false;
+        }
+        if (!i.try_set_at_most(i + range_constant<1>(), slot)) return false;
+    }
+    HashInstanceEntry& e = slot.at(hash_instances);
+    range_int<0, sizeof(HashInstanceEntry::name)> c;
+    while (c < length.value()) {
+        c.at(e.name) = name[c.index()];
+        if (!c.try_set_at_most(c + range_constant<1>(), length)) return false;
+    }
+    e.name[length.index()] = '\0';
+    e.name_len = length.to<NativeMetadataSize>();
+    e.capacity = slots.to<NativeMetadataSize>();
+    e.max_key_bytes = key_bytes.to<NativeMetadataSize>();
+    e.key_kind = key_kind;
+    hash_instance_count = (slot + range_constant<1>()).to<NativeMetadataSize>();
+    return true;
+}
+
 bool RouteConfig::is_routable_path(const char* path) {
     if (path == nullptr || path[0] != '/') return false;
     constexpr i64 kMaxPathLen = range_constant<RouteEntry::kMaxPathLen>().value();

@@ -4165,6 +4165,58 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         if (!out) return frontend_error(FrontendError::OutOfMemory, span);
         return out.value();
     }
+    if (value.kind == MirValueKind::HashCount) {
+        auto out = b.emit_hash_count(value.cache_index, {span.line, span.col});
+        if (!out) return frontend_error(FrontendError::OutOfMemory, span);
+        return out.value();
+    }
+    if (value.kind == MirValueKind::HashGet || value.kind == MirValueKind::HashSet ||
+        value.kind == MirValueKind::HashDelete) {
+        auto key = materialize_value(*value.lhs,
+                                     mir,
+                                     variant_infos,
+                                     tuple_infos,
+                                     tuple_info_count,
+                                     error_scalar_infos,
+                                     error_variant_infos,
+                                     error_struct_infos,
+                                     user_struct_defs,
+                                     b,
+                                     locals,
+                                     local_count,
+                                     span,
+                                     race_ctx);
+        if (!key) return core::make_unexpected(key.error());
+        if (value.kind == MirValueKind::HashGet) {
+            auto out = b.emit_hash_get(value.cache_index, key.value(), {span.line, span.col});
+            if (!out) return frontend_error(FrontendError::OutOfMemory, span);
+            return out.value();
+        }
+        if (value.kind == MirValueKind::HashDelete) {
+            auto out = b.emit_hash_delete(value.cache_index, key.value(), {span.line, span.col});
+            if (!out) return frontend_error(FrontendError::OutOfMemory, span);
+            return out.value();
+        }
+        auto val = materialize_value(*value.rhs,
+                                     mir,
+                                     variant_infos,
+                                     tuple_infos,
+                                     tuple_info_count,
+                                     error_scalar_infos,
+                                     error_variant_infos,
+                                     error_struct_infos,
+                                     user_struct_defs,
+                                     b,
+                                     locals,
+                                     local_count,
+                                     span,
+                                     race_ctx);
+        if (!val) return core::make_unexpected(val.error());
+        auto out =
+            b.emit_hash_set(value.cache_index, key.value(), val.value(), {span.line, span.col});
+        if (!out) return frontend_error(FrontendError::OutOfMemory, span);
+        return out.value();
+    }
     if (value.kind == MirValueKind::ReqSetHeader || value.kind == MirValueKind::ReqAddHeader ||
         value.kind == MirValueKind::ReqRemoveHeader) {
         if (value.lhs == nullptr) return frontend_error(FrontendError::UnsupportedSyntax, span);
@@ -6116,6 +6168,25 @@ template <typename Predicate>
     }
     out.module.cache_instance_count = mir.caches.len;
 
+    if (mir.hashes.len > rir::Module::kMaxHashInstances) {
+        return frontend_error(FrontendError::TooManyItems,
+                              mir.hashes.len > 0 ? mir.hashes[0].span : Span{});
+    }
+    for (i64 i = 0; i < range_int{mir.hashes.len}.value(); i++) {
+        const Str src_name = mir.hashes[i].name;
+        char* name_buf = nullptr;
+        if (src_name.len.value() > 0) {
+            name_buf = alloc_string_bytes(*out.module.arena, src_name);
+            if (!name_buf) return frontend_error(FrontendError::OutOfMemory, mir.hashes[i].span);
+            for (i64 k = 0; k < src_name.len.value(); k++) name_buf[k] = src_name.ptr[k];
+        }
+        out.module.hash_instances[i].name = {name_buf, src_name.len.value()};
+        out.module.hash_instances[i].key_kind = mir.hashes[i].key_kind;
+        out.module.hash_instances[i].capacity = mir.hashes[i].capacity;
+        out.module.hash_instances[i].max_key_bytes = mir.hashes[i].max_key_bytes;
+    }
+    out.module.hash_instance_count = mir.hashes.len;
+
     VariantLoweringInfo variant_infos[MirModule::kMaxVariants]{};
     TupleLoweringInfo tuple_infos[64]{};
     i64 tuple_info_count = 0;
@@ -7413,34 +7484,43 @@ template <typename Predicate>
         // have their own frame but need the same lexical ordering for cache ops.
         const auto needs_frame = [kEventWait](const MirValue& node) {
             return node.kind == MirValueKind::CacheGet || node.kind == MirValueKind::CacheSet ||
+                   node.kind == MirValueKind::HashGet || node.kind == MirValueKind::HashSet ||
+                   node.kind == MirValueKind::HashDelete || node.kind == MirValueKind::HashCount ||
                    (kEventWait &&
                     (node.kind == MirValueKind::Uuid || node.kind == MirValueKind::HashDigest));
         };
         bool needs_wait_frame = false;
+        bool has_hash_op = false;
+        const auto is_hash_op = [](const MirValue& node) {
+            return node.kind == MirValueKind::HashGet || node.kind == MirValueKind::HashSet ||
+                   node.kind == MirValueKind::HashDelete || node.kind == MirValueKind::HashCount;
+        };
         for (const auto kSlot : error_local_slots) {
             const auto& init = mir.functions[i].locals.data[kSlot.index()].init;
             checked_locals |= mir_has_checked_arithmetic(init);
+            if (!has_hash_op) has_hash_op = mir_has_operation(init, is_hash_op);
             if (wait_slots.size() != 0 && !needs_wait_frame)
                 needs_wait_frame = mir_has_operation(init, needs_frame);
         }
         // A guard or terminal expression can perform the first lookup after
         // a wait and still depend on a key computed before the wait.
-        if (wait_slots.size() != 0 && !needs_wait_frame) {
+        if ((wait_slots.size() != 0 && !needs_wait_frame) || !has_hash_op) {
             using Values = checked_index_range<UINT32_MAX>;
             Values values;
             if (!Values::try_make(mir.functions[i].values.len, &values))
                 return frontend_error(FrontendError::TooManyItems, mir.functions[i].span);
             for (const auto kValue : values) {
-                if (needs_frame(mir.functions[i].values[kValue.index()])) {
+                const auto& node = mir.functions[i].values[kValue.index()];
+                if (!has_hash_op && is_hash_op(node)) has_hash_op = true;
+                if (wait_slots.size() != 0 && !needs_wait_frame && needs_frame(node))
                     needs_wait_frame = true;
-                    break;
-                }
+                if (has_hash_op && (wait_slots.size() == 0 || needs_wait_frame)) break;
             }
         }
         const bool kEventFrame = kEventWait && needs_wait_frame;
         fn.value()->uses_event_frame = kEventFrame;
         const bool checked_wait_locals = checked_locals && mir.functions[i].waits.len != 0;
-        const bool lexical_checks = checked_locals || needs_wait_frame;
+        const bool lexical_checks = checked_locals || needs_wait_frame || has_hash_op;
         const bool has_error_prelude = error_local_count != 0 && !lexical_checks;
         bool has_action_managed_local = false;
         bool action_managed_local_ref[MirFunction::kMaxLocals]{};

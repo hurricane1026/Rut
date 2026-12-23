@@ -25,6 +25,7 @@
 #include "rut/runtime/format_integer.h"
 #include "rut/runtime/forward_auth.h"
 #include "rut/runtime/hash.h"
+#include "rut/runtime/hash_table.h"
 #include "rut/runtime/http_call.h"
 #include "rut/runtime/json.h"
 #include "rut/runtime/jwt_sign_config.h"
@@ -7490,6 +7491,84 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
             out.rhs = &route->exprs.back();
             return out;
         }
+        i64 hash_index = -1;
+        for (i64 hi = 0; hi < range_int{mod.hashes.len}.value(); hi++) {
+            if (mod.hashes[hi].name.eq(expr.lhs->name)) {
+                hash_index = hi;
+                break;
+            }
+        }
+        if (hash_index >= 0) {
+            const auto& decl = mod.hashes[hash_index];
+            const HirTypeKind expected_key_type =
+                decl.key_kind == hash_key_kind_to_u8(HashKeyKind::IP)
+                    ? HirTypeKind::IP
+                    : (decl.key_kind == hash_key_kind_to_u8(HashKeyKind::I64) ? HirTypeKind::I64
+                                                                              : HirTypeKind::Str);
+            const bool is_get = expr.name.eq({"get", 3});
+            const bool is_set = expr.name.eq({"set", 3});
+            const bool is_del = expr.name.eq({"remove", 6});
+            if (!is_get && !is_set && !is_del)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    expr.span,
+                    lit_str("Hash<K, i64> supports get(key), set(key, value), remove(key), and "
+                            ".count"));
+            const i64 expected_args = is_set ? 2 : 1;
+            if (range_int{expr.args.len}.value() != expected_args || expr.args[0] == nullptr ||
+                (is_set && expr.args[1] == nullptr))
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      expr.span,
+                                      lit_str("Hash method called with invalid argument count"));
+            auto key = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
+            if (!key) return core::make_unexpected(key.error());
+            if (expected_key_type == HirTypeKind::I64 &&
+                (key->bare_integer || key->type == HirTypeKind::Int)) {
+                auto conversion = convert_integer(*key, HirTypeKind::I64, *route);
+                if (!conversion) return core::make_unexpected(conversion.error());
+            }
+            if (key->type != expected_key_type || key->may_nil || key->may_error)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    expr.span,
+                    lit_str("Hash key type does not match declared Hash<K, i64> key type"));
+            HirExpr out{};
+            out.span = expr.span;
+            out.cache_index = range_int{hash_index}
+                                  .max(range_constant<0>())
+                                  .min(range_constant<HirModule::kMaxHashes>())
+                                  .to<decltype(out.cache_index)>();
+            if (!route->exprs.push(key.value()))
+                return frontend_error(FrontendError::OutOfMemory, expr.span);
+            out.lhs = &route->exprs.back();
+            if (is_get) {
+                out.kind = HirExprKind::HashGet;
+                out.type = HirTypeKind::I64;
+                out.may_nil = true;
+                return out;
+            }
+            if (is_del) {
+                out.kind = HirExprKind::HashDelete;
+                out.type = HirTypeKind::Bool;
+                return out;
+            }
+            auto value = analyze_expr(*expr.args[1], route, mod, locals, local_count, binding);
+            if (!value) return core::make_unexpected(value.error());
+            if (value->bare_integer || value->type == HirTypeKind::Int) {
+                auto conversion = convert_integer(*value, HirTypeKind::I64, *route);
+                if (!conversion) return core::make_unexpected(conversion.error());
+            }
+            if (value->type != HirTypeKind::I64 || value->may_nil || value->may_error)
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      expr.span,
+                                      lit_str("Hash<K, i64>.set value must be a non-optional i64"));
+            if (!route->exprs.push(value.value()))
+                return frontend_error(FrontendError::OutOfMemory, expr.span);
+            out.rhs = &route->exprs.back();
+            out.kind = HirExprKind::HashSet;
+            out.type = HirTypeKind::Bool;
+            return out;
+        }
     }
 
     // Builtin `time` namespace — nowMicros() and nowUnix(). Same shadowing rule as
@@ -10530,7 +10609,8 @@ static FrontendResult<void> collect_function_response_effects(HirFunction* fn,
     fn->has_non_response_statement_effect = false;
     for (u32 li = 0; li < scratch.locals.len; li++) {
         const auto kind = scratch.locals[li].init.kind;
-        if (kind == HirExprKind::CacheSet || kind == HirExprKind::ReqSetHeader ||
+        if (kind == HirExprKind::CacheSet || kind == HirExprKind::HashSet ||
+            kind == HirExprKind::HashDelete || kind == HirExprKind::ReqSetHeader ||
             kind == HirExprKind::ReqAddHeader || kind == HirExprKind::ReqRemoveHeader) {
             fn->has_non_response_statement_effect = true;
             continue;
@@ -15773,6 +15853,26 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
     }
     if (expr.kind == AstExprKind::Field) {
         if (expr.lhs == nullptr) return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
+        if (expr.lhs->kind == AstExprKind::Ident &&
+            !user_bound_ident_name(mod, locals, local_count, binding, expr.lhs->name)) {
+            for (i64 hi = 0; hi < range_int{mod.hashes.len}.value(); hi++) {
+                if (!mod.hashes[hi].name.eq(expr.lhs->name)) continue;
+                if (!expr.name.eq({"count", 5}))
+                    return frontend_error(
+                        FrontendError::UnsupportedSyntax,
+                        expr.span,
+                        lit_str("Hash<K, i64> supports only the .count property"));
+                HirExpr count_expr{};
+                count_expr.kind = HirExprKind::HashCount;
+                count_expr.type = HirTypeKind::I64;
+                count_expr.span = expr.span;
+                count_expr.cache_index = range_int{hi}
+                                             .max(range_constant<0>())
+                                             .min(range_constant<HirModule::kMaxHashes>())
+                                             .to<decltype(count_expr.cache_index)>();
+                return count_expr;
+            }
+        }
         if (expr.name.eq({"value", 5}) || expr.name.eq({"overflow", 8})) {
             auto checked = analyze_expr(*expr.lhs, route, mod, locals, local_count, binding);
             if (!checked) return core::make_unexpected(checked.error());
@@ -22782,6 +22882,8 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                                               value->kind == HirExprKind::TimerHandleCancel ||
                                               value->kind == HirExprKind::TimerHandleReschedule ||
                                               value->kind == HirExprKind::CacheSet ||
+                                              value->kind == HirExprKind::HashSet ||
+                                              value->kind == HirExprKind::HashDelete ||
                                               value->kind == HirExprKind::ReqSetHeader ||
                                               value->kind == HirExprKind::ReqAddHeader ||
                                               value->kind == HirExprKind::ReqRemoveHeader;
@@ -29190,6 +29292,8 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
         if (expr.kind == HirExprKind::Uuid || expr.kind == HirExprKind::RandomBytes ||
             expr.kind == HirExprKind::TimeNowMicros || expr.kind == HirExprKind::TimeNowUnix ||
             expr.kind == HirExprKind::CacheGet || expr.kind == HirExprKind::CacheSet ||
+            expr.kind == HirExprKind::HashGet || expr.kind == HirExprKind::HashSet ||
+            expr.kind == HirExprKind::HashDelete || expr.kind == HirExprKind::HashCount ||
             expr.kind == HirExprKind::RespHeader)
             return true;
         if (expr.lhs != nullptr && self(self, *expr.lhs)) return true;
@@ -29579,31 +29683,9 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
         // lhs != nullptr is a qualified spelling (`foo.Cache<...>`): the
         // qualifier must not be silently discarded — it either names an
         // imported constructor (unsupported as state) or is a typo.
-        if (init == nullptr || init->kind != AstExprKind::StructInit ||
-            !init->name.eq({"Cache", 5}) || init->lhs != nullptr)
+        if (init == nullptr || init->kind != AstExprKind::StructInit || init->lhs != nullptr)
             return frontend_error(
                 FrontendError::UnsupportedSyntax, item.state.span, kStateDeclDetail);
-        // This slice supports exactly Cache<IP, i64>.
-        const bool args_ok = init->type_args.len == 2 &&
-                             init->type_args[0].namespace_name.len.value() == 0 &&
-                             init->type_args[0].name.eq({"IP", 2}) &&
-                             init->type_args[1].namespace_name.len.value() == 0 &&
-                             init->type_args[1].name.eq({"i64", 3});
-        if (!args_ok)
-            return frontend_error(
-                FrontendError::UnsupportedSyntax, item.state.span, kStateDeclDetail);
-        constexpr i64 kMaxCacheCapacity = 0x400000;  // 4M slots = 64 MB/instance/shard
-        if (init->field_inits.len != 1 || !init->field_inits[0].name.eq({"capacity", 8}) ||
-            init->field_inits[0].value == nullptr ||
-            init->field_inits[0].value->kind != AstExprKind::IntLit ||
-            init->field_inits[0].value->int_value <= 0 ||
-            init->field_inits[0].value->int_value > kMaxCacheCapacity)
-            return frontend_error(
-                FrontendError::UnsupportedSyntax, item.state.span, kCacheCapacityDetail);
-        // The runtime descriptor stores at most 31 name bytes and the
-        // hot-reload identity hashes the STORED name — two declarations
-        // differing only past byte 31 would silently share identity (and
-        // therefore state) across reloads.
         if (item.state.name.len.value() > 31)
             return frontend_error(
                 FrontendError::UnsupportedSyntax, item.state.span, kCacheNameLenDetail);
@@ -29612,15 +29694,111 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                 return frontend_error(
                     FrontendError::UnsupportedSyntax, item.state.span, kCacheDupNameDetail);
         }
-        HirCacheDecl decl{};
-        decl.span = item.state.span;
-        decl.name = item.state.name;
-        decl.capacity = range_int{init->field_inits[0].value->int_value}
-                            .max(range_constant<0>())
-                            .min(range_constant<0xffffffffLL>())
-                            .to<unsigned>();
-        if (!mod.caches.push(decl))
-            return frontend_error(FrontendError::TooManyItems, item.state.span);
+        for (i64 j = 0; j < range_int{mod.hashes.len}.value(); j++) {
+            if (mod.hashes[j].name.eq(item.state.name))
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax, item.state.span, kCacheDupNameDetail);
+        }
+        if (init->name.eq({"Cache", 5})) {
+            // This slice supports exactly Cache<IP, i64>.
+            const bool args_ok = init->type_args.len == 2 &&
+                                 init->type_args[0].namespace_name.len.value() == 0 &&
+                                 init->type_args[0].name.eq({"IP", 2}) &&
+                                 init->type_args[1].namespace_name.len.value() == 0 &&
+                                 init->type_args[1].name.eq({"i64", 3});
+            if (!args_ok)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax, item.state.span, kStateDeclDetail);
+            constexpr i64 kMaxCacheCapacity = 0x400000;  // 4M slots = 64 MB/instance/shard
+            if (init->field_inits.len != 1 || !init->field_inits[0].name.eq({"capacity", 8}) ||
+                init->field_inits[0].value == nullptr ||
+                init->field_inits[0].value->kind != AstExprKind::IntLit ||
+                init->field_inits[0].value->int_value <= 0 ||
+                init->field_inits[0].value->int_value > kMaxCacheCapacity)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax, item.state.span, kCacheCapacityDetail);
+            HirCacheDecl decl{};
+            decl.span = item.state.span;
+            decl.name = item.state.name;
+            decl.capacity = range_int{init->field_inits[0].value->int_value}
+                                .max(range_constant<0>())
+                                .min(range_constant<0xffffffffLL>())
+                                .to<unsigned>();
+            if (!mod.caches.push(decl))
+                return frontend_error(FrontendError::TooManyItems, item.state.span);
+            continue;
+        }
+        if (init->name.eq({"Hash", 4})) {
+            if (init->type_args.len != 2 || init->type_args[0].namespace_name.len.value() != 0 ||
+                init->type_args[1].namespace_name.len.value() != 0 ||
+                !init->type_args[1].name.eq({"i64", 3}))
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    item.state.span,
+                    lit_str("Hash state declaration requires Hash<IP | i64 | str, i64>"));
+            HashKeyKind key_kind = HashKeyKind::IP;
+            if (init->type_args[0].name.eq({"IP", 2})) {
+                key_kind = HashKeyKind::IP;
+            } else if (init->type_args[0].name.eq({"i64", 3})) {
+                key_kind = HashKeyKind::I64;
+            } else if (init->type_args[0].name.eq({"str", 3})) {
+                key_kind = HashKeyKind::Str;
+            } else {
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      item.state.span,
+                                      lit_str("Hash key type must be IP, i64, or str"));
+            }
+            bool saw_capacity = false;
+            bool saw_max_key_bytes = false;
+            i64 capacity_val = 0;
+            i64 max_key_bytes_val =
+                key_kind == HashKeyKind::Str ? HashTable::kDefaultMaxKeyBytes : 0;
+            for (i64 fi = 0; fi < range_int{init->field_inits.len}.value(); fi++) {
+                const auto& finit = init->field_inits[fi];
+                if (finit.value == nullptr || finit.value->kind != AstExprKind::IntLit)
+                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                          item.state.span,
+                                          lit_str("Hash parameters must be integer literals"));
+                if (finit.name.eq({"capacity", 8})) {
+                    if (saw_capacity)
+                        return frontend_error(
+                            FrontendError::UnsupportedSyntax,
+                            item.state.span,
+                            lit_str("duplicate capacity parameter in Hash declaration"));
+                    saw_capacity = true;
+                    capacity_val = finit.value->int_value;
+                } else if (finit.name.eq({"maxKeyBytes", 11})) {
+                    if (key_kind != HashKeyKind::Str || saw_max_key_bytes)
+                        return frontend_error(
+                            FrontendError::UnsupportedSyntax,
+                            item.state.span,
+                            lit_str("maxKeyBytes is only valid once on Hash<str, i64>"));
+                    saw_max_key_bytes = true;
+                    max_key_bytes_val = finit.value->int_value;
+                } else {
+                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                          item.state.span,
+                                          lit_str("unknown parameter in Hash declaration"));
+                }
+            }
+            if (!saw_capacity ||
+                HashTable::compute_mapped_bytes(key_kind, capacity_val, max_key_bytes_val) == 0)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    item.state.span,
+                    lit_str("Hash capacity/maxKeyBytes out of supported bounds (max 2M entries, "
+                            "maxKeyBytes 1..4096, max 256 MiB/shard)"));
+            HirHashDecl decl{};
+            decl.span = item.state.span;
+            decl.name = item.state.name;
+            decl.key_kind = hash_key_kind_to_u8(key_kind);
+            decl.capacity = capacity_val;
+            decl.max_key_bytes = max_key_bytes_val;
+            if (!mod.hashes.push(decl))
+                return frontend_error(FrontendError::TooManyItems, item.state.span);
+            continue;
+        }
+        return frontend_error(FrontendError::UnsupportedSyntax, item.state.span, kStateDeclDetail);
     }
 
     for (u32 i = 0; i < file.items.len; i++) {
@@ -33209,6 +33387,14 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
             return frontend_error(
                 FrontendError::UnsupportedSyntax, mod.caches[ci].span, kCacheNameCollisionDetail);
     }
+    for (i64 hi = 0; hi < range_int{mod.hashes.len}.value(); hi++) {
+        const Str name = mod.hashes[hi].name;
+        const bool reserved = name.eq({"bitwise", 7}) || name.eq({"time", 4}) ||
+                              name.eq({"req", 3}) || name.eq({"resp", 4});
+        if (reserved || user_bound_ident_name(mod, nullptr, 0, nullptr, name))
+            return frontend_error(
+                FrontendError::UnsupportedSyntax, mod.hashes[hi].span, kCacheNameCollisionDetail);
+    }
 
     u32 timer_count = 0;
     range_int<0, HirModule::kMaxRoutes + 1> http_route_count;
@@ -33899,7 +34085,8 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                 if (route.guards.len > guards_before_set)
                     return frontend_error(
                         FrontendError::UnsupportedSyntax, stmt.span, kCacheStmtDetail);
-                if (value->kind != HirExprKind::CacheSet)
+                if (value->kind != HirExprKind::CacheSet && value->kind != HirExprKind::HashSet &&
+                    value->kind != HirExprKind::HashDelete)
                     return frontend_error(
                         FrontendError::UnsupportedSyntax, stmt.span, kCacheStmtDetail);
                 // Reuse the local-materialization pipeline via a synthetic,

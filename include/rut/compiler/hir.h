@@ -305,6 +305,12 @@ enum class HirExprKind : u8 {
     // the value in rhs and echoes it (type I64).
     CacheGet,
     CacheSet,
+    // Hash<K, i64> strict non-evicting state ops (eBPF BPF_MAP_TYPE_HASH model).
+    // cache_index selects the declared instance in HirModule::hashes.
+    HashGet,
+    HashSet,
+    HashDelete,
+    HashCount,
     TimerSchedule,
     TimerHandleCancel,
     TimerHandleReschedule,
@@ -709,7 +715,7 @@ struct HirExpr {
     // Cache reads observe mutable per-shard state.  They must be evaluated at
     // their source position rather than duplicated when a tuple/record local
     // is substituted after a wait.
-    if (value.kind == HirExprKind::CacheGet) return true;
+    if (value.kind == HirExprKind::CacheGet || value.kind == HirExprKind::HashGet) return true;
     if (value.kind == HirExprKind::BoundValue) return false;
     if (value.lhs && hir_requires_ordered_evaluation(*value.lhs, depth + 1)) return true;
     if (value.rhs && hir_requires_ordered_evaluation(*value.rhs, depth + 1)) return true;
@@ -2018,6 +2024,14 @@ struct HirCacheDecl {
     u32 capacity = 0;
 };
 
+struct HirHashDecl {
+    Span span{};
+    Str name{};
+    u8 key_kind = 0;  // 0=IP, 1=I64, 2=Str (matches rut::HashKeyKind)
+    i64 capacity = 0;
+    i64 max_key_bytes = 0;
+};
+
 // One analyzer-synthesized function name. HIR stores function names as
 // non-owning Str views, so this node owns the bytes for the module's lifetime.
 struct HirGeneratedName {
@@ -2079,6 +2093,7 @@ struct HirModule {
     // Must not exceed RouteConfig::kMaxCacheInstances (static_assert in
     // compile_to_config.h).
     static constexpr u32 kMaxCaches = 8;
+    static constexpr i64 kMaxHashes = 8;
 
     FixedVec<HirUpstream, kMaxUpstreams> upstreams;
     FixedVec<ForwardResponsePolicySpec, kMaxResponsePolicies> response_policies;
@@ -2095,6 +2110,7 @@ struct HirModule {
     bool has_access_log = false;
     HirAccessLogDecl access_log{};
     FixedVec<HirCacheDecl, kMaxCaches> caches;
+    FixedVec<HirHashDecl, kMaxHashes> hashes;
     FixedVec<HirImport, kMaxImports> imports;
     FixedVec<HirAlias, kMaxAliases> aliases;
     std::deque<AstTypeRef> type_ref_storage;
@@ -2129,6 +2145,7 @@ struct HirModule {
           has_access_log(other.has_access_log),
           access_log(other.access_log),
           caches(other.caches),
+          hashes(other.hashes),
           imports(other.imports),
           aliases(other.aliases),
           type_ref_storage(other.type_ref_storage),
@@ -2174,6 +2191,7 @@ struct HirModule {
         has_access_log = other.has_access_log;
         access_log = other.access_log;
         caches = other.caches;
+        hashes = other.hashes;
         imports = other.imports;
         aliases = other.aliases;
         type_ref_storage = other.type_ref_storage;

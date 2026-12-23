@@ -15,6 +15,7 @@
 #include "rut/runtime/cache_table.h"
 #include "rut/runtime/format_integer.h"
 #include "rut/runtime/hash.h"
+#include "rut/runtime/hash_table.h"
 #include "rut/runtime/json.h"
 #include "rut/runtime/mapped_array.h"
 #include "rut/runtime/net_client.h"
@@ -162,6 +163,13 @@ struct Ctx {
     LLVMValueRef fn_cache_get;
     LLVMValueRef fn_cache_set;
     LLVMValueRef fn_cache_notify;
+    LLVMValueRef fn_hash_get_int;
+    LLVMValueRef fn_hash_set_int;
+    LLVMValueRef fn_hash_del_int;
+    LLVMValueRef fn_hash_get_str;
+    LLVMValueRef fn_hash_set_str;
+    LLVMValueRef fn_hash_del_str;
+    LLVMValueRef fn_hash_count;
     LLVMValueRef fn_time_now_micros;
     LLVMValueRef fn_parse_prime;
     LLVMValueRef fn_parse_unprime;
@@ -695,6 +703,69 @@ struct Ctx {
             fn_cache_set = LLVMAddFunction(llvm_mod, "rut_helper_cache_set_bound", ft);
         }
         return fn_cache_set;
+    }
+
+    [[nodiscard]] LLVMValueRef get_hash_get_int() {
+        if (!fn_hash_get_int) {
+            LLVMTypeRef params[] = {i64_ty, i64_ty, i64_ty, ptr_ty, ptr_ty};
+            LLVMTypeRef ft = LLVMFunctionType(void_ty, params, 5, 0);
+            fn_hash_get_int = LLVMAddFunction(llvm_mod, "rut_helper_hash_get_int_bound", ft);
+        }
+        return fn_hash_get_int;
+    }
+
+    [[nodiscard]] LLVMValueRef get_hash_set_int() {
+        if (!fn_hash_set_int) {
+            LLVMTypeRef params[] = {i64_ty, i64_ty, i64_ty, i64_ty};
+            LLVMTypeRef ft = LLVMFunctionType(i8_ty, params, 4, 0);
+            fn_hash_set_int = LLVMAddFunction(llvm_mod, "rut_helper_hash_set_int_bound", ft);
+        }
+        return fn_hash_set_int;
+    }
+
+    [[nodiscard]] LLVMValueRef get_hash_del_int() {
+        if (!fn_hash_del_int) {
+            LLVMTypeRef params[] = {i64_ty, i64_ty, i64_ty};
+            LLVMTypeRef ft = LLVMFunctionType(i8_ty, params, 3, 0);
+            fn_hash_del_int = LLVMAddFunction(llvm_mod, "rut_helper_hash_del_int_bound", ft);
+        }
+        return fn_hash_del_int;
+    }
+
+    [[nodiscard]] LLVMValueRef get_hash_get_str() {
+        if (!fn_hash_get_str) {
+            LLVMTypeRef params[] = {i64_ty, i64_ty, ptr_ty, i64_ty, ptr_ty, ptr_ty};
+            LLVMTypeRef ft = LLVMFunctionType(void_ty, params, 6, 0);
+            fn_hash_get_str = LLVMAddFunction(llvm_mod, "rut_helper_hash_get_str_bound", ft);
+        }
+        return fn_hash_get_str;
+    }
+
+    [[nodiscard]] LLVMValueRef get_hash_set_str() {
+        if (!fn_hash_set_str) {
+            LLVMTypeRef params[] = {i64_ty, i64_ty, ptr_ty, i64_ty, i64_ty};
+            LLVMTypeRef ft = LLVMFunctionType(i8_ty, params, 5, 0);
+            fn_hash_set_str = LLVMAddFunction(llvm_mod, "rut_helper_hash_set_str_bound", ft);
+        }
+        return fn_hash_set_str;
+    }
+
+    [[nodiscard]] LLVMValueRef get_hash_del_str() {
+        if (!fn_hash_del_str) {
+            LLVMTypeRef params[] = {i64_ty, i64_ty, ptr_ty, i64_ty};
+            LLVMTypeRef ft = LLVMFunctionType(i8_ty, params, 4, 0);
+            fn_hash_del_str = LLVMAddFunction(llvm_mod, "rut_helper_hash_del_str_bound", ft);
+        }
+        return fn_hash_del_str;
+    }
+
+    [[nodiscard]] LLVMValueRef get_hash_count() {
+        if (!fn_hash_count) {
+            LLVMTypeRef params[] = {i64_ty, i64_ty};
+            LLVMTypeRef ft = LLVMFunctionType(i64_ty, params, 2, 0);
+            fn_hash_count = LLVMAddFunction(llvm_mod, "rut_helper_hash_count_bound", ft);
+        }
+        return fn_hash_count;
     }
 
     LLVMValueRef get_cache_notify() {
@@ -5252,6 +5323,141 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             break;
         }
 
+        // ── Hash state (strict non-evicting fixed-capacity table) ──
+        case rir::Opcode::HashGet: {
+            range_int<0, rir::Module::kMaxHashInstances> hash_index;
+            if (!hash_index.try_set(inst.imm.i32_val)) RUT_TRAP("invalid hash instance");
+            const auto& hi = c.source_module->hash_instances[hash_index.index()];
+            LLVMValueRef instance = LLVMConstInt(c.i64_ty, hash_index.to_u64(), 0);
+            LLVMValueRef identity =
+                LLVMConstInt(c.i64_ty, hash_instance_identity(hi.name.ptr, hi.name.len.value()), 0);
+            LLVMValueRef key = c.get_value(inst.operands[0]);
+            LLVMValueRef out_has = LLVMBuildAlloca(c.builder, c.i8_ty, "hash.has");
+            LLVMValueRef out_val = LLVMBuildAlloca(c.builder, c.i64_ty, "hash.val");
+            if (hi.key_kind == hash_key_kind_to_u8(HashKeyKind::Str)) {
+                LLVMValueRef key_ptr = LLVMBuildExtractValue(c.builder, key, 0, "hash.kptr");
+                LLVMValueRef key_len = LLVMBuildExtractValue(c.builder, key, 1, "hash.klen");
+                LLVMValueRef args[] = {instance, identity, key_ptr, key_len, out_has, out_val};
+                LLVMBuildCall2(c.builder,
+                               LLVMGlobalGetValueType(c.get_hash_get_str()),
+                               c.get_hash_get_str(),
+                               args,
+                               6,
+                               "");
+            } else {
+                LLVMValueRef wide_key = hi.key_kind == hash_key_kind_to_u8(HashKeyKind::IP)
+                                            ? LLVMBuildZExt(c.builder, key, c.i64_ty, "hash.kip")
+                                            : key;
+                LLVMValueRef args[] = {instance, identity, wide_key, out_has, out_val};
+                LLVMBuildCall2(c.builder,
+                               LLVMGlobalGetValueType(c.get_hash_get_int()),
+                               c.get_hash_get_int(),
+                               args,
+                               5,
+                               "");
+            }
+            LLVMValueRef h = LLVMBuildLoad2(c.builder, c.i8_ty, out_has, "hash.h");
+            LLVMValueRef v = LLVMBuildLoad2(c.builder, c.i64_ty, out_val, "hash.v");
+            LLVMTypeRef opt_ty = c.map_type(c.cur_fn->values[inst.result.id].type);
+            LLVMValueRef opt = LLVMGetUndef(opt_ty);
+            opt = LLVMBuildInsertValue(c.builder, opt, h, 0, "hash.opt.has");
+            opt = LLVMBuildInsertValue(c.builder, opt, v, 1, "hash.opt.val");
+            c.set_value(inst.result, opt);
+            break;
+        }
+        case rir::Opcode::HashSet: {
+            range_int<0, rir::Module::kMaxHashInstances> hash_index;
+            if (!hash_index.try_set(inst.imm.i32_val)) RUT_TRAP("invalid hash instance");
+            const auto& hi = c.source_module->hash_instances[hash_index.index()];
+            LLVMValueRef instance = LLVMConstInt(c.i64_ty, hash_index.to_u64(), 0);
+            LLVMValueRef identity =
+                LLVMConstInt(c.i64_ty, hash_instance_identity(hi.name.ptr, hi.name.len.value()), 0);
+            LLVMValueRef key = c.get_value(inst.operands[0]);
+            LLVMValueRef val = c.get_value(inst.operands[1]);
+            LLVMValueRef ok_u8 = nullptr;
+            if (hi.key_kind == hash_key_kind_to_u8(HashKeyKind::Str)) {
+                LLVMValueRef key_ptr = LLVMBuildExtractValue(c.builder, key, 0, "hash.kptr");
+                LLVMValueRef key_len = LLVMBuildExtractValue(c.builder, key, 1, "hash.klen");
+                LLVMValueRef args[] = {instance, identity, key_ptr, key_len, val};
+                ok_u8 = LLVMBuildCall2(c.builder,
+                                       LLVMGlobalGetValueType(c.get_hash_set_str()),
+                                       c.get_hash_set_str(),
+                                       args,
+                                       5,
+                                       "hash.set.ok");
+            } else {
+                LLVMValueRef wide_key = hi.key_kind == hash_key_kind_to_u8(HashKeyKind::IP)
+                                            ? LLVMBuildZExt(c.builder, key, c.i64_ty, "hash.kip")
+                                            : key;
+                LLVMValueRef args[] = {instance, identity, wide_key, val};
+                ok_u8 = LLVMBuildCall2(c.builder,
+                                       LLVMGlobalGetValueType(c.get_hash_set_int()),
+                                       c.get_hash_set_int(),
+                                       args,
+                                       4,
+                                       "hash.set.ok");
+            }
+            c.set_value(
+                inst.result,
+                LLVMBuildICmp(
+                    c.builder, LLVMIntNE, ok_u8, LLVMConstInt(c.i8_ty, 0, 0), "hash.set.b"));
+            break;
+        }
+        case rir::Opcode::HashDelete: {
+            range_int<0, rir::Module::kMaxHashInstances> hash_index;
+            if (!hash_index.try_set(inst.imm.i32_val)) RUT_TRAP("invalid hash instance");
+            const auto& hi = c.source_module->hash_instances[hash_index.index()];
+            LLVMValueRef instance = LLVMConstInt(c.i64_ty, hash_index.to_u64(), 0);
+            LLVMValueRef identity =
+                LLVMConstInt(c.i64_ty, hash_instance_identity(hi.name.ptr, hi.name.len.value()), 0);
+            LLVMValueRef key = c.get_value(inst.operands[0]);
+            LLVMValueRef ok_u8 = nullptr;
+            if (hi.key_kind == hash_key_kind_to_u8(HashKeyKind::Str)) {
+                LLVMValueRef key_ptr = LLVMBuildExtractValue(c.builder, key, 0, "hash.kptr");
+                LLVMValueRef key_len = LLVMBuildExtractValue(c.builder, key, 1, "hash.klen");
+                LLVMValueRef args[] = {instance, identity, key_ptr, key_len};
+                ok_u8 = LLVMBuildCall2(c.builder,
+                                       LLVMGlobalGetValueType(c.get_hash_del_str()),
+                                       c.get_hash_del_str(),
+                                       args,
+                                       4,
+                                       "hash.del.ok");
+            } else {
+                LLVMValueRef wide_key = hi.key_kind == hash_key_kind_to_u8(HashKeyKind::IP)
+                                            ? LLVMBuildZExt(c.builder, key, c.i64_ty, "hash.kip")
+                                            : key;
+                LLVMValueRef args[] = {instance, identity, wide_key};
+                ok_u8 = LLVMBuildCall2(c.builder,
+                                       LLVMGlobalGetValueType(c.get_hash_del_int()),
+                                       c.get_hash_del_int(),
+                                       args,
+                                       3,
+                                       "hash.del.ok");
+            }
+            c.set_value(
+                inst.result,
+                LLVMBuildICmp(
+                    c.builder, LLVMIntNE, ok_u8, LLVMConstInt(c.i8_ty, 0, 0), "hash.del.b"));
+            break;
+        }
+        case rir::Opcode::HashCount: {
+            range_int<0, rir::Module::kMaxHashInstances> hash_index;
+            if (!hash_index.try_set(inst.imm.i32_val)) RUT_TRAP("invalid hash instance");
+            const auto& hi = c.source_module->hash_instances[hash_index.index()];
+            LLVMValueRef instance = LLVMConstInt(c.i64_ty, hash_index.to_u64(), 0);
+            LLVMValueRef identity =
+                LLVMConstInt(c.i64_ty, hash_instance_identity(hi.name.ptr, hi.name.len.value()), 0);
+            LLVMValueRef args[] = {instance, identity};
+            LLVMValueRef count = LLVMBuildCall2(c.builder,
+                                                LLVMGlobalGetValueType(c.get_hash_count()),
+                                                c.get_hash_count(),
+                                                args,
+                                                2,
+                                                "hash.count");
+            c.set_value(inst.result, count);
+            break;
+        }
+
         case rir::Opcode::CacheNotify: {
             range_int<0, rir::Module::kMaxCacheInstances> cache_index;
             if (!cache_index.try_set(inst.imm.i32_val)) RUT_TRAP("invalid cache instance");
@@ -6680,6 +6886,17 @@ static CodegenResult codegen_impl(const rir::Module& rir_mod,
                         (ws_body_mode || !rir::valid_cache_notification(fn, inst)))
                         return {nullptr, nullptr, false};
                 }
+                if (inst.op == rir::Opcode::HashGet || inst.op == rir::Opcode::HashSet ||
+                    inst.op == rir::Opcode::HashDelete || inst.op == rir::Opcode::HashCount) {
+                    range_int<0, rir::Module::kMaxHashInstances> hash_index;
+                    if (!hash_index.try_set(inst.imm.i32_val) ||
+                        hash_index >= rir_mod.hash_instance_count)
+                        return {nullptr, nullptr, false};
+                    const auto& hi = rir_mod.hash_instances[hash_index.index()];
+                    if (!hi.name.ptr || hi.name.len.value() == 0 || hi.name.len.value() > 31 ||
+                        hi.key_kind > 2u)
+                        return {nullptr, nullptr, false};
+                }
                 // Neither HTTP inputs nor HTTP mutation/response effects belong
                 // to an application-message invocation, including hidden helper
                 // accesses. Context slots are compiler storage, not HTTP values.
@@ -6919,6 +7136,13 @@ static CodegenResult codegen_impl(const rir::Module& rir_mod,
     c.fn_cache_get = nullptr;
     c.fn_cache_set = nullptr;
     c.fn_cache_notify = nullptr;
+    c.fn_hash_get_int = nullptr;
+    c.fn_hash_set_int = nullptr;
+    c.fn_hash_del_int = nullptr;
+    c.fn_hash_get_str = nullptr;
+    c.fn_hash_set_str = nullptr;
+    c.fn_hash_del_str = nullptr;
+    c.fn_hash_count = nullptr;
     c.fn_time_now_micros = nullptr;
     c.fn_parse_prime = nullptr;
     c.fn_parse_unprime = nullptr;

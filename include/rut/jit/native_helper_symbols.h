@@ -173,6 +173,13 @@
     X(rut_helper_cache_get_bound)                     \
     X(rut_helper_notify_cache_set_to_shard)           \
     X(rut_helper_cache_set_bound)                     \
+    X(rut_helper_hash_get_int_bound)                  \
+    X(rut_helper_hash_set_int_bound)                  \
+    X(rut_helper_hash_del_int_bound)                  \
+    X(rut_helper_hash_get_str_bound)                  \
+    X(rut_helper_hash_set_str_bound)                  \
+    X(rut_helper_hash_del_str_bound)                  \
+    X(rut_helper_hash_count_bound)                    \
     X(rut_helper_time_now_micros)                     \
     X(rut_helper_time_now_unix)                       \
     X(rut_helper_time_unlatch)                        \

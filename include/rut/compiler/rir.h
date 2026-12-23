@@ -401,6 +401,12 @@ enum class Opcode : u8 {
     CacheSet,     // %r = cache.set %key, %val, inst=N  → i64 (echoes %val)
     CacheNotify,  // cache.set on the specified shard
 
+    // ── Hash state (per-shard strict non-evicting table; eBPF BPF_MAP_TYPE_HASH model) ──
+    HashGet,     // %r = hash.get %key, inst=N        → Optional(i64)
+    HashSet,     // %r = hash.set %key, %val, inst=N  → bool
+    HashDelete,  // %r = hash.delete %key, inst=N     → bool
+    HashCount,   // %r = hash.count inst=N            → i64
+
     // Background callback scheduling and local lifecycle controls.
     TimerSchedule,
     TimerHandleCancel,
@@ -796,6 +802,16 @@ struct Module {
     };
     CacheInstance cache_instances[kMaxCacheInstances];
     u32 cache_instance_count = 0;
+
+    static constexpr i64 kMaxHashInstances = 8;
+    struct HashInstance {
+        Str name;
+        u8 key_kind = 0;  // 0=IP, 1=I64, 2=Str
+        i64 capacity = 0;
+        i64 max_key_bytes = 0;
+    };
+    HashInstance hash_instances[kMaxHashInstances];
+    i64 hash_instance_count = 0;
 
     // Arena that owns all IR memory (mmap-backed, compiler use).
     MmapArena* arena;

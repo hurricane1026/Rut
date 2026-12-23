@@ -37,6 +37,7 @@
 #include "rut/runtime/compile_to_config.h"
 #include "rut/runtime/connection.h"
 #include "rut/runtime/crypto_c.h"
+#include "rut/runtime/hash_table.h"
 #include "rut/runtime/http_call.h"
 #include "rut/runtime/jit_dispatch.h"
 #include "rut/runtime/json.h"
@@ -4967,6 +4968,105 @@ TEST(jit, frontend_req_remote_addr_read) {
     CHECK(r.action == HandlerAction::ReturnStatus);
     CHECK(r.status_code == 204);
 
+    engine.shutdown();
+    rir.destroy();
+}
+
+TEST(jit, frontend_hash_strict_str_and_int_executes) {
+    const auto src = R"rut(
+let counts = Hash<str, i64>(capacity: 2, maxKeyBytes: 8)
+let ids = Hash<i64, i64>(capacity: 2)
+
+route GET "/inc" {
+    let key = req.header("X-Key").or("")
+    let prev = counts.get(key).or(0)
+    let next = prev + 1
+    guard !next.overflow else { return 500 }
+    guard counts.set(key, next.value) else { return 503 }
+    if next.value == 1 { return 201 } else { return 200 }
+}
+
+route DELETE "/del" {
+    let key = req.header("X-Key").or("")
+    if counts.remove(key) { return 200 } else { return 404 }
+}
+
+route GET "/count" {
+    if counts.count == 2 { return 202 } else { return 200 }
+}
+
+route GET "/id" {
+    guard ids.set(7, 99) else { return 503 }
+    let v = ids.get(7).or(0)
+    if v == 99 { return 200 } else { return 500 }
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+
+    auto inc_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+    auto del_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_1"));
+    auto cnt_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_2"));
+    auto id_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_3"));
+    REQUIRE(inc_fn != nullptr);
+    REQUIRE(del_fn != nullptr);
+    REQUIRE(cnt_fn != nullptr);
+    REQUIRE(id_fn != nullptr);
+
+    hash_registry_set_seed(0x9A54u);
+    const i64 caps[2] = {2, 2};
+    const u64 idents[2] = {hash_instance_identity("counts", 6), hash_instance_identity("ids", 3)};
+    const HashKeyKind kinds[2] = {HashKeyKind::Str, HashKeyKind::I64};
+    const i64 max_kbs[2] = {8, 0};
+    const int owner = 1;
+    hash_registry_publish(caps, idents, kinds, max_kbs, 2, &owner);
+
+    auto invoke_with_key = [](HandlerFn fn, const char* key) -> i64 {
+        char req_buf[128];
+        const int n =
+            ::snprintf(req_buf, sizeof(req_buf), "GET /inc HTTP/1.1\r\nX-Key: %s\r\n\r\n", key);
+        Connection conn;
+        conn.reset();
+        return HandlerResult::unpack(
+                   fn(&conn, nullptr, reinterpret_cast<const u8*>(req_buf), n, nullptr))
+            .status_code;
+    };
+
+    // Insert "alpha" and "beta" -> 201, 201; update "alpha" -> 200.
+    CHECK_EQ(invoke_with_key(inc_fn, "alpha"), 201);
+    CHECK_EQ(invoke_with_key(inc_fn, "beta"), 201);
+    CHECK_EQ(invoke_with_key(cnt_fn, ""), 202);  // count == 2
+    CHECK_EQ(invoke_with_key(inc_fn, "alpha"), 200);
+
+    // Table full (capacity 2): "gamma" MUST fail visibly with 503 (no eviction).
+    CHECK_EQ(invoke_with_key(inc_fn, "gamma"), 503);
+    // Oversized key (9 > 8): MUST fail visibly with 503.
+    CHECK_EQ(invoke_with_key(inc_fn, "123456789"), 503);
+
+    // Delete "alpha" -> 200; second delete -> 404; now "gamma" succeeds -> 201.
+    CHECK_EQ(invoke_with_key(del_fn, "alpha"), 200);
+    CHECK_EQ(invoke_with_key(del_fn, "alpha"), 404);
+    CHECK_EQ(invoke_with_key(cnt_fn, ""), 200);  // count == 1
+    CHECK_EQ(invoke_with_key(inc_fn, "gamma"), 201);
+    CHECK_EQ(invoke_with_key(cnt_fn, ""), 202);  // count == 2
+
+    // Hash<i64, i64> roundtrip.
+    CHECK_EQ(invoke_with_key(id_fn, ""), 200);
+
+    CHECK(hash_registry_unpublish_if_owner(&owner));
     engine.shutdown();
     rir.destroy();
 }

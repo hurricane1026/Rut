@@ -64,6 +64,7 @@
 #include "rut/jit/codegen.h"
 #include "rut/jit/jit_engine.h"
 #include "rut/runtime/cache_table.h"
+#include "rut/runtime/hash_table.h"
 #include "rut/runtime/route_table.h"
 
 namespace rut {
@@ -105,6 +106,8 @@ static_assert(HirModule::kMaxTimers <= RouteConfig::kMaxTimers,
 // Same containment rule for Cache instance declarations.
 static_assert(HirModule::kMaxCaches <= RouteConfig::kMaxCacheInstances,
               "frontend cache cap must not exceed the runtime cache table");
+static_assert(HirModule::kMaxHashes <= RouteConfig::kMaxHashInstances,
+              "frontend hash cap must not exceed the runtime hash table");
 
 inline bool rir_function_needs_req_body(const rir::Function& fn) {
     if (fn.blocks == nullptr) return false;
@@ -461,6 +464,24 @@ inline void cache_registry_publish_config(const RouteConfig& cfg, const void* ow
             cache_instance_identity(cfg.cache_instances[i].name, cfg.cache_instances[i].name_len);
     }
     cache_registry_publish(caps, idents, n, owner);
+}
+
+inline void hash_registry_publish_config(const RouteConfig& cfg, const void* owner = nullptr) {
+    i64 caps[RouteConfig::kMaxHashInstances] = {};
+    u64 idents[RouteConfig::kMaxHashInstances] = {};
+    HashKeyKind kinds[RouteConfig::kMaxHashInstances] = {};
+    i64 max_kbs[RouteConfig::kMaxHashInstances] = {};
+    const i64 n = cfg.hash_instance_count < RouteConfig::kMaxHashInstances
+                      ? cfg.hash_instance_count
+                      : RouteConfig::kMaxHashInstances;
+    for (i64 i = 0; i < n; i++) {
+        caps[i] = cfg.hash_instances[i].capacity;
+        idents[i] =
+            hash_instance_identity(cfg.hash_instances[i].name, cfg.hash_instances[i].name_len);
+        kinds[i] = hash_key_kind_from_u8(cfg.hash_instances[i].key_kind);
+        max_kbs[i] = cfg.hash_instances[i].max_key_bytes;
+    }
+    hash_registry_publish(caps, idents, kinds, max_kbs, n, owner);
 }
 
 namespace detail {
@@ -911,6 +932,16 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
         const auto& ci = mod.cache_instances[i];
         if (ci.name.len.value() > 0 && ci.name.ptr == nullptr) return false;
         if (!cfg.add_cache_instance(ci.name.ptr, ci.name.len.value(), ci.capacity)) return false;
+    }
+    if (cfg.hash_instance_count != 0) return false;
+    if (mod.hash_instance_count < 0 || mod.hash_instance_count > RouteConfig::kMaxHashInstances)
+        return false;
+    for (i64 i = 0; i < mod.hash_instance_count; i++) {
+        const auto& hi = mod.hash_instances[i];
+        if (hi.name.len.value() > 0 && hi.name.ptr == nullptr) return false;
+        if (!cfg.add_hash_instance(
+                hi.name.ptr, hi.name.len.value(), hi.key_kind, hi.capacity, hi.max_key_bytes))
+            return false;
     }
 
     // Target-transform metadata is copied last.  Every operation above can

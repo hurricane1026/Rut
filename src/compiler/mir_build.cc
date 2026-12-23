@@ -1509,6 +1509,42 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v.lhs = &fn->values.back();
         return v;
     }
+    if (expr.kind == HirExprKind::HashGet || expr.kind == HirExprKind::HashDelete) {
+        auto key = mir_value(*expr.lhs, module, fn, ctx);
+        if (!key) return core::make_unexpected(key.error());
+        if (!fn->values.push(key.value()))
+            return frontend_error(FrontendError::OutOfMemory, expr.span);
+        v.kind =
+            expr.kind == HirExprKind::HashGet ? MirValueKind::HashGet : MirValueKind::HashDelete;
+        v.type = expr.kind == HirExprKind::HashGet ? MirTypeKind::I64 : MirTypeKind::Bool;
+        v.may_nil = expr.kind == HirExprKind::HashGet;
+        v.cache_index = expr.cache_index;
+        v.lhs = &fn->values.back();
+        return v;
+    }
+    if (expr.kind == HirExprKind::HashSet) {
+        auto key = mir_value(*expr.lhs, module, fn, ctx);
+        if (!key) return core::make_unexpected(key.error());
+        auto value = mir_value(*expr.rhs, module, fn, ctx);
+        if (!value) return core::make_unexpected(value.error());
+        if (!fn->values.push(key.value()))
+            return frontend_error(FrontendError::OutOfMemory, expr.span);
+        MirValue* key_ptr = &fn->values.back();
+        if (!fn->values.push(value.value()))
+            return frontend_error(FrontendError::OutOfMemory, expr.span);
+        v.kind = MirValueKind::HashSet;
+        v.type = MirTypeKind::Bool;
+        v.cache_index = expr.cache_index;
+        v.lhs = key_ptr;
+        v.rhs = &fn->values.back();
+        return v;
+    }
+    if (expr.kind == HirExprKind::HashCount) {
+        v.kind = MirValueKind::HashCount;
+        v.type = MirTypeKind::I64;
+        v.cache_index = expr.cache_index;
+        return v;
+    }
     if (expr.kind == HirExprKind::CacheSet || expr.kind == HirExprKind::CacheNotify) {
         auto key = mir_value(*expr.lhs, module, fn, ctx);
         if (!key) return core::make_unexpected(key.error());
@@ -1922,6 +1958,15 @@ struct BlockPlan {
         ci.capacity = module.caches[i].capacity;
         if (!mir->caches.push(ci)) return frontend_error(FrontendError::TooManyItems, {});
     }
+    for (i64 i = 0; i < range_int{module.hashes.len}.value(); i++) {
+        MirHashInstance hi{};
+        hi.span = module.hashes[i].span;
+        hi.name = module.hashes[i].name;
+        hi.key_kind = module.hashes[i].key_kind;
+        hi.capacity = module.hashes[i].capacity;
+        hi.max_key_bytes = module.hashes[i].max_key_bytes;
+        if (!mir->hashes.push(hi)) return frontend_error(FrontendError::TooManyItems, {});
+    }
     for (u32 i = 0; i < module.upstreams.len; i++) {
         MirUpstream up{};
         up.span = module.upstreams[i].span;
@@ -2188,6 +2233,8 @@ struct BlockPlan {
             if (source_route.locals[li].name.len.value() == 0 &&
                 !source_route.locals[li].is_runtime_synthetic &&
                 source_route.locals[li].init.kind != HirExprKind::CacheSet &&
+                source_route.locals[li].init.kind != HirExprKind::HashSet &&
+                source_route.locals[li].init.kind != HirExprKind::HashDelete &&
                 source_route.locals[li].init.kind != HirExprKind::ReqSetHeader &&
                 source_route.locals[li].init.kind != HirExprKind::ReqAddHeader &&
                 source_route.locals[li].init.kind != HirExprKind::ReqRemoveHeader &&
