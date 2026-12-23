@@ -300,7 +300,7 @@ template <bool Response, typename Message>
                 break;
             }
             if (value.matches(value_data, start, "keep-alive")) {
-                if (Response || !msg->connection_close) msg->keep_alive = true;
+                if (!msg->connection_close) msg->keep_alive = true;
             } else if constexpr (!Response) {
                 if (!msg->connection_close && value.matches(value_data, start, "upgrade"))
                     msg->upgrade = true;

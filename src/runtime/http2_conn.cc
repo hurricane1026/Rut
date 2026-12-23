@@ -40,6 +40,14 @@ using DecodedHeaderSlots = checked_index_range<Http2Conn::kMaxHeadersPerReq>;
     return true;
 }
 
+template <i64 Limit>
+[[nodiscard]] bool increment_bounded_counter(i64* counter) {
+    range_int<0, Limit> bounded;
+    if (!bounded.try_set(*counter)) return false;
+    *counter = (bounded + range_constant<1>()).value();
+    return true;
+}
+
 }  // namespace
 
 void Http2Conn::init() {
@@ -68,6 +76,10 @@ void Http2Conn::init() {
     cont_end_stream = false;
     cont_discard = false;
     cont_refuse = false;
+    cont_frame_count = 0;
+    peer_rst_count = 0;
+    empty_data_frames = 0;
+    inbound_control_frames = 0;
     hdr_block_len = 0;
     nstreams = 0;
     pending_stream = 0;
@@ -881,6 +893,7 @@ struct OutWriter {
     c.cont_stream = 0;
     c.cont_discard = false;
     c.cont_refuse = false;
+    c.cont_frame_count = 0;
     if (refuse) {
         if (Http2Stream* s = c.find_stream(stream_id)) s->state = Http2StreamState::Closed;
         if (!w.emit<kShortControlFrame>(write_rst_stream, stream_id, Http2Error::RefusedStream))
@@ -965,6 +978,7 @@ struct OutWriter {
     c.hdr_block_len = 0;
     c.cont_stream = 0;
     c.cont_discard = false;
+    c.cont_frame_count = 0;
     return Http2Error::NoError;
 }
 
@@ -1082,6 +1096,9 @@ struct FrameResult {
                 }
             }
             if (!w.room(kFrameHeaderSize)) return {Http2Error::NoError, true};
+            if (!increment_bounded_counter<Http2Conn::kMaxInboundControlFrames>(
+                    &c.inbound_control_frames))
+                return Http2Error::EnhanceYourCalm;
             // The peer's SETTINGS_HEADER_TABLE_SIZE bounds the dynamic table our
             // encoder may index against. React (resize + arm a §6.3 update for the
             // next response header block) so we never index into a table the peer
@@ -1104,6 +1121,7 @@ struct FrameResult {
 
         case Http2FrameType::Headers: {
             if (h.stream_id == 0 || (h.stream_id & 1u) == 0) return Http2Error::ProtocolError;
+            c.cont_frame_count = 0;
             const u8* p = payload;
             Http2WireFrameLength n = h.length.to<Http2WireFrameLength>();
             u8 pad = 0;
@@ -1217,6 +1235,8 @@ struct FrameResult {
             // A CONTINUATION with no HEADERS awaiting it is a connection error
             // (§6.10). (A mismatched stream id was already rejected at the top.)
             if (c.cont_stream == 0) return Http2Error::ProtocolError;
+            if (!increment_bounded_counter<Http2Conn::kMaxContinuationFrames>(&c.cont_frame_count))
+                return Http2Error::EnhanceYourCalm;
             const Http2Error kAe = append_fragment(c, payload, h.length.to<Http2WireFrameLength>());
             if (kAe != Http2Error::NoError) return kAe;
             if (h.flags & http2_flag::kEndHeaders) {
@@ -1261,7 +1281,23 @@ struct FrameResult {
             c.conn_recv_window = remaining_conn.template to<i64>();
 
             Http2Stream* s = c.find_stream(h.stream_id);
-            if (!s || s->state == Http2StreamState::HalfClosedRemote) {
+            if (!s) {
+                // RFC 9113 §5.1 / §6.1: DATA on an idle stream is a connection error.
+                if ((h.stream_id & 1u) == 0 || h.stream_id > c.last_stream_id)
+                    return Http2Error::ProtocolError;
+                if (!w.emit<kShortControlFrame>(
+                        write_rst_stream, h.stream_id, Http2Error::StreamClosed))
+                    return Http2Error::InternalError;
+                // Still replenish the connection window for the consumed octets.
+                c.conn_recv_window = current.template to<i64>();
+                if (h.length > 0 &&
+                    !w.emit<kShortControlFrame>(write_window_update,
+                                                Http2WireStreamId{0},
+                                                h.length.to<Http2WireFrameLength>()))
+                    return Http2Error::InternalError;
+                return Http2Error::NoError;
+            }
+            if (s->state == Http2StreamState::HalfClosedRemote) {
                 if (!w.emit<kShortControlFrame>(
                         write_rst_stream, h.stream_id, Http2Error::StreamClosed))
                     return Http2Error::InternalError;
@@ -1298,6 +1334,13 @@ struct FrameResult {
             s->recv_window = remaining.max(range_int<0, 1>{}).to<i32>();
 
             const bool kEndStream = (h.flags & http2_flag::kEndStream) != 0;
+            if (n == 0 && !kEndStream) {
+                if (!increment_bounded_counter<Http2Conn::kMaxConsecutiveEmptyData>(
+                        &c.empty_data_frames))
+                    return Http2Error::EnhanceYourCalm;
+            } else {
+                c.empty_data_frames = 0;
+            }
             if (s->manual_window &&
                 !(range_int(s->recv_unconsumed) + range_int(n)).to(&s->recv_unconsumed))
                 return Http2Error::FlowControlError;
@@ -1351,9 +1394,9 @@ struct FrameResult {
             } else {
                 Http2Stream* s = c.find_stream(h.stream_id);
                 if (!s) {
-                    // Idle stream (peer-initiated id never opened) is a
-                    // connection error (§5.1); a closed stream is benign.
-                    if ((h.stream_id & 1u) != 0 && h.stream_id > c.last_stream_id)
+                    // Idle stream (never opened) is a connection error (§5.1);
+                    // a closed stream is benign.
+                    if ((h.stream_id & 1u) == 0 || h.stream_id > c.last_stream_id)
                         return Http2Error::ProtocolError;
                     return Http2Error::NoError;
                 }
@@ -1368,8 +1411,13 @@ struct FrameResult {
         }
 
         case Http2FrameType::RstStream: {
-            if (h.stream_id == 0 || h.length != 4) return Http2Error::ProtocolError;
+            if (h.stream_id == 0) return Http2Error::ProtocolError;
+            if (h.length != 4) return Http2Error::FrameSizeError;
             Http2Stream* s = c.find_stream(h.stream_id);
+            if (!s && ((h.stream_id & 1u) == 0 || h.stream_id > c.last_stream_id))
+                return Http2Error::ProtocolError;
+            if (!increment_bounded_counter<Http2Conn::kMaxPeerRstStreams>(&c.peer_rst_count))
+                return Http2Error::EnhanceYourCalm;
             clear_pending_upload(c, h.stream_id);
             if (s) s->state = Http2StreamState::Closed;
             if (c.on_reset) c.on_reset(cb_ctx, c, h.stream_id, Http2Error{read_u32(payload)});
@@ -1377,8 +1425,13 @@ struct FrameResult {
         }
 
         case Http2FrameType::Ping: {
-            if (h.stream_id != 0 || h.length != 8) return Http2Error::FrameSizeError;
+            if (h.stream_id != 0) return Http2Error::ProtocolError;
+            if (h.length != 8) return Http2Error::FrameSizeError;
             if (!(h.flags & http2_flag::kAck)) {
+                if (!w.room(kLongControlFrame)) return {Http2Error::NoError, true};
+                if (!increment_bounded_counter<Http2Conn::kMaxInboundControlFrames>(
+                        &c.inbound_control_frames))
+                    return Http2Error::EnhanceYourCalm;
                 if (!w.emit<kLongControlFrame>([&](u8* out) {
                         const Http2FrameHeader ack{
                             .length = range_constant<8>(),
