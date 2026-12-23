@@ -50,6 +50,7 @@ static rut::u64 checked_rate_limit_key(rut::u64 id,
     return out;
 }
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <vector>
 
@@ -7996,9 +7997,10 @@ TEST(redirect, h1_fixed_action_partial_send_and_epipe_are_local_and_terminal) {
     const MockOp* remainder = loop.backend.last_op(MockOp::Send);
     REQUIRE(remainder != nullptr);
     CHECK_EQ(remainder->send_buf, completed->send_buf.data() + kPartial);
-    CHECK_EQ(remainder->send_len, wire_len - kPartial);
-    loop.inject_and_dispatch(
-        make_ev(completed_id, IoEventType::Send, static_cast<i32>(wire_len - kPartial)));
+    i32 remaining_bytes = 0;
+    REQUIRE(!sub_overflow(wire_len, kPartial, &remaining_bytes));
+    CHECK_EQ(remainder->send_len, remaining_bytes);
+    loop.inject_and_dispatch(make_ev(completed_id, IoEventType::Send, remaining_bytes));
     CHECK_EQ(loop.free_top, SmallLoop::kMaxConns);
 
     auto* failed = loop.alloc_conn();
@@ -20063,7 +20065,7 @@ TEST(response_headers, request_backed_forward_mutation_survives_recv_reuse) {
     const u32 len = sizeof(request) - 1;
     c->recv_buf.write(reinterpret_cast<const u8*>(request), len);
     c->req_initial_send_len = len;
-    auto& mutation = c->resp_header_mutations[c->resp_header_mutation_count++];
+    auto& mutation = append_mock_entry(c->resp_header_mutations, c->resp_header_mutation_count);
     mutation.mode = ConnectionBase::RespHeaderMutationMode::Set;
     mutation.name = {"X-Path", 6};
     mutation.value = {reinterpret_cast<const char*>(c->recv_buf.data() + 4), 5};
@@ -20251,7 +20253,7 @@ TEST(response_headers, forward_mutation_snapshot_released_at_exchange_completion
     const u32 len = sizeof(request) - 1;
     c->recv_buf.write(reinterpret_cast<const u8*>(request), len);
     c->req_initial_send_len = len;
-    auto& mutation = c->resp_header_mutations[c->resp_header_mutation_count++];
+    auto& mutation = append_mock_entry(c->resp_header_mutations, c->resp_header_mutation_count);
     mutation.mode = ConnectionBase::RespHeaderMutationMode::Set;
     mutation.name = {"X-Path", 6};
     mutation.value = {reinterpret_cast<const char*>(c->recv_buf.data() + 4), 5};
@@ -20311,7 +20313,7 @@ TEST(response_headers, forward_mutation_release_keeps_pipeline_stash_and_serves_
     c->recv_buf.write(reinterpret_cast<const u8*>(req1), len1);
     c->recv_buf.write(reinterpret_cast<const u8*>(req2), len2);
     c->req_initial_send_len = len1;
-    auto& mutation = c->resp_header_mutations[c->resp_header_mutation_count++];
+    auto& mutation = append_mock_entry(c->resp_header_mutations, c->resp_header_mutation_count);
     mutation.mode = ConnectionBase::RespHeaderMutationMode::Set;
     mutation.name = {"X-Path", 6};
     mutation.value = {reinterpret_cast<const char*>(c->recv_buf.data() + 4), 5};
@@ -20381,7 +20383,7 @@ TEST(response_headers, forward_mutation_release_keeps_two_request_stash_until_re
     c->recv_buf.write(reinterpret_cast<const u8*>(req2), len2);
     c->recv_buf.write(reinterpret_cast<const u8*>(req3), len3);
     c->req_initial_send_len = len1;
-    auto& mutation = c->resp_header_mutations[c->resp_header_mutation_count++];
+    auto& mutation = append_mock_entry(c->resp_header_mutations, c->resp_header_mutation_count);
     mutation.mode = ConnectionBase::RespHeaderMutationMode::Set;
     mutation.name = {"X-Path", 6};
     mutation.value = {reinterpret_cast<const char*>(c->recv_buf.data() + 4), 5};
@@ -25746,9 +25748,10 @@ TEST(pre_route_local_response,
     const MockOp* remainder = loop.backend.last_op(MockOp::Send);
     REQUIRE(remainder != nullptr);
     CHECK_EQ(remainder->send_buf, trace->send_buf.data() + kPartial);
-    CHECK_EQ(remainder->send_len, wire_len - kPartial);
-    loop.inject_and_dispatch(
-        make_ev(trace_id, IoEventType::Send, static_cast<i32>(wire_len - kPartial)));
+    i32 remaining_bytes = 0;
+    REQUIRE(!sub_overflow(wire_len, kPartial, &remaining_bytes));
+    CHECK_EQ(remainder->send_len, remaining_bytes);
+    loop.inject_and_dispatch(make_ev(trace_id, IoEventType::Send, remaining_bytes));
     loop.config_ptr = nullptr;
     CHECK_EQ(metrics.requests_total, 1u);
     CHECK_EQ(metrics.requests_active, 0u);
@@ -26757,9 +26760,10 @@ TEST(exact_local_response,
     const MockOp* remainder = loop.backend.last_op(MockOp::Send);
     REQUIRE(remainder != nullptr);
     CHECK_EQ(remainder->send_buf, conn->send_buf.data() + kPartial);
-    CHECK_EQ(remainder->send_len, wire_len - kPartial);
-    loop.inject_and_dispatch(
-        make_ev(conn_id, IoEventType::Send, static_cast<i32>(wire_len - kPartial)));
+    i32 remaining_bytes = 0;
+    REQUIRE(!sub_overflow(wire_len, kPartial, &remaining_bytes));
+    CHECK_EQ(remainder->send_len, remaining_bytes);
+    loop.inject_and_dispatch(make_ev(conn_id, IoEventType::Send, remaining_bytes));
     CHECK_EQ(loop.free_top, SmallLoop::kMaxConns);
     CHECK_EQ(metrics.requests_total, 1u);
     CHECK_EQ(metrics.requests_active, 0u);
@@ -26995,8 +26999,10 @@ TEST(exact_local_response,
     const MockOp* remainder = loop.backend.last_op(MockOp::Send);
     REQUIRE(remainder != nullptr);
     CHECK_EQ(remainder->send_buf, conn->send_buf.data() + kPartial);
-    CHECK_EQ(remainder->send_len, wire_len - kPartial);
-    loop.inject_and_dispatch(make_ev(id, IoEventType::Send, wire_len - kPartial));
+    i32 remaining_bytes = 0;
+    REQUIRE(!sub_overflow(wire_len, kPartial, &remaining_bytes));
+    CHECK_EQ(remainder->send_len, remaining_bytes);
+    loop.inject_and_dispatch(make_ev(id, IoEventType::Send, remaining_bytes));
     CHECK_EQ(loop.free_top, SmallLoop::kMaxConns);
     CHECK_EQ(loop.conns[id].downstream_completed_request_count, 0u);
     CHECK_EQ(metrics.requests_total, 1u);
@@ -27142,8 +27148,10 @@ TEST(exact_local_response,
     const MockOp* remainder = loop.backend.last_op(MockOp::Send);
     REQUIRE(remainder != nullptr);
     CHECK_EQ(remainder->send_buf, conn->send_buf.data() + kPartial);
-    CHECK_EQ(remainder->send_len, wire_len - kPartial);
-    loop.inject_and_dispatch(make_ev(id, IoEventType::Send, wire_len - kPartial));
+    i32 remaining_bytes = 0;
+    REQUIRE(!sub_overflow(wire_len, kPartial, &remaining_bytes));
+    CHECK_EQ(remainder->send_len, remaining_bytes);
+    loop.inject_and_dispatch(make_ev(id, IoEventType::Send, remaining_bytes));
     CHECK_EQ(loop.free_top, SmallLoop::kMaxConns);
     CHECK_EQ(loop.conns[id].downstream_completed_request_count, 0u);
     CHECK_EQ(metrics.requests_total, 1u);
@@ -27290,8 +27298,10 @@ TEST(exact_local_response,
     const MockOp* remainder = loop.backend.last_op(MockOp::Send);
     REQUIRE(remainder != nullptr);
     CHECK_EQ(remainder->send_buf, conn->send_buf.data() + kPartial);
-    CHECK_EQ(remainder->send_len, wire_len - kPartial);
-    loop.inject_and_dispatch(make_ev(id, IoEventType::Send, wire_len - kPartial));
+    i32 remaining_bytes = 0;
+    REQUIRE(!sub_overflow(wire_len, kPartial, &remaining_bytes));
+    CHECK_EQ(remainder->send_len, remaining_bytes);
+    loop.inject_and_dispatch(make_ev(id, IoEventType::Send, remaining_bytes));
     CHECK_EQ(loop.free_top, SmallLoop::kMaxConns);
     CHECK_EQ(loop.conns[id].downstream_completed_request_count, 0u);
     CHECK_EQ(metrics.requests_total, 1u);
@@ -29103,10 +29113,11 @@ TEST(unmatched_local_response,
     const MockOp* remainder = loop.backend.last_op(MockOp::Send);
     REQUIRE(remainder != nullptr);
     CHECK_EQ(remainder->send_buf, conn->send_buf.data() + kPartial);
-    CHECK_EQ(remainder->send_len, wire_len - kPartial);
+    i32 remaining_bytes = 0;
+    REQUIRE(!sub_overflow(wire_len, kPartial, &remaining_bytes));
+    CHECK_EQ(remainder->send_len, remaining_bytes);
 
-    loop.inject_and_dispatch(
-        make_ev(conn_id, IoEventType::Send, static_cast<i32>(wire_len - kPartial)));
+    loop.inject_and_dispatch(make_ev(conn_id, IoEventType::Send, remaining_bytes));
     CHECK_EQ(loop.free_top, SmallLoop::kMaxConns);
     CHECK_EQ(metrics.requests_total, 1u);
     CHECK_EQ(metrics.requests_active, 0u);
@@ -41102,7 +41113,7 @@ TEST(response_headers, early_response_reserves_snapshot_before_pipeline_stash) {
     c->req_initial_send_len = sizeof(first) - 1;
     c->req_body_mode = BodyMode::None;
     c->keep_alive = true;
-    auto& mutation = c->resp_header_mutations[c->resp_header_mutation_count++];
+    auto& mutation = append_mock_entry(c->resp_header_mutations, c->resp_header_mutation_count);
     mutation.mode = ConnectionBase::RespHeaderMutationMode::Set;
     mutation.name = {"X-Path", 6};
     mutation.value = {reinterpret_cast<const char*>(c->recv_buf.data() + 4), 6};
@@ -41213,7 +41224,7 @@ TEST(response_headers, failed_initial_send_reserves_snapshot_before_pipeline_sta
     c->req_initial_send_len = sizeof(first) - 1;
     c->req_body_mode = BodyMode::None;
     c->keep_alive = true;
-    auto& mutation = c->resp_header_mutations[c->resp_header_mutation_count++];
+    auto& mutation = append_mock_entry(c->resp_header_mutations, c->resp_header_mutation_count);
     mutation.mode = ConnectionBase::RespHeaderMutationMode::Set;
     mutation.name = {"X-Path", 6};
     mutation.value = {reinterpret_cast<const char*>(c->recv_buf.data() + 4), 6};
@@ -44882,7 +44893,7 @@ TEST(iouring_staged_local_send, first_attempt_success_does_not_flush) {
         conn,
         src,
         len,
-        [&]() { ++attempts; },
+        [&]() { test::add_test_count(attempts); },
         [&]() {
             ++flushes;
             return -EIO;
@@ -44942,7 +44953,7 @@ TEST(iouring_staged_local_send, sq_full_flushes_once_and_retries_once) {
         conn,
         src,
         len,
-        [&]() { ++attempts; },
+        [&]() { test::add_test_count(attempts); },
         [&]() {
             ++flushes;
             return 1;
@@ -44999,7 +45010,7 @@ TEST(iouring_staged_local_send, flush_failure_leaves_response_unowned_and_closea
         conn,
         src,
         len,
-        [&]() { ++attempts; },
+        [&]() { test::add_test_count(attempts); },
         [&]() {
             ++flushes;
             return -EBADF;
@@ -45059,7 +45070,7 @@ TEST(iouring_staged_local_send, retry_still_full_leaves_response_unowned_and_clo
         conn,
         src,
         len,
-        [&]() { ++attempts; },
+        [&]() { test::add_test_count(attempts); },
         [&]() {
             ++enter_calls;
             return -EIO;
@@ -45100,7 +45111,7 @@ TEST(iouring_staged_local_send, zero_flush_result_retries_once_without_consuming
         conn,
         src,
         len,
-        [&]() { ++attempts; },
+        [&]() { test::add_test_count(attempts); },
         [&]() {
             ++enter_calls;
             return 0;
@@ -45137,7 +45148,7 @@ TEST(iouring_staged_local_send, over_return_is_sticky_protocol_error_without_pen
         conn,
         src,
         len,
-        [&]() { ++attempts; },
+        [&]() { test::add_test_count(attempts); },
         [&]() {
             ++enter_calls;
             return static_cast<i32>(loop->backend.sq_ring_entries + 1u);
@@ -45197,7 +45208,7 @@ TEST(iouring_staged_local_send, rejects_deadline_and_request_buffer_owners_witho
             conn,
             src,
             len,
-            [&]() { ++attempts; },
+            [&]() { test::add_test_count(attempts); },
             [&]() {
                 ++enter_calls;
                 return 1;
@@ -76213,46 +76224,34 @@ TEST(response_buffering_runtime, complete_body_wins_clean_eof_in_either_batch_or
 // response-wire comparison. The mutation happens only after the complete header
 // block has been checked, so rejected inputs remain byte-for-byte observable.
 static bool normalize_strict_imf_fixdate_header(u8* data, u32 len) {
-    u32 header_terminator = len;
-    for (u32 i = 0; i + 3u < len; ++i) {
-        if (data[i] == '\r' && data[i + 1u] == '\n' && data[i + 2u] == '\r' &&
-            data[i + 3u] == '\n') {
-            header_terminator = i;
-            break;
-        }
+    if (len < 4) return false;
+    const std::string_view wire(reinterpret_cast<const char*>(data), len);
+    const size_t header_terminator = wire.find("\r\n\r\n");
+    if (header_terminator == std::string_view::npos) return false;
+
+    size_t line_start = wire.find("\r\n");
+    if (line_start >= header_terminator || !try_add_to(&line_start, 2u)) return false;
+
+    size_t date_start = 0;
+    while (line_start < header_terminator) {
+        const size_t line_end = wire.find("\r\n", line_start);
+        size_t length = 0;
+        if (line_end > header_terminator || sub_overflow(line_end, line_start, &length))
+            return false;
+        const auto line = wire.substr(line_start, length);
+        const bool is_date = length >= 5u && line[4] == ':' && (line[0] == 'd' || line[0] == 'D') &&
+                             (line[1] == 'a' || line[1] == 'A') &&
+                             (line[2] == 't' || line[2] == 'T') &&
+                             (line[3] == 'e' || line[3] == 'E');
+        if (is_date && (date_start != 0 || length != 35u || line[5] != ' ' ||
+                        add_overflow(line_start, 6u, &date_start)))
+            return false;
+        line_start = line_end;
+        if (!try_add_to(&line_start, 2u)) return false;
     }
-    if (header_terminator == len) return false;
+    if (date_start == 0) return false;
 
-    u32 status_end = 0;
-    while (status_end + 1u < header_terminator &&
-           !(data[status_end] == '\r' && data[status_end + 1u] == '\n'))
-        ++status_end;
-    if (status_end + 1u >= header_terminator) return false;
-
-    const auto ascii_lower = [](u8 c) { return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c; };
-    u32 date_count = 0;
-    u32 date_start = 0;
-    for (u32 line_start = status_end + 2u; line_start < header_terminator;) {
-        u32 line_end = line_start;
-        while (line_end < header_terminator &&
-               !(data[line_end] == '\r' && data[line_end + 1u] == '\n'))
-            ++line_end;
-        if (data[line_end] != '\r' || data[line_end + 1u] != '\n') return false;
-        const bool is_date =
-            line_end - line_start >= 5u && data[line_start + 4u] == ':' &&
-            ascii_lower(data[line_start]) == 'd' && ascii_lower(data[line_start + 1u]) == 'a' &&
-            ascii_lower(data[line_start + 2u]) == 't' && ascii_lower(data[line_start + 3u]) == 'e';
-        if (is_date) {
-            ++date_count;
-            if (date_count != 1u || line_end - line_start != 35u || data[line_start + 5u] != ' ')
-                return false;
-            date_start = line_start + 6u;
-        }
-        line_start = line_end + 2u;
-    }
-    if (date_count != 1u) return false;
-
-    const u8* date = data + date_start;
+    u8* date = data + date_start;
     const auto token_is_one_of = [](const u8* value, const char* const* tokens, u32 count) {
         for (u32 i = 0; i < count; ++i)
             if (__builtin_memcmp(value, tokens[i], 3) == 0) return true;
@@ -76263,9 +76262,13 @@ static bool normalize_strict_imf_fixdate_header(u8* data, u32 len) {
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
     const auto is_digit = [](u8 c) { return c >= '0' && c <= '9'; };
     const auto two_digits = [&](u32 offset) {
-        return is_digit(date[offset]) && is_digit(date[offset + 1u])
-                   ? static_cast<u32>((date[offset] - '0') * 10u + date[offset + 1u] - '0')
-                   : 100u;
+        range_int<0, 28> begin;
+        if (!begin.try_set(offset)) return 100u;
+        const u8* pair = date + begin.index();
+        range_int<'0', '9' + 1> first, second;
+        if (!first.try_set(pair[0]) || !second.try_set(pair[1])) return 100u;
+        constexpr auto kZero = range_constant<'0'>();
+        return ((first - kZero).scaled_by<10>() + (second - kZero)).to<u32>();
     };
     if (!token_is_one_of(date, kWeekdays, sizeof(kWeekdays) / sizeof(kWeekdays[0])) ||
         date[3] != ',' || date[4] != ' ' || date[7] != ' ' ||
@@ -76281,7 +76284,7 @@ static bool normalize_strict_imf_fixdate_header(u8* data, u32 len) {
     const u32 second = two_digits(23u);
     if (day < 1u || day > 31u || hour > 23u || minute > 59u || second > 59u) return false;
 
-    for (u32 i = 0; i < 29u; ++i) data[date_start + i] = 'X';
+    __builtin_memset(date, 'X', 29u);
     return true;
 }
 

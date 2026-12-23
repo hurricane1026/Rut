@@ -13288,13 +13288,8 @@ TEST(proxy_tls_iouring, large_body_streams_through_watermark) {
         if (n <= 0) break;
         test::add_test_count(total, n);
         if (!hdr_done) {
-            for (u32 i = 3; i < total; i++) {
-                if (in[i - 3] == '\r' && in[i - 2] == '\n' && in[i - 1] == '\r' && in[i] == '\n') {
-                    hdr_done = true;
-                    body_off = i + 1;
-                    break;
-                }
-            }
+            body_off = find_test_http_header_end(in, total);
+            hdr_done = body_off != 0;
         }
         if (hdr_done) body_seen = total - body_off;
     }
@@ -13633,14 +13628,8 @@ static u32 run_keepalive_reuse(
                 if (n <= 0) break;  // a collision-cancelled recv surfaces here as a hang/EOF
                 test::add_test_count(total, n);
                 if (!hdr_done) {
-                    for (u32 i = 3; i < total; i++) {
-                        if (in[i - 3] == '\r' && in[i - 2] == '\n' && in[i - 1] == '\r' &&
-                            in[i] == '\n') {
-                            hdr_done = true;
-                            body_off = i + 1;
-                            break;
-                        }
-                    }
+                    body_off = find_test_http_header_end(in, total);
+                    hdr_done = body_off != 0;
                 }
                 if (hdr_done) body_seen = total - body_off;
             }
@@ -13958,14 +13947,8 @@ TEST(proxy_tls_iouring, keepalive_latency_bench) {
             }
             test::add_test_count(total, n);
             if (!hdr_done) {
-                for (u32 i = 3; i < total; i++) {
-                    if (in[i - 3] == '\r' && in[i - 2] == '\n' && in[i - 1] == '\r' &&
-                        in[i] == '\n') {
-                        hdr_done = true;
-                        body_off = i + 1;
-                        break;
-                    }
-                }
+                body_off = find_test_http_header_end(in, total);
+                hdr_done = body_off != 0;
             }
             if (hdr_done) body_seen = total - body_off;
             if (read_completed_ns >= request_deadline_ns) {
@@ -17675,18 +17658,19 @@ struct KeepAliveCountingUpstream {
             while (s->running.load(std::memory_order_acquire)) {
                 i32 n = recv_timeout_into(c, buf, have, 1000);
                 if (n <= 0) break;  // peer closed / idle timeout → end this connection
-                have += static_cast<u32>(n);
+                test::add_test_count(have, n);
                 u32 scan = 0;
-                for (u32 i = scan; i + 4 <= have; i++) {
-                    if (buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' &&
-                        buf[i + 3] == '\n') {
-                        (void)send_all(c, kResp, sizeof(kResp) - 1);
-                        scan = i + 4;
-                    }
+                u32 remaining = have;
+                while (remaining != 0) {
+                    const auto end = find_test_http_header_end(buf + scan, remaining);
+                    if (end == 0) break;
+                    if (!try_add_to(&scan, end) || !try_subtract_from(&remaining, end))
+                        test::test_arithmetic_failure();
+                    send_all(c, kResp, sizeof(kResp) - 1);
                 }
                 if (scan > 0) {
-                    __builtin_memmove(buf, buf + scan, have - scan);
-                    have -= scan;
+                    __builtin_memmove(buf, buf + scan, remaining);
+                    have = remaining;
                 }
             }
             close(c);
@@ -18195,17 +18179,10 @@ TEST(proxy_http2_rejection, static_proxy_preserves_head_and_http10) {
     char response[1024];
     i32 n = recv_timeout(c, response, sizeof(response), 2000);
     REQUIRE_GT(n, 0);
-    CHECK(buf_contains(response, static_cast<u32>(n), "HTTP/1.0 503", 12));
-    u32 header_end = 0;
-    for (u32 i = 3; i < static_cast<u32>(n); i++) {
-        if (response[i - 3] == '\r' && response[i - 2] == '\n' && response[i - 1] == '\r' &&
-            response[i] == '\n') {
-            header_end = i + 1;
-            break;
-        }
-    }
+    CHECK(buf_contains(response, n, "HTTP/1.0 503", 12));
+    const u32 header_end = find_test_http_header_end(response, n);
     REQUIRE_GT(header_end, 0u);
-    CHECK_EQ(static_cast<u32>(n), header_end);
+    CHECK_EQ(n, header_end);
     close(c);
     proxy.teardown();
 }
@@ -18793,14 +18770,8 @@ static u32 run_delayed_close_upstream_reuse(
                 if (n <= 0) break;
                 test::add_test_count(total, n);
                 if (!hdr_done) {
-                    for (u32 i = 3; i < total; i++) {
-                        if (in[i - 3] == '\r' && in[i - 2] == '\n' && in[i - 1] == '\r' &&
-                            in[i] == '\n') {
-                            hdr_done = true;
-                            body_off = i + 1;
-                            break;
-                        }
-                    }
+                    body_off = find_test_http_header_end(in, total);
+                    hdr_done = body_off != 0;
                 }
             }
             if (!hdr_done || total - body_off != kBody) break;
@@ -19541,10 +19512,7 @@ struct BodyAwareKeepAliveUpstream {
 
     // One complete request: headers, then a Content-Length or chunked body.
     static bool request_complete(const char* buf, u32 have, u32* consumed) {
-        u32 hdr_end = 0;
-        for (u32 i = 0; i + 4 <= have && hdr_end == 0; i++)
-            if (buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' && buf[i + 3] == '\n')
-                hdr_end = i + 4;
+        const u32 hdr_end = find_test_http_header_end(buf, have);
         if (hdr_end == 0) return false;
         u32 body_len = 0;
         bool chunked = false;
@@ -27454,17 +27422,10 @@ struct DrainingOrigin {
             u32 len = 0;
             u32 hdr_end = 0;
             while (hdr_end == 0 && len < sizeof(buf)) {
-                const i32 n = recv_timeout(
-                    client, reinterpret_cast<char*>(buf) + len, sizeof(buf) - len, 15000);
+                const i32 n = recv_timeout_into(client, buf, len, 15000);
                 if (n <= 0) break;
-                len += static_cast<u32>(n);
-                for (u32 k = 3; k < len; k++) {
-                    if (buf[k - 3] == '\r' && buf[k - 2] == '\n' && buf[k - 1] == '\r' &&
-                        buf[k] == '\n') {
-                        hdr_end = k + 1;
-                        break;
-                    }
-                }
+                test::add_test_count(len, n);
+                hdr_end = find_test_http_header_end(buf, len);
             }
             if (hdr_end != 0) {
                 u32 cl = 0;
@@ -27650,13 +27611,7 @@ Reply read_reply(i32 fd, i32 ms) {
         if (n <= 0) break;
         r.total += static_cast<u32>(n);
         if (body_off == 0) {
-            for (u32 k = 3; k < r.total; k++) {
-                if (buf[k - 3] == '\r' && buf[k - 2] == '\n' && buf[k - 1] == '\r' &&
-                    buf[k] == '\n') {
-                    body_off = k + 1;
-                    break;
-                }
-            }
+            body_off = find_test_http_header_end(buf, r.total);
             if (body_off != 0) {
                 if (r.total >= 12 && buf[9] >= '0' && buf[9] <= '9')
                     r.status = static_cast<u32>((buf[9] - '0') * 100 + (buf[10] - '0') * 10 +
@@ -28964,15 +28919,9 @@ struct RecordingUpstream {
                         u32 second_header_len = 0;
                         u32 second_want = 0;
                         for (u32 received = 0; received < 60; received++) {
-                            if (buf_contains(s->request, second_len, "\r\n\r\n", 4)) {
-                                for (u32 k = 0; k + 3 < second_len; k++) {
-                                    if (s->request[k] == '\r' && s->request[k + 1] == '\n' &&
-                                        s->request[k + 2] == '\r' && s->request[k + 3] == '\n') {
-                                        second_header_len = k + 4;
-                                        second_want = second_header_len;
-                                        break;
-                                    }
-                                }
+                            second_header_len = find_test_http_header_end(s->request, second_len);
+                            if (second_header_len != 0) {
+                                second_want = second_header_len;
                                 for (u32 k = 0; k + 15 < second_header_len; k++) {
                                     static constexpr char kCl[] = "content-length:";
                                     bool match = true;
@@ -36655,17 +36604,12 @@ TEST(route, failure_policy_connect_error_serializes_binary_body_and_releases_slo
     CHECK(buf_contains(response, response_size, "Content-Type: text/plain\r\n", 26));
     CHECK(buf_contains(response, response_size, "Content-Length: 4\r\n", 19));
     CHECK(buf_contains(response, response_size, "Connection: keep-alive\r\n", 24));
-    const char* body_ptr = nullptr;
-    for (u32 i = 0; i + 3 < response_size; i++) {
-        if (response[i] == '\r' && response[i + 1] == '\n' && response[i + 2] == '\r' &&
-            response[i + 3] == '\n') {
-            body_ptr = response + i + 4;
-            CHECK_EQ(response_size - (i + 4), sizeof(body));
-            break;
-        }
-    }
-    REQUIRE(body_ptr != nullptr);
-    CHECK(memcmp(body_ptr, body, sizeof(body)) == 0);
+    const u32 body_start = find_test_http_header_end(response, response_size);
+    REQUIRE_GT(body_start, 0u);
+    u32 received_body_length = 0;
+    REQUIRE(!sub_overflow(response_size, body_start, &received_body_length));
+    REQUIRE_EQ(received_body_length, sizeof(body));
+    CHECK(memcmp(response + body_start, body, sizeof(body)) == 0);
 
     // A second request proves the failure response honored request-derived
     // keep-alive and that the held upstream slot was released.
@@ -37298,14 +37242,11 @@ TEST(route, response_policy_serializes_strict_h1_final_response) {
     for (u32 attempt = 0; attempt < 16 && n < sizeof(response); attempt++) {
         const i32 got = recv_timeout_into(client, response, n, 2000);
         if (got <= 0) break;
-        n += static_cast<u32>(got);
-        for (u32 i = 3; i < n; i++) {
-            if (response[i - 3] == '\r' && response[i - 2] == '\n' && response[i - 1] == '\r' &&
-                response[i] == '\n' && n >= i + 1 + 2) {
-                attempt = 16;
-                break;
-            }
-        }
+        test::add_test_count(n, got);
+        const u32 body_start = find_test_http_header_end(response, n);
+        u32 body_length = 0;
+        if (body_start != 0 && !sub_overflow(n, body_start, &body_length) && body_length >= 2)
+            break;
     }
     close(client);
     REQUIRE_GT(n, 0);

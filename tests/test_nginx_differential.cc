@@ -4810,13 +4810,11 @@ static bool send_all(int fd, const char* data, size_t len) {
     return true;
 }
 
-static size_t header_end(const std::vector<char>& bytes) {
+static size_t header_end(const std::vector<char>& bytes, size_t from = 0) {
     if (bytes.size() < 4) return 0;
-    for (size_t i = 3; i < bytes.size(); i++)
-        if (bytes[i - 3] == '\r' && bytes[i - 2] == '\n' && bytes[i - 1] == '\r' &&
-            bytes[i] == '\n')
-            return i + 1;
-    return 0;
+    const std::string_view wire(bytes.data(), bytes.size());
+    size_t end = wire.find("\r\n\r\n", from);
+    return end != std::string_view::npos && rut::try_add_to(&end, 4u) ? end : 0;
 }
 
 static bool parse_content_length(const std::vector<char>& bytes, size_t end, size_t& length) {
@@ -7757,16 +7755,6 @@ struct KeepAlivePinnedRecorder {
     pthread_t thread{};
     bool thread_started = false;
 
-    static size_t find_header_end(const std::vector<char>& bytes, size_t from) {
-        if (bytes.size() < from + 4) return 0;
-        for (size_t i = from + 3; i < bytes.size(); i++) {
-            if (bytes[i - 3] == '\r' && bytes[i - 2] == '\n' && bytes[i - 1] == '\r' &&
-                bytes[i] == '\n')
-                return i + 1;
-        }
-        return 0;
-    }
-
     static bool send_head_response(int fd) {
         static constexpr char kHeaders[] =
             "HTTP/1.1 200 OK\r\n"
@@ -7800,7 +7788,7 @@ struct KeepAlivePinnedRecorder {
     static bool process_next_request(KeepAlivePinnedRecorder& self,
                                      Active& item,
                                      std::chrono::steady_clock::time_point now) {
-        const size_t end = find_header_end(item.wire, item.parsed);
+        const size_t end = header_end(item.wire, item.parsed);
         if (end == 0) return true;
         const bool first_request = self.requests.load(std::memory_order_relaxed) == 0;
         const bool second_request = self.requests.load(std::memory_order_relaxed) == 1;
