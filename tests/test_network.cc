@@ -5,6 +5,7 @@
 #include "rut/runtime/mapped_array.h"
 // Mock tests — no real sockets. Ported from libuv/libevent scenarios.
 #include "fault_injection.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/http_query.h"
 #include "rut/runtime/arena.h"
 #include "rut/runtime/callbacks_h2.h"
@@ -20871,11 +20872,13 @@ TEST(upstream_reuse, reusable_true_for_clean_keepalive) {
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop.config_ptr = &active;
     c->request_config.set_borrowed(&cfg);
+    c->upstream_fd = 99;
     c->upstream_keep_alive = true;
     c->upstream_abandoned = false;
     c->req_body_mode = BodyMode::None;
     c->req_body_remaining = 0;
     CHECK(rut::proxy_upstream_reusable(&loop, *c));
+    c->upstream_fd = -1;
 }
 
 // A request that ran on a now-replaced config must not be pooled (hot reload may
@@ -20929,6 +20932,7 @@ TEST(upstream_reuse, reusable_rejects_failed_body_send) {
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop.config_ptr = &active;
     c->request_config.set_borrowed(&cfg);
+    c->upstream_fd = 99;
     c->upstream_keep_alive = true;
     c->upstream_abandoned = false;
     // Counters look complete (advanced before the failed submit_send_upstream)...
@@ -20938,6 +20942,124 @@ TEST(upstream_reuse, reusable_rejects_failed_body_send) {
     // ...but the send actually failed, so the upload never landed.
     c->upstream_request_incomplete = true;
     CHECK(!rut::proxy_upstream_reusable(&loop, *c));
+    c->upstream_fd = -1;
+}
+
+// Structural UpstreamReusePermit invariant gate (issue #1511):
+// Every unsettled request/response body, armed connect/send, quarantine,
+// residual buffer byte, upgrade, malformed request, strict response policy,
+// TLS upstream, config mismatch, or draining loop MUST refuse to mint a permit.
+TEST(upstream_reuse, ledger_rejects_every_unsettled_or_unsafe_upstream_state) {
+    SmallLoop loop;
+    loop.setup();
+    RouteConfig cfg{};
+    RouteConfig stale_cfg{};
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
+    loop.config_ptr = &active;
+
+    auto make_clean_conn = [&]() -> Connection* {
+        auto* c = loop.alloc_conn();
+        if (c == nullptr) return nullptr;
+        c->request_config.set_borrowed(&cfg);
+        c->upstream_fd = 99;
+        c->upstream_keep_alive = true;
+        c->upstream_abandoned = false;
+        c->req_body_mode = BodyMode::None;
+        c->req_body_remaining = 0;
+        c->resp_body_mode = BodyMode::None;
+        c->resp_body_remaining = 0;
+        return c;
+    };
+
+    auto assert_rejected = [&](auto mutate) {
+        Connection* c = make_clean_conn();
+        REQUIRE(c != nullptr);
+        auto baseline = UpstreamReuseLedger::try_prove_upstream_reuse(*c, true, &cfg, false);
+        if (!baseline) {
+            CHECK(false);
+        } else {
+            CHECK_EQ(baseline.conn_id(), range_int{c->id}.value());
+            baseline.dismiss();
+        }
+        mutate(*c);
+        auto denied = UpstreamReuseLedger::try_prove_upstream_reuse(*c, true, &cfg, false);
+        if (denied) {
+            CHECK(false);
+            denied.dismiss();
+        }
+        CHECK_FALSE(rut::proxy_upstream_reusable(&loop, *c));
+        c->upstream_fd = -1;
+        c->idle_return_fd = -1;
+        c->upstream_episode_quarantined = false;
+        c->upstream_recv_close_quarantine = false;
+        loop.free_conn(*c);
+    };
+
+    assert_rejected([](Connection& c) { c.upstream_fd = -1; });
+    assert_rejected([](Connection& c) { c.h1_tls_upstream = ConnHandle{0, 1}; });
+    assert_rejected([](Connection& c) { c.upstream_keep_alive = false; });
+    assert_rejected([](Connection& c) { c.upstream_abandoned = true; });
+    assert_rejected([&](Connection& c) { c.request_config.set_borrowed(&stale_cfg); });
+    assert_rejected([](Connection& c) { c.req_malformed = true; });
+    assert_rejected([](Connection& c) { c.req_wants_upgrade = true; });
+    assert_rejected([](Connection& c) { c.response_policy_id = 1; });
+    assert_rejected([](Connection& c) { c.upstream_request_incomplete = true; });
+    assert_rejected([](Connection& c) { c.upstream_connect_armed = true; });
+    assert_rejected([](Connection& c) { c.upstream_send_armed = true; });
+    assert_rejected([](Connection& c) { c.upstream_recv_close_quarantine = true; });
+    assert_rejected([](Connection& c) { c.upstream_episode_quarantined = true; });
+    assert_rejected([](Connection& c) { c.idle_return_fd = 88; });
+    assert_rejected([](Connection& c) {
+        c.req_body_mode = BodyMode::ContentLength;
+        c.req_body_remaining = 1;
+    });
+    assert_rejected([](Connection& c) {
+        c.req_body_mode = BodyMode::Chunked;
+        c.req_chunk_parser.state = ChunkedParser::State::Data;
+    });
+    assert_rejected([](Connection& c) { c.req_body_mode = BodyMode::UntilClose; });
+    assert_rejected([](Connection& c) {
+        c.resp_body_mode = BodyMode::ContentLength;
+        c.resp_body_remaining = 4;
+    });
+    assert_rejected([](Connection& c) {
+        c.resp_body_mode = BodyMode::Chunked;
+        c.resp_chunk_parser.state = ChunkedParser::State::Size;
+    });
+    assert_rejected([](Connection& c) {
+        c.resp_body_mode = BodyMode::Chunked;
+        c.resp_chunk_parser.state = ChunkedParser::State::Trailer;
+    });
+    assert_rejected([](Connection& c) { c.resp_body_mode = BodyMode::UntilClose; });
+    assert_rejected([&](Connection& c) {
+        REQUIRE(loop.alloc_upstream_buf(c));
+        const u8 leftover[] = "x";
+        REQUIRE_EQ(c.upstream_recv_buf.write(leftover, 1), 1);
+    });
+
+    // Loop draining refuses to mint a permit even on an otherwise clean connection.
+    {
+        Connection* c = make_clean_conn();
+        REQUIRE(c != nullptr);
+        auto drained = UpstreamReuseLedger::try_prove_upstream_reuse(*c, true, &cfg, true);
+        if (drained) {
+            CHECK(false);
+            drained.dismiss();
+        }
+        // Complete chunked request + complete chunked response admits cleanly.
+        c->req_body_mode = BodyMode::Chunked;
+        c->req_chunk_parser.state = ChunkedParser::State::Complete;
+        c->resp_body_mode = BodyMode::Chunked;
+        c->resp_chunk_parser.state = ChunkedParser::State::Complete;
+        auto ok = UpstreamReuseLedger::try_prove_upstream_reuse(*c, true, &cfg, false);
+        if (!ok) {
+            CHECK(false);
+        } else {
+            CHECK_EQ(ok.consume(), range_int{c->id}.value());
+        }
+        c->upstream_fd = -1;
+        loop.free_conn(*c);
+    }
 }
 
 // An upgrade (WebSocket) request is a GET but must never be replayed on a reused-
@@ -22616,11 +22738,11 @@ TEST(streaming, chunked_over_content_length) {
     u32 n = loop.backend.wait(events, 8);
     for (u32 i = 0; i < n; i++) loop.dispatch(events[i]);
 
-    // Chunked must take precedence over Content-Length.
-    CHECK_EQ(conn->resp_body_mode, BodyMode::Chunked);
-    // The entire chunked body (5\r\nhello\r\n0\r\n\r\n) was in the initial recv,
-    // so the body is complete — should go to single-buffer path.
-    CHECK_EQ(conn->on_send, &on_proxy_response_sent<SmallLoop>);
+    // Strict upstream response admission gate (issue #1509): Transfer-Encoding
+    // combined with Content-Length is a response-smuggling vector and must fail
+    // closed with 502 + close instead of forwarding ambiguous framing.
+    CHECK_EQ(conn->resp_status, 502);
+    CHECK_FALSE(conn->keep_alive);
 }
 
 // HEAD response with trailing bytes after headers — only headers forwarded.
@@ -25064,9 +25186,9 @@ TEST(request_admission, unsupported_transfer_framing_rejected_before_route_or_up
     CHECK_EQ(loop.backend.count_ops(MockOp::Send), 1u);
     loop.close_conn(*accepted);
 
-    // A malformed header may still take the legacy fallback when the only TE
-    // looking bytes are in the body or pipelined successor. The raw scan must
-    // stop at the first CRLFCRLF boundary.
+    // Strict 1-to-1 parser-to-callback admission gate: any malformed header
+    // (ParseStatus::Error) must be rejected with 400 + close before routing or
+    // upstream connection — no legacy parse-error fallback.
     static constexpr char kBodyTeText[] =
         "POST / HTTP/1.1\r\nHost: x\r\nInvalid Header: value\r\nContent-Length: 31\r\n\r\n"
         "Transfer-Encoding: gzip\r\n\r\n"
@@ -25074,9 +25196,23 @@ TEST(request_admission, unsupported_transfer_framing_rejected_before_route_or_up
     loop.backend.clear_ops();
     Connection* body_text = dispatch_unmatched_request(loop, direct_proxy, kBodyTeText);
     REQUIRE(body_text != nullptr);
-    CHECK(body_text->resp_status != 400u);
-    CHECK_EQ(loop.backend.count_ops(MockOp::Connect), 1u);
+    CHECK_EQ(body_text->resp_status, 400u);
+    CHECK_FALSE(body_text->keep_alive);
+    CHECK_EQ(loop.backend.count_ops(MockOp::Connect), 0u);
     loop.close_conn(*body_text);
+
+    // Valid headers whose body happens to contain Transfer-Encoding-looking
+    // text must still be admitted cleanly because header parsing stops at the
+    // first CRLFCRLF boundary.
+    static constexpr char kValidBodyTeText[] =
+        "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 27\r\n\r\n"
+        "Transfer-Encoding: gzip\r\n\r\n";
+    loop.backend.clear_ops();
+    Connection* valid_body_text = dispatch_unmatched_request(loop, direct_proxy, kValidBodyTeText);
+    REQUIRE(valid_body_text != nullptr);
+    CHECK(valid_body_text->resp_status != 400u);
+    CHECK_EQ(loop.backend.count_ops(MockOp::Connect), 1u);
+    loop.close_conn(*valid_body_text);
 }
 
 TEST(request_admission, malformed_te_successor_cannot_inherit_completed_forward_state) {
@@ -25184,6 +25320,274 @@ TEST(request_admission, fragmented_and_pipelined_fragment_targets_close) {
         &loop, *failed, make_ev(failed->id, IoEventType::Recv, sizeof(failed_request) - 1));
     CHECK_EQ(loop.free_top, SmallLoop::kMaxConns);
     loop.backend.fail_send = false;
+}
+
+TEST(parser_callback_gate, h1_every_parse_error_rejected_before_routing_or_upstream) {
+    // Structural 1-to-1 equivalence gate (issue #1507):
+    // Every raw HTTP/1.1 request that fails Http1AdmissionLedger::try_admit()
+    // (including every HttpParser::parse() == ParseStatus::Error, unsupported
+    // Transfer-Encoding framing, and literal URI fragment) MUST be rejected by
+    // on_header_received() with HTTP 400, keep_alive == false, and ZERO
+    // upstream connects or route dispatches.
+    SmallLoop loop;
+    loop.setup();
+    RouteConfig direct_proxy{};
+    REQUIRE(direct_proxy.add_upstream("backend", 0x7f000001, 9000).has_value());
+    REQUIRE(direct_proxy.add_proxy("/", kRouteMethodAny, 0));
+
+    static constexpr char kNulInHeader[] = "GET / HTTP/1.1\r\nHost: x\r\nX-Nul: a\0b\r\n\r\n";
+    static constexpr char kNulInTarget[] = "GET /\0admin HTTP/1.1\r\nHost: x\r\n\r\n";
+    const Str kCases[] = {
+        lit_str("GET / HTTP/1.1\r\nHost: x\r\nInvalid Header: value\r\n\r\n"),
+        lit_str("GET / HTTP/1.1\r\nHost: x\nX-Bare-LF: 1\r\n\r\n"),
+        lit_str("GET / HTTP/1.1\r\nHost: x\rX-Bare-CR: 1\r\n\r\n"),
+        lit_str("GET / HTTP/1.1\r\nHost: x\r\nObs-Fold: a\r\n b\r\n\r\n"),
+        lit_str("GET / HTTP/1.1\r\nHost: x\r\nSpace-Before-Colon : 1\r\n\r\n"),
+        lit_str("GET / HTTP/1.1\r\nHost: x\r\nBrokenHeaderWithoutColon\r\n\r\n"),
+        lit_str("GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nContent-Length: 10\r\n\r\n"),
+        lit_str("GET / HTTP/1.1\r\nHost: x\r\nContent-Length: +5\r\n\r\n"),
+        lit_str("GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 999999999999999999999999\r\n\r\n"),
+        lit_str("GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n"
+                "Transfer-Encoding: chunked\r\n\r\n"),
+        lit_str("POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: gzip\r\n\r\n"),
+        lit_str("POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked, chunked\r\n\r\n"),
+        lit_str("POST / HTTP/1.0\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n"),
+        lit_str("GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n"),
+        lit_str("GET / HTTP/1.1\r\nHost: a\r\nhOST: a\r\n\r\n"),
+        lit_str("GET / HTTP/1.1\r\nHost:\r\n\r\n"),
+        lit_str("GET / HTTP/1.1\r\nHost: bad host\r\n\r\n"),
+        lit_str("GET / HTTP/1.1\r\nHost: user@evil.com\r\n\r\n"),
+        lit_str("GET / HTTP/1.1\r\nHost: evil.com/path\r\n\r\n"),
+        lit_str("GET / HTTP/1.1\r\nHost: evil.com:65536\r\n\r\n"),
+        lit_str("GET / HTTP/1.1\r\nHost: evil.com:80:90\r\n\r\n"),
+        lit_str("GET / HTTP/1.1\r\nHost: *.evil.com\r\n\r\n"),
+        lit_str("GET / HTTP/1.1\r\nHost: [::1\r\n\r\n"),
+        lit_str("GET / HTTP/1.1\r\nHost: x\r\nX-Ctl: \x01\r\n\r\n"),
+        lit_str("GET / HTTP/1.1\r\nHost: x\r\nX-Del: \x7f\r\n\r\n"),
+        lit_str("GET / HTTP/2.0\r\nHost: x\r\n\r\n"),
+        lit_str("BAD METHOD / HTTP/1.1\r\nHost: x\r\n\r\n"),
+        lit_str("GET /bad target HTTP/1.1\r\nHost: x\r\n\r\n"),
+        lit_str("GET /admin#frag HTTP/1.1\r\nHost: x\r\n\r\n"),
+        lit_str("\r\nGET / HTTP/1.1\r\nHost: x\r\n\r\n"),
+        Str{kNulInHeader, 39},
+        Str{kNulInTarget, 33},
+    };
+    static_assert(sizeof(kNulInHeader) - 1 == 39);
+    static_assert(sizeof(kNulInTarget) - 1 == 33);
+
+    for (const auto& tc : kCases) {
+        const i64 tc_len = tc.len.value();
+        HttpParser parser;
+        ParsedRequest req{};
+        ParseStatus status = ParseStatus::Incomplete;
+        auto permit = Http1AdmissionLedger::try_admit(
+            reinterpret_cast<const u8*>(tc.ptr), tc_len, &parser, &req, &status);
+        if (permit) {
+            CHECK(false);
+            permit.dismiss();
+        }
+
+        loop.backend.clear_ops();
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&direct_proxy);
+        loop.config_ptr = &active;
+        Connection* conn = loop.alloc_conn();
+        REQUIRE(conn != nullptr);
+        conn->fd = 55;
+        REQUIRE_EQ(conn->recv_buf.write(reinterpret_cast<const u8*>(tc.ptr), tc_len), tc_len);
+        on_header_received<SmallLoop>(&loop, *conn, make_ev(conn->id, IoEventType::Recv, tc_len));
+        CHECK_EQ(conn->resp_status, 400u);
+        CHECK_FALSE(conn->keep_alive);
+        CHECK_EQ(loop.backend.count_ops(MockOp::Connect), 0u);
+        loop.close_conn(*conn);
+    }
+
+    // Positive control: a valid HTTP/1.1 request mints an admission permit and
+    // reaches the proxy route.
+    static constexpr char kValid[] = "GET /ok HTTP/1.1\r\nHost: x\r\n\r\n";
+    constexpr i64 kValidLen = range_constant<sizeof(kValid) - 1>().value();
+    HttpParser ok_parser;
+    ParsedRequest ok_req{};
+    auto ok_permit = Http1AdmissionLedger::try_admit(
+        reinterpret_cast<const u8*>(kValid), kValidLen, &ok_parser, &ok_req);
+    if (!ok_permit) {
+        REQUIRE(false);
+        return;
+    }
+    CHECK_EQ(admit_http1_request_for_dispatch(ok_permit.transfer()), kValidLen);
+
+    loop.backend.clear_ops();
+    Connection* ok_conn = dispatch_unmatched_request(loop, direct_proxy, kValid);
+    REQUIRE(ok_conn != nullptr);
+    CHECK(ok_conn->resp_status != 400u);
+    CHECK_EQ(loop.backend.count_ops(MockOp::Connect), 1u);
+    loop.close_conn(*ok_conn);
+
+    // Valid authority Host variants (IPv6+port, IPv4+port, DNS name) still admit cleanly.
+    const Str kValidHosts[] = {
+        lit_str("GET /ok HTTP/1.1\r\nHost: [::1]:8080\r\n\r\n"),
+        lit_str("GET /ok HTTP/1.1\r\nHost: 127.0.0.1:9000\r\n\r\n"),
+        lit_str("GET /ok HTTP/1.1\r\nHost: api.example.com\r\n\r\n"),
+    };
+    for (const auto& vh : kValidHosts) {
+        HttpParser hp;
+        ParsedRequest pr{};
+        auto p = Http1AdmissionLedger::try_admit(
+            reinterpret_cast<const u8*>(vh.ptr), vh.len.value(), &hp, &pr);
+        if (!p) {
+            CHECK(false);
+            continue;
+        }
+        CHECK_EQ(pr.host_count, 1);
+        CHECK_FALSE(pr.host_invalid);
+        CHECK_EQ(admit_http1_request_for_dispatch(p.transfer()), vh.len.value());
+    }
+}
+
+TEST(parser_callback_gate, h1_upstream_response_framing_rejected_before_forwarding) {
+    // Structural 1-to-1 upstream response admission gate (issue #1509):
+    // Every upstream HTTP/1.x response that fails HttpResponseAdmissionLedger::try_admit()
+    // MUST be rejected by on_upstream_response() with 502 Bad Gateway + keep_alive == false
+    // and never forward smuggled/ambiguous framing to the downstream client.
+    SmallLoop loop;
+    loop.setup();
+    RouteConfig direct_proxy{};
+    REQUIRE(direct_proxy.add_upstream("backend", 0x7f000001, 9000).has_value());
+    REQUIRE(direct_proxy.add_proxy("/", kRouteMethodAny, 0));
+
+    static constexpr char kNulResp[] =
+        "HTTP/1.1 200 OK\r\nX-Nul: a\0b\r\nContent-Length: 0\r\n\r\n";
+    static_assert(sizeof(kNulResp) - 1 == 50);
+    const Str kBadResponses[] = {
+        lit_str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n"),
+        lit_str("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n"),
+        lit_str("HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\nContent-Length: 2\r\n\r\nhi"),
+        lit_str("HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n\r\n"),
+        lit_str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked, gzip\r\n\r\n"),
+        lit_str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked, chunked\r\n\r\n"),
+        lit_str("HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n"
+                "Transfer-Encoding: chunked\r\n\r\n"),
+        lit_str("HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"),
+        lit_str("HTTP/1.1 204 No Content\r\nTransfer-Encoding: chunked\r\n\r\n"),
+        lit_str("HTTP/1.1 100 Continue\r\nTransfer-Encoding: chunked\r\n\r\n"),
+        lit_str("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 10\r\n\r\n"),
+        lit_str("HTTP/1.1 200 OK\nContent-Length: 0\r\n\r\n"),
+        lit_str("HTTP/1.1 200 OK\r\nX-Bare: 1\nContent-Length: 0\r\n\r\n"),
+        Str{kNulResp, 50},
+    };
+
+    auto verify_upstream_rejected = [&](const u8* raw, i64 raw_len) {
+        HttpResponseParser rp;
+        ParsedResponse pr{};
+        ParseStatus st = ParseStatus::Incomplete;
+        auto permit = HttpResponseAdmissionLedger::try_admit(raw, raw_len, &rp, &pr, &st);
+        if (permit) {
+            CHECK(false);
+            permit.dismiss();
+        }
+
+        loop.backend.clear_ops();
+        static constexpr char kReq[] = "GET / HTTP/1.1\r\nHost: x\r\n\r\n";
+        Connection* conn = dispatch_unmatched_request(loop, direct_proxy, kReq);
+        REQUIRE(conn != nullptr);
+        loop.inject_and_dispatch(make_ev(conn->id, IoEventType::UpstreamConnect, 0));
+        loop.inject_and_dispatch(make_ev(conn->id, IoEventType::UpstreamSend, sizeof(kReq) - 1));
+        REQUIRE_EQ(conn->upstream_recv_buf.write(raw, raw_len), raw_len);
+        on_upstream_response<SmallLoop>(
+            &loop, *conn, make_ev(conn->id, IoEventType::UpstreamRecv, raw_len));
+        CHECK_EQ(conn->resp_status, 502);
+        CHECK_FALSE(conn->keep_alive);
+        loop.close_conn(*conn);
+    };
+
+    for (const auto& bad : kBadResponses) {
+        verify_upstream_rejected(reinterpret_cast<const u8*>(bad.ptr), bad.len.value());
+    }
+
+    // Truncation-bypass proofs (> kMaxHeaders = 64 headers):
+    // Semantic framing headers appearing AFTER header #64 must still be audited.
+    constexpr size_t kTruncBufCap = 1024;
+    using TruncLen = range_int<0, __int128_t{kTruncBufCap} + 1>;
+    using TruncIdx = range_int<0, kTruncBufCap>;
+    struct TruncatedRespBuf {
+        char data[kTruncBufCap]{};
+        TruncLen len{};
+    };
+    auto append_str = [&](TruncatedRespBuf& out, Str part) {
+        TruncLen count;
+        REQUIRE(count.try_set(part.len.value()));
+        TruncLen next;
+        REQUIRE(next.try_set((out.len + count).value()));
+        checked_index_range<kTruncBufCap> copy_range;
+        REQUIRE(decltype(copy_range)::try_make(count.value(), &copy_range));
+        for (const auto i : copy_range) {
+            TruncIdx dst;
+            REQUIRE(dst.try_set((out.len + i).value()));
+            dst.at(out.data) = part.ptr[i.index()];
+        }
+        out.len = next;
+    };
+    auto make_truncated_response = [&](Str tail_header) {
+        TruncatedRespBuf out{};
+        append_str(out, lit_str("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n"));
+        constexpr auto kPadHeaders = checked_index_range<66>::constant<66>();
+        for ([[maybe_unused]] const auto i : kPadHeaders) {
+            append_str(out, lit_str("X-Pad: v\r\n"));
+        }
+        append_str(out, tail_header);
+        append_str(out, lit_str("\r\nhello"));
+        return out;
+    };
+    {
+        const TruncatedRespBuf hidden_te =
+            make_truncated_response(lit_str("Transfer-Encoding: chunked\r\n"));
+        verify_upstream_rejected(reinterpret_cast<const u8*>(hidden_te.data),
+                                 hidden_te.len.value());
+
+        const TruncatedRespBuf hidden_cl =
+            make_truncated_response(lit_str("Content-Length: 9\r\n"));
+        verify_upstream_rejected(reinterpret_cast<const u8*>(hidden_cl.data),
+                                 hidden_cl.len.value());
+
+        const TruncatedRespBuf hidden_close =
+            make_truncated_response(lit_str("Connection: close\r\n"));
+        HttpResponseParser rp;
+        ParsedResponse pr{};
+        auto permit = HttpResponseAdmissionLedger::try_admit(
+            reinterpret_cast<const u8*>(hidden_close.data), hidden_close.len.value(), &rp, &pr);
+        if (!permit) {
+            CHECK(false);
+        } else {
+            CHECK(pr.headers_truncated);
+            CHECK(pr.connection_close);
+            CHECK_FALSE(pr.keep_alive);
+            CHECK_GT(admit_http1_response_for_dispatch(permit.transfer()), 0);
+        }
+    }
+
+    // Positive controls: valid fixed-length and valid HTTP/1.1 final-chunked responses admit.
+    {
+        static constexpr char kOkCl[] = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+        static constexpr char kOkChunked[] =
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n";
+        HttpResponseParser rp;
+        ParsedResponse pr{};
+        auto p1 = HttpResponseAdmissionLedger::try_admit(
+            reinterpret_cast<const u8*>(kOkCl), sizeof(kOkCl) - 1, &rp, &pr);
+        if (!p1) {
+            CHECK(false);
+        } else {
+            CHECK_EQ(pr.transfer_encoding, RequestTransferEncoding::None);
+            CHECK_GT(admit_http1_response_for_dispatch(p1.transfer()), 0);
+        }
+        auto p2 = HttpResponseAdmissionLedger::try_admit(
+            reinterpret_cast<const u8*>(kOkChunked), sizeof(kOkChunked) - 1, &rp, &pr);
+        if (!p2) {
+            CHECK(false);
+        } else {
+            CHECK_EQ(pr.transfer_encoding, RequestTransferEncoding::FinalChunked);
+            CHECK_GT(admit_http1_response_for_dispatch(p2.transfer()), 0);
+        }
+    }
 }
 
 TEST(unmatched_local_response, exact_any_precedence_matched_wins_and_no_slot_legacy) {
@@ -27538,7 +27942,18 @@ TEST(unmatched_local_response, connect_exact_and_strict_gate_fail_closed_without
         CHECK_EQ(loop.backend.count_ops(MockOp::Send), 0u);
         CHECK_EQ(loop.backend.count_ops(MockOp::Connect), 0u);
     };
-    closes_zero("CONNECT example.test:443 HTTP/1.1\r\nBroken\r\n\r\n", config);
+    // Malformed HTTP/1.1 headers are now rejected at the parser admission gate
+    // with 400 + close before reaching unmatched-policy dispatch.
+    {
+        loop.backend.clear_ops();
+        Connection* malformed = dispatch_unmatched_request(
+            loop, config, "CONNECT example.test:443 HTTP/1.1\r\nBroken\r\n\r\n");
+        REQUIRE(malformed != nullptr);
+        CHECK_EQ(malformed->resp_status, 400u);
+        CHECK_FALSE(malformed->keep_alive);
+        CHECK_EQ(loop.backend.count_ops(MockOp::Connect), 0u);
+        loop.close_conn(*malformed);
+    }
     closes_zero("CONNECT example.test:443 HTTP/1.0\r\nHost: x\r\n\r\n", config);
 
     rut::test::RouteConfigFixture partial_owner;
@@ -35480,7 +35895,14 @@ TEST(epoll_episode_lifecycle, pooled_same_fd_stale_raw_readiness_is_fenced_befor
 
     // The production pool-return path synchronously detaches the registration,
     // retires episode 1, and parks the still-connected descriptor.
-    REQUIRE(loop->return_idle_upstream(*conn, 9, 2));
+    conn->upstream_keep_alive = true;
+    const RouteConfig* no_cfg = nullptr;
+    auto reuse_permit = UpstreamReuseLedger::try_prove_upstream_reuse(*conn, false, no_cfg, false);
+    if (!reuse_permit) {
+        REQUIRE(false);
+        return;
+    }
+    REQUIRE(loop->return_idle_upstream(*conn, 9, 2, reuse_permit.transfer()));
     CHECK_EQ(conn->upstream_fd, -1);
     CHECK_EQ(conn->upstream_episode, first_episode + 1);
     CHECK_EQ(loop->backend.active_upstream_episode[conn_id], 0u);

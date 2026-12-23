@@ -18,6 +18,7 @@
 #include "rut/runtime/connection_capacity.h"
 #include "rut/runtime/consistent_hash.h"
 #include "rut/runtime/format_integer.h"
+#include "rut/runtime/http_admission_permit.h"
 #include "rut/runtime/http_cache_connection.h"
 #include "rut/runtime/http_parser.h"
 #include "rut/runtime/io_event.h"
@@ -33,6 +34,7 @@
 #include "rut/runtime/tls_iouring.h"  // tls_fill_output / TlsFill for the io_uring-TLS proxy path
 #include "rut/runtime/traffic_capture.h"
 #include "rut/runtime/upstream_pool.h"
+#include "rut/runtime/upstream_reuse_permit.h"
 #include "rut/runtime/ws_handshake.h"
 #include "rut/runtime/ws_terminate.h"  // ws_inspect for terminate-mode tunnels
 #include <ctime>
@@ -3275,34 +3277,25 @@ void release_upstream_slot(Loop* loop, Connection& conn) {
 // (epoll today; io_uring via the deferred-drain path) detaches the fd from the I/O
 // backend before parking it; loops without that method just close (no reuse).
 template <typename Loop>
-bool proxy_upstream_reusable(Loop* loop, Connection& conn) {
-    // The upstream must have signalled keep-alive + a self-framed body, and the
-    // episode must not have been abandoned on timeout.
-    if (conn.h1_tls_upstream || !conn.upstream_keep_alive || conn.upstream_abandoned) return false;
-    // The client→upstream upload must have been fully DELIVERED. A failed body
-    // write (initial forward or a streamed chunk) leaves the backend mid-read of a
-    // truncated request even though the body counters below may read "complete"
-    // (they advance before the send is submitted) — pooling such a socket would let
-    // the next request's bytes be parsed as the unfinished body. See
-    // upstream_request_incomplete.
-    if (conn.upstream_request_incomplete) return false;
-    // The client→upstream request upload must have finished. An early upstream
-    // response (e.g. a 413 before the POST body drained) stops forwarding the body,
-    // leaving the backend still reading the previous request — a pooled fd would
-    // then have the next request's bytes parsed as that leftover body.
-    if ((conn.req_body_mode == BodyMode::ContentLength && conn.req_body_remaining > 0) ||
-        (conn.req_body_mode == BodyMode::Chunked &&
-         conn.req_chunk_parser.state != ChunkedParser::State::Complete))
-        return false;
-    // The request must have run on the still-current config. A hot reload can
-    // repoint this (upstream_idx, backend_idx) to a different backend while the
-    // request is in flight; poll_command's drain only flushes sockets idle at the
-    // swap instant, so an in-flight old-config request completing afterward must not
-    // park its fd under the now-reused numeric key.
+[[nodiscard]] UpstreamReusePermit prove_proxy_upstream_reuse(Loop* loop, const Connection& conn) {
+    const RouteConfig* cur_config = nullptr;
+    bool check_config = false;
     if constexpr (requires { loop->config_ptr; }) {
-        const RouteConfig* kCur = pinned_config_ptr(loop->config_ptr);
-        if (conn.request_config.config_ptr() != kCur) return false;
+        cur_config = pinned_config_ptr(loop->config_ptr);
+        check_config = true;
     }
+    bool draining = false;
+    if constexpr (requires { loop->is_draining(); }) {
+        draining = loop->is_draining();
+    }
+    return UpstreamReuseLedger::try_prove_upstream_reuse(conn, check_config, cur_config, draining);
+}
+
+template <typename Loop>
+[[nodiscard]] bool proxy_upstream_reusable(Loop* loop, Connection& conn) {
+    auto permit = prove_proxy_upstream_reuse(loop, conn);
+    if (!permit) return false;
+    permit.dismiss();
     return true;
 }
 
@@ -3360,13 +3353,18 @@ void release_upstream_conn(Loop* loop, Connection& conn) {
         h1_tls_detach(loop, conn);
         return;
     }
-    if (conn.upstream_fd >= 0 && proxy_upstream_reusable(loop, conn)) {
-        if constexpr (requires {
+    auto reuse_permit = prove_proxy_upstream_reuse(loop, conn);
+    if (reuse_permit) {
+        if constexpr (requires(UpstreamReusePermit& p) {
                           loop->return_idle_upstream(
-                              conn, conn.upstream_idx, conn.upstream_backend_idx);
+                              conn, conn.upstream_idx, conn.upstream_backend_idx, p.transfer());
                       }) {
-            loop->return_idle_upstream(conn, conn.upstream_idx, conn.upstream_backend_idx);
-            if (conn.upstream_fd < 0) return;  // parked (or closed) + cleared by the loop
+            if (loop->return_idle_upstream(
+                    conn, conn.upstream_idx, conn.upstream_backend_idx, reuse_permit.transfer()) &&
+                conn.upstream_fd < 0)
+                return;  // parked (or closed) + cleared by the loop
+        } else {
+            reuse_permit.dismiss();
         }
     }
     // io_uring: a still-armed recv must be quarantined, not just orphaned by close().
@@ -3792,10 +3790,10 @@ inline bool http1_raw_header_has_leading_line_break_prefix(const u8* data, u32 h
     return byte == '\r' || byte == '\n';
 }
 
-inline bool http1_raw_header_has_transfer_encoding(const u8* data, u32 header_end) {
-    if (data == nullptr || header_end < 4u) return false;
+[[nodiscard]] inline bool http1_raw_header_has_transfer_encoding(const u8* data, i64 header_end) {
+    Http1BufferExtent end;
+    if (data == nullptr || header_end < 4 || !end.try_set(header_end)) return false;
 
-    const auto end = range_int{header_end};
     constexpr auto one = range_constant<1>();
     Http1BufferExtent pos;
     bool request_line = true;
@@ -3878,11 +3876,14 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
     // Admission is shared by initial and pipelined HTTP/1 requests. No request
     // metadata, accounting, generation, route, policy or handler effect may
     // occur until the accumulated receive buffer contains a complete header.
+    // Http1AdmissionLedger::try_admit is the single parser-to-callback gate:
+    // any ParseStatus::Error, unsupported Transfer-Encoding, or literal URI
+    // fragment fails closed with 400 and never mints a dispatch permit.
     HttpParser pre_parser;
     ParsedRequest pre_req;
-    pre_parser.reset();
-    const ParseStatus pre_status =
-        pre_parser.parse(conn.recv_buf.data(), conn.recv_buf.len(), &pre_req);
+    ParseStatus pre_status = ParseStatus::Incomplete;
+    auto h1_admission = Http1AdmissionLedger::try_admit(
+        conn.recv_buf.data(), conn.recv_buf.len(), &pre_parser, &pre_req, &pre_status);
     const i64 scanned_header_end =
         pre_parser.header_end != 0 ? pre_parser.header_end
         : pre_status == ParseStatus::Error
@@ -3891,6 +3892,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
             : 0;
     range_int<0, __int128_t{UINT32_MAX} + 1> bounded_header_end;
     if (!bounded_header_end.try_set(scanned_header_end)) {
+        if (h1_admission) h1_admission.dismiss();
         loop->close_conn(conn);
         return;
     }
@@ -3900,30 +3902,20 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
         (pre_status == ParseStatus::Error && !raw_header_complete)) {
         // Keep pipeline_depth unchanged so fragmented successors retain their
         // generation boundary. Initial requests likewise retain every byte.
-        // Parse errors also wait for the complete header before entering the
-        // legacy fallback. A full buffer cannot make progress and must not
-        // spin. This preserves the old no-TE malformed-request behavior once
-        // the delimiter arrives while preventing a partial framing field from
-        // reaching routing before its later TE field can be witnessed.
+        // Incomplete/malformed headers stay on the receive path until the first
+        // header terminator arrives; a full buffer closes without spinning.
+        if (h1_admission) h1_admission.dismiss();
         conn.continue_reading_header(&on_header_received<Loop>);
         if (conn.recv_buf.write_avail() == 0 || !loop->submit_recv(conn)) loop->close_conn(conn);
         return;
     }
     LiveHandlerGeneration next_generation;
     if (!try_next_handler_generation(range_int{conn.handler_gen}, next_generation)) {
+        if (h1_admission) h1_admission.dismiss();
         loop->close_conn(conn);
         return;
     }
     complete_pipeline_request = conn.pipeline_depth > 0 && pre_status == ParseStatus::Complete;
-    const bool reject_untrusted_request_framing =
-        pre_status == ParseStatus::Error
-            ? http1_raw_header_has_leading_line_break_prefix(conn.recv_buf.data(),
-                                                             raw_header_end) ||
-                  http1_raw_header_has_transfer_encoding(conn.recv_buf.data(), raw_header_end)
-            : raw_header_complete && pre_req.transfer_encoding != RequestTransferEncoding::None &&
-                  pre_req.transfer_encoding != RequestTransferEncoding::Unparsed &&
-                  (pre_req.transfer_encoding == RequestTransferEncoding::Unsupported ||
-                   pre_req.has_content_length || pre_req.version != HttpVersion::Http11);
 
     conn.clear_response_accounting();
     capture_request_metadata(conn);
@@ -4065,6 +4057,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
     if (has_strict_inventory) {
         const auto entry_view = config->strict_local_response_view();
         if (!entry_view.valid_for(config)) {
+            if (h1_admission) h1_admission.dismiss();
             conn.req_start_us = 0;
             loop->close_conn(conn);
             return;
@@ -4079,6 +4072,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
         // but this fence deliberately precedes epoch/metrics acquisition.
         // Clear it so close_conn does not publish a matching epoch leave or
         // active-request decrement for ownership that was never acquired.
+        if (h1_admission) h1_admission.dismiss();
         conn.req_start_us = 0;
         loop->close_conn(conn);
         return;
@@ -4086,6 +4080,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
     if (conn.req_target_form_reject_before_pre_route ||
         (config != nullptr && config->host_scope_count != 0 &&
          !conn.capture_routing_host(pre_req))) {
+        if (h1_admission) h1_admission.dismiss();
         loop->epoch_enter();
         if (loop->metrics) loop->metrics->on_request_start();
         conn.resp_status = 400;
@@ -4102,22 +4097,18 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
     }
     if (pre_route_policy_id != 0 &&
         !pre_route_strict_local_response_request_is_admitted(conn, request_method_key)) {
+        if (h1_admission) h1_admission.dismiss();
         conn.req_start_us = 0;
         loop->close_conn(conn);
         return;
     }
     loop->epoch_enter();
     if (loop->metrics) loop->metrics->on_request_start();
-    // Requests with transfer codings outside the HTTP/1.1 final-chunked subset
-    // have no safe HTTP/1 body boundary for proxying. Reject them before route
-    // handlers, upstream pool reuse/connect, or request mutations can observe
-    // or publish the request. This follows the existing strict inventory and
-    // pre-route fences, preserving their close-without-response contract.
-    // Parse errors use bounded raw-header witnesses for both TE fields and a
-    // leading line break after optional OWS. They do not scan body or pipeline.
-    // Incomplete/malformed headers stay on the receive path until the first
-    // header terminator arrives.
-    if (reject_untrusted_request_framing) {
+    // Strict 1-to-1 parser-to-callback admission gate: any HttpParser::parse
+    // error, unsupported Transfer-Encoding, or literal URI fragment fails to
+    // mint an Http1AdmissionPermit and is unconditionally rejected with 400
+    // before routing, JIT handlers, or upstream proxying.
+    if (!h1_admission) {
         conn.req_method = map_log_method(pre_req.method);
         conn.resp_status = 400;
         format_static_response(conn,
@@ -4131,12 +4122,8 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
             close_conn_if_live(loop, conn);
         return;
     }
-    // The raw target witness covers both path and query. A literal fragment
-    // delimiter is invalid before any route, handler or upstream effect;
-    // percent-encoded %23 remains ordinary request-target data.
-    // A literal fragment delimiter is invalid before any route, handler or
-    // upstream effect; percent-encoded %23 remains ordinary request-target data.
-    if (conn.req_target_has_fragment || conn.req_target_form_unsupported) {
+    if (conn.req_target_form_unsupported) {
+        h1_admission.dismiss();
         conn.resp_status = 400;
         format_static_response(conn,
                                400,
@@ -4150,6 +4137,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
         return;
     }
     if (config && !config->firewall_allows_peer(conn.peer_addr, conn.peer_port)) {
+        h1_admission.dismiss();
         conn.resp_status = 403;
         format_static_response(conn,
                                403,
@@ -4161,6 +4149,8 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
         send_terminal_response(loop, conn);
         return;
     }
+    [[maybe_unused]] const i64 admitted_header_end =
+        admit_http1_request_for_dispatch(h1_admission.transfer());
 
     // Built-in Prometheus endpoint. Opt-in: only when the loop carries the
     // cross-shard metrics registry (main wires it under --metrics). Served on
@@ -11530,24 +11520,30 @@ void h2_on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
     }
     HttpResponseParser parser;
     ParsedResponse resp;
-    resp.reset();
-    parser.reset();
-    ParseStatus ps =
-        parser.parse(conn.upstream_recv_buf.data(), conn.upstream_recv_buf.len(), &resp);
-    if (ps == ParseStatus::Error) {
+    ParseStatus ps = ParseStatus::Incomplete;
+    auto resp_admission = HttpResponseAdmissionLedger::try_admit(
+        conn.upstream_recv_buf.data(), conn.upstream_recv_buf.len(), &parser, &resp, &ps);
+    if (!resp_admission) {
+        if (ps == ParseStatus::Incomplete) {
+            // Headers not complete yet: need more bytes, unless the peer closed or the
+            // buffer is full (header block larger than we will buffer).
+            if (ev.result <= 0 || conn.upstream_recv_buf.write_avail() == 0) {
+                h2_proxy_fail(loop, conn, 502);
+                return;
+            }
+            if (!loop->submit_recv_upstream(conn)) h2_proxy_fail(loop, conn, 502);
+            return;
+        }
         h2_proxy_fail(loop, conn, 502);
         return;
     }
-    if (ps == ParseStatus::Incomplete) {
-        // Headers not complete yet: need more bytes, unless the peer closed or the
-        // buffer is full (header block larger than we will buffer).
-        if (ev.result <= 0 || conn.upstream_recv_buf.write_avail() == 0) {
-            h2_proxy_fail(loop, conn, 502);
-            return;
-        }
-        if (!loop->submit_recv_upstream(conn)) h2_proxy_fail(loop, conn, 502);
+    const i64 admitted_hdr_end = admit_http1_response_for_dispatch(resp_admission.transfer());
+    range_int<0, __int128_t{UINT32_MAX} + 1> header;
+    if (!header.try_set(admitted_hdr_end)) {
+        h2_proxy_fail(loop, conn, 502);
         return;
     }
+    const auto kHdrEnd = header.to<decltype(parser.header_end)>();
     const Http2Conn* passive_h2 = resolve_h2(loop, conn);
     record_passive_response_status(
         loop,
@@ -11556,8 +11552,6 @@ void h2_on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
         resp.status_code);
     http_cache_observe_status(conn, resp.status_code);
     // Headers complete.
-    const u32 kHdrEnd = parser.header_end;
-    const auto header = range_int{kHdrEnd};
     const auto received = range_int{conn.upstream_recv_buf.len()};
 
     // 101 Switching Protocols means the backend upgraded — no final HTTP response
@@ -17404,89 +17398,90 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
 
     HttpResponseParser resp_parser;
     ParsedResponse resp;
-    resp.reset();
-    resp_parser.reset();
-    ParseStatus ps =
-        resp_parser.parse(conn.upstream_recv_buf.data(), conn.upstream_recv_buf.len(), &resp);
+    ParseStatus ps = ParseStatus::Incomplete;
+    auto resp_admission = HttpResponseAdmissionLedger::try_admit(
+        conn.upstream_recv_buf.data(), conn.upstream_recv_buf.len(), &resp_parser, &resp, &ps);
     if constexpr (requires { loop->proxy_header_size_allowed(conn, ps, resp_parser.header_end); }) {
         if (!loop->proxy_header_size_allowed(conn, ps, resp_parser.header_end)) {
+            if (resp_admission) resp_admission.dismiss();
             loop->close_conn(conn);
             return;
         }
     }
-    if (ps == ParseStatus::Incomplete) {
-        if (ev.result <= 0)
-            ps = ParseStatus::Error;
-        else {
-            // This exact ID2 profile retains a proven incomplete prefix without
-            // moving the original timer origin. A terminal CQE first acquires a
-            // replacement Recv; F_MORE retains its live owner. Whole-batch
-            // settlement publishes the copy ledger only after that succeeds.
-            if (precise_fixed_upload_head_candidate) {
-                if constexpr (requires(Loop* candidate, Connection& c, const IoEvent& event) {
-                                  candidate->continue_response_read_deadline_after_incomplete(
-                                      c, event);
-                              }) {
-                    conn.response_read_deadline_first_batch = false;
-                    if (!loop->continue_response_read_deadline_after_incomplete(conn, ev))
-                        loop->close_conn(conn);
-                } else {
-                    loop->close_conn(conn);
-                }
-                return;
-            }
-            // Every other terminal incomplete response has consumed its only
-            // proven Recv owner and remains fail-closed.
-            if (exact_terminal_response_recv) {
-                disarm_explicit_deadline();
-                loop->close_conn(conn);
-                return;
-            }
-            if (!configured_head_candidate) record_reused_response_health();
-            if (explicit_progress_batch) {
-                if constexpr (requires(Loop* candidate, Connection& c, const IoEvent& event) {
-                                  candidate->continue_response_read_deadline_after_incomplete(
-                                      c, event);
-                              }) {
-                    if (!loop->continue_response_read_deadline_after_incomplete(conn, ev))
-                        loop->close_conn(conn);
-                } else {
-                    loop->close_conn(conn);
-                }
-                return;
-            } else if (explicit_first_batch) {
-                // The narrow precise HeaderOnlyHead owner stays armed while
-                // incomplete header fragments arrive. The timer CQE is
-                // arbitrated with the complete batch, so preserve the owner
-                // and continue the one-shot receive without per-fragment
-                // cancel/rearm.
-                if constexpr (requires(Loop* candidate, const Connection& c) {
-                                  candidate->response_read_deadline_uses_precise_timer(c);
-                              }) {
-                    if (loop->response_read_deadline_uses_precise_timer(conn) && ev.result > 0) {
+    if (!resp_admission) {
+        if (ps == ParseStatus::Incomplete) {
+            if (ev.result <= 0)
+                ps = ParseStatus::Error;
+            else {
+                // This exact ID2 profile retains a proven incomplete prefix without
+                // moving the original timer origin. A terminal CQE first acquires a
+                // replacement Recv; F_MORE retains its live owner. Whole-batch
+                // settlement publishes the copy ledger only after that succeeds.
+                if (precise_fixed_upload_head_candidate) {
+                    if constexpr (requires(Loop* candidate, Connection& c, const IoEvent& event) {
+                                      candidate->continue_response_read_deadline_after_incomplete(
+                                          c, event);
+                                  }) {
                         conn.response_read_deadline_first_batch = false;
-                        conn.response_read_deadline_state =
-                            ResponseReadDeadlineState::RefreshPending;
-                        if (!ev.more && !loop->submit_recv_upstream(conn)) loop->close_conn(conn);
-                        return;
+                        if (!loop->continue_response_read_deadline_after_incomplete(conn, ev))
+                            loop->close_conn(conn);
+                    } else {
+                        loop->close_conn(conn);
                     }
+                    return;
                 }
-                disarm_explicit_deadline();
-                loop->close_conn(conn);
-                return;
-            } else {
-                if (!loop->submit_recv_upstream(conn)) loop->close_conn(conn);
-                return;
+                // Every other terminal incomplete response has consumed its only
+                // proven Recv owner and remains fail-closed.
+                if (exact_terminal_response_recv) {
+                    disarm_explicit_deadline();
+                    loop->close_conn(conn);
+                    return;
+                }
+                if (!configured_head_candidate) record_reused_response_health();
+                if (explicit_progress_batch) {
+                    if constexpr (requires(Loop* candidate, Connection& c, const IoEvent& event) {
+                                      candidate->continue_response_read_deadline_after_incomplete(
+                                          c, event);
+                                  }) {
+                        if (!loop->continue_response_read_deadline_after_incomplete(conn, ev))
+                            loop->close_conn(conn);
+                    } else {
+                        loop->close_conn(conn);
+                    }
+                    return;
+                } else if (explicit_first_batch) {
+                    // The narrow precise HeaderOnlyHead owner stays armed while
+                    // incomplete header fragments arrive. The timer CQE is
+                    // arbitrated with the complete batch, so preserve the owner
+                    // and continue the one-shot receive without per-fragment
+                    // cancel/rearm.
+                    if constexpr (requires(Loop* candidate, const Connection& c) {
+                                      candidate->response_read_deadline_uses_precise_timer(c);
+                                  }) {
+                        if (loop->response_read_deadline_uses_precise_timer(conn) &&
+                            ev.result > 0) {
+                            conn.response_read_deadline_first_batch = false;
+                            conn.response_read_deadline_state =
+                                ResponseReadDeadlineState::RefreshPending;
+                            if (!ev.more && !loop->submit_recv_upstream(conn))
+                                loop->close_conn(conn);
+                            return;
+                        }
+                    }
+                    disarm_explicit_deadline();
+                    loop->close_conn(conn);
+                    return;
+                } else {
+                    if (!loop->submit_recv_upstream(conn)) loop->close_conn(conn);
+                    return;
+                }
             }
         }
-    }
-    if (conn.response_header_timeout_armed &&
-        (ps == ParseStatus::Error || resp.status_code >= 200 || resp.status_code == 101)) {
-        conn.response_header_timeout_armed = false;
-        if constexpr (requires { loop->timer.refresh(&conn, loop->upstream_timeout); })
-            loop->timer.refresh(&conn, loop->upstream_timeout);
-    }
-    if (ps == ParseStatus::Error) {
+        if (conn.response_header_timeout_armed) {
+            conn.response_header_timeout_armed = false;
+            if constexpr (requires { loop->timer.refresh(&conn, loop->upstream_timeout); })
+                loop->timer.refresh(&conn, loop->upstream_timeout);
+        }
         if (try_configured_head_failure(
                 ConfiguredForwardFailureDomain::ValidStatusLineHeaderFailure))
             return;
@@ -17525,6 +17520,18 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
         conn.transition_to_sending(&on_response_sent<Loop>);
         send_terminal_response(loop, conn);
         return;
+    }
+    const i64 admitted_resp_header_end =
+        admit_http1_response_for_dispatch(resp_admission.transfer());
+    if (admitted_resp_header_end <= 0) {
+        loop->close_conn(conn);
+        return;
+    }
+    if (conn.response_header_timeout_armed &&
+        (resp.status_code >= 200 || resp.status_code == 101)) {
+        conn.response_header_timeout_armed = false;
+        if constexpr (requires { loop->timer.refresh(&conn, loop->upstream_timeout); })
+            loop->timer.refresh(&conn, loop->upstream_timeout);
     }
 
     const Http2Conn* passive_h2 = resolve_h2(loop, conn);

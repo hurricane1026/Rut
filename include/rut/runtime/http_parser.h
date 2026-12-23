@@ -74,6 +74,8 @@ struct ParsedRequest {
     RequestTransferEncoding transfer_encoding;
     bool has_content_length;    // True if Content-Length header was seen.
     u8 content_length_count;    // Number of successfully parsed Content-Length fields.
+    u8 host_count;              // Number of Host headers seen (saturates at 255).
+    bool host_invalid;          // True if any Host header was empty or failed authority grammar.
     bool upgrade;               // Connection: upgrade token present
     bool has_upgrade_header;    // Upgrade: header present (both required for a
                                 // valid upgrade — Connection is hop-by-hop alone)
@@ -97,6 +99,8 @@ struct ParsedRequest {
         transfer_encoding = RequestTransferEncoding::Unparsed;
         has_content_length = false;
         content_length_count = 0;
+        host_count = 0;
+        host_invalid = false;
         upgrade = false;
         has_upgrade_header = false;
         upgrade_is_websocket = false;
@@ -154,6 +158,7 @@ struct ParsedResponse {
     bool has_content_length;
     u8 content_length_count;
     bool chunked;
+    RequestTransferEncoding transfer_encoding;
     bool keep_alive;        // HTTP/1.1 default true, HTTP/1.0 default false
     bool connection_close;  // explicit Connection: close
     // True if the response carried more than kMaxHeaders header fields, so
@@ -173,6 +178,7 @@ struct ParsedResponse {
         has_content_length = false;
         content_length_count = 0;
         chunked = false;
+        transfer_encoding = RequestTransferEncoding::Unparsed;
         keep_alive = true;  // HTTP/1.1 default
         connection_close = false;
         headers_truncated = false;

@@ -2,6 +2,7 @@
 
 #include "runtime/simd/simd.h"
 #include "rut/common/range_int.h"
+#include "rut/common/route_host.h"
 #include "rut/common/trap.h"
 #include "rut/runtime/parse_integer.h"
 #include "rut/runtime/route_canon.h"
@@ -300,18 +301,16 @@ template <bool Response, typename Message>
                 break;
             }
             if (value.matches(value_data, start, "keep-alive")) {
-                if (Response || !msg->connection_close) msg->keep_alive = true;
+                if (!msg->connection_close) msg->keep_alive = true;
             } else if constexpr (!Response) {
                 if (!msg->connection_close && value.matches(value_data, start, "upgrade"))
                     msg->upgrade = true;
             }
         }
     } else if (first == 't' && name_len == 17 && str_ci_eq(name + 1, "ransfer-encoding")) {
-        if constexpr (!Response) {
-            msg->transfer_encoding = msg->transfer_encoding == RequestTransferEncoding::Unparsed
-                                         ? classify_transfer_encoding(value_data, value)
-                                         : RequestTransferEncoding::Unsupported;
-        }
+        msg->transfer_encoding = msg->transfer_encoding == RequestTransferEncoding::Unparsed
+                                     ? classify_transfer_encoding(value_data, value)
+                                     : RequestTransferEncoding::Unsupported;
         Offset start;
         while (value.word(value_data, &start)) {
             if (value.matches(value_data, start, "chunked")) {
@@ -320,8 +319,19 @@ template <bool Response, typename Message>
             }
         }
     } else if constexpr (!Response) {
-        if (first == 'u' && name_len == 7 && str_ci_eq(name + 1, "pgrade"))
+        if (first == 'h' && name_len == 4 && str_ci_eq(name + 1, "ost")) {
+            const auto next = range_int{msg->host_count} + range_constant<1>();
+            msg->host_count = next.min(range_constant<255>()).template to<u8>();
+            char normalized[254];
+            u16 normalized_len = 0;
+            if (!route_host_from_authority(
+                    {reinterpret_cast<const char*>(value_data), value.length},
+                    normalized,
+                    &normalized_len))
+                msg->host_invalid = true;
+        } else if (first == 'u' && name_len == 7 && str_ci_eq(name + 1, "pgrade")) {
             match_upgrade(value_data, value, msg);
+        }
     }
     return true;
 }
@@ -563,7 +573,12 @@ template <bool Response, typename Message, typename End>
     if (UNLIKELY(buf[lf.index()] != '\n')) return ParseStatus::Error;
     resp->reason = {reinterpret_cast<const char*>(buf + reason.index()),
                     (line.pos - reason).value()};
-    return parse_headers<true>(buf, scan_length, lf + range_constant<1>(), resp, &header_end);
+    const ParseStatus status =
+        parse_headers<true>(buf, scan_length, lf + range_constant<1>(), resp, &header_end);
+    if (status != ParseStatus::Complete) return status;
+    if (resp->transfer_encoding == RequestTransferEncoding::Unparsed)
+        resp->transfer_encoding = RequestTransferEncoding::None;
+    return ParseStatus::Complete;
 }
 
 // ============================================================================

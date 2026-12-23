@@ -108,6 +108,14 @@ struct RUT_POOLED_OBJECT Http2Conn {
     static constexpr u32 kHeaderBlockCap = 16384;    // assembled HPACK fragments
     static constexpr u32 kHeaderScratchCap = 16384;  // decoded name/value bytes
     static constexpr u32 kMaxHeadersPerReq = 64;
+    // Protocol-level DoS defenses (CVE-2023-44487, CVE-2024-27316, CVE-2019-9512/9513/9515/9518).
+    static constexpr i64 kMaxContinuationFrames = 16;
+    static constexpr i64 kMaxPeerRstStreams = 100;
+    static constexpr i64 kPeerRstRefillPerSec = 4;
+    static constexpr i64 kMaxConsecutiveEmptyData = 32;
+    static constexpr i64 kMaxInboundControlFrames = 128;
+    static constexpr i64 kInboundControlRefillPerSec = 4;
+    static constexpr i64 kMaxNonProductiveFrames = 128;
 
     // Delivered when a stream's header block completes (END_HEADERS). `headers`
     // points into engine scratch valid only for the call.
@@ -158,6 +166,13 @@ struct RUT_POOLED_OBJECT Http2Conn {
     bool cont_end_stream;  // END_STREAM flagged on the pending HEADERS
     bool cont_discard;     // pending header block should be decoded, then reset
     bool cont_refuse;      // pending new stream is decoded, then refused
+    i64 cont_frame_count;
+    i64 peer_rst_count;
+    i64 peer_rst_refill_sec;
+    i64 empty_data_frames;
+    i64 inbound_control_frames;
+    i64 inbound_control_refill_sec;
+    i64 non_productive_frames;
     u32 hdr_block_len;
     u8 hdr_block[kHeaderBlockCap];
     u8 hdr_scratch[kHeaderScratchCap];
@@ -352,13 +367,29 @@ struct RUT_POOLED_OBJECT Http2Conn {
         return nullptr;
     }
 
+    // Replenish the inbound control-frame rate-limit bucket for elapsed whole
+    // monotonic seconds (up to kMaxInboundControlFrames burst capacity).
+    void refill_inbound_control_budget(i64 now_sec);
+    // Replenish the peer RST_STREAM rate-limit bucket for elapsed whole
+    // monotonic seconds (up to kMaxPeerRstStreams burst capacity).
+    void refill_peer_rst_budget(i64 now_sec);
+
     // Consume as many complete frames (and the preface) as `in` holds, writing
     // any required control frames into out[0..out_cap). Partial trailing frames
     // are left unconsumed for the next call. On a connection error a GOAWAY is
     // written and close=true is returned. `cb_ctx` is passed on the stack to
     // callbacks for this process() call only and never retained on Http2Conn.
-    [[nodiscard]] Http2Result process(
-        const u8* in, i64 len, u8* out, i64 out_cap, i64* out_written, void* cb_ctx = nullptr);
+    // `now_sec >= 0` overrides the monotonic second clock for deterministic
+    // control-frame and peer RST_STREAM rate-limit accounting; negative values
+    // read CLOCK_MONOTONIC lazily only when a non-ACK control frame or
+    // RST_STREAM arrives.
+    [[nodiscard]] Http2Result process(const u8* in,
+                                      i64 len,
+                                      u8* out,
+                                      i64 out_cap,
+                                      i64* out_written,
+                                      void* cb_ctx = nullptr,
+                                      i64 now_sec = -1);
 
     // Look up a stream by id, or null.
     [[nodiscard]] Http2Stream* find_stream(Http2WireStreamId id);
