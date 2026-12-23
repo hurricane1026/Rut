@@ -313,31 +313,15 @@ void rut_helper_req_path(const u8* req_data,
                          JitRequestLength req_len,
                          const char** out_ptr,
                          JitStringLength* out_len) {
-    const ParseCache& pc = parse_cached(req_data, req_len);
-    if (pc.ok && pc.req.path.len.to(out_len)) {
-        *out_ptr = pc.req.path.ptr;
-        return;
-    }
+    if (!out_ptr || !out_len) return;
+    *out_ptr = "";
+    *out_len = 0;
+    if (!req_data || req_len == 0) return;
 
-    // Preserve the fallback spelling and borrowed lifetime after parser failure.
-    *out_ptr = "/";
-    *out_len = 1;
-    if (!req_data) return;
-    const auto limit = range_int{req_len};
-    const auto last = limit - range_constant<1>();
-    RequestPosition pos;
-    RequestByteIndex byte_idx;
-    while (byte_idx.try_set_at_most(pos, last) && req_data[byte_idx.index()] != ' ')
-        if (!pos.try_increment()) return;
-    if (pos == limit.value() || !pos.try_increment()) return;
-    const auto first = pos;
-    while (byte_idx.try_set_at_most(pos, last) && req_data[byte_idx.index()] != ' ' &&
-           req_data[byte_idx.index()] != '\r')
-        if (!pos.try_increment()) return;
-    const Str source{reinterpret_cast<const char*>(req_data), limit};
-    const Str path = source.slice(first.value(), pos.value());
-    if (!path.len.to(out_len)) return;
-    *out_ptr = path.ptr;
+    const ParseCache& pc = parse_cached(req_data, req_len);
+    if (pc.ok && pc.req.path.ptr && pc.req.path.len.to(out_len)) {
+        *out_ptr = pc.req.path.ptr;
+    }
 }
 
 void rut_helper_req_path_only(const u8* req_data,

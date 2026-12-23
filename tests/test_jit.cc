@@ -1565,6 +1565,127 @@ TEST(jit, helpers_sanity) {
     CHECK(__builtin_memcmp(out_ptr, "payload", 7) == 0);
 }
 
+namespace {
+
+template <typename T>
+[[nodiscard]] T test_checked_size(size_t value) {
+    StrLength len;
+    T out = 0;
+    if (!len.try_set(value) || !len.to(&out)) RUT_TRAP("test size conversion overflow");
+    return out;
+}
+
+}  // namespace
+
+TEST(jit_helper_security, req_path_fails_closed_on_malformed_requests) {
+    const char* kMalformed[] = {
+        "",
+        "GARBAGE_NO_SPACES",
+        "GET /public HTTP/1.1 /admin HTTP/1.1\r\nHost: x\r\n\r\n",
+        "GET /a\nb HTTP/1.1\r\nHost: x\r\n\r\n",
+        "GET /a HTTP/1.1\nHost: x\r\n\r\n",
+        "GET /incomplete HTTP/1.1\r\nHost: x\r\n",
+    };
+    for (const char* bad : kMalformed) {
+        const char* out_ptr = "sentinel";
+        JitStringLength out_len = 999;
+        const auto bad_len = test_checked_size<JitRequestLength>(strlen(bad));
+        rut_helper_req_path(reinterpret_cast<const u8*>(bad), bad_len, &out_ptr, &out_len);
+        CHECK_EQ(out_len, 0u);
+        CHECK(out_ptr != nullptr);
+
+        out_ptr = "sentinel";
+        out_len = 999;
+        rut_helper_req_path_only(reinterpret_cast<const u8*>(bad), bad_len, &out_ptr, &out_len);
+        CHECK_EQ(out_len, 0u);
+    }
+
+    // Embedded NUL inside request target must fail closed (never extract bytes).
+    const u8 nul_req[] = {'G', 'E', 'T', ' ', '/', 'a', '\0', 'b',  ' ',  'H',
+                          'T', 'T', 'P', '/', '1', '.', '1',  '\r', '\n', 'H',
+                          'o', 's', 't', ':', ' ', 'x', '\r', '\n', '\r', '\n'};
+    const char* out_ptr = "sentinel";
+    JitStringLength out_len = 999;
+    rut_helper_req_path(nul_req, sizeof(nul_req), &out_ptr, &out_len);
+    CHECK_EQ(out_len, 0u);
+
+    // Null input buffer must fail closed without dereferencing.
+    out_ptr = "sentinel";
+    out_len = 999;
+    rut_helper_req_path(nullptr, 10, &out_ptr, &out_len);
+    CHECK_EQ(out_len, 0u);
+}
+
+TEST(jit_helper_security, cookie_and_query_helpers_adversarial_edge_cases) {
+    // 1. Cookie: duplicate keys across multiple Cookie headers, malformed segments, empty ';;'.
+    static constexpr char kCookieReq[] =
+        "GET /x HTTP/1.1\r\n"
+        "Host: x\r\n"
+        "Cookie: ;;malformed; sid=first ; other=ok\r\n"
+        "Cookie: sid=second\r\n"
+        "\r\n";
+    const auto* cookie_bytes = reinterpret_cast<const u8*>(kCookieReq);
+    const auto cookie_len = test_checked_size<JitRequestLength>(sizeof(kCookieReq) - 1);
+    u8 has = 0;
+    const char* ptr = nullptr;
+    JitStringLength len = 0;
+    // Plain cookie returns first match; uniqueCookie rejects duplicate 'sid'.
+    rut_helper_req_cookie(cookie_bytes, cookie_len, "sid", 3, &has, &ptr, &len);
+    CHECK_EQ(has, 1u);
+    CHECK((Str{ptr, len}.eq(lit_str("first"))));
+    rut_helper_req_unique_cookie(cookie_bytes, cookie_len, "sid", 3, &has, &ptr, &len);
+    CHECK_EQ(has, 0u);
+    CHECK_EQ(len, 0u);
+    // Unique non-duplicated cookie succeeds even after malformed/empty segments.
+    rut_helper_req_unique_cookie(cookie_bytes, cookie_len, "other", 5, &has, &ptr, &len);
+    CHECK_EQ(has, 1u);
+    CHECK((Str{ptr, len}.eq(lit_str("ok"))));
+    // Malformed request fails closed.
+    static constexpr char kBadReq[] = "GET /x HTTP/1.1\nCookie: sid=1\r\n\r\n";
+    rut_helper_req_cookie(reinterpret_cast<const u8*>(kBadReq),
+                          test_checked_size<JitRequestLength>(sizeof(kBadReq) - 1),
+                          "sid",
+                          3,
+                          &has,
+                          &ptr,
+                          &len);
+    CHECK_EQ(has, 0u);
+
+    // 2. Query: double '?', empty segments '&&', missing '=', fragment '#a=evil' cutoff,
+    // negative/oob indices, and invalid parameter names.
+    static constexpr char kQueryReq[] =
+        "GET /p??a=0&a=1&&=2&a=&a=3#a=evil HTTP/1.1\r\n"
+        "Host: x\r\n"
+        "\r\n";
+    const auto* query_bytes = reinterpret_cast<const u8*>(kQueryReq);
+    const auto query_len = test_checked_size<JitRequestLength>(sizeof(kQueryReq) - 1);
+    // '?a' is distinct from 'a'; '#a=evil' after fragment must NEVER be counted or returned.
+    CHECK_EQ(rut_helper_req_query_count(query_bytes, query_len, "a", 1), 3);
+    rut_helper_req_query_at(query_bytes, query_len, "a", 1, 0, &has, &ptr, &len);
+    CHECK_EQ(has, 1u);
+    CHECK((Str{ptr, len}.eq(lit_str("1"))));
+    rut_helper_req_query_at(query_bytes, query_len, "a", 1, 1, &has, &ptr, &len);
+    CHECK_EQ(has, 1u);
+    CHECK_EQ(len, 0u);
+    rut_helper_req_query_at(query_bytes, query_len, "a", 1, 2, &has, &ptr, &len);
+    CHECK_EQ(has, 1u);
+    CHECK((Str{ptr, len}.eq(lit_str("3"))));
+    // Negative and out-of-range indices must fail closed (never leak fragment '#a=evil').
+    rut_helper_req_query_at(query_bytes, query_len, "a", 1, 3, &has, &ptr, &len);
+    CHECK_EQ(has, 0u);
+    rut_helper_req_query_at(query_bytes, query_len, "a", 1, -1, &has, &ptr, &len);
+    CHECK_EQ(has, 0u);
+
+    // Invalid query parameter names (containing &, =, #, space, control) fail closed.
+    const char* kBadQueryNames[] = {"", "a&b", "a=b", "a#b", "a b", "a\tb"};
+    for (const char* bad_name : kBadQueryNames) {
+        const auto name_len = test_checked_size<JitLookupNameLength>(strlen(bad_name));
+        CHECK_EQ(rut_helper_req_query_count(query_bytes, query_len, bad_name, name_len), -1);
+        rut_helper_req_query(query_bytes, query_len, bad_name, name_len, &has, &ptr, &len);
+        CHECK_EQ(has, 0u);
+    }
+}
+
 TEST(jit, websocket_message_inputs_reuse_general_expression_codegen) {
     using MessageBodyFn = u64 (*)(void*, HandlerCtx*, const u8*, i64, void*, u8, u8);
     auto connection = rut::make_mapped<ConnectionBase>();

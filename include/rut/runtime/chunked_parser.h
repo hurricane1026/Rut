@@ -21,7 +21,8 @@ struct ChunkedParser {
         DataLF,         // Expecting \n after \r
         Trailer,        // Start of trailer line: \r means empty line (end)
         TrailerLF,      // Expecting \n after \r at start of line (final \r\n)
-        TrailerLine,    // Inside a trailer header line, skip until \r\n
+        TrailerName,    // Inside a trailer field-name before ':'
+        TrailerLine,    // Inside a trailer field-value after ':', skip until \r\n
         TrailerLineLF,  // Expecting \n after \r in a trailer line
         Complete,
     };

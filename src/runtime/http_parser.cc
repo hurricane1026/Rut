@@ -549,7 +549,13 @@ template <bool Response, typename Message, typename End>
     range_int<12, 14> reason = range_constant<12>();
     if (buf[12] == ' ') reason = range_constant<13>();
     FieldCursor line{scan_length, reason};
-    line.skip_while(buf, [](u8 ch) { return ch != '\r'; });
+    // RFC 9112 §4: reason-phrase = 1*( HTAB / SP / VCHAR / obs-text ).
+    // Reject bare LF, NUL, other C0 controls, and DEL inside the status line.
+    line.skip_while(buf, [](u8 ch) { return ch == '\t' || (ch >= 0x20 && ch != 0x7f); });
+    ScanSlot stop;
+    if (UNLIKELY(stop.try_set_at_most(line.pos, scan_length - range_constant<1>()) &&
+                 buf[stop.index()] != '\r'))
+        return ParseStatus::Error;
     ScanSlot lf;
     if (UNLIKELY(
             !lf.try_set_at_most(line.pos + range_constant<1>(), scan_length - range_constant<1>())))

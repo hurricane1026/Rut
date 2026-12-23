@@ -794,27 +794,42 @@ template <size_t Capacity, typename Output>
 //      :authority is present h2_synth_h1_request drops every regular host.)
 // Returns false to reject (→ 400) before opening the upstream.
 [[nodiscard]] inline bool h2_proxy_request_forwardable(const hpack::Header* hs, i64 n) {
-    if (n < 0) return false;
+    if (n < 0 || (n != 0 && hs == nullptr)) return false;
     bool have_scheme = false;
     bool have_authority = false;
     bool have_host = false;
     bool multiple_hosts = false;
     bool have_usable_host = false;
+    Str authority{};
+    Str host{};
     for (i64 i = 0; i < n; i++) {
         if (hs[i].name.eq(Str{":scheme", 7}))
             have_scheme = hs[i].value.len.value() != 0;
-        else if (hs[i].name.eq(Str{":authority", 10}))
+        else if (hs[i].name.eq(Str{":authority", 10})) {
             have_authority = hs[i].value.len.value() != 0;
-        else if (hs[i].name.len.value() > 0 && hs[i].name.ptr[0] != ':' &&
-                 hs[i].name.eq(Str{"host", 4})) {
+            authority = hs[i].value;
+        } else if (hs[i].name.len.value() > 0 && hs[i].name.ptr[0] != ':' &&
+                   hs[i].name.eq(Str{"host", 4})) {
             if (have_host) multiple_hosts = true;
             have_host = true;
             have_usable_host = hs[i].value.len.value() != 0;
+            host = hs[i].value;
         }
     }
     if (!have_scheme) return false;
-    if (!have_authority && (!have_host || multiple_hosts || !have_usable_host)) return false;
-    return true;
+    if (multiple_hosts) return false;
+    if (have_authority) {
+        if (have_host && !http_header_name_eq_ci(
+                             host.ptr, host.len.value(), authority.ptr, authority.len.value()))
+            return false;
+        char normalized[254];
+        u16 normalized_len = 0;
+        return route_host_from_authority(authority, normalized, &normalized_len);
+    }
+    if (!have_host || !have_usable_host) return false;
+    char normalized[254];
+    u16 normalized_len = 0;
+    return route_host_from_authority(host, normalized, &normalized_len);
 }
 
 inline bool h2_should_buffer_forward_body(const RouteEntry& route, const ParsedRequest& req) {
