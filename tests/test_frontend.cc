@@ -51577,10 +51577,11 @@ route POST "/" {
             case 13:
                 route.exprs[arm.guards[1].success_bind_expr_index].type = HirTypeKind::I32;
                 break;
-            case 14:
-                test::add_test_count(
-                    route.exprs[arm.guards[1].success_bind_expr_index].shape_index);
+            case 14: {  // A scalar binding must keep the no-shape sentinel.
+                auto& value = route.exprs[arm.guards[1].success_bind_expr_index];
+                value.shape_index = 0u;
                 break;
+            }
             case 15: {
                 HirExpr detached = *route.exprs[arm.bind_expr_index].lhs;
                 if (!route.exprs.push(detached)) return false;
