@@ -4802,6 +4802,49 @@ route GET "/x" { let v = g.unknownProp return 200 })rut",
     }
 }
 
+TEST(frontend, gauge_decl_rejects_imported_module) {
+    const std::string dir =
+        (std::filesystem::temp_directory_path() / "rut_import_gauge_frontend").string();
+    std::filesystem::remove_all(dir);
+    REQUIRE(std::filesystem::create_directories(dir));
+    struct DirCleanup {
+        std::string path;
+        ~DirCleanup() { std::filesystem::remove_all(path); }
+    } cleanup{dir};
+
+    const char* helper_sources[] = {
+        "let g = Gauge(capacity: 4)\n"
+        "func peek() -> i64 { g.get(0).or(0) }\n",
+        "let h = Hash<i64, i64>(capacity: 4)\n"
+        "func peek() -> i64 { h.get(0).or(0) }\n",
+    };
+    const auto main_src = R"rut(
+import "helper.rut"
+let local_g = Gauge(capacity: 4)
+route GET "/x" {
+    let v = peek()
+    if v == 0 { return 200 } else { return 500 }
+}
+)rut";
+    for (const char* helper_src : helper_sources) {
+        std::ofstream out(dir + "/helper.rut", std::ios::binary | std::ios::trunc);
+        out << helper_src;
+        out.flush();
+        REQUIRE(out.good());
+        auto lexed = lex(lit(main_src));
+        REQUIRE(lexed);
+        auto ast = parse_file_heap(lexed.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap_with_path(ast.value(), dir + "/main.rut");
+        CHECK_FALSE(hir.has_value());
+        if (!hir.has_value()) {
+            CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
+            CHECK(hir.error().detail.eq(
+                lit_str("state declarations in imported modules are not supported yet")));
+        }
+    }
+}
+
 TEST(frontend, cache_notify_accepts_default_int_shard) {
     const auto src = R"rut(
 let c = Cache<IP, i64>(capacity: 64)
