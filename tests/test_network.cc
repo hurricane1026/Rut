@@ -71910,13 +71910,9 @@ TEST(response_buffering_runtime, complete_post_commit_role_validation_is_bound_f
     for (const BundleRole role : {BundleRole::Response, BundleRole::Failure, BundleRole::Timeout}) {
         for (const bool out_of_range : {false, true}) {
             bundle = original_bundle;
-            const u16 invalid =
-                out_of_range
-                    ? static_cast<u16>(
-                          role == BundleRole::Response
-                              ? test::checked_test_sum<u32>(config.response_policy_count, 1u)
-                              : test::checked_test_sum<u32>(config.failure_policy_count, 1u))
-                    : 0;
+            const u32 count = role == BundleRole::Response ? config.response_policy_count
+                                                           : config.failure_policy_count;
+            const u16 invalid = out_of_range ? test::checked_test_sum<u16>(count, 1u) : 0;
             if (role == BundleRole::Response)
                 bundle.response_policy_id = invalid;
             else if (role == BundleRole::Failure)
@@ -71933,13 +71929,9 @@ TEST(response_buffering_runtime, complete_post_commit_role_validation_is_bound_f
             const u16 saved = role == BundleRole::Response  ? conn.response_policy_id
                               : role == BundleRole::Failure ? conn.failure_policy_id
                                                             : conn.timeout_failure_policy_id;
-            const u16 invalid =
-                out_of_range
-                    ? static_cast<u16>(
-                          role == BundleRole::Response
-                              ? test::checked_test_sum<u32>(config.response_policy_count, 1u)
-                              : test::checked_test_sum<u32>(config.failure_policy_count, 1u))
-                    : 0;
+            const u32 count = role == BundleRole::Response ? config.response_policy_count
+                                                           : config.failure_policy_count;
+            const u16 invalid = out_of_range ? test::checked_test_sum<u16>(count, 1u) : 0;
             if (role == BundleRole::Response)
                 conn.response_policy_id = invalid;
             else if (role == BundleRole::Failure)
