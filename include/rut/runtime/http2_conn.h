@@ -108,6 +108,11 @@ struct RUT_POOLED_OBJECT Http2Conn {
     static constexpr u32 kHeaderBlockCap = 16384;    // assembled HPACK fragments
     static constexpr u32 kHeaderScratchCap = 16384;  // decoded name/value bytes
     static constexpr u32 kMaxHeadersPerReq = 64;
+    // Protocol-level DoS defenses (CVE-2023-44487, CVE-2024-27316, CVE-2019-9512/9515/9518).
+    static constexpr i64 kMaxContinuationFrames = 16;
+    static constexpr i64 kMaxPeerRstStreams = 100;
+    static constexpr i64 kMaxConsecutiveEmptyData = 32;
+    static constexpr i64 kMaxInboundControlFrames = 128;
 
     // Delivered when a stream's header block completes (END_HEADERS). `headers`
     // points into engine scratch valid only for the call.
@@ -158,6 +163,10 @@ struct RUT_POOLED_OBJECT Http2Conn {
     bool cont_end_stream;  // END_STREAM flagged on the pending HEADERS
     bool cont_discard;     // pending header block should be decoded, then reset
     bool cont_refuse;      // pending new stream is decoded, then refused
+    i64 cont_frame_count;
+    i64 peer_rst_count;
+    i64 empty_data_frames;
+    i64 inbound_control_frames;
     u32 hdr_block_len;
     u8 hdr_block[kHeaderBlockCap];
     u8 hdr_scratch[kHeaderScratchCap];

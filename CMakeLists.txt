@@ -145,3 +145,8 @@ endif()
 include(cmake/RutNghttp2Ref.cmake)  # reference lib for h2 diff tests/bench
 add_subdirectory(tests)
 add_subdirectory(bench)
+
+option(RUT_BUILD_FUZZERS "Build libFuzzer parser targets (Clang only)" OFF)
+if(RUT_BUILD_FUZZERS)
+    add_subdirectory(fuzz)
+endif()

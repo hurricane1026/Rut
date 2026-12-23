@@ -1075,6 +1075,28 @@ target_include_directories(test_hpack_diff PRIVATE
 add_test(NAME test_hpack_diff COMMAND test_hpack_diff)
 set_tests_properties(test_hpack_diff PROPERTIES LABELS "unit")
 
+# Differential HTTP/1.1 request/response/chunked tests against RFC 9112 scalar oracles.
+add_executable(test_http_parser_diff test_http_parser_diff.cc)
+target_link_libraries(test_http_parser_diff rut_runtime)
+target_include_directories(test_http_parser_diff PRIVATE
+    ${PROJECT_SOURCE_DIR}/include
+    ${PROJECT_SOURCE_DIR}/testing
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)
+add_test(NAME test_http_parser_diff COMMAND test_http_parser_diff)
+set_tests_properties(test_http_parser_diff PROPERTIES LABELS "unit")
+
+# Differential HTTP/2 session & RFC 9113 compliance tests against nghttp2_ref.
+add_executable(test_http2_diff test_http2_diff.cc)
+target_link_libraries(test_http2_diff rut_runtime nghttp2_ref)
+target_include_directories(test_http2_diff PRIVATE
+    ${PROJECT_SOURCE_DIR}/include
+    ${PROJECT_SOURCE_DIR}/testing
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)
+add_test(NAME test_http2_diff COMMAND test_http2_diff)
+set_tests_properties(test_http2_diff PROPERTIES LABELS "unit")
+
 add_executable(test_http2_conn test_http2_conn.cc)
 target_link_libraries(test_http2_conn rut_runtime)
 target_include_directories(test_http2_conn PRIVATE
@@ -5229,9 +5251,11 @@ elseif(RUT_ENABLE_JIT)
         ${FLIGHT_LEDGER_COMPILE_FAIL_COMMAND}
         COMMAND $<TARGET_FILE:test_expected>
         COMMAND $<TARGET_FILE:test_http_parser>
+        COMMAND $<TARGET_FILE:test_http_parser_diff>
         COMMAND $<TARGET_FILE:test_http2>
         COMMAND $<TARGET_FILE:test_hpack>
         COMMAND $<TARGET_FILE:test_hpack_diff>
+        COMMAND $<TARGET_FILE:test_http2_diff>
         COMMAND $<TARGET_FILE:test_http2_conn>
         ${CHECK_GRPC_COMMAND}
         COMMAND $<TARGET_FILE:test_unique_ptr>
@@ -5300,7 +5324,7 @@ elseif(RUT_ENABLE_JIT)
         COMMAND $<TARGET_FILE:test_collected_values>
         COMMAND $<TARGET_FILE:test_json>
         COMMAND $<TARGET_FILE:test_json_network>
-        DEPENDS test_network test_h2_failover ${HEALTH_PROBE_CHECK_DEPENDS} test_wait_scheduler ${TIMER_MODEL_CHECK_DEPENDS} test_ws_shutdown_deadline test_ws_lifecycle test_integration test_h1_tls_upstream test_arena test_linear_lease test_pool_handle test_flight_ledger test_buf_span test_expected test_http_parser test_http2 test_hpack test_hpack_diff test_http2_conn ${CHECK_GRPC_DEPENDS} test_chunked_parser test_unique_ptr test_buffer test_cache_table test_jwt_claims test_jwt_hs256_issue test_compiler_node_pool test_auth_forwarding test_http_tokens test_http_cache test_auth test_webhook test_hash test_crypto_c test_crypto_digest_c test_crypto_rsa_core_c test_dns test_https_fetch test_jwt_rs256 test_jwt_es256 test_es256_access_token_signer test_ec_public_key test_rsa_verify test_public_key test_types test_modular_int test_utf8 test_rir test_concurrency_verifier test_frontend test_nginx_parser test_envoy_parser test_envoy_convert test_drain test_access_log test_metrics test_debug test_fault_injection test_shard_control test_jit test_jwt_group_policies test_serve_loader test_traffic_capture test_traffic_replay test_sim rut-simulate test_simulate_engine test_harness test_route_trie test_route_art test_route_select test_target_transform test_redirect_policy test_iouring_idle_trim test_splice test_string_ops test_string_split test_parse_integer test_format_integer test_collected_values test_json test_json_network test_ws_bulk test_ws_deflate test_ws_extensions test_consumer_registry test_remote_jwks_metadata test_routing_properties test_regex_capture
+        DEPENDS test_network test_h2_failover ${HEALTH_PROBE_CHECK_DEPENDS} test_wait_scheduler ${TIMER_MODEL_CHECK_DEPENDS} test_ws_shutdown_deadline test_ws_lifecycle test_integration test_h1_tls_upstream test_arena test_linear_lease test_pool_handle test_flight_ledger test_buf_span test_expected test_http_parser test_http_parser_diff test_http2 test_hpack test_hpack_diff test_http2_diff test_http2_conn ${CHECK_GRPC_DEPENDS} test_chunked_parser test_unique_ptr test_buffer test_cache_table test_jwt_claims test_jwt_hs256_issue test_compiler_node_pool test_auth_forwarding test_http_tokens test_http_cache test_auth test_webhook test_hash test_crypto_c test_crypto_digest_c test_crypto_rsa_core_c test_dns test_https_fetch test_jwt_rs256 test_jwt_es256 test_es256_access_token_signer test_ec_public_key test_rsa_verify test_public_key test_types test_modular_int test_utf8 test_rir test_concurrency_verifier test_frontend test_nginx_parser test_envoy_parser test_envoy_convert test_drain test_access_log test_metrics test_debug test_fault_injection test_shard_control test_jit test_jwt_group_policies test_serve_loader test_traffic_capture test_traffic_replay test_sim rut-simulate test_simulate_engine test_harness test_route_trie test_route_art test_route_select test_target_transform test_redirect_policy test_iouring_idle_trim test_splice test_string_ops test_string_split test_parse_integer test_format_integer test_collected_values test_json test_json_network test_ws_bulk test_ws_deflate test_ws_extensions test_consumer_registry test_remote_jwks_metadata test_routing_properties test_regex_capture
         COMMENT "Running all tests..."
     )
 else()
@@ -5338,9 +5362,11 @@ else()
         ${FLIGHT_LEDGER_COMPILE_FAIL_COMMAND}
         COMMAND $<TARGET_FILE:test_expected>
         COMMAND $<TARGET_FILE:test_http_parser>
+        COMMAND $<TARGET_FILE:test_http_parser_diff>
         COMMAND $<TARGET_FILE:test_http2>
         COMMAND $<TARGET_FILE:test_hpack>
         COMMAND $<TARGET_FILE:test_hpack_diff>
+        COMMAND $<TARGET_FILE:test_http2_diff>
         COMMAND $<TARGET_FILE:test_http2_conn>
         ${CHECK_GRPC_COMMAND}
         COMMAND $<TARGET_FILE:test_unique_ptr>
@@ -5403,7 +5429,7 @@ else()
         COMMAND $<TARGET_FILE:test_parse_integer>
         COMMAND $<TARGET_FILE:test_collected_values>
         COMMAND $<TARGET_FILE:test_json>
-        DEPENDS test_network test_h2_failover ${HEALTH_PROBE_CHECK_DEPENDS} test_wait_scheduler ${TIMER_MODEL_CHECK_DEPENDS} test_ws_shutdown_deadline test_ws_lifecycle test_integration test_h1_tls_upstream test_arena test_linear_lease test_pool_handle test_flight_ledger test_buf_span test_expected test_http_parser test_http2 test_hpack test_hpack_diff test_http2_conn ${CHECK_GRPC_DEPENDS} test_chunked_parser test_unique_ptr test_buffer test_cache_table test_jwt_claims test_jwt_hs256_issue test_compiler_node_pool test_auth_forwarding test_http_tokens test_http_cache test_auth test_webhook test_hash test_crypto_c test_crypto_digest_c test_crypto_rsa_core_c test_dns test_https_fetch test_jwt_rs256 test_jwt_es256 test_es256_access_token_signer test_ec_public_key test_rsa_verify test_public_key test_types test_modular_int test_utf8 test_rir test_concurrency_verifier test_frontend test_nginx_parser test_envoy_parser test_envoy_convert test_drain test_access_log test_metrics test_debug test_fault_injection test_shard_control test_traffic_capture test_traffic_replay test_sim test_harness test_route_trie test_route_art test_route_select test_target_transform test_redirect_policy test_iouring_idle_trim test_splice test_string_ops test_string_split test_parse_integer test_format_integer test_collected_values test_json test_ws_bulk test_ws_deflate test_ws_extensions test_consumer_registry test_remote_jwks_metadata test_regex_capture
+        DEPENDS test_network test_h2_failover ${HEALTH_PROBE_CHECK_DEPENDS} test_wait_scheduler ${TIMER_MODEL_CHECK_DEPENDS} test_ws_shutdown_deadline test_ws_lifecycle test_integration test_h1_tls_upstream test_arena test_linear_lease test_pool_handle test_flight_ledger test_buf_span test_expected test_http_parser test_http_parser_diff test_http2 test_hpack test_hpack_diff test_http2_diff test_http2_conn ${CHECK_GRPC_DEPENDS} test_chunked_parser test_unique_ptr test_buffer test_cache_table test_jwt_claims test_jwt_hs256_issue test_compiler_node_pool test_auth_forwarding test_http_tokens test_http_cache test_auth test_webhook test_hash test_crypto_c test_crypto_digest_c test_crypto_rsa_core_c test_dns test_https_fetch test_jwt_rs256 test_jwt_es256 test_es256_access_token_signer test_ec_public_key test_rsa_verify test_public_key test_types test_modular_int test_utf8 test_rir test_concurrency_verifier test_frontend test_nginx_parser test_envoy_parser test_envoy_convert test_drain test_access_log test_metrics test_debug test_fault_injection test_shard_control test_traffic_capture test_traffic_replay test_sim test_harness test_route_trie test_route_art test_route_select test_target_transform test_redirect_policy test_iouring_idle_trim test_splice test_string_ops test_string_split test_parse_integer test_format_integer test_collected_values test_json test_ws_bulk test_ws_deflate test_ws_extensions test_consumer_registry test_remote_jwks_metadata test_regex_capture
         COMMENT "Running non-JIT tests..."
     )
 endif()
