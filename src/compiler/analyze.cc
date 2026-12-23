@@ -18775,6 +18775,20 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                 lhs->may_error ? lhs->error_variant_index : rhs->error_variant_index;
             return out;
         }
+        LexicalCallArguments eager_args{route, {}};
+        const bool eager_operands =
+            hir_requires_ordered_evaluation(*lhs) || hir_requires_ordered_evaluation(*rhs);
+        if (eager_operands) {
+            auto bound_lhs = eager_args.bind(*lhs, hir_contains_respond_guard_then(*lhs));
+            if (!bound_lhs) return core::make_unexpected(bound_lhs.error());
+            if (hir_has_checked_arithmetic(*rhs) || hir_requires_ordered_evaluation(*rhs)) {
+                auto bound_rhs = eager_args.bind(*rhs);
+                if (!bound_rhs) return core::make_unexpected(bound_rhs.error());
+            }
+            if (!route->exprs.push(*lhs))
+                return frontend_error(FrontendError::OutOfMemory, expr.span);
+            lhs_ptr = &route->exprs.back();
+        }
         if (!lhs->may_nil && !lhs->may_error) {
             HirExpr true_expr{};
             true_expr.kind = HirExprKind::BoolLit;
@@ -18806,6 +18820,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                 out.type != HirTypeKind::Int && out.may_error)
                 return frontend_error(
                     FrontendError::UnsupportedSyntax, expr.span, kI64FallibleDetail);
+            if (eager_operands) return eager_args.finish(out);
             return out;
         }
 
@@ -18850,6 +18865,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         if (integer_bits(out.type) && out.type != HirTypeKind::I32 &&
             out.type != HirTypeKind::Int && out.may_error)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kI64FallibleDetail);
+        if (eager_operands) return eager_args.finish(out);
         return out;
     }
 
