@@ -123,38 +123,61 @@ TEST(hash_table, backward_shift_delete_preserves_clusters_over_churn) {
     REQUIRE(t.init(HashKeyKind::Str, 32, 32, 0x42424242ull));
 
     // Churn 2,000 insert/delete cycles at near-full capacity.
-    for (i64 round = 0; round < 64; ++round) {
+    for (range_int<0, 65> round; round < 64;) {
+        range_int<0, 64> round_index;
+        REQUIRE(round_index.try_set(round.value()));
         char buf[32];
-        for (i64 i = 0; i < 32; ++i) {
-            const i64 id = round * 32 + i;
-            const int n = ::snprintf(buf, sizeof(buf), "k:%" PRId64, id);
+        for (range_int<0, 33> slot; slot < 32;) {
+            range_int<0, 32> slot_index;
+            REQUIRE(slot_index.try_set(slot.value()));
+            const auto id = round_index.scaled_by<32>() + slot_index;
+            const int n = ::snprintf(buf, sizeof(buf), "k:%" PRId64, id.value());
             REQUIRE(n > 0);
-            REQUIRE(t.set_str(buf, n, id * 3));
+            REQUIRE(range_int{n} < range_constant<sizeof(buf)>().value());
+            REQUIRE(t.set_str(buf, n, id.scaled_by<3>().value()));
+            REQUIRE(slot.try_set((slot + range_constant<1>()).value()));
         }
         CHECK_EQ(t.count(), 32);
 
         // Delete odd keys first, verify all even keys remain intact.
-        for (i64 i = 1; i < 32; i += 2) {
-            const i64 id = round * 32 + i;
-            const int n = ::snprintf(buf, sizeof(buf), "k:%" PRId64, id);
+        for (range_int<0, 17> half; half < 16;) {
+            range_int<0, 16> half_index;
+            REQUIRE(half_index.try_set(half.value()));
+            const auto id =
+                round_index.scaled_by<32>() + half_index.scaled_by<2>() + range_constant<1>();
+            const int n = ::snprintf(buf, sizeof(buf), "k:%" PRId64, id.value());
+            REQUIRE(n > 0);
+            REQUIRE(range_int{n} < range_constant<sizeof(buf)>().value());
             REQUIRE(t.del_str(buf, n));
+            REQUIRE(half.try_set((half + range_constant<1>()).value()));
         }
         CHECK_EQ(t.count(), 16);
-        for (i64 i = 0; i < 32; i += 2) {
-            const i64 id = round * 32 + i;
-            const int n = ::snprintf(buf, sizeof(buf), "k:%" PRId64, id);
+        for (range_int<0, 17> half; half < 16;) {
+            range_int<0, 16> half_index;
+            REQUIRE(half_index.try_set(half.value()));
+            const auto id = round_index.scaled_by<32>() + half_index.scaled_by<2>();
+            const int n = ::snprintf(buf, sizeof(buf), "k:%" PRId64, id.value());
+            REQUIRE(n > 0);
+            REQUIRE(range_int{n} < range_constant<sizeof(buf)>().value());
             i64 val = 0;
             REQUIRE(t.get_str(buf, n, &val));
-            CHECK_EQ(val, id * 3);
+            CHECK_EQ(val, id.scaled_by<3>().value());
+            REQUIRE(half.try_set((half + range_constant<1>()).value()));
         }
 
         // Delete remaining even keys; table must return to count == 0.
-        for (i64 i = 0; i < 32; i += 2) {
-            const i64 id = round * 32 + i;
-            const int n = ::snprintf(buf, sizeof(buf), "k:%" PRId64, id);
+        for (range_int<0, 17> half; half < 16;) {
+            range_int<0, 16> half_index;
+            REQUIRE(half_index.try_set(half.value()));
+            const auto id = round_index.scaled_by<32>() + half_index.scaled_by<2>();
+            const int n = ::snprintf(buf, sizeof(buf), "k:%" PRId64, id.value());
+            REQUIRE(n > 0);
+            REQUIRE(range_int{n} < range_constant<sizeof(buf)>().value());
             REQUIRE(t.del_str(buf, n));
+            REQUIRE(half.try_set((half + range_constant<1>()).value()));
         }
         CHECK_EQ(t.count(), 0);
+        REQUIRE(round.try_set((round + range_constant<1>()).value()));
     }
     t.destroy();
 }
