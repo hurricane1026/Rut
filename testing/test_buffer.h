@@ -1,10 +1,41 @@
 #pragma once
 
 #include "safecpp/checked_arithmetic.h"
+#include "safecpp/modular_int.h"
 #include "safecpp/range_int.h"
 #include "test.h"
 
 namespace rut::test {
+
+[[nodiscard]] inline uint8_t test_pattern_byte(uint32_t index,
+                                               uint32_t multiplier,
+                                               uint32_t increment = 0) {
+    using Bits = safecpp::ModularBits<uint32_t>;
+    const auto value = Bits{index} * Bits{multiplier} + Bits{increment};
+    return checked_test_integer<uint8_t>((value & Bits{UINT8_MAX}).bits());
+}
+
+template <typename Integer>
+[[nodiscard]] Integer checked_test_byte_distance(const void* end, const void* begin) {
+    if (!end || !begin) test_arithmetic_failure();
+    return checked_test_difference<Integer>(reinterpret_cast<uintptr_t>(end),
+                                            reinterpret_cast<uintptr_t>(begin));
+}
+
+template <typename Integer>
+void write_test_little_endian(Integer value, unsigned char (&bytes)[sizeof(Integer)]) {
+    for (unsigned char& byte : bytes) {
+        byte = checked_test_integer<unsigned char>(value & UINT8_MAX);
+        value = checked_test_integer<Integer>(value >> 8u);
+    }
+}
+
+template <typename Integer, typename Position>
+[[nodiscard]] Integer test_bit(Position position) {
+    safecpp::range_int<0, sizeof(Integer) * __CHAR_BIT__> shift;
+    if (!shift.try_set(position)) test_arithmetic_failure();
+    return safecpp::ModularBits<Integer>{1}.shift_left(shift).bits();
+}
 
 template <typename Byte, size_t Capacity, typename Count>
 Byte& append_test_byte(Byte (&buffer)[Capacity], Count& used) {

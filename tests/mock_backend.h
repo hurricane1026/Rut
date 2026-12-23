@@ -1,6 +1,8 @@
 #pragma once
 
 #include "core/expected.h"
+#include "rut/common/checked_arithmetic.h"
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/error.h"
 #include "rut/runtime/io_event.h"
@@ -53,18 +55,12 @@ struct MockBackend {
         return {};
     }
 
-    void add_accept() {
-        if (op_count < kMaxOps) {
-            ops[op_count++] = {MockOp::Accept, -1, 0, nullptr, 0};
-        }
-    }
+    void add_accept() { record_op({MockOp::Accept, -1, 0, nullptr, 0}); }
 
     void cancel_accept() {}
 
     bool add_recv(i32 fd, u32 conn_id) {
-        if (op_count < kMaxOps) {
-            ops[op_count++] = {MockOp::Recv, fd, conn_id, nullptr, 0};
-        }
+        record_op({MockOp::Recv, fd, conn_id, nullptr, 0});
         return true;
     }
 
@@ -81,31 +77,23 @@ struct MockBackend {
 
     bool add_send(i32 fd, u32 conn_id, const u8* buf, u32 len) {
         if (fail_send) return false;
-        if (op_count < kMaxOps) {
-            ops[op_count++] = {MockOp::Send, fd, conn_id, buf, len};
-        }
+        record_op({MockOp::Send, fd, conn_id, buf, len});
         return true;
     }
 
     bool add_connect(
         i32 fd, u32 conn_id, const void* /*addr*/, u32 /*len*/, u32 /*upstream_episode*/ = 1) {
         if (fail_connect) return false;
-        if (op_count < kMaxOps) {
-            ops[op_count++] = {MockOp::Connect, fd, conn_id, nullptr, 0};
-        }
+        record_op({MockOp::Connect, fd, conn_id, nullptr, 0});
         return true;
     }
 
     void pause_recv(u32 conn_id, bool /*preserve_send_interest*/ = false) {
-        if (op_count < kMaxOps) {
-            ops[op_count++] = {MockOp::PauseRecv, -1, conn_id, nullptr, 0};
-        }
+        record_op({MockOp::PauseRecv, -1, conn_id, nullptr, 0});
     }
 
     void pause_upstream_recv(u32 conn_id, u32 /*upstream_episode*/ = 1) {
-        if (op_count < kMaxOps) {
-            ops[op_count++] = {MockOp::PauseUpstreamRecv, -1, conn_id, nullptr, 0};
-        }
+        record_op({MockOp::PauseUpstreamRecv, -1, conn_id, nullptr, 0});
     }
 
     u32 cancel(i32 fd,
@@ -115,9 +103,7 @@ struct MockBackend {
                bool /*upstream_recv_armed*/ = false,
                bool /*upstream_send_armed*/ = false,
                bool /*has_upstream*/ = false) {
-        if (op_count < kMaxOps) {
-            ops[op_count++] = {MockOp::Cancel, fd, conn_id, nullptr, 0};
-        }
+        record_op({MockOp::Cancel, fd, conn_id, nullptr, 0});
         return 0;  // sync backend: no cancel CQEs to track
     }
 
@@ -127,43 +113,63 @@ struct MockBackend {
 
     // Inject a completion event. Will be returned by next wait().
     void inject(IoEvent ev) {
-        if (pending_count < kMaxEvents) {
-            pending[pending_count++] = ev;
-        }
+        range_int<0, kMaxEvents> index;
+        if (!index.try_set(pending_count)) return;
+        index.at(pending) = ev;
+        if (!try_add_to(&pending_count, 1u)) RUT_TRAP("mock event count overflow");
     }
 
     // Return injected events, then clear.
     // conns/max_conns match backend concept but unused in mock (no real recv).
     u32 wait(IoEvent* events, u32 max, Connection* /*conns*/ = nullptr, u32 /*max_conns*/ = 0) {
+        if (pending_count > kMaxEvents) RUT_TRAP("invalid mock event count");
         u32 n = pending_count < max ? pending_count : max;
         for (u32 i = 0; i < n; i++) {
             events[i] = {};
             events[i] = pending[i];
         }
-        // Shift remaining
-        for (u32 i = n; i < pending_count; i++) pending[i - n] = pending[i];
-        pending_count -= n;
+        // Shift remaining.
+        if (!try_subtract_from(&pending_count, n)) RUT_TRAP("mock event count underflow");
+        if (pending_count != 0) {
+            size_t bytes = 0;
+            if (mul_overflow(pending_count, sizeof(IoEvent), &bytes))
+                RUT_TRAP("mock event byte count overflow");
+            __builtin_memmove(pending, pending + n, bytes);
+        }
         return n;
     }
 
     // Find last op of given type.
     const MockOp* last_op(MockOp::Type type) const {
-        for (i32 i = static_cast<i32>(op_count) - 1; i >= 0; i--) {
-            if (ops[i].type == type) return &ops[i];
+        range_int<0, kMaxOps + 1> next;
+        if (!next.try_set(op_count)) RUT_TRAP("invalid mock operation count");
+        while (next.try_decrement()) {
+            const auto index = next.index();
+            if (ops[index].type == type) return &ops[index];
         }
         return nullptr;
     }
 
     // Count ops of given type.
     u32 count_ops(MockOp::Type type) const {
+        if (op_count > kMaxOps) RUT_TRAP("invalid mock operation count");
         u32 n = 0;
         for (u32 i = 0; i < op_count; i++) {
-            if (ops[i].type == type) n++;
+            if (ops[i].type == type && !try_add_to(&n, 1u))
+                RUT_TRAP("mock matching operation count overflow");
         }
         return n;
     }
 
     void clear_ops() { op_count = 0; }
+
+private:
+    void record_op(MockOp op) {
+        range_int<0, kMaxOps> index;
+        if (!index.try_set(op_count)) return;
+        index.at(ops) = op;
+        if (!try_add_to(&op_count, 1u)) RUT_TRAP("mock operation count overflow");
+    }
 };
 
 }  // namespace rut

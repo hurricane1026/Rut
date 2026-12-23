@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rut/common/checked_arithmetic.h"
+#include "rut/runtime/hpack.h"
 #include "rut/runtime/http2_frame.h"
 #include "test_buffer.h"
 
@@ -37,6 +38,18 @@ void append_test_http2_settings(u8 (&buffer)[Capacity],
     u8 encoded[kFrameHeaderSize + 255u * 6u];
     const auto length = write_settings_frame(encoded, settings);
     append_test_bytes(buffer, used, encoded, length.to_u64());
+}
+
+template <size_t Capacity>
+void append_test_hpack_header(u8 (&buffer)[Capacity], u32& used, const hpack::Header& header) {
+    // Literal encoding can use one name index and two string length prefixes.
+    constexpr size_t kMaxPrefixBytes = 3u * 6u;
+    size_t end = used;
+    if (!try_add_to(&end, header.name.len.value()) || !try_add_to(&end, header.value.len.value()) ||
+        !try_add_to(&end, kMaxPrefixBytes) || end > Capacity)
+        test_arithmetic_failure();
+    const i64 length = hpack::encode_header(buffer + used, header.name, header.value);
+    if (length <= 0 || !try_add_to(&used, length) || used > end) test_arithmetic_failure();
 }
 
 inline u16 http2_test_status(Str field) {

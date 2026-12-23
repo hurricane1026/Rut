@@ -159,12 +159,12 @@ template <typename Integer, typename Left, typename Right>
 }
 
 template <typename Counter, typename Increment = int>
-inline void add_test_count(Counter& counter, Increment increment = 1) {
+constexpr void add_test_count(Counter& counter, Increment increment = 1) {
     if (!safecpp::try_add_to(&counter, increment)) test_arithmetic_failure();
 }
 
 template <typename Counter, typename Decrement = int>
-inline void subtract_test_count(Counter& counter, Decrement decrement = 1) {
+constexpr void subtract_test_count(Counter& counter, Decrement decrement = 1) {
     if (!safecpp::try_subtract_from(&counter, decrement)) test_arithmetic_failure();
 }
 
