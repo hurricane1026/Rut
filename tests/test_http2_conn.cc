@@ -6320,6 +6320,190 @@ TEST(h2_parser_security,
     }
 }
 
+TEST(h2_parser_security, empty_data_streak_resets_on_productive_headers_and_trailers) {
+    const u8 post_hdrs[] = {0x83, 0x84, 0x86};  // POST / https
+    const u8 get_hdrs[] = {0x82, 0x84, 0x86};   // GET / https
+    // HPACK literal without indexing: x-trailer: ok (14 bytes).
+    const u8 trailer_hdrs[] = {
+        0x00, 0x09, 'x', '-', 't', 'r', 'a', 'i', 'l', 'e', 'r', 0x02, 'o', 'k'};
+
+    // 1. 48 valid requests on one connection, each sending HEADERS (no END_STREAM) +
+    // an empty non-final DATA frame + trailing HEADERS(END_STREAM) (alternating single-frame
+    // HEADERS and fragmented HEADERS + CONTINUATION), must all succeed without ENHANCE_YOUR_CALM.
+    {
+        Http2Conn c;
+        Capture cap;
+        setup(c, cap);
+        c.on_trailers = on_headers;
+        u8 init_wire[64];
+        const i64 init_len = with_preface(init_wire, nullptr, 0);
+        u8 out[512];
+        i64 out_len = 0;
+        REQUIRE_FALSE(c.process(init_wire, init_len, out, sizeof(out), &out_len, &cap).close);
+
+        constexpr auto kRequests = checked_index_range<48>::constant<48>();
+        for (const auto i : kRequests) {
+            const auto sid = (i.scaled_by<2>() + range_constant<1>()).to<Http2WireStreamId>();
+            u8 hdr_frame[32];
+            const i64 hlen = put_frame(hdr_frame,
+                                       Http2FrameType::Headers,
+                                       http2_flag::kEndHeaders,
+                                       sid,
+                                       post_hdrs,
+                                       sizeof(post_hdrs));
+            out_len = 0;
+            CHECK_FALSE(c.process(hdr_frame, hlen, out, sizeof(out), &out_len, &cap).close);
+            CHECK_EQ(c.empty_data_frames, 0);
+
+            u8 empty_data[16];
+            const i64 dlen = put_frame(empty_data, Http2FrameType::Data, 0, sid, nullptr, 0);
+            out_len = 0;
+            CHECK_FALSE(c.process(empty_data, dlen, out, sizeof(out), &out_len, &cap).close);
+            CHECK_EQ(c.empty_data_frames, 1);
+
+            if ((i.value() & 1) == 0) {
+                u8 trl_frame[64];
+                const i64 tlen = put_frame(trl_frame,
+                                           Http2FrameType::Headers,
+                                           http2_flag::kEndHeaders | http2_flag::kEndStream,
+                                           sid,
+                                           trailer_hdrs,
+                                           sizeof(trailer_hdrs));
+                out_len = 0;
+                CHECK_FALSE(c.process(trl_frame, tlen, out, sizeof(out), &out_len, &cap).close);
+            } else {
+                u8 trl_pair[64];
+                const i64 part1 = put_frame(trl_pair,
+                                            Http2FrameType::Headers,
+                                            http2_flag::kEndStream,
+                                            sid,
+                                            trailer_hdrs,
+                                            4);
+                range_int<0, 64> off1;
+                REQUIRE(off1.try_set(part1));
+                const i64 part2 = put_frame(trl_pair + off1.index(),
+                                            Http2FrameType::Continuation,
+                                            http2_flag::kEndHeaders,
+                                            sid,
+                                            trailer_hdrs + 4,
+                                            10);
+                range_int<0, 64> sz2;
+                REQUIRE(sz2.try_set(part2));
+                const auto total_len = off1 + sz2;
+                out_len = 0;
+                CHECK_FALSE(
+                    c.process(trl_pair, total_len.value(), out, sizeof(out), &out_len, &cap).close);
+            }
+            CHECK_EQ(c.empty_data_frames, 0);
+        }
+        CHECK_EQ(cap.headers_calls, 96u);
+        CHECK_EQ(cap.data_calls, 48u);
+        CHECK_EQ(cap.reset_calls, 0u);
+    }
+
+    // 2. Productive HEADERS resets empty_data_frames, while 33 consecutive empty non-final
+    // DATA frames with no intervening productive headers/trailers/bytes/END_STREAM still trip
+    // GOAWAY(ENHANCE_YOUR_CALM) — even if a malformed (non-END_STREAM) trailer is attempted.
+    {
+        Http2Conn c;
+        Capture cap;
+        setup(c, cap);
+        u8 req1[32];
+        const i64 r1len = put_frame(req1,
+                                    Http2FrameType::Headers,
+                                    http2_flag::kEndHeaders,
+                                    1,
+                                    post_hdrs,
+                                    sizeof(post_hdrs));
+        u8 wire[128];
+        const i64 wlen = with_preface(wire, req1, h2_sec_frame_len(r1len));
+        u8 out[512];
+        i64 out_len = 0;
+        REQUIRE_FALSE(c.process(wire, wlen, out, sizeof(out), &out_len, &cap).close);
+
+        u8 empty_data[16];
+        const i64 elen = put_frame(empty_data, Http2FrameType::Data, 0, 1, nullptr, 0);
+        constexpr auto kEmptyLimit = checked_index_range<
+            Http2Conn::kMaxConsecutiveEmptyData>::constant<Http2Conn::kMaxConsecutiveEmptyData>();
+        for ([[maybe_unused]] const auto i : kEmptyLimit) {
+            out_len = 0;
+            CHECK_FALSE(c.process(empty_data, elen, out, sizeof(out), &out_len, &cap).close);
+        }
+        CHECK_EQ(c.empty_data_frames, Http2Conn::kMaxConsecutiveEmptyData);
+
+        // Productive HEADERS on a new stream resets the streak.
+        u8 req3[32];
+        const i64 r3len = put_frame(req3,
+                                    Http2FrameType::Headers,
+                                    http2_flag::kEndHeaders,
+                                    3,
+                                    post_hdrs,
+                                    sizeof(post_hdrs));
+        out_len = 0;
+        CHECK_FALSE(c.process(req3, r3len, out, sizeof(out), &out_len, &cap).close);
+        CHECK_EQ(c.empty_data_frames, 0);
+
+        // Accumulate 32 consecutive empty non-final DATA frames again.
+        for ([[maybe_unused]] const auto i : kEmptyLimit) {
+            out_len = 0;
+            CHECK_FALSE(c.process(empty_data, elen, out, sizeof(out), &out_len, &cap).close);
+        }
+        CHECK_EQ(c.empty_data_frames, Http2Conn::kMaxConsecutiveEmptyData);
+
+        // A rejected malformed trailer (missing END_STREAM) must NOT reset empty_data_frames.
+        u8 bad_trl[64];
+        const i64 btlen = put_frame(bad_trl,
+                                    Http2FrameType::Headers,
+                                    http2_flag::kEndHeaders,
+                                    3,
+                                    trailer_hdrs,
+                                    sizeof(trailer_hdrs));
+        out_len = 0;
+        CHECK_FALSE(c.process(bad_trl, btlen, out, sizeof(out), &out_len, &cap).close);
+        CHECK_EQ(cap.reset_calls, 1u);
+        CHECK_EQ(c.empty_data_frames, Http2Conn::kMaxConsecutiveEmptyData);
+
+        // 33rd consecutive empty non-final DATA frame trips GOAWAY(ENHANCE_YOUR_CALM).
+        out_len = 0;
+        const auto res = c.process(empty_data, elen, out, sizeof(out), &out_len, &cap);
+        CHECK(res.close);
+        Http2Error goaway_err = Http2Error::NoError;
+        REQUIRE(h2_sec_find_goaway_error(out, out_len, &goaway_err));
+        CHECK_EQ(goaway_err, Http2Error::EnhanceYourCalm);
+    }
+
+    // 3. Pure 33 consecutive empty non-final DATA frames on a fresh connection (no intervening
+    // productive headers/trailers/bytes/END_STREAM) trip GOAWAY(ENHANCE_YOUR_CALM).
+    {
+        Http2Conn c;
+        Capture cap;
+        setup(c, cap);
+        u8 req1[32];
+        const i64 r1len = put_frame(
+            req1, Http2FrameType::Headers, http2_flag::kEndHeaders, 1, get_hdrs, sizeof(get_hdrs));
+        u8 wire[128];
+        const i64 wlen = with_preface(wire, req1, h2_sec_frame_len(r1len));
+        u8 out[256];
+        i64 out_len = 0;
+        REQUIRE_FALSE(c.process(wire, wlen, out, sizeof(out), &out_len, &cap).close);
+
+        u8 empty_data[16];
+        const i64 elen = put_frame(empty_data, Http2FrameType::Data, 0, 1, nullptr, 0);
+        constexpr auto kEmptyLimit = checked_index_range<
+            Http2Conn::kMaxConsecutiveEmptyData>::constant<Http2Conn::kMaxConsecutiveEmptyData>();
+        for ([[maybe_unused]] const auto i : kEmptyLimit) {
+            out_len = 0;
+            CHECK_FALSE(c.process(empty_data, elen, out, sizeof(out), &out_len, &cap).close);
+        }
+        out_len = 0;
+        const auto res = c.process(empty_data, elen, out, sizeof(out), &out_len, &cap);
+        CHECK(res.close);
+        Http2Error goaway_err = Http2Error::NoError;
+        REQUIRE(h2_sec_find_goaway_error(out, out_len, &goaway_err));
+        CHECK_EQ(goaway_err, Http2Error::EnhanceYourCalm);
+    }
+}
+
 TEST(h2_parser_security, h2_to_h1_downgrade_seam_and_hop_by_hop_smuggling) {
     ParsedRequest req;
 

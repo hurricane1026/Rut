@@ -964,7 +964,6 @@ struct OutWriter {
     c.cont_discard = false;
     c.cont_refuse = false;
     c.cont_frame_count = 0;
-    c.non_productive_frames = 0;
     if (refuse) {
         if (Http2Stream* s = c.find_stream(stream_id)) s->state = Http2StreamState::Closed;
         if (!w.emit<kShortControlFrame>(write_rst_stream, stream_id, Http2Error::RefusedStream))
@@ -1004,6 +1003,8 @@ struct OutWriter {
             if (auto* stream = c.find_stream(stream_id)) stream->got_headers = false;
         }
     }
+    c.empty_data_frames = 0;
+    c.non_productive_frames = 0;
     if (c.on_headers) c.on_headers(cb_ctx, c, stream_id, hs, headers.size().value(), end_stream);
     return Http2Error::NoError;
 }
@@ -1043,9 +1044,11 @@ struct OutWriter {
     Http2Stream* stream = c.find_stream(stream_id);
     if (has_pseudo && !*has_pseudo && end_stream && stream &&
         (stream->state == Http2StreamState::Open ||
-         stream->state == Http2StreamState::HalfClosedLocal) &&
-        c.on_trailers)
-        c.on_trailers(cb_ctx, c, stream_id, hs, headers.size().value(), true);
+         stream->state == Http2StreamState::HalfClosedLocal)) {
+        c.empty_data_frames = 0;
+        c.non_productive_frames = 0;
+        if (c.on_trailers) c.on_trailers(cb_ctx, c, stream_id, hs, headers.size().value(), true);
+    }
     c.hdr_block_len = 0;
     c.cont_stream = 0;
     c.cont_discard = false;
