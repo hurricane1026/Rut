@@ -1482,7 +1482,7 @@ private:
         }
         if (closed_ || (records_.size() > 0 && records_.back().stage == terminal) ||
             (record.stage != terminal &&
-             !is_prefix(static_cast<Stage>(record.stage),
+             !is_prefix(Stage{record.stage},
                         rut::test::checked_test_sum<size_t>(records_.size(), 1u))) ||
             (record.stage == terminal &&
              !((records_.size() == 1 && records_[0].stage == first &&
@@ -55858,10 +55858,10 @@ static bool run_pinned_retained_header_whitespace_oracle(
         error = std::string(kDiagnostic) + " comparator fixture construction failed";
         return false;
     }
-    legacy.erase(legacy.begin() + static_cast<ptrdiff_t>(suffix_offset),
+    legacy.erase(legacy.begin() + rut::test::checked_test_integer<ptrdiff_t>(suffix_offset),
                  legacy.begin() +
                      rut::test::checked_test_sum<ptrdiff_t>(suffix_offset, expected_suffix.size()));
-    legacy.insert(legacy.begin() + static_cast<ptrdiff_t>(suffix_offset),
+    legacy.insert(legacy.begin() + rut::test::checked_test_integer<ptrdiff_t>(suffix_offset),
                   legacy_suffix.begin(),
                   legacy_suffix.end());
     std::vector<char> htab_corruption = expected_upstream;
@@ -57863,10 +57863,10 @@ static bool run_converter_request_length_rut_side(
         if (suffix_offset == std::string::npos) {
             retained_comparator_ok = false;
         } else {
-            legacy.erase(legacy.begin() + static_cast<ptrdiff_t>(suffix_offset),
+            legacy.erase(legacy.begin() + rut::test::checked_test_integer<ptrdiff_t>(suffix_offset),
                          legacy.begin() + rut::test::checked_test_sum<ptrdiff_t>(
                                               suffix_offset, expected_suffix.size()));
-            legacy.insert(legacy.begin() + static_cast<ptrdiff_t>(suffix_offset),
+            legacy.insert(legacy.begin() + rut::test::checked_test_integer<ptrdiff_t>(suffix_offset),
                           legacy_suffix.begin(),
                           legacy_suffix.end());
             std::vector<char> htab_corruption = expected_wire;
@@ -66845,7 +66845,7 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_di
               << elapsed_seconds(downstream_eof_ns[1], origin_sent_ns[1]) << "/"
               << elapsed_seconds(origins[1].response_peer_closed_ns.load(std::memory_order_acquire),
                                  origin_sent_ns[1])
-              << " request-first-delta=" << static_cast<double>(first_delta) / 1e9 << "\n";
+              << " request-first-delta=" << first_delta / 1e9 << "\n";
     return true;
 }
 
@@ -67412,7 +67412,7 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_st
               << elapsed_seconds(downstream_eof_ns[1], origin_sent_ns[1]) << "/"
               << elapsed_seconds(origins[1].response_peer_closed_ns.load(std::memory_order_acquire),
                                  origin_sent_ns[1])
-              << " W1-first-delta=" << static_cast<double>(first_delta) / 1e9 << "\n";
+              << " W1-first-delta=" << first_delta / 1e9 << "\n";
     return true;
 }
 
@@ -75812,7 +75812,7 @@ static bool run_converter_default_buffering_304_content_length_metadata_differen
               << elapsed_seconds(peer_close_ns[0], request_sent_ns[0])
               << " RUT=" << static_cast<double>(first_elapsed[1]) / 1e9 << "/"
               << elapsed_seconds(peer_close_ns[1], request_sent_ns[1])
-              << " first-delta=" << static_cast<double>(first_delta) / 1e9 << "\n";
+              << " first-delta=" << first_delta / 1e9 << "\n";
     return true;
 }
 
@@ -76382,7 +76382,7 @@ static bool run_converter_default_buffering_206_range_completion_differential(
               << " RUT=" << static_cast<double>(first_elapsed[1]) / 1e9 << "/"
               << static_cast<double>(full_elapsed[1]) / 1e9 << "/"
               << elapsed_seconds(peer_close_ns[1], request_sent_ns[1])
-              << " first-delta=" << static_cast<double>(first_delta) / 1e9 << "\n";
+              << " first-delta=" << first_delta / 1e9 << "\n";
     return true;
 }
 
@@ -77217,7 +77217,7 @@ static bool run_converter_default_buffering_206_range_delayed_completion_differe
               << static_cast<double>(first_elapsed[1]) / 1e9 << "/"
               << static_cast<double>(full_elapsed[1]) / 1e9 << "/"
               << elapsed_seconds(peer_close_ns[1], second_write_ns[1])
-              << " W2-first-delta=" << static_cast<double>(first_delta) / 1e9 << "\n";
+              << " W2-first-delta=" << first_delta / 1e9 << "\n";
     return true;
 }
 
@@ -78157,7 +78157,7 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
               << static_cast<double>(first_elapsed[1]) / 1e9 << "/"
               << static_cast<double>(full_elapsed[1]) / 1e9 << "/"
               << elapsed_seconds(peer_close_ns[1], third_write_ns[1])
-              << " W3-first-delta=" << static_cast<double>(first_delta) / 1e9 << "\n";
+              << " W3-first-delta=" << first_delta / 1e9 << "\n";
     return true;
 }
 
@@ -82169,7 +82169,7 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
                   << static_cast<double>(first_elapsed[1]) / 1e9 << "/"
                   << static_cast<double>(eof_elapsed[1]) / 1e9 << "/"
                   << static_cast<double>(peer_elapsed[1]) / 1e9
-                  << " W3-first-delta=" << static_cast<double>(first_delta) / 1e9 << "\n";
+                  << " W3-first-delta=" << first_delta / 1e9 << "\n";
         return true;
     }
 
@@ -82441,7 +82441,7 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
               << static_cast<double>(first_elapsed[1]) / 1e9 << "/"
               << static_cast<double>(full_elapsed[1]) / 1e9 << "/"
               << static_cast<double>(peer_elapsed[1]) / 1e9
-              << " W3-first-delta=" << static_cast<double>(first_delta) / 1e9 << "\n";
+              << " W3-first-delta=" << first_delta / 1e9 << "\n";
     return true;
 }
 
@@ -83047,7 +83047,7 @@ static bool run_converter_default_buffering_second_body_progress_refresh_differe
               << static_cast<double>(first_elapsed[1]) / 1e9 << "/"
               << static_cast<double>(eof_elapsed[1]) / 1e9 << "/"
               << static_cast<double>(peer_elapsed[1]) / 1e9
-              << " W2-first-delta=" << static_cast<double>(first_delta) / 1e9 << "\n";
+              << " W2-first-delta=" << first_delta / 1e9 << "\n";
     return true;
 }
 
