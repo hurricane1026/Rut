@@ -67,7 +67,7 @@ struct WsCloseObservation {
 };
 WsCloseObservation ws_close_observation;
 void ws_observe_close(void*, Connection& c) {
-    ++ws_close_observation.calls;
+    test::add_test_count(ws_close_observation.calls);
     ws_close_observation.clean = c.ws_close_handshake_complete;
     ws_close_observation.client_received = c.ws_close_client_received;
     ws_close_observation.upstream_received = c.ws_close_upstream_received;
@@ -142,7 +142,7 @@ struct WsClosingFixture {
 
 u32 ws_yield_handler_calls = 0;
 u64 ws_yield_handler(void*, jit::HandlerCtx*, const u8*, u32, void*) {
-    ws_yield_handler_calls++;
+    test::add_test_count(ws_yield_handler_calls);
     return jit::HandlerResult::make_status(204).pack();
 }
 }  // namespace
@@ -155,19 +155,19 @@ struct LifecycleObservation {
 } lifecycle_observation;
 WsFrameAction observe_session_open(void* value, WsOpcode, const u8*, u64, bool) {
     auto& conn = *static_cast<Connection*>(value);
-    ++lifecycle_observation.opened;
+    test::add_test_count(lifecycle_observation.opened);
     lifecycle_observation.before_message = conn.is_ws_terminate && conn.ws_c2u_msg.data() &&
                                            conn.ws_u2c_out.data() && conn.is_ws_tunnel &&
                                            lifecycle_observation.messages == 0;
     return WsFrameAction::Drop;
 }
 WsFrameAction observe_session_message(void*, WsOpcode, const u8*, u64, bool) {
-    ++lifecycle_observation.messages;
+    test::add_test_count(lifecycle_observation.messages);
     return WsFrameAction::Drop;
 }
 WsFrameAction observe_session_close(void* value, WsOpcode, const u8*, u64, bool) {
     auto& conn = *static_cast<Connection*>(value);
-    ++lifecycle_observation.closed;
+    test::add_test_count(lifecycle_observation.closed);
     lifecycle_observation.before_cleanup =
         conn.fd == 42 && conn.ws_c2u_msg.data() && conn.ws_session_close_notified;
     lifecycle_observation.code = conn.ws_session_close_context().client.code;
@@ -302,7 +302,7 @@ TEST(websocket, deferred_peer_close_reply_survives_inspector_reset) {
         CHECK(header.opcode == WsOpcode::Close);
         REQUIRE_EQ(header.payload_len, 7u);
         u8 body[7];
-        for (u32 j = 0; j < sizeof(body); ++j) body[j] = reply[header.header_len + j];
+        memcpy(body, reply + header.header_len, sizeof(body));
         if (header.masked) ws_unmask(body, sizeof(body), header.mask_key);
         CHECK_EQ(body[0], 3u);
         CHECK_EQ(body[1], 241u);
@@ -661,9 +661,10 @@ TEST(websocket, async_deadline_retains_output_until_target_and_cancel_retire) {
                 CHECK_EQ(conn->ws_upstream_codec.get() != nullptr, with_codecs);
                 u8* const kOutput = conn->ws_c2u_out.data();
                 REQUIRE(kOutput != nullptr);
-                const u32 kLength = limit + kWsMaxHeaderSize;
+                const u32 kLength = test::checked_test_sum<u32>(limit, kWsMaxHeaderSize);
+                const u32 last = test::checked_test_difference<u32>(kLength, 1u);
                 kOutput[0] = 0x5a;
-                kOutput[kLength - 1] = 0xa5;
+                kOutput[last] = 0xa5;
                 CHECK_EQ(loop->pool.is_bulk(kOutput), limit > kWsTerminateMessageCapacity);
                 REQUIRE(loop->submit_send(*conn, kOutput, kLength));
                 CHECK_EQ(conn->pending_ops, 1u);
@@ -683,7 +684,9 @@ TEST(websocket, async_deadline_retains_output_until_target_and_cancel_retire) {
                 CHECK(conn->ws_downstream_codec.get() == nullptr);
                 CHECK(conn->ws_upstream_codec.get() == nullptr);
                 CHECK_EQ(loop->pool.bulk_available(),
-                         limit > kWsTerminateMessageCapacity ? kBulkBefore - 2u : kBulkBefore);
+                         limit > kWsTerminateMessageCapacity
+                             ? test::checked_test_difference<u32>(kBulkBefore, 2u)
+                             : kBulkBefore);
                 auto target = make_ev(kConnId, IoEventType::Send, 0);
                 REQUIRE(range_int{kLength}.to(&target.result));
                 auto cancel = make_ev(kConnId, IoEventType::Send, -ECANCELED);
@@ -695,7 +698,7 @@ TEST(websocket, async_deadline_retains_output_until_target_and_cancel_retire) {
                 CHECK_EQ(conn->ws_c2u_out.data(), kOutput);
                 CHECK_EQ(loop->active_count(), 1u);
                 CHECK_EQ(kOutput[0], 0x5au);
-                CHECK_EQ(kOutput[kLength - 1], 0xa5u);
+                CHECK_EQ(kOutput[last], 0xa5u);
                 loop->dispatch(cancel_first ? target : cancel);
                 CHECK_EQ(loop->active_count(), 0u);
                 CHECK_EQ(conn->ws_c2u_out.data(), nullptr);
@@ -786,7 +789,7 @@ TEST(legacy_loop, shutdown_deadline_bounds_repeated_throttle_fallback_wakes) {
     conn->is_ws_tunnel = true;
     conn->throttle_paused = true;
     conn->throttle_down_bps = 1;
-    conn->throttle_tat_ns = monotonic_ns() + 60'000'000'000ull;
+    conn->throttle_tat_ns = test::checked_test_sum<u64>(monotonic_ns(), 60'000'000'000ull);
     loop->timer.add(conn, 1);  // Existing coarse fallback wake must be retained.
     ws_arm_shutdown_deadline(loop, *conn);
     REQUIRE(conn->ws_shutdown_deadline_armed);
@@ -817,7 +820,7 @@ TEST(legacy_loop, recovered_throttle_send_keeps_original_shutdown_deadline) {
     conn->throttle_paused = true;
     conn->throttle_down_bps = 1;
     conn->throttle_pending_len = 1;
-    conn->throttle_tat_ns = monotonic_ns() + 60'000'000'000ull;
+    conn->throttle_tat_ns = test::checked_test_sum<u64>(monotonic_ns(), 60'000'000'000ull);
     REQUIRE(loop->alloc_upstream_buf(*conn));
     const u8 kPayload = 'x';
     REQUIRE_EQ(conn->upstream_recv_buf.write(&kPayload, 1), 1u);
@@ -882,7 +885,7 @@ TEST(websocket, precise_throttle_timer_preserves_wheel_shutdown_deadline) {
     conn->throttle_paused = true;
     conn->throttle_down_bps = 1;
     conn->throttle_pending_len = 1;
-    conn->throttle_tat_ns = monotonic_ns() + 60'000'000'000ull;
+    conn->throttle_tat_ns = test::checked_test_sum<u64>(monotonic_ns(), 60'000'000'000ull);
     REQUIRE(loop->alloc_upstream_buf(*conn));
     const u8 kPayload = 'x';
     REQUIRE_EQ(conn->upstream_recv_buf.write(&kPayload, 1), 1u);
@@ -1046,7 +1049,7 @@ TEST(websocket, iouring_deadline_reuses_precise_throttle_owner_until_cancel_reti
     conn->is_ws_tunnel = true;
     conn->throttle_paused = true;
     conn->throttle_down_bps = 1;
-    conn->throttle_tat_ns = monotonic_ns() + 60'000'000'000ull;
+    conn->throttle_tat_ns = test::checked_test_sum<u64>(monotonic_ns(), 60'000'000'000ull);
     REQUIRE(loop->arm_throttle_timer(*conn, 60'000'000'000ull));
     CHECK_EQ(conn->yield_timespec.tv_sec, 60);
     CHECK_EQ(conn->yield_timespec.tv_nsec, 0);
@@ -1063,15 +1066,17 @@ TEST(websocket, iouring_deadline_reuses_precise_throttle_owner_until_cancel_reti
     const u32 kConnId = conn->id;
     loop->dispatch(make_ev(0, IoEventType::Timeout, kWsShutdownDrainTimeoutSeconds + 1));
     CHECK_EQ(conn->fd, -1);
-    CHECK_EQ(conn->pending_ops, kOwnerCount + 1);  // Original timer plus close-path cancel.
-    const u64 kRetireByNs = monotonic_ns() + 1'000'000'000ull;
+    CHECK_EQ(
+        conn->pending_ops,
+        test::checked_test_sum<u32>(kOwnerCount, 1u));  // Original timer plus close-path cancel.
+    const u64 kRetireByNs = test::checked_test_sum<u64>(monotonic_ns(), 1'000'000'000ull);
     IoEvent events[8]{};
     u32 retired_handlers = 0;
     while (conn->pending_ops > 0 && monotonic_ns() < kRetireByNs) {
         const u32 kCount = loop->backend.wait(
             events, 8, loop->conns, loop->slots_initialized, /*wait_for_event=*/false);
         for (u32 i = 0; i < kCount; i++) {
-            if (events[i].type == IoEventType::HandlerTimer) retired_handlers++;
+            if (events[i].type == IoEventType::HandlerTimer) test::add_test_count(retired_handlers);
             loop->dispatch(events[i]);
         }
     }

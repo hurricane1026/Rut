@@ -16,9 +16,12 @@ TEST(collected_values, nested_views_are_owned_before_guarded_input_is_released) 
         bool present;
         Inner inner;
     };
-    const auto page = static_cast<u32>(sysconf(_SC_PAGESIZE));
+    const i64 page_size = sysconf(_SC_PAGESIZE);
+    REQUIRE_GT(page_size, 0);
+    const size_t page = test::checked_test_integer<size_t>(page_size);
+    const size_t length = test::checked_test_product<size_t>(page, 2u);
     auto* memory = static_cast<char*>(
-        mmap(nullptr, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+        mmap(nullptr, length, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     REQUIRE(memory != MAP_FAILED);
     REQUIRE_EQ(mprotect(memory + page, page, PROT_NONE), 0);
     char* text = memory + page - 3;
@@ -45,7 +48,7 @@ TEST(collected_values, nested_views_are_owned_before_guarded_input_is_released) 
     CHECK(values->get(2147483647, sizeof(record)) == nullptr);
     arena.destroy();
     pool.destroy();
-    CHECK_EQ(munmap(memory, page * 2), 0);
+    CHECK_EQ(munmap(memory, length), 0);
 }
 
 TEST(collected_values, signed_dimensions_and_offsets_are_checked) {
@@ -124,9 +127,12 @@ TEST(collected_values, exhausted_pool_never_exposes_a_partly_copied_record) {
 }
 
 TEST(bytes_concat, guarded_binary_views_are_copied_and_limits_fail_closed) {
-    const auto page = static_cast<u32>(sysconf(_SC_PAGESIZE));
+    const i64 page_size = sysconf(_SC_PAGESIZE);
+    REQUIRE_GT(page_size, 0);
+    const size_t page = test::checked_test_integer<size_t>(page_size);
+    const size_t length = test::checked_test_product<size_t>(page, 2u);
     auto* memory = static_cast<char*>(
-        mmap(nullptr, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+        mmap(nullptr, length, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     REQUIRE(memory != MAP_FAILED);
     REQUIRE_EQ(mprotect(memory + page, page, PROT_NONE), 0);
     char* tail = memory + page - 2;
@@ -163,7 +169,7 @@ TEST(bytes_concat, guarded_binary_views_are_copied_and_limits_fail_closed) {
     CHECK(concat_bytes(&arena, {maximum, sizeof(maximum)}, {"x", 1}, 8192) == nullptr);
     arena.destroy();
     pool.destroy();
-    CHECK_EQ(munmap(memory, page * 2), 0);
+    CHECK_EQ(munmap(memory, length), 0);
 
     SlicePool budget_pool;
     REQUIRE(budget_pool.init(32));

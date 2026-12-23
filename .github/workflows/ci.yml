@@ -480,6 +480,11 @@ jobs:
             --strict-arithmetic-proofs-in tests/test_fixture_privileged_broker.cc \
             --strict-arithmetic-proofs-in tests/test_fixture_worker_protocol.cc \
             --strict-arithmetic-proofs-in tests/test_frontend.cc \
+            --strict-arithmetic-proofs-in tests/test_collected_values.cc \
+            --strict-arithmetic-proofs-in tests/test_dns.cc \
+            --strict-arithmetic-proofs-in tests/test_hpack_diff.cc \
+            --strict-arithmetic-proofs-in tests/test_nginx_parser.cc \
+            --strict-arithmetic-proofs-in tests/test_ws_shutdown_deadline.cc \
             --strict-arithmetic-proofs-in tests/test_grpc_proxy.cc \
             --strict-arithmetic-proofs-in tests/test_health_probes.cc \
             --strict-arithmetic-proofs-in tests/test_http2_conn.cc \

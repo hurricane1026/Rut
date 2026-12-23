@@ -9,7 +9,7 @@
 // state must stay in sync across requests) and a randomized fuzz.
 
 #include "rut/runtime/hpack.h"
-#include "test.h"
+#include "test_buffer.h"
 
 extern "C" {
 #include <nghttp2/nghttp2.h>  // NGHTTP2_STATICLIB comes from the nghttp2_ref target
@@ -25,9 +25,7 @@ struct KV {
 };
 
 u32 slen(const char* s) {
-    u32 n = 0;
-    while (s[n]) n++;
-    return n;
+    return test::checked_test_integer<u32>(__builtin_strlen(s));
 }
 
 nghttp2_nv to_nv(const KV& kv) {
@@ -38,6 +36,38 @@ nghttp2_nv to_nv(const KV& kv) {
     nv.valuelen = slen(kv.value);
     nv.flags = NGHTTP2_NV_FLAG_NONE;
     return nv;
+}
+
+bool copy_decoded_field(const nghttp2_nv& field, char* arena, u32 capacity, u32& used, KV& out) {
+    u32 value_pos = 0;
+    u32 next = 0;
+    if (add_overflow(used, field.namelen, &value_pos) || !try_add_to(&value_pos, 1u) ||
+        add_overflow(value_pos, field.valuelen, &next) || !try_add_to(&next, 1u) || next > capacity)
+        return false;
+
+    char* name = arena + used;
+    char* value = arena + value_pos;
+    if (field.namelen != 0) __builtin_memcpy(name, field.name, field.namelen);
+    if (field.valuelen != 0) __builtin_memcpy(value, field.value, field.valuelen);
+    name[field.namelen] = '\0';
+    value[field.valuelen] = '\0';
+    out = {name, value};
+    used = next;
+    return true;
+}
+
+template <size_t Capacity, typename Encode>
+void append_hpack_header(u8 (&block)[Capacity], u32& used, const KV& field, Encode encode) {
+    const Str name{field.name, slen(field.name)};
+    const Str value{field.value, slen(field.value)};
+    // A literal can contain a name index plus two string length prefixes.
+    constexpr size_t kMaxPrefixBytes = 3u * 6u;
+    size_t end = used;
+    if (!try_add_to(&end, name.len.value()) || !try_add_to(&end, value.len.value()) ||
+        !try_add_to(&end, kMaxPrefixBytes) || end > Capacity)
+        test::test_arithmetic_failure();
+    const i64 length = encode(block + used, name, value);
+    if (length <= 0 || !try_add_to(&used, length) || used > end) test::test_arithmetic_failure();
 }
 
 // Decode a header block with nghttp2; copy emitted (name,value) into out.
@@ -54,39 +84,25 @@ i32 nghttp2_decode(const u8* block, u32 len, KV* out, char* arena, u32 arena_cap
         nghttp2_nv nv;
         int flags = 0;
         ssize_t rv = nghttp2_hd_inflate_hd2(inf, &nv, &flags, in, inlen, /*in_final=*/1);
-        if (rv < 0) goto done;
+        if (rv < 0 || !try_subtract_from(&inlen, rv)) goto done;
         in += rv;
-        inlen -= static_cast<size_t>(rv);
         if (flags & NGHTTP2_HD_INFLATE_EMIT) {
-            if (nout >= max_out) goto done;
-            if (ap + nv.namelen + nv.valuelen + 2 > arena_cap) goto done;
-            char* nm = arena + ap;
-            for (size_t i = 0; i < nv.namelen; i++) arena[ap++] = static_cast<char>(nv.name[i]);
-            arena[ap++] = '\0';
-            char* vl = arena + ap;
-            for (size_t i = 0; i < nv.valuelen; i++) arena[ap++] = static_cast<char>(nv.value[i]);
-            arena[ap++] = '\0';
-            out[nout].name = nm;
-            out[nout].value = vl;
-            nout++;
+            if (nout >= max_out || !copy_decoded_field(nv, arena, arena_cap, ap, out[nout]))
+                goto done;
+            test::add_test_count(nout);
         }
         if (flags & NGHTTP2_HD_INFLATE_FINAL) break;
         if (rv == 0 && inlen == 0) break;
     }
     nghttp2_hd_inflate_end_headers(inf);
-    result = static_cast<i32>(nout);
+    if (add_overflow(nout, 0, &result)) result = -1;
 done:
     nghttp2_hd_inflate_del(inf);
     return result;
 }
 
 bool kv_eq(const char* a, const char* b) {
-    u32 i = 0;
-    while (a[i] && b[i]) {
-        if (a[i] != b[i]) return false;
-        i++;
-    }
-    return a[i] == b[i];
+    return __builtin_strcmp(a, b) == 0;
 }
 
 bool hdr_eq_kv(const hpack::Header& h, const KV& kv) {
@@ -109,10 +125,7 @@ TEST(hpack_diff, our_encode_nghttp2_inflate) {
 
     u8 block[4096];
     u32 bp = 0;
-    for (u32 i = 0; i < kN; i++)
-        bp += hpack::encode_header(block + bp,
-                                   Str{reqs[i].name, slen(reqs[i].name)},
-                                   Str{reqs[i].value, slen(reqs[i].value)});
+    for (u32 i = 0; i < kN; i++) append_hpack_header(block, bp, reqs[i], hpack::encode_header);
 
     KV out[32];
     char arena[4096];
@@ -195,9 +208,10 @@ TEST(hpack_diff, sequence_shared_dynamic_table) {
 namespace {
 u32 g_rng = 0xdeadbeefu;
 u32 rnd() {
-    g_rng ^= g_rng << 13;
-    g_rng ^= g_rng >> 17;
-    g_rng ^= g_rng << 5;
+    auto bits = ModularBits<u32>{g_rng};
+    bits = bits ^ bits.shift_left<13>();
+    bits = bits ^ bits.shift_right<17>();
+    g_rng = (bits ^ bits.shift_left<5>()).bits();
     return g_rng;
 }
 }  // namespace
@@ -214,18 +228,22 @@ TEST(hpack_diff, fuzz_both_directions) {
         for (u32 i = 0; i < nh; i++) {
             const u32 nl = 1 + (rnd() % 16);
             const u32 vl = 1 + (rnd() % 48);
-            if (sp + nl + vl + 2 > sizeof(src)) {
+            u32 end = sp;
+            if (!try_add_to(&end, nl) || !try_add_to(&end, vl) || !try_add_to(&end, 2u) ||
+                end > sizeof(src)) {
                 fit = false;
                 break;
             }
             char* nm = src + sp;
-            for (u32 j = 0; j < nl; j++) src[sp++] = static_cast<char>('a' + (rnd() % 26));
-            src[sp++] = '\0';
+            for (u32 j = 0; j < nl; j++)
+                test::append_test_byte(src, sp) = test::checked_test_sum<char>('a', rnd() % 26u);
+            test::append_test_byte(src, sp) = '\0';
             char* vl_p = src + sp;
             // Printable values (nghttp2 validates header field values somewhat;
             // keep them clean so the differential is about HPACK, not validation).
-            for (u32 j = 0; j < vl; j++) src[sp++] = static_cast<char>(0x20 + (rnd() % 0x5e));
-            src[sp++] = '\0';
+            for (u32 j = 0; j < vl; j++)
+                test::append_test_byte(src, sp) = test::checked_test_sum<char>(0x20, rnd() % 0x5eu);
+            test::append_test_byte(src, sp) = '\0';
             kvs[i].name = nm;
             kvs[i].value = vl_p;
         }
@@ -234,10 +252,7 @@ TEST(hpack_diff, fuzz_both_directions) {
         // Direction A: rut encode -> nghttp2 inflate.
         u8 block[8192];
         u32 bp = 0;
-        for (u32 i = 0; i < nh; i++)
-            bp += hpack::encode_header(block + bp,
-                                       Str{kvs[i].name, slen(kvs[i].name)},
-                                       Str{kvs[i].value, slen(kvs[i].value)});
+        for (u32 i = 0; i < nh; i++) append_hpack_header(block, bp, kvs[i], hpack::encode_header);
         KV out[8];
         char arena[8192];
         i32 dn = nghttp2_decode(block, bp, out, arena, sizeof(arena), 8);
@@ -290,9 +305,9 @@ TEST(hpack_diff, our_indexing_encoder_vs_nghttp2_inflate) {
         u8 block[1024];
         u32 bp = 0;
         for (u32 i = 0; i < kN; i++)
-            bp += enc.encode(block + bp,
-                             Str{reqs[i].name, slen(reqs[i].name)},
-                             Str{reqs[i].value, slen(reqs[i].value)});
+            append_hpack_header(block, bp, reqs[i], [&](u8* data, Str name, Str value) {
+                return enc.encode(data, name, value);
+            });
         // Decode this block with nghttp2.
         KV out[16];
         char arena[2048];
@@ -305,23 +320,18 @@ TEST(hpack_diff, our_indexing_encoder_vs_nghttp2_inflate) {
             nghttp2_nv nv;
             int flags = 0;
             ssize_t rv = nghttp2_hd_inflate_hd2(inf, &nv, &flags, in, inlen, 1);
-            if (rv < 0) {
+            if (rv < 0 || !try_subtract_from(&inlen, rv)) {
                 ok = false;
                 break;
             }
             in += rv;
-            inlen -= static_cast<size_t>(rv);
             if (flags & NGHTTP2_HD_INFLATE_EMIT) {
-                char* nm = arena + ap;
-                for (size_t k = 0; k < nv.namelen; k++) arena[ap++] = static_cast<char>(nv.name[k]);
-                arena[ap++] = '\0';
-                char* vl = arena + ap;
-                for (size_t k = 0; k < nv.valuelen; k++)
-                    arena[ap++] = static_cast<char>(nv.value[k]);
-                arena[ap++] = '\0';
-                out[nout].name = nm;
-                out[nout].value = vl;
-                nout++;
+                if (nout >= sizeof(out) / sizeof(out[0]) ||
+                    !copy_decoded_field(nv, arena, sizeof(arena), ap, out[nout])) {
+                    ok = false;
+                    break;
+                }
+                test::add_test_count(nout);
             }
             if (flags & NGHTTP2_HD_INFLATE_FINAL) break;
             if (rv == 0 && inlen == 0) break;
