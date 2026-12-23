@@ -465,6 +465,7 @@ jobs:
             --strict-arithmetic-proofs-in tests/test_traffic_capture.cc \
             --strict-arithmetic-proofs-in tests/test_traffic_replay.cc \
             --strict-arithmetic-proofs-in tests/test_http_compress.cc \
+            --strict-arithmetic-proofs-in tests/test_http_parser.cc \
             --strict-arithmetic-proofs-in tests/test_http_parser_diff.cc \
             --strict-arithmetic-proofs-in tests/test_route_art.cc \
             --strict-arithmetic-proofs-in tests/test_wait_scheduler.cc \
