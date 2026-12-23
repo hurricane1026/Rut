@@ -9474,12 +9474,13 @@ static FrontendResult<HirExpr> ws_lifecycle_sequence(HirRoute& owner,
     return false;
 }
 
+constexpr i64 kHirExpressionVisitCapacity = 2048;
+
 template <typename Predicate>
 [[nodiscard]] static bool hir_expr_matches_bounded_impl(const HirExpr& value,
                                                         Predicate& predicate,
                                                         range_int<0, 130> depth,
-                                                        const HirExpr** visited,
-                                                        u32 visited_capacity) {
+                                                        const HirExpr** visited) {
     if (depth >= 128) return true;
     // HIR is a graph: normalized expressions often share the same operands.
     // Remember visited nodes so a wide DAG stays linear instead of expanding
@@ -9487,10 +9488,13 @@ template <typename Predicate>
     if (visited != nullptr) {
         const u64 address = reinterpret_cast<u64>(&value);
         const u64 mixed = (address >> 3) ^ (address >> 11) ^ (address >> 19);
-        range_int<0, 2048> slot_index;
-        if (!slot_index.try_set(mixed % visited_capacity)) return true;
+        range_int<1, kHirExpressionVisitCapacity + 1> capacity;
+        if (!capacity.try_set(kHirExpressionVisitCapacity)) return true;
+        range_int<0, kHirExpressionVisitCapacity> slot_index;
+        if (!slot_index.try_set(mixed % capacity.to_u64())) return true;
         bool inserted = false;
-        for (range_int<0, 2049> probes; probes < visited_capacity;) {
+        for (range_int<0, kHirExpressionVisitCapacity + 1> probes;
+             probes < kHirExpressionVisitCapacity;) {
             const auto index = slot_index.index();
             if (visited[index] == nullptr) {
                 visited[index] = &value;
@@ -9498,49 +9502,43 @@ template <typename Predicate>
                 break;
             }
             if (visited[index] == &value) return false;
-            const i64 next_slot =
-                slot_index == 2047 ? 0 : (slot_index + range_constant<1>()).value();
+            const i64 next_slot = slot_index == kHirExpressionVisitCapacity - 1
+                                      ? 0
+                                      : (slot_index + range_constant<1>()).value();
             if (!slot_index.try_set(next_slot)) return true;
             if (!probes.try_increment()) break;
         }
         // Preserve exact predicate semantics when the memo table is full. This
         // uncommon subtree walk is uncached, but remains depth-bounded.
-        if (!inserted) return hir_expr_matches_bounded_impl(value, predicate, depth, nullptr, 0);
+        if (!inserted) return hir_expr_matches_bounded_impl(value, predicate, depth, nullptr);
     }
     if (predicate(value.kind)) return true;
     range_int<0, 130> next_depth;
     if (!next_depth.try_set((depth + range_constant<1>()).value())) return true;
-    if (value.lhs &&
-        hir_expr_matches_bounded_impl(*value.lhs, predicate, next_depth, visited, visited_capacity))
+    if (value.lhs && hir_expr_matches_bounded_impl(*value.lhs, predicate, next_depth, visited))
         return true;
-    if (value.rhs &&
-        hir_expr_matches_bounded_impl(*value.rhs, predicate, next_depth, visited, visited_capacity))
+    if (value.rhs && hir_expr_matches_bounded_impl(*value.rhs, predicate, next_depth, visited))
         return true;
     range_int<0, kI64ExclusiveEnd> arg_count;
     if (!arg_count.try_set(value.args.len)) return true;
     for (range_int<0, kI64ExclusiveEnd> i; i < arg_count.value(); ++i)
         if (value.args[i.index()] &&
-            hir_expr_matches_bounded_impl(
-                *value.args[i.index()], predicate, next_depth, visited, visited_capacity))
+            hir_expr_matches_bounded_impl(*value.args[i.index()], predicate, next_depth, visited))
             return true;
     range_int<0, kI64ExclusiveEnd> field_count;
     if (!field_count.try_set(value.field_inits.len)) return true;
     for (range_int<0, kI64ExclusiveEnd> i; i < field_count.value(); ++i)
         if (value.field_inits[i.index()].value &&
-            hir_expr_matches_bounded_impl(*value.field_inits[i.index()].value,
-                                          predicate,
-                                          next_depth,
-                                          visited,
-                                          visited_capacity))
+            hir_expr_matches_bounded_impl(
+                *value.field_inits[i.index()].value, predicate, next_depth, visited))
             return true;
     return false;
 }
 
 template <typename Predicate>
 [[nodiscard]] static bool hir_expr_matches_bounded(const HirExpr& value, Predicate&& predicate) {
-    constexpr u32 kVisitedCapacity = 2048;
-    const HirExpr* visited[kVisitedCapacity]{};
-    return hir_expr_matches_bounded_impl(value, predicate, {}, visited, kVisitedCapacity);
+    const HirExpr* visited[kHirExpressionVisitCapacity]{};
+    return hir_expr_matches_bounded_impl(value, predicate, {}, visited);
 }
 
 [[nodiscard]] static bool hir_contains_hash_mutation(const HirExpr& value) {
@@ -23719,17 +23717,24 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
                     carrier.generic_has_ord_constraint = bound->generic_has_ord_constraint;
                     carrier.generic_protocol_index = bound->generic_protocol_index;
                     carrier.generic_protocol_count = bound->generic_protocol_count;
-                    for (u32 pi = 0; pi < carrier.generic_protocol_count; ++pi)
-                        carrier.generic_protocol_indices[pi] = bound->generic_protocol_indices[pi];
+                    for (range_int<0, HirExpr::kMaxGenericProtocols> pi;
+                         pi < carrier.generic_protocol_count;) {
+                        carrier.generic_protocol_indices[pi.index()] =
+                            bound->generic_protocol_indices[pi.index()];
+                        if (!pi.try_increment()) break;
+                    }
                     carrier.may_nil = bound->may_nil;
                     carrier.may_error = bound->may_error;
                     carrier.variant_index = bound->variant_index;
                     carrier.struct_index = bound->struct_index;
                     carrier.tuple_len = bound->tuple_len;
-                    for (u32 ti = 0; ti < carrier.tuple_len; ++ti) {
-                        carrier.tuple_types[ti] = bound->tuple_types[ti];
-                        carrier.tuple_variant_indices[ti] = bound->tuple_variant_indices[ti];
-                        carrier.tuple_struct_indices[ti] = bound->tuple_struct_indices[ti];
+                    for (range_int<0, kMaxTupleSlots> ti; ti < carrier.tuple_len;) {
+                        carrier.tuple_types[ti.index()] = bound->tuple_types[ti.index()];
+                        carrier.tuple_variant_indices[ti.index()] =
+                            bound->tuple_variant_indices[ti.index()];
+                        carrier.tuple_struct_indices[ti.index()] =
+                            bound->tuple_struct_indices[ti.index()];
+                        if (!ti.try_increment()) break;
                     }
                     carrier.error_struct_index = bound->error_struct_index;
                     carrier.error_variant_index = bound->error_variant_index;

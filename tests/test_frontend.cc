@@ -4601,17 +4601,28 @@ route GET "/simple" {
     REQUIRE(lower_to_rir(mir.value(), rir));
     REQUIRE(rir::verify_module(rir.module).ok);
     REQUIRE_EQ(rir.module.func_count, 3u);
-    auto count_op = [&](const rir::Function& fn, rir::Opcode op) {
-        u32 count = 0;
-        for (u32 bi = 0; bi < fn.block_count; ++bi)
-            for (u32 ii = 0; ii < fn.blocks[bi].inst_count; ++ii)
-                if (fn.blocks[bi].insts[ii].op == op) ++count;
+    auto count_op = [&](const rir::Function& fn, rir::Opcode op) -> i64 {
+        i64 count = 0;
+        range_int<0, kI64ExclusiveEnd> block_count;
+        if (!block_count.try_set(fn.block_count)) return -1;
+        for (i64 bi = 0; bi < block_count.value(); ++bi) {
+            range_int<0, kI64ExclusiveEnd> block_index;
+            if (!block_index.try_set(bi)) return -1;
+            const auto& block = fn.blocks[block_index.index()];
+            range_int<0, kI64ExclusiveEnd> inst_count;
+            if (!inst_count.try_set(block.inst_count)) return -1;
+            for (i64 ii = 0; ii < inst_count.value(); ++ii) {
+                range_int<0, kI64ExclusiveEnd> inst_index;
+                if (!inst_index.try_set(ii)) return -1;
+                if (block.insts[inst_index.index()].op == op) ++count;
+            }
+        }
         return count;
     };
-    CHECK_EQ(count_op(rir.module.functions[0], rir::Opcode::HashGet), 1u);
-    CHECK_EQ(count_op(rir.module.functions[1], rir::Opcode::HashGet), 1u);
-    CHECK_EQ(count_op(rir.module.functions[1], rir::Opcode::HashDelete), 1u);
-    CHECK_EQ(count_op(rir.module.functions[2], rir::Opcode::HashGet), 1u);
+    CHECK_EQ(count_op(rir.module.functions[0], rir::Opcode::HashGet), 1);
+    CHECK_EQ(count_op(rir.module.functions[1], rir::Opcode::HashGet), 1);
+    CHECK_EQ(count_op(rir.module.functions[1], rir::Opcode::HashDelete), 1);
+    CHECK_EQ(count_op(rir.module.functions[2], rir::Opcode::HashGet), 1);
     rir.destroy();
 }
 
@@ -4645,17 +4656,28 @@ route GET "/two" {
     REQUIRE(lower_to_rir(mir.value(), rir));
     REQUIRE(rir::verify_module(rir.module).ok);
     REQUIRE_EQ(rir.module.func_count, 2u);
-    auto count_op = [&](const rir::Function& fn, rir::Opcode op) {
-        u32 count = 0;
-        for (u32 bi = 0; bi < fn.block_count; ++bi)
-            for (u32 ii = 0; ii < fn.blocks[bi].inst_count; ++ii)
-                if (fn.blocks[bi].insts[ii].op == op) ++count;
+    auto count_op = [&](const rir::Function& fn, rir::Opcode op) -> i64 {
+        i64 count = 0;
+        range_int<0, kI64ExclusiveEnd> block_count;
+        if (!block_count.try_set(fn.block_count)) return -1;
+        for (i64 bi = 0; bi < block_count.value(); ++bi) {
+            range_int<0, kI64ExclusiveEnd> block_index;
+            if (!block_index.try_set(bi)) return -1;
+            const auto& block = fn.blocks[block_index.index()];
+            range_int<0, kI64ExclusiveEnd> inst_count;
+            if (!inst_count.try_set(block.inst_count)) return -1;
+            for (i64 ii = 0; ii < inst_count.value(); ++ii) {
+                range_int<0, kI64ExclusiveEnd> inst_index;
+                if (!inst_index.try_set(ii)) return -1;
+                if (block.insts[inst_index.index()].op == op) ++count;
+            }
+        }
         return count;
     };
-    CHECK_EQ(count_op(rir.module.functions[0], rir::Opcode::HashSet), 1u);
-    CHECK_EQ(count_op(rir.module.functions[0], rir::Opcode::HashCount), 2u);
-    CHECK_EQ(count_op(rir.module.functions[1], rir::Opcode::HashSet), 1u);
-    CHECK_EQ(count_op(rir.module.functions[1], rir::Opcode::HashCount), 2u);
+    CHECK_EQ(count_op(rir.module.functions[0], rir::Opcode::HashSet), 1);
+    CHECK_EQ(count_op(rir.module.functions[0], rir::Opcode::HashCount), 2);
+    CHECK_EQ(count_op(rir.module.functions[1], rir::Opcode::HashSet), 1);
+    CHECK_EQ(count_op(rir.module.functions[1], rir::Opcode::HashCount), 2);
     rir.destroy();
 }
 
