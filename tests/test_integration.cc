@@ -126,6 +126,27 @@ double fragment_elapsed_seconds(u64 end, u64 start) {
     return elapsed / 1e9;
 }
 
+u64 test_timespec_nanoseconds(const timespec& time) {
+    u64 nanoseconds = 0;
+    if (time.tv_nsec < 0 || time.tv_nsec >= 1'000'000'000 ||
+        mul_overflow(time.tv_sec, 1'000'000'000, &nanoseconds) ||
+        !try_add_to(&nanoseconds, time.tv_nsec))
+        test::test_arithmetic_failure();
+    return nanoseconds;
+}
+
+void mask_test_date_value(char* date_header) {
+    constexpr char kPrefix[] = "Date: ";
+    char* value = date_header + sizeof(kPrefix) - 1;
+    for (u32 i = 0; i < 29 && *value != '\r' && *value != '\0'; ++i, ++value) *value = 'X';
+}
+
+bool ws_test_frame_complete(const WsFrameHeader& header, u32 received) {
+    i64 available = 0;
+    return header.payload_len >= 0 && !sub_overflow(received, header.header_len, &available) &&
+           header.payload_len <= available;
+}
+
 i64 test_elapsed_nanoseconds(const timespec& start, const timespec& end) {
     i64 seconds = 0;
     i64 nanoseconds = 0;
@@ -13432,9 +13453,9 @@ struct KeepaliveBenchFailure {
 };
 
 static u64 keepalive_bench_now_ns() {
-    struct timespec time;
-    clock_gettime(CLOCK_MONOTONIC, &time);
-    return static_cast<u64>(time.tv_sec) * 1000000000ull + static_cast<u64>(time.tv_nsec);
+    struct timespec time{};
+    if (clock_gettime(CLOCK_MONOTONIC, &time) != 0) test::test_arithmetic_failure();
+    return test_timespec_nanoseconds(time);
 }
 
 static bool keepalive_bench_poll_until(int fd, short events, u64 deadline_ns, int& error_number) {
@@ -22122,16 +22143,13 @@ TEST(websocket_e2e, terminate_drop_pong_survives_every_segmentation) {
         for (int tries = 0; tries < 40 && !got; tries++) {
             WsFrameHeader h;
             if (rhave >= 2 && ws_parse_header(racc, rhave, false, &h) == ParseStatus::Complete &&
-                rhave >= h.header_len + static_cast<u64>(h.payload_len)) {
+                ws_test_frame_complete(h, rhave)) {
                 got = h.payload_len == 4 && memcmp(racc + h.header_len, "PONG", 4) == 0;
                 break;
             }
-            i32 m = recv_timeout(c,
-                                 reinterpret_cast<char*>(racc + rhave),
-                                 static_cast<i32>(sizeof(racc) - rhave),
-                                 5000);
+            const i32 m = recv_timeout_into(c, racc, rhave, 5000);
             if (m <= 0) break;
-            rhave += static_cast<u32>(m);
+            test::add_test_count(rhave, m);
         }
         if (!got) {
             lost_pong = true;
@@ -22230,7 +22248,7 @@ TEST(websocket_e2e, terminate_survives_segmentation_while_echo_in_flight) {
         for (int tries = 0; tries < 60 && got_frames < 2; tries++) {
             WsFrameHeader h;
             if (rhave >= 2 && ws_parse_header(racc, rhave, false, &h) == ParseStatus::Complete &&
-                rhave >= h.header_len + static_cast<u64>(h.payload_len)) {
+                ws_test_frame_complete(h, rhave)) {
                 const char* want = got_frames == 0 ? "PING" : "PONG";
                 ok = ok && h.payload_len == 4 && memcmp(racc + h.header_len, want, 4) == 0;
                 const u32 ftotal = h.header_len + static_cast<u32>(h.payload_len);
@@ -22239,12 +22257,9 @@ TEST(websocket_e2e, terminate_survives_segmentation_while_echo_in_flight) {
                 got_frames++;
                 continue;
             }
-            i32 m = recv_timeout(c,
-                                 reinterpret_cast<char*>(racc + rhave),
-                                 static_cast<i32>(sizeof(racc) - rhave),
-                                 5000);
+            const i32 m = recv_timeout_into(c, racc, rhave, 5000);
             if (m <= 0) break;
-            rhave += static_cast<u32>(m);
+            test::add_test_count(rhave, m);
         }
         if (got_frames != 2 || !ok) {
             echo_failed = true;
@@ -22327,7 +22342,7 @@ TEST(websocket_e2e, terminate_drop_then_forward_coalesced_in_one_segment) {
         for (int tries = 0; tries < 50; tries++) {
             WsFrameHeader h;
             if (rhave >= 2 && ws_parse_header(racc, rhave, false, &h) == ParseStatus::Complete &&
-                rhave >= h.header_len + static_cast<u64>(h.payload_len)) {
+                ws_test_frame_complete(h, rhave)) {
                 for (i64 i = 0; i < h.payload_len; i++) out[i] = racc[h.header_len + i];
                 *outlen = static_cast<u32>(h.payload_len);
                 const u32 total = h.header_len + static_cast<u32>(h.payload_len);
@@ -22335,12 +22350,9 @@ TEST(websocket_e2e, terminate_drop_then_forward_coalesced_in_one_segment) {
                 rhave -= total;
                 return true;
             }
-            i32 m = recv_timeout(c,
-                                 reinterpret_cast<char*>(racc + rhave),
-                                 static_cast<i32>(sizeof(racc) - rhave),
-                                 5000);
+            const i32 m = recv_timeout_into(c, racc, rhave, 5000);
             if (m <= 0) return false;
-            rhave += static_cast<u32>(m);
+            test::add_test_count(rhave, m);
         }
         return false;
     };
@@ -22410,7 +22422,7 @@ TEST(websocket_e2e, terminate_inspects_forwards_and_drops) {
         for (int tries = 0; tries < 50; tries++) {
             WsFrameHeader h;
             if (rhave >= 2 && ws_parse_header(racc, rhave, false, &h) == ParseStatus::Complete &&
-                rhave >= h.header_len + static_cast<u64>(h.payload_len)) {
+                ws_test_frame_complete(h, rhave)) {
                 for (i64 i = 0; i < h.payload_len; i++) out[i] = racc[h.header_len + i];
                 *outlen = static_cast<u32>(h.payload_len);
                 const u32 total = h.header_len + static_cast<u32>(h.payload_len);
@@ -22418,12 +22430,10 @@ TEST(websocket_e2e, terminate_inspects_forwards_and_drops) {
                 rhave -= total;
                 return true;
             }
-            i32 m = recv_timeout(c,
-                                 reinterpret_cast<char*>(racc + rhave),
-                                 static_cast<i32>(sizeof(racc) - rhave),
-                                 10000);  // generous for loaded CI (see recv_http_headers)
+            const i32 m = recv_timeout_into(
+                c, racc, rhave, 10000);  // generous for loaded CI (see recv_http_headers)
             if (m <= 0) return false;
-            rhave += static_cast<u32>(m);
+            test::add_test_count(rhave, m);
         }
         return false;
     };
@@ -22568,7 +22578,7 @@ static void check_ws_close_reason_round_trip(rut::test::TestCase* _tc, bool bran
         WsFrameHeader h;
         for (;;) {
             if (ws_parse_header(output, have, false, &h) == ParseStatus::Complete &&
-                have >= h.header_len + static_cast<u64>(h.payload_len))
+                ws_test_frame_complete(h, have))
                 break;
             REQUIRE(have < sizeof(output));
             const i32 n = recv_timeout_into(client, output, have, 5000);
@@ -22715,7 +22725,7 @@ static void check_fixed_ws_rewrite_round_trip(rut::test::TestCase* _tc,
             WsFrameHeader h{};
             for (;;) {
                 if (ws_parse_header(received, have, false, &h) == ParseStatus::Complete &&
-                    have >= h.header_len + static_cast<u64>(h.payload_len))
+                    ws_test_frame_complete(h, have))
                     break;
                 const i32 n = recv_timeout_into(client, received, have, 5000);
                 if (n <= 0) {
@@ -22852,12 +22862,12 @@ TEST(websocket_e2e, terminate_forwards_fragmented) {
         REQUIRE(nread > 0);
         have += static_cast<u32>(nread);
         if (ws_parse_header(received, have, false, &h) == ParseStatus::Complete &&
-            have >= h.header_len + static_cast<u64>(h.payload_len))
+            ws_test_frame_complete(h, have))
             break;
     }
     CHECK(h.opcode == WsOpcode::Text);
     REQUIRE_EQ(h.payload_len, 5u);
-    REQUIRE(have >= h.header_len + static_cast<u64>(h.payload_len));
+    REQUIRE(ws_test_frame_complete(h, have));
     CHECK(memcmp(received + h.header_len, "HELLO", 5) == 0);
 
     close(c);
@@ -22919,7 +22929,7 @@ TEST(websocket_e2e, terminate_iouring) {
         for (int tries = 0; tries < 50; tries++) {
             WsFrameHeader h;
             if (rhave >= 2 && ws_parse_header(racc, rhave, false, &h) == ParseStatus::Complete &&
-                rhave >= h.header_len + static_cast<u64>(h.payload_len)) {
+                ws_test_frame_complete(h, rhave)) {
                 for (i64 i = 0; i < h.payload_len; i++) out[i] = racc[h.header_len + i];
                 *outlen = static_cast<u32>(h.payload_len);
                 const u32 total = h.header_len + static_cast<u32>(h.payload_len);
@@ -22927,12 +22937,10 @@ TEST(websocket_e2e, terminate_iouring) {
                 rhave -= total;
                 return true;
             }
-            i32 m = recv_timeout(c,
-                                 reinterpret_cast<char*>(racc + rhave),
-                                 static_cast<i32>(sizeof(racc) - rhave),
-                                 10000);  // generous for loaded CI (see recv_http_headers)
+            const i32 m = recv_timeout_into(
+                c, racc, rhave, 10000);  // generous for loaded CI (see recv_http_headers)
             if (m <= 0) return false;
-            rhave += static_cast<u32>(m);
+            test::add_test_count(rhave, m);
         }
         return false;
     };
@@ -28758,8 +28766,7 @@ struct RecordingUpstream {
                 s->request_history_header_len[history_slot] = s->request_header_len;
                 struct timespec now{};
                 if (clock_gettime(CLOCK_MONOTONIC, &now) == 0) {
-                    const u64 timestamp = static_cast<u64>(now.tv_sec) * 1000000000ull +
-                                          static_cast<u64>(now.tv_nsec);
+                    const u64 timestamp = test_timespec_nanoseconds(now);
                     s->request_recorded_ns[history_slot].store(timestamp,
                                                                std::memory_order_relaxed);
                 }
@@ -28778,8 +28785,7 @@ struct RecordingUpstream {
                 struct timespec now{};
                 if (history_slot < kMaxRecordedRequests &&
                     clock_gettime(CLOCK_MONOTONIC, &now) == 0) {
-                    const u64 timestamp = static_cast<u64>(now.tv_sec) * 1000000000ull +
-                                          static_cast<u64>(now.tv_nsec);
+                    const u64 timestamp = test_timespec_nanoseconds(now);
                     s->response_application_write_count[history_slot].fetch_add(
                         1, std::memory_order_relaxed);
                     s->response_last_application_write_completed_ns[history_slot].store(
@@ -28790,8 +28796,7 @@ struct RecordingUpstream {
                     s->first_response_fragment_count.load(std::memory_order_relaxed);
                 if (fragment >= kMaxFirstResponseFragments) return;
                 if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return;
-                const u64 timestamp =
-                    static_cast<u64>(now.tv_sec) * 1000000000ull + static_cast<u64>(now.tv_nsec);
+                const u64 timestamp = test_timespec_nanoseconds(now);
                 s->first_response_fragment_sent_ns[fragment].store(timestamp,
                                                                    std::memory_order_relaxed);
                 s->first_response_fragment_count.store(fragment + 1, std::memory_order_release);
@@ -28883,8 +28888,7 @@ struct RecordingUpstream {
                     if (state == GateState::SentOpenWaitingGate) {
                         struct timespec now{};
                         if (clock_gettime(CLOCK_MONOTONIC, &now) == 0) {
-                            const u64 timestamp = static_cast<u64>(now.tv_sec) * 1000000000ull +
-                                                  static_cast<u64>(now.tv_nsec);
+                            const u64 timestamp = test_timespec_nanoseconds(now);
                             s->first_response_close_gate_triggered_ns.store(
                                 timestamp, std::memory_order_release);
                         }
@@ -28948,8 +28952,7 @@ struct RecordingUpstream {
                     if (peer_result == 0 || peer_result == -ECONNRESET) {
                         struct timespec now{};
                         if (clock_gettime(CLOCK_MONOTONIC, &now) == 0) {
-                            const u64 timestamp = static_cast<u64>(now.tv_sec) * 1000000000ull +
-                                                  static_cast<u64>(now.tv_nsec);
+                            const u64 timestamp = test_timespec_nanoseconds(now);
                             s->first_peer_closed_ns.store(timestamp, std::memory_order_release);
                         }
                         s->first_peer_closed.store(true, std::memory_order_release);
@@ -29047,8 +29050,7 @@ struct RecordingUpstream {
                 if (history_slot < kMaxRecordedRequests) {
                     struct timespec now{};
                     if (clock_gettime(CLOCK_MONOTONIC, &now) == 0) {
-                        const u64 timestamp = static_cast<u64>(now.tv_sec) * 1000000000ull +
-                                              static_cast<u64>(now.tv_nsec);
+                        const u64 timestamp = test_timespec_nanoseconds(now);
                         s->response_connection_closed_ns[history_slot].store(
                             timestamp, std::memory_order_release);
                     }
@@ -37314,7 +37316,7 @@ TEST(route, response_policy_serializes_strict_h1_final_response) {
     memcpy(normalized, response, n);
     char* date = strstr(normalized, "Date: ");
     REQUIRE(date != nullptr);
-    for (u32 i = 0; i < 29 && date[6 + i] != '\r'; i++) date[6 + i] = 'X';
+    mask_test_date_value(date);
     static constexpr char kExpected[] =
         "HTTP/1.1 200 Custom Reason\r\n"
         "Server: nginx/1.29.7\r\n"
@@ -37388,7 +37390,7 @@ TEST(route, response_and_failure_bundle_serializes_live_success_response) {
     memcpy(normalized, response, n);
     char* date = strstr(normalized, "Date: ");
     REQUIRE(date != nullptr);
-    for (u32 i = 0; i < 29 && date[6 + i] != '\r'; i++) date[6 + i] = 'X';
+    mask_test_date_value(date);
     static constexpr char kExpected[] =
         "HTTP/1.1 200 Custom Reason\r\n"
         "Server: nginx/1.29.7\r\n"
@@ -37460,7 +37462,7 @@ TEST(route, response_policy_consumes_one_upstream_connection_header) {
         memcpy(normalized, response, n);
         char* date = strstr(normalized, "Date: ");
         REQUIRE(date != nullptr);
-        for (u32 i = 0; i < 29 && date[6 + i] != '\r'; i++) date[6 + i] = 'X';
+        mask_test_date_value(date);
         char expected[512];
         const int expected_len = snprintf(expected,
                                           sizeof(expected),
@@ -37508,7 +37510,7 @@ TEST(route, response_policy_request_connection_preserves_client_intent) {
         memcpy(normalized, response, length);
         char* date = strstr(normalized, "Date: ");
         REQUIRE(date != nullptr);
-        for (u32 i = 0; i < 29 && date[6 + i] != '\r'; i++) date[6 + i] = 'X';
+        mask_test_date_value(date);
         char expected[512];
         const int expected_len = snprintf(expected,
                                           sizeof(expected),
@@ -37680,7 +37682,7 @@ TEST(route, response_policy_admits_buffered_request_policy_body) {
         memcpy(normalized, response, n);
         char* date = strstr(normalized, "Date: ");
         if (!date) return false;
-        for (u32 i = 0; i < 29 && date[6 + i] != '\r'; i++) date[6 + i] = 'X';
+        mask_test_date_value(date);
         static constexpr char kExpected[] =
             "HTTP/1.1 200 OK\r\n"
             "Server: nginx/1.29.7\r\n"
