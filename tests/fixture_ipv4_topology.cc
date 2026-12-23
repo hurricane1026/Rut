@@ -26,6 +26,7 @@
 #include <stdexcept>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <arpa/inet.h>
@@ -146,7 +147,7 @@ static pid_t group_wait_target(pid_t pgid) {
 template <typename State>
 static u32 fixture_state_bit(State state) {
     safecpp::range_int<0, 32> shift;
-    if (!shift.try_set(static_cast<unsigned>(state))) rut::test::test_arithmetic_failure();
+    if (!shift.try_set(std::to_underlying(state))) rut::test::test_arithmetic_failure();
     return u32{1} << shift.to<u32>();
 }
 
@@ -183,20 +184,20 @@ static bool process_group_gone(pid_t pgid) {
     // CommandResult.
     for (;;) {
         if (process_group_gone(pgid)) _exit(125);
-        (void)kill(group_wait_target(pgid), SIGKILL);
+        kill(group_wait_target(pgid), SIGKILL);
         (void)usleep(10000);
     }
 }
 
 static bool terminate_group_bounded(pid_t pgid) {
     if (process_group_gone(pgid)) return true;
-    (void)kill(group_wait_target(pgid), SIGTERM);
+    kill(group_wait_target(pgid), SIGTERM);
     const auto term_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
     while (std::chrono::steady_clock::now() < term_deadline) {
         if (process_group_gone(pgid)) return true;
         (void)usleep(10000);
     }
-    (void)kill(group_wait_target(pgid), SIGKILL);
+    kill(group_wait_target(pgid), SIGKILL);
     const auto kill_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1000);
     while (std::chrono::steady_clock::now() < kill_deadline) {
         if (process_group_gone(pgid)) return true;
@@ -469,9 +470,9 @@ static bool run_command_impl(const std::vector<std::string>& arguments,
             break;
         }
         if (exact_read_monotonic_ns() >= deadline_ns) {
-            (void)kill(group_wait_target(child), SIGTERM);
+            kill(group_wait_target(child), SIGTERM);
             (void)usleep(100000);
-            if (!reaped) (void)kill(group_wait_target(child), SIGKILL);
+            if (!reaped) kill(group_wait_target(child), SIGKILL);
             while (!reaped) {
                 const pid_t waited = waitpid(child, &result.status, 0);
                 if (waited == child)
@@ -925,7 +926,7 @@ static bool exact_read_recv_control(int fd, ExactReadControlRecord& record, bool
             static_cast<long long>(deadline_ns),
             reason);
     for (;;) {
-        if (worker > 0) (void)kill(group_wait_target(worker), SIGKILL);
+        if (worker > 0) kill(group_wait_target(worker), SIGKILL);
         for (;;) {
             int status = 0;
             const pid_t reaped = waitpid(group_wait_target(worker), &status, WNOHANG | __WALL);
@@ -1062,10 +1063,10 @@ static bool exact_read_send_receipt(int fd, const ExactReadSupervisorReceipt& re
             recv(control_fd, &control_probe, sizeof(control_probe), MSG_PEEK | MSG_DONTWAIT);
         if (control_count == 0) {
             launch_control_eof = true;
-            (void)kill(group_wait_target(worker), SIGKILL);
+            kill(group_wait_target(worker), SIGKILL);
         } else if (control_count < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
             launch_control_eof = true;
-            (void)kill(group_wait_target(worker), SIGKILL);
+            kill(group_wait_target(worker), SIGKILL);
         }
         for (;;) {
             ExactReadExecFailureRecord candidate{};
@@ -1211,7 +1212,7 @@ static bool exact_read_send_receipt(int fd, const ExactReadSupervisorReceipt& re
         pre_cleanup.si_pid == worker)
         terminal_flags |= kExactReadFlagLeaderExitedBeforeCleanup;
 
-    (void)kill(group_wait_target(worker), SIGTERM);
+    kill(group_wait_target(worker), SIGTERM);
     std::int64_t grace_end = 0;
     if (command_deadline_after_ms(exact_read_monotonic_ns(), 50, &grace_end)) {
         grace_end = std::min(start.final_deadline_ns, grace_end);
@@ -1219,7 +1220,7 @@ static bool exact_read_send_receipt(int fd, const ExactReadSupervisorReceipt& re
              now = exact_read_monotonic_ns())
             poll(nullptr, 0, 2);
     }
-    (void)kill(group_wait_target(worker), SIGKILL);
+    kill(group_wait_target(worker), SIGKILL);
 
     std::uint32_t reap_count = 0;
     int leader_status = 0;
@@ -10492,11 +10493,11 @@ bool exact_input_mount_test_read_runner_case(ExactInputReadRunnerTestCase test_c
         }
     }
     ExactReadCommandResult result;
-    (void)run_exact_read_command(observation.command_argv,
-                                 rut::test::checked_test_sum<size_t>(expected.size(), 1u),
-                                 timeout_ms,
-                                 result,
-                                 fault);
+    run_exact_read_command(observation.command_argv,
+                           rut::test::checked_test_sum<size_t>(expected.size(), 1u),
+                           timeout_ms,
+                           result,
+                           fault);
     copy_exact_read_result(result, observation);
     if (test_case == ExactInputReadRunnerTestCase::ForkHandoffChain) {
         observation.setpgid_denied = result.stdout_bytes == "handoff";

@@ -223,10 +223,13 @@ static bool parse_dropped_status(const std::string& text,
                     error = "dropped status ID field was malformed or out of range";
                     return false;
                 }
-                if (key == "Uid")
-                    parsed.uid_values[index.index()] = static_cast<uid_t>(value);
-                else
-                    parsed.gid_values[index.index()] = static_cast<gid_t>(value);
+                const bool converted =
+                    key == "Uid" ? !add_overflow(value, 0, &parsed.uid_values[index.index()])
+                                 : !add_overflow(value, 0, &parsed.gid_values[index.index()]);
+                if (!converted) {
+                    error = "dropped status ID field exceeded native storage";
+                    return false;
+                }
             }
             present = true;
             continue;
@@ -395,7 +398,7 @@ static bool decode_manifest(const unsigned char* data,
         if (!read_fixture_integer(data, size, at, value)) return false;
     if (values[0] != static_cast<u16>(Role::Launcher) && values[0] != static_cast<u16>(Role::Root))
         return false;
-    manifest.role = values[0] == static_cast<u16>(Role::Launcher) ? Role::Launcher : Role::Root;
+    manifest.role = values[0] == std::to_underlying(Role::Launcher) ? Role::Launcher : Role::Root;
     if (add_overflow(values[1], 0, &manifest.pid) || add_overflow(values[3], 0, &manifest.ppid) ||
         add_overflow(values[4], 0, &manifest.pgid) || add_overflow(values[5], 0, &manifest.sid) ||
         add_overflow(values[6], 0, &manifest.uid) || add_overflow(values[7], 0, &manifest.gid))
@@ -417,7 +420,7 @@ static u64 fixture_pid_bits(pid_t pid) {
 }
 
 static void encode_manifest(std::vector<unsigned char>& output, const RoleManifest& manifest) {
-    append_fixture_integer(output, static_cast<u64>(manifest.role));
+    append_fixture_integer(output, u64{std::to_underlying(manifest.role)});
     append_fixture_integer(output, fixture_pid_bits(manifest.pid));
     append_fixture_integer(output, manifest.start);
     append_fixture_integer(output, fixture_pid_bits(manifest.ppid));
@@ -929,7 +932,7 @@ static std::vector<unsigned char> encode_dropped_header() {
     output.reserve(kDroppedHeaderBytes);
     append_fixture_integer(output, kDroppedMagic);
     append_fixture_integer(output, kDroppedVersion);
-    append_fixture_integer(output, static_cast<u16>(Role::Dropped));
+    append_fixture_integer(output, std::to_underlying(Role::Dropped));
     append_fixture_integer(output, range_constant<kDroppedFdCount>().to<u16>());
     append_fixture_integer(output, u16{0});
     append_fixture_integer(output, u32{0});
