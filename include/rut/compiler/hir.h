@@ -1046,6 +1046,9 @@ struct HirLocal {
     bool is_mutable = false;
     bool is_magic_request_proxy = false;
     bool is_runtime_synthetic = false;
+    // Route-local copy retained only as scoped control-flow metadata. Its
+    // lexical owner emits the initializer at the original branch position.
+    bool is_control_metadata_only = false;
     // Set after a guard proves the failure bit of this local's arithmetic
     // carrier is false.  This is deliberately tied to the local producer;
     // checking another carrier must not authorize this one.

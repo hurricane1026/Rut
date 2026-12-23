@@ -23407,6 +23407,7 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                     return frontend_error(FrontendError::TooManyItems, inner.span);
                 HirLocal hidden_local = local;
                 hidden_local.name = {};
+                hidden_local.is_control_metadata_only = true;
                 if (!route->locals.push(hidden_local))
                     return frontend_error(FrontendError::TooManyItems, inner.span);
                 auto inserted = insert_scoped_local(

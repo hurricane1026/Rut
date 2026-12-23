@@ -5344,6 +5344,116 @@ route GET "/once" {
     rir.destroy();
 }
 
+TEST(jit, frontend_hash_compound_if_let_and_range_loop_effects_execute_once) {
+    const auto src = R"rut(
+let h = Hash<i64, i64>(capacity: 4)
+
+func next_key() -> i64 {
+    let key = h.count
+    let inserted = h.set(key, 7)
+    key
+}
+
+route GET "/if-let" {
+    if let value = h.get(next_key()) {
+        if value == 7 && h.count == 1 { return 200 } else { return 500 }
+    } else {
+        return 503
+    }
+}
+
+route GET "/guard-fail" {
+    let seeded = h.set(0, 9)
+    guard let value = h.get(1) else {
+        let removed = h.remove(0)
+        if removed { return 404 } else { return 500 }
+    }
+    if value == 9 { return 200 } else { return 500 }
+}
+
+route GET "/nested-guard-fail" {
+    if req.path == "/nested-guard-fail" {
+        let seeded = h.set(2, 9)
+        guard let value = h.get(3) else {
+            let removed = h.remove(2)
+            if removed { return 404 } else { return 500 }
+        }
+        if value == 9 { return 200 } else { return 500 }
+    } else {
+        return 500
+    }
+}
+
+route GET "/zero" {
+    for i in 0..<0 {
+        let inserted = h.set(h.count, 7)
+    }
+    if h.count == 0 { return 200 } else { return 500 }
+}
+
+route GET "/two" {
+    for i in 0..<2 {
+        let inserted = h.set(h.count, 7)
+    }
+    if h.count == 2 { return 200 } else { return 500 }
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+
+    HandlerFn if_let_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+    HandlerFn guard_fail_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_1"));
+    HandlerFn nested_guard_fail_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_2"));
+    HandlerFn zero_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_3"));
+    HandlerFn two_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_4"));
+    REQUIRE(if_let_fn != nullptr);
+    REQUIRE(guard_fail_fn != nullptr);
+    REQUIRE(nested_guard_fail_fn != nullptr);
+    REQUIRE(zero_fn != nullptr);
+    REQUIRE(two_fn != nullptr);
+
+    hash_registry_set_seed(0x9A5Au);
+    const i64 caps[1] = {4};
+    const u64 idents[1] = {hash_instance_identity("h", 1, HashKeyKind::I64)};
+    const HashKeyKind kinds[1] = {HashKeyKind::I64};
+    const i64 max_kbs[1] = {0};
+    const int owner = 1;
+    hash_registry_publish(caps, idents, kinds, max_kbs, 1, &owner);
+
+    auto invoke = [](HandlerFn fn, const char* path) -> i64 {
+        char request[96];
+        const int length = ::snprintf(request, sizeof(request), "GET %s HTTP/1.1\r\n\r\n", path);
+        Connection connection;
+        connection.reset();
+        return HandlerResult::unpack(
+                   fn(&connection, nullptr, reinterpret_cast<const u8*>(request), length, nullptr))
+            .status_code;
+    };
+
+    CHECK_EQ(invoke(if_let_fn, "/if-let"), 200);
+    CHECK_EQ(invoke(guard_fail_fn, "/guard-fail"), 404);
+    CHECK_EQ(invoke(nested_guard_fail_fn, "/nested-guard-fail"), 404);
+    CHECK_EQ(invoke(zero_fn, "/zero"), 200);
+    CHECK_EQ(invoke(two_fn, "/two"), 200);
+
+    CHECK(hash_registry_unpublish_if_owner(&owner));
+    engine.shutdown();
+    rir.destroy();
+}
+
 TEST(jit, frontend_hash_any_ordered_operand_evaluates_once) {
     const auto src = R"rut(
 let h = Hash<i64, i64>(capacity: 4)

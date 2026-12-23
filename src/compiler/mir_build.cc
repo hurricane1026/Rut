@@ -2221,17 +2221,7 @@ struct BlockPlan {
                 if (!fi.try_increment()) break;
             }
             if (loop_owned) continue;
-            bool guard_fail_owned = false;
-            for (range_int<0, HirRoute::kMaxGuards> gi; gi < source_route.guards.len;) {
-                const auto& guard = source_route.guards[gi.index()];
-                for (range_int<0, HirGuardBody::kMaxLocals> bi; bi < guard.fail_body.locals.len;) {
-                    guard_fail_owned |= source_route.locals[li].ref_index ==
-                                        guard.fail_body.locals[bi.index()].ref_index;
-                    if (!bi.try_increment()) break;
-                }
-                if (!gi.try_increment()) break;
-            }
-            if (guard_fail_owned) continue;
+            if (source_route.locals[li].is_control_metadata_only) continue;
             bool decision_subject_owned = false;
             for (range_int<0, HirRoute::kMaxTerminalDecisions> di;
                  di < source_route.terminal_decisions.len;) {
