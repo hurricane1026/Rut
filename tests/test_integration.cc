@@ -226,7 +226,7 @@ i32 scripted_ssl_read(SSL* /*ssl*/, void* buf, i32 len) {
 
     if (rc > 0 && len >= rc) {
         for (i32 i = 0; i < rc; i++)
-            static_cast<char*>(buf)[i] = test::checked_test_sum<char>('A', i);
+            reinterpret_cast<char*>(buf)[i] = test::checked_test_sum<char>('A', i);
     }
     g_scripted_tls->last_error = err;
     return rc;
@@ -3605,8 +3605,7 @@ TEST(throttle_e2e, downstream_paces_proxied_body) {
     clock_gettime(CLOCK_MONOTONIC, &t1);
     close(c);
     const double elapsed =
-        static_cast<double>(test::checked_test_difference<i64>(t1.tv_sec, t0.tv_sec)) +
-        (test::checked_test_difference<i64>(t1.tv_nsec, t0.tv_nsec)) / 1e9;
+        fragment_elapsed_seconds(test_timespec_nanoseconds(t1), test_timespec_nanoseconds(t0));
     CHECK(total >= 40000u);  // full body delivered
     CHECK(elapsed >= 1.5);   // paced (≈5s ideal; unthrottled would be < 0.1s)
 
@@ -11284,7 +11283,7 @@ static void count_tls_session_tickets(
     int write, int, int content_type, const void* data, size_t len, SSL*, void* arg) {
     if (write && content_type == SSL3_RT_HANDSHAKE && len != 0 &&
         static_cast<const u8*>(data)[0] == SSL3_MT_NEWSESSION_TICKET)
-        test::add_test_count(*static_cast<u32*>(arg));
+        test::add_test_count(*reinterpret_cast<u32*>(arg));
 }
 
 TEST(tls_engine, deferred_tickets_survive_write_retries_and_resume_sessions) {
@@ -12701,7 +12700,8 @@ struct PatternBodyUpstream {
                 u32 n = test::checked_test_difference<u32>(s->body_len, sent);
                 if (n > sizeof(chunk)) n = sizeof(chunk);
                 for (u32 i = 0; i < n; i++)
-                    chunk[i] = static_cast<u8>((test::checked_test_sum<u32>(sent, i)) & 0xff);
+                    chunk[i] = test::checked_test_integer<u8>(
+                        (test::checked_test_sum<u32>(sent, i)) & 0xff);
                 if (!send_all(client, reinterpret_cast<char*>(chunk), n)) break;
                 test::add_test_count(sent, n);
             }
@@ -13413,7 +13413,8 @@ TEST(proxy_tls_iouring, large_body_streams_through_watermark) {
     CHECK_EQ(body_seen, kBody);  // full body delivered through the watermark
     bool ok_pattern = hdr_done && body_seen == kBody;
     for (u32 i = 0; ok_pattern && i < kBody; ++i) {
-        if (in[test::checked_test_sum<u32>(body_off, i)] != static_cast<u8>(i & 0xff)) {
+        if (in[test::checked_test_sum<u32>(body_off, i)] !=
+            test::checked_test_integer<u8>(i & 0xff)) {
             ok_pattern = false;
             break;
         }
@@ -13471,7 +13472,8 @@ struct ReuseUpstream {
                 u32 n = test::checked_test_difference<u32>(s->body_len, sent);
                 if (n > sizeof(chunk)) n = sizeof(chunk);
                 for (u32 i = 0; i < n; i++)
-                    chunk[i] = static_cast<u8>((test::checked_test_sum<u32>(sent, i)) & 0xff);
+                    chunk[i] = test::checked_test_integer<u8>(
+                        (test::checked_test_sum<u32>(sent, i)) & 0xff);
                 ok = send_all(client, reinterpret_cast<char*>(chunk), n);
                 test::add_test_count(sent, n);
             }
@@ -18731,7 +18733,8 @@ struct DelayedCloseUpstream {
             u32 n = test::checked_test_difference<u32>(s->body_len, sent);
             if (n > sizeof(chunk)) n = sizeof(chunk);
             for (u32 i = 0; i < n; i++)
-                chunk[i] = static_cast<u8>((test::checked_test_sum<u32>(sent, i)) & 0xff);
+                chunk[i] =
+                    test::checked_test_integer<u8>((test::checked_test_sum<u32>(sent, i)) & 0xff);
             ok = send_all(client, reinterpret_cast<char*>(chunk), n);
             test::add_test_count(sent, n);
         }
@@ -18899,8 +18902,8 @@ static u32 run_delayed_close_upstream_reuse(
             if (!buf_contains(reinterpret_cast<char*>(in), body_off, "200 OK", 6)) break;
             bool pattern_ok = true;
             for (u32 i = 0; i < kBody && pattern_ok; i++)
-                pattern_ok =
-                    in[test::checked_test_sum<u32>(body_off, i)] == static_cast<u8>(i & 0xff);
+                pattern_ok = in[test::checked_test_sum<u32>(body_off, i)] ==
+                             test::checked_test_integer<u8>(i & 0xff);
             if (!pattern_ok) break;
             test::add_test_count(completed);
         }
@@ -21845,10 +21848,10 @@ struct WsFrameEchoServer {
                     for (rut::i64 i = 0; i < h.payload_len; i++)
                         out[test::checked_test_sum<i64>(hl, i)] = pl[i];
                     if (s->echo_delay_us != 0) usleep(s->echo_delay_us);
-                    (void)send_all(client,
-                                   reinterpret_cast<char*>(out),
-                                   test::checked_test_sum<u32>(
-                                       hl, test::checked_test_integer<u32>(h.payload_len)));
+                    send_all(client,
+                             reinterpret_cast<char*>(out),
+                             test::checked_test_sum<u32>(
+                                 hl, test::checked_test_integer<u32>(h.payload_len)));
                     test::add_test_count(off, ftotal);
                 }
                 if (off > 0)
@@ -22462,8 +22465,7 @@ TEST(websocket_e2e, terminate_drop_then_forward_coalesced_in_one_segment) {
     const u8 kKey[4] = {0x12, 0x34, 0x56, 0x78};
     auto frame_text = [&](u8* fr, const char* s, u32 slen) -> u32 {
         u32 hl = ws_write_header(fr, WsOpcode::Text, true, true, kKey, slen);
-        for (u32 i = 0; i < slen; i++)
-            fr[test::checked_test_sum<u32>(hl, i)] = static_cast<u8>(s[i]);
+        for (u32 i = 0; i < slen; i++) fr[test::checked_test_sum<u32>(hl, i)] = byte_value(s[i]);
         ws_unmask(fr + hl, slen, kKey);
         return test::checked_test_sum<u32>(hl, slen);
     };
@@ -22549,8 +22551,7 @@ TEST(websocket_e2e, terminate_inspects_forwards_and_drops) {
     auto send_text = [&](const char* s, u32 slen) {
         u8 fr[256];
         u32 hl = ws_write_header(fr, WsOpcode::Text, true, true, kKey, slen);
-        for (u32 i = 0; i < slen; i++)
-            fr[test::checked_test_sum<u32>(hl, i)] = static_cast<u8>(s[i]);
+        for (u32 i = 0; i < slen; i++) fr[test::checked_test_sum<u32>(hl, i)] = byte_value(s[i]);
         ws_unmask(fr + hl, slen, kKey);  // mask the payload
         REQUIRE(send_all(c, reinterpret_cast<char*>(fr), test::checked_test_sum<u32>(hl, slen)));
     };
@@ -23064,8 +23065,7 @@ TEST(websocket_e2e, terminate_iouring) {
     auto send_text = [&](const char* s, u32 slen) {
         u8 fr[256];
         u32 hl = ws_write_header(fr, WsOpcode::Text, true, true, kKey, slen);
-        for (u32 i = 0; i < slen; i++)
-            fr[test::checked_test_sum<u32>(hl, i)] = static_cast<u8>(s[i]);
+        for (u32 i = 0; i < slen; i++) fr[test::checked_test_sum<u32>(hl, i)] = byte_value(s[i]);
         ws_unmask(fr + hl, slen, kKey);
         REQUIRE(send_all(c, reinterpret_cast<char*>(fr), test::checked_test_sum<u32>(hl, slen)));
     };
@@ -27528,7 +27528,7 @@ bool header_at(const u8* hdr, u32 at, u32 end, const char* name) {
     u32 k = 0;
     for (; name[k] != '\0'; test::add_test_count(k)) {
         if (test::checked_test_sum<u32>(at, k) >= end ||
-            (hdr[test::checked_test_sum<u32>(at, k)] | 0x20) != static_cast<u8>(name[k]))
+            (hdr[test::checked_test_sum<u32>(at, k)] | 0x20) != byte_value(name[k]))
             return false;
     }
     return true;
@@ -27627,7 +27627,7 @@ struct DrainingOrigin {
         for (u32 k = 0; test::checked_test_sum<u32>(p, k) < q &&
                         test::checked_test_sum<u32>(k, 1) < sizeof(rec.path);
              test::add_test_count(k))
-            rec.path[k] = static_cast<char>(buf[test::checked_test_sum<u32>(p, k)]);
+            rec.path[k] = __builtin_bit_cast(char, buf[test::checked_test_sum<u32>(p, k)]);
         for (u32 k = 0; test::checked_test_sum<u32>(k, 2) < hdr_end; test::add_test_count(k)) {
             if (buf[k] != '\n') continue;
             if (header_at(buf, test::checked_test_sum<u32>(k, 1), hdr_end, "content-length:")) {
@@ -36707,9 +36707,9 @@ TEST(route, request_policy_fixed_body_exact_buffer_boundary) {
     CHECK_EQ(backend.request_body_len, body_len);
     CHECK_EQ(backend.request_header_len, rebuilt_header_len);
     for (u32 i = 0; i < body_len; i++)
-        CHECK_EQ(static_cast<u8>(
-                     backend.request[test::checked_test_sum<u32>(backend.request_header_len, i)]),
-                 test::test_pattern_byte(i, 29u, 7u));
+        CHECK_EQ(
+            byte_value(backend.request[test::checked_test_sum<u32>(backend.request_header_len, i)]),
+            test::test_pattern_byte(i, 29u, 7u));
 
     // The adjacent value must fail policy validation before an upstream accept.
     // This specifically covers the one-byte boundary, not merely a distant
@@ -41321,20 +41321,14 @@ TEST(route, public_ordinary_source_fragmented_incomplete_head_uses_initial_deadl
     REQUIRE_LE(request_recorded_ns, fragment_times[0]);
     const u64 last_fragment_ns = fragment_times[preceding_fragment(fragment_count)];
     const double request_to_last_fragment_seconds =
-        static_cast<double>(
-            test::checked_test_difference<size_t>(last_fragment_ns, request_recorded_ns)) /
-        1e9;
+        fragment_elapsed_seconds(last_fragment_ns, request_recorded_ns);
     CHECK_GT(request_to_last_fragment_seconds, 0.35);
     CHECK_LT(request_to_last_fragment_seconds, 0.65);
     const double last_fragment_to_first_byte_seconds =
-        static_cast<double>(
-            test::checked_test_difference<size_t>(first_downstream_byte_ns, last_fragment_ns)) /
-        1e9;
+        fragment_elapsed_seconds(first_downstream_byte_ns, last_fragment_ns);
     CHECK_LT(last_fragment_to_first_byte_seconds, 0.75);
     const double request_to_first_byte_seconds =
-        static_cast<double>(
-            test::checked_test_difference<size_t>(first_downstream_byte_ns, request_recorded_ns)) /
-        1e9;
+        fragment_elapsed_seconds(first_downstream_byte_ns, request_recorded_ns);
     CHECK_GT(request_to_first_byte_seconds, 0.75);
     CHECK_LT(request_to_first_byte_seconds, 1.7);
 
@@ -41352,9 +41346,7 @@ TEST(route, public_ordinary_source_fragmented_incomplete_head_uses_initial_deadl
     const u64 peer_closed_ns = backend.first_peer_closed_ns.load(std::memory_order_acquire);
     REQUIRE_GT(peer_closed_ns, fragment_times[preceding_fragment(fragment_count)]);
     const double request_to_peer_close_seconds =
-        static_cast<double>(
-            test::checked_test_difference<size_t>(peer_closed_ns, request_recorded_ns)) /
-        1e9;
+        fragment_elapsed_seconds(peer_closed_ns, request_recorded_ns);
     CHECK_GT(request_to_peer_close_seconds, 0.75);
     CHECK_LT(request_to_peer_close_seconds, 1.7);
 
@@ -41674,9 +41666,8 @@ TEST(route, public_ordinary_source_get_positive_cl_fragmented_response_deadline_
         CHECK_LT(gap, 0.65);
     }
     REQUIRE_GT(client_completed_ns, fragment_times[0]);
-    const double client_completion_time = static_cast<double>(test::checked_test_difference<size_t>(
-                                              client_completed_ns, fragment_times[0])) /
-                                          1e9;
+    const double client_completion_time =
+        fragment_elapsed_seconds(client_completed_ns, fragment_times[0]);
     CHECK_GT(client_completion_time, 1.10);
     CHECK_LT(client_completion_time, 4.0);
     const u64 request_recorded_ns = backend.request_recorded_ns[0].load(std::memory_order_acquire);
@@ -45985,9 +45976,8 @@ TEST(
         CHECK_GE(gap, 0.35);
         CHECK_LT(gap, 0.65);
     }
-    const double first_to_final = static_cast<double>(test::checked_test_difference<size_t>(
-                                      fragment_times[kExpectedFragments - 1u], fragment_times[0])) /
-                                  1e9;
+    const double first_to_final =
+        fragment_elapsed_seconds(fragment_times[kExpectedFragments - 1u], fragment_times[0]);
     CHECK_GT(first_to_final, 1.0);
     CHECK_LT(first_to_final, 2.0);
 
@@ -48852,9 +48842,7 @@ TEST(
         CHECK_GE(gap, 0.35);
         CHECK_LE(gap, 0.80);
     }
-    const double first_to_fourth = static_cast<double>(test::checked_test_difference<size_t>(
-                                       fragment_times[3], fragment_times[0])) /
-                                   1e9;
+    const double first_to_fourth = fragment_elapsed_seconds(fragment_times[3], fragment_times[0]);
     CHECK_GT(first_to_fourth, 1.05);
     CHECK_LT(first_to_fourth, 2.40);
 
@@ -49218,9 +49206,7 @@ TEST(
                 test::checked_test_sum<u32>(fragment, 1u), std::memory_order_release);
     }
     REQUIRE_GT(fragment_times[1], fragment_times[0]);
-    const double progress_gap = static_cast<double>(test::checked_test_difference<size_t>(
-                                    fragment_times[1], fragment_times[0])) /
-                                1e9;
+    const double progress_gap = fragment_elapsed_seconds(fragment_times[1], fragment_times[0]);
     CHECK_GE(progress_gap, 0.35);
     CHECK_LT(progress_gap, 0.65);
 
@@ -49242,13 +49228,9 @@ TEST(
     REQUIRE_NE(first_downstream_byte_ns, 0u);
     REQUIRE_GT(first_downstream_byte_ns, fragment_times[1]);
     const double final_progress_to_publication =
-        static_cast<double>(
-            test::checked_test_difference<size_t>(first_downstream_byte_ns, fragment_times[1])) /
-        1e9;
+        fragment_elapsed_seconds(first_downstream_byte_ns, fragment_times[1]);
     const double first_progress_to_publication =
-        static_cast<double>(
-            test::checked_test_difference<size_t>(first_downstream_byte_ns, fragment_times[0])) /
-        1e9;
+        fragment_elapsed_seconds(first_downstream_byte_ns, fragment_times[0]);
     CHECK_GT(final_progress_to_publication, 1.0);
     CHECK_LT(final_progress_to_publication, 6.0);
     CHECK_GT(first_progress_to_publication, 1.25);
@@ -49280,14 +49262,8 @@ TEST(
     CHECK_FALSE(backend.first_peer_observation_aborted.load(std::memory_order_acquire));
     const u64 origin_closed_ns = backend.first_peer_closed_ns.load(std::memory_order_acquire);
     REQUIRE_GT(origin_closed_ns, fragment_times[1]);
-    CHECK_GT(static_cast<double>(
-                 test::checked_test_difference<size_t>(origin_closed_ns, fragment_times[1])) /
-                 1e9,
-             1.0);
-    CHECK_LT(static_cast<double>(
-                 test::checked_test_difference<size_t>(origin_closed_ns, fragment_times[1])) /
-                 1e9,
-             6.0);
+    CHECK_GT(fragment_elapsed_seconds(origin_closed_ns, fragment_times[1]), 1.0);
+    CHECK_LT(fragment_elapsed_seconds(origin_closed_ns, fragment_times[1]), 6.0);
 
     REQUIRE_EQ(backend.accepted_count.load(std::memory_order_acquire), 1u);
     REQUIRE_EQ(backend.request_count.load(std::memory_order_acquire), 1u);
@@ -49490,10 +49466,7 @@ TEST(
     REQUIRE_NE(gate_triggered_ns, 0u);
     REQUIRE_GE(gate_triggered_ns, gate_authorized_ns);
     REQUIRE_GT(gate_triggered_ns, origin_sent_ns);
-    CHECK_LT(static_cast<double>(
-                 test::checked_test_difference<size_t>(gate_triggered_ns, origin_sent_ns)) /
-                 1e9,
-             0.8);
+    CHECK_LT(fragment_elapsed_seconds(gate_triggered_ns, origin_sent_ns), 0.8);
 
     char response[1024]{};
     u32 response_len = 0;
@@ -49515,14 +49488,8 @@ TEST(
     REQUIRE_NE(downstream_eof_ns, 0u);
     REQUIRE_GE(first_downstream_byte_ns, gate_triggered_ns);
     REQUIRE_GE(downstream_eof_ns, first_downstream_byte_ns);
-    CHECK_LT(static_cast<double>(test::checked_test_difference<size_t>(first_downstream_byte_ns,
-                                                                       gate_triggered_ns)) /
-                 1e9,
-             0.5);
-    CHECK_LT(static_cast<double>(
-                 test::checked_test_difference<size_t>(downstream_eof_ns, gate_triggered_ns)) /
-                 1e9,
-             0.5);
+    CHECK_LT(fragment_elapsed_seconds(first_downstream_byte_ns, gate_triggered_ns), 0.5);
+    CHECK_LT(fragment_elapsed_seconds(downstream_eof_ns, gate_triggered_ns), 0.5);
 
     REQUIRE_EQ(response_len, sizeof(kExpectedPinnedHeaderAndPrefix) - 1u);
     CHECK_FALSE(buf_contains(response, response_len, "502 Origin Failed", 17));
@@ -49807,9 +49774,8 @@ TEST(
         CHECK_LE(gap, 0.80);
         CHECK_LT(gap, 1.0);
     }
-    const double first_to_last = static_cast<double>(test::checked_test_difference<size_t>(
-                                     fragment_times[kExpectedFragments - 1u], fragment_times[0])) /
-                                 1e9;
+    const double first_to_last =
+        fragment_elapsed_seconds(fragment_times[kExpectedFragments - 1u], fragment_times[0]);
     CHECK_GT(first_to_last, 1.05);
     CHECK_LT(first_to_last, 2.40);
 
@@ -50186,9 +50152,7 @@ TEST(
         CHECK_GE(gap, 0.35);
         CHECK_LE(gap, 0.80);
     }
-    const double first_to_fourth = static_cast<double>(test::checked_test_difference<size_t>(
-                                       fragment_times[3], fragment_times[0])) /
-                                   1e9;
+    const double first_to_fourth = fragment_elapsed_seconds(fragment_times[3], fragment_times[0]);
     CHECK_GT(first_to_fourth, 1.05);
     CHECK_LT(first_to_fourth, 2.40);
 
@@ -50445,9 +50409,7 @@ TEST(
                 test::checked_test_sum<u32>(fragment, 1u), std::memory_order_release);
     }
     REQUIRE_GT(fragment_times[1], fragment_times[0]);
-    const double progress_gap = static_cast<double>(test::checked_test_difference<size_t>(
-                                    fragment_times[1], fragment_times[0])) /
-                                1e9;
+    const double progress_gap = fragment_elapsed_seconds(fragment_times[1], fragment_times[0]);
     CHECK_GE(progress_gap, 0.35);
     CHECK_LT(progress_gap, 0.65);
 
@@ -50472,13 +50434,9 @@ TEST(
     REQUIRE_GT(first_downstream_byte_ns, fragment_times[1]);
     REQUIRE_GE(client_eof_ns, first_downstream_byte_ns);
     const double final_progress_to_expiry =
-        static_cast<double>(
-            test::checked_test_difference<size_t>(first_downstream_byte_ns, fragment_times[1])) /
-        1e9;
+        fragment_elapsed_seconds(first_downstream_byte_ns, fragment_times[1]);
     const double first_progress_to_expiry =
-        static_cast<double>(
-            test::checked_test_difference<size_t>(first_downstream_byte_ns, fragment_times[0])) /
-        1e9;
+        fragment_elapsed_seconds(first_downstream_byte_ns, fragment_times[0]);
     CHECK_GT(final_progress_to_expiry, 1.0);
     CHECK_LT(final_progress_to_expiry, 6.0);
     // More than one second from the first progress plus the measured 400ms
@@ -50513,14 +50471,8 @@ TEST(
     CHECK_FALSE(backend.first_peer_observation_aborted.load(std::memory_order_acquire));
     const u64 origin_closed_ns = backend.first_peer_closed_ns.load(std::memory_order_acquire);
     REQUIRE_GT(origin_closed_ns, fragment_times[1]);
-    CHECK_GT(static_cast<double>(
-                 test::checked_test_difference<size_t>(origin_closed_ns, fragment_times[1])) /
-                 1e9,
-             1.0);
-    CHECK_LT(static_cast<double>(
-                 test::checked_test_difference<size_t>(origin_closed_ns, fragment_times[1])) /
-                 1e9,
-             6.0);
+    CHECK_GT(fragment_elapsed_seconds(origin_closed_ns, fragment_times[1]), 1.0);
+    CHECK_LT(fragment_elapsed_seconds(origin_closed_ns, fragment_times[1]), 6.0);
 
     REQUIRE_EQ(backend.accepted_count.load(std::memory_order_acquire), 1u);
     REQUIRE_EQ(backend.request_count.load(std::memory_order_acquire), 1u);
@@ -50705,9 +50657,8 @@ TEST(
     REQUIRE_GT(first_downstream_byte_ns, origin_sent_ns);
     REQUIRE_GT(client_eof_ns, origin_sent_ns);
     REQUIRE_GE(client_eof_ns, first_downstream_byte_ns);
-    const double inactivity_elapsed = static_cast<double>(test::checked_test_difference<size_t>(
-                                          first_downstream_byte_ns, origin_sent_ns)) /
-                                      1e9;
+    const double inactivity_elapsed =
+        fragment_elapsed_seconds(first_downstream_byte_ns, origin_sent_ns);
     CHECK_GT(inactivity_elapsed, 1.0);
     CHECK_LT(inactivity_elapsed, 6.0);
 
@@ -50734,9 +50685,7 @@ TEST(
     CHECK_FALSE(backend.first_peer_observation_aborted.load(std::memory_order_acquire));
     const u64 origin_closed_ns = backend.first_peer_closed_ns.load(std::memory_order_acquire);
     REQUIRE_GT(origin_closed_ns, origin_sent_ns);
-    const double origin_open_elapsed = static_cast<double>(test::checked_test_difference<size_t>(
-                                           origin_closed_ns, origin_sent_ns)) /
-                                       1e9;
+    const double origin_open_elapsed = fragment_elapsed_seconds(origin_closed_ns, origin_sent_ns);
     CHECK_GT(origin_open_elapsed, 1.0);
     CHECK_LT(origin_open_elapsed, 6.0);
 
@@ -50922,9 +50871,8 @@ TEST(
     REQUIRE_GT(first_downstream_byte_ns, origin_sent_ns);
     REQUIRE_GT(client_eof_ns, origin_sent_ns);
     REQUIRE_GE(client_eof_ns, first_downstream_byte_ns);
-    const double inactivity_elapsed = static_cast<double>(test::checked_test_difference<size_t>(
-                                          first_downstream_byte_ns, origin_sent_ns)) /
-                                      1e9;
+    const double inactivity_elapsed =
+        fragment_elapsed_seconds(first_downstream_byte_ns, origin_sent_ns);
     CHECK_GT(inactivity_elapsed, 1.0);
     CHECK_LT(inactivity_elapsed, 6.0);
 
@@ -51128,10 +51076,7 @@ TEST(
     REQUIRE_NE(gate_triggered_ns, 0u);
     REQUIRE_GE(gate_triggered_ns, gate_authorized_ns);
     REQUIRE_GT(gate_triggered_ns, origin_sent_ns);
-    CHECK_LT(static_cast<double>(
-                 test::checked_test_difference<size_t>(gate_triggered_ns, origin_sent_ns)) /
-                 1e9,
-             0.8);
+    CHECK_LT(fragment_elapsed_seconds(gate_triggered_ns, origin_sent_ns), 0.8);
 
     char response[1024]{};
     u32 response_len = 0;
@@ -51153,14 +51098,8 @@ TEST(
     REQUIRE_NE(downstream_eof_ns, 0u);
     REQUIRE_GE(first_downstream_byte_ns, gate_triggered_ns);
     REQUIRE_GE(downstream_eof_ns, first_downstream_byte_ns);
-    CHECK_LT(static_cast<double>(test::checked_test_difference<size_t>(first_downstream_byte_ns,
-                                                                       gate_triggered_ns)) /
-                 1e9,
-             1.0);
-    CHECK_LT(static_cast<double>(
-                 test::checked_test_difference<size_t>(downstream_eof_ns, gate_triggered_ns)) /
-                 1e9,
-             1.0);
+    CHECK_LT(fragment_elapsed_seconds(first_downstream_byte_ns, gate_triggered_ns), 1.0);
+    CHECK_LT(fragment_elapsed_seconds(downstream_eof_ns, gate_triggered_ns), 1.0);
 
     REQUIRE_EQ(response_len, sizeof(kExpectedPinnedHeaderAndPrefix) - 1u);
     CHECK_FALSE(buf_contains(response, response_len, "502 Origin Failed", 17));
@@ -51504,9 +51443,7 @@ TEST(
         test::add_test_count(response_len, got);
     }
     REQUIRE(saw_eof);
-    const double elapsed = static_cast<double>(test::checked_test_difference<size_t>(
-                               monotonic_ns(), wait_started_ns)) /
-                           1e9;
+    const double elapsed = fragment_elapsed_seconds(monotonic_ns(), wait_started_ns);
     CHECK_LT(elapsed, 6.0);  // bounded by the deadline, not a hang
 
     REQUIRE_EQ(response_len, expected_header.size());
@@ -51539,7 +51476,7 @@ TEST(
 
     std::vector<char> body(kDeclaredBody);
     for (u32 i = 0; i < kDeclaredBody; i++)
-        body[i] = static_cast<char>('a' + (test::checked_test_product<u32>(i, 7u)) % 26u);
+        body[i] = test::checked_test_sum<char>('a', test::checked_test_product<u32>(i, 7u) % 26u);
     const std::string origin_header =
         "HTTP/1.1 200 OK\r\n"
         "Server: origin\r\n"
@@ -51799,10 +51736,7 @@ TEST(
     REQUIRE_NE(gate_triggered_ns, 0u);
     REQUIRE_GE(gate_triggered_ns, gate_authorized_ns);
     REQUIRE_GT(gate_triggered_ns, origin_sent_ns);
-    CHECK_LT(static_cast<double>(
-                 test::checked_test_difference<size_t>(gate_triggered_ns, origin_sent_ns)) /
-                 1e9,
-             0.8);
+    CHECK_LT(fragment_elapsed_seconds(gate_triggered_ns, origin_sent_ns), 0.8);
 
     char response[1024]{};
     u32 response_len = 0;
@@ -51824,14 +51758,8 @@ TEST(
     REQUIRE_NE(downstream_eof_ns, 0u);
     REQUIRE_GE(first_downstream_byte_ns, gate_triggered_ns);
     REQUIRE_GE(downstream_eof_ns, first_downstream_byte_ns);
-    CHECK_LT(static_cast<double>(test::checked_test_difference<size_t>(first_downstream_byte_ns,
-                                                                       gate_triggered_ns)) /
-                 1e9,
-             0.5);
-    CHECK_LT(static_cast<double>(
-                 test::checked_test_difference<size_t>(downstream_eof_ns, gate_triggered_ns)) /
-                 1e9,
-             0.5);
+    CHECK_LT(fragment_elapsed_seconds(first_downstream_byte_ns, gate_triggered_ns), 0.5);
+    CHECK_LT(fragment_elapsed_seconds(downstream_eof_ns, gate_triggered_ns), 0.5);
 
     REQUIRE_EQ(response_len, sizeof(kExpectedPinnedHeaderAndPrefix) - 1u);
     CHECK_FALSE(buf_contains(response, response_len, "502 Origin Failed", 17));
@@ -51973,9 +51901,8 @@ TEST(route, public_ordinary_source_any_trace_cl0_fragmented_response_deadline_re
         CHECK_LT(gap, 0.65);
     }
     REQUIRE_GT(client_completed_ns, fragment_times[0]);
-    const double client_completion_time = static_cast<double>(test::checked_test_difference<size_t>(
-                                              client_completed_ns, fragment_times[0])) /
-                                          1e9;
+    const double client_completion_time =
+        fragment_elapsed_seconds(client_completed_ns, fragment_times[0]);
     CHECK_GT(client_completion_time, 1.10);
     CHECK_LT(client_completion_time, 4.0);
 
@@ -52383,16 +52310,12 @@ TEST(route, public_ordinary_source_distinct_response_read_deadlines_iouring) {
 
     REQUIRE_GT(short_response_complete_ns, short_request_complete_ns);
     REQUIRE_GT(long_response_complete_ns, long_request_complete_ns);
-    const double short_elapsed = static_cast<double>(test::checked_test_difference<size_t>(
-                                     short_response_complete_ns, short_request_complete_ns)) /
-                                 1e9;
-    const double long_elapsed = static_cast<double>(test::checked_test_difference<size_t>(
-                                    long_response_complete_ns, long_request_complete_ns)) /
-                                1e9;
+    const double short_elapsed =
+        fragment_elapsed_seconds(short_response_complete_ns, short_request_complete_ns);
+    const double long_elapsed =
+        fragment_elapsed_seconds(long_response_complete_ns, long_request_complete_ns);
     const double completion_separation =
-        static_cast<double>(test::checked_test_difference<size_t>(long_response_complete_ns,
-                                                                  short_response_complete_ns)) /
-        1e9;
+        fragment_elapsed_seconds(long_response_complete_ns, short_response_complete_ns);
     CHECK_GT(short_elapsed, 0.50);
     CHECK_LT(short_elapsed, 2.75);
     CHECK_GT(long_elapsed, 2.50);
@@ -53430,13 +53353,10 @@ TEST(route, public_ordinary_source_fixed_cl_post_deadline_starts_after_upload_io
     REQUIRE(read_fixed_response(client.fd, 20, response, sizeof(response), response_len, 8000));
     const u64 response_complete_ns = monotonic_ns();
     REQUIRE_NE(response_complete_ns, 0u);
-    const double final_send_to_timeout = static_cast<double>(test::checked_test_difference<size_t>(
-                                             response_complete_ns, final_body_sent_ns)) /
-                                         1e9;
+    const double final_send_to_timeout =
+        fragment_elapsed_seconds(response_complete_ns, final_body_sent_ns);
     const double upload_observed_to_timeout =
-        static_cast<double>(
-            test::checked_test_difference<size_t>(response_complete_ns, upload_observed_ns)) /
-        1e9;
+        fragment_elapsed_seconds(response_complete_ns, upload_observed_ns);
     CHECK_GT(final_send_to_timeout, 1.0);
     CHECK_GT(upload_observed_to_timeout, 0.85);
     CHECK_LT(final_send_to_timeout, 6.0);
@@ -53610,9 +53530,7 @@ TEST(route, public_ordinary_source_fixed_cl_post_fragmented_response_deadline_re
     }
     REQUIRE_GT(client_completed_ns, fragment_times[0]);
     const double first_fragment_to_completion =
-        static_cast<double>(
-            test::checked_test_difference<size_t>(client_completed_ns, fragment_times[0])) /
-        1e9;
+        fragment_elapsed_seconds(client_completed_ns, fragment_times[0]);
     CHECK_GT(first_fragment_to_completion, 1.10);
     CHECK_LT(first_fragment_to_completion, 4.0);
 
@@ -53831,9 +53749,8 @@ TEST(route, public_ordinary_source_fixed_cl_post_progress_then_response_deadline
             test::checked_test_integer<size_t>(client_completed.tv_sec), 1000000000ull),
         test::checked_test_integer<size_t>(client_completed.tv_nsec));
     REQUIRE_GT(client_completed_ns, progress_sent_ns);
-    const double inactivity_elapsed = static_cast<double>(test::checked_test_difference<size_t>(
-                                          client_completed_ns, progress_sent_ns)) /
-                                      1e9;
+    const double inactivity_elapsed =
+        fragment_elapsed_seconds(client_completed_ns, progress_sent_ns);
     CHECK_GT(inactivity_elapsed, 1.0);
     CHECK_LT(inactivity_elapsed, 6.0);
     REQUIRE(normalize_public_date(response, response_len));
@@ -53855,9 +53772,7 @@ TEST(route, public_ordinary_source_fixed_cl_post_progress_then_response_deadline
     CHECK_FALSE(backend.first_peer_observation_aborted.load(std::memory_order_acquire));
     const u64 peer_closed_ns = backend.first_peer_closed_ns.load(std::memory_order_acquire);
     REQUIRE_GT(peer_closed_ns, progress_sent_ns);
-    const double origin_quiet_time = static_cast<double>(test::checked_test_difference<size_t>(
-                                         peer_closed_ns, progress_sent_ns)) /
-                                     1e9;
+    const double origin_quiet_time = fragment_elapsed_seconds(peer_closed_ns, progress_sent_ns);
     CHECK_GT(origin_quiet_time, 1.0);
     CHECK_LT(origin_quiet_time, 6.0);
     CHECK_EQ(backend.first_response_fragment_count.load(std::memory_order_acquire), 1u);
@@ -55471,9 +55386,7 @@ TEST(route, public_ordinary_source_progress_then_response_deadline_iouring) {
                                       &first_downstream_byte_ns));
     REQUIRE_GT(first_downstream_byte_ns, progress_sent_ns);
     const double request_to_response_seconds =
-        static_cast<double>(
-            test::checked_test_difference<size_t>(first_downstream_byte_ns, request_recorded_ns)) /
-        1e9;
+        fragment_elapsed_seconds(first_downstream_byte_ns, request_recorded_ns);
     CHECK_GT(request_to_response_seconds, 0.75);
     CHECK_LT(request_to_response_seconds, 1.7);
     REQUIRE(normalize_public_date(response, response_len));
@@ -55494,9 +55407,7 @@ TEST(route, public_ordinary_source_progress_then_response_deadline_iouring) {
     const u64 peer_closed_ns = backend.first_peer_closed_ns.load(std::memory_order_acquire);
     REQUIRE_GT(peer_closed_ns, progress_sent_ns);
     const double request_to_peer_close_seconds =
-        static_cast<double>(
-            test::checked_test_difference<size_t>(peer_closed_ns, request_recorded_ns)) /
-        1e9;
+        fragment_elapsed_seconds(peer_closed_ns, request_recorded_ns);
     CHECK_GT(request_to_peer_close_seconds, 0.75);
     CHECK_LT(request_to_peer_close_seconds, 1.7);
     CHECK_EQ(backend.first_response_fragment_count.load(std::memory_order_acquire), 1u);

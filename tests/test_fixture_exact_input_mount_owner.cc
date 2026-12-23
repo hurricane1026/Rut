@@ -293,13 +293,13 @@ bool write_all(int fd, const std::string& bytes) {
             write(fd,
                   bytes.data() + written,
                   rut::test::checked_test_difference<std::size_t>(bytes.size(), written));
-        if (count > 0)
-            if (!safecpp::try_add_to(&written, count) || written > bytes.size())
-                return false;
-            else if (count < 0 && errno == EINTR)
-                continue;
-            else
-                return false;
+        if (count > 0) {
+            if (!safecpp::try_add_to(&written, count) || written > bytes.size()) return false;
+        } else if (count < 0 && errno == EINTR) {
+            continue;
+        } else {
+            return false;
+        }
     }
     return true;
 }

@@ -372,7 +372,7 @@ TEST(public_key, jwks_enforces_set_count_and_decoded_id_bounds) {
         output.text(first);
         for (u32 i = 1; i < count; ++i) {
             output.text(lit_str(R"(,{"kid":")"));
-            output.put(static_cast<char>(test::checked_test_sum<char>('A', i)));
+            output.put(test::checked_test_sum<char>('A', i));
             output.text(lit_str(R"("})"));
         }
         output.text(lit_str("]}"));
@@ -495,7 +495,7 @@ TEST(public_key, trusted_key_set_bounds_ids_and_preserves_decoded_bytes) {
     char id_bytes[17];
     Str ids[17];
     for (u32 i = 0; i < 17; ++i) {
-        id_bytes[i] = static_cast<char>(test::checked_test_sum<char>('A', i));
+        id_bytes[i] = test::checked_test_sum<char>('A', i);
         ids[i] = {id_bytes + i, 1};
     }
     Rs256KeySet keys;

@@ -74,12 +74,12 @@ TEST(parse_ip, invalid_text_never_modifies_output) {
 
 TEST(parse_ip, bounded_unterminated_spans_end_at_a_guard_page) {
     const auto kPage = static_cast<size_t>(sysconf(_SC_PAGESIZE));
-    auto* memory = static_cast<char*>(mmap(nullptr,
-                                           test::checked_test_product<size_t>(kPage, 2),
-                                           PROT_READ | PROT_WRITE,
-                                           MAP_PRIVATE | MAP_ANONYMOUS,
-                                           -1,
-                                           0));
+    auto* memory = reinterpret_cast<char*>(mmap(nullptr,
+                                                test::checked_test_product<size_t>(kPage, 2),
+                                                PROT_READ | PROT_WRITE,
+                                                MAP_PRIVATE | MAP_ANONYMOUS,
+                                                -1,
+                                                0));
     REQUIRE(memory != MAP_FAILED);
     REQUIRE_EQ(mprotect(memory + kPage, kPage, PROT_NONE), 0);
     const Str kCases[] = {

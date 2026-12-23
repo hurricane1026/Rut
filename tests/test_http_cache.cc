@@ -196,7 +196,7 @@ TEST(http_cache, incomplete_cancelled_evicted_and_invalidated_fills_cannot_publi
             HttpCache::Result::Miss);
     for (u32 i = 0; i < MemoryHttpCacheStore::kCapacity + 1; ++i) {
         auto another = request;
-        another.bytes[0] = static_cast<char>(test::checked_test_sum<char>(i, 1));
+        another.bytes[0] = test::checked_test_sum<char>(i, 1);
         HttpCache::Token ignored;
         [[maybe_unused]] const auto result =
             cache->begin(another, 60, 1, true, out, sizeof(out), &written, ignored);

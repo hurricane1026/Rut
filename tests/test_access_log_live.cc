@@ -22,10 +22,10 @@ AccessLogEntry live_entry(u64 sequence) {
     entry.shard_id = static_cast<u8>(sequence % 64u);
     for (u32 i = 0; i < sizeof(entry.path); i++)
         entry.path[i] =
-            static_cast<char>('a' + (test::checked_test_sum<size_t>(sequence, i)) % 26u);
+            test::checked_test_sum<char>('a', test::checked_test_sum<size_t>(sequence, i) % 26u);
     for (u32 i = 0; i < sizeof(entry.upstream); i++)
         entry.upstream[i] =
-            static_cast<char>('A' + (test::checked_test_sum<size_t>(sequence, i)) % 26u);
+            test::checked_test_sum<char>('A', test::checked_test_sum<size_t>(sequence, i) % 26u);
     entry.target_length = kAccessLogCompleteTargetMax;
     entry.target_state = AccessLogTargetState::Complete;
     return entry;

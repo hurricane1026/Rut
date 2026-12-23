@@ -431,8 +431,8 @@ struct DnsPacket {
         question_length = length;
     }
     void word(u16 value) {
-        test::append_test_byte(bytes, length) = static_cast<u8>(value >> 8);
-        test::append_test_byte(bytes, length) = static_cast<u8>(value);
+        test::append_test_byte(bytes, length) = test::checked_test_integer<u8>(value >> 8u);
+        test::append_test_byte(bytes, length) = test::checked_test_integer<u8>(value & 0xffu);
     }
     void name(const char* host) {
         for (const char* start = host; *start;) {
@@ -440,7 +440,7 @@ struct DnsPacket {
             if (!end) end = start + strlen(start);
             test::append_test_byte(bytes, length) =
                 test::checked_test_byte_distance<u8>(end, start);
-            while (start != end) test::append_test_byte(bytes, length) = static_cast<u8>(*start++);
+            while (start != end) test::append_test_byte(bytes, length) = byte_value(*start++);
             if (*start == '.') ++start;
         }
         test::append_test_byte(bytes, length) = 0;
@@ -466,7 +466,7 @@ struct DnsPacket {
         const u32 value =
             test::checked_test_difference<u32>(test::checked_test_difference<u32>(length, at), 2);
         bytes[at] = static_cast<u8>(value >> 8);
-        bytes[test::checked_test_sum<u32>(at, 1)] = static_cast<u8>(value);
+        bytes[test::checked_test_sum<u32>(at, 1)] = test::checked_test_integer<u8>(value & 0xffu);
     }
     u32 cname(const char* owner, const char* target, u32 ttl = 30) {
         const u32 at = record(owner, 5, ttl), target_at = length;
@@ -581,7 +581,7 @@ TEST(remote_jwks_metadata, cname_chain_literal_compressed_reordered_and_limits) 
     const u32 suffix_size = suffix.record(nullptr, 5);
     test::append_test_byte(suffix.bytes, suffix.length) = 4;
     for (char value : "keys")
-        if (value) test::append_test_byte(suffix.bytes, suffix.length) = static_cast<u8>(value);
+        if (value) test::append_test_byte(suffix.bytes, suffix.length) = byte_value(value);
     suffix.pointer(14);  // The question's example label.
     suffix.size(suffix_size);
     suffix.a("keys.example");

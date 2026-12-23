@@ -1173,7 +1173,7 @@ TEST(jwt_rs256, revocation_configuration_rejects_malformed_duplicate_and_oversiz
         for (u32 i = 0; i < count; ++i) {
             if (i) writer.put(',');
             writer.put('"');
-            writer.put(static_cast<char>(test::checked_test_sum<char>('A', i / 26)));
+            writer.put(test::checked_test_sum<char>('A', i / 26));
             writer.put(static_cast<char>('a' + i % 26));
             writer.put('"');
         }

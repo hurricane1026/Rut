@@ -228,7 +228,9 @@ int main(int argc, char** argv) {
         ok = ok && now != time_t{-1} && !safecpp::add_overflow(now, 30, &deadline) &&
              strcmp(argv[3], "--short") == 0 &&
              crl(issuer, key, argv[2], "short.pem", false, -60, 30);
-        if (ok) printf("%lld\n", static_cast<long long>(deadline));
+        long long printed_deadline = 0;
+        ok = ok && !safecpp::add_overflow(deadline, 0, &printed_deadline);
+        if (ok) printf("%lld\n", printed_deadline);
     } else if (ok) {
         EVP_PKEY* other = nullptr;
         {

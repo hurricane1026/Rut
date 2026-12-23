@@ -332,16 +332,16 @@ bool exited_one(const ProcessResult& result) {
                     WEXITSTATUS(result.status) == 1;
     if (!ok) {
         // Make the next failure self-describing: which way the status disagreed.
-        (void)fprintf(stderr,
-                      "    exited_one: status_valid=%d forced_kill=%d exited=%d code=%d "
-                      "signaled=%d signal=%d output=[%s]\n",
-                      result.status_valid ? 1 : 0,
-                      result.forced_kill ? 1 : 0,
-                      WIFEXITED(result.status) ? 1 : 0,
-                      WIFEXITED(result.status) ? WEXITSTATUS(result.status) : -1,
-                      test::is_signaled_wait_status(result.status) ? 1 : 0,
-                      test::is_signaled_wait_status(result.status) ? WTERMSIG(result.status) : 0,
-                      result.output.c_str());
+        fprintf(stderr,
+                "    exited_one: status_valid=%d forced_kill=%d exited=%d code=%d "
+                "signaled=%d signal=%d output=[%s]\n",
+                result.status_valid ? 1 : 0,
+                result.forced_kill ? 1 : 0,
+                WIFEXITED(result.status) ? 1 : 0,
+                WIFEXITED(result.status) ? WEXITSTATUS(result.status) : -1,
+                test::is_signaled_wait_status(result.status) ? 1 : 0,
+                test::is_signaled_wait_status(result.status) ? WTERMSIG(result.status) : 0,
+                result.output.c_str());
     }
     return ok;
 }

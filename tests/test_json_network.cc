@@ -874,14 +874,12 @@ TEST(json_network, jwt_decode_verifies_hs256_and_returns_claims) {
         std::string out;
         for (size_t i = 0; i < input.size(); test::add_test_count(i, 3)) {
             const u32 left = static_cast<unsigned char>(input[i]);
-            const u32 middle =
-                test::checked_test_sum<size_t>(i, 1) < input.size()
-                    ? static_cast<unsigned char>(input[test::checked_test_sum<size_t>(i, 1)])
-                    : 0;
-            const u32 right =
-                test::checked_test_sum<size_t>(i, 2) < input.size()
-                    ? static_cast<unsigned char>(input[test::checked_test_sum<size_t>(i, 2)])
-                    : 0;
+            const u32 middle = test::checked_test_sum<size_t>(i, 1) < input.size()
+                                   ? byte_value(input[test::checked_test_sum<size_t>(i, 1)])
+                                   : 0;
+            const u32 right = test::checked_test_sum<size_t>(i, 2) < input.size()
+                                  ? byte_value(input[test::checked_test_sum<size_t>(i, 2)])
+                                  : 0;
             out += alphabet[left >> 2];
             out += alphabet[((left & 3) << 4) | (middle >> 4)];
             if (test::checked_test_sum<size_t>(i, 1) < input.size())

@@ -22523,7 +22523,7 @@ TEST(streaming, large_content_length) {
     u8* dst = conn->upstream_recv_buf.write_ptr();
     for (u32 i = 0; i < hdr_len; i++) dst[i] = static_cast<u8>(resp_hdr[i]);
     for (u32 i = 0; i < initial_body; i++)
-        dst[test::checked_test_sum<u32>(hdr_len, i)] = static_cast<u8>(i & 0xFF);
+        dst[test::checked_test_sum<u32>(hdr_len, i)] = test::checked_test_integer<u8>(i & 0xffu);
     conn->upstream_recv_buf.commit(test::checked_test_sum<u32>(hdr_len, initial_body));
 
     // Dispatch: upstream response with headers + initial body.
@@ -22910,7 +22910,8 @@ TEST(streaming, request_body_content_length_multi_chunk) {
     u8* dst = conn->recv_buf.write_ptr();
     for (u32 i = 0; i < req_hdr_len; i++) dst[i] = static_cast<u8>(req[i]);
     for (u32 i = 0; i < initial_body; i++)
-        dst[test::checked_test_sum<u32>(req_hdr_len, i)] = static_cast<u8>(i & 0xFF);
+        dst[test::checked_test_sum<u32>(req_hdr_len, i)] =
+            test::checked_test_integer<u8>(i & 0xffu);
     u32 total_in_buf = test::checked_test_sum<u32>(req_hdr_len, initial_body);
     conn->recv_buf.commit(total_in_buf);
 
@@ -23129,7 +23130,7 @@ TEST(streaming, request_body_surplus_keeps_pipelined_successor_out_of_the_upload
     u8 burst[1024];
     for (u32 i = 0; i < 700; i++) burst[i] = body_pattern_byte(test::checked_test_sum<u32>(300, i));
     for (u32 i = 0; i < next_len; i++)
-        burst[test::checked_test_sum<u32>(700, i)] = static_cast<u8>(next[i]);
+        burst[test::checked_test_sum<u32>(700, i)] = byte_value(next[i]);
     REQUIRE(append_recv_bytes(*conn, burst, test::checked_test_sum<u32>(700, next_len)));
 
     loop.backend.clear_ops();
@@ -23148,7 +23149,7 @@ TEST(streaming, request_body_surplus_keeps_pipelined_successor_out_of_the_upload
     for (u32 i = 0; i < next_len; i++)
         stashed = stashed &&
                   conn->send_buf.data()[test::checked_test_sum<u32>(conn->retry_req_send_len, i)] ==
-                      static_cast<u8>(next[i]);
+                      byte_value(next[i]);
     CHECK(stashed);
 }
 
@@ -23502,7 +23503,7 @@ TEST(streaming, upstream_armed_cleared_after_body_complete) {
     u8* dst = conn->upstream_recv_buf.write_ptr();
     for (u32 i = 0; i < hdr_len; i++) dst[i] = static_cast<u8>(resp_hdr[i]);
     for (u32 i = 0; i < initial_body; i++)
-        dst[test::checked_test_sum<u32>(hdr_len, i)] = static_cast<u8>(i & 0xFF);
+        dst[test::checked_test_sum<u32>(hdr_len, i)] = test::checked_test_integer<u8>(i & 0xffu);
     conn->upstream_recv_buf.commit(test::checked_test_sum<u32>(hdr_len, initial_body));
 
     // Dispatch: parse upstream response headers + initial body.
@@ -33974,9 +33975,9 @@ TEST(raw_request_target_witness, http_version_wire_and_metadata_are_bound_fail_c
     recv[h11_minor_offset] = static_cast<u8>('1');
     require_valid();
 
-    recv[test::checked_test_sum<u32>(h11_target_end, 4u)] = static_cast<u8>('X');
+    recv[test::checked_test_sum<u32>(h11_target_end, 4u)] = test::checked_test_integer<u8>('X');
     require_invalid();
-    recv[test::checked_test_sum<u32>(h11_target_end, 4u)] = static_cast<u8>('P');
+    recv[test::checked_test_sum<u32>(h11_target_end, 4u)] = test::checked_test_integer<u8>('P');
     require_valid();
 
     c.req_http_version = 255;
@@ -38241,7 +38242,7 @@ TEST(metadata, format_static_response_wire_format) {
              test::add_test_count(i)) {
             bool match = true;
             for (u32 j = 0; j < keep_hdr_len; j++) {
-                if (data[test::checked_test_sum<u32>(i, j)] != static_cast<u8>(keep_hdr[j])) {
+                if (data[test::checked_test_sum<u32>(i, j)] != byte_value(keep_hdr[j])) {
                     match = false;
                     break;
                 }
@@ -38256,8 +38257,7 @@ TEST(metadata, format_static_response_wire_format) {
         if (tc.body_len > 0) {
             bool found_body = true;
             for (u32 j = 0; j < tc.body_len; j++) {
-                if (data[test::checked_test_sum<u32>(body_start, j)] !=
-                    static_cast<u8>(tc.reason[j])) {
+                if (data[test::checked_test_sum<u32>(body_start, j)] != byte_value(tc.reason[j])) {
                     found_body = false;
                     break;
                 }
@@ -52345,8 +52345,7 @@ TEST(response_read_deadline_coalesced_get_phase1,
         Connection& conn = *fixture.conn;
         const u32 id = conn.id;
         const u32 stash_len = sizeof(kStart) - 1u;
-        const u32 request2_len =
-            test::checked_test_sum<u32>(conn.recv_buf.capacity(), static_cast<u32>(overflow));
+        const u32 request2_len = test::checked_test_sum<u32>(conn.recv_buf.capacity(), overflow);
         REQUIRE_GT(request2_len, stash_len + sizeof(kEnd) - 1u);
         const u32 pad_len = test::checked_test_difference<u32>(
             test::checked_test_difference<u32>(request2_len, stash_len), (sizeof(kEnd) - 1u));
@@ -71930,9 +71929,11 @@ TEST(response_buffering_runtime, coherent_single_range_206_raw_and_pinned_tuple_
                 locate(conn.upstream_recv_buf.data(), conn.upstream_recv_buf.len(), "bytes 0-3/12");
             REQUIRE_NE(at, std::string::npos);
             upstream[test::checked_test_difference<size_t>(
-                test::checked_test_sum<size_t>(at, sizeof("bytes ")), 1u)] = static_cast<u8>('1');
+                test::checked_test_sum<size_t>(at, sizeof("bytes ")), 1u)] =
+                test::checked_test_integer<u8>('1');
             upstream[test::checked_test_difference<size_t>(
-                test::checked_test_sum<size_t>(at, sizeof("bytes 0-")), 1u)] = static_cast<u8>('4');
+                test::checked_test_sum<size_t>(at, sizeof("bytes 0-")), 1u)] =
+                test::checked_test_integer<u8>('4');
         } else if (mutation == Mutation::PinnedTuple) {
             const size_t at = locate(
                 conn.response_header_buf.data(), conn.response_header_buf.len(), "bytes 0-3/12");
@@ -75277,8 +75278,7 @@ TEST(response_buffering_runtime,
             const size_t at = forged.find(canonical);
             REQUIRE_NE(at, std::string::npos);
             forged[test::checked_test_difference<size_t>(
-                test::checked_test_sum<size_t>(at, sizeof("Content-Type: ")), 1u)] =
-                static_cast<char>(0x7f);
+                test::checked_test_sum<size_t>(at, sizeof("Content-Type: ")), 1u)] = '\x7f';
         } else if (mutation == Mutation::PinnedDuplicate) {
             const size_t at = forged.rfind("\r\n");
             REQUIRE_NE(at, std::string::npos);
@@ -77005,8 +77005,7 @@ TEST(response_buffering_runtime,
                  ResponseReadDeadlinePostCommitPhase::HeaderSend);
         CHECK_EQ(conn.response_read_deadline_send_owner_generation, send_generation);
         CHECK_EQ(conn.pending_ops,
-                 test::checked_test_difference<u32>(pending_before_late,
-                                                    static_cast<u32>(!retirement_first)));
+                 test::checked_test_difference<u32>(pending_before_late, !retirement_first));
 
         IoEvent header = exact_response_deadline_send_event(loop, conn);
         loop->dispatch_batch(&header, 1);
@@ -78065,7 +78064,7 @@ TEST(response_read_deadline_get_positive_cl,
         REQUIRE(stage_strict_read_timeout(loop, &config, nullptr, 0, &fixture, true));
         REQUIRE(arm_staged_response_read_deadline(loop, fixture));
         Connection& conn = *fixture.conn;
-        const u32 declared = test::checked_test_sum<u32>(exact_cl, static_cast<u32>(overflow));
+        const u32 declared = test::checked_test_sum<u32>(exact_cl, overflow);
         const int n = snprintf(
             header, sizeof(header), "HTTP/1.1 200 OK\r\nContent-Length: %u\r\n\r\n", declared);
         REQUIRE_GT(n, 0);
@@ -89429,7 +89428,7 @@ TEST(async_coverage, content_length_streaming) {
     u8* dst = conn->upstream_recv_buf.write_ptr();
     for (u32 i = 0; i < hdr_len; i++) dst[i] = static_cast<u8>(resp_hdr[i]);
     for (u32 i = 0; i < initial_body; i++)
-        dst[test::checked_test_sum<u32>(hdr_len, i)] = static_cast<u8>(i & 0xFF);
+        dst[test::checked_test_sum<u32>(hdr_len, i)] = test::checked_test_integer<u8>(i & 0xffu);
     conn->upstream_recv_buf.commit(test::checked_test_sum<u32>(hdr_len, initial_body));
 
     IoEvent ev = make_ev(
@@ -92133,7 +92132,8 @@ TEST(response_read_deadline_fixed_upload_head_configured_failure_live_unreachabl
                 for (u32 i = 0; test::checked_test_sum<u32>(i, 6u) < conn.response_header_buf.len();
                      test::add_test_count(i)) {
                     if (__builtin_memcmp(data + i, "Date: ", 6) == 0) {
-                        data[test::checked_test_sum<u32>(i, 6u)] = static_cast<u8>('X');
+                        data[test::checked_test_sum<u32>(i, 6u)] =
+                            test::checked_test_integer<u8>('X');
                         found = true;
                         break;
                     }

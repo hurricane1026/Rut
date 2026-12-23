@@ -152,12 +152,12 @@ TEST(string_split, rejects_bounds_before_allocating_and_exposes_no_partial_resul
 
 TEST(string_split, bounded_spans_need_no_terminator_or_padding) {
     const auto kPage = static_cast<size_t>(sysconf(_SC_PAGESIZE));
-    auto* memory = static_cast<char*>(mmap(nullptr,
-                                           test::checked_test_product<size_t>(kPage, 4),
-                                           PROT_READ | PROT_WRITE,
-                                           MAP_PRIVATE | MAP_ANONYMOUS,
-                                           -1,
-                                           0));
+    auto* memory = reinterpret_cast<char*>(mmap(nullptr,
+                                                test::checked_test_product<size_t>(kPage, 4),
+                                                PROT_READ | PROT_WRITE,
+                                                MAP_PRIVATE | MAP_ANONYMOUS,
+                                                -1,
+                                                0));
     REQUIRE(memory != MAP_FAILED);
     REQUIRE_EQ(mprotect(memory + kPage, kPage, PROT_NONE), 0);
     REQUIRE_EQ(mprotect(memory + test::checked_test_product<size_t>(kPage, 3), kPage, PROT_NONE),

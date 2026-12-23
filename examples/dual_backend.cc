@@ -5,7 +5,10 @@
 //   2. Backend difference is inside wait() only
 //   3. Zero virtual dispatch (template)
 
+#include "safecpp/range_int.h"
+
 #include <stdint.h>
+#include <string.h>
 #include <unistd.h>
 
 using u8 = uint8_t; using u16 = uint16_t;
@@ -160,8 +163,9 @@ struct EventLoop {
         IoEvent events[256];
 
         while (running) {
-            u32 n = backend.wait(events, 256);
-            for (u32 i = 0; i < n; i++) {
+            safecpp::range_int<0, 257> count;
+            if (!count.try_set(backend.wait(events, 256))) return;
+            for (u32 i = 0; i < count.to<u32>(); ++i) {
                 auto& conn = conns[events[i].conn_id];
                 // One indirect call. Callback doesn't know which backend.
                 conn.on_complete(this, conn, events[i]);
@@ -184,8 +188,9 @@ static void on_response_sent(void* lp, Connection& conn, IoEvent ev);
 
 static void on_header_received(void* lp, Connection& conn, IoEvent ev) {
     // Works identically whether ev came from io_uring CQE or epoll recv()
-    if (ev.result <= 0) return;
-    conn.recv_len = static_cast<u32>(ev.result);
+    safecpp::range_int<1, sizeof(conn.recv_buf) + 1> received;
+    if (!received.try_set(ev.result)) return;
+    conn.recv_len = received.to<u32>();
     // parse, route, decide upstream...
 
     conn.on_complete = on_response_sent;
@@ -202,8 +207,7 @@ static void on_response_sent(void* lp, Connection& conn, IoEvent ev) {
 // ---- Startup: pick backend once ----
 
 static void write_str(const char* s) {
-    int len = 0; while (s[len]) len++;
-    (void)write(1, s, len);
+    (void)write(STDOUT_FILENO, s, strlen(s));
 }
 
 static bool detect_io_uring() {

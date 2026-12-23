@@ -369,13 +369,13 @@ bool evidence_tests() {
     listener::ProcTcpTable ambiguous = exact;
     ambiguous.rows[ambiguous.count] = {
         .local_ipv4 = 0u, .local_port = kPlan.port, .state = 0x0au, .inode = 888u};
+    rut::test::add_test_count(ambiguous.count);
     rejects(ambiguous,
             {111u},
             listener::ListenerEvidenceKind::ExactPositive,
             listener::DiagnosticPhase::Evidence,
             "conflicting exact and wildcard listeners were accepted");
     ambiguous = exact;
-    rut::test::add_test_count(ambiguous.count);
     ambiguous.rows[ambiguous.count] = exact.rows[0];
     rut::test::add_test_count(ambiguous.count);
     rejects(ambiguous,

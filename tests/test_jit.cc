@@ -2019,12 +2019,12 @@ TEST(jit, bytes_find_checks_raw_spans_and_protected_page_boundaries) {
     CHECK_EQ(rut_helper_bytes_find("aaaaa", 5, "aaa", 3, 1), 1);
     CHECK_EQ(rut_helper_bytes_find("\xff\0\xff", 3, "\0\xff", 2, 0), 1);
     const auto page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
-    auto* memory = static_cast<char*>(mmap(nullptr,
-                                           test::checked_test_product<size_t>(page, 2),
-                                           PROT_READ | PROT_WRITE,
-                                           MAP_PRIVATE | MAP_ANONYMOUS,
-                                           -1,
-                                           0));
+    auto* memory = reinterpret_cast<char*>(mmap(nullptr,
+                                                test::checked_test_product<size_t>(page, 2),
+                                                PROT_READ | PROT_WRITE,
+                                                MAP_PRIVATE | MAP_ANONYMOUS,
+                                                -1,
+                                                0));
     REQUIRE(memory != MAP_FAILED);
     REQUIRE_EQ(mprotect(memory + page, page, PROT_NONE), 0);
     char* end = memory + page;

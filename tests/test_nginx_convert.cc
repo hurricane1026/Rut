@@ -458,11 +458,11 @@ TEST(nginx_convert, nginx_http_output_matches_complete_api_and_rejects_unsupport
         const size_t newline = input.rfind('\n', offset);
         const size_t line_start =
             newline == std::string::npos ? 0u : rut::test::checked_test_sum<size_t>(newline, 1u);
-        const unsigned line = static_cast<unsigned>(rut::test::checked_test_sum<rut::u32>(
+        const unsigned line = rut::test::checked_test_sum<rut::u32>(
             std::count(input.begin(),
                        input.begin() + rut::test::checked_test_integer<rut::i64>(offset),
                        '\n'),
-            1u));
+            1u);
         const unsigned col = rut::test::checked_test_sum<rut::u32>(
             rut::test::checked_test_difference<size_t>(offset, line_start), 1u);
         return filename + ":" + std::to_string(line) + ":" + std::to_string(col) + ": ";
@@ -595,11 +595,11 @@ TEST(nginx_convert_issue621, converts_explicit_buffering_custom_hide_timeout_cli
         const size_t newline = input.rfind('\n', offset);
         const size_t line_start =
             newline == std::string::npos ? 0u : rut::test::checked_test_sum<size_t>(newline, 1u);
-        const unsigned line = static_cast<unsigned>(rut::test::checked_test_sum<rut::u32>(
+        const unsigned line = rut::test::checked_test_sum<rut::u32>(
             std::count(input.begin(),
                        input.begin() + rut::test::checked_test_integer<rut::i64>(offset),
                        '\n'),
-            1u));
+            1u);
         const unsigned col = rut::test::checked_test_sum<rut::u32>(
             rut::test::checked_test_difference<size_t>(offset, line_start), 1u);
         return filename + ":" + std::to_string(line) + ":" + std::to_string(col) + ": ";
