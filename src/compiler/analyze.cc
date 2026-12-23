@@ -9681,8 +9681,8 @@ template <typename Predicate>
     });
 }
 
-[[nodiscard]] static bool module_has_hash_or_gauge(const HirModule& mod) {
-    return mod.hashes.len != 0 || mod.gauges.len != 0;
+[[nodiscard]] static bool module_has_named_state(const HirModule& mod) {
+    return mod.hashes.len != 0 || mod.gauges.len != 0 || mod.sets.len != 0;
 }
 
 [[nodiscard]] static bool hir_contains_non_bindable_guard_op(const HirExpr& value) {
@@ -9711,7 +9711,7 @@ template <typename Predicate>
     // embedded guard and the lifted guard.
     const bool lexical_checked = fn.lexical_body_index < fn.exprs.len &&
                                  hir_has_checked_arithmetic(fn.exprs[fn.lexical_body_index]);
-    const bool lexical_state_effect = module_has_hash_or_gauge(mod) &&
+    const bool lexical_state_effect = module_has_named_state(mod) &&
                                       fn.lexical_body_index < fn.exprs.len &&
                                       hir_contains_hash_mutation(fn.exprs[fn.lexical_body_index]);
     const bool lexical_respond = fn.respond_guards.len == 0 &&
@@ -23550,7 +23550,7 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                 if (!typed) return core::make_unexpected(typed.error());
                 body->lexical_checked_locals |= hir_has_checked_arithmetic(init.value());
                 body->lexical_checked_locals |=
-                    module_has_hash_or_gauge(mod) && hir_contains_hash_op(init.value());
+                    module_has_named_state(mod) && hir_contains_hash_op(init.value());
                 local.type = init->type;
                 local.has_int_range = init->has_int_range;
                 local.int_range = init->int_range;
@@ -23868,7 +23868,7 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
         const bool simple_terminators =
             simple_branch(*stmt.then_stmt) && simple_branch(*stmt.else_stmt);
         if (stmt.bind_value) {
-            if (module_has_hash_or_gauge(mod) && !simple_terminators) {
+            if (module_has_named_state(mod) && !simple_terminators) {
                 auto bound = analyze_expr(stmt.expr, route, mod, locals, local_count, binding);
                 if (!bound) return core::make_unexpected(bound.error());
                 const HirExpr original_bound = bound.value();
@@ -32107,7 +32107,7 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
             mod,
             param_locals,
             range_int{scratch->error_variant_index},
-            scratch_has_only_named_state_effects(*scratch, module_has_hash_or_gauge(mod)));
+            scratch_has_only_named_state_effects(*scratch, module_has_named_state(mod)));
     };
 
     auto resolve_impl_target_for_header =
@@ -33773,7 +33773,7 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
             mod,
             param_locals,
             range_int{scratch.error_variant_index},
-            scratch_has_only_named_state_effects(scratch, module_has_hash_or_gauge(mod)));
+            scratch_has_only_named_state_effects(scratch, module_has_named_state(mod)));
         if (!lexical) return core::make_unexpected(lexical.error());
     }
 
@@ -35318,7 +35318,7 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                 if (!bound) return core::make_unexpected(bound.error());
                 if (stmt.bind_value && (bound->may_nil || bound->may_error) &&
                     bound->kind != HirExprKind::LocalRef &&
-                    bound->kind != HirExprKind::BoundValue && module_has_hash_or_gauge(mod) &&
+                    bound->kind != HirExprKind::BoundValue && module_has_named_state(mod) &&
                     hir_contains_hash_op(bound.value()) &&
                     !hir_contains_non_bindable_guard_op(bound.value())) {
                     // Capture fresh Hash guard initializers once so the presence
