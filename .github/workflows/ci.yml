@@ -484,6 +484,7 @@ jobs:
             --strict-arithmetic-proofs-in tests/test_dns.cc \
             --strict-arithmetic-proofs-in tests/test_hpack_diff.cc \
             --strict-arithmetic-proofs-in tests/test_nginx_parser.cc \
+            --strict-arithmetic-proofs-in tests/test_nginx_differential.cc \
             --strict-arithmetic-proofs-in tests/test_ws_shutdown_deadline.cc \
             --strict-arithmetic-proofs-in tests/test_grpc_proxy.cc \
             --strict-arithmetic-proofs-in tests/test_health_probes.cc \

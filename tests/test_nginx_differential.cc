@@ -1071,12 +1071,32 @@ static void append_bounded(
     if (take != size) truncated = true;
 }
 
+static size_t fixture_find_end(std::string_view text, std::string_view token, size_t from = 0) {
+    const size_t found = text.find(token, from);
+    if (found == std::string_view::npos) rut::test::test_arithmetic_failure();
+    return rut::test::checked_test_sum<size_t>(found, token.size());
+}
+
+static std::string_view first_fixture_line(std::string_view text) {
+    const size_t end = text.find('\n');
+    if (end == std::string_view::npos) return {};
+    return text.substr(0, rut::test::checked_test_sum<size_t>(end, 1u));
+}
+
+static u32 fixture_column(std::string_view text, size_t offset) {
+    if (offset == 0u) return 1u;
+    const size_t previous = rut::test::checked_test_difference<size_t>(offset, 1u);
+    const size_t newline = text.rfind('\n', previous);
+    if (newline != std::string_view::npos)
+        return rut::test::checked_test_difference<u32>(offset, newline);
+    return rut::test::checked_test_sum<u32>(offset, 1u);
+}
+
 static bool bounded_contains(const char* data, size_t size, const char* needle) {
     const size_t needle_size = strlen(needle);
-    if (needle_size > size) return false;
-    for (size_t i = 0; i <= size - needle_size; ++i)
-        if (memcmp(data + i, needle, needle_size) == 0) return true;
-    return false;
+    if (needle_size == 0) return true;
+    return size >= needle_size &&
+           std::string_view(data, size).find(needle) != std::string_view::npos;
 }
 
 static void append_proc_error(DockerProcSnapshot& snapshot, const char* field, int error_number) {
@@ -1247,7 +1267,7 @@ static DockerProcSnapshot snapshot_docker_child_proc(
                     for (size_t move = count; move > at; --move)
                         fds[move] = fds[rut::test::checked_test_difference<size_t>(move, 1)];
                     fds[at] = static_cast<int>(number);
-                    ++count;
+                    rut::test::add_test_count(count);
                 } else {
                     fd_output_limited = true;
                     if (at < count) {
@@ -1462,7 +1482,8 @@ private:
         }
         if (closed_ || (records_.size() > 0 && records_.back().stage == terminal) ||
             (record.stage != terminal &&
-             !is_prefix(static_cast<Stage>(record.stage), records_.size() + 1)) ||
+             !is_prefix(static_cast<Stage>(record.stage),
+                        rut::test::checked_test_sum<size_t>(records_.size(), 1u))) ||
             (record.stage == terminal &&
              !((records_.size() == 1 && records_[0].stage == first &&
                 record.failed_stage == first) ||
@@ -1507,7 +1528,7 @@ static bool child_was_signaled(int status) {
 }
 
 static bool wait_child(Child& child, int timeout_ms) {
-    for (int elapsed = 0; elapsed < timeout_ms; elapsed += 20) {
+    for (i64 elapsed = 0; elapsed < timeout_ms; rut::test::add_test_count(elapsed, 20)) {
         if (poll_child(child)) return true;
         usleep(20'000);
     }
@@ -1625,7 +1646,7 @@ static DockerInfoResult run_docker_info_runner(const std::vector<std::string>& a
         result.outcome = DockerInfoOutcome::SpawnFailed;
         return launch_failure();
     }
-    for (int i = 0; i != 2; ++i) {
+    for (int i = 0; i < 2; ++i) {
         const int moved = fcntl(status_pipe[i], F_DUPFD_CLOEXEC, 3);
         if (moved < 0) {
             result.error_number = errno;
@@ -1847,10 +1868,11 @@ static DockerInfoResult run_docker_info_runner(const std::vector<std::string>& a
     const bool read_pipe_closed = close_owned_fd(status_pipe[0]);
     const bool write_pipe_closed = close_owned_fd(status_pipe[1]);
     result.status_pipe_closed = result.status_pipe_closed && read_pipe_closed && write_pipe_closed;
-    result.probe_elapsed_ns = static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                                   std::chrono::steady_clock::now() - started)
-                                                   .count()) -
-                              result.cleanup_elapsed_ns;
+    const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                             std::chrono::steady_clock::now() - started)
+                             .count();
+    result.probe_elapsed_ns =
+        rut::test::checked_test_difference<u64>(elapsed, result.cleanup_elapsed_ns);
     return result;
 }
 
@@ -2075,7 +2097,10 @@ static bool make_temp_directory_template(const char* configured_tmp,
 
     memcpy(output, root, root_len);
     size_t cursor = root_len;
-    if (separator_len != 0u) output[cursor++] = '/';
+    if (separator_len != 0u) {
+        output[cursor] = '/';
+        rut::test::add_test_count(cursor);
+    }
     memcpy(output + cursor, name_template, name_len);
     rut::test::add_test_count(cursor, name_len);
     output[cursor] = '\0';
@@ -2370,7 +2395,7 @@ static bool snapshot_fd_limit_self_check(DockerProcSnapshot& snapshot,
                 if (errno != EMFILE && errno != ENFILE) _exit(4);
                 break;
             }
-            ++opened;
+            rut::test::add_test_count(opened);
         }
         const int report[2] = {opened, high_fd_is_closed ? 1 : 0};
         const ssize_t wrote = write(3, report, sizeof(report));
@@ -2438,7 +2463,7 @@ static bool snapshot_long_cmdline_self_check(DockerProcSnapshot& snapshot,
             close(ready_pipe[1]);
             return false;
         }
-        ++inherited_fd_count;
+        rut::test::add_test_count(inherited_fd_count);
     }
 
     const pid_t child = fork();
@@ -2865,7 +2890,8 @@ static bool run_docker_info_preflight_self_check(std::string& error,
         static_cast<int>(kDockerProcSnapshotDirEntryLimit) - 6;
     const bool enough_fds_to_reach_entry_limit =
         entry_limited_opened >= opened_fds_to_reach_entry_limit;
-    const size_t entry_control_descriptors = static_cast<size_t>(entry_limited_opened) + 4u;
+    const size_t entry_control_descriptors =
+        rut::test::checked_test_sum<size_t>(entry_limited_opened, 4u);
     if (entry_limited_proc.fd_count !=
             std::min(kDockerProcSnapshotFdLimit, entry_control_descriptors) ||
         entry_limited_proc.fd_output_truncated !=
@@ -2911,7 +2937,8 @@ static bool run_docker_info_preflight_self_check(std::string& error,
     for (size_t i = 1; i < low_limit_proc.fd_count; ++i) {
         if (low_limit_proc.fd_numbers[rut::test::checked_test_difference<size_t>(i, 1)] >=
                 low_limit_proc.fd_numbers[i] ||
-            low_limit_proc.fd_numbers[i - 1] != rut::test::checked_test_difference<int>(i, 1)) {
+            low_limit_proc.fd_numbers[rut::test::checked_test_difference<size_t>(i, 1u)] !=
+                rut::test::checked_test_difference<int>(i, 1)) {
             error = "low-RLIMIT proc fd result was not sorted";
             cleanup();
             return false;
@@ -3439,7 +3466,8 @@ static bool read_bounded_file(const std::string& path, std::string& contents, st
     for (;;) {
         const ssize_t count = read(fd, buffer, sizeof(buffer));
         if (count > 0) {
-            if (contents.size() > kMaxDiagnosticBytes - static_cast<size_t>(count)) {
+            if (contents.size() >
+                rut::test::checked_test_difference<size_t>(kMaxDiagnosticBytes, count)) {
                 close(fd);
                 error = "diagnostic output exceeded bounded capture";
                 return false;
@@ -4088,7 +4116,8 @@ struct HeldLoopbackPorts {
             sockaddr_in address{};
             address.sin_family = AF_INET;
             address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-            const u16 candidate = static_cast<u16>(kFirstPort + ((start + attempt) % kPortCount));
+            const u32 slot = rut::test::checked_test_sum<u32>(start, attempt) % kPortCount;
+            const u16 candidate = rut::test::checked_test_sum<u16>(kFirstPort, slot);
             address.sin_port = htons(candidate);
             socklen_t length = sizeof(address);
             if (bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0 &&
@@ -6369,7 +6398,10 @@ static bool run_gated_fragment_peer_probe_self_check(std::string& error) {
             pollfd state{fd, POLLIN | POLLHUP | POLLERR, 0};
             const int ready = poll(&state, 1, 10);
             if (ready < 0) {
-                if (errno == EINTR && interrupted++ < 8u) continue;
+                if (errno == EINTR && interrupted < 8u) {
+                    rut::test::add_test_count(interrupted);
+                    continue;
+                }
                 error = std::string(label) + " poll failed";
                 return false;
             }
@@ -6385,7 +6417,10 @@ static bool run_gated_fragment_peer_probe_self_check(std::string& error) {
                 error = std::string(label) + " observed a response tail before EOF";
                 return false;
             }
-            if (errno == EINTR && interrupted++ < 8u) continue;
+            if (errno == EINTR && interrupted < 8u) {
+                rut::test::add_test_count(interrupted);
+                continue;
+            }
             if (errno == EAGAIN || errno == EWOULDBLOCK) {
                 if ((state.revents & POLLHUP) != 0) {
                     error = std::string(label) + " observed POLLHUP without recv EOF";
@@ -8028,7 +8063,8 @@ struct KeepAlivePinnedRecorder {
                     timeval timeout{0, 500000};
                     (void)setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
                     (void)setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
-                    const u32 id = next_connection_id++;
+                    const u32 id = next_connection_id;
+                    rut::test::add_test_count(next_connection_id);
                     active.push_back({client, id, {}, 0, false, ActiveWaitKind::None, {}});
                     self->accepted.fetch_add(1, std::memory_order_release);
                 }
@@ -8237,7 +8273,8 @@ struct KeepAlivePinnedRecorder {
                         shutdown(item.fd, SHUT_RDWR);
                         close(item.fd);
                     }
-                    active.erase(active.begin() + static_cast<ptrdiff_t>(index - 1));
+                    active.erase(active.begin() +
+                                 rut::test::checked_test_difference<ptrdiff_t>(index, 1u));
                 }
             }
             acknowledge_incomplete_abort();
@@ -9404,7 +9441,9 @@ static bool capture_nginx_default_buffering_complete(
             error = "nginx did not emit the completed buffered response within 500ms";
             return false;
         }
-        const int remaining_ms = static_cast<int>((response_deadline_ns - now_ns) / 1'000'000ull);
+        const auto remaining =
+            rut::test::checked_test_difference<u64>(response_deadline_ns, now_ns);
+        const int remaining_ms = rut::test::checked_test_integer<int>(remaining / 1'000'000u);
         pollfd p{client.fd, POLLIN | POLLHUP | POLLERR, 0};
         const int ready =
             poll(&p, 1, remaining_ms > 50 ? 50 : (remaining_ms > 0 ? remaining_ms : 1));
@@ -11911,7 +11950,7 @@ static bool validate_wildcard_service_no_uri_observation(
         return false;
     }
     static constexpr size_t kExecutionOrder[] = {3u, 4u, 0u, 1u, 2u};
-    for (size_t i = 0u; i < 5u; i++) {
+    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
         if (!observation.eof_proven[i] || observation.access_records[i] != 1u ||
             observation.access_order[i] != profile.targets[kExecutionOrder[i]]) {
             error = "#357 observation lost exact EOF or ordered scoped access evidence";
@@ -12018,7 +12057,7 @@ static bool run_wildcard_service_no_uri_self_checks(std::string& error) {
                                                                 observation.access_scope,
                                                                 profile,
                                                                 side == 0u);
-        for (size_t i = 0u; i < 5u; i++) {
+        for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
             std::vector<char> wire =
                 i < 3u ? std::vector<char>(
                              kSuccessResponseNormalized,
@@ -15050,7 +15089,7 @@ static bool parse_bounded_no_content_rut_access_log(const std::string& contents,
     if (!split_exact_complete_log(
             contents, 5u, "converter-generated #328 access log", records, error))
         return false;
-    for (size_t i = 0u; i < 5u; i++) {
+    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
         std::vector<std::string> fields;
         const size_t expected_fields = i < 2u ? 9u : 11u;
         const size_t expected_status = i < 2u ? 204u : 200u;
@@ -15090,7 +15129,7 @@ static bool run_bounded_no_content_differential_parser_self_checks(std::string& 
     static constexpr const char* kTargets[] = {
         "/healthz", "/healthz?x=1", "/healthz/", "/health", "/"};
     std::string access;
-    for (size_t i = 0u; i < 5u; i++) {
+    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
         access += "2026-08-26T21:13:05.248Z GET " + std::string(kTargets[i]) + " " +
                   (i < 2u ? "204" : "200") + " 361us " + std::to_string(kSizes[i]) + " " +
                   (i < 2u ? "105" : "118") + " 127.0.0.1" +
@@ -15270,7 +15309,7 @@ static bool capture_generated_bounded_no_content_path_order(
     observation.wires.resize(5u);
     std::string requests[5];
     size_t request_sizes[5]{};
-    for (size_t i = 0u; i < 5u; i++) {
+    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
         requests[i] = std::string("GET ") + kTargets[i] +
                       " HTTP/1.1\r\nHost: healthz-return204.example\r\nConnection: close\r\n\r\n";
         request_sizes[i] = requests[i].size();
@@ -15507,7 +15546,7 @@ static bool capture_generated_bounded_no_content_path_order(
         error = "#328 generated fallback recorder lifecycle/count was incomplete";
         return false;
     }
-    for (size_t i = 0u; i < 5u; i++) observation.access_records[i] = 1u;
+    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) observation.access_records[i] = 1u;
     if (!validate_bounded_no_content_path_observation(observation, backend_port, error))
         return false;
 
@@ -16542,7 +16581,7 @@ static bool run_trailing_no_content_access_log_self_checks(std::string& error) {
     static constexpr const char* kTargets[] = {
         "/healthz/", "/healthz/?x=1", "/healthz//", "/healthz", "/"};
     std::string valid;
-    for (size_t i = 0u; i < 5u; i++) {
+    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
         valid += prefix + " raw=\"GET " + kTargets[i] +
                  " HTTP/1.1\" status=" + (i < 3u ? "204" : "200") +
                  " bytes=" + (i < 3u ? "105" : "118") +
@@ -16717,7 +16756,7 @@ static bool validate_trailing_no_content_pair(
             }
         }
     }
-    for (size_t i = 0u; i < 5u; i++) {
+    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
         std::vector<char> left = exact_first.wires[i];
         std::vector<char> right = root_first.wires[i];
         if (!normalize_date(left) || !normalize_date(right) || left != right) {
@@ -17508,9 +17547,11 @@ static bool run_max_boundary_access_self_checks(std::string& error) {
             return value;
         };
     const size_t first_end = valid_raw.find('\n');
-    const size_t last_begin =
-        valid_raw.rfind('\n', rut::test::checked_test_difference<size_t>(valid_raw.size(), 2u)) +
-        1u;
+    const size_t last_newline =
+        valid_raw.rfind('\n', rut::test::checked_test_difference<size_t>(valid_raw.size(), 2u));
+    const size_t last_begin = last_newline == std::string::npos
+                                  ? 0u
+                                  : rut::test::checked_test_sum<size_t>(last_newline, 1u);
     const std::pair<const char*, bool> mutations[] = {
         {"missing", rejects(valid_raw.substr(0u, last_begin), raw)},
         {"extra",
@@ -18427,7 +18468,7 @@ static bool parse_trailing_slash_no_content_rut_access_log(const std::string& co
     if (!split_exact_complete_log(
             contents, 5u, "converter-generated #329 Stage 2 access log", records, error))
         return false;
-    for (size_t i = 0u; i < 5u; i++) {
+    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
         std::vector<std::string> fields;
         const size_t expected_fields = i < 3u ? 9u : 11u;
         const size_t expected_status = i < 3u ? 204u : 200u;
@@ -18457,7 +18498,7 @@ static bool run_trailing_slash_no_content_differential_parser_self_checks(std::s
     static constexpr const char* kTargets[] = {
         "/healthz/", "/healthz/?x=1", "/healthz//", "/healthz", "/"};
     std::string access;
-    for (size_t i = 0u; i < 5u; i++) {
+    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
         access += "2026-08-26T21:13:05.248Z GET " + std::string(kTargets[i]) + " " +
                   (i < 3u ? "204" : "200") + " 361us " + std::to_string(kSizes[i]) + " " +
                   (i < 3u ? "105" : "118") + " 127.0.0.1" +
@@ -18637,7 +18678,7 @@ static bool capture_generated_trailing_slash_no_content_order(
     observation.wires.resize(5u);
     std::string requests[5];
     size_t request_sizes[5]{};
-    for (size_t i = 0u; i < 5u; i++) {
+    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
         requests[i] = std::string("GET ") + kTargets[i] +
                       " HTTP/1.1\r\nHost: trailing-return204.example\r\nConnection: close\r\n\r\n";
         request_sizes[i] = requests[i].size();
@@ -18882,7 +18923,7 @@ static bool capture_generated_trailing_slash_no_content_order(
         error = "#329 Stage 2 generated fallback recorder lifecycle/count was incomplete";
         return false;
     }
-    for (size_t i = 0u; i < 5u; i++) observation.access_records[i] = 1u;
+    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) observation.access_records[i] = 1u;
     if (!validate_trailing_no_content_observation(observation, backend_port, error)) return false;
 
     std::string access_contents;
@@ -19915,7 +19956,8 @@ static bool validate_max_boundary_four_way(const MaxBoundaryNoContentObservation
                 observations[side], ports[paired_port_index(side, 1u)], error))
             return false;
         rut::test::add_test_count(total_wires, observations[side].wires.size());
-        for (u32 count : observations[side].access_records) total_access += count;
+        for (u32 count : observations[side].access_records)
+            rut::test::add_test_count(total_access, count);
         resources.insert(resources.end(),
                          {observations[side].temp_path,
                           observations[side].config_path,
@@ -21630,7 +21672,8 @@ static bool validate_bodyful_normalized_four_way(
                 observations[side], ports[paired_port_index(side, 1u)], error))
             return false;
         rut::test::add_test_count(total_wires, observations[side].wires.size());
-        for (u32 count : observations[side].access_records) total_access += count;
+        for (u32 count : observations[side].access_records)
+            rut::test::add_test_count(total_access, count);
         resources.insert(resources.end(),
                          {observations[side].temp_path,
                           observations[side].config_path,
@@ -23760,7 +23803,8 @@ static bool validate_wildcard_service_no_uri_generated_source(const std::string&
         size_t begin = 0u;
         while (begin < source.size()) {
             const size_t end = source.find('\n', begin);
-            const size_t length = (end == std::string::npos ? source.size() : end) - begin;
+            const size_t length = rut::test::checked_test_difference<size_t>(
+                end == std::string::npos ? source.size() : end, begin);
             size_t offset = 0u;
             while (offset < length &&
                    (source[rut::test::checked_test_sum<size_t>(begin, offset)] == ' ' ||
@@ -23890,7 +23934,7 @@ static bool prepare_wildcard_service_no_uri_generated_side(
         const auto borrowed = [&](rut::Str value, rut::Span span) {
             return value.ptr != nullptr && span.end >= span.start &&
                    span.end - span.start == value.len.value() &&
-                   reinterpret_cast<uintptr_t>(value.ptr) - span.start == base;
+                   span_matches_source(value.ptr, span.start, base);
         };
         const u32 listen_line = listen_first ? 2u : 5u;
         const u32 location_line = listen_first ? 3u : 2u;
@@ -23982,7 +24026,8 @@ static bool prepare_wildcard_service_no_uri_generated_side(
             const auto& rir_block = function.blocks[block];
             for (u32 instruction = 0u; instruction < rir_block.inst_count; instruction++) {
                 const auto& inst = rir_block.insts[instruction];
-                if (inst.op == rut::rir::Opcode::ReqSetTargetTransform) transforms++;
+                if (inst.op == rut::rir::Opcode::ReqSetTargetTransform)
+                    rut::test::add_test_count(transforms);
                 if (inst.op == rut::rir::Opcode::RetRedirect) {
                     rut::test::add_test_count(redirects);
                     if (inst.imm.i32_val <= 0 || inst.imm.i32_val > 0xffff) {
@@ -24212,7 +24257,7 @@ static bool validate_wildcard_service_no_uri_generated_observation(
         return false;
     }
     static constexpr size_t kOrder[] = {3u, 4u, 0u, 1u, 2u};
-    for (size_t i = 0u; i < 5u; i++) {
+    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
         const std::vector<char> expected =
             i < 3u ? std::vector<char>(
                          kSuccessResponseNormalized,
@@ -24465,7 +24510,7 @@ static bool run_wildcard_service_no_uri_four_way_self_checks(std::string& error)
             if (!handoff_held_loopback_port(
                     &held.fds[handoff], held_ports[handoff], "ordered preflight handoff", error))
                 return false;
-            for (size_t consumed = 0u; consumed <= handoff; consumed++)
+            for (size_t consumed = 0u; consumed <= handoff; rut::test::add_test_count(consumed))
                 if (held.fds[consumed] >= 0) {
                     error = "#357 preflight handoff retained a consumed live descriptor";
                     return false;
@@ -25313,7 +25358,7 @@ static bool parse_max_proxy_prefix_nginx_access(
                                   records,
                                   error))
         return false;
-    for (size_t i = 0u; i < 5u; i++) {
+    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
         const bool forward = i < 3u;
         size_t cursor = 0u;
         const auto take = [&](const std::string& expected) {
@@ -25354,7 +25399,7 @@ static bool parse_max_proxy_prefix_rut_access(
             records,
             error))
         return false;
-    for (size_t i = 0u; i < 5u; i++) {
+    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
         const bool forward = i < 3u;
         std::vector<std::string> fields;
         const size_t expected_fields = forward ? 11u : 9u;
@@ -25395,7 +25440,7 @@ static bool validate_max_proxy_prefix_observation(
         error = "#335 observation lost its exact 62/63/64/66/68-byte inventory or three episodes";
         return false;
     }
-    for (size_t i = 0u; i < 5u; i++) {
+    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
         const size_t expected_access_request_size =
             api_request(observation.targets[i].c_str()).size();
         if (observation.request_sizes[i] != expected_access_request_size) {
@@ -25610,7 +25655,8 @@ static bool prove_wildcard_max_no_uri_public_ownership(const std::string& source
     for (u32 block = 0u; block < function.block_count; block++)
         for (u32 instruction = 0u; instruction < function.blocks[block].inst_count; instruction++) {
             const auto& inst = function.blocks[block].insts[instruction];
-            if (inst.op == rut::rir::Opcode::ReqSetTargetTransform) transforms++;
+            if (inst.op == rut::rir::Opcode::ReqSetTargetTransform)
+                rut::test::add_test_count(transforms);
             if (inst.op == rut::rir::Opcode::RetRedirect) {
                 rut::test::add_test_count(redirects);
                 if (inst.imm.i32_val > 0 && inst.imm.i32_val <= 0xffff)
@@ -25761,7 +25807,7 @@ static bool capture_max_proxy_prefix_side(
     observation.wires.resize(5u);
     observation.request_sizes.resize(5u);
     std::vector<std::string> requests(5u);
-    for (size_t i = 0u; i < 5u; i++) {
+    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
         requests[i] = api_request(observation.targets[i].c_str());
         observation.request_sizes[i] = requests[i].size();
         const size_t end = requests[i].find("\r\n\r\n");
@@ -25842,9 +25888,10 @@ static bool capture_max_proxy_prefix_side(
              (listener_value_offset == std::string::npos ||
               server.listen.address != rut::ListenerAddress::IPv4Exact ||
               server.listen.ipv4_host != 0x7f000001u ||
-              !server.listen.value.eq({borrowed_fragment.data() + listener_value_offset,
-                                       static_cast<u32>(strlen("127.0.0.1:") +
-                                                        std::to_string(frontend_port).size())}) ||
+              !server.listen.value.eq(
+                  {borrowed_fragment.data() + listener_value_offset,
+                   rut::test::checked_test_sum<u32>(sizeof("127.0.0.1:") - 1u,
+                                                    std::to_string(frontend_port).size())}) ||
               !same_source(server.listen.value, server.listen.value_span))) ||
             (!exact_address_profile &&
              (server.listen.address != rut::ListenerAddress::IPv4Wildcard ||
@@ -26128,7 +26175,7 @@ static bool capture_max_proxy_prefix_side(
         }
         observation.negative_probe_before_quiet = true;
     }
-    for (size_t i = 0u; i < 5u; i++) {
+    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
         struct ClientGuard {
             int fd = -1;
             ~ClientGuard() {
@@ -26312,7 +26359,7 @@ static bool validate_max_proxy_prefix_pair(
             }
         }
     }
-    for (size_t i = 0u; i < 5u; i++) {
+    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
         std::vector<char> pinned = observations[0].wires[i];
         std::vector<char> generated = observations[1].wires[i];
         if (!normalize_date(pinned) || !normalize_date(generated)) {
@@ -26378,7 +26425,7 @@ static MaxProxyPrefixObservation make_max_proxy_prefix_self_check(
         std::string("process-") + profile.name + (generated ? "-rut" : "-nginx");
     value.targets = max_proxy_prefix_targets();
     value.forward_accepts = value.forward_requests = value.forward_sends = 3u;
-    for (size_t i = 0u; i < 5u; i++) {
+    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
         value.request_sizes.push_back(api_request(value.targets[i].c_str()).size());
         std::vector<char> wire =
             i < 3u ? std::vector<char>(
@@ -26529,7 +26576,7 @@ static bool run_max_proxy_prefix_self_checks(std::string& error) {
 
     const auto build_access_fixture = [&](bool nginx) {
         std::string access;
-        for (size_t i = 0u; i < 5u; i++) {
+        for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
             const bool forward = i < 3u;
             if (nginx) {
                 access += "scope raw=\"GET " + values[0].targets[i] +
@@ -26585,8 +26632,7 @@ static bool run_max_proxy_prefix_self_checks(std::string& error) {
         " " + std::to_string(values[1].wires[4].size()) + " 127.0.0.1 s=0\n";
     if (!parse_max_proxy_prefix_nginx_access(nginx_access, "scope", values[0], kPorts[1], error) ||
         !parse_max_proxy_prefix_rut_access(rut_access, values[1], error) ||
-        !rejects_nginx_access(nginx_access +
-                              nginx_access.substr(0u, nginx_access.find('\n') + 1u)) ||
+        !rejects_nginx_access(nginx_access + std::string(first_fixture_line(nginx_access))) ||
         !rejects_nginx_access(
             nginx_access.substr(rut::test::checked_test_sum<size_t>(nginx_first, 1u))) ||
         !rejects_nginx_access(nginx_access.substr(
@@ -26859,7 +26905,7 @@ static bool parse_max_proxy_replacement_nginx_access(
         observation.request_sizes.size() != 5u || observation.wires.size() != 5u ||
         !split_exact_complete_log(contents, 5u, "#336 pinned nginx access log", records, error))
         return false;
-    for (size_t i = 0u; i < 5u; i++) {
+    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
         const bool forward = i < 3u;
         size_t cursor = 0u;
         const auto take = [&](const std::string& expected) {
@@ -26894,7 +26940,7 @@ static bool parse_max_proxy_replacement_rut_access(
         !split_exact_complete_log(
             contents, 5u, "#336 converter-generated RUT access log", records, error))
         return false;
-    for (size_t i = 0u; i < 5u; i++) {
+    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
         const bool forward = i < 3u;
         std::vector<std::string> fields;
         const size_t expected_fields = forward ? 11u : 9u;
@@ -26936,7 +26982,7 @@ static bool validate_max_proxy_replacement_observation(
         error = "#336 observation lost its exact /api inventory or three growth episodes";
         return false;
     }
-    for (size_t i = 0u; i < 5u; i++) {
+    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
         const size_t expected_access_request_size =
             api_request(observation.targets[i].c_str()).size();
         if (observation.request_sizes[i] != expected_access_request_size) {
@@ -27006,7 +27052,7 @@ static bool capture_max_proxy_replacement_side(u16 frontend_port,
     observation.wires.resize(5u);
     observation.request_sizes.resize(5u);
     std::vector<std::string> requests(5u);
-    for (size_t i = 0u; i < 5u; i++) {
+    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
         requests[i] = api_request(observation.targets[i].c_str());
         observation.request_sizes[i] = requests[i].size();
         const size_t end = requests[i].find("\r\n\r\n");
@@ -27243,7 +27289,7 @@ static bool capture_max_proxy_replacement_side(u16 frontend_port,
         return false;
     };
     if (!observe_count(0u, "pre-request zero window", std::chrono::milliseconds(100))) return false;
-    for (size_t i = 0u; i < 5u; i++) {
+    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
         struct ClientGuard {
             int fd = -1;
             ~ClientGuard() {
@@ -27383,7 +27429,7 @@ static bool validate_max_proxy_replacement_pair(
             }
         }
     }
-    for (size_t i = 0u; i < 5u; i++) {
+    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
         std::vector<char> pinned = observations[0].wires[i];
         std::vector<char> generated = observations[1].wires[i];
         if (!normalize_date(pinned) || !normalize_date(generated)) {
@@ -27446,7 +27492,7 @@ static MaxProxyReplacementObservation make_max_proxy_replacement_self_check(u16 
     value.process_identity = std::string("process-336-") + (generated ? "rut" : "nginx");
     value.targets = max_proxy_replacement_targets();
     value.forward_accepts = value.forward_requests = value.forward_sends = 3u;
-    for (size_t i = 0u; i < 5u; i++) {
+    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
         value.request_sizes.push_back(api_request(value.targets[i].c_str()).size());
         std::vector<char> wire =
             i < 3u ? std::vector<char>(
@@ -27637,7 +27683,7 @@ static bool run_max_proxy_replacement_self_checks(std::string& error) {
 
     const auto build_access_fixture = [&](bool nginx) {
         std::string access;
-        for (size_t i = 0u; i < 5u; i++) {
+        for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
             const bool forward = i < 3u;
             if (nginx) {
                 access += "scope raw=\"GET " + values[0].targets[i] +
@@ -27681,8 +27727,7 @@ static bool run_max_proxy_replacement_self_checks(std::string& error) {
     if (!parse_max_proxy_replacement_nginx_access(
             nginx_access, "scope", values[0], kPorts[1], error) ||
         !parse_max_proxy_replacement_rut_access(rut_access, values[1], error) ||
-        !rejects_nginx_access(nginx_access +
-                              nginx_access.substr(0u, nginx_access.find('\n') + 1u)) ||
+        !rejects_nginx_access(nginx_access + std::string(first_fixture_line(nginx_access))) ||
         !rejects_nginx_access(
             nginx_access.substr(rut::test::checked_test_sum<size_t>(nginx_first, 1u))) ||
         !rejects_nginx_access(nginx_access.substr(
@@ -29323,8 +29368,8 @@ static bool run_rut_iouring_startup_failure_self_checks(std::string& error) {
         std::string detail;
         return !validate_rut_iouring_startup_failure_log_contents(candidate, source, kPort, detail);
     };
-    const size_t first_end = valid.find('\n') + 1u;
-    const size_t second_end = valid.find('\n', first_end) + 1u;
+    const size_t first_end = fixture_find_end(valid, "\n");
+    const size_t second_end = fixture_find_end(valid, "\n", first_end);
     std::string reordered =
         valid.substr(first_end, rut::test::checked_test_difference<size_t>(second_end, first_end)) +
         valid.substr(0u, first_end) + valid.substr(second_end);
@@ -29336,13 +29381,13 @@ static bool run_rut_iouring_startup_failure_self_checks(std::string& error) {
         !log_rejects(valid + "unexpected fifth record\n") ||
         !log_rejects("Loaded program: /tmp/wrong.rut (opt O2)\n" + valid.substr(first_end)) ||
         !log_rejects(valid.substr(0u, valid.find("Backend: io_uring")) + "Backend: epoll" +
-                     valid.substr(valid.find("Backend: io_uring") + 17u)) ||
+                     valid.substr(fixture_find_end(valid, "Backend: io_uring"))) ||
         !log_rejects(valid.substr(0u, valid.find("43610")) + "43611" +
-                     valid.substr(valid.find("43610") + 5u)) ||
+                     valid.substr(fixture_find_end(valid, "43610"))) ||
         !log_rejects(valid.substr(0u, valid.find("shard 0")) + "shard 1" +
-                     valid.substr(valid.find("shard 0") + 7u)) ||
+                     valid.substr(fixture_find_end(valid, "shard 0"))) ||
         !log_rejects(valid.substr(0u, valid.find("errno=71")) + "errno=70" +
-                     valid.substr(valid.find("errno=71") + 8u))) {
+                     valid.substr(fixture_find_end(valid, "errno=71")))) {
         error = "RUT io_uring startup-failure log mutation self-check failed";
         return false;
     }
@@ -33803,8 +33848,8 @@ static bool run_converter_exact_local_differential(
     u32 static_route_count = 0;
     for (size_t line_begin = 0; line_begin < rut_source.size();) {
         const size_t line_end = rut_source.find('\n', line_begin);
-        const size_t length =
-            (line_end == std::string::npos ? rut_source.size() : line_end) - line_begin;
+        const size_t length = rut::test::checked_test_difference<size_t>(
+            line_end == std::string::npos ? rut_source.size() : line_end, line_begin);
         const std::string line = rut_source.substr(line_begin, length);
         if (line.rfind("route ", 0) == 0 && line.find("\"/static\"") != std::string::npos) {
             rut::test::add_test_count(static_route_count);
@@ -35328,16 +35373,8 @@ route exact GET "/static" { return local_response({
     }
     close(access_fd);
     const auto decimal_equals = [](const std::string& field, size_t expected) {
-        if (field.empty()) return false;
         size_t value = 0;
-        for (const char byte : field) {
-            if (byte < '0' || byte > '9') return false;
-            const size_t digit = static_cast<size_t>(byte - '0');
-            if (value > (SIZE_MAX - digit) / 10u) return false;
-            value = rut::test::checked_test_sum<size_t>(
-                rut::test::checked_test_product<size_t>(value, 10u), digit);
-        }
-        return value == expected;
+        return parse_decimal_field(field, value) && value == expected;
     };
     u32 access_records = 0;
     for (size_t line_start = 0; line_start < access_contents.size();) {
@@ -38223,7 +38260,8 @@ static bool capture_static_query_proxy_oracle_side(
                     " did not match its exact Date-normalized forward/redirect wire";
             return false;
         }
-        const u32 expected_forwards = static_cast<u32>(std::min(i + 1u, profile.forward_count));
+        const u32 expected_forwards = rut::test::checked_test_integer<u32>(
+            std::min(rut::test::checked_test_sum<size_t>(i, 1u), profile.forward_count));
         if (!wait_count(expected_forwards) ||
             !observe_count(
                 expected_forwards, "ordered live episode window", std::chrono::milliseconds(100))) {
@@ -38467,10 +38505,10 @@ static bool validate_static_query_proxy_generated_source(
         "            strip_prefix: \"/api/\",\n"
         "            replace_prefix: \"" +
         std::string(profile.configured_uri) + "\"\n";
-    const u32 route_declarations =
-        (source.rfind("route ", 0u) == 0u ? 1u : 0u) + count_text(source, "\nroute ");
-    const u32 pre_route_declarations =
-        (source.rfind("pre_route ", 0u) == 0u ? 1u : 0u) + count_text(source, "\npre_route ");
+    const u32 route_declarations = rut::test::checked_test_sum<u32>(source.starts_with("route "),
+                                                                    count_text(source, "\nroute "));
+    const u32 pre_route_declarations = rut::test::checked_test_sum<u32>(
+        source.starts_with("pre_route "), count_text(source, "\npre_route "));
     if ((profile.expected_generated_source_size != 0u &&
          (source.size() != profile.expected_generated_source_size ||
           rut::test::checked_test_sum<size_t>(source.size(), 1u) >
@@ -38717,7 +38755,8 @@ static bool capture_generated_static_query_proxy_side(
                             return false;
                         }
                     }
-                    if (inst.op == rut::rir::Opcode::RetRedirect) redirect_returns++;
+                    if (inst.op == rut::rir::Opcode::RetRedirect)
+                        rut::test::add_test_count(redirect_returns);
                     if (inst.op != rut::rir::Opcode::RetForwardBundle) continue;
                     rut::test::add_test_count(forward_returns);
                     if (instruction > 0u &&
@@ -38948,7 +38987,8 @@ static bool capture_generated_static_query_proxy_side(
                     " did not match its exact Date-normalized forward/redirect wire";
             return false;
         }
-        const u32 expected_forwards = static_cast<u32>(std::min(i + 1u, profile.forward_count));
+        const u32 expected_forwards = rut::test::checked_test_integer<u32>(
+            std::min(rut::test::checked_test_sum<size_t>(i, 1u), profile.forward_count));
         if (!wait_count(expected_forwards) ||
             !observe_count(
                 expected_forwards, "ordered transform episode", std::chrono::milliseconds(100))) {
@@ -39315,8 +39355,8 @@ static bool run_static_query_proxy_differential_self_checks(std::string& error) 
                         pre_route_source,
                         "real-pre-route-hook"))
         return false;
-    const u32 canonical_pre_routes = (sources[0].rfind("pre_route ", 0u) == 0u ? 1u : 0u) +
-                                     count_text(sources[0], "\npre_route ");
+    const u32 canonical_pre_routes = rut::test::checked_test_sum<u32>(
+        sources[0].starts_with("pre_route "), count_text(sources[0], "\npre_route "));
     if (canonical_pre_routes != 1u ||
         count_text(sources[0], kStaticQueryCanonicalTraceHook) != 1u ||
         count_text(pre_route_source, kStaticQueryCanonicalTraceHook) != 1u ||
@@ -40901,7 +40941,7 @@ static bool count_exact_loopback_access_records(const std::string& path,
         if (end == std::string::npos) break;
         const std::string line =
             contents.substr(start, rut::test::checked_test_difference<size_t>(end, start));
-        if (line.find(scope) != std::string::npos) count++;
+        if (line.find(scope) != std::string::npos) rut::test::add_test_count(count);
         start = rut::test::checked_test_sum<size_t>(end, 1u);
     }
     return true;
@@ -42885,7 +42925,7 @@ static bool validate_exact_loopback_bodyful_observation(
     const std::string local_text(observation.local_wire.begin(), observation.local_wire.end());
     if (count_text(local_text, "Content-Length: 16\r\n") != 1u ||
         count_text(local_text, "successor-static") != 1u ||
-        local_text.rfind("successor-static") + strlen("successor-static") != local_text.size()) {
+        !local_text.ends_with("successor-static")) {
         error = "#349 local bodyful wire lost its unique CL16 or exact terminal body";
         return false;
     }
@@ -44965,15 +45005,12 @@ static bool capture_generated_exact_loopback_fixed_redirect_side(
                 : rut::test::checked_test_sum<size_t>(authority_start, strlen("redirect.example"));
         const uintptr_t source_base = reinterpret_cast<uintptr_t>(borrowed_fragment.data());
         const auto col_of = [&](size_t offset) {
-            const size_t line_start =
-                borrowed_fragment.rfind('\n', offset == 0u ? 0u : offset - 1u);
-            return static_cast<u32>(offset -
-                                    (line_start == std::string::npos ? 0u : line_start + 1u) + 1u);
+            return fixture_column(borrowed_fragment, offset);
         };
         const auto same_source = [&](rut::Str text, rut::Span span) {
             return text.ptr != nullptr && span.end >= span.start &&
                    span.end - span.start == text.len.value() &&
-                   reinterpret_cast<uintptr_t>(text.ptr) - span.start == source_base;
+                   span_matches_source(text.ptr, span.start, source_base);
         };
         const u32 exact_line = exact_first ? 3u : 4u;
         const u32 root_line = exact_first ? 4u : 3u;
@@ -45103,9 +45140,9 @@ static bool capture_generated_exact_loopback_fixed_redirect_side(
             root_routes_owned = root_routes_owned && route.path_len == 1u && route.path[0] == '/' &&
                                 route.action == rut::RouteAction::JitHandler &&
                                 !route.needs_req_body;
-            if (route.method == rut::kRouteMethodHead) head_routes++;
-            if (route.method == rut::kRouteMethodGet) get_routes++;
-            if (route.method == rut::kRouteMethodAny) any_routes++;
+            if (route.method == rut::kRouteMethodHead) rut::test::add_test_count(head_routes);
+            if (route.method == rut::kRouteMethodGet) rut::test::add_test_count(get_routes);
+            if (route.method == rut::kRouteMethodAny) rut::test::add_test_count(any_routes);
         }
         u16 redirect_policy_id = 0u;
         u32 redirect_returns = 0u;
@@ -45528,7 +45565,7 @@ static bool run_exact_loopback_fixed_redirect_four_way_self_checks(std::string& 
                 sizeof(kExactAbsoluteRedirectQueryCloseRequest) - 1u,
                 sizeof(kExactAbsoluteRedirectSlashNeighborCloseRequest) - 1u,
                 sizeof(kExactAbsoluteRedirectRootNeighborCloseRequest) - 1u};
-            for (size_t i = 0u; i < 5u; i++) {
+            for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
                 const bool forwarded = i >= 3u;
                 const u32 field5 = kRequestSizes[i];
                 observation.access_records.push_back(
@@ -46089,7 +46126,7 @@ static std::vector<std::string> exact_loopback_prefix_root_expected_access(
     std::vector<std::string> records;
     records.reserve(5u);
     const std::string upstream = "127.0.0.1:" + std::to_string(backend_port);
-    for (size_t i = 0u; i < 5u; i++) {
+    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
         const char* target = profile.semantics->targets[i];
         const bool forwarded = i < 3u;
         records.push_back(
@@ -46186,7 +46223,7 @@ static bool validate_exact_loopback_prefix_root_observation(
         }
     }
     std::string detail;
-    for (size_t i = 0u; i < 5u; i++) {
+    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
         const std::vector<char> expected =
             i < 3u ? std::vector<char>(
                          kSuccessResponseNormalized,
@@ -46443,7 +46480,7 @@ static bool run_exact_loopback_prefix_root_self_checks(std::string& error) {
                                                                     side == 0u,
                                                                     observation.access_scope,
                                                                     observation.access_path);
-        for (size_t i = 0u; i < 5u; i++) {
+        for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
             std::vector<char> wire =
                 i < 3u ? std::vector<char>(
                              kSuccessResponseNormalized,
@@ -46789,7 +46826,7 @@ static bool run_exact_loopback_api_v1_self_checks(std::string& error) {
                                                                     observation.access_scope,
                                                                     observation.access_path,
                                                                     kExactLoopbackApiV1Profile);
-        for (size_t i = 0u; i < 5u; i++) {
+        for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
             std::vector<char> wire =
                 i < 3u ? std::vector<char>(
                              kSuccessResponseNormalized,
@@ -47163,7 +47200,7 @@ static bool run_exact_loopback_api_no_uri_self_checks(std::string& error) {
                                                                     observation.access_scope,
                                                                     observation.access_path,
                                                                     kExactLoopbackApiNoUriProfile);
-        for (size_t i = 0u; i < 5u; i++) {
+        for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
             std::vector<char> wire =
                 i < 3u ? std::vector<char>(
                              kSuccessResponseNormalized,
@@ -47428,7 +47465,7 @@ static bool run_exact_loopback_service_no_uri_self_checks(std::string& error) {
                                                                     observation.access_scope,
                                                                     observation.access_path,
                                                                     profile);
-        for (size_t i = 0u; i < 5u; i++) {
+        for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
             std::vector<char> wire =
                 i < 3u ? std::vector<char>(
                              kSuccessResponseNormalized,
@@ -48028,7 +48065,8 @@ static bool validate_exact_loopback_prefix_root_generated_source(
         "upstream nginx_upstream at \"127.0.0.1:" + std::to_string(backend_port) + "\"\n";
     const auto declarations = [&](const char* keyword) {
         const std::string prefix = std::string(keyword) + " ";
-        return (source.rfind(prefix, 0u) == 0u ? 1u : 0u) + count_text(source, "\n" + prefix);
+        return rut::test::checked_test_sum<u32>(source.starts_with(prefix),
+                                                count_text(source, "\n" + prefix));
     };
     const std::string location(profile.semantics->location);
     const std::string route =
@@ -48281,7 +48319,7 @@ static bool validate_exact_loopback_prefix_root_generated_observation(
         }
     }
     std::string detail;
-    for (size_t i = 0u; i < 5u; i++) {
+    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
         const std::vector<char> expected =
             i < 3u ? std::vector<char>(
                          kSuccessResponseNormalized,
@@ -48502,13 +48540,10 @@ static bool capture_generated_exact_loopback_prefix_root_side(
         const auto owned_borrow = [&](rut::Str text, rut::Span span) {
             return text.ptr != nullptr && span.end >= span.start &&
                    span.end - span.start == text.len.value() &&
-                   reinterpret_cast<uintptr_t>(text.ptr) - span.start == base;
+                   span_matches_source(text.ptr, span.start, base);
         };
         const auto col_of = [&](size_t offset) {
-            const size_t line_start =
-                borrowed_fragment.rfind('\n', offset == 0u ? 0u : offset - 1u);
-            return static_cast<u32>(offset -
-                                    (line_start == std::string::npos ? 0u : line_start + 1u) + 1u);
+            return fixture_column(borrowed_fragment, offset);
         };
         const u32 location_line = listen_first ? 3u : 2u;
         const u32 proxy_line = listen_first ? 4u : 3u;
@@ -48608,9 +48643,9 @@ static bool capture_generated_exact_loopback_prefix_root_side(
         const rut::AstRouteDecl* ast_route = nullptr;
         for (u32 i = 0u; i < ast->items.len; i++)
             if (ast->items[i].kind == rut::AstItemKind::Route &&
-                ast->items[i].route.path.eq(
-                    {profile.semantics->location,
-                     static_cast<u32>(strlen(profile.semantics->location) - 1u)}))
+                ast->items[i].route.path.eq({profile.semantics->location,
+                                             rut::test::checked_test_difference<u32>(
+                                                 strlen(profile.semantics->location), 1u)}))
                 ast_route = &ast->items[i].route;
         if (ast_route == nullptr || ast_route->statements.len != 1u ||
             ast_route->statements[0] == nullptr ||
@@ -48715,7 +48750,8 @@ static bool capture_generated_exact_loopback_prefix_root_side(
                         rut::test::add_test_count(redirect_returns);
                         redirect_id = static_cast<u16>(inst.imm.i32_val);
                     }
-                    if (inst.op == rut::rir::Opcode::ReqSetTargetTransform) transform_ops++;
+                    if (inst.op == rut::rir::Opcode::ReqSetTargetTransform)
+                        rut::test::add_test_count(transform_ops);
                     if (inst.op != rut::rir::Opcode::RetForwardBundle) continue;
                     rut::i32 request_id = -1;
                     rut::i32 actual_bundle_id = -1;
@@ -49202,7 +49238,7 @@ static bool run_exact_loopback_prefix_root_four_way_self_checks(
                                                                     value.access_scope,
                                                                     value.access_path,
                                                                     profile);
-        for (size_t i = 0u; i < 5u; i++) {
+        for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
             value.wires.push_back(
                 dated(i < 3u ? std::vector<char>(kSuccessResponseNormalized,
                                                  kSuccessResponseNormalized +
@@ -49214,7 +49250,7 @@ static bool run_exact_loopback_prefix_root_four_way_self_checks(
         value.forward_history =
             exact_loopback_prefix_root_expected_history(value.backend_port, profile);
         if (generated) {
-            for (size_t i = 0u; i < 5u; i++) {
+            for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
                 const bool forwarded = i < 3u;
                 const u32 field5 =
                     static_cast<u32>(api_request(profile.semantics->targets[i]).size());
@@ -50174,7 +50210,7 @@ static bool run_wildcard_max_no_uri_prefix_self_checks(std::string& error) {
             const auto borrowed = [&](rut::Str value, rut::Span span) {
                 return value.ptr != nullptr && span.end >= span.start &&
                        span.end - span.start == value.len.value() &&
-                       reinterpret_cast<uintptr_t>(value.ptr) - span.start == base;
+                       span_matches_source(value.ptr, span.start, base);
             };
             if (endpoint_offset == std::string::npos || path_offset == std::string::npos ||
                 proxy_offset == std::string::npos || server_close == std::string::npos ||
@@ -50188,7 +50224,7 @@ static bool run_wildcard_max_no_uri_prefix_self_checks(std::string& error) {
                 !borrowed(server.location.path, server.location.path_span) ||
                 server.location.path_span.start != path_offset ||
                 proxy.span.start != proxy_offset ||
-                proxy.span.end != fragment.find(';', proxy_offset) + 1u || proxy.has_uri ||
+                proxy.span.end != fixture_find_end(fragment, ";", proxy_offset) || proxy.has_uri ||
                 proxy.uri.ptr != nullptr || proxy.uri.len.value() != 0u ||
                 proxy.uri_span.start != 0u || proxy.uri_span.end != 0u ||
                 proxy.uri_span.line != 1u || proxy.uri_span.col != 1u || proxy.port != kPorts[3] ||
@@ -50334,7 +50370,7 @@ static bool run_wildcard_max_no_uri_prefix_self_checks(std::string& error) {
 
     std::string nginx_access;
     std::string rut_access;
-    for (size_t i = 0u; i < 5u; i++) {
+    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
         const bool forward = i < 3u;
         nginx_access += "scope raw=\"GET " + values[0].targets[i] +
                         " HTTP/1.1\" status=" + (forward ? "200" : "301") +
@@ -50369,7 +50405,7 @@ static bool run_wildcard_max_no_uri_prefix_self_checks(std::string& error) {
         !parse_max_proxy_prefix_rut_access(
             rut_access, access_observation, detail, kWildcardMaxProxyPrefixNoUriProfile) ||
         parse_max_proxy_prefix_nginx_access(
-            nginx_access + nginx_access.substr(0u, nginx_access.find('\n') + 1u),
+            nginx_access + std::string(first_fixture_line(nginx_access)),
             "scope",
             values[0],
             kPorts[1],
@@ -50467,7 +50503,8 @@ static bool run_wildcard_max_no_uri_prefix_self_checks(std::string& error) {
 
 static u32 wildcard_listen_source_declarations(const std::string& source, const char* keyword) {
     const std::string prefix = std::string(keyword) + " ";
-    return (source.rfind(prefix, 0u) == 0u ? 1u : 0u) + count_text(source, "\n" + prefix);
+    return rut::test::checked_test_sum<u32>(source.starts_with(prefix),
+                                            count_text(source, "\n" + prefix));
 }
 
 static constexpr char kExactLoopbackReturn204Route[] =
@@ -50699,15 +50736,12 @@ static bool capture_generated_exact_loopback_action_side(
         const u32 root_line = exact_first ? 4u : 3u;
         const uintptr_t source_base = reinterpret_cast<uintptr_t>(borrowed_fragment.data());
         const auto line_of = [&](size_t offset) {
-            return static_cast<u32>(1u + std::count(borrowed_fragment.begin(),
-                                                    borrowed_fragment.begin() + offset,
-                                                    '\n'));
+            return rut::test::checked_test_sum<u32>(
+                1u,
+                std::count(borrowed_fragment.begin(), borrowed_fragment.begin() + offset, '\n'));
         };
         const auto col_of = [&](size_t offset) {
-            const size_t line_start =
-                borrowed_fragment.rfind('\n', offset == 0u ? 0u : offset - 1u);
-            return static_cast<u32>(offset -
-                                    (line_start == std::string::npos ? 0u : line_start + 1u) + 1u);
+            return fixture_column(borrowed_fragment, offset);
         };
         const auto same_source = [&](rut::Str value, rut::Span span) {
             return value.ptr != nullptr && span.end >= span.start &&
@@ -50866,9 +50900,9 @@ static bool capture_generated_exact_loopback_action_side(
             root_routes_owned = root_routes_owned && route.path_len == 1u && route.path[0] == '/' &&
                                 route.action == rut::RouteAction::JitHandler &&
                                 !route.needs_req_body;
-            if (route.method == rut::kRouteMethodHead) head_routes++;
-            if (route.method == rut::kRouteMethodGet) get_routes++;
-            if (route.method == rut::kRouteMethodAny) any_routes++;
+            if (route.method == rut::kRouteMethodHead) rut::test::add_test_count(head_routes);
+            if (route.method == rut::kRouteMethodGet) rut::test::add_test_count(get_routes);
+            if (route.method == rut::kRouteMethodAny) rut::test::add_test_count(any_routes);
         }
         if (!program.has_listener || !program.listener.valid() ||
             program.listener.address != rut::ListenerAddress::IPv4Exact ||
@@ -51261,7 +51295,7 @@ static bool validate_exact_loopback_bodyful_generated_observation(
         count_text(local_text, "Content-Length: 16\r\n") != 1u ||
         count_text(local_text, "Connection: close\r\n") != 1u ||
         count_text(local_text, "successor-static") != 1u ||
-        local_text.rfind("successor-static") + strlen("successor-static") != local_text.size()) {
+        !local_text.ends_with("successor-static")) {
         error = "#349 generated local wire lost status/type/CL/body/close inventory";
         return false;
     }
@@ -55825,7 +55859,8 @@ static bool run_pinned_retained_header_whitespace_oracle(
         return false;
     }
     legacy.erase(legacy.begin() + static_cast<ptrdiff_t>(suffix_offset),
-                 legacy.begin() + static_cast<ptrdiff_t>(suffix_offset + expected_suffix.size()));
+                 legacy.begin() +
+                     rut::test::checked_test_sum<ptrdiff_t>(suffix_offset, expected_suffix.size()));
     legacy.insert(legacy.begin() + static_cast<ptrdiff_t>(suffix_offset),
                   legacy_suffix.begin(),
                   legacy_suffix.end());
@@ -56555,7 +56590,7 @@ static bool run_converter_request_length_self_checks(std::string& error) {
         replace_once("accessLog {", "accessLogDisabled {"),
         replace_once("listen 127.0.0.1:18080", "listen 127.0.0.1:18081"),
         replace_once("127.0.0.1:9000", "127.0.0.1:9001"),
-        source + source.substr(0u, source.find('\n') + 1u),
+        source + std::string(first_fixture_line(source)),
     };
     for (const std::string& mutation : mutations) {
         std::string detail;
@@ -57041,7 +57076,7 @@ static bool validate_custom_hide_timeout_loaded_program(
     bad.next_state = 0u;
     if (!rejects(bad, "zero-bundle")) return false;
     bad = rg;
-    bad.next_state = static_cast<u16>(program->config.policy_bundle_count + 1u);
+    bad.next_state = rut::test::checked_test_sum<u16>(program->config.policy_bundle_count, 1u);
     if (!rejects(bad, "out-of-range-bundle")) return false;
     bad = rg;
     bad.upstream_id = 1u;
@@ -57065,7 +57100,9 @@ static bool validate_custom_hide_timeout_loaded_program(
          at = mutant_source.find(emitted_hide,
                                  rut::test::checked_test_sum<size_t>(at, emitted_hide.size()))) {
         mutant_source.replace(
-            at + emitted_hide.find(custom_name), strlen(custom_name), mutant_name);
+            rut::test::checked_test_sum<size_t>(at, emitted_hide.find(custom_name)),
+            strlen(custom_name),
+            mutant_name);
         rut::test::add_test_count(replacement_count);
     }
     if (replacement_count == 0u) {
@@ -57453,9 +57490,9 @@ static bool run_converter_request_length_rut_side(
                 }
                 rut::test::add_test_count(root_route_count);
                 const auto method = route.method;
-                if (method == rut::kRouteMethodGet) bound_get++;
-                if (method == rut::kRouteMethodHead) bound_head++;
-                if (method == rut::kRouteMethodAny) bound_any++;
+                if (method == rut::kRouteMethodGet) rut::test::add_test_count(bound_get);
+                if (method == rut::kRouteMethodHead) rut::test::add_test_count(bound_head);
+                if (method == rut::kRouteMethodAny) rut::test::add_test_count(bound_any);
                 if (method != rut::kRouteMethodGet && method != rut::kRouteMethodHead &&
                     method != rut::kRouteMethodAny) {
                     error = "#600 loaded custom-hide RUT contained an unexpected method";
@@ -57495,7 +57532,7 @@ static bool run_converter_request_length_rut_side(
                 if (!rejects_result_mutation(mutated, "zero-bundle")) return false;
                 mutated = result;
                 mutated.next_state =
-                    static_cast<u16>(loaded.value->config.policy_bundle_count + 1u);
+                    rut::test::checked_test_sum<u16>(loaded.value->config.policy_bundle_count, 1u);
                 if (!rejects_result_mutation(mutated, "out-of-range-bundle")) return false;
                 mutated = result;
                 mutated.upstream_id = 1u;
@@ -57826,9 +57863,9 @@ static bool run_converter_request_length_rut_side(
         if (suffix_offset == std::string::npos) {
             retained_comparator_ok = false;
         } else {
-            legacy.erase(
-                legacy.begin() + static_cast<ptrdiff_t>(suffix_offset),
-                legacy.begin() + static_cast<ptrdiff_t>(suffix_offset + expected_suffix.size()));
+            legacy.erase(legacy.begin() + static_cast<ptrdiff_t>(suffix_offset),
+                         legacy.begin() + rut::test::checked_test_sum<ptrdiff_t>(
+                                              suffix_offset, expected_suffix.size()));
             legacy.insert(legacy.begin() + static_cast<ptrdiff_t>(suffix_offset),
                           legacy_suffix.begin(),
                           legacy_suffix.end());
@@ -58105,10 +58142,10 @@ static bool run_converter_proxy_hide_header_name_differential(
     std::string lower_name(kName);
     std::string upper_name(kName);
     for (char& byte : lower_name) {
-        if (byte >= 'A' && byte <= 'Z') byte = static_cast<char>(byte - 'A' + 'a');
+        if (byte >= 'A' && byte <= 'Z') byte = rut::test::checked_test_sum<char>(byte, 'a' - 'A');
     }
     for (char& byte : upper_name) {
-        if (byte >= 'a' && byte <= 'z') byte = static_cast<char>(byte - 'a' + 'A');
+        if (byte >= 'a' && byte <= 'z') byte = rut::test::checked_test_sum<char>(byte, 'A' - 'a');
     }
     const std::string leak_names[] = {lower_name, upper_name};
     for (const std::string& leak_name : leak_names) {
@@ -58395,7 +58432,7 @@ static bool run_converter_retained_access_log_off_four_phase(const char* rut_pat
         return false;
     }
     changed = off_nginx;
-    changed.frontend_port = static_cast<u16>(changed.frontend_port + 1u);
+    changed.frontend_port = rut::test::checked_test_sum<u16>(changed.frontend_port, 1u);
     if (off_observations_equal(changed, off_rut)) {
         error = "#591 Off observation self-check accepted a frontend-port mutation";
         return false;
@@ -58540,7 +58577,7 @@ static bool run_converter_request_length_fixed_body_self_checks(std::string& err
         replace_once("route HEAD \"/\" {", "route POST \"/\" {"),
         replace_once("route GET \"/\" {", "route PUT \"/\" {"),
         replace_once("\nroute \"/\" {", "\nroute POST \"/\" {"),
-        source + source.substr(0u, source.find('\n') + 1u),
+        source + std::string(first_fixture_line(source)),
     };
     for (const std::string& mutation : mutations) {
         std::string detail;
@@ -59319,8 +59356,8 @@ static bool validate_proxy_hide_header_generated_source(const std::string& sourc
     const std::string four_headers =
         "hide_headers: [\"Date\", \"Server\", \"X-Pad\", \"X-Compat-Hidden\"]";
     const std::string three_headers = "hide_headers: [\"Date\", \"Server\", \"X-Pad\"]";
-    const u32 routes =
-        (source.rfind("route ", 0u) == 0u ? 1u : 0u) + count_text(source, "\nroute ");
+    const u32 routes = rut::test::checked_test_sum<u32>(source.starts_with("route "),
+                                                        count_text(source, "\nroute "));
     const u32 forwards =
         count_text(source, "return forward(nginx_upstream, load_balance: .roundRobin");
     if (source.empty() || source.size() != 5341u || source.find('\0') != std::string::npos ||
@@ -60699,9 +60736,10 @@ static bool run_proxy_hide_header_generated_pair_self_checks(
             "Host: 127.0.0.1:" + std::to_string(candidate.sides[1].backend_port) + "\r\n";
         const size_t at = wire.find(host);
         if (at == std::string::npos) return false;
-        const u16 alternate = candidate.sides[1].backend_port == 9999u
-                                  ? 9998u
-                                  : static_cast<u16>(candidate.sides[1].backend_port + 1u);
+        const u16 alternate =
+            candidate.sides[1].backend_port == 9999u
+                ? 9998u
+                : rut::test::checked_test_sum<u16>(candidate.sides[1].backend_port, 1u);
         const std::string replacement = "Host: 127.0.0.1:" + std::to_string(alternate) + "\r\n";
         if (replacement == host) return false;
         wire.replace(at, host.size(), replacement);
@@ -61025,7 +61063,7 @@ static bool run_proxy_hide_header_final_self_checks(
     u16 unused_port = 9999u;
     while (std::find(std::begin(baseline.ports), std::end(baseline.ports), unused_port) !=
            std::end(baseline.ports))
-        --unused_port;
+        rut::test::subtract_test_count(unused_port);
     if (unused_port < 1024u || unused_port == baseline.ports[4]) {
         error = "#373 final port mutation fixture lacked a unique four-digit endpoint";
         return false;
@@ -61075,9 +61113,10 @@ static bool run_proxy_hide_header_final_self_checks(
             error = "#373 final upstream mutation fixture lacked complete Host token";
             return false;
         }
-        const u16 alternate_port = candidate.generated[1].backend_port == 9999u
-                                       ? 9998u
-                                       : static_cast<u16>(candidate.generated[1].backend_port + 1u);
+        const u16 alternate_port =
+            candidate.generated[1].backend_port == 9999u
+                ? 9998u
+                : rut::test::checked_test_sum<u16>(candidate.generated[1].backend_port, 1u);
         const std::string alternate = "Host: 127.0.0.1:" + std::to_string(alternate_port) + "\r\n";
         if (alternate == host || alternate_port < 1024u || alternate_port > 9999u) {
             error = "#373 final upstream mutation fixture lacked a distinct four-digit Host";
@@ -63559,7 +63598,7 @@ static bool canonicalize_keepalive_timeout_upstream(std::vector<char>& wire, u16
         return false;
     const size_t offset = static_cast<size_t>(at - wire.begin());
     wire.erase(wire.begin() + static_cast<std::ptrdiff_t>(offset),
-               wire.begin() + static_cast<std::ptrdiff_t>(offset + endpoint.size()));
+               wire.begin() + rut::test::checked_test_sum<ptrdiff_t>(offset, endpoint.size()));
     wire.insert(
         wire.begin() + static_cast<std::ptrdiff_t>(offset), canonical.begin(), canonical.end());
     return true;
@@ -65367,7 +65406,7 @@ static bool canonicalize_positive_get_default_upstream(std::vector<char>& wire, 
         return false;
     const size_t offset = static_cast<size_t>(at - wire.begin());
     wire.erase(wire.begin() + static_cast<std::ptrdiff_t>(offset),
-               wire.begin() + static_cast<std::ptrdiff_t>(offset + authority.size()));
+               wire.begin() + rut::test::checked_test_sum<ptrdiff_t>(offset, authority.size()));
     wire.insert(
         wire.begin() + static_cast<std::ptrdiff_t>(offset), canonical.begin(), canonical.end());
     return true;
@@ -66765,7 +66804,7 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_di
             return false;
         const size_t offset = static_cast<size_t>(at - wire.begin());
         wire.erase(wire.begin() + static_cast<std::ptrdiff_t>(offset),
-                   wire.begin() + static_cast<std::ptrdiff_t>(offset + authority.size()));
+                   wire.begin() + rut::test::checked_test_sum<ptrdiff_t>(offset, authority.size()));
         wire.insert(wire.begin() + static_cast<std::ptrdiff_t>(offset),
                     kCanonical,
                     kCanonical + sizeof(kCanonical) - 1u);
@@ -66797,19 +66836,16 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_di
         return false;
     }
 
-    std::cerr
-        << "PASS evidence: #271 inactivity origin-send-to-first/EOF/peer-close seconds nginx="
-        << elapsed_seconds(first_downstream_ns[0], origin_sent_ns[0]) << "/"
-        << elapsed_seconds(downstream_eof_ns[0], origin_sent_ns[0]) << "/"
-        << static_cast<double>(origins[0].response_peer_closed_ns.load(std::memory_order_acquire) -
-                               origin_sent_ns[0]) /
-               1e9
-        << " RUT=" << elapsed_seconds(first_downstream_ns[1], origin_sent_ns[1]) << "/"
-        << elapsed_seconds(downstream_eof_ns[1], origin_sent_ns[1]) << "/"
-        << static_cast<double>(origins[1].response_peer_closed_ns.load(std::memory_order_acquire) -
-                               origin_sent_ns[1]) /
-               1e9
-        << " request-first-delta=" << static_cast<double>(first_delta) / 1e9 << "\n";
+    std::cerr << "PASS evidence: #271 inactivity origin-send-to-first/EOF/peer-close seconds nginx="
+              << elapsed_seconds(first_downstream_ns[0], origin_sent_ns[0]) << "/"
+              << elapsed_seconds(downstream_eof_ns[0], origin_sent_ns[0]) << "/"
+              << elapsed_seconds(origins[0].response_peer_closed_ns.load(std::memory_order_acquire),
+                                 origin_sent_ns[0])
+              << " RUT=" << elapsed_seconds(first_downstream_ns[1], origin_sent_ns[1]) << "/"
+              << elapsed_seconds(downstream_eof_ns[1], origin_sent_ns[1]) << "/"
+              << elapsed_seconds(origins[1].response_peer_closed_ns.load(std::memory_order_acquire),
+                                 origin_sent_ns[1])
+              << " request-first-delta=" << static_cast<double>(first_delta) / 1e9 << "\n";
     return true;
 }
 
@@ -67327,7 +67363,7 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_st
             return false;
         const size_t offset = static_cast<size_t>(at - wire.begin());
         wire.erase(wire.begin() + static_cast<std::ptrdiff_t>(offset),
-                   wire.begin() + static_cast<std::ptrdiff_t>(offset + authority.size()));
+                   wire.begin() + rut::test::checked_test_sum<ptrdiff_t>(offset, authority.size()));
         wire.insert(wire.begin() + static_cast<std::ptrdiff_t>(offset),
                     kCanonical,
                     kCanonical + sizeof(kCanonical) - 1u);
@@ -67366,19 +67402,17 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_st
         return false;
     }
 
-    std::cerr
-        << "PASS evidence: " << diagnostic << " origin-send-to-first/EOF/peer-close seconds nginx="
-        << elapsed_seconds(first_downstream_ns[0], origin_sent_ns[0]) << "/"
-        << elapsed_seconds(downstream_eof_ns[0], origin_sent_ns[0]) << "/"
-        << static_cast<double>(origins[0].response_peer_closed_ns.load(std::memory_order_acquire) -
-                               origin_sent_ns[0]) /
-               1e9
-        << " RUT=" << elapsed_seconds(first_downstream_ns[1], origin_sent_ns[1]) << "/"
-        << elapsed_seconds(downstream_eof_ns[1], origin_sent_ns[1]) << "/"
-        << static_cast<double>(origins[1].response_peer_closed_ns.load(std::memory_order_acquire) -
-                               origin_sent_ns[1]) /
-               1e9
-        << " W1-first-delta=" << static_cast<double>(first_delta) / 1e9 << "\n";
+    std::cerr << "PASS evidence: " << diagnostic
+              << " origin-send-to-first/EOF/peer-close seconds nginx="
+              << elapsed_seconds(first_downstream_ns[0], origin_sent_ns[0]) << "/"
+              << elapsed_seconds(downstream_eof_ns[0], origin_sent_ns[0]) << "/"
+              << elapsed_seconds(origins[0].response_peer_closed_ns.load(std::memory_order_acquire),
+                                 origin_sent_ns[0])
+              << " RUT=" << elapsed_seconds(first_downstream_ns[1], origin_sent_ns[1]) << "/"
+              << elapsed_seconds(downstream_eof_ns[1], origin_sent_ns[1]) << "/"
+              << elapsed_seconds(origins[1].response_peer_closed_ns.load(std::memory_order_acquire),
+                                 origin_sent_ns[1])
+              << " W1-first-delta=" << static_cast<double>(first_delta) / 1e9 << "\n";
     return true;
 }
 
@@ -69705,8 +69739,10 @@ static bool run_explicit_off_converter_pair(TempDir& temp,
         !reject_mutant("upstream", [](auto&, auto& h) { h[0][0] ^= 1; }) ||
         !reject_mutant("ledger", [](auto& o, auto&) { o.ledger = "61\n"; }) ||
         !reject_mutant("EOF", [](auto& o, auto&) { o.eof_ns = 0u; }) ||
-        !reject_mutant("publication", [](auto& o, auto&) { o.publication_count++; }) ||
-        !reject_mutant("retirement", [](auto& o, auto&) { o.retirement.count++; }) ||
+        !reject_mutant("publication",
+                       [](auto& o, auto&) { rut::test::add_test_count(o.publication_count); }) ||
+        !reject_mutant("retirement",
+                       [](auto& o, auto&) { rut::test::add_test_count(o.retirement.count); }) ||
         !reject_mutant("late prefix", [](auto& o, auto&) {
             o.prefix_complete_ns = o.publication_ns + 800'000'000ull;
         }))
@@ -75734,7 +75770,7 @@ static bool run_converter_default_buffering_304_content_length_metadata_differen
         canonical_upstream[side].erase(
             canonical_upstream[side].begin() + static_cast<std::ptrdiff_t>(offset),
             canonical_upstream[side].begin() +
-                static_cast<std::ptrdiff_t>(offset + authority.size()));
+                rut::test::checked_test_sum<ptrdiff_t>(offset, authority.size()));
         canonical_upstream[side].insert(
             canonical_upstream[side].begin() + static_cast<std::ptrdiff_t>(offset),
             kCanonicalAuthority,
@@ -76301,7 +76337,7 @@ static bool run_converter_default_buffering_206_range_completion_differential(
         canonical_upstream[side].erase(
             canonical_upstream[side].begin() + static_cast<std::ptrdiff_t>(offset),
             canonical_upstream[side].begin() +
-                static_cast<std::ptrdiff_t>(offset + authority.size()));
+                rut::test::checked_test_sum<ptrdiff_t>(offset, authority.size()));
         canonical_upstream[side].insert(
             canonical_upstream[side].begin() + static_cast<std::ptrdiff_t>(offset),
             kCanonicalAuthority,
@@ -77134,7 +77170,7 @@ static bool run_converter_default_buffering_206_range_delayed_completion_differe
         canonical_upstream[side].erase(
             canonical_upstream[side].begin() + static_cast<std::ptrdiff_t>(offset),
             canonical_upstream[side].begin() +
-                static_cast<std::ptrdiff_t>(offset + authority.size()));
+                rut::test::checked_test_sum<ptrdiff_t>(offset, authority.size()));
         canonical_upstream[side].insert(
             canonical_upstream[side].begin() + static_cast<std::ptrdiff_t>(offset),
             kCanonicalAuthority,
@@ -78072,7 +78108,7 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
         canonical_upstream[side].erase(
             canonical_upstream[side].begin() + static_cast<std::ptrdiff_t>(offset),
             canonical_upstream[side].begin() +
-                static_cast<std::ptrdiff_t>(offset + authority.size()));
+                rut::test::checked_test_sum<ptrdiff_t>(offset, authority.size()));
         canonical_upstream[side].insert(
             canonical_upstream[side].begin() + static_cast<std::ptrdiff_t>(offset),
             kCanonicalAuthority,
@@ -78667,7 +78703,7 @@ static bool run_pinned_nginx_custom_hide_timeout_probe(
 
     std::string lower_hide_name(custom_hide_name);
     for (char& byte : lower_hide_name)
-        if (byte >= 'A' && byte <= 'Z') byte = static_cast<char>(byte - 'A' + 'a');
+        if (byte >= 'A' && byte <= 'Z') byte = rut::test::checked_test_sum<char>(byte, 'a' - 'A');
     const std::string origin_response =
         "HTTP/1.1 200 OK\r\n"
         "Date: Tue, 01 Jan 2030 00:00:00 GMT\r\n"
@@ -79154,7 +79190,7 @@ static bool run_pinned_nginx_custom_hide_timeout_probe(
             std::vector<char> leaked = response;
             const size_t end = header_end(leaked);
             if (end < 2u) return false;
-            leaked.insert(leaked.begin() + static_cast<std::ptrdiff_t>(end - 2u),
+            leaked.insert(leaked.begin() + rut::test::checked_test_difference<ptrdiff_t>(end, 2u),
                           {'X', '-', 'P', 'o', 'w', 'e', 'r', 'e', 'd',  '-',
                            'B', 'y', ':', ' ', 'l', 'e', 'a', 'k', '\r', '\n'});
             std::vector<char> missing = response;
@@ -79392,10 +79428,10 @@ static bool run_pinned_nginx_custom_hide_timeout_probe(
     const size_t header_length = header_end(leaked_header);
     const bool header_mutation_possible = header_length >= 2u;
     if (header_mutation_possible)
-        leaked_header.insert(
-            leaked_header.begin() + static_cast<std::ptrdiff_t>(header_length - 2u),
-            {'X', '-', 'P', 'o', 'w', 'e', 'r', 'e', 'd',  '-',
-             'B', 'y', ':', ' ', 'l', 'e', 'a', 'k', '\r', '\n'});
+        leaked_header.insert(leaked_header.begin() +
+                                 rut::test::checked_test_difference<ptrdiff_t>(header_length, 2u),
+                             {'X', '-', 'P', 'o', 'w', 'e', 'r', 'e', 'd',  '-',
+                              'B', 'y', ':', ' ', 'l', 'e', 'a', 'k', '\r', '\n'});
     std::vector<char> missing_unrelated = response;
     const std::string unrelated_line = "X-Unrelated: retained\r\n";
     const auto unrelated_at = std::search(missing_unrelated.begin(),
@@ -79751,15 +79787,15 @@ static bool run_pinned_nginx_custom_hide_timeout_probe(
                   << " live-bytes=" << live_access.size() << " live-changed=" << live_access_changed
                   << " live-exact-60=" << live_exact_access_seen << " no-eof=" << !actual_eof
                   << " live-stop=" << live_stop_reason << " eof-to-live-ms="
-                  << (actual_eof ? static_cast<double>(steady_now_ns() - observed_ns) / 1e6 : -1.0)
+                  << (actual_eof ? 1000.0 * elapsed_seconds(steady_now_ns(), observed_ns) : -1.0)
                   << " changed-after-ms="
                   << (live_access_changed_ns == 0u
                           ? -1.0
-                          : static_cast<double>(live_access_changed_ns - observed_ns) / 1e6)
+                          : 1000.0 * elapsed_seconds(live_access_changed_ns, observed_ns))
                   << " exact-after-ms="
                   << (live_exact_access_ns == 0u
                           ? -1.0
-                          : static_cast<double>(live_exact_access_ns - observed_ns) / 1e6)
+                          : 1000.0 * elapsed_seconds(live_exact_access_ns, observed_ns))
                   << " live-origin=" << live_origin << " live-child=" << live_child
                   << " accepted=" << live_accepted << " requests=" << live_requests
                   << " peer-closes=" << live_peer_closes
