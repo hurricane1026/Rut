@@ -163,6 +163,11 @@ inline void add_test_count(Counter& counter, Increment increment = 1) {
     if (!safecpp::try_add_to(&counter, increment)) test_arithmetic_failure();
 }
 
+template <typename Counter, typename Decrement = int>
+inline void subtract_test_count(Counter& counter, Decrement decrement = 1) {
+    if (!safecpp::try_subtract_from(&counter, decrement)) test_arithmetic_failure();
+}
+
 inline void report_external_failure(const char* file, int line, const char* expr) {
     TestCase* tc = g_current_test_case;
     if (tc == nullptr) return;
