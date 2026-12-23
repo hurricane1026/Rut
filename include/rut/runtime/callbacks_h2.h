@@ -1749,10 +1749,17 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
         i64 mark;
         i64 stream_id;
         bool* retain;
-        void tag() const { conn->tag_gauge_leases_since(mark, stream_id); }
+        bool tagged = false;
+        void tag() {
+            if (tagged) return;
+            tagged = true;
+            conn->tag_gauge_leases_since(mark, stream_id);
+        }
         ~LeaseLifetime() {
-            tag();
-            if (!*retain) conn->release_gauge_leases_for_stream(stream_id);
+            if (!*retain) {
+                tag();
+                conn->release_gauge_leases_for_stream(stream_id);
+            }
         }
     } lease_lifetime{conn, lease_mark, stream_id, &retain_leases};
     bool retain_json = false;
@@ -2085,6 +2092,7 @@ void h2_finish_body(H2Dispatch<Loop>& d, Http2WireStreamId stream_id) {
         range_int<0, __int128_t{Http2Conn::kBodySynthCap} + 1> bounded_synth;
         if (!bounded_synth.try_set(h2->pending_synth_len)) {
             h2_clear_pending(*h2);
+            conn->release_gauge_leases_for_stream(stream_id);
             h2_emit_status(d, stream_id, 503);
             return;
         }
@@ -3225,10 +3233,17 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
         i64 mark;
         i64 stream_id;
         bool* retain;
-        void tag() const { conn->tag_gauge_leases_since(mark, stream_id); }
+        bool tagged = false;
+        void tag() {
+            if (tagged) return;
+            tagged = true;
+            conn->tag_gauge_leases_since(mark, stream_id);
+        }
         ~LeaseLifetime() {
-            tag();
-            if (!*retain) conn->release_gauge_leases_for_stream(stream_id);
+            if (!*retain) {
+                tag();
+                conn->release_gauge_leases_for_stream(stream_id);
+            }
         }
     } lease_lifetime{&conn, lease_mark, kStreamId, &retain_leases};
     const bool kIsHead = h2->async_is_head;

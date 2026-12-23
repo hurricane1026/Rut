@@ -2439,7 +2439,7 @@ struct RUT_POOLED_OBJECT ConnectionBase {
             if (i.value() < start_count) continue;
             range_int<0, kMaxGaugeLeases> slot;
             if (!slot.try_set(i.value())) break;
-            slot.at(gauge_leases).stream_id = stream_id;
+            if (slot.at(gauge_leases).stream_id == 0) slot.at(gauge_leases).stream_id = stream_id;
         }
     }
 
