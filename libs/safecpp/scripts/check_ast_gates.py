@@ -270,7 +270,9 @@ def check_builtin_locations():
         check_arithmetic = first_party(path) and name not in (
             'include/rut/common/checked_arithmetic.h',
             'libs/safecpp/include/safecpp/checked_arithmetic.h',
+            'libs/safecpp/include/safecpp/checked_arithmetic_c.h',
             'include/safecpp/checked_arithmetic.h',
+            'include/safecpp/checked_arithmetic_c.h',
         )
         check_trap = name not in (
             'include/rut/common/trap.h',
