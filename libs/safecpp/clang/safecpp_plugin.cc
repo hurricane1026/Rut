@@ -1263,7 +1263,7 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
                bounded_update(step, variable(step.getSubExpr()), {delta, delta});
     }
 
-    // A conservative, function-local range proof for negation and binary +/-.
+    // A conservative, function-local range proof for negation and exact arithmetic.
     // Union every scalar assignment; refine only immutable values.
     // Unknown aliases, captures, mutation forms and unsupported math widen to
     // the native type. No function names or source locations are trusted.
@@ -1545,16 +1545,20 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
 
         bool binary_safe(const BinaryOperator& operation) {
             const auto code = operation.getOpcode();
-            if (code != BO_Add && code != BO_Sub) return false;
+            if (!arithmetic(code)) return false;
             const auto* lhs = operation.getLHS();
             const auto* rhs = operation.getRHS();
             if (!lhs->getType()->isIntegerType() || !rhs->getType()->isIntegerType()) return false;
-            auto result = calculate(code, infer(lhs, &operation), infer(rhs, &operation));
+            const auto lhs_range = infer(lhs, &operation), rhs_range = infer(rhs, &operation);
+            if (lhs_range.min.sgt(lhs_range.max) || rhs_range.min.sgt(rhs_range.max)) return false;
+            auto result = calculate(code, lhs_range, rhs_range);
+            const auto limits = owner.type_range(operation.getType());
+            if (code == BO_Mul) return fits(result, limits);
+
             const auto a = key(lhs), b = key(rhs);
             if (immutable(a) && immutable(b)) {
                 const auto type_a = a.second ? a.second->getType() : a.first->getType();
                 const auto type_b = b.second ? b.second->getType() : b.first->getType();
-                const auto limits = owner.type_range(operation.getType());
                 if (fits(owner.type_range(type_a), limits) &&
                     fits(owner.type_range(type_b), limits)) {
                     if (code == BO_Sub && a == b) result = {Int(Width, 0), Int(Width, 0)};
@@ -1564,8 +1568,7 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
                     });
                 }
             }
-            return result.min.sle(result.max) &&
-                   fits(result, owner.type_range(operation.getType()));
+            return result.min.sle(result.max) && fits(result, limits);
         }
 
         bool equals_constant(const Expr* expression, Key target, const Int& value, bool equal) {
@@ -1854,7 +1857,7 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
     }
 
     bool bounded_binary(const BinaryOperator& operation) {
-        if (operation.getOpcode() != BO_Add && operation.getOpcode() != BO_Sub) return false;
+        if (!arithmetic(operation.getOpcode())) return false;
         const auto* function = enclosing_function(context, operation);
         if (!guarded_function(function, true)) return false;
         GuardedRanges ranges{*this, function};
