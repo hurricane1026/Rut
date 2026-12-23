@@ -20871,11 +20871,13 @@ TEST(upstream_reuse, reusable_true_for_clean_keepalive) {
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop.config_ptr = &active;
     c->request_config.set_borrowed(&cfg);
+    c->upstream_fd = 99;
     c->upstream_keep_alive = true;
     c->upstream_abandoned = false;
     c->req_body_mode = BodyMode::None;
     c->req_body_remaining = 0;
     CHECK(rut::proxy_upstream_reusable(&loop, *c));
+    c->upstream_fd = -1;
 }
 
 // A request that ran on a now-replaced config must not be pooled (hot reload may
@@ -20929,6 +20931,7 @@ TEST(upstream_reuse, reusable_rejects_failed_body_send) {
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop.config_ptr = &active;
     c->request_config.set_borrowed(&cfg);
+    c->upstream_fd = 99;
     c->upstream_keep_alive = true;
     c->upstream_abandoned = false;
     // Counters look complete (advanced before the failed submit_send_upstream)...
@@ -20938,6 +20941,124 @@ TEST(upstream_reuse, reusable_rejects_failed_body_send) {
     // ...but the send actually failed, so the upload never landed.
     c->upstream_request_incomplete = true;
     CHECK(!rut::proxy_upstream_reusable(&loop, *c));
+    c->upstream_fd = -1;
+}
+
+// Structural UpstreamReusePermit invariant gate (issue #1511):
+// Every unsettled request/response body, armed connect/send, quarantine,
+// residual buffer byte, upgrade, malformed request, strict response policy,
+// TLS upstream, config mismatch, or draining loop MUST refuse to mint a permit.
+TEST(upstream_reuse, ledger_rejects_every_unsettled_or_unsafe_upstream_state) {
+    SmallLoop loop;
+    loop.setup();
+    RouteConfig cfg{};
+    RouteConfig stale_cfg{};
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
+    loop.config_ptr = &active;
+
+    auto make_clean_conn = [&]() -> Connection* {
+        auto* c = loop.alloc_conn();
+        if (c == nullptr) return nullptr;
+        c->request_config.set_borrowed(&cfg);
+        c->upstream_fd = 99;
+        c->upstream_keep_alive = true;
+        c->upstream_abandoned = false;
+        c->req_body_mode = BodyMode::None;
+        c->req_body_remaining = 0;
+        c->resp_body_mode = BodyMode::None;
+        c->resp_body_remaining = 0;
+        return c;
+    };
+
+    auto assert_rejected = [&](auto mutate) {
+        Connection* c = make_clean_conn();
+        REQUIRE(c != nullptr);
+        auto baseline = UpstreamReuseLedger::try_prove_upstream_reuse(*c, true, &cfg, false);
+        if (!baseline) {
+            CHECK(false);
+        } else {
+            CHECK_EQ(baseline.conn_id(), range_int{c->id}.value());
+            baseline.dismiss();
+        }
+        mutate(*c);
+        auto denied = UpstreamReuseLedger::try_prove_upstream_reuse(*c, true, &cfg, false);
+        if (denied) {
+            CHECK(false);
+            denied.dismiss();
+        }
+        CHECK_FALSE(rut::proxy_upstream_reusable(&loop, *c));
+        c->upstream_fd = -1;
+        c->idle_return_fd = -1;
+        c->upstream_episode_quarantined = false;
+        c->upstream_recv_close_quarantine = false;
+        loop.free_conn(*c);
+    };
+
+    assert_rejected([](Connection& c) { c.upstream_fd = -1; });
+    assert_rejected([](Connection& c) { c.h1_tls_upstream = ConnHandle{0, 1}; });
+    assert_rejected([](Connection& c) { c.upstream_keep_alive = false; });
+    assert_rejected([](Connection& c) { c.upstream_abandoned = true; });
+    assert_rejected([&](Connection& c) { c.request_config.set_borrowed(&stale_cfg); });
+    assert_rejected([](Connection& c) { c.req_malformed = true; });
+    assert_rejected([](Connection& c) { c.req_wants_upgrade = true; });
+    assert_rejected([](Connection& c) { c.response_policy_id = 1; });
+    assert_rejected([](Connection& c) { c.upstream_request_incomplete = true; });
+    assert_rejected([](Connection& c) { c.upstream_connect_armed = true; });
+    assert_rejected([](Connection& c) { c.upstream_send_armed = true; });
+    assert_rejected([](Connection& c) { c.upstream_recv_close_quarantine = true; });
+    assert_rejected([](Connection& c) { c.upstream_episode_quarantined = true; });
+    assert_rejected([](Connection& c) { c.idle_return_fd = 88; });
+    assert_rejected([](Connection& c) {
+        c.req_body_mode = BodyMode::ContentLength;
+        c.req_body_remaining = 1;
+    });
+    assert_rejected([](Connection& c) {
+        c.req_body_mode = BodyMode::Chunked;
+        c.req_chunk_parser.state = ChunkedParser::State::Data;
+    });
+    assert_rejected([](Connection& c) { c.req_body_mode = BodyMode::UntilClose; });
+    assert_rejected([](Connection& c) {
+        c.resp_body_mode = BodyMode::ContentLength;
+        c.resp_body_remaining = 4;
+    });
+    assert_rejected([](Connection& c) {
+        c.resp_body_mode = BodyMode::Chunked;
+        c.resp_chunk_parser.state = ChunkedParser::State::Size;
+    });
+    assert_rejected([](Connection& c) {
+        c.resp_body_mode = BodyMode::Chunked;
+        c.resp_chunk_parser.state = ChunkedParser::State::Trailer;
+    });
+    assert_rejected([](Connection& c) { c.resp_body_mode = BodyMode::UntilClose; });
+    assert_rejected([&](Connection& c) {
+        REQUIRE(loop.alloc_upstream_buf(c));
+        const u8 leftover[] = "x";
+        REQUIRE_EQ(c.upstream_recv_buf.write(leftover, 1), 1);
+    });
+
+    // Loop draining refuses to mint a permit even on an otherwise clean connection.
+    {
+        Connection* c = make_clean_conn();
+        REQUIRE(c != nullptr);
+        auto drained = UpstreamReuseLedger::try_prove_upstream_reuse(*c, true, &cfg, true);
+        if (drained) {
+            CHECK(false);
+            drained.dismiss();
+        }
+        // Complete chunked request + complete chunked response admits cleanly.
+        c->req_body_mode = BodyMode::Chunked;
+        c->req_chunk_parser.state = ChunkedParser::State::Complete;
+        c->resp_body_mode = BodyMode::Chunked;
+        c->resp_chunk_parser.state = ChunkedParser::State::Complete;
+        auto ok = UpstreamReuseLedger::try_prove_upstream_reuse(*c, true, &cfg, false);
+        if (!ok) {
+            CHECK(false);
+        } else {
+            CHECK_EQ(ok.consume(), range_int{c->id}.value());
+        }
+        c->upstream_fd = -1;
+        loop.free_conn(*c);
+    }
 }
 
 // An upgrade (WebSocket) request is a GET but must never be replayed on a reused-
@@ -35751,7 +35872,14 @@ TEST(epoll_episode_lifecycle, pooled_same_fd_stale_raw_readiness_is_fenced_befor
 
     // The production pool-return path synchronously detaches the registration,
     // retires episode 1, and parks the still-connected descriptor.
-    REQUIRE(loop->return_idle_upstream(*conn, 9, 2));
+    conn->upstream_keep_alive = true;
+    const RouteConfig* no_cfg = nullptr;
+    auto reuse_permit = UpstreamReuseLedger::try_prove_upstream_reuse(*conn, false, no_cfg, false);
+    if (!reuse_permit) {
+        REQUIRE(false);
+        return;
+    }
+    REQUIRE(loop->return_idle_upstream(*conn, 9, 2, reuse_permit.transfer()));
     CHECK_EQ(conn->upstream_fd, -1);
     CHECK_EQ(conn->upstream_episode, first_episode + 1);
     CHECK_EQ(loop->backend.active_upstream_episode[conn_id], 0u);

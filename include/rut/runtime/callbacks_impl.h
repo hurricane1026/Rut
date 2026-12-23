@@ -34,6 +34,7 @@
 #include "rut/runtime/tls_iouring.h"  // tls_fill_output / TlsFill for the io_uring-TLS proxy path
 #include "rut/runtime/traffic_capture.h"
 #include "rut/runtime/upstream_pool.h"
+#include "rut/runtime/upstream_reuse_permit.h"
 #include "rut/runtime/ws_handshake.h"
 #include "rut/runtime/ws_terminate.h"  // ws_inspect for terminate-mode tunnels
 #include <ctime>
@@ -3276,34 +3277,25 @@ void release_upstream_slot(Loop* loop, Connection& conn) {
 // (epoll today; io_uring via the deferred-drain path) detaches the fd from the I/O
 // backend before parking it; loops without that method just close (no reuse).
 template <typename Loop>
-bool proxy_upstream_reusable(Loop* loop, Connection& conn) {
-    // The upstream must have signalled keep-alive + a self-framed body, and the
-    // episode must not have been abandoned on timeout.
-    if (conn.h1_tls_upstream || !conn.upstream_keep_alive || conn.upstream_abandoned) return false;
-    // The client→upstream upload must have been fully DELIVERED. A failed body
-    // write (initial forward or a streamed chunk) leaves the backend mid-read of a
-    // truncated request even though the body counters below may read "complete"
-    // (they advance before the send is submitted) — pooling such a socket would let
-    // the next request's bytes be parsed as the unfinished body. See
-    // upstream_request_incomplete.
-    if (conn.upstream_request_incomplete) return false;
-    // The client→upstream request upload must have finished. An early upstream
-    // response (e.g. a 413 before the POST body drained) stops forwarding the body,
-    // leaving the backend still reading the previous request — a pooled fd would
-    // then have the next request's bytes parsed as that leftover body.
-    if ((conn.req_body_mode == BodyMode::ContentLength && conn.req_body_remaining > 0) ||
-        (conn.req_body_mode == BodyMode::Chunked &&
-         conn.req_chunk_parser.state != ChunkedParser::State::Complete))
-        return false;
-    // The request must have run on the still-current config. A hot reload can
-    // repoint this (upstream_idx, backend_idx) to a different backend while the
-    // request is in flight; poll_command's drain only flushes sockets idle at the
-    // swap instant, so an in-flight old-config request completing afterward must not
-    // park its fd under the now-reused numeric key.
+[[nodiscard]] UpstreamReusePermit prove_proxy_upstream_reuse(Loop* loop, const Connection& conn) {
+    const RouteConfig* cur_config = nullptr;
+    bool check_config = false;
     if constexpr (requires { loop->config_ptr; }) {
-        const RouteConfig* kCur = pinned_config_ptr(loop->config_ptr);
-        if (conn.request_config.config_ptr() != kCur) return false;
+        cur_config = pinned_config_ptr(loop->config_ptr);
+        check_config = true;
     }
+    bool draining = false;
+    if constexpr (requires { loop->is_draining(); }) {
+        draining = loop->is_draining();
+    }
+    return UpstreamReuseLedger::try_prove_upstream_reuse(conn, check_config, cur_config, draining);
+}
+
+template <typename Loop>
+[[nodiscard]] bool proxy_upstream_reusable(Loop* loop, Connection& conn) {
+    auto permit = prove_proxy_upstream_reuse(loop, conn);
+    if (!permit) return false;
+    permit.dismiss();
     return true;
 }
 
@@ -3361,13 +3353,18 @@ void release_upstream_conn(Loop* loop, Connection& conn) {
         h1_tls_detach(loop, conn);
         return;
     }
-    if (conn.upstream_fd >= 0 && proxy_upstream_reusable(loop, conn)) {
-        if constexpr (requires {
+    auto reuse_permit = prove_proxy_upstream_reuse(loop, conn);
+    if (reuse_permit) {
+        if constexpr (requires(UpstreamReusePermit& p) {
                           loop->return_idle_upstream(
-                              conn, conn.upstream_idx, conn.upstream_backend_idx);
+                              conn, conn.upstream_idx, conn.upstream_backend_idx, p.transfer());
                       }) {
-            loop->return_idle_upstream(conn, conn.upstream_idx, conn.upstream_backend_idx);
-            if (conn.upstream_fd < 0) return;  // parked (or closed) + cleared by the loop
+            if (loop->return_idle_upstream(
+                    conn, conn.upstream_idx, conn.upstream_backend_idx, reuse_permit.transfer()) &&
+                conn.upstream_fd < 0)
+                return;  // parked (or closed) + cleared by the loop
+        } else {
+            reuse_permit.dismiss();
         }
     }
     // io_uring: a still-armed recv must be quarantined, not just orphaned by close().

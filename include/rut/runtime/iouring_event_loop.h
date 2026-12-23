@@ -35,6 +35,7 @@
 #include "rut/runtime/tls_iouring.h"
 #include "rut/runtime/upstream_concurrency.h"
 #include "rut/runtime/upstream_pool.h"
+#include "rut/runtime/upstream_reuse_permit.h"
 #include <atomic>
 #include <utility>
 
@@ -3292,12 +3293,18 @@ public:
     // immediately. The fd is detached from the conn (upstream_fd = -1) either way,
     // so release_upstream_conn's close is skipped; close_conn closes idle_return_fd
     // if the conn tears down before the drain.
-    void return_idle_upstream(Connection& c, u16 upstream_id, u8 backend_idx) {
-        if (c.upstream_fd < 0 || !upstream) return;  // caller closes
+    [[nodiscard]] bool return_idle_upstream(Connection& c,
+                                            u16 upstream_id,
+                                            u8 backend_idx,
+                                            RUT_CONSUME_PARAM UpstreamReusePermit&& permit) {
+        const i64 kProvenConnId = permit.consume();
+        if (kProvenConnId != range_int{c.id}.value())
+            RUT_TRAP("UpstreamReusePermit conn_id mismatch");
+        if (c.upstream_fd < 0 || !upstream) return false;  // caller closes
         const bool kRecvPending = c.upstream_recv_armed || c.upstream_recv_cancel_inflight ||
                                   c.upstream_recv_pause_cancel_pending;
         if (!kRecvPending) {
-            const i32 fd = c.upstream_fd;
+            const auto fd = c.upstream_fd;
             c.upstream_fd = -1;
             c.upstream_send_armed = false;
             if (!upstream->put_idle(
@@ -3307,7 +3314,7 @@ public:
                     bounded_remainder<u64{1} << 32u>(monotonic_secs()).to<unsigned>(),
                     c.upstream_completed_requests))
                 ::close(fd);
-            return;
+            return true;
         }
         // The recv being drained belongs to the just-completed upstream fd, not to
         // any pipelined/follow-up request that may reuse this Connection slot. Any
@@ -3322,7 +3329,7 @@ public:
             c.upstream_fd = -1;
             c.upstream_send_armed = false;
             c.upstream_recv_cancel_inflight = true;
-            return;
+            return true;
         }
         c.idle_return_fd = c.upstream_fd;
         c.idle_return_completed_requests = c.upstream_completed_requests;
@@ -3334,6 +3341,7 @@ public:
         c.idle_return_config.set_borrowed(pinned_config_ptr(config_ptr));
         c.upstream_fd = -1;
         c.upstream_send_armed = false;
+        return true;
     }
 
     // never pay the cost. Returns false if SlicePool is exhausted.
