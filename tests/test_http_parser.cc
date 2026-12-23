@@ -5261,6 +5261,141 @@ TEST(parser_security, uri_normalize_and_exact_path_boundaries_and_aliasing) {
              ExactPathNormalizationResult::InvalidInput);
 }
 
+TEST(parser_security, seam_special_methods_upgrade_100continue_and_response_poisoning) {
+    HttpParser req_parser;
+    ParsedRequest req;
+
+    // 1. CONNECT authority-form & OPTIONS asterisk-form must leave path_canon null.
+    {
+        const char* conn_req =
+            "CONNECT upstream.example.com:443 HTTP/1.1\r\n"
+            "Host: upstream.example.com:443\r\n\r\n";
+        REQUIRE_EQ(req_parser.parse(
+                       reinterpret_cast<const u8*>(conn_req), sec_len_i64(strlen(conn_req)), &req),
+                   ParseStatus::Complete);
+        CHECK_EQ(req.method, HttpMethod::CONNECT);
+        CHECK(req.path.eq(lit_str("upstream.example.com:443")));
+        CHECK(req.path_canon.ptr == nullptr);
+        CHECK_EQ(req.path_canon.len.value(), 0);
+    }
+
+    // 2. Expect: 100-continue with CL and with Transfer-Encoding: chunked, plus CL+TE rejection.
+    {
+        const char* exp_cl =
+            "POST /upload HTTP/1.1\r\nHost: x\r\n"
+            "Expect: 100-continue\r\nContent-Length: 10\r\n\r\n";
+        REQUIRE_EQ(req_parser.parse(
+                       reinterpret_cast<const u8*>(exp_cl), sec_len_i64(strlen(exp_cl)), &req),
+                   ParseStatus::Complete);
+        CHECK(req.has_content_length);
+        CHECK_EQ(req.content_length, 10);
+
+        const char* exp_te =
+            "POST /upload HTTP/1.1\r\nHost: x\r\n"
+            "Expect: 100-continue\r\nTransfer-Encoding: chunked\r\n\r\n";
+        REQUIRE_EQ(req_parser.parse(
+                       reinterpret_cast<const u8*>(exp_te), sec_len_i64(strlen(exp_te)), &req),
+                   ParseStatus::Complete);
+        CHECK(req.transfer_encoding == RequestTransferEncoding::FinalChunked);
+
+        const char* exp_smuggle =
+            "POST /upload HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\n"
+            "Content-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n";
+        CHECK_EQ(
+            req_parser.parse(
+                reinterpret_cast<const u8*>(exp_smuggle), sec_len_i64(strlen(exp_smuggle)), &req),
+            ParseStatus::Error);
+    }
+
+    // 3. Upgrade: websocket framing — Connection: close MUST suppress Upgrade across split headers.
+    {
+        const char* ws_ok =
+            "GET /ws HTTP/1.1\r\nHost: x\r\n"
+            "Connection: keep-alive, Upgrade\r\nUpgrade: websocket\r\n\r\n";
+        REQUIRE_EQ(
+            req_parser.parse(reinterpret_cast<const u8*>(ws_ok), sec_len_i64(strlen(ws_ok)), &req),
+            ParseStatus::Complete);
+        CHECK(req.upgrade);
+        CHECK(req.upgrade_is_websocket);
+
+        const char* ws_closed =
+            "GET /ws HTTP/1.1\r\nHost: x\r\nConnection: close\r\n"
+            "Connection: Upgrade\r\nUpgrade: websocket\r\n\r\n";
+        REQUIRE_EQ(
+            req_parser.parse(
+                reinterpret_cast<const u8*>(ws_closed), sec_len_i64(strlen(ws_closed)), &req),
+            ParseStatus::Complete);
+        CHECK(req.connection_close);
+        CHECK_FALSE(req.keep_alive);
+        CHECK_FALSE(req.upgrade);
+    }
+
+    // 4. Response-queue poisoning & sticky Connection: close across split response headers.
+    HttpResponseParser resp_parser;
+    ParsedResponse resp;
+    {
+        const char* split_close =
+            "HTTP/1.1 200 OK\r\n"
+            "Connection: close\r\n"
+            "Connection: keep-alive\r\n"
+            "Content-Length: 0\r\n\r\n";
+        REQUIRE_EQ(
+            resp_parser.parse(
+                reinterpret_cast<const u8*>(split_close), sec_len_i64(strlen(split_close)), &resp),
+            ParseStatus::Complete);
+        CHECK(resp.connection_close);
+        CHECK_FALSE(resp.keep_alive);
+
+        const char* rev_close =
+            "HTTP/1.1 200 OK\r\n"
+            "Connection: keep-alive\r\n"
+            "Connection: close\r\n"
+            "Content-Length: 0\r\n\r\n";
+        REQUIRE_EQ(
+            resp_parser.parse(
+                reinterpret_cast<const u8*>(rev_close), sec_len_i64(strlen(rev_close)), &resp),
+            ParseStatus::Complete);
+        CHECK(resp.connection_close);
+        CHECK_FALSE(resp.keep_alive);
+    }
+
+    // 5. Informational 100/103 response chained directly before 200 OK in the same read buffer:
+    // header_end must land cleanly on byte 0 of the final response without consuming any of it.
+    {
+        const char* info_part = "HTTP/1.1 100 Continue\r\n\r\n";
+        const char* chained =
+            "HTTP/1.1 100 Continue\r\n\r\n"
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+        const auto* bytes = reinterpret_cast<const u8*>(chained);
+        const i64 total = sec_len_i64(strlen(chained));
+        const i64 info_len = sec_len_i64(strlen(info_part));
+        REQUIRE_EQ(resp_parser.parse(bytes, total, &resp), ParseStatus::Complete);
+        CHECK_EQ(resp.status_code, 100u);
+        CHECK_EQ(range_int{resp_parser.header_end}.value(), info_len);
+
+        ParsedResponse final_resp;
+        REQUIRE_EQ(resp_parser.parse(bytes + info_len, total - info_len, &final_resp),
+                   ParseStatus::Complete);
+        CHECK_EQ(final_resp.status_code, 200u);
+        CHECK(final_resp.has_content_length);
+        CHECK_EQ(final_resp.content_length, 2);
+        CHECK_EQ(chained[info_len + range_int{resp_parser.header_end}.value()], 'o');
+    }
+
+    // 6. HEAD response carrying Content-Length: header_end stays strictly at end of headers.
+    {
+        const char* head_resp =
+            "HTTP/1.1 200 OK\r\nContent-Length: 4096\r\nConnection: keep-alive\r\n\r\n";
+        const i64 len = sec_len_i64(strlen(head_resp));
+        REQUIRE_EQ(resp_parser.parse(reinterpret_cast<const u8*>(head_resp), len, &resp),
+                   ParseStatus::Complete);
+        CHECK_EQ(resp.status_code, 200u);
+        CHECK(resp.has_content_length);
+        CHECK_EQ(resp.content_length, 4096);
+        CHECK_EQ(range_int{resp_parser.header_end}.value(), len);
+    }
+}
+
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
 }

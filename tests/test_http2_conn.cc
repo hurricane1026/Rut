@@ -5098,6 +5098,32 @@ namespace {
     return out;
 }
 
+[[nodiscard]] bool h2_sec_find_goaway_error(const u8* out, i64 out_len, Http2Error* err_out) {
+    StrLength total;
+    if (!total.try_set(out_len)) return false;
+    StrLength off{};
+    while ((total - off).value() >= kFrameHeaderSize) {
+        const auto avail = (total - off).max(range_constant<0>());
+        Http2FrameHeader fh;
+        if (parse_frame_header(out + off.index(), avail.value(), &fh) != ParseStatus::Complete)
+            return false;
+        const auto frame_len = range_constant<kFrameHeaderSize>() + range_int{fh.length};
+        if (avail.value() < frame_len.value()) return false;
+        if (fh.type == std::to_underlying(Http2FrameType::Goaway) && fh.length.value() >= 8) {
+            const u8* p = out + off.index() + kFrameHeaderSize + 4;
+            const auto code = (range_int{p[0]}.scaled_by<(1u << 24u)>() +
+                               range_int{p[1]}.scaled_by<(1u << 16u)>() +
+                               range_int{p[2]}.scaled_by<(1u << 8u)>() + range_int{p[3]})
+                                  .to<std::underlying_type_t<Http2Error>>();
+            *err_out = Http2Error{code};
+            return true;
+        }
+        const auto remaining = (avail - frame_len).max(range_constant<0>());
+        off = (total - remaining).max(range_constant<0>());
+    }
+    return false;
+}
+
 }  // namespace
 
 TEST(h2_parser_security, exhaustive_256_byte_matrix_pseudo_and_regular_headers) {
@@ -5675,5 +5701,911 @@ TEST(h2_parser_security, binary_frame_and_hpack_adversarial_corpus) {
         REQUIRE(exact_len.try_set(exact));
         CHECK_EQ(h2_synth_h1_request(hs, 6, synth, exact_len.value()), exact_len.value());
         CHECK_EQ(h2_synth_h1_request(hs, 6, synth, (exact_len - range_constant<1>()).value()), 0);
+    }
+}
+
+TEST(h2_parser_security, dos_floods_and_rfc9113_idle_stream_compliance) {
+    // 1. CONTINUATION Flood (CVE-2024-27316): 0-byte CONTINUATION frames without END_HEADERS
+    // must be bounded by kMaxContinuationFrames -> GOAWAY(ENHANCE_YOUR_CALM).
+    {
+        Http2Conn c;
+        Capture cap;
+        setup(c, cap);
+        const u8 frag[] = {0x82, 0x84, 0x86};
+        u8 frame[64];
+        const i64 flen = put_frame(frame, Http2FrameType::Headers, 0, 1, frag, sizeof(frag));
+        u8 wire[128];
+        const i64 wlen = with_preface(wire, frame, h2_sec_frame_len(flen));
+        u8 out[256];
+        i64 out_len = 0;
+        REQUIRE_FALSE(c.process(wire, wlen, out, sizeof(out), &out_len, &cap).close);
+
+        u8 empty_cont[16];
+        const i64 clen = put_frame(empty_cont, Http2FrameType::Continuation, 0, 1, nullptr, 0);
+        constexpr auto kContLimit = checked_index_range<
+            Http2Conn::kMaxContinuationFrames>::constant<Http2Conn::kMaxContinuationFrames>();
+        for ([[maybe_unused]] const auto i : kContLimit) {
+            out_len = 0;
+            CHECK_FALSE(c.process(empty_cont, clen, out, sizeof(out), &out_len, &cap).close);
+        }
+        out_len = 0;
+        const auto res = c.process(empty_cont, clen, out, sizeof(out), &out_len, &cap);
+        CHECK(res.close);
+        Http2Error goaway_err = Http2Error::NoError;
+        REQUIRE(h2_sec_find_goaway_error(out, out_len, &goaway_err));
+        CHECK_EQ(goaway_err, Http2Error::EnhanceYourCalm);
+        CHECK_EQ(cap.headers_calls, 0u);
+    }
+
+    // Legitimate HEADERS + exact kMaxContinuationFrames (ending with END_HEADERS) succeeds.
+    {
+        Http2Conn c;
+        Capture cap;
+        setup(c, cap);
+        const u8 frag[] = {0x82, 0x84, 0x86};
+        u8 frame[64];
+        const i64 flen = put_frame(frame, Http2FrameType::Headers, 0, 1, frag, sizeof(frag));
+        u8 wire[128];
+        const i64 wlen = with_preface(wire, frame, h2_sec_frame_len(flen));
+        u8 out[256];
+        i64 out_len = 0;
+        REQUIRE_FALSE(c.process(wire, wlen, out, sizeof(out), &out_len, &cap).close);
+
+        u8 cont[16];
+        constexpr auto kContLimit = checked_index_range<
+            Http2Conn::kMaxContinuationFrames>::constant<Http2Conn::kMaxContinuationFrames>();
+        for (const auto i : kContLimit) {
+            const u8 flags =
+                ((i + range_constant<1>()).value() == Http2Conn::kMaxContinuationFrames)
+                    ? http2_flag::kEndHeaders
+                    : u8{0};
+            const i64 clen = put_frame(cont, Http2FrameType::Continuation, flags, 1, nullptr, 0);
+            out_len = 0;
+            CHECK_FALSE(c.process(cont, clen, out, sizeof(out), &out_len, &cap).close);
+        }
+        CHECK_EQ(cap.headers_calls, 1u);
+    }
+
+    // 2. Rapid Reset (CVE-2023-44487): repeated HEADERS + immediate RST_STREAM exceeds
+    // kMaxPeerRstStreams -> GOAWAY(ENHANCE_YOUR_CALM).
+    {
+        Http2Conn c;
+        Capture cap;
+        setup(c, cap);
+        u8 init_wire[64];
+        const i64 init_len = with_preface(init_wire, nullptr, 0);
+        u8 out[512];
+        i64 out_len = 0;
+        REQUIRE_FALSE(c.process(init_wire, init_len, out, sizeof(out), &out_len, &cap, 1000).close);
+
+        const u8 req_hdrs[] = {0x82, 0x84, 0x86};
+        const u8 cancel[4] = {0, 0, 0, 8};
+        bool tripped = false;
+        Http2Error goaway_err = Http2Error::NoError;
+        constexpr auto kRstCount =
+            checked_index_range<Http2Conn::kMaxPeerRstStreams +
+                                1>::constant<Http2Conn::kMaxPeerRstStreams + 1>();
+        for (const auto i : kRstCount) {
+            const auto sid = (i.scaled_by<2>() + range_constant<1>()).to<Http2WireStreamId>();
+            u8 pair[64];
+            const i64 hdr_len = put_frame(pair,
+                                          Http2FrameType::Headers,
+                                          http2_flag::kEndHeaders,
+                                          sid,
+                                          req_hdrs,
+                                          sizeof(req_hdrs));
+            range_int<0, 64> hdr_off;
+            REQUIRE(hdr_off.try_set(hdr_len));
+            const i64 rst_len =
+                put_frame(pair + hdr_off.index(), Http2FrameType::RstStream, 0, sid, cancel, 4);
+            range_int<0, 64> rst_sz;
+            REQUIRE(rst_sz.try_set(rst_len));
+            const auto plen = hdr_off + rst_sz;
+            out_len = 0;
+            const auto res = c.process(pair, plen.value(), out, sizeof(out), &out_len, &cap, 1000);
+            if (i.value() < Http2Conn::kMaxPeerRstStreams) {
+                CHECK_FALSE(res.close);
+            } else {
+                tripped = res.close;
+                CHECK(h2_sec_find_goaway_error(out, out_len, &goaway_err));
+            }
+        }
+        CHECK(tripped);
+        CHECK_EQ(goaway_err, Http2Error::EnhanceYourCalm);
+    }
+
+    // 3. Empty DATA Frame Flood (CVE-2019-9518): consecutive 0-byte DATA frames without
+    // END_STREAM are bounded by kMaxConsecutiveEmptyData; non-empty DATA resets counter.
+    {
+        Http2Conn c;
+        Capture cap;
+        setup(c, cap);
+        const u8 req_hdrs[] = {0x83, 0x84, 0x86};  // POST / https
+        u8 frame[64];
+        const i64 flen = put_frame(
+            frame, Http2FrameType::Headers, http2_flag::kEndHeaders, 1, req_hdrs, sizeof(req_hdrs));
+        u8 wire[128];
+        const i64 wlen = with_preface(wire, frame, h2_sec_frame_len(flen));
+        u8 out[256];
+        i64 out_len = 0;
+        REQUIRE_FALSE(c.process(wire, wlen, out, sizeof(out), &out_len, &cap).close);
+
+        u8 empty_data[16];
+        const i64 elen = put_frame(empty_data, Http2FrameType::Data, 0, 1, nullptr, 0);
+        constexpr auto kEmptyDataLimit = checked_index_range<
+            Http2Conn::kMaxConsecutiveEmptyData>::constant<Http2Conn::kMaxConsecutiveEmptyData>();
+        for ([[maybe_unused]] const auto i : kEmptyDataLimit) {
+            out_len = 0;
+            CHECK_FALSE(c.process(empty_data, elen, out, sizeof(out), &out_len, &cap).close);
+        }
+        // Non-empty DATA resets the consecutive counter.
+        const u8 one_byte[] = {'a'};
+        u8 non_empty[32];
+        const i64 nlen = put_frame(non_empty, Http2FrameType::Data, 0, 1, one_byte, 1);
+        out_len = 0;
+        CHECK_FALSE(c.process(non_empty, nlen, out, sizeof(out), &out_len, &cap).close);
+
+        // Now exceed kMaxConsecutiveEmptyData -> GOAWAY(ENHANCE_YOUR_CALM).
+        for ([[maybe_unused]] const auto i : kEmptyDataLimit) {
+            out_len = 0;
+            CHECK_FALSE(c.process(empty_data, elen, out, sizeof(out), &out_len, &cap).close);
+        }
+        out_len = 0;
+        const auto res = c.process(empty_data, elen, out, sizeof(out), &out_len, &cap);
+        CHECK(res.close);
+        Http2Error goaway_err = Http2Error::NoError;
+        REQUIRE(h2_sec_find_goaway_error(out, out_len, &goaway_err));
+        CHECK_EQ(goaway_err, Http2Error::EnhanceYourCalm);
+    }
+
+    // 4. PING Flood (CVE-2019-9512) and SETTINGS Flood (CVE-2019-9515).
+    for (const bool test_ping : {true, false}) {
+        Http2Conn c;
+        Capture cap;
+        setup(c, cap);
+        u8 init_wire[64];
+        const i64 init_len = with_preface(init_wire, nullptr, 0);
+        u8 out[512];
+        i64 out_len = 0;
+        REQUIRE_FALSE(c.process(init_wire, init_len, out, sizeof(out), &out_len, &cap).close);
+
+        const u8 ping_payload[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+        u8 ctrl[32];
+        const i64 clen = test_ping ? put_frame(ctrl, Http2FrameType::Ping, 0, 0, ping_payload, 8)
+                                   : put_frame(ctrl, Http2FrameType::Settings, 0, 0, nullptr, 0);
+        constexpr auto kCtrlBurst = checked_index_range<
+            Http2Conn::kMaxInboundControlFrames>::constant<Http2Conn::kMaxInboundControlFrames>();
+        for ([[maybe_unused]] const auto i : kCtrlBurst) {
+            out_len = 0;
+            CHECK_FALSE(c.process(ctrl, clen, out, sizeof(out), &out_len, &cap, 1000).close);
+        }
+        out_len = 0;
+        const auto res = c.process(ctrl, clen, out, sizeof(out), &out_len, &cap, 1000);
+        CHECK(res.close);
+        Http2Error goaway_err = Http2Error::NoError;
+        REQUIRE(h2_sec_find_goaway_error(out, out_len, &goaway_err));
+        CHECK_EQ(goaway_err, Http2Error::EnhanceYourCalm);
+    }
+
+    // 5. RFC 9113 idle-stream and error-code compliance: DATA/RST_STREAM/WINDOW_UPDATE on idle
+    // streams, RST_STREAM wrong length, PING non-zero stream vs wrong length.
+    struct RfcCase {
+        Http2FrameType type;
+        decltype(kClientPrefaceLen) sid;
+        const u8* payload;
+        decltype(kClientPrefaceLen) len;
+        Http2Error expected;
+    };
+    const u8 kFour[4] = {0, 0, 0, 1};
+    const u8 kThree[3] = {0, 0, 1};
+    const u8 kSeven[7] = {1, 2, 3, 4, 5, 6, 7};
+    const u8 kEight[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    const RfcCase kRfcCases[] = {
+        {Http2FrameType::Data, 1, kFour, 4, Http2Error::ProtocolError},
+        {Http2FrameType::Data, 2, kFour, 4, Http2Error::ProtocolError},
+        {Http2FrameType::RstStream, 1, kFour, 4, Http2Error::ProtocolError},
+        {Http2FrameType::RstStream, 2, kFour, 4, Http2Error::ProtocolError},
+        {Http2FrameType::RstStream, 1, kThree, 3, Http2Error::FrameSizeError},
+        {Http2FrameType::WindowUpdate, 2, kFour, 4, Http2Error::ProtocolError},
+        {Http2FrameType::Ping, 1, kEight, 8, Http2Error::ProtocolError},
+        {Http2FrameType::Ping, 0, kSeven, 7, Http2Error::FrameSizeError},
+    };
+    for (const auto& tc : kRfcCases) {
+        Http2Conn c;
+        Capture cap;
+        setup(c, cap);
+        u8 frame[64];
+        const i64 flen = put_frame(frame, tc.type, 0, tc.sid, tc.payload, tc.len);
+        u8 wire[128];
+        const i64 wlen = with_preface(wire, frame, h2_sec_frame_len(flen));
+        u8 out[256];
+        i64 out_len = 0;
+        const auto res = c.process(wire, wlen, out, sizeof(out), &out_len, &cap);
+        CHECK(res.close);
+        Http2Error goaway_err = Http2Error::NoError;
+        REQUIRE(h2_sec_find_goaway_error(out, out_len, &goaway_err));
+        CHECK_EQ(goaway_err, tc.expected);
+    }
+
+    // 6. PRIORITY flood (CVE-2019-9513) and unknown extension frame flood:
+    // bounded by kMaxNonProductiveFrames, reset by productive HEADERS.
+    for (const bool test_priority : {true, false}) {
+        Http2Conn c;
+        Capture cap;
+        setup(c, cap);
+        u8 init_wire[64];
+        const i64 init_len = with_preface(init_wire, nullptr, 0);
+        u8 out[512];
+        i64 out_len = 0;
+        REQUIRE_FALSE(c.process(init_wire, init_len, out, sizeof(out), &out_len, &cap).close);
+
+        const u8 prio_payload[5] = {0, 0, 0, 0, 16};
+        u8 frame[32];
+        const i64 flen = test_priority
+                             ? put_frame(frame, Http2FrameType::Priority, 0, 1, prio_payload, 5)
+                             : put_frame(frame, Http2FrameType{0xff}, 0, 0, nullptr, 0);
+
+        constexpr auto kNonProdLimit = checked_index_range<
+            Http2Conn::kMaxNonProductiveFrames>::constant<Http2Conn::kMaxNonProductiveFrames>();
+        for ([[maybe_unused]] const auto i : kNonProdLimit) {
+            out_len = 0;
+            CHECK_FALSE(c.process(frame, flen, out, sizeof(out), &out_len, &cap).close);
+        }
+        // Productive HEADERS resets non_productive_frames.
+        const u8 req_hdrs[] = {0x82, 0x84, 0x86};
+        u8 hdr_frame[32];
+        const i64 hlen = put_frame(hdr_frame,
+                                   Http2FrameType::Headers,
+                                   http2_flag::kEndHeaders | http2_flag::kEndStream,
+                                   1,
+                                   req_hdrs,
+                                   sizeof(req_hdrs));
+        out_len = 0;
+        CHECK_FALSE(c.process(hdr_frame, hlen, out, sizeof(out), &out_len, &cap).close);
+
+        // Now exceed kMaxNonProductiveFrames -> GOAWAY(ENHANCE_YOUR_CALM).
+        for ([[maybe_unused]] const auto i : kNonProdLimit) {
+            out_len = 0;
+            CHECK_FALSE(c.process(frame, flen, out, sizeof(out), &out_len, &cap).close);
+        }
+        out_len = 0;
+        const auto res = c.process(frame, flen, out, sizeof(out), &out_len, &cap);
+        CHECK(res.close);
+        Http2Error goaway_err = Http2Error::NoError;
+        REQUIRE(h2_sec_find_goaway_error(out, out_len, &goaway_err));
+        CHECK_EQ(goaway_err, Http2Error::EnhanceYourCalm);
+    }
+}
+
+TEST(h2_parser_security, control_frame_token_bucket_allows_keepalives_and_blocks_floods) {
+    // 1. Healthy long-lived quiet connection sending 500 periodic keepalive PINGs
+    // (1 per second, zero HEADERS/DATA) must stay open and ACK every PING.
+    {
+        Http2Conn c;
+        Capture cap;
+        setup(c, cap);
+        u8 init_wire[64];
+        const i64 init_len = with_preface(init_wire, nullptr, 0);
+        u8 out[512];
+        i64 out_len = 0;
+        REQUIRE_FALSE(c.process(init_wire, init_len, out, sizeof(out), &out_len, &cap, 1000).close);
+
+        const u8 ping_payload[8] = {'k', 'e', 'e', 'p', 'a', 'l', 'i', 'v'};
+        u8 ping[32];
+        const i64 plen = put_frame(ping, Http2FrameType::Ping, 0, 0, ping_payload, 8);
+        constexpr auto kKeepaliveCount = checked_index_range<500>::constant<500>();
+        for (const auto i : kKeepaliveCount) {
+            const auto now_sec = (range_constant<1000>() + i).value();
+            out_len = 0;
+            const auto res = c.process(ping, plen, out, sizeof(out), &out_len, &cap, now_sec);
+            CHECK_FALSE(res.close);
+            Http2FrameHeader fh{};
+            REQUIRE_EQ(parse_frame_header(out, out_len, &fh), ParseStatus::Complete);
+            CHECK_EQ(fh.type, std::to_underlying(Http2FrameType::Ping));
+            CHECK_EQ(fh.flags, http2_flag::kAck);
+            CHECK_EQ(fh.length.value(), 8);
+        }
+    }
+
+    // 2. Exact token-bucket refill + ACKs do not burn budget.
+    {
+        Http2Conn c;
+        Capture cap;
+        setup(c, cap);
+        u8 init_wire[64];
+        const i64 init_len = with_preface(init_wire, nullptr, 0);
+        u8 out[512];
+        i64 out_len = 0;
+        REQUIRE_FALSE(c.process(init_wire, init_len, out, sizeof(out), &out_len, &cap, 2000).close);
+
+        const u8 ping_payload[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+        u8 ping[32];
+        u8 ping_ack[32];
+        u8 settings_ack[16];
+        const i64 plen = put_frame(ping, Http2FrameType::Ping, 0, 0, ping_payload, 8);
+        const i64 pack_len =
+            put_frame(ping_ack, Http2FrameType::Ping, http2_flag::kAck, 0, ping_payload, 8);
+        const i64 sack_len =
+            put_frame(settings_ack, Http2FrameType::Settings, http2_flag::kAck, 0, nullptr, 0);
+
+        // Exhaust full burst budget at t=2000.
+        constexpr auto kBurst = checked_index_range<Http2Conn::kMaxInboundControlFrames>::constant<
+            Http2Conn::kMaxInboundControlFrames>();
+        for ([[maybe_unused]] const auto i : kBurst) {
+            out_len = 0;
+            CHECK_FALSE(c.process(ping, plen, out, sizeof(out), &out_len, &cap, 2000).close);
+        }
+        // PING ACK and SETTINGS ACK must not consume control-frame budget.
+        out_len = 0;
+        CHECK_FALSE(c.process(ping_ack, pack_len, out, sizeof(out), &out_len, &cap, 2000).close);
+        out_len = 0;
+        CHECK_FALSE(
+            c.process(settings_ack, sack_len, out, sizeof(out), &out_len, &cap, 2000).close);
+
+        // Advance by 1 second (t=2001): exactly kInboundControlRefillPerSec more PINGs succeed.
+        constexpr auto kRefill =
+            checked_index_range<Http2Conn::kInboundControlRefillPerSec>::constant<
+                Http2Conn::kInboundControlRefillPerSec>();
+        for ([[maybe_unused]] const auto i : kRefill) {
+            out_len = 0;
+            CHECK_FALSE(c.process(ping, plen, out, sizeof(out), &out_len, &cap, 2001).close);
+        }
+        out_len = 0;
+        const auto res = c.process(ping, plen, out, sizeof(out), &out_len, &cap, 2001);
+        CHECK(res.close);
+        Http2Error goaway_err = Http2Error::NoError;
+        REQUIRE(h2_sec_find_goaway_error(out, out_len, &goaway_err));
+        CHECK_EQ(goaway_err, Http2Error::EnhanceYourCalm);
+    }
+
+    // 3. Interleaving 1-byte DATA frames cannot bypass the control-frame flood limit.
+    {
+        Http2Conn c;
+        Capture cap;
+        setup(c, cap);
+        const u8 req_hdrs[] = {0x83, 0x84, 0x86};  // POST / https
+        u8 hdr_frame[64];
+        const i64 hlen =
+            put_frame(hdr_frame, Http2FrameType::Headers, http2_flag::kEndHeaders, 1, req_hdrs, 3);
+        u8 wire[128];
+        const i64 wlen = with_preface(wire, hdr_frame, h2_sec_frame_len(hlen));
+        u8 out[512];
+        i64 out_len = 0;
+        REQUIRE_FALSE(c.process(wire, wlen, out, sizeof(out), &out_len, &cap, 3000).close);
+
+        const u8 ping_payload[8] = {9, 8, 7, 6, 5, 4, 3, 2};
+        const u8 one_byte[1] = {'x'};
+        u8 pair[64];
+        const i64 data_len = put_frame(pair, Http2FrameType::Data, 0, 1, one_byte, 1);
+        range_int<0, 64> data_off;
+        REQUIRE(data_off.try_set(data_len));
+        const i64 ping_len =
+            put_frame(pair + data_off.index(), Http2FrameType::Ping, 0, 0, ping_payload, 8);
+        range_int<0, 64> ping_sz;
+        REQUIRE(ping_sz.try_set(ping_len));
+        const auto pair_len = data_off + ping_sz;
+        constexpr auto kBurst = checked_index_range<Http2Conn::kMaxInboundControlFrames>::constant<
+            Http2Conn::kMaxInboundControlFrames>();
+        for ([[maybe_unused]] const auto i : kBurst) {
+            out_len = 0;
+            CHECK_FALSE(
+                c.process(pair, pair_len.value(), out, sizeof(out), &out_len, &cap, 3000).close);
+        }
+        out_len = 0;
+        const auto res = c.process(pair, pair_len.value(), out, sizeof(out), &out_len, &cap, 3000);
+        CHECK(res.close);
+        Http2Error goaway_err = Http2Error::NoError;
+        REQUIRE(h2_sec_find_goaway_error(out, out_len, &goaway_err));
+        CHECK_EQ(goaway_err, Http2Error::EnhanceYourCalm);
+    }
+}
+
+TEST(h2_parser_security,
+     peer_rst_token_bucket_allows_long_lived_cancellations_and_blocks_rapid_reset) {
+    const u8 req_hdrs[] = {0x82, 0x84, 0x86};  // GET / https
+    const u8 cancel[4] = {0, 0, 0, 8};         // CANCEL
+
+    // 1. Long-lived connection with steady spaced-out cancellations (>100 total over time)
+    // must remain open without triggering ENHANCE_YOUR_CALM.
+    {
+        Http2Conn c;
+        Capture cap;
+        setup(c, cap);
+        u8 init_wire[64];
+        const i64 init_len = with_preface(init_wire, nullptr, 0);
+        u8 out[512];
+        i64 out_len = 0;
+        REQUIRE_FALSE(c.process(init_wire, init_len, out, sizeof(out), &out_len, &cap, 1000).close);
+
+        constexpr auto kSteadyResets = checked_index_range<250>::constant<250>();
+        for (const auto i : kSteadyResets) {
+            const auto sid = (i.scaled_by<2>() + range_constant<1>()).to<Http2WireStreamId>();
+            const auto now_sec = (range_constant<1000>() + i).value();
+            u8 pair[64];
+            const i64 hdr_len = put_frame(pair,
+                                          Http2FrameType::Headers,
+                                          http2_flag::kEndHeaders,
+                                          sid,
+                                          req_hdrs,
+                                          sizeof(req_hdrs));
+            range_int<0, 64> hdr_off;
+            REQUIRE(hdr_off.try_set(hdr_len));
+            const i64 rst_len =
+                put_frame(pair + hdr_off.index(), Http2FrameType::RstStream, 0, sid, cancel, 4);
+            range_int<0, 64> rst_sz;
+            REQUIRE(rst_sz.try_set(rst_len));
+            const auto plen = hdr_off + rst_sz;
+            out_len = 0;
+            CHECK_FALSE(
+                c.process(pair, plen.value(), out, sizeof(out), &out_len, &cap, now_sec).close);
+        }
+        CHECK_EQ(cap.reset_calls, 250u);
+
+        // Subsequent normal request on the same connection still succeeds.
+        u8 ok_hdr[32];
+        const i64 ok_len = put_frame(ok_hdr,
+                                     Http2FrameType::Headers,
+                                     http2_flag::kEndHeaders | http2_flag::kEndStream,
+                                     501,
+                                     req_hdrs,
+                                     sizeof(req_hdrs));
+        out_len = 0;
+        CHECK_FALSE(c.process(ok_hdr, ok_len, out, sizeof(out), &out_len, &cap, 1250).close);
+        CHECK_EQ(cap.headers_calls, 251u);
+    }
+
+    // 2. Exact per-second refill rate after exhausting the rapid-reset burst budget.
+    {
+        Http2Conn c;
+        Capture cap;
+        setup(c, cap);
+        u8 init_wire[64];
+        const i64 init_len = with_preface(init_wire, nullptr, 0);
+        u8 out[512];
+        i64 out_len = 0;
+        REQUIRE_FALSE(c.process(init_wire, init_len, out, sizeof(out), &out_len, &cap, 2000).close);
+
+        constexpr auto kBurst = checked_index_range<Http2Conn::kMaxPeerRstStreams>::constant<
+            Http2Conn::kMaxPeerRstStreams>();
+        for (const auto i : kBurst) {
+            const auto sid = (i.scaled_by<2>() + range_constant<1>()).to<Http2WireStreamId>();
+            u8 pair[64];
+            const i64 hdr_len = put_frame(pair,
+                                          Http2FrameType::Headers,
+                                          http2_flag::kEndHeaders,
+                                          sid,
+                                          req_hdrs,
+                                          sizeof(req_hdrs));
+            range_int<0, 64> hdr_off;
+            REQUIRE(hdr_off.try_set(hdr_len));
+            const i64 rst_len =
+                put_frame(pair + hdr_off.index(), Http2FrameType::RstStream, 0, sid, cancel, 4);
+            range_int<0, 64> rst_sz;
+            REQUIRE(rst_sz.try_set(rst_len));
+            const auto plen = hdr_off + rst_sz;
+            out_len = 0;
+            CHECK_FALSE(
+                c.process(pair, plen.value(), out, sizeof(out), &out_len, &cap, 2000).close);
+        }
+
+        // Advance 1 second (t=2001): exactly kPeerRstRefillPerSec more resets succeed.
+        constexpr auto kRefill = checked_index_range<Http2Conn::kPeerRstRefillPerSec>::constant<
+            Http2Conn::kPeerRstRefillPerSec>();
+        for (const auto i : kRefill) {
+            const auto stream_idx = range_constant<Http2Conn::kMaxPeerRstStreams>() + i;
+            const auto sid =
+                (stream_idx.scaled_by<2>() + range_constant<1>()).to<Http2WireStreamId>();
+            u8 pair[64];
+            const i64 hdr_len = put_frame(pair,
+                                          Http2FrameType::Headers,
+                                          http2_flag::kEndHeaders,
+                                          sid,
+                                          req_hdrs,
+                                          sizeof(req_hdrs));
+            range_int<0, 64> hdr_off;
+            REQUIRE(hdr_off.try_set(hdr_len));
+            const i64 rst_len =
+                put_frame(pair + hdr_off.index(), Http2FrameType::RstStream, 0, sid, cancel, 4);
+            range_int<0, 64> rst_sz;
+            REQUIRE(rst_sz.try_set(rst_len));
+            const auto plen = hdr_off + rst_sz;
+            out_len = 0;
+            CHECK_FALSE(
+                c.process(pair, plen.value(), out, sizeof(out), &out_len, &cap, 2001).close);
+        }
+
+        // Next reset in the same second (t=2001) exceeds the bucket -> ENHANCE_YOUR_CALM.
+        const auto over_sid =
+            ((range_constant<Http2Conn::kMaxPeerRstStreams + Http2Conn::kPeerRstRefillPerSec>())
+                 .scaled_by<2>() +
+             range_constant<1>())
+                .to<Http2WireStreamId>();
+        u8 over_pair[64];
+        const i64 oh_len = put_frame(over_pair,
+                                     Http2FrameType::Headers,
+                                     http2_flag::kEndHeaders,
+                                     over_sid,
+                                     req_hdrs,
+                                     sizeof(req_hdrs));
+        range_int<0, 64> oh_off;
+        REQUIRE(oh_off.try_set(oh_len));
+        const i64 or_len = put_frame(
+            over_pair + oh_off.index(), Http2FrameType::RstStream, 0, over_sid, cancel, 4);
+        range_int<0, 64> or_sz;
+        REQUIRE(or_sz.try_set(or_len));
+        const auto over_len = oh_off + or_sz;
+        out_len = 0;
+        const auto res =
+            c.process(over_pair, over_len.value(), out, sizeof(out), &out_len, &cap, 2001);
+        CHECK(res.close);
+        Http2Error goaway_err = Http2Error::NoError;
+        REQUIRE(h2_sec_find_goaway_error(out, out_len, &goaway_err));
+        CHECK_EQ(goaway_err, Http2Error::EnhanceYourCalm);
+    }
+
+    // 3. Rapid burst (>100 within same second) still trips ENHANCE_YOUR_CALM even when
+    // interleaved with non-empty DATA frames and a backward clock jump.
+    {
+        Http2Conn c;
+        Capture cap;
+        setup(c, cap);
+        const u8 post_hdrs[] = {0x83, 0x84, 0x86};  // POST / https
+        u8 post_frame[64];
+        const i64 post_len = put_frame(
+            post_frame, Http2FrameType::Headers, http2_flag::kEndHeaders, 1, post_hdrs, 3);
+        u8 init_wire[128];
+        const i64 init_len = with_preface(init_wire, post_frame, h2_sec_frame_len(post_len));
+        u8 out[512];
+        i64 out_len = 0;
+        REQUIRE_FALSE(c.process(init_wire, init_len, out, sizeof(out), &out_len, &cap, 3000).close);
+
+        const u8 one_byte[1] = {'d'};
+        constexpr auto kBurst = checked_index_range<Http2Conn::kMaxPeerRstStreams>::constant<
+            Http2Conn::kMaxPeerRstStreams>();
+        for (const auto i : kBurst) {
+            // Stream IDs 3, 5, ..., 201 (stream 1 stays open for interleaved DATA).
+            const auto sid = ((i + range_constant<1>()).scaled_by<2>() + range_constant<1>())
+                                 .to<Http2WireStreamId>();
+            const i64 t_sec = (i.value() < 50) ? 3000 : 2995;  // backward jump must not refill
+            u8 batch[96];
+            const i64 d_len = put_frame(batch, Http2FrameType::Data, 0, 1, one_byte, 1);
+            range_int<0, 96> off1;
+            REQUIRE(off1.try_set(d_len));
+            const i64 h_len = put_frame(batch + off1.index(),
+                                        Http2FrameType::Headers,
+                                        http2_flag::kEndHeaders,
+                                        sid,
+                                        req_hdrs,
+                                        sizeof(req_hdrs));
+            range_int<0, 96> h_sz;
+            REQUIRE(h_sz.try_set(h_len));
+            const auto off2 = off1 + h_sz;
+            range_int<0, 96> off2_bounded;
+            REQUIRE(off2_bounded.try_set(off2.value()));
+            const i64 r_len = put_frame(
+                batch + off2_bounded.index(), Http2FrameType::RstStream, 0, sid, cancel, 4);
+            range_int<0, 96> r_sz;
+            REQUIRE(r_sz.try_set(r_len));
+            const auto total_len = off2_bounded + r_sz;
+            out_len = 0;
+            CHECK_FALSE(
+                c.process(batch, total_len.value(), out, sizeof(out), &out_len, &cap, t_sec).close);
+        }
+
+        const auto over_sid =
+            ((range_constant<Http2Conn::kMaxPeerRstStreams + 1>()).scaled_by<2>() +
+             range_constant<1>())
+                .to<Http2WireStreamId>();
+        u8 over_pair[64];
+        const i64 oh_len = put_frame(over_pair,
+                                     Http2FrameType::Headers,
+                                     http2_flag::kEndHeaders,
+                                     over_sid,
+                                     req_hdrs,
+                                     sizeof(req_hdrs));
+        range_int<0, 64> oh_off;
+        REQUIRE(oh_off.try_set(oh_len));
+        const i64 or_len = put_frame(
+            over_pair + oh_off.index(), Http2FrameType::RstStream, 0, over_sid, cancel, 4);
+        range_int<0, 64> or_sz;
+        REQUIRE(or_sz.try_set(or_len));
+        const auto over_len = oh_off + or_sz;
+        out_len = 0;
+        const auto res =
+            c.process(over_pair, over_len.value(), out, sizeof(out), &out_len, &cap, 2995);
+        CHECK(res.close);
+        Http2Error goaway_err = Http2Error::NoError;
+        REQUIRE(h2_sec_find_goaway_error(out, out_len, &goaway_err));
+        CHECK_EQ(goaway_err, Http2Error::EnhanceYourCalm);
+    }
+}
+
+TEST(h2_parser_security, empty_data_streak_resets_on_productive_headers_and_trailers) {
+    const u8 post_hdrs[] = {0x83, 0x84, 0x86};  // POST / https
+    const u8 get_hdrs[] = {0x82, 0x84, 0x86};   // GET / https
+    // HPACK literal without indexing: x-trailer: ok (14 bytes).
+    const u8 trailer_hdrs[] = {
+        0x00, 0x09, 'x', '-', 't', 'r', 'a', 'i', 'l', 'e', 'r', 0x02, 'o', 'k'};
+
+    // 1. 48 valid requests on one connection, each sending HEADERS (no END_STREAM) +
+    // an empty non-final DATA frame + trailing HEADERS(END_STREAM) (alternating single-frame
+    // HEADERS and fragmented HEADERS + CONTINUATION), must all succeed without ENHANCE_YOUR_CALM.
+    {
+        Http2Conn c;
+        Capture cap;
+        setup(c, cap);
+        c.on_trailers = on_headers;
+        u8 init_wire[64];
+        const i64 init_len = with_preface(init_wire, nullptr, 0);
+        u8 out[512];
+        i64 out_len = 0;
+        REQUIRE_FALSE(c.process(init_wire, init_len, out, sizeof(out), &out_len, &cap).close);
+
+        constexpr auto kRequests = checked_index_range<48>::constant<48>();
+        for (const auto i : kRequests) {
+            const auto sid = (i.scaled_by<2>() + range_constant<1>()).to<Http2WireStreamId>();
+            u8 hdr_frame[32];
+            const i64 hlen = put_frame(hdr_frame,
+                                       Http2FrameType::Headers,
+                                       http2_flag::kEndHeaders,
+                                       sid,
+                                       post_hdrs,
+                                       sizeof(post_hdrs));
+            out_len = 0;
+            CHECK_FALSE(c.process(hdr_frame, hlen, out, sizeof(out), &out_len, &cap).close);
+            CHECK_EQ(c.empty_data_frames, 0);
+
+            u8 empty_data[16];
+            const i64 dlen = put_frame(empty_data, Http2FrameType::Data, 0, sid, nullptr, 0);
+            out_len = 0;
+            CHECK_FALSE(c.process(empty_data, dlen, out, sizeof(out), &out_len, &cap).close);
+            CHECK_EQ(c.empty_data_frames, 1);
+
+            if ((i.value() & 1) == 0) {
+                u8 trl_frame[64];
+                const i64 tlen = put_frame(trl_frame,
+                                           Http2FrameType::Headers,
+                                           http2_flag::kEndHeaders | http2_flag::kEndStream,
+                                           sid,
+                                           trailer_hdrs,
+                                           sizeof(trailer_hdrs));
+                out_len = 0;
+                CHECK_FALSE(c.process(trl_frame, tlen, out, sizeof(out), &out_len, &cap).close);
+            } else {
+                u8 trl_pair[64];
+                const i64 part1 = put_frame(trl_pair,
+                                            Http2FrameType::Headers,
+                                            http2_flag::kEndStream,
+                                            sid,
+                                            trailer_hdrs,
+                                            4);
+                range_int<0, 64> off1;
+                REQUIRE(off1.try_set(part1));
+                const i64 part2 = put_frame(trl_pair + off1.index(),
+                                            Http2FrameType::Continuation,
+                                            http2_flag::kEndHeaders,
+                                            sid,
+                                            trailer_hdrs + 4,
+                                            10);
+                range_int<0, 64> sz2;
+                REQUIRE(sz2.try_set(part2));
+                const auto total_len = off1 + sz2;
+                out_len = 0;
+                CHECK_FALSE(
+                    c.process(trl_pair, total_len.value(), out, sizeof(out), &out_len, &cap).close);
+            }
+            CHECK_EQ(c.empty_data_frames, 0);
+        }
+        CHECK_EQ(cap.headers_calls, 96u);
+        CHECK_EQ(cap.data_calls, 48u);
+        CHECK_EQ(cap.reset_calls, 0u);
+    }
+
+    // 2. Productive HEADERS resets empty_data_frames, while 33 consecutive empty non-final
+    // DATA frames with no intervening productive headers/trailers/bytes/END_STREAM still trip
+    // GOAWAY(ENHANCE_YOUR_CALM) — even if a malformed (non-END_STREAM) trailer is attempted.
+    {
+        Http2Conn c;
+        Capture cap;
+        setup(c, cap);
+        u8 req1[32];
+        const i64 r1len = put_frame(req1,
+                                    Http2FrameType::Headers,
+                                    http2_flag::kEndHeaders,
+                                    1,
+                                    post_hdrs,
+                                    sizeof(post_hdrs));
+        u8 wire[128];
+        const i64 wlen = with_preface(wire, req1, h2_sec_frame_len(r1len));
+        u8 out[512];
+        i64 out_len = 0;
+        REQUIRE_FALSE(c.process(wire, wlen, out, sizeof(out), &out_len, &cap).close);
+
+        u8 empty_data[16];
+        const i64 elen = put_frame(empty_data, Http2FrameType::Data, 0, 1, nullptr, 0);
+        constexpr auto kEmptyLimit = checked_index_range<
+            Http2Conn::kMaxConsecutiveEmptyData>::constant<Http2Conn::kMaxConsecutiveEmptyData>();
+        for ([[maybe_unused]] const auto i : kEmptyLimit) {
+            out_len = 0;
+            CHECK_FALSE(c.process(empty_data, elen, out, sizeof(out), &out_len, &cap).close);
+        }
+        CHECK_EQ(c.empty_data_frames, Http2Conn::kMaxConsecutiveEmptyData);
+
+        // Productive HEADERS on a new stream resets the streak.
+        u8 req3[32];
+        const i64 r3len = put_frame(req3,
+                                    Http2FrameType::Headers,
+                                    http2_flag::kEndHeaders,
+                                    3,
+                                    post_hdrs,
+                                    sizeof(post_hdrs));
+        out_len = 0;
+        CHECK_FALSE(c.process(req3, r3len, out, sizeof(out), &out_len, &cap).close);
+        CHECK_EQ(c.empty_data_frames, 0);
+
+        // Accumulate 32 consecutive empty non-final DATA frames again.
+        for ([[maybe_unused]] const auto i : kEmptyLimit) {
+            out_len = 0;
+            CHECK_FALSE(c.process(empty_data, elen, out, sizeof(out), &out_len, &cap).close);
+        }
+        CHECK_EQ(c.empty_data_frames, Http2Conn::kMaxConsecutiveEmptyData);
+
+        // A rejected malformed trailer (missing END_STREAM) must NOT reset empty_data_frames.
+        u8 bad_trl[64];
+        const i64 btlen = put_frame(bad_trl,
+                                    Http2FrameType::Headers,
+                                    http2_flag::kEndHeaders,
+                                    3,
+                                    trailer_hdrs,
+                                    sizeof(trailer_hdrs));
+        out_len = 0;
+        CHECK_FALSE(c.process(bad_trl, btlen, out, sizeof(out), &out_len, &cap).close);
+        CHECK_EQ(cap.reset_calls, 1u);
+        CHECK_EQ(c.empty_data_frames, Http2Conn::kMaxConsecutiveEmptyData);
+
+        // 33rd consecutive empty non-final DATA frame trips GOAWAY(ENHANCE_YOUR_CALM).
+        out_len = 0;
+        const auto res = c.process(empty_data, elen, out, sizeof(out), &out_len, &cap);
+        CHECK(res.close);
+        Http2Error goaway_err = Http2Error::NoError;
+        REQUIRE(h2_sec_find_goaway_error(out, out_len, &goaway_err));
+        CHECK_EQ(goaway_err, Http2Error::EnhanceYourCalm);
+    }
+
+    // 3. Pure 33 consecutive empty non-final DATA frames on a fresh connection (no intervening
+    // productive headers/trailers/bytes/END_STREAM) trip GOAWAY(ENHANCE_YOUR_CALM).
+    {
+        Http2Conn c;
+        Capture cap;
+        setup(c, cap);
+        u8 req1[32];
+        const i64 r1len = put_frame(
+            req1, Http2FrameType::Headers, http2_flag::kEndHeaders, 1, get_hdrs, sizeof(get_hdrs));
+        u8 wire[128];
+        const i64 wlen = with_preface(wire, req1, h2_sec_frame_len(r1len));
+        u8 out[256];
+        i64 out_len = 0;
+        REQUIRE_FALSE(c.process(wire, wlen, out, sizeof(out), &out_len, &cap).close);
+
+        u8 empty_data[16];
+        const i64 elen = put_frame(empty_data, Http2FrameType::Data, 0, 1, nullptr, 0);
+        constexpr auto kEmptyLimit = checked_index_range<
+            Http2Conn::kMaxConsecutiveEmptyData>::constant<Http2Conn::kMaxConsecutiveEmptyData>();
+        for ([[maybe_unused]] const auto i : kEmptyLimit) {
+            out_len = 0;
+            CHECK_FALSE(c.process(empty_data, elen, out, sizeof(out), &out_len, &cap).close);
+        }
+        out_len = 0;
+        const auto res = c.process(empty_data, elen, out, sizeof(out), &out_len, &cap);
+        CHECK(res.close);
+        Http2Error goaway_err = Http2Error::NoError;
+        REQUIRE(h2_sec_find_goaway_error(out, out_len, &goaway_err));
+        CHECK_EQ(goaway_err, Http2Error::EnhanceYourCalm);
+    }
+}
+
+TEST(h2_parser_security, h2_to_h1_downgrade_seam_and_hop_by_hop_smuggling) {
+    ParsedRequest req;
+
+    // 1. All RFC 9113 §8.2.2 forbidden hop-by-hop headers and non-trailers TE must be rejected.
+    struct BadHeader {
+        const char* name;
+        const char* value;
+    };
+    const BadHeader kForbiddenHopByHop[] = {
+        {"connection", "close"},
+        {"connection", "keep-alive"},
+        {"connection", "upgrade"},
+        {"keep-alive", "timeout=5"},
+        {"proxy-connection", "keep-alive"},
+        {"transfer-encoding", "chunked"},
+        {"upgrade", "websocket"},
+        {"te", "chunked"},
+        {"te", "gzip"},
+        {"te", "trailers, chunked"},
+        {"te", ""},
+        {"te", "Trailers"},
+    };
+    for (const auto& bh : kForbiddenHopByHop) {
+        hpack::Header hs[] = {
+            {{":method", 7}, {"GET", 3}},
+            {{":scheme", 7}, {"https", 5}},
+            {{":authority", 10}, {"example.com", 11}},
+            {{":path", 5}, {"/api", 4}},
+            {{bh.name, h2_sec_len_i64(strlen(bh.name))},
+             {bh.value, h2_sec_len_i64(strlen(bh.value))}},
+        };
+        CHECK_FALSE(h2_headers_to_request(hs, 5, &req));
+    }
+
+    // 2. Interleaved multiple cookie headers + matching case-insensitive host:
+    // H2->H1 synthesis must join all cookies into one header and emit exactly one Host header.
+    {
+        hpack::Header hs[] = {
+            {{":method", 7}, {"GET", 3}},
+            {{":scheme", 7}, {"https", 5}},
+            {{":authority", 10}, {"api.example.com:8443", 20}},
+            {{":path", 5}, {"/v1/items?k=1", 13}},
+            {{"cookie", 6}, {"a=1", 3}},
+            {{"x-mid", 5}, {"m1", 2}},
+            {{"host", 4}, {"API.EXAMPLE.COM:8443", 20}},
+            {{"cookie", 6}, {"b=2", 3}},
+            {{"x-tail", 6}, {"t1", 2}},
+            {{"cookie", 6}, {"c=3", 3}},
+        };
+        REQUIRE(h2_headers_to_request(hs, 10, &req));
+        REQUIRE(h2_proxy_request_forwardable(hs, 10));
+
+        u8 synth[1024];
+        const i64 synth_len = h2_synth_h1_request(hs, 10, synth, sizeof(synth));
+        REQUIRE(synth_len > 0);
+
+        HttpParser h1_parser;
+        ParsedRequest h1_req;
+        REQUIRE_EQ(h1_parser.parse(synth, synth_len, &h1_req), ParseStatus::Complete);
+        CHECK_EQ(range_int{h1_parser.header_end}.value(), synth_len);
+
+        range_int<0, kMaxHeaders + 1> host_count{};
+        range_int<0, kMaxHeaders + 1> cookie_count{};
+        Str joined_cookie{};
+        checked_index_range<kMaxHeaders> hdr_range;
+        REQUIRE(decltype(hdr_range)::try_make(range_int{h1_req.header_count}.value(), &hdr_range));
+        for (const auto i : hdr_range) {
+            const auto& h = i.at(h1_req.headers);
+            if (h.name.eq(lit_str("host"))) REQUIRE(host_count.try_increment());
+            if (h.name.eq(lit_str("cookie"))) {
+                REQUIRE(cookie_count.try_increment());
+                joined_cookie = h.value;
+            }
+        }
+        CHECK_EQ(host_count.value(), 1);
+        CHECK_EQ(cookie_count.value(), 1);
+        CHECK(joined_cookie.eq(lit_str("a=1; b=2; c=3")));
+    }
+
+    // 3. Proxy forwardability seam: missing :scheme, missing both :authority and host, or empty
+    // host must all fail closed before opening an upstream connection.
+    {
+        hpack::Header no_scheme[] = {
+            {{":method", 7}, {"GET", 3}},
+            {{":authority", 10}, {"example.com", 11}},
+            {{":path", 5}, {"/", 1}},
+        };
+        CHECK_FALSE(h2_proxy_request_forwardable(no_scheme, 3));
+
+        hpack::Header no_host[] = {
+            {{":method", 7}, {"GET", 3}},
+            {{":scheme", 7}, {"https", 5}},
+            {{":path", 5}, {"/", 1}},
+        };
+        CHECK_FALSE(h2_proxy_request_forwardable(no_host, 3));
+
+        hpack::Header empty_host[] = {
+            {{":method", 7}, {"GET", 3}},
+            {{":scheme", 7}, {"https", 5}},
+            {{":path", 5}, {"/", 1}},
+            {{"host", 4}, {"", 0}},
+        };
+        CHECK_FALSE(h2_proxy_request_forwardable(empty_host, 4));
     }
 }

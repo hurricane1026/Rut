@@ -12,6 +12,8 @@
 #include "rut/runtime/slice_pool.h"
 #include <utility>
 
+#include <time.h>
+
 namespace rut {
 
 namespace {
@@ -40,7 +42,80 @@ using DecodedHeaderSlots = checked_index_range<Http2Conn::kMaxHeadersPerReq>;
     return true;
 }
 
+template <i64 Limit>
+[[nodiscard]] bool increment_bounded_counter(i64* counter) {
+    range_int<0, Limit> bounded;
+    if (!bounded.try_set(*counter)) return false;
+    *counter = (bounded + range_constant<1>()).value();
+    return true;
+}
+
+[[nodiscard]] i64 monotonic_control_sec() {
+    struct timespec ts{};
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0 || ts.tv_sec < 0) return -1;
+    range_int<0, kI64ExclusiveEnd> sec;
+    return sec.try_set(ts.tv_sec) ? sec.value() : -1;
+}
+
+template <i64 Limit, i64 RefillPerSec>
+void refill_token_bucket(i64* used, i64* last_refill_sec, i64 now_sec) {
+    range_int<0, kI64ExclusiveEnd> now;
+    if (!now.try_set(now_sec)) return;
+    range_int<0, kI64ExclusiveEnd> last;
+    if (!last.try_set(*last_refill_sec)) {
+        *last_refill_sec = now.value();
+        return;
+    }
+    if (now.value() <= last.value()) return;
+    const auto elapsed = (now - last).max(range_constant<0>());
+    *last_refill_sec = now.value();
+    constexpr i64 kMaxElapsedToDrain = (Limit + RefillPerSec - 1) / RefillPerSec;
+    if (elapsed.value() >= kMaxElapsedToDrain) {
+        *used = 0;
+        return;
+    }
+    range_int<0, kMaxElapsedToDrain> bounded_elapsed;
+    if (!bounded_elapsed.try_set(elapsed.value())) {
+        *used = 0;
+        return;
+    }
+    const auto refill = bounded_elapsed.template scaled_by<RefillPerSec>();
+    range_int<0, Limit + 1> current;
+    if (!current.try_set(*used)) {
+        *used = Limit;
+        return;
+    }
+    *used = (current - refill).max(range_constant<0>()).value();
+}
+
+[[nodiscard]] bool resolve_cached_now_sec(i64* cached_now_sec) {
+    if (!cached_now_sec) return false;
+    if (*cached_now_sec < 0) *cached_now_sec = monotonic_control_sec();
+    return *cached_now_sec >= 0;
+}
+
+[[nodiscard]] bool consume_inbound_control_frame(Http2Conn& c, i64* cached_now_sec) {
+    if (resolve_cached_now_sec(cached_now_sec)) c.refill_inbound_control_budget(*cached_now_sec);
+    return increment_bounded_counter<Http2Conn::kMaxInboundControlFrames>(
+        &c.inbound_control_frames);
+}
+
+[[nodiscard]] bool consume_peer_rst_frame(Http2Conn& c, i64* cached_now_sec) {
+    if (resolve_cached_now_sec(cached_now_sec)) c.refill_peer_rst_budget(*cached_now_sec);
+    return increment_bounded_counter<Http2Conn::kMaxPeerRstStreams>(&c.peer_rst_count);
+}
+
 }  // namespace
+
+void Http2Conn::refill_inbound_control_budget(i64 now_sec) {
+    refill_token_bucket<kMaxInboundControlFrames, kInboundControlRefillPerSec>(
+        &inbound_control_frames, &inbound_control_refill_sec, now_sec);
+}
+
+void Http2Conn::refill_peer_rst_budget(i64 now_sec) {
+    refill_token_bucket<kMaxPeerRstStreams, kPeerRstRefillPerSec>(
+        &peer_rst_count, &peer_rst_refill_sec, now_sec);
+}
 
 void Http2Conn::init() {
     grpc.init();
@@ -68,6 +143,13 @@ void Http2Conn::init() {
     cont_end_stream = false;
     cont_discard = false;
     cont_refuse = false;
+    cont_frame_count = 0;
+    peer_rst_count = 0;
+    peer_rst_refill_sec = -1;
+    empty_data_frames = 0;
+    inbound_control_frames = 0;
+    inbound_control_refill_sec = -1;
+    non_productive_frames = 0;
     hdr_block_len = 0;
     nstreams = 0;
     pending_stream = 0;
@@ -881,6 +963,7 @@ struct OutWriter {
     c.cont_stream = 0;
     c.cont_discard = false;
     c.cont_refuse = false;
+    c.cont_frame_count = 0;
     if (refuse) {
         if (Http2Stream* s = c.find_stream(stream_id)) s->state = Http2StreamState::Closed;
         if (!w.emit<kShortControlFrame>(write_rst_stream, stream_id, Http2Error::RefusedStream))
@@ -920,6 +1003,8 @@ struct OutWriter {
             if (auto* stream = c.find_stream(stream_id)) stream->got_headers = false;
         }
     }
+    c.empty_data_frames = 0;
+    c.non_productive_frames = 0;
     if (c.on_headers) c.on_headers(cb_ctx, c, stream_id, hs, headers.size().value(), end_stream);
     return Http2Error::NoError;
 }
@@ -959,12 +1044,15 @@ struct OutWriter {
     Http2Stream* stream = c.find_stream(stream_id);
     if (has_pseudo && !*has_pseudo && end_stream && stream &&
         (stream->state == Http2StreamState::Open ||
-         stream->state == Http2StreamState::HalfClosedLocal) &&
-        c.on_trailers)
-        c.on_trailers(cb_ctx, c, stream_id, hs, headers.size().value(), true);
+         stream->state == Http2StreamState::HalfClosedLocal)) {
+        c.empty_data_frames = 0;
+        c.non_productive_frames = 0;
+        if (c.on_trailers) c.on_trailers(cb_ctx, c, stream_id, hs, headers.size().value(), true);
+    }
     c.hdr_block_len = 0;
     c.cont_stream = 0;
     c.cont_discard = false;
+    c.cont_frame_count = 0;
     return Http2Error::NoError;
 }
 
@@ -1047,8 +1135,12 @@ struct FrameResult {
 
 // A frame that needs more output capacity stays buffered without applying its
 // state changes. Connection errors close after attempting GOAWAY.
-[[nodiscard]] static FrameResult handle_frame(
-    Http2Conn& c, const Http2FrameHeader& h, const u8* payload, OutWriter& w, void* cb_ctx) {
+[[nodiscard]] static FrameResult handle_frame(Http2Conn& c,
+                                              const Http2FrameHeader& h,
+                                              const u8* payload,
+                                              OutWriter& w,
+                                              void* cb_ctx,
+                                              i64* cached_now_sec) {
     const auto kType = Http2FrameType{h.type};
 
     // A pending CONTINUATION admits only a CONTINUATION on the same stream.
@@ -1082,6 +1174,8 @@ struct FrameResult {
                 }
             }
             if (!w.room(kFrameHeaderSize)) return {Http2Error::NoError, true};
+            if (!consume_inbound_control_frame(c, cached_now_sec))
+                return Http2Error::EnhanceYourCalm;
             // The peer's SETTINGS_HEADER_TABLE_SIZE bounds the dynamic table our
             // encoder may index against. React (resize + arm a §6.3 update for the
             // next response header block) so we never index into a table the peer
@@ -1104,6 +1198,7 @@ struct FrameResult {
 
         case Http2FrameType::Headers: {
             if (h.stream_id == 0 || (h.stream_id & 1u) == 0) return Http2Error::ProtocolError;
+            c.cont_frame_count = 0;
             const u8* p = payload;
             Http2WireFrameLength n = h.length.to<Http2WireFrameLength>();
             u8 pad = 0;
@@ -1217,6 +1312,8 @@ struct FrameResult {
             // A CONTINUATION with no HEADERS awaiting it is a connection error
             // (§6.10). (A mismatched stream id was already rejected at the top.)
             if (c.cont_stream == 0) return Http2Error::ProtocolError;
+            if (!increment_bounded_counter<Http2Conn::kMaxContinuationFrames>(&c.cont_frame_count))
+                return Http2Error::EnhanceYourCalm;
             const Http2Error kAe = append_fragment(c, payload, h.length.to<Http2WireFrameLength>());
             if (kAe != Http2Error::NoError) return kAe;
             if (h.flags & http2_flag::kEndHeaders) {
@@ -1261,7 +1358,23 @@ struct FrameResult {
             c.conn_recv_window = remaining_conn.template to<i64>();
 
             Http2Stream* s = c.find_stream(h.stream_id);
-            if (!s || s->state == Http2StreamState::HalfClosedRemote) {
+            if (!s) {
+                // RFC 9113 §5.1 / §6.1: DATA on an idle stream is a connection error.
+                if ((h.stream_id & 1u) == 0 || h.stream_id > c.last_stream_id)
+                    return Http2Error::ProtocolError;
+                if (!w.emit<kShortControlFrame>(
+                        write_rst_stream, h.stream_id, Http2Error::StreamClosed))
+                    return Http2Error::InternalError;
+                // Still replenish the connection window for the consumed octets.
+                c.conn_recv_window = current.template to<i64>();
+                if (h.length > 0 &&
+                    !w.emit<kShortControlFrame>(write_window_update,
+                                                Http2WireStreamId{0},
+                                                h.length.to<Http2WireFrameLength>()))
+                    return Http2Error::InternalError;
+                return Http2Error::NoError;
+            }
+            if (s->state == Http2StreamState::HalfClosedRemote) {
                 if (!w.emit<kShortControlFrame>(
                         write_rst_stream, h.stream_id, Http2Error::StreamClosed))
                     return Http2Error::InternalError;
@@ -1298,6 +1411,14 @@ struct FrameResult {
             s->recv_window = remaining.max(range_int<0, 1>{}).to<i32>();
 
             const bool kEndStream = (h.flags & http2_flag::kEndStream) != 0;
+            if (n == 0 && !kEndStream) {
+                if (!increment_bounded_counter<Http2Conn::kMaxConsecutiveEmptyData>(
+                        &c.empty_data_frames))
+                    return Http2Error::EnhanceYourCalm;
+            } else {
+                c.empty_data_frames = 0;
+                if (n > 0) c.non_productive_frames = 0;
+            }
             if (s->manual_window &&
                 !(range_int(s->recv_unconsumed) + range_int(n)).to(&s->recv_unconsumed))
                 return Http2Error::FlowControlError;
@@ -1351,9 +1472,9 @@ struct FrameResult {
             } else {
                 Http2Stream* s = c.find_stream(h.stream_id);
                 if (!s) {
-                    // Idle stream (peer-initiated id never opened) is a
-                    // connection error (§5.1); a closed stream is benign.
-                    if ((h.stream_id & 1u) != 0 && h.stream_id > c.last_stream_id)
+                    // Idle stream (never opened) is a connection error (§5.1);
+                    // a closed stream is benign.
+                    if ((h.stream_id & 1u) == 0 || h.stream_id > c.last_stream_id)
                         return Http2Error::ProtocolError;
                     return Http2Error::NoError;
                 }
@@ -1368,8 +1489,12 @@ struct FrameResult {
         }
 
         case Http2FrameType::RstStream: {
-            if (h.stream_id == 0 || h.length != 4) return Http2Error::ProtocolError;
+            if (h.stream_id == 0) return Http2Error::ProtocolError;
+            if (h.length != 4) return Http2Error::FrameSizeError;
             Http2Stream* s = c.find_stream(h.stream_id);
+            if (!s && ((h.stream_id & 1u) == 0 || h.stream_id > c.last_stream_id))
+                return Http2Error::ProtocolError;
+            if (!consume_peer_rst_frame(c, cached_now_sec)) return Http2Error::EnhanceYourCalm;
             clear_pending_upload(c, h.stream_id);
             if (s) s->state = Http2StreamState::Closed;
             if (c.on_reset) c.on_reset(cb_ctx, c, h.stream_id, Http2Error{read_u32(payload)});
@@ -1377,8 +1502,12 @@ struct FrameResult {
         }
 
         case Http2FrameType::Ping: {
-            if (h.stream_id != 0 || h.length != 8) return Http2Error::FrameSizeError;
+            if (h.stream_id != 0) return Http2Error::ProtocolError;
+            if (h.length != 8) return Http2Error::FrameSizeError;
             if (!(h.flags & http2_flag::kAck)) {
+                if (!w.room(kLongControlFrame)) return {Http2Error::NoError, true};
+                if (!consume_inbound_control_frame(c, cached_now_sec))
+                    return Http2Error::EnhanceYourCalm;
                 if (!w.emit<kLongControlFrame>([&](u8* out) {
                         const Http2FrameHeader ack{
                             .length = range_constant<8>(),
@@ -1406,19 +1535,28 @@ struct FrameResult {
 
         case Http2FrameType::Priority:
             // RFC 9113 §6.3 / §5.3.1: PRIORITY requires a non-zero stream ID,
-            // exact 5-byte payload, and cannot depend on itself.
+            // exact 5-byte payload, and cannot depend on itself. Bound consecutive
+            // PRIORITY frames to mitigate CVE-2019-9513 resource loops.
             if (h.stream_id == 0) return Http2Error::ProtocolError;
             if (h.length != 5) return Http2Error::FrameSizeError;
             if ((read_u32(payload) & 0x7fffffffu) == h.stream_id) return Http2Error::ProtocolError;
+            if (!increment_bounded_counter<Http2Conn::kMaxNonProductiveFrames>(
+                    &c.non_productive_frames))
+                return Http2Error::EnhanceYourCalm;
             return Http2Error::NoError;
 
         default:
-            return Http2Error::NoError;  // unknown frame types are ignored
+            // Bound consecutive unknown extension frames so peers cannot spin
+            // the frame loop indefinitely with 0-byte unknown frames.
+            if (!increment_bounded_counter<Http2Conn::kMaxNonProductiveFrames>(
+                    &c.non_productive_frames))
+                return Http2Error::EnhanceYourCalm;
+            return Http2Error::NoError;
     }
 }
 
 [[nodiscard]] Http2Result Http2Conn::process(
-    const u8* in, i64 len, u8* out, i64 out_cap, i64* out_written, void* cb_ctx) {
+    const u8* in, i64 len, u8* out, i64 out_cap, i64* out_written, void* cb_ctx, i64 now_sec) {
     if (!out_written) return {0, true};
     *out_written = 0;
     StrLength input, capacity;
@@ -1426,6 +1564,7 @@ struct FrameResult {
         return {0, true};
     OutWriter w{out, capacity.value()};
     StrLength pos;
+    i64 cached_now_sec = now_sec;
     using FrameStart = range_int<0, __int128_t{INT64_MAX} - kFrameHeader.value() + 1>;
 
     if (recv_credit_failed) {
@@ -1584,7 +1723,8 @@ struct FrameResult {
         }
 
         const auto left = (available - frame_size).max(range_constant<0>());
-        const FrameResult result = handle_frame(*this, h, frame + kFrameHeader.index(), w, cb_ctx);
+        const FrameResult result =
+            handle_frame(*this, h, frame + kFrameHeader.index(), w, cb_ctx, &cached_now_sec);
         if (result.wait_for_output) break;
         pos = (input - left).max(range_constant<0>());
         if (result.error != Http2Error::NoError || recv_credit_failed) {
