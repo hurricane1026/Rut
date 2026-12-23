@@ -12,6 +12,7 @@
 #include "rut/runtime/callbacks_h2.h"
 #include "rut/runtime/http2_conn.h"
 #include "rut/runtime/http2_frame.h"
+#include "rut/runtime/http_outbound_permit.h"
 #include "rut/runtime/timer_wheel.h"
 #include "test.h"
 #ifdef __linux__
@@ -2993,7 +2994,36 @@ TEST(http2_conn, header_writers_check_wide_bounds_before_encoding) {
 
     const char byte = 'x';
     const hpack::Header huge[] = {{{&byte, UINT32_MAX}, {&byte, 1}}};
+    const hpack::Header huge_val[] = {{{&byte, 1}, {&byte, UINT32_MAX}}};
+    const hpack::Header over_frame_name[] = {
+        {{&byte, range_constant<kMaxAllowedFrameSize>().value() + 1}, {&byte, 1}}};
+    const hpack::Header over_frame_val[] = {
+        {{&byte, 1}, {&byte, range_constant<kMaxAllowedFrameSize>().value() + 1}}};
+    const hpack::Header over_resp_block[] = {{{&byte, 1}, {&byte, kMaxH2ResponseHeaderBlockBytes}}};
     CHECK_EQ(http2_write_headers(probe, sizeof(probe), 1, huge, 1, true), 0u);
+    CHECK_EQ(http2_write_headers(probe, sizeof(probe), 1, huge_val, 1, true), 0u);
+
+    auto reject_headers = [&](const hpack::Header* hs) {
+        auto permit = OutboundH2HeaderLedger::try_admit_headers(hs, 1);
+        if (permit) {
+            CHECK(false);
+            permit.dismiss();
+        }
+    };
+    auto reject_response = [&](const hpack::Header* hs) {
+        auto permit = OutboundH2HeaderLedger::try_admit_response(200, hs, 1, 0, false);
+        if (permit) {
+            CHECK(false);
+            permit.dismiss();
+        }
+    };
+    reject_headers(huge);
+    reject_headers(huge_val);
+    reject_headers(over_frame_name);
+    reject_headers(over_frame_val);
+    reject_response(huge);
+    reject_response(huge_val);
+    reject_response(over_resp_block);
 
     hpack::Encoder enc;
     enc.init(4096);
@@ -4915,7 +4945,23 @@ TEST(http2_client, rejects_malformed_response_headers) {
         u8 in[512], out[512];
         i64 n = write_settings_frame(in, settings).value(), written = 0;
         const hpack::Header hs[] = {{{":status", 7}, {"200", 3}}, header};
-        n += http2_write_headers(in + n, sizeof(in) - n, 1, hs, 2, false);
+        // OutboundH2HeaderPermit must refuse to emit malformed response headers.
+        CHECK_EQ(http2_write_headers(in + n, sizeof(in) - n, 1, hs, 2, false), 0);
+        // Also construct the raw adversarial peer frame directly to verify inbound rejection.
+        u8 block[256];
+        range_int<0, 256> bcount;
+        range_int<0, 256> first_len;
+        range_int<0, 256> second_len;
+        REQUIRE(first_len.try_set(hpack::encode_header(block, hs[0].name, hs[0].value)));
+        REQUIRE(second_len.try_set(
+            hpack::encode_header(block + first_len.index(), hs[1].name, hs[1].value)));
+        REQUIRE(bcount.try_set((first_len + second_len).value()));
+        n += put_frame(in + n,
+                       Http2FrameType::Headers,
+                       http2_flag::kEndHeaders,
+                       1,
+                       block,
+                       bcount.to<decltype(Http2Conn::hdr_block_len)>());
         CHECK(c.process(in, n, out, sizeof(out), &written).close);
     }
 }
@@ -6825,5 +6871,166 @@ TEST(parser_callback_gate, h2_every_invalid_header_block_rejected_before_routing
             return;
         }
         admit_http2_request_for_dispatch(ok_permit.transfer());
+    }
+}
+
+TEST(http2_outbound_security, outbound_h2_serializers_enforce_rfc9113_and_ows) {
+    hpack::Encoder enc;
+    enc.init(4096);
+    u8 out[4096];
+
+    // Leading/trailing OWS, CRLF, NUL, DEL, forbidden hop-by-hop, pseudo-headers in response
+    // header list, and duplicate content-length must all be refused by http2_write_response.
+    const hpack::Header bad_resp_hdrs[] = {
+        {{"x-lead-sp", 9}, {" val", 4}},
+        {{"x-trail-sp", 10}, {"val ", 4}},
+        {{"x-lead-tab", 10}, {"\tval", 4}},
+        {{"x-trail-tab", 11}, {"val\t", 4}},
+        {{"x-crlf", 6}, {"ok\r\nevil: 1", 11}},
+        {{"x-del", 5},
+         {"a\x7f"
+          "b",
+          3}},
+        {{":status", 7}, {"200", 3}},
+        {{"connection", 10}, {"close", 5}},
+        {{"keep-alive", 10}, {"timeout=5", 9}},
+        {{"proxy-connection", 16}, {"keep-alive", 10}},
+        {{"proxy-authenticate", 18}, {"Basic", 5}},
+        {{"proxy-authorization", 19}, {"Basic abc", 9}},
+        {{"transfer-encoding", 17}, {"chunked", 7}},
+        {{"trailer", 7}, {"x-foo", 5}},
+        {{"upgrade", 7}, {"websocket", 9}},
+        {{"te", 2}, {"trailers", 8}},
+        {{"bad name", 8}, {"ok", 2}},
+    };
+    for (const auto& h : bad_resp_hdrs) {
+        CHECK_EQ(http2_write_response(out, sizeof(out), enc, 1, 200, &h, 1, nullptr, 0), 0);
+    }
+
+    // NUL in header value rejected.
+    {
+        static constexpr char kNul[] = "a\0b";
+        const hpack::Header h = {{"x-nul", 5}, {kNul, 3}};
+        CHECK_EQ(http2_write_response(out, sizeof(out), enc, 1, 200, &h, 1, nullptr, 0), 0);
+    }
+
+    // Status 101 rejected; 204/1xx with body or content-length rejected; duplicate CL rejected.
+    {
+        const u8 body[] = {'o', 'k'};
+        const hpack::Header cl = {{"content-length", 14}, {"0", 1}};
+        CHECK_EQ(http2_write_response(out, sizeof(out), enc, 1, 101, nullptr, 0, nullptr, 0), 0);
+        CHECK_EQ(http2_write_response(out, sizeof(out), enc, 1, 204, nullptr, 0, body, 2), 0);
+        CHECK_EQ(http2_write_response(out, sizeof(out), enc, 1, 204, &cl, 1, nullptr, 0), 0);
+        CHECK_EQ(http2_write_response(out, sizeof(out), enc, 1, 100, &cl, 1, nullptr, 0), 0);
+        CHECK_EQ(http2_write_head_response_headers(out, sizeof(out), enc, 1, 204, nullptr, 0, 0),
+                 0);
+        CHECK_EQ(http2_write_response(out, sizeof(out), enc, 1, 200, &cl, 1, body, 2), 0);
+    }
+
+    // Uppercase field name > 256 bytes rejected.
+    {
+        char big_upper[260];
+        constexpr auto kLen = checked_index_range<260>::constant<260>();
+        for (const auto i : kLen) i.at(big_upper) = 'a';
+        range_constant<0>().at(big_upper) = 'X';
+        const hpack::Header h = {{big_upper, 260}, {"1", 1}};
+        CHECK_EQ(http2_write_response(out, sizeof(out), enc, 1, 200, &h, 1, nullptr, 0), 0);
+    }
+
+    // http2_write_headers rejects pseudo after regular, unknown pseudo, :status 101,
+    // trailer with content-length, leading/trailing OWS, and uppercase regular names.
+    {
+        const hpack::Header after_reg[] = {{{"x-a", 3}, {"1", 1}}, {{":path", 5}, {"/", 1}}};
+        CHECK_EQ(http2_write_headers(out, sizeof(out), 1, after_reg, 2, true), 0);
+
+        const hpack::Header unknown_pseudo[] = {{{":bogus", 6}, {"1", 1}}};
+        CHECK_EQ(http2_write_headers(out, sizeof(out), 1, unknown_pseudo, 1, true), 0);
+
+        const hpack::Header status_101[] = {{{":status", 7}, {"101", 3}}};
+        CHECK_EQ(http2_write_headers(out, sizeof(out), 1, status_101, 1, false), 0);
+
+        const hpack::Header trailer_cl[] = {{{"content-length", 14}, {"5", 1}}};
+        CHECK_EQ(http2_write_headers(out, sizeof(out), 1, trailer_cl, 1, true), 0);
+
+        const hpack::Header resp_te[] = {{{":status", 7}, {"200", 3}},
+                                         {{"te", 2}, {"trailers", 8}}};
+        CHECK_EQ(http2_write_headers(out, sizeof(out), 1, resp_te, 2, true), 0);
+    }
+
+    // Positive controls: valid request with te: trailers, valid response with interior HTAB,
+    // and valid gRPC trailer block all succeed.
+    {
+        const hpack::Header req[] = {
+            {{":method", 7}, {"POST", 4}},
+            {{":scheme", 7}, {"https", 5}},
+            {{":authority", 10}, {"api.example.com:8443", 20}},
+            {{":path", 5}, {"/svc/Call", 9}},
+            {{"te", 2}, {"trailers", 8}},
+        };
+        CHECK_GT(http2_write_headers(out, sizeof(out), 1, req, 5, false), 0);
+
+        const hpack::Header ok_hdr = {{"x-ok", 4}, {"a\tb", 3}};
+        CHECK_GT(http2_write_response(out, sizeof(out), enc, 1, 200, &ok_hdr, 1, nullptr, 0), 0);
+
+        const hpack::Header ok_trailer = {{"grpc-status", 11}, {"0", 1}};
+        CHECK_GT(http2_write_headers(out, sizeof(out), 1, &ok_trailer, 1, true), 0);
+    }
+}
+
+TEST(http2_outbound_security, client_1xx_flood_capped_and_counts_as_non_productive) {
+    // 1. Exactly kMaxInterimResponses (16) 100 Continue frames followed by 200 OK succeeds,
+    // and 1xx frames increment non_productive_frames instead of resetting it.
+    {
+        Http2Conn c{};
+        c.init_client();
+        REQUIRE(c.open_stream(1));
+        Http2Settings settings;
+        settings.set_defaults();
+        u8 in[4096], out[512];
+        i64 n = write_settings_frame(in, settings).value();
+        i64 written = 0;
+        const hpack::Header h100 = {{":status", 7}, {"100", 3}};
+        const hpack::Header h200 = {{":status", 7}, {"200", 3}};
+        constexpr auto kSixteen = checked_index_range<Http2Conn::kMaxInterimResponses>::constant<
+            Http2Conn::kMaxInterimResponses>();
+        for ([[maybe_unused]] const auto i : kSixteen) {
+            const i64 w = http2_write_headers(in + n, sizeof(in) - n, 1, &h100, 1, false);
+            REQUIRE_GT(w, 0);
+            n += w;
+        }
+        CHECK_FALSE(c.process(in, n, out, sizeof(out), &written).close);
+        CHECK_EQ(c.non_productive_frames, Http2Conn::kMaxInterimResponses);
+
+        // Final 200 OK resets non_productive_frames and succeeds.
+        u8 fin[128];
+        const i64 fn = http2_write_headers(fin, sizeof(fin), 1, &h200, 1, true);
+        REQUIRE_GT(fn, 0);
+        written = 0;
+        CHECK_FALSE(c.process(fin, fn, out, sizeof(out), &written).close);
+        CHECK_EQ(c.non_productive_frames, 0);
+    }
+
+    // 2. 17th 1xx frame on the same stream triggers GOAWAY(EnhanceYourCalm) and closes.
+    {
+        Http2Conn c{};
+        c.init_client();
+        REQUIRE(c.open_stream(1));
+        Http2Settings settings;
+        settings.set_defaults();
+        u8 in[4096], out[512];
+        i64 n = write_settings_frame(in, settings).value();
+        i64 written = 0;
+        const hpack::Header h100 = {{":status", 7}, {"100", 3}};
+        constexpr auto kSeventeen =
+            checked_index_range<Http2Conn::kMaxInterimResponses +
+                                1>::constant<Http2Conn::kMaxInterimResponses + 1>();
+        for ([[maybe_unused]] const auto i : kSeventeen) {
+            const i64 w = http2_write_headers(in + n, sizeof(in) - n, 1, &h100, 1, false);
+            REQUIRE_GT(w, 0);
+            n += w;
+        }
+        const Http2Result r = c.process(in, n, out, sizeof(out), &written);
+        CHECK(r.close);
+        CHECK(has_frame(out, written, Http2FrameType::Goaway, 0, 0));
     }
 }

@@ -655,8 +655,9 @@ inline void grpc_release_slot(Loop* loop, GrpcExchange& x) {
 }
 inline bool grpc_request_header_allowed(const hpack::Header& h) {
     if (h.name.eq({"connection", 10}) || h.name.eq({"keep-alive", 10}) ||
-        h.name.eq({"proxy-connection", 16}) || h.name.eq({"transfer-encoding", 17}) ||
-        h.name.eq({"upgrade", 7}))
+        h.name.eq({"proxy-connection", 16}) || h.name.eq({"proxy-authenticate", 18}) ||
+        h.name.eq({"proxy-authorization", 19}) || h.name.eq({"trailer", 7}) ||
+        h.name.eq({"transfer-encoding", 17}) || h.name.eq({"upgrade", 7}))
         return false;
     if (h.name.eq({"te", 2}) && !h.value.eq({"trailers", 8})) return false;
     return true;

@@ -162,7 +162,7 @@ TEST(chunked, trailer) {
     ChunkedParser p;
     p.reset();
 
-    const char* raw = "0\r\nTrailer: value\r\n\r\n";
+    const char* raw = "0\r\nX-Trailer: value\r\n\r\n";
     auto len = str_len(raw);
     u8 body[256];
     u32 body_len = 0;
@@ -877,4 +877,208 @@ TEST(chunked_security, smuggling_overflow_trailer_colon_and_pipelined_precision)
     CHECK_EQ(inc_body_pos.value(), 8);
     CHECK(mem_eq(body, "hellobye", 8));
     CHECK_EQ(inc_offset.value(), expected_consumed);
+}
+
+TEST(chunked_security, bounded_extensions_trailers_and_forbidden_trailer_names) {
+    auto append_literal = [](u8* dst, i64 cap, range_int<0, 32768>* pos, const char* lit, i64 n) {
+        range_int<0, 32768> len;
+        range_int<0, 32768> limit;
+        if (!len.try_set(n) || !limit.try_set(cap)) RUT_TRAP("append_literal bad len");
+        const auto start = *pos;
+        if (!pos->try_set_at_most(*pos + len, limit)) RUT_TRAP("append_literal overflow");
+        __builtin_memcpy(dst + start.index(), lit, len.to_u64());
+    };
+
+    // 1. Chunk extension bound: exact kMaxExtensionBytes accepted; +1 rejected.
+    {
+        static u8 ext_buf[ChunkedParser::kMaxExtensionBytes + 32];
+        auto build_ext = [&](i64 ext_len) -> i64 {
+            range_int<0, 32768> pos;
+            append_literal(ext_buf, sizeof(ext_buf), &pos, "0;", 2);
+            checked_index_range<ChunkedParser::kMaxExtensionBytes + 8> ext_range;
+            if (!decltype(ext_range)::try_make(ext_len, &ext_range)) RUT_TRAP("bad ext_len");
+            for (const auto i : ext_range) {
+                range_int<0, sizeof(ext_buf)> slot;
+                if (!slot.try_set((pos + i).value())) RUT_TRAP("bad slot");
+                slot.at(ext_buf) = byte_value('a');
+            }
+            range_int<0, 32768> ext_delta;
+            if (!ext_delta.try_set(ext_len) || !pos.try_set((pos + ext_delta).value())) {
+                RUT_TRAP("bad ext_delta");
+            }
+            append_literal(ext_buf, sizeof(ext_buf), &pos, "\r\n\r\n", 4);
+            return pos.value();
+        };
+
+        ChunkedParser ok_p;
+        ok_p.reset();
+        u8 body[16];
+        i64 body_len = 0;
+        const i64 ok_len = build_ext(ChunkedParser::kMaxExtensionBytes);
+        CHECK_EQ(feed_all_i64(&ok_p, ext_buf, ok_len, body, &body_len, nullptr), ChunkStatus::Done);
+
+        ChunkedParser bad_p;
+        bad_p.reset();
+        const i64 bad_len = build_ext(ChunkedParser::kMaxExtensionBytes + 1);
+        CHECK_EQ(feed_all_i64(&bad_p, ext_buf, bad_len, body, &body_len, nullptr),
+                 ChunkStatus::Error);
+    }
+
+    // 2. Trailer count bound: exact kMaxTrailerCount accepted; +1 rejected.
+    {
+        static u8 tr_buf[4096];
+        auto build_trailers = [&](i64 count) -> i64 {
+            range_int<0, 32768> pos;
+            append_literal(tr_buf, sizeof(tr_buf), &pos, "0\r\n", 3);
+            checked_index_range<ChunkedParser::kMaxTrailerCount + 4> tr_range;
+            if (!decltype(tr_range)::try_make(count, &tr_range)) RUT_TRAP("bad trailer count");
+            for ([[maybe_unused]] const auto i : tr_range) {
+                append_literal(tr_buf, sizeof(tr_buf), &pos, "X-T: 1\r\n", 8);
+            }
+            append_literal(tr_buf, sizeof(tr_buf), &pos, "\r\n", 2);
+            return pos.value();
+        };
+
+        ChunkedParser ok_p;
+        ok_p.reset();
+        u8 body[16];
+        i64 body_len = 0;
+        CHECK_EQ(feed_all_i64(&ok_p,
+                              tr_buf,
+                              build_trailers(ChunkedParser::kMaxTrailerCount),
+                              body,
+                              &body_len,
+                              nullptr),
+                 ChunkStatus::Done);
+
+        ChunkedParser bad_p;
+        bad_p.reset();
+        CHECK_EQ(feed_all_i64(&bad_p,
+                              tr_buf,
+                              build_trailers(ChunkedParser::kMaxTrailerCount + 1),
+                              body,
+                              &body_len,
+                              nullptr),
+                 ChunkStatus::Error);
+    }
+
+    // 3. Trailer name length bound: exact kMaxTrailerNameBytes accepted; +1 rejected.
+    {
+        static u8 name_buf[ChunkedParser::kMaxTrailerNameBytes + 32];
+        auto build_name = [&](i64 nlen) -> i64 {
+            range_int<0, 32768> pos;
+            append_literal(name_buf, sizeof(name_buf), &pos, "0\r\n", 3);
+            checked_index_range<ChunkedParser::kMaxTrailerNameBytes + 4> nr;
+            if (!decltype(nr)::try_make(nlen, &nr)) RUT_TRAP("bad trailer name len");
+            for (const auto i : nr) {
+                range_int<0, sizeof(name_buf)> slot;
+                if (!slot.try_set((pos + i).value())) RUT_TRAP("bad name slot");
+                slot.at(name_buf) = byte_value('x');
+            }
+            range_int<0, 32768> delta;
+            if (!delta.try_set(nlen) || !pos.try_set((pos + delta).value())) {
+                RUT_TRAP("bad name delta");
+            }
+            append_literal(name_buf, sizeof(name_buf), &pos, ": 1\r\n\r\n", 7);
+            return pos.value();
+        };
+
+        ChunkedParser ok_p;
+        ok_p.reset();
+        u8 body[16];
+        i64 body_len = 0;
+        CHECK_EQ(feed_all_i64(&ok_p,
+                              name_buf,
+                              build_name(ChunkedParser::kMaxTrailerNameBytes),
+                              body,
+                              &body_len,
+                              nullptr),
+                 ChunkStatus::Done);
+
+        ChunkedParser bad_p;
+        bad_p.reset();
+        CHECK_EQ(feed_all_i64(&bad_p,
+                              name_buf,
+                              build_name(ChunkedParser::kMaxTrailerNameBytes + 1),
+                              body,
+                              &body_len,
+                              nullptr),
+                 ChunkStatus::Error);
+    }
+
+    // 4. Trailer total byte cap: > kMaxTrailerBytes rejected.
+    {
+        static u8 big_tr[ChunkedParser::kMaxTrailerBytes + 64];
+        range_int<0, 32768> pos;
+        append_literal(big_tr, sizeof(big_tr), &pos, "0\r\nX-Big: ", 10);
+        constexpr auto kFill = checked_index_range<ChunkedParser::kMaxTrailerBytes>::constant<
+            ChunkedParser::kMaxTrailerBytes>();
+        for (const auto i : kFill) {
+            range_int<0, sizeof(big_tr)> slot;
+            REQUIRE(slot.try_set((pos + i).value()));
+            slot.at(big_tr) = byte_value('v');
+        }
+        REQUIRE(pos.try_set((pos + range_constant<ChunkedParser::kMaxTrailerBytes>()).value()));
+        append_literal(big_tr, sizeof(big_tr), &pos, "\r\n\r\n", 4);
+
+        ChunkedParser bad_p;
+        bad_p.reset();
+        u8 body[16];
+        i64 body_len = 0;
+        CHECK_EQ(feed_all_i64(&bad_p, big_tr, pos.value(), body, &body_len, nullptr),
+                 ChunkStatus::Error);
+    }
+
+    // 5. Forbidden RFC 9110 §6.5.1 trailer names rejected both whole-buffer and byte-by-byte.
+    constexpr const char* kForbiddenTrailers[] = {
+        "0\r\nTransfer-Encoding: chunked\r\n\r\n",
+        "0\r\nContent-Length: 5\r\n\r\n",
+        "0\r\nHost: evil.example\r\n\r\n",
+        "0\r\nConnection: close\r\n\r\n",
+        "0\r\nKeep-Alive: timeout=5\r\n\r\n",
+        "0\r\nProxy-Connection: keep-alive\r\n\r\n",
+        "0\r\nProxy-Authenticate: Basic\r\n\r\n",
+        "0\r\nProxy-Authorization: Basic abc\r\n\r\n",
+        "0\r\nTE: trailers\r\n\r\n",
+        "0\r\nTrailer: X-Other\r\n\r\n",
+        "0\r\nUpgrade: websocket\r\n\r\n",
+        "0\r\nAuthorization: Bearer secret\r\n\r\n",
+    };
+    for (const char* raw : kForbiddenTrailers) {
+        const auto* bytes = reinterpret_cast<const u8*>(raw);
+        const i64 len = test_len_i64(str_len(raw));
+        ChunkedParser whole;
+        whole.reset();
+        u8 body[16];
+        i64 body_len = 0;
+        CHECK_EQ(feed_all_i64(&whole, bytes, len, body, &body_len, nullptr), ChunkStatus::Error);
+
+        ChunkedParser inc;
+        inc.reset();
+        ChunkStatus st = ChunkStatus::NeedMore;
+        checked_index_range<128> idx;
+        REQUIRE(decltype(idx)::try_make(len, &idx));
+        for (const auto i : idx) {
+            i64 c = 0, os = 0, ol = 0;
+            st = inc.feed(bytes + i.index(), 1, &c, &os, &ol);
+            if (st == ChunkStatus::Error || st == ChunkStatus::Done) break;
+        }
+        CHECK_EQ(st, ChunkStatus::Error);
+    }
+
+    // 6. Benign trailers remain accepted.
+    {
+        const char* ok = "0\r\nX-Checksum: deadbeef\r\nGrpc-Status: 0\r\nGrpc-Message: ok\r\n\r\n";
+        ChunkedParser p;
+        p.reset();
+        u8 body[16];
+        i64 body_len = 0;
+        CHECK_EQ(feed_all_i64(&p,
+                              reinterpret_cast<const u8*>(ok),
+                              test_len_i64(str_len(ok)),
+                              body,
+                              &body_len,
+                              nullptr),
+                 ChunkStatus::Done);
+    }
 }

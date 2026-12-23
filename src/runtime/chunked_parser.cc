@@ -1,5 +1,6 @@
 #include "rut/runtime/chunked_parser.h"
 
+#include "rut/common/checked_index_range.h"
 #include "rut/common/http_header_validation.h"
 #include "rut/common/range_int.h"
 
@@ -22,6 +23,61 @@ using HexDigit = range_int<0, 16>;
     if (!letter.try_set((range_int{c | 0x20u} - range_int<'a', 'a' + 1>{}).value())) return false;
     *out = letter + range_int<10, 11>{};
     return true;
+}
+
+[[nodiscard]] u8 ascii_lower(u8 c) {
+    if (c >= 'A' && c <= 'Z') return bounded_remainder<256>(c | 0x20u).to<u8>();
+    return c;
+}
+
+[[nodiscard]] bool eq_lower_literal(const u8* buf, i64 len, const char* lit, i64 lit_len) {
+    if (len != lit_len) return false;
+    checked_index_range<ChunkedParser::kTrailerNameCaptureCap> indices;
+    if (!decltype(indices)::try_make(len, &indices)) return false;
+    for (const auto i : indices) {
+        if (buf[i.index()] != byte_value(lit[i.index()])) return false;
+    }
+    return true;
+}
+
+// RFC 9110 §6.5.1 / RFC 9112 §7.1.2: reject framing, routing, hop-by-hop, and
+// authentication headers in chunked trailers.
+[[nodiscard]] bool is_forbidden_chunk_trailer_name(const u8* lower_buf, i64 len) {
+    if (len <= 0 || len > ChunkedParser::kTrailerNameCaptureCap) return false;
+    switch (len) {
+        case 2:
+            return eq_lower_literal(lower_buf, len, "te", 2);
+        case 4:
+            return eq_lower_literal(lower_buf, len, "host", 4);
+        case 7:
+            return eq_lower_literal(lower_buf, len, "trailer", 7) ||
+                   eq_lower_literal(lower_buf, len, "upgrade", 7);
+        case 10:
+            return eq_lower_literal(lower_buf, len, "connection", 10) ||
+                   eq_lower_literal(lower_buf, len, "keep-alive", 10);
+        case 13:
+            return eq_lower_literal(lower_buf, len, "authorization", 13);
+        case 14:
+            return eq_lower_literal(lower_buf, len, "content-length", 14);
+        case 16:
+            return eq_lower_literal(lower_buf, len, "proxy-connection", 16);
+        case 17:
+            return eq_lower_literal(lower_buf, len, "transfer-encoding", 17);
+        case 18:
+            return eq_lower_literal(lower_buf, len, "proxy-authenticate", 18);
+        case 19:
+            return eq_lower_literal(lower_buf, len, "proxy-authorization", 19);
+        default:
+            return false;
+    }
+}
+
+template <i64 Limit, typename Counter>
+[[nodiscard]] bool increment_bounded(Counter* counter) {
+    range_int<0, Limit> current;
+    if (!current.try_set(*counter)) return false;
+    const auto next = current + range_constant<1>();
+    return next.to(counter);
 }
 }  // namespace
 
@@ -77,6 +133,7 @@ using HexDigit = range_int<0, 16>;
                         *consumed = pos.value();
                         return ChunkStatus::Error;
                     }
+                    extension_bytes = 0;
                     state = State::Extension;
                     if (!advance()) {
                         *consumed = pos.value();
@@ -109,7 +166,8 @@ using HexDigit = range_int<0, 16>;
             case State::Extension: {
                 if (c == '\r') {
                     state = State::SizeLF;
-                } else if (!is_valid_chunk_line_byte(c)) {
+                } else if (!is_valid_chunk_line_byte(c) ||
+                           !increment_bounded<kMaxExtensionBytes>(&extension_bytes)) {
                     *consumed = pos.value();
                     return ChunkStatus::Error;
                 }
@@ -171,6 +229,7 @@ using HexDigit = range_int<0, 16>;
                 }
                 state = State::Size;
                 chunk_remaining = 0;
+                extension_bytes = 0;
                 has_digits = false;
                 if (!advance()) {
                     *consumed = pos.value();
@@ -190,10 +249,13 @@ using HexDigit = range_int<0, 16>;
                 }
                 // Trailer lines are HTTP field lines and must start with a tchar
                 // (rejects bare LF, NUL, control bytes, obs-fold, and empty names).
-                if (!is_http_tchar(c)) {
+                if (!is_http_tchar(c) || !increment_bounded<kMaxTrailerCount>(&trailer_count) ||
+                    !increment_bounded<kMaxTrailerBytes>(&trailer_bytes)) {
                     *consumed = pos.value();
                     return ChunkStatus::Error;
                 }
+                range_constant<0>().at(trailer_name_buf) = ascii_lower(c);
+                trailer_name_len = 1;
                 state = State::TrailerName;
                 if (!advance()) {
                     *consumed = pos.value();
@@ -217,11 +279,33 @@ using HexDigit = range_int<0, 16>;
             }
 
             case State::TrailerName: {
+                if (!increment_bounded<kMaxTrailerBytes>(&trailer_bytes)) {
+                    *consumed = pos.value();
+                    return ChunkStatus::Error;
+                }
                 if (c == ':') {
+                    if (is_forbidden_chunk_trailer_name(trailer_name_buf, trailer_name_len)) {
+                        *consumed = pos.value();
+                        return ChunkStatus::Error;
+                    }
                     state = State::TrailerLine;
                 } else if (!is_http_tchar(c)) {
                     *consumed = pos.value();
                     return ChunkStatus::Error;
+                } else {
+                    range_int<0, kMaxTrailerNameBytes> name_pos;
+                    if (!name_pos.try_set(trailer_name_len)) {
+                        *consumed = pos.value();
+                        return ChunkStatus::Error;
+                    }
+                    range_int<0, kTrailerNameCaptureCap> capture_pos;
+                    if (capture_pos.try_set(trailer_name_len)) {
+                        capture_pos.at(trailer_name_buf) = ascii_lower(c);
+                    }
+                    if (!(name_pos + range_constant<1>()).to(&trailer_name_len)) {
+                        *consumed = pos.value();
+                        return ChunkStatus::Error;
+                    }
                 }
                 if (!advance()) {
                     *consumed = pos.value();
@@ -231,6 +315,10 @@ using HexDigit = range_int<0, 16>;
             }
 
             case State::TrailerLine: {
+                if (!increment_bounded<kMaxTrailerBytes>(&trailer_bytes)) {
+                    *consumed = pos.value();
+                    return ChunkStatus::Error;
+                }
                 if (c == '\r') {
                     state = State::TrailerLineLF;
                 } else if (!is_valid_chunk_line_byte(c)) {
@@ -245,11 +333,12 @@ using HexDigit = range_int<0, 16>;
             }
 
             case State::TrailerLineLF: {
-                if (c != '\n') {
+                if (!increment_bounded<kMaxTrailerBytes>(&trailer_bytes) || c != '\n') {
                     *consumed = pos.value();
                     return ChunkStatus::Error;
                 }
                 // End of this trailer line, go back to check for more.
+                trailer_name_len = 0;
                 state = State::Trailer;
                 if (!advance()) {
                     *consumed = pos.value();

@@ -2025,7 +2025,9 @@ struct RUT_POOLED_OBJECT ConnectionBase {
     // Once set, the request can no longer be replayed from recv_buf, so the
     // reused-socket retry predicate refuses it. Reset at the per-request boundary.
     bool req_body_streamed;
+    static constexpr i64 kMaxInterimResponses = 16;
     BodyMode resp_body_mode;
+    u8 interim_resp_count;
     // Per-slot pause counters survive reset. Both occupy existing alignment gaps.
     IoPauseGeneration recv_pause_generation = 0;
     i64 resp_body_remaining;          // bytes left for Content-Length mode
@@ -2410,6 +2412,7 @@ struct RUT_POOLED_OBJECT ConnectionBase {
     void clear_response_accounting() {
         resp_status = 0;
         resp_body_mode = BodyMode::None;
+        interim_resp_count = 0;
         resp_body_remaining = 0;
         resp_chunk_parser.reset();
         resp_body_sent = 0;
@@ -2465,6 +2468,7 @@ struct RUT_POOLED_OBJECT ConnectionBase {
         upstream_write_idle_episode = 0;
         upstream_write_idle_progress_us = 0;
         proxy_resp_started = false;
+        interim_resp_count = 0;
         upstream_abandoned = false;
         req_body_overflow_rejected = false;
         tls_recv_overflow_prefix_len = 0;
