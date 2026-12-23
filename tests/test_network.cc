@@ -95070,12 +95070,14 @@ TEST(outbound_framing_security, hop_by_hop_stripping_h2_downgrade_and_local_form
         }
     }
 
-    // 4. HttpResponseAdmissionLedger rejects 304+TE, 1xx+CL, and 204+nonzero-CL.
+    // 4. HttpResponseAdmissionLedger rejects 1xx+CL, 204+nonzero-CL, and 1xx/204+TE,
+    // while allowing 304+TE as RFC 9112 §6.1 representation metadata.
     {
         constexpr const char* kBadResps[] = {
-            "HTTP/1.1 304 Not Modified\r\nTransfer-Encoding: chunked\r\n\r\n",
             "HTTP/1.1 100 Continue\r\nContent-Length: 0\r\n\r\n",
             "HTTP/1.1 204 No Content\r\nContent-Length: 5\r\n\r\n",
+            "HTTP/1.1 100 Continue\r\nTransfer-Encoding: chunked\r\n\r\n",
+            "HTTP/1.1 204 No Content\r\nTransfer-Encoding: chunked\r\n\r\n",
         };
         for (const char* wire : kBadResps) {
             HttpResponseParser p;
@@ -95090,9 +95092,10 @@ TEST(outbound_framing_security, hop_by_hop_stripping_h2_downgrade_and_local_form
             }
         }
 
-        // Positive controls: 304 with Content-Length and 204 with Content-Length: 0 remain
-        // admitted.
+        // Positive controls: 304 with Transfer-Encoding: chunked or Content-Length, and
+        // 204 with Content-Length: 0 remain admitted.
         constexpr const char* kOkResps[] = {
+            "HTTP/1.1 304 Not Modified\r\nTransfer-Encoding: chunked\r\n\r\n",
             "HTTP/1.1 304 Not Modified\r\nContent-Length: 42\r\n\r\n",
             "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n",
         };
@@ -95109,5 +95112,36 @@ TEST(outbound_framing_security, hop_by_hop_stripping_h2_downgrade_and_local_form
             }
             CHECK_GT(admit_http1_response_for_dispatch(perm.transfer()), 0);
         }
+
+        // on_upstream_response forwards bodyless 304 + Transfer-Encoding: chunked with
+        // BodyMode::None without entering chunked decoding.
+        SmallLoop loop;
+        loop.setup();
+        auto* conn = loop.alloc_conn();
+        REQUIRE(conn != nullptr);
+        conn->fd = 10;
+        conn->upstream_fd = 11;
+        conn->state = ConnState::Proxying;
+        conn->req_method = std::to_underlying(LogHttpMethod::Get);
+        conn->req_keep_alive = true;
+        conn->keep_alive = true;
+        REQUIRE(loop.alloc_upstream_buf(*conn));
+        static constexpr char kResp304[] =
+            "HTTP/1.1 304 Not Modified\r\nTransfer-Encoding: chunked\r\n\r\n";
+        const auto kResp304Len = range_constant<sizeof(kResp304) - 1>();
+        REQUIRE_EQ(conn->upstream_recv_buf.write(reinterpret_cast<const u8*>(kResp304),
+                                                 kResp304Len.to_u64()),
+                   kResp304Len.to_u64());
+        decltype(IoEvent::result) ev_len = 0;
+        REQUIRE(kResp304Len.to(&ev_len));
+        on_upstream_response<SmallLoop>(
+            &loop, *conn, make_ev(conn->id, IoEventType::UpstreamRecv, ev_len));
+        CHECK_EQ(conn->resp_status, 304u);
+        CHECK_EQ(conn->resp_body_mode, BodyMode::None);
+        CHECK_EQ(conn->resp_body_remaining, 0);
+        CHECK(buf_has(conn->upstream_recv_buf.data(),
+                      conn->upstream_send_len,
+                      "HTTP/1.1 304 Not Modified\r\n"));
+        loop.close_conn(*conn);
     }
 }
