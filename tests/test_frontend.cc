@@ -4585,6 +4585,9 @@ route GET "/guard" {
     }
     return 201
 }
+route GET "/simple" {
+    if let value = h.get(2) { return 200 } else { return 404 }
+}
 )rut";
     auto lexed = lex(lit(src));
     REQUIRE(lexed);
@@ -4597,7 +4600,7 @@ route GET "/guard" {
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(mir.value(), rir));
     REQUIRE(rir::verify_module(rir.module).ok);
-    REQUIRE_EQ(rir.module.func_count, 2u);
+    REQUIRE_EQ(rir.module.func_count, 3u);
     auto count_op = [&](const rir::Function& fn, rir::Opcode op) {
         u32 count = 0;
         for (u32 bi = 0; bi < fn.block_count; ++bi)
@@ -4608,6 +4611,7 @@ route GET "/guard" {
     CHECK_EQ(count_op(rir.module.functions[0], rir::Opcode::HashGet), 1u);
     CHECK_EQ(count_op(rir.module.functions[1], rir::Opcode::HashGet), 1u);
     CHECK_EQ(count_op(rir.module.functions[1], rir::Opcode::HashDelete), 1u);
+    CHECK_EQ(count_op(rir.module.functions[2], rir::Opcode::HashGet), 1u);
     rir.destroy();
 }
 

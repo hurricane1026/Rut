@@ -9484,28 +9484,29 @@ template <typename Predicate>
     // HIR is a graph: normalized expressions often share the same operands.
     // Remember visited nodes so a wide DAG stays linear instead of expanding
     // the shared subtrees once per incoming edge.
-    const u64 address = reinterpret_cast<u64>(&value);
-    const u64 mixed = (address >> 3) ^ (address >> 11) ^ (address >> 19);
-    range_int<0, 2048> slot_index;
-    if (!slot_index.try_set(mixed % visited_capacity)) return true;
-    u32 slot = 0;
-    if (!slot_index.to(&slot)) return true;
-    bool inserted = false;
-    for (range_int<0, 2049> probes; probes < visited_capacity;) {
-        if (visited[slot] == nullptr) {
-            visited[slot] = &value;
-            inserted = true;
-            break;
+    if (visited != nullptr) {
+        const u64 address = reinterpret_cast<u64>(&value);
+        const u64 mixed = (address >> 3) ^ (address >> 11) ^ (address >> 19);
+        range_int<0, 2048> slot_index;
+        if (!slot_index.try_set(mixed % visited_capacity)) return true;
+        bool inserted = false;
+        for (range_int<0, 2049> probes; probes < visited_capacity;) {
+            const auto index = slot_index.index();
+            if (visited[index] == nullptr) {
+                visited[index] = &value;
+                inserted = true;
+                break;
+            }
+            if (visited[index] == &value) return false;
+            const i64 next_slot =
+                slot_index == 2047 ? 0 : (slot_index + range_constant<1>()).value();
+            if (!slot_index.try_set(next_slot)) return true;
+            if (!probes.try_increment()) break;
         }
-        if (visited[slot] == &value) return false;
-        const i64 next_slot = slot_index == 2047 ? 0 : (slot_index + range_constant<1>()).value();
-        if (!slot_index.try_set(next_slot)) return true;
-        if (!slot_index.to(&slot)) return true;
-        if (!probes.try_increment()) break;
+        // Preserve exact predicate semantics when the memo table is full. This
+        // uncommon subtree walk is uncached, but remains depth-bounded.
+        if (!inserted) return hir_expr_matches_bounded_impl(value, predicate, depth, nullptr, 0);
     }
-    // HIR expression pools are bounded; on a saturated memo table preserve the
-    // walk's existing conservative depth-limit behavior instead of looping.
-    if (!inserted) return true;
     if (predicate(value.kind)) return true;
     range_int<0, 130> next_depth;
     if (!next_depth.try_set((depth + range_constant<1>()).value())) return true;
@@ -23685,8 +23686,13 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
         HirExpr cond_expr{};
         HirExpr captured_if_let_source{};
         bool has_captured_if_let_source = false;
+        const auto simple_branch = [](const AstStatement& branch) {
+            return is_ast_hir_terminator(branch);
+        };
+        const bool simple_terminators =
+            simple_branch(*stmt.then_stmt) && simple_branch(*stmt.else_stmt);
         if (stmt.bind_value) {
-            if (mod.hashes.len != 0) {
+            if (mod.hashes.len != 0 && !simple_terminators) {
                 auto bound = analyze_expr(stmt.expr, route, mod, locals, local_count, binding);
                 if (!bound) return core::make_unexpected(bound.error());
                 const HirExpr original_bound = bound.value();
@@ -23770,10 +23776,7 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
                 return frontend_error(FrontendError::UnsupportedSyntax, stmt.expr.span);
             cond_expr = cond.value();
         }
-        const auto simple_branch = [](const AstStatement& branch) {
-            return is_ast_hir_terminator(branch);
-        };
-        if (simple_branch(*stmt.then_stmt) && simple_branch(*stmt.else_stmt)) {
+        if (simple_terminators) {
             // Terminator branches take no locals, so an `if let` binding here is
             // never referenceable — retain an ordered known-available producer
             // directly in the condition so an unused checked initializer is
