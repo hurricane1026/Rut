@@ -927,8 +927,8 @@ void activate_native_program(const NativeProgram& p) {
     for (i64 i = 0; i < range_int{p.config.hash_instance_count}.value(); i++) {
         const auto& e = p.config.hash_instances[i];
         hcaps[i] = e.capacity;
-        hids[i] = hash_instance_identity(e.name, e.name_len);
         hkinds[i] = hash_key_kind_from_u8(e.key_kind);
+        hids[i] = hash_instance_identity(e.name, e.name_len, hkinds[i]);
         hmax_kbs[i] = e.max_key_bytes;
     }
     hash_registry_publish(hcaps, hids, hkinds, hmax_kbs, p.config.hash_instance_count, &p);

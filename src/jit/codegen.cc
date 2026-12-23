@@ -5329,8 +5329,11 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             if (!hash_index.try_set(inst.imm.i32_val)) RUT_TRAP("invalid hash instance");
             const auto& hi = c.source_module->hash_instances[hash_index.index()];
             LLVMValueRef instance = LLVMConstInt(c.i64_ty, hash_index.to_u64(), 0);
-            LLVMValueRef identity =
-                LLVMConstInt(c.i64_ty, hash_instance_identity(hi.name.ptr, hi.name.len.value()), 0);
+            LLVMValueRef identity = LLVMConstInt(
+                c.i64_ty,
+                hash_instance_identity(
+                    hi.name.ptr, hi.name.len.value(), hash_key_kind_from_u8(hi.key_kind)),
+                0);
             LLVMValueRef key = c.get_value(inst.operands[0]);
             LLVMValueRef out_has = LLVMBuildAlloca(c.builder, c.i8_ty, "hash.has");
             LLVMValueRef out_val = LLVMBuildAlloca(c.builder, c.i64_ty, "hash.val");
@@ -5370,8 +5373,11 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             if (!hash_index.try_set(inst.imm.i32_val)) RUT_TRAP("invalid hash instance");
             const auto& hi = c.source_module->hash_instances[hash_index.index()];
             LLVMValueRef instance = LLVMConstInt(c.i64_ty, hash_index.to_u64(), 0);
-            LLVMValueRef identity =
-                LLVMConstInt(c.i64_ty, hash_instance_identity(hi.name.ptr, hi.name.len.value()), 0);
+            LLVMValueRef identity = LLVMConstInt(
+                c.i64_ty,
+                hash_instance_identity(
+                    hi.name.ptr, hi.name.len.value(), hash_key_kind_from_u8(hi.key_kind)),
+                0);
             LLVMValueRef key = c.get_value(inst.operands[0]);
             LLVMValueRef val = c.get_value(inst.operands[1]);
             LLVMValueRef ok_u8 = nullptr;
@@ -5408,8 +5414,11 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             if (!hash_index.try_set(inst.imm.i32_val)) RUT_TRAP("invalid hash instance");
             const auto& hi = c.source_module->hash_instances[hash_index.index()];
             LLVMValueRef instance = LLVMConstInt(c.i64_ty, hash_index.to_u64(), 0);
-            LLVMValueRef identity =
-                LLVMConstInt(c.i64_ty, hash_instance_identity(hi.name.ptr, hi.name.len.value()), 0);
+            LLVMValueRef identity = LLVMConstInt(
+                c.i64_ty,
+                hash_instance_identity(
+                    hi.name.ptr, hi.name.len.value(), hash_key_kind_from_u8(hi.key_kind)),
+                0);
             LLVMValueRef key = c.get_value(inst.operands[0]);
             LLVMValueRef ok_u8 = nullptr;
             if (hi.key_kind == hash_key_kind_to_u8(HashKeyKind::Str)) {
@@ -5445,8 +5454,11 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             if (!hash_index.try_set(inst.imm.i32_val)) RUT_TRAP("invalid hash instance");
             const auto& hi = c.source_module->hash_instances[hash_index.index()];
             LLVMValueRef instance = LLVMConstInt(c.i64_ty, hash_index.to_u64(), 0);
-            LLVMValueRef identity =
-                LLVMConstInt(c.i64_ty, hash_instance_identity(hi.name.ptr, hi.name.len.value()), 0);
+            LLVMValueRef identity = LLVMConstInt(
+                c.i64_ty,
+                hash_instance_identity(
+                    hi.name.ptr, hi.name.len.value(), hash_key_kind_from_u8(hi.key_kind)),
+                0);
             LLVMValueRef args[] = {instance, identity};
             LLVMValueRef count = LLVMBuildCall2(c.builder,
                                                 LLVMGlobalGetValueType(c.get_hash_count()),

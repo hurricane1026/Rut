@@ -158,10 +158,21 @@ TEST(hash_table, backward_shift_delete_preserves_clusters_over_churn) {
     t.destroy();
 }
 
+TEST(hash_table, instance_identity_binds_key_kind) {
+    const u64 id_i64 = hash_instance_identity("k", 1, HashKeyKind::I64);
+    const u64 id_ip = hash_instance_identity("k", 1, HashKeyKind::IP);
+    const u64 id_str = hash_instance_identity("k", 1, HashKeyKind::Str);
+    CHECK(id_i64 != id_ip);
+    CHECK(id_ip != id_str);
+    CHECK(id_i64 != id_str);
+    CHECK_EQ(id_i64, hash_instance_identity("k", 1, HashKeyKind::I64));
+}
+
 TEST(hash_table, registry_publish_and_reload_birth_generations) {
     hash_registry_set_seed(0x1122334455667788ull);
     const i64 caps1[2] = {64, 128};
-    const u64 ids1[2] = {hash_instance_identity("a", 1), hash_instance_identity("b", 1)};
+    const u64 ids1[2] = {hash_instance_identity("a", 1, HashKeyKind::Str),
+                         hash_instance_identity("b", 1, HashKeyKind::IP)};
     const HashKeyKind kinds1[2] = {HashKeyKind::Str, HashKeyKind::IP};
     const i64 maxkb1[2] = {256, 0};
     const int owner_token = 1;

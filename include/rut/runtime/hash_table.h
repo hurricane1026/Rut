@@ -512,8 +512,15 @@ inline HashRegistry& hash_registry() {
     return reg;
 }
 
-[[nodiscard]] inline u64 hash_instance_identity(const char* name, i64 name_len) {
+[[nodiscard]] inline u64 hash_instance_identity(const char* name,
+                                                i64 name_len,
+                                                HashKeyKind key_kind) {
     ModularBits<u64> h{0xCBF29CE484222325ull};
+    h ^= ModularBits<u64>{hash_key_kind_to_u8(key_kind)};
+    h *= ModularBits<u64>{0x100000001B3ull};
+    // Domain separator prevents mixing key_kind into a name prefix.
+    h ^= ModularBits<u64>{0xFFu};
+    h *= ModularBits<u64>{0x100000001B3ull};
     for (i64 i = 0; i < name_len; i++) {
         h ^= ModularBits<u64>{byte_value(name[i])};
         h *= ModularBits<u64>{0x100000001B3ull};
@@ -541,10 +548,13 @@ inline void hash_registry_publish_locked(HashRegistry& reg,
                                          const i64* max_key_bytes,
                                          i64 count,
                                          const void* owner) {
+    using InstanceCount = range_int<0, HashRegistry::kMaxInstances + 1>;
+    using InstanceSlot = range_int<0, HashRegistry::kMaxInstances>;
     if (count < 0 || (count != 0 && (!capacities || !identities || !key_kinds || !max_key_bytes)))
         return;
-    if (count > range_constant<HashRegistry::kMaxInstances>().value())
-        count = range_constant<HashRegistry::kMaxInstances>().value();
+    InstanceCount bounded_count;
+    if (!bounded_count.try_set(count))
+        bounded_count = range_constant<HashRegistry::kMaxInstances>();
     if (reg.seed.load(std::memory_order_relaxed) == 0) {
         u64 s = 0;
         for (int tries = 0; tries < 16 && s == 0; tries++) {
@@ -573,20 +583,24 @@ inline void hash_registry_publish_locked(HashRegistry& reg,
     const u64 prev_gen = reg.generation.fetch_add(1, std::memory_order_acq_rel);  // odd
     const u64 next_gen = (ModularBits<u64>{prev_gen} + ModularBits<u64>{2}).bits();
     const i64 old_count = reg.count.load(std::memory_order_relaxed);
-    for (i64 i = 0; i < count; i++) {
-        const u8 kind_raw = hash_key_kind_to_u8(key_kinds[i]);
-        const bool same = i < old_count &&
-                          reg.identities[i].load(std::memory_order_relaxed) == identities[i] &&
-                          reg.capacities[i].load(std::memory_order_relaxed) == capacities[i] &&
-                          reg.key_kinds[i].load(std::memory_order_relaxed) == kind_raw &&
-                          reg.max_key_bytes[i].load(std::memory_order_relaxed) == max_key_bytes[i];
-        if (!same) reg.birth_generations[i].store(next_gen, std::memory_order_relaxed);
-        reg.capacities[i].store(capacities[i], std::memory_order_relaxed);
-        reg.identities[i].store(identities[i], std::memory_order_relaxed);
-        reg.key_kinds[i].store(kind_raw, std::memory_order_relaxed);
-        reg.max_key_bytes[i].store(max_key_bytes[i], std::memory_order_relaxed);
+    for (InstanceCount i; i < bounded_count.value(); ++i) {
+        InstanceSlot slot;
+        if (!slot.try_set(i.value())) break;
+        const u8 kind_raw = hash_key_kind_to_u8(key_kinds[slot.index()]);
+        const bool same =
+            i.value() < old_count &&
+            slot.at(reg.identities).load(std::memory_order_relaxed) == identities[slot.index()] &&
+            slot.at(reg.capacities).load(std::memory_order_relaxed) == capacities[slot.index()] &&
+            slot.at(reg.key_kinds).load(std::memory_order_relaxed) == kind_raw &&
+            slot.at(reg.max_key_bytes).load(std::memory_order_relaxed) ==
+                max_key_bytes[slot.index()];
+        if (!same) slot.at(reg.birth_generations).store(next_gen, std::memory_order_relaxed);
+        slot.at(reg.capacities).store(capacities[slot.index()], std::memory_order_relaxed);
+        slot.at(reg.identities).store(identities[slot.index()], std::memory_order_relaxed);
+        slot.at(reg.key_kinds).store(kind_raw, std::memory_order_relaxed);
+        slot.at(reg.max_key_bytes).store(max_key_bytes[slot.index()], std::memory_order_relaxed);
     }
-    reg.count.store(count, std::memory_order_relaxed);
+    reg.count.store(bounded_count.value(), std::memory_order_relaxed);
     reg.owner.store(reinterpret_cast<uintptr_t>(owner), std::memory_order_relaxed);
     reg.generation.store(next_gen, std::memory_order_release);
 }

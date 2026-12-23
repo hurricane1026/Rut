@@ -2368,26 +2368,46 @@ struct HashRegistrySnapshot {
     }
 };
 
+inline void hash_registry_pause() {
+#if defined(__x86_64__) || defined(_M_X64)
+    __builtin_ia32_pause();
+#elif defined(__aarch64__)
+    __asm__ __volatile__("yield");
+#endif
+}
+
 [[nodiscard]] bool read_hash_registry(HashRegistrySnapshot& snapshot) {
     auto& reg = rut::hash_registry();
-    for (i64 tries = 0; tries <= 8; ++tries) {
+    using InstanceCount = range_int<0, rut::HashRegistry::kMaxInstances + 1>;
+    using InstanceSlot = range_int<0, rut::HashRegistry::kMaxInstances>;
+    // hash_registry_publish_locked() only writes kMaxInstances relaxed atomics
+    // while generation is odd (never blocks on I/O or syscalls), so spin until
+    // a consistent even generation is observed; return false only if unpublished.
+    for (;;) {
         const u64 generation = reg.generation.load(std::memory_order_acquire);
         if (generation == 0) return false;
-        if ((generation & 1u) != 0) continue;
+        if ((generation & 1u) != 0) {
+            hash_registry_pause();
+            continue;
+        }
         snapshot.generation = generation;
         snapshot.count = reg.count.load(std::memory_order_relaxed);
         snapshot.seed = reg.seed.load(std::memory_order_relaxed);
-        for (i64 i = 0; i < rut::HashRegistry::kMaxInstances; ++i) {
-            snapshot.capacities[i] = reg.capacities[i].load(std::memory_order_relaxed);
-            snapshot.identities[i] = reg.identities[i].load(std::memory_order_relaxed);
-            snapshot.key_kinds[i] = reg.key_kinds[i].load(std::memory_order_relaxed);
-            snapshot.max_key_bytes[i] = reg.max_key_bytes[i].load(std::memory_order_relaxed);
-            snapshot.births[i] = reg.birth_generations[i].load(std::memory_order_relaxed);
+        for (InstanceCount i; i < rut::HashRegistry::kMaxInstances; ++i) {
+            InstanceSlot slot;
+            if (!slot.try_set(i.value())) break;
+            slot.at(snapshot.capacities) = slot.at(reg.capacities).load(std::memory_order_relaxed);
+            slot.at(snapshot.identities) = slot.at(reg.identities).load(std::memory_order_relaxed);
+            slot.at(snapshot.key_kinds) = slot.at(reg.key_kinds).load(std::memory_order_relaxed);
+            slot.at(snapshot.max_key_bytes) =
+                slot.at(reg.max_key_bytes).load(std::memory_order_relaxed);
+            slot.at(snapshot.births) =
+                slot.at(reg.birth_generations).load(std::memory_order_relaxed);
         }
         std::atomic_thread_fence(std::memory_order_acq_rel);
         if (reg.generation.load(std::memory_order_acquire) == generation) return true;
+        hash_registry_pause();
     }
-    return false;
 }
 
 [[nodiscard]] rut::HashTable* hash_table_for(i64 instance, rut::u64 expected_identity) {

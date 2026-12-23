@@ -476,9 +476,9 @@ inline void hash_registry_publish_config(const RouteConfig& cfg, const void* own
                       : RouteConfig::kMaxHashInstances;
     for (i64 i = 0; i < n; i++) {
         caps[i] = cfg.hash_instances[i].capacity;
-        idents[i] =
-            hash_instance_identity(cfg.hash_instances[i].name, cfg.hash_instances[i].name_len);
         kinds[i] = hash_key_kind_from_u8(cfg.hash_instances[i].key_kind);
+        idents[i] = hash_instance_identity(
+            cfg.hash_instances[i].name, cfg.hash_instances[i].name_len, kinds[i]);
         max_kbs[i] = cfg.hash_instances[i].max_key_bytes;
     }
     hash_registry_publish(caps, idents, kinds, max_kbs, n, owner);

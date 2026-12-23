@@ -5028,7 +5028,8 @@ route GET "/id" {
 
     hash_registry_set_seed(0x9A54u);
     const i64 caps[2] = {2, 2};
-    const u64 idents[2] = {hash_instance_identity("counts", 6), hash_instance_identity("ids", 3)};
+    const u64 idents[2] = {hash_instance_identity("counts", 6, HashKeyKind::Str),
+                           hash_instance_identity("ids", 3, HashKeyKind::I64)};
     const HashKeyKind kinds[2] = {HashKeyKind::Str, HashKeyKind::I64};
     const i64 max_kbs[2] = {8, 0};
     const int owner = 1;
@@ -5065,6 +5066,87 @@ route GET "/id" {
 
     // Hash<i64, i64> roundtrip.
     CHECK_EQ(invoke_with_key(id_fn, ""), 200);
+
+    CHECK(hash_registry_unpublish_if_owner(&owner));
+    engine.shutdown();
+    rir.destroy();
+}
+
+TEST(jit, frontend_hash_short_circuit_skips_mutation) {
+    const auto src = R"rut(
+let h = Hash<str, i64>(capacity: 4, maxKeyBytes: 16)
+
+route GET "/seed" {
+    guard h.set("victim", 42) else { return 500 }
+    return 200
+}
+
+route GET "/skip" {
+    if req.path == "/skip" || h.remove("victim") { return 200 } else { return 404 }
+}
+
+route GET "/check" {
+    if h.get("victim").or(0) == 42 && h.count == 1 { return 200 } else { return 500 }
+}
+
+route GET "/mutate" {
+    if req.path == "/other" || h.remove("victim") { return 200 } else { return 404 }
+}
+
+route GET "/gone" {
+    if h.get("victim").or(0) == 0 && h.count == 0 { return 200 } else { return 500 }
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+
+    auto seed_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+    auto skip_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_1"));
+    auto check_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_2"));
+    auto mutate_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_3"));
+    auto gone_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_4"));
+    REQUIRE(seed_fn != nullptr);
+    REQUIRE(skip_fn != nullptr);
+    REQUIRE(check_fn != nullptr);
+    REQUIRE(mutate_fn != nullptr);
+    REQUIRE(gone_fn != nullptr);
+
+    hash_registry_set_seed(0x9A55u);
+    const i64 caps[1] = {4};
+    const u64 idents[1] = {hash_instance_identity("h", 1, HashKeyKind::Str)};
+    const HashKeyKind kinds[1] = {HashKeyKind::Str};
+    const i64 max_kbs[1] = {16};
+    const int owner = 1;
+    hash_registry_publish(caps, idents, kinds, max_kbs, 1, &owner);
+
+    auto invoke_path = [](HandlerFn fn, const char* path) -> i64 {
+        char req_buf[128];
+        const int n = ::snprintf(req_buf, sizeof(req_buf), "GET %s HTTP/1.1\r\n\r\n", path);
+        Connection conn;
+        conn.reset();
+        return HandlerResult::unpack(
+                   fn(&conn, nullptr, reinterpret_cast<const u8*>(req_buf), n, nullptr))
+            .status_code;
+    };
+
+    CHECK_EQ(invoke_path(seed_fn, "/seed"), 200);
+    CHECK_EQ(invoke_path(skip_fn, "/skip"), 200);
+    CHECK_EQ(invoke_path(check_fn, "/check"), 200);
+    CHECK_EQ(invoke_path(mutate_fn, "/mutate"), 200);
+    CHECK_EQ(invoke_path(gone_fn, "/gone"), 200);
 
     CHECK(hash_registry_unpublish_if_owner(&owner));
     engine.shutdown();
