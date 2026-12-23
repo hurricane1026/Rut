@@ -6,7 +6,9 @@
 using namespace rut;
 
 static constexpr u64 ipv4(u64 a, u64 b, u64 c, u64 d) {
-    return (a << 24u) | (b << 16u) | (c << 8u) | d;
+    return (ModularBits<u64>{a}.shift_left<24>() | ModularBits<u64>{b}.shift_left<16>() |
+            ModularBits<u64>{c}.shift_left<8>() | ModularBits<u64>{d})
+        .bits();
 }
 
 TEST(cidr_set, cidr_parser_valid_and_malformed) {
@@ -84,15 +86,19 @@ TEST(cidr_set, ip_set_churn_reclaims_nodes_with_zero_leak) {
     CidrSetTable s{};
     // Tiny capacity=8, 200 full insert/delete rounds verify node freelist reclamation.
     REQUIRE(s.init(CidrSetKind::IP, 8));
-    for (i64 round = 0; round < 200; ++round) {
-        for (i64 i = 0; i < 8; ++i) {
-            const u64 ip = ipv4(10, (round >> 8) & 0xff, round & 0xff, i + 1);
+    for (range_int<0, 201> round; round < 200; ++round) {
+        const u64 round_bits = round.to_u64();
+        const u64 octet_b =
+            (ModularBits<u64>{round_bits}.shift_right<8>() & ModularBits<u64>{0xff}).bits();
+        const u64 octet_c = (ModularBits<u64>{round_bits} & ModularBits<u64>{0xff}).bits();
+        for (range_int<0, 9> i; i < 8; ++i) {
+            const u64 ip = ipv4(10, octet_b, octet_c, (i + range_constant<1>()).to_u64());
             REQUIRE(s.add_prefix(ip, 32));
         }
         CHECK_EQ(s.count(), 8);
         CHECK_FALSE(s.add_prefix(ipv4(1, 1, 1, 1), 32));
-        for (i64 i = 0; i < 8; ++i) {
-            const u64 ip = ipv4(10, (round >> 8) & 0xff, round & 0xff, i + 1);
+        for (range_int<0, 9> i; i < 8; ++i) {
+            const u64 ip = ipv4(10, octet_b, octet_c, (i + range_constant<1>()).to_u64());
             CHECK(s.contains_ip(ip));
             REQUIRE(s.remove_prefix(ip, 32));
             CHECK_FALSE(s.contains_ip(ip));
