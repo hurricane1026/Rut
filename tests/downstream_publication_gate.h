@@ -1,5 +1,7 @@
 #pragma once
 
+#include "safecpp/checked_arithmetic_c.h"
+
 #include <errno.h>
 #include <linux/futex.h>
 #include <stdint.h>
@@ -109,26 +111,31 @@ static inline void rut_downstream_gate_wake(uint32_t* state) {
 
 static inline int64_t rut_downstream_gate_now_ms(void) {
     struct timespec now;
-    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return -1;
-    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+    int64_t milliseconds;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0 || now.tv_sec < 0 || now.tv_nsec < 0 ||
+        now.tv_nsec >= 1000000000L || SAFECPP_MUL_OVERFLOW(now.tv_sec, 1000, &milliseconds) ||
+        SAFECPP_ADD_OVERFLOW(milliseconds, now.tv_nsec / 1000000, &milliseconds))
+        return -1;
+    return milliseconds;
 }
 
 static inline int rut_downstream_gate_wait_until(struct rut_downstream_publication_gate* gate,
                                                  uint32_t wanted,
                                                  int timeout_ms) {
     const int64_t start = rut_downstream_gate_now_ms();
-    if (start < 0) return 0;
-    const int64_t deadline = start + timeout_ms;
+    int64_t deadline;
+    if (start < 0 || SAFECPP_ADD_OVERFLOW(start, timeout_ms, &deadline)) return 0;
     for (;;) {
         const uint32_t current = rut_downstream_gate_load(&gate->state);
         if (current == wanted) return 1;
         if (current == RUT_DOWNSTREAM_GATE_FAILED) return 0;
         const int64_t now = rut_downstream_gate_now_ms();
-        if (now < 0 || now >= deadline) return 0;
-        const int64_t remaining = deadline - now;
+        int64_t remaining;
         struct timespec timeout;
-        timeout.tv_sec = remaining / 1000;
-        timeout.tv_nsec = (remaining % 1000) * 1000000;
+        if (now < 0 || now >= deadline || SAFECPP_SUB_OVERFLOW(deadline, now, &remaining) ||
+            SAFECPP_ADD_OVERFLOW(remaining / 1000, 0, &timeout.tv_sec) ||
+            SAFECPP_MUL_OVERFLOW(remaining % 1000, 1000000, &timeout.tv_nsec))
+            return 0;
         const long rc = syscall(SYS_futex, &gate->state, FUTEX_WAIT, current, &timeout, 0, 0);
         if (rc == 0 || errno == EAGAIN || errno == EINTR) continue;
         if (errno == ETIMEDOUT) return 0;
