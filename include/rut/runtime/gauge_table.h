@@ -97,8 +97,10 @@ struct GaugeTable {
         SlotCount idx;
         if (!idx.try_set(slot_idx)) return false;
         i64& cur = slots[idx.index()];
-        if (cur >= limit || cur == INT64_MAX) return false;
-        cur = cur + 1;
+        if (cur >= limit) return false;
+        range_int<0, INT64_MAX> current;
+        if (!current.try_set(cur)) return false;
+        cur = (current + range_constant<1>()).value();
         return true;
     }
 
@@ -107,7 +109,8 @@ struct GaugeTable {
         SlotCount idx;
         if (!idx.try_set(slot_idx)) return;
         i64& cur = slots[idx.index()];
-        if (cur > 0) cur = cur - 1;
+        range_int<1, __int128_t{INT64_MAX} + 1> current;
+        if (current.try_set(cur)) cur = (current - range_constant<1>()).value();
     }
 };
 
