@@ -12,6 +12,8 @@
 #include "rut/runtime/slice_pool.h"
 #include <utility>
 
+#include <time.h>
+
 namespace rut {
 
 namespace {
@@ -48,7 +50,54 @@ template <i64 Limit>
     return true;
 }
 
+[[nodiscard]] i64 monotonic_control_sec() {
+    struct timespec ts{};
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0 || ts.tv_sec < 0) return -1;
+    range_int<0, kI64ExclusiveEnd> sec;
+    return sec.try_set(ts.tv_sec) ? sec.value() : -1;
+}
+
+[[nodiscard]] bool consume_inbound_control_frame(Http2Conn& c, i64* cached_now_sec) {
+    if (cached_now_sec) {
+        if (*cached_now_sec < 0) *cached_now_sec = monotonic_control_sec();
+        if (*cached_now_sec >= 0) c.refill_inbound_control_budget(*cached_now_sec);
+    }
+    return increment_bounded_counter<Http2Conn::kMaxInboundControlFrames>(
+        &c.inbound_control_frames);
+}
+
 }  // namespace
+
+void Http2Conn::refill_inbound_control_budget(i64 now_sec) {
+    range_int<0, kI64ExclusiveEnd> now;
+    if (!now.try_set(now_sec)) return;
+    range_int<0, kI64ExclusiveEnd> last;
+    if (!last.try_set(inbound_control_refill_sec)) {
+        inbound_control_refill_sec = now.value();
+        return;
+    }
+    if (now.value() <= last.value()) return;
+    const auto elapsed = (now - last).max(range_constant<0>());
+    inbound_control_refill_sec = now.value();
+    constexpr i64 kMaxElapsedToDrain =
+        (kMaxInboundControlFrames + kInboundControlRefillPerSec - 1) / kInboundControlRefillPerSec;
+    if (elapsed.value() >= kMaxElapsedToDrain) {
+        inbound_control_frames = 0;
+        return;
+    }
+    range_int<0, kMaxElapsedToDrain> bounded_elapsed;
+    if (!bounded_elapsed.try_set(elapsed.value())) {
+        inbound_control_frames = 0;
+        return;
+    }
+    const auto refill = bounded_elapsed.scaled_by<kInboundControlRefillPerSec>();
+    range_int<0, kMaxInboundControlFrames + 1> current;
+    if (!current.try_set(inbound_control_frames)) {
+        inbound_control_frames = kMaxInboundControlFrames;
+        return;
+    }
+    inbound_control_frames = (current - refill).max(range_constant<0>()).value();
+}
 
 void Http2Conn::init() {
     grpc.init();
@@ -80,6 +129,7 @@ void Http2Conn::init() {
     peer_rst_count = 0;
     empty_data_frames = 0;
     inbound_control_frames = 0;
+    inbound_control_refill_sec = -1;
     non_productive_frames = 0;
     hdr_block_len = 0;
     nstreams = 0;
@@ -1063,8 +1113,12 @@ struct FrameResult {
 
 // A frame that needs more output capacity stays buffered without applying its
 // state changes. Connection errors close after attempting GOAWAY.
-[[nodiscard]] static FrameResult handle_frame(
-    Http2Conn& c, const Http2FrameHeader& h, const u8* payload, OutWriter& w, void* cb_ctx) {
+[[nodiscard]] static FrameResult handle_frame(Http2Conn& c,
+                                              const Http2FrameHeader& h,
+                                              const u8* payload,
+                                              OutWriter& w,
+                                              void* cb_ctx,
+                                              i64* cached_now_sec) {
     const auto kType = Http2FrameType{h.type};
 
     // A pending CONTINUATION admits only a CONTINUATION on the same stream.
@@ -1098,8 +1152,7 @@ struct FrameResult {
                 }
             }
             if (!w.room(kFrameHeaderSize)) return {Http2Error::NoError, true};
-            if (!increment_bounded_counter<Http2Conn::kMaxInboundControlFrames>(
-                    &c.inbound_control_frames))
+            if (!consume_inbound_control_frame(c, cached_now_sec))
                 return Http2Error::EnhanceYourCalm;
             // The peer's SETTINGS_HEADER_TABLE_SIZE bounds the dynamic table our
             // encoder may index against. React (resize + arm a §6.3 update for the
@@ -1432,8 +1485,7 @@ struct FrameResult {
             if (h.length != 8) return Http2Error::FrameSizeError;
             if (!(h.flags & http2_flag::kAck)) {
                 if (!w.room(kLongControlFrame)) return {Http2Error::NoError, true};
-                if (!increment_bounded_counter<Http2Conn::kMaxInboundControlFrames>(
-                        &c.inbound_control_frames))
+                if (!consume_inbound_control_frame(c, cached_now_sec))
                     return Http2Error::EnhanceYourCalm;
                 if (!w.emit<kLongControlFrame>([&](u8* out) {
                         const Http2FrameHeader ack{
@@ -1483,7 +1535,7 @@ struct FrameResult {
 }
 
 [[nodiscard]] Http2Result Http2Conn::process(
-    const u8* in, i64 len, u8* out, i64 out_cap, i64* out_written, void* cb_ctx) {
+    const u8* in, i64 len, u8* out, i64 out_cap, i64* out_written, void* cb_ctx, i64 now_sec) {
     if (!out_written) return {0, true};
     *out_written = 0;
     StrLength input, capacity;
@@ -1491,6 +1543,7 @@ struct FrameResult {
         return {0, true};
     OutWriter w{out, capacity.value()};
     StrLength pos;
+    i64 cached_now_sec = now_sec;
     using FrameStart = range_int<0, __int128_t{INT64_MAX} - kFrameHeader.value() + 1>;
 
     if (recv_credit_failed) {
@@ -1649,7 +1702,8 @@ struct FrameResult {
         }
 
         const auto left = (available - frame_size).max(range_constant<0>());
-        const FrameResult result = handle_frame(*this, h, frame + kFrameHeader.index(), w, cb_ctx);
+        const FrameResult result =
+            handle_frame(*this, h, frame + kFrameHeader.index(), w, cb_ctx, &cached_now_sec);
         if (result.wait_for_output) break;
         pos = (input - left).max(range_constant<0>());
         if (result.error != Http2Error::NoError || recv_credit_failed) {

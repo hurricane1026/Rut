@@ -5854,10 +5854,10 @@ TEST(h2_parser_security, dos_floods_and_rfc9113_idle_stream_compliance) {
                                    : put_frame(ctrl, Http2FrameType::Settings, 0, 0, nullptr, 0);
         for (i64 i = 0; i < Http2Conn::kMaxInboundControlFrames; i++) {
             out_len = 0;
-            CHECK_FALSE(c.process(ctrl, clen, out, sizeof(out), &out_len, &cap).close);
+            CHECK_FALSE(c.process(ctrl, clen, out, sizeof(out), &out_len, &cap, 1000).close);
         }
         out_len = 0;
-        const auto res = c.process(ctrl, clen, out, sizeof(out), &out_len, &cap);
+        const auto res = c.process(ctrl, clen, out, sizeof(out), &out_len, &cap, 1000);
         CHECK(res.close);
         Http2Error goaway_err = Http2Error::NoError;
         REQUIRE(h2_sec_find_goaway_error(out, out_len, &goaway_err));
@@ -5945,6 +5945,122 @@ TEST(h2_parser_security, dos_floods_and_rfc9113_idle_stream_compliance) {
         }
         out_len = 0;
         const auto res = c.process(frame, flen, out, sizeof(out), &out_len, &cap);
+        CHECK(res.close);
+        Http2Error goaway_err = Http2Error::NoError;
+        REQUIRE(h2_sec_find_goaway_error(out, out_len, &goaway_err));
+        CHECK_EQ(goaway_err, Http2Error::EnhanceYourCalm);
+    }
+}
+
+TEST(h2_parser_security, control_frame_token_bucket_allows_keepalives_and_blocks_floods) {
+    // 1. Healthy long-lived quiet connection sending 500 periodic keepalive PINGs
+    // (1 per second, zero HEADERS/DATA) must stay open and ACK every PING.
+    {
+        Http2Conn c;
+        Capture cap;
+        setup(c, cap);
+        u8 init_wire[64];
+        const i64 init_len = with_preface(init_wire, nullptr, 0);
+        u8 out[512];
+        i64 out_len = 0;
+        REQUIRE_FALSE(c.process(init_wire, init_len, out, sizeof(out), &out_len, &cap, 1000).close);
+
+        const u8 ping_payload[8] = {'k', 'e', 'e', 'p', 'a', 'l', 'i', 'v'};
+        u8 ping[32];
+        const i64 plen = put_frame(ping, Http2FrameType::Ping, 0, 0, ping_payload, 8);
+        constexpr auto kKeepaliveCount = checked_index_range<500>::constant<500>();
+        for (const auto i : kKeepaliveCount) {
+            const auto now_sec = (range_constant<1000>() + i).value();
+            out_len = 0;
+            const auto res = c.process(ping, plen, out, sizeof(out), &out_len, &cap, now_sec);
+            CHECK_FALSE(res.close);
+            Http2FrameHeader fh{};
+            REQUIRE_EQ(parse_frame_header(out, out_len, &fh), ParseStatus::Complete);
+            CHECK_EQ(fh.type, std::to_underlying(Http2FrameType::Ping));
+            CHECK_EQ(fh.flags, http2_flag::kAck);
+            CHECK_EQ(fh.length.value(), 8);
+        }
+    }
+
+    // 2. Exact token-bucket refill + ACKs do not burn budget.
+    {
+        Http2Conn c;
+        Capture cap;
+        setup(c, cap);
+        u8 init_wire[64];
+        const i64 init_len = with_preface(init_wire, nullptr, 0);
+        u8 out[512];
+        i64 out_len = 0;
+        REQUIRE_FALSE(c.process(init_wire, init_len, out, sizeof(out), &out_len, &cap, 2000).close);
+
+        const u8 ping_payload[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+        u8 ping[32];
+        u8 ping_ack[32];
+        u8 settings_ack[16];
+        const i64 plen = put_frame(ping, Http2FrameType::Ping, 0, 0, ping_payload, 8);
+        const i64 pack_len =
+            put_frame(ping_ack, Http2FrameType::Ping, http2_flag::kAck, 0, ping_payload, 8);
+        const i64 sack_len =
+            put_frame(settings_ack, Http2FrameType::Settings, http2_flag::kAck, 0, nullptr, 0);
+
+        // Exhaust full burst budget at t=2000.
+        constexpr auto kBurst = checked_index_range<Http2Conn::kMaxInboundControlFrames>::constant<
+            Http2Conn::kMaxInboundControlFrames>();
+        for ([[maybe_unused]] const auto i : kBurst) {
+            out_len = 0;
+            CHECK_FALSE(c.process(ping, plen, out, sizeof(out), &out_len, &cap, 2000).close);
+        }
+        // PING ACK and SETTINGS ACK must not consume control-frame budget.
+        out_len = 0;
+        CHECK_FALSE(c.process(ping_ack, pack_len, out, sizeof(out), &out_len, &cap, 2000).close);
+        out_len = 0;
+        CHECK_FALSE(
+            c.process(settings_ack, sack_len, out, sizeof(out), &out_len, &cap, 2000).close);
+
+        // Advance by 1 second (t=2001): exactly kInboundControlRefillPerSec more PINGs succeed.
+        constexpr auto kRefill =
+            checked_index_range<Http2Conn::kInboundControlRefillPerSec>::constant<
+                Http2Conn::kInboundControlRefillPerSec>();
+        for ([[maybe_unused]] const auto i : kRefill) {
+            out_len = 0;
+            CHECK_FALSE(c.process(ping, plen, out, sizeof(out), &out_len, &cap, 2001).close);
+        }
+        out_len = 0;
+        const auto res = c.process(ping, plen, out, sizeof(out), &out_len, &cap, 2001);
+        CHECK(res.close);
+        Http2Error goaway_err = Http2Error::NoError;
+        REQUIRE(h2_sec_find_goaway_error(out, out_len, &goaway_err));
+        CHECK_EQ(goaway_err, Http2Error::EnhanceYourCalm);
+    }
+
+    // 3. Interleaving 1-byte DATA frames cannot bypass the control-frame flood limit.
+    {
+        Http2Conn c;
+        Capture cap;
+        setup(c, cap);
+        const u8 req_hdrs[] = {0x83, 0x84, 0x86};  // POST / https
+        u8 hdr_frame[64];
+        const i64 hlen =
+            put_frame(hdr_frame, Http2FrameType::Headers, http2_flag::kEndHeaders, 1, req_hdrs, 3);
+        u8 wire[128];
+        const i64 wlen = with_preface(wire, hdr_frame, h2_sec_frame_len(hlen));
+        u8 out[512];
+        i64 out_len = 0;
+        REQUIRE_FALSE(c.process(wire, wlen, out, sizeof(out), &out_len, &cap, 3000).close);
+
+        const u8 ping_payload[8] = {9, 8, 7, 6, 5, 4, 3, 2};
+        const u8 one_byte[1] = {'x'};
+        u8 pair[64];
+        i64 pair_len = put_frame(pair, Http2FrameType::Data, 0, 1, one_byte, 1);
+        pair_len += put_frame(pair + pair_len, Http2FrameType::Ping, 0, 0, ping_payload, 8);
+        constexpr auto kBurst = checked_index_range<Http2Conn::kMaxInboundControlFrames>::constant<
+            Http2Conn::kMaxInboundControlFrames>();
+        for ([[maybe_unused]] const auto i : kBurst) {
+            out_len = 0;
+            CHECK_FALSE(c.process(pair, pair_len, out, sizeof(out), &out_len, &cap, 3000).close);
+        }
+        out_len = 0;
+        const auto res = c.process(pair, pair_len, out, sizeof(out), &out_len, &cap, 3000);
         CHECK(res.close);
         Http2Error goaway_err = Http2Error::NoError;
         REQUIRE(h2_sec_find_goaway_error(out, out_len, &goaway_err));
