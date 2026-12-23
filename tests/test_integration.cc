@@ -47148,6 +47148,7 @@ TEST(
 
     // Every permit follows one attributable application send and an independent
     // downstream open/zero-byte observation. Fragment four completes CL36.
+    u64 final_fragment_permitted_ns = 0;
     for (u32 fragment = 1; fragment < kExpectedFragments; fragment++) {
         for (u32 waited = 0; waited < 1200 && backend.first_response_fragment_count.load(
                                                   std::memory_order_acquire) < fragment;
@@ -47160,8 +47161,9 @@ TEST(
                 .load(std::memory_order_acquire),
             0u);
         REQUIRE_EQ(recv_timeout(client.fd, quiet, sizeof(quiet), 100), -EAGAIN);
-        backend.allowed_first_response_fragments.store(test::checked_test_sum<u32>(fragment, 1u),
-                                                       std::memory_order_release);
+        const u32 permitted = test::checked_test_sum<u32>(fragment, 1u);
+        if (permitted == kExpectedFragments) final_fragment_permitted_ns = monotonic_ns();
+        backend.allowed_first_response_fragments.store(permitted, std::memory_order_release);
     }
 
     char response[sizeof(kExpectedOne) + 64]{};
@@ -47203,8 +47205,9 @@ TEST(
         fragment_times[preceding_fragment(fragment_count)], fragment_times[0]);
     CHECK_GT(first_to_final, 1.0);
     CHECK_LT(first_to_final, 2.0);
-    REQUIRE_GE(request_one_response_complete_ns,
-               fragment_times[preceding_fragment(fragment_count)]);
+    // The peer can read the bytes before the sender records its post-send timestamp.
+    REQUIRE_NE(final_fragment_permitted_ns, 0u);
+    REQUIRE_GE(request_one_response_complete_ns, final_fragment_permitted_ns);
 
     for (u32 waited = 0;
          waited < 1200 && !backend.first_peer_closed.load(std::memory_order_acquire) &&
