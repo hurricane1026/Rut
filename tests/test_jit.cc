@@ -5290,6 +5290,60 @@ route GET "/all_order" {
     rir.destroy();
 }
 
+TEST(jit, frontend_hash_guard_let_evaluates_once) {
+    const auto src = R"rut(
+let h = Hash<i64, i64>(capacity: 4)
+
+func next_key() -> i64 {
+    let before = h.count
+    let ok = h.set(before, 7)
+    before
+}
+
+route GET "/once" {
+    guard let v = h.get(next_key()) else { return 500 }
+    if v == 7 && h.count == 1 { return 200 } else { return 500 }
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+
+    auto once_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+    REQUIRE(once_fn != nullptr);
+
+    hash_registry_set_seed(0x9A58u);
+    const i64 caps[1] = {4};
+    const u64 idents[1] = {hash_instance_identity("h", 1, HashKeyKind::I64)};
+    const HashKeyKind kinds[1] = {HashKeyKind::I64};
+    const i64 max_kbs[1] = {0};
+    const int owner = 1;
+    hash_registry_publish(caps, idents, kinds, max_kbs, 1, &owner);
+
+    const char req[] = "GET /once HTTP/1.1\r\n\r\n";
+    Connection conn;
+    conn.reset();
+    const auto r = HandlerResult::unpack(
+        once_fn(&conn, nullptr, reinterpret_cast<const u8*>(req), sizeof(req) - 1, nullptr));
+    CHECK_EQ(r.status_code, 200);
+
+    CHECK(hash_registry_unpublish_if_owner(&owner));
+    engine.shutdown();
+    rir.destroy();
+}
+
 TEST(jit, frontend_cache_counter_pattern_executes) {
     // The first real algorithm-in-Rut: a per-IP request counter. Three
     // invocations of the same handler → 200, 200, 429; a different IP

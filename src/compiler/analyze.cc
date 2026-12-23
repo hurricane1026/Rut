@@ -7492,9 +7492,16 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
             return out;
         }
         i64 hash_index = -1;
-        for (i64 hi = 0; hi < range_int{mod.hashes.len}.value(); hi++) {
-            if (mod.hashes[hi].name.eq(expr.lhs->name)) {
-                hash_index = hi;
+        using HashCount = range_int<0, HirModule::kMaxHashes + 1>;
+        using HashSlot = range_int<0, HirModule::kMaxHashes>;
+        HashCount hash_count;
+        if (!hash_count.try_set(mod.hashes.len))
+            return frontend_error(FrontendError::TooManyItems, expr.span);
+        for (HashCount hi; hi < hash_count.value(); ++hi) {
+            HashSlot slot;
+            if (!slot.try_set(hi.value())) break;
+            if (mod.hashes[slot.index()].name.eq(expr.lhs->name)) {
+                hash_index = slot.value();
                 break;
             }
         }
@@ -9495,6 +9502,20 @@ template <typename Predicate>
 [[nodiscard]] static bool hir_contains_hash_mutation(const HirExpr& value) {
     return hir_expr_matches_bounded(value, [](HirExprKind kind) {
         return kind == HirExprKind::HashSet || kind == HirExprKind::HashDelete;
+    });
+}
+
+[[nodiscard]] static bool hir_contains_hash_op(const HirExpr& value) {
+    return hir_expr_matches_bounded(value, [](HirExprKind kind) {
+        return kind == HirExprKind::HashGet || kind == HirExprKind::HashSet ||
+               kind == HirExprKind::HashDelete || kind == HirExprKind::HashCount;
+    });
+}
+
+[[nodiscard]] static bool hir_contains_non_bindable_guard_op(const HirExpr& value) {
+    return hir_expr_matches_bounded(value, [](HirExprKind kind) {
+        return kind == HirExprKind::StringTransform || kind == HirExprKind::RegexReplace ||
+               kind == HirExprKind::StringSplit || kind == HirExprKind::ReqQueryAll;
     });
 }
 
@@ -15916,8 +15937,15 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
         if (expr.lhs == nullptr) return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
         if (expr.lhs->kind == AstExprKind::Ident &&
             !user_bound_ident_name(mod, locals, local_count, binding, expr.lhs->name)) {
-            for (i64 hi = 0; hi < range_int{mod.hashes.len}.value(); hi++) {
-                if (!mod.hashes[hi].name.eq(expr.lhs->name)) continue;
+            using HashCount = range_int<0, HirModule::kMaxHashes + 1>;
+            using HashSlot = range_int<0, HirModule::kMaxHashes>;
+            HashCount hash_count;
+            if (!hash_count.try_set(mod.hashes.len))
+                return frontend_error(FrontendError::TooManyItems, expr.span);
+            for (HashCount hi; hi < hash_count.value(); ++hi) {
+                HashSlot slot;
+                if (!slot.try_set(hi.value())) break;
+                if (!mod.hashes[slot.index()].name.eq(expr.lhs->name)) continue;
                 if (!expr.name.eq({"count", 5}))
                     return frontend_error(
                         FrontendError::UnsupportedSyntax,
@@ -15927,10 +15955,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 count_expr.kind = HirExprKind::HashCount;
                 count_expr.type = HirTypeKind::I64;
                 count_expr.span = expr.span;
-                count_expr.cache_index = range_int{hi}
-                                             .max(range_constant<0>())
-                                             .min(range_constant<HirModule::kMaxHashes>())
-                                             .to<decltype(count_expr.cache_index)>();
+                count_expr.cache_index = slot.to<decltype(count_expr.cache_index)>();
                 return count_expr;
             }
         }
@@ -29757,8 +29782,15 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                 return frontend_error(
                     FrontendError::UnsupportedSyntax, item.state.span, kCacheDupNameDetail);
         }
-        for (i64 j = 0; j < range_int{mod.hashes.len}.value(); j++) {
-            if (mod.hashes[j].name.eq(item.state.name))
+        using HashCount = range_int<0, HirModule::kMaxHashes + 1>;
+        using HashSlot = range_int<0, HirModule::kMaxHashes>;
+        HashCount hash_count;
+        if (!hash_count.try_set(mod.hashes.len))
+            return frontend_error(FrontendError::TooManyItems, item.state.span);
+        for (HashCount j; j < hash_count.value(); ++j) {
+            HashSlot slot;
+            if (!slot.try_set(j.value())) break;
+            if (mod.hashes[slot.index()].name.eq(item.state.name))
                 return frontend_error(
                     FrontendError::UnsupportedSyntax, item.state.span, kCacheDupNameDetail);
         }
@@ -29816,8 +29848,11 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
             i64 capacity_val = 0;
             i64 max_key_bytes_val =
                 key_kind == HashKeyKind::Str ? HashTable::kDefaultMaxKeyBytes : 0;
-            for (i64 fi = 0; fi < range_int{init->field_inits.len}.value(); fi++) {
-                const auto& finit = init->field_inits[fi];
+            range_int<0, kI64ExclusiveEnd> field_init_count;
+            if (!field_init_count.try_set(init->field_inits.len))
+                return frontend_error(FrontendError::TooManyItems, item.state.span);
+            for (range_int<0, kI64ExclusiveEnd> fi; fi < field_init_count.value(); ++fi) {
+                const auto& finit = init->field_inits[fi.index()];
                 if (finit.value == nullptr || finit.value->kind != AstExprKind::IntLit)
                     return frontend_error(FrontendError::UnsupportedSyntax,
                                           item.state.span,
@@ -33458,13 +33493,20 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
             return frontend_error(
                 FrontendError::UnsupportedSyntax, mod.caches[ci].span, kCacheNameCollisionDetail);
     }
-    for (i64 hi = 0; hi < range_int{mod.hashes.len}.value(); hi++) {
-        const Str name = mod.hashes[hi].name;
+    using HashCount = range_int<0, HirModule::kMaxHashes + 1>;
+    using HashSlot = range_int<0, HirModule::kMaxHashes>;
+    HashCount hash_count;
+    if (!hash_count.try_set(mod.hashes.len)) return frontend_error(FrontendError::TooManyItems, {});
+    for (HashCount hi; hi < hash_count.value(); ++hi) {
+        HashSlot slot;
+        if (!slot.try_set(hi.value())) break;
+        const Str name = mod.hashes[slot.index()].name;
         const bool reserved = name.eq({"bitwise", 7}) || name.eq({"time", 4}) ||
                               name.eq({"req", 3}) || name.eq({"resp", 4});
         if (reserved || user_bound_ident_name(mod, nullptr, 0, nullptr, name))
-            return frontend_error(
-                FrontendError::UnsupportedSyntax, mod.hashes[hi].span, kCacheNameCollisionDetail);
+            return frontend_error(FrontendError::UnsupportedSyntax,
+                                  mod.hashes[slot.index()].span,
+                                  kCacheNameCollisionDetail);
     }
 
     u32 timer_count = 0;
@@ -34842,6 +34884,65 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                 auto bound = analyze_expr(
                     stmt.expr, &route, mod, route.locals.data, route.locals.len, nullptr);
                 if (!bound) return core::make_unexpected(bound.error());
+                if (stmt.bind_value && (bound->may_nil || bound->may_error) &&
+                    bound->kind != HirExprKind::LocalRef &&
+                    bound->kind != HirExprKind::BoundValue && hir_contains_hash_op(bound.value()) &&
+                    !hir_contains_non_bindable_guard_op(bound.value())) {
+                    // Capture fresh Hash guard initializers once so the presence
+                    // test and narrowed binding share the same evaluation.
+                    if (route.locals.len >= HirRoute::kMaxLocals)
+                        return frontend_error(FrontendError::TooManyItems, stmt.span);
+                    HirLocal tmp{};
+                    tmp.span = stmt.span;
+                    tmp.ref_index =
+                        next_local_ref_index(&route, route.locals.data, route.locals.len);
+                    tmp.type = bound->type;
+                    tmp.has_int_range = bound->has_int_range;
+                    tmp.int_range = bound->int_range;
+                    tmp.generic_index = bound->generic_index;
+                    tmp.associated_name = bound->associated_name;
+                    tmp.generic_has_error_constraint = bound->generic_has_error_constraint;
+                    tmp.generic_has_eq_constraint = bound->generic_has_eq_constraint;
+                    tmp.generic_has_ord_constraint = bound->generic_has_ord_constraint;
+                    tmp.generic_protocol_index = bound->generic_protocol_index;
+                    tmp.generic_protocol_count = bound->generic_protocol_count;
+                    range_int<0, kI64ExclusiveEnd> proto_count;
+                    if (!proto_count.try_set(tmp.generic_protocol_count))
+                        return frontend_error(FrontendError::TooManyItems, stmt.span);
+                    for (range_int<0, kI64ExclusiveEnd> cpi; cpi < proto_count.value(); ++cpi)
+                        tmp.generic_protocol_indices[cpi.index()] =
+                            bound->generic_protocol_indices[cpi.index()];
+                    tmp.may_nil = bound->may_nil;
+                    tmp.may_error = bound->may_error;
+                    tmp.variant_index = bound->variant_index;
+                    tmp.struct_index = bound->struct_index;
+                    tmp.tuple_len = bound->tuple_len;
+                    range_int<0, kI64ExclusiveEnd> tuple_count;
+                    if (!tuple_count.try_set(bound->tuple_len))
+                        return frontend_error(FrontendError::TooManyItems, stmt.span);
+                    for (range_int<0, kI64ExclusiveEnd> ti; ti < tuple_count.value(); ++ti) {
+                        tmp.tuple_types[ti.index()] = bound->tuple_types[ti.index()];
+                        tmp.tuple_variant_indices[ti.index()] =
+                            bound->tuple_variant_indices[ti.index()];
+                        tmp.tuple_struct_indices[ti.index()] =
+                            bound->tuple_struct_indices[ti.index()];
+                    }
+                    tmp.error_struct_index = bound->error_struct_index;
+                    tmp.error_variant_index = bound->error_variant_index;
+                    tmp.shape_index = bound->shape_index;
+                    tmp.is_runtime_synthetic = true;
+                    tmp.init = bound.value();
+                    if (!route.locals.push(tmp))
+                        return frontend_error(FrontendError::TooManyItems, stmt.span);
+                    HirExpr tmp_ref = bound.value();
+                    tmp_ref.kind = HirExprKind::LocalRef;
+                    tmp_ref.local_index = tmp.ref_index;
+                    tmp_ref.lhs = nullptr;
+                    tmp_ref.rhs = nullptr;
+                    tmp_ref.args.len = 0;
+                    tmp_ref.field_inits.len = 0;
+                    bound = tmp_ref;
+                }
                 auto cond = build_guard_cond_from_analyzed(bound.value(),
                                                            stmt.expr.span,
                                                            &route,

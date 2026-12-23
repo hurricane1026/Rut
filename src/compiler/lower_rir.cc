@@ -6168,23 +6168,33 @@ template <typename Predicate>
     }
     out.module.cache_instance_count = mir.caches.len;
 
-    if (range_int{mir.hashes.len}.value() >
-        range_constant<rir::Module::kMaxHashInstances>().value()) {
+    using HashCount = range_int<0, rir::Module::kMaxHashInstances + 1>;
+    using HashSlot = range_int<0, rir::Module::kMaxHashInstances>;
+    HashCount hash_count;
+    if (!hash_count.try_set(mir.hashes.len)) {
         return frontend_error(FrontendError::TooManyItems,
                               mir.hashes.len > 0 ? mir.hashes[0].span : Span{});
     }
-    for (i64 i = 0; i < range_int{mir.hashes.len}.value(); i++) {
-        const Str src_name = mir.hashes[i].name;
+    for (HashCount i; i < hash_count.value(); ++i) {
+        HashSlot slot;
+        if (!slot.try_set(i.value())) break;
+        const auto& src = mir.hashes[slot.index()];
+        const Str src_name = src.name;
         char* name_buf = nullptr;
         if (src_name.len.value() > 0) {
             name_buf = alloc_string_bytes(*out.module.arena, src_name);
-            if (!name_buf) return frontend_error(FrontendError::OutOfMemory, mir.hashes[i].span);
-            for (i64 k = 0; k < src_name.len.value(); k++) name_buf[k] = src_name.ptr[k];
+            if (!name_buf) return frontend_error(FrontendError::OutOfMemory, src.span);
+            range_int<0, kI64ExclusiveEnd> name_len;
+            if (!name_len.try_set(src_name.len.value()))
+                return frontend_error(FrontendError::TooManyItems, src.span);
+            for (range_int<0, kI64ExclusiveEnd> k; k < name_len.value(); ++k)
+                name_buf[k.index()] = src_name.ptr[k.index()];
         }
-        out.module.hash_instances[i].name = {name_buf, src_name.len.value()};
-        out.module.hash_instances[i].key_kind = mir.hashes[i].key_kind;
-        out.module.hash_instances[i].capacity = mir.hashes[i].capacity;
-        out.module.hash_instances[i].max_key_bytes = mir.hashes[i].max_key_bytes;
+        auto& dst = slot.at(out.module.hash_instances);
+        dst.name = {name_buf, src_name.len.value()};
+        dst.key_kind = src.key_kind;
+        dst.capacity = src.capacity;
+        dst.max_key_bytes = src.max_key_bytes;
     }
     out.module.hash_instance_count = mir.hashes.len;
 

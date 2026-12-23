@@ -1958,13 +1958,21 @@ struct BlockPlan {
         ci.capacity = module.caches[i].capacity;
         if (!mir->caches.push(ci)) return frontend_error(FrontendError::TooManyItems, {});
     }
-    for (i64 i = 0; i < range_int{module.hashes.len}.value(); i++) {
+    using HashCount = range_int<0, HirModule::kMaxHashes + 1>;
+    using HashSlot = range_int<0, HirModule::kMaxHashes>;
+    HashCount hash_count;
+    if (!hash_count.try_set(module.hashes.len))
+        return frontend_error(FrontendError::TooManyItems, {});
+    for (HashCount i; i < hash_count.value(); ++i) {
+        HashSlot slot;
+        if (!slot.try_set(i.value())) break;
+        const auto& src = module.hashes[slot.index()];
         MirHashInstance hi{};
-        hi.span = module.hashes[i].span;
-        hi.name = module.hashes[i].name;
-        hi.key_kind = module.hashes[i].key_kind;
-        hi.capacity = module.hashes[i].capacity;
-        hi.max_key_bytes = module.hashes[i].max_key_bytes;
+        hi.span = src.span;
+        hi.name = src.name;
+        hi.key_kind = src.key_kind;
+        hi.capacity = src.capacity;
+        hi.max_key_bytes = src.max_key_bytes;
         if (!mir->hashes.push(hi)) return frontend_error(FrontendError::TooManyItems, {});
     }
     for (u32 i = 0; i < module.upstreams.len; i++) {

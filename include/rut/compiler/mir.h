@@ -845,6 +845,7 @@ struct MirModule {
           exact_strict_local_response_bindings(other.exact_strict_local_response_bindings),
           redirect_policies(other.redirect_policies),
           caches(other.caches),
+          hashes(other.hashes),
           structs(other.structs),
           variants(other.variants),
           functions(other.functions),
@@ -867,6 +868,7 @@ struct MirModule {
         }
         redirect_policies = other.redirect_policies;
         caches = other.caches;
+        hashes = other.hashes;
         structs = other.structs;
         variants = other.variants;
         functions = other.functions;
@@ -881,6 +883,7 @@ struct MirModule {
           exact_strict_local_response_bindings(other.exact_strict_local_response_bindings),
           redirect_policies(other.redirect_policies),
           caches(other.caches),
+          hashes(other.hashes),
           structs(other.structs),
           variants(other.variants),
           functions(other.functions),
@@ -903,6 +906,7 @@ struct MirModule {
         }
         redirect_policies = other.redirect_policies;
         caches = other.caches;
+        hashes = other.hashes;
         structs = other.structs;
         variants = other.variants;
         functions = other.functions;
