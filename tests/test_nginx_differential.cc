@@ -31,6 +31,7 @@
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -75,6 +76,44 @@ static size_t paired_port_index(size_t side, size_t slot = 0) {
 static size_t fixture_position(size_t index) {
     if (!rut::try_add_to(&index, 1u)) RUT_TRAP("test fixture position overflow");
     return index;
+}
+
+static bool swap_first_log_records(const std::string& access,
+                                   std::string& swapped,
+                                   size_t& first_end) {
+    const size_t first_newline = access.find('\n');
+    if (first_newline == std::string::npos || rut::add_overflow(first_newline, 1u, &first_end))
+        return false;
+    const size_t second_newline = access.find('\n', first_end);
+    size_t second_end = 0;
+    size_t second_length = 0;
+    if (second_newline == std::string::npos || rut::add_overflow(second_newline, 1u, &second_end) ||
+        rut::sub_overflow(second_end, first_end, &second_length))
+        return false;
+    swapped = access;
+    swapped.replace(
+        0u, second_end, access.substr(first_end, second_length) + access.substr(0u, first_end));
+    return true;
+}
+
+static bool has_later_fixture_match(std::string_view value, std::string_view match, size_t offset) {
+    size_t next = 0;
+    return rut::add_overflow(offset, match.size(), &next) ||
+           value.find(match, next) != std::string_view::npos;
+}
+
+static u64 elapsed_distance(u64 first, u64 second) {
+    u64 result = 0;
+    if (rut::sub_overflow(
+            first >= second ? first : second, first >= second ? second : first, &result))
+        RUT_TRAP("test elapsed duration overflow");
+    return result;
+}
+
+static bool span_matches_source(const char* bytes, u32 start, uintptr_t source_base) {
+    uintptr_t base = 0;
+    return !rut::sub_overflow(reinterpret_cast<uintptr_t>(bytes), start, &base) &&
+           base == source_base;
 }
 
 static bool header_end_matches_size(size_t header_end, size_t request_size) {
@@ -11810,7 +11849,7 @@ static bool validate_wildcard_service_no_uri_pair(
                          observations[1].frontend_port,
                          observations[1].backend_port};
     for (size_t i = 0u; i < std::size(ports); i++) {
-        for (size_t j = i + 1u; j < std::size(ports); j++) {
+        for (size_t j = fixture_position(i); j < std::size(ports); j++) {
             if (ports[i] == ports[j]) {
                 error = "#357 pair shared one of four frontend/backend ports";
                 return false;
@@ -11912,7 +11951,7 @@ static bool run_wildcard_service_no_uri_self_checks(std::string& error) {
         [&](std::string value, const std::string& from, const std::string& to, const char* label) {
             const size_t offset = from.empty() ? std::string::npos : value.find(from);
             if (from.empty() || from == to || offset == std::string::npos ||
-                value.find(from, offset + from.size()) != std::string::npos) {
+                has_later_fixture_match(value, from, offset)) {
                 error = std::string("#357 mutation was not unique/non-no-op: ") + label;
                 return std::string{};
             }
@@ -12006,7 +12045,7 @@ static bool run_pinned_wildcard_service_no_uri_oracle(
         }
     }
     for (size_t i = 0u; i < std::size(ports); i++) {
-        for (size_t j = i + 1u; j < std::size(ports); j++) {
+        for (size_t j = fixture_position(i); j < std::size(ports); j++) {
             if (ports[i] == ports[j]) {
                 error = "#357 port allocation produced a shared frontend/backend port";
                 return false;
@@ -13020,7 +13059,7 @@ static bool run_pinned_bounded_no_content_path_oracle(
             error = "#328 did not hold four nonzero frontend/backend ports";
             return false;
         }
-        for (size_t j = i + 1u; j < 4u; j++) {
+        for (size_t j = fixture_position(i); j < 4u; j++) {
             if (ports[i] == ports[j]) {
                 error = "#328 did not hold four distinct frontend/backend ports";
                 return false;
@@ -13798,7 +13837,7 @@ static bool run_pinned_exact_local_return204_oracle(
             }
         }
         for (size_t i = 0; ports_unique && i < 4; i++) {
-            for (size_t j = i + 1u; j < 4; j++) {
+            for (size_t j = fixture_position(i); j < 4; j++) {
                 if (ports[i] == ports[j]) {
                     ports_unique = false;
                     break;
@@ -14055,7 +14094,7 @@ static bool run_pinned_exact_local_return204_query_oracle(
             }
         }
         for (size_t i = 0; ports_unique && i < 4; i++) {
-            for (size_t j = i + 1u; j < 4; j++) {
+            for (size_t j = fixture_position(i); j < 4; j++) {
                 if (ports[i] == ports[j]) {
                     ports_unique = false;
                     break;
@@ -14216,7 +14255,7 @@ static bool capture_generated_exact_local_return204_order(
     const auto same_source_base = [&](rut::Str value, rut::Span span) {
         return value.ptr != nullptr && span.end >= span.start &&
                span.end - span.start == value.len.value() &&
-               reinterpret_cast<uintptr_t>(value.ptr) - span.start == source_base;
+               span_matches_source(value.ptr, span.start, source_base);
     };
     if (root_location_offset == std::string::npos || root_path_offset == std::string::npos ||
         exact_location_offset == std::string::npos || exact_path_offset == std::string::npos ||
@@ -14601,7 +14640,7 @@ static bool run_converter_exact_local_return204_differential(const std::string& 
         ports_unique = true;
         for (u16& port : ports) ports_unique = allocate_port(port) && ports_unique;
         for (size_t i = 0; i < 8 && ports_unique; i++) {
-            for (size_t j = i + 1u; j < 8; j++) {
+            for (size_t j = fixture_position(i); j < 8; j++) {
                 if (ports[i] == ports[j]) ports_unique = false;
             }
         }
@@ -14621,7 +14660,7 @@ static bool run_converter_exact_local_return204_differential(const std::string& 
         }
     }
     for (size_t i = 0; i < 4; i++) {
-        for (size_t j = i + 1u; j < 4; j++) {
+        for (size_t j = fixture_position(i); j < 4; j++) {
             if (strcmp(temps[i].path, temps[j].path) == 0 || temps[i].source == temps[j].source ||
                 temps[i].nginx_config == temps[j].nginx_config ||
                 temps[i].nginx_log == temps[j].nginx_log || temps[i].rut_log == temps[j].rut_log ||
@@ -14702,7 +14741,7 @@ static bool run_converter_exact_local_return204_differential(const std::string& 
             dump_all();
             return false;
         }
-        for (size_t j = i + 1u; j < 4; j++) {
+        for (size_t j = fixture_position(i); j < 4; j++) {
             if (observations[i].temp_path == observations[j].temp_path ||
                 observations[i].config_path == observations[j].config_path ||
                 observations[i].log_path == observations[j].log_path ||
@@ -14932,14 +14971,17 @@ static bool run_bounded_no_content_differential_parser_self_checks(std::string& 
         value.replace(offset, from.size(), to);
         return value;
     };
-    std::string swapped = access;
-    const size_t first = swapped.find('\n');
-    const size_t second = swapped.find('\n', first + 1u);
-    swapped.replace(
-        0u, second + 1u, access.substr(first + 1u, second - first) + access.substr(0u, first + 1u));
+    std::string swapped;
+    size_t first_end = 0;
+    size_t truncated_size = access.size();
+    if (!swap_first_log_records(access, swapped, first_end) ||
+        !rut::try_subtract_from(&truncated_size, 1u)) {
+        error = "generated access self-check fixture lacks two complete records";
+        return false;
+    }
     if (!parse_bounded_no_content_rut_access_log(access, kSizes, error) ||
-        !rejects_access(access + access.substr(0u, first + 1u)) ||
-        !rejects_access(access.substr(0u, access.size() - 1u)) || !rejects_access(swapped) ||
+        !rejects_access(access + access.substr(0u, first_end)) ||
+        !rejects_access(access.substr(0u, truncated_size)) || !rejects_access(swapped) ||
         !rejects_access(replace(access, " 204 ", " 200 ")) ||
         !rejects_access(replace(access, " 105 ", " 106 ")) ||
         !rejects_access(replace(access, " /healthz/ ", " /healthz ")) ||
@@ -15039,7 +15081,7 @@ static bool capture_generated_bounded_no_content_path_order(
     const auto same_source = [&](rut::Str value, rut::Span span) {
         return value.ptr != nullptr && span.end >= span.start &&
                span.end - span.start == value.len.value() &&
-               reinterpret_cast<uintptr_t>(value.ptr) - span.start == source_base;
+               span_matches_source(value.ptr, span.start, source_base);
     };
     if (root_location == std::string::npos || root_path == std::string::npos ||
         exact_location == std::string::npos || exact_path == std::string::npos ||
@@ -15389,7 +15431,7 @@ static bool validate_bounded_no_content_four_way(
             error = "#328 four-way validator received a zero dynamic port";
             return false;
         }
-        for (size_t j = i + 1u; j < 8u; j++) {
+        for (size_t j = fixture_position(i); j < 8u; j++) {
             if (ports[i] == ports[j]) {
                 error = "#328 four-way validator received duplicate dynamic ports";
                 return false;
@@ -15406,7 +15448,7 @@ static bool validate_bounded_no_content_four_way(
             error = "#328 one semantic side lacked complete resource identity";
             return false;
         }
-        for (size_t j = i + 1u; j < 4u; j++) {
+        for (size_t j = fixture_position(i); j < 4u; j++) {
             if (observations[i].temp_path == observations[j].temp_path ||
                 observations[i].config_path == observations[j].config_path ||
                 observations[i].log_path == observations[j].log_path ||
@@ -15614,7 +15656,7 @@ static bool run_converter_bounded_no_content_path_differential(const std::string
         }
     }
     for (size_t i = 0u; i < 4u; i++) {
-        for (size_t j = i + 1u; j < 4u; j++) {
+        for (size_t j = fixture_position(i); j < 4u; j++) {
             if (strcmp(temps[i].path, temps[j].path) == 0 ||
                 temps[i].nginx_config == temps[j].nginx_config ||
                 temps[i].source == temps[j].source || temps[i].nginx_log == temps[j].nginx_log ||
@@ -16493,7 +16535,7 @@ static bool validate_trailing_no_content_pair(
             error = "#329 pair validator received a zero port";
             return false;
         }
-        for (size_t j = i + 1u; j < 4u; j++) {
+        for (size_t j = fixture_position(i); j < 4u; j++) {
             if (ports[i] == ports[j]) {
                 error = "#329 declaration orders shared a frontend/backend port";
                 return false;
@@ -16924,7 +16966,7 @@ static bool validate_max_boundary_pair(const MaxBoundaryNoContentObservation obs
             error = "#330 pair validator received a zero port";
             return false;
         }
-        for (size_t j = i + 1u; j < 4u; j++) {
+        for (size_t j = fixture_position(i); j < 4u; j++) {
             if (ports[i] == ports[j]) {
                 error = "#330 pinned semantic sides shared a dynamic port";
                 return false;
@@ -17595,7 +17637,7 @@ static bool validate_bodyful_normalized_exact_pair(
             error = "#331 pair validator received a zero port";
             return false;
         }
-        for (size_t j = i + 1u; j < 4u; j++) {
+        for (size_t j = fixture_position(i); j < 4u; j++) {
             if (ports[i] == ports[j]) {
                 error = "#331 declaration-order sides shared a dynamic port";
                 return false;
@@ -18263,14 +18305,17 @@ static bool run_trailing_slash_no_content_differential_parser_self_checks(std::s
         value.replace(offset, from.size(), to);
         return value;
     };
-    std::string swapped = access;
-    const size_t first = swapped.find('\n');
-    const size_t second = swapped.find('\n', first + 1u);
-    swapped.replace(
-        0u, second + 1u, access.substr(first + 1u, second - first) + access.substr(0u, first + 1u));
+    std::string swapped;
+    size_t first_end = 0;
+    size_t truncated_size = access.size();
+    if (!swap_first_log_records(access, swapped, first_end) ||
+        !rut::try_subtract_from(&truncated_size, 1u)) {
+        error = "generated access self-check fixture lacks two complete records";
+        return false;
+    }
     if (!parse_trailing_slash_no_content_rut_access_log(access, kSizes, error) ||
-        !rejects_access(access + access.substr(0u, first + 1u)) ||
-        !rejects_access(access.substr(0u, access.size() - 1u)) || !rejects_access(swapped) ||
+        !rejects_access(access + access.substr(0u, first_end)) ||
+        !rejects_access(access.substr(0u, truncated_size)) || !rejects_access(swapped) ||
         !rejects_access(replace(access, " 204 ", " 200 ")) ||
         !rejects_access(replace(access, " 105 ", " 106 ")) ||
         !rejects_access(replace(access, " /healthz/ ", " /healthz ")) ||
@@ -18369,7 +18414,7 @@ static bool capture_generated_trailing_slash_no_content_order(
     const auto same_source = [&](rut::Str value, rut::Span span) {
         return value.ptr != nullptr && span.end >= span.start &&
                span.end - span.start == value.len.value() &&
-               reinterpret_cast<uintptr_t>(value.ptr) - span.start == source_base;
+               span_matches_source(value.ptr, span.start, source_base);
     };
     if (root_location == std::string::npos || root_path == std::string::npos ||
         exact_location == std::string::npos || exact_path == std::string::npos ||
@@ -18731,7 +18776,7 @@ static bool validate_trailing_slash_no_content_four_way(
             error = "#329 Stage 2 four-way validator received a zero dynamic port";
             return false;
         }
-        for (size_t j = i + 1u; j < 8u; j++) {
+        for (size_t j = fixture_position(i); j < 8u; j++) {
             if (ports[i] == ports[j]) {
                 error = "#329 Stage 2 four-way validator received duplicate dynamic ports";
                 return false;
@@ -18747,7 +18792,7 @@ static bool validate_trailing_slash_no_content_four_way(
             error = "#329 Stage 2 one semantic side lacked complete resource identity";
             return false;
         }
-        for (size_t j = i + 1u; j < 4u; j++) {
+        for (size_t j = fixture_position(i); j < 4u; j++) {
             if (observations[i].temp_path == observations[j].temp_path ||
                 observations[i].config_path == observations[j].config_path ||
                 observations[i].log_path == observations[j].log_path ||
@@ -18984,7 +19029,7 @@ static bool run_converter_trailing_slash_no_content_differential(
         }
     }
     for (size_t i = 0u; i < 4u; i++) {
-        for (size_t j = i + 1u; j < 4u; j++) {
+        for (size_t j = fixture_position(i); j < 4u; j++) {
             if (strcmp(temps[i].path, temps[j].path) == 0 ||
                 temps[i].nginx_config == temps[j].nginx_config ||
                 temps[i].source == temps[j].source || temps[i].nginx_log == temps[j].nginx_log ||
@@ -19315,7 +19360,7 @@ static bool capture_generated_max_boundary_side(u16 frontend_port,
     const auto same_source = [&](rut::Str value, rut::Span span) {
         return value.ptr != nullptr && span.end >= span.start &&
                span.end - span.start == value.len.value() &&
-               reinterpret_cast<uintptr_t>(value.ptr) - span.start == source_base;
+               span_matches_source(value.ptr, span.start, source_base);
     };
     const rut::Str expected_path{key.data(), static_cast<u32>(key.size())};
     if (root_location == std::string::npos || root_path == std::string::npos ||
@@ -19663,7 +19708,7 @@ static bool validate_max_boundary_four_way(const MaxBoundaryNoContentObservation
             error = "#330 Stage 4 four-way validator received a zero dynamic port";
             return false;
         }
-        for (size_t j = i + 1u; j < 8u; j++) {
+        for (size_t j = fixture_position(i); j < 8u; j++) {
             if (ports[i] == ports[j]) {
                 error = "#330 Stage 4 four-way validator received duplicate dynamic ports";
                 return false;
@@ -19896,7 +19941,7 @@ static bool run_converter_max_boundary_no_content_differential(const std::string
         }
     }
     for (size_t i = 0u; i < 4u; i++) {
-        for (size_t j = i + 1u; j < 4u; j++) {
+        for (size_t j = fixture_position(i); j < 4u; j++) {
             if (strcmp(temps[i].path, temps[j].path) == 0 ||
                 temps[i].nginx_config == temps[j].nginx_config ||
                 temps[i].source == temps[j].source || temps[i].nginx_log == temps[j].nginx_log ||
@@ -20335,7 +20380,7 @@ static bool run_pinned_exact_local_body_multiple_space_oracle(
             }
         }
         for (size_t i = 0; ports_unique && i < 8; i++) {
-            for (size_t j = i + 1u; j < 8; j++) {
+            for (size_t j = fixture_position(i); j < 8; j++) {
                 if (ports[i] == ports[j]) {
                     ports_unique = false;
                     break;
@@ -20363,7 +20408,7 @@ static bool run_pinned_exact_local_body_multiple_space_oracle(
         }
     }
     for (size_t i = 0; i < 4; i++) {
-        for (size_t j = i + 1u; j < 4; j++) {
+        for (size_t j = fixture_position(i); j < 4; j++) {
             if (strcmp(temps[i]->path, temps[j]->path) == 0 ||
                 temps[i]->nginx_config == temps[j]->nginx_config ||
                 temps[i]->nginx_log == temps[j]->nginx_log) {
@@ -20378,7 +20423,7 @@ static bool run_pinned_exact_local_body_multiple_space_oracle(
                                       container_prefix + "-separated-exact-first",
                                       container_prefix + "-separated-root-first"};
     for (size_t i = 0; i < 4; i++) {
-        for (size_t j = i + 1u; j < 4; j++) {
+        for (size_t j = fixture_position(i); j < 4; j++) {
             if (containers[i] == containers[j]) {
                 error = "#322 body/order container names were not independent";
                 return false;
@@ -20452,7 +20497,7 @@ static bool run_pinned_exact_local_body_multiple_space_oracle(
             error = "#322 body/order side did not retain its response buffer";
             return false;
         }
-        for (size_t j = i + 1u; j < 4; j++) {
+        for (size_t j = fixture_position(i); j < 4; j++) {
             const auto& right = *sides[j].observation;
             if (left.temp_path == right.temp_path || left.config_path == right.config_path ||
                 left.log_path == right.log_path || left.container_name == right.container_name ||
@@ -20784,11 +20829,14 @@ static bool run_bodyful_normalized_generated_self_checks(std::string& error) {
         std::string detail;
         return !parse_bodyful_normalized_rut_access_log(value, observation, request_sizes, detail);
     };
-    const size_t first = access.find('\n');
-    const size_t second = access.find('\n', first + 1u);
-    std::string reordered = access;
-    reordered.replace(
-        0u, second + 1u, access.substr(first + 1u, second - first) + access.substr(0u, first + 1u));
+    std::string reordered;
+    size_t first_end = 0;
+    size_t truncated_size = access.size();
+    if (!swap_first_log_records(access, reordered, first_end) ||
+        !rut::try_subtract_from(&truncated_size, 1u)) {
+        error = "generated access self-check fixture lacks two complete records";
+        return false;
+    }
     const size_t combined_marker = access.find(" GET /a//b?x=1 ");
     if (combined_marker == std::string::npos) {
         error = "#337 generated access self-check fixture lacked the combined observation";
@@ -20800,17 +20848,24 @@ static bool run_bodyful_normalized_generated_self_checks(std::string& error) {
         error = "#337 generated access self-check fixture lacked a complete combined record";
         return false;
     }
-    const size_t combined_record_begin =
-        combined_begin == std::string::npos ? 0u : combined_begin + 1u;
-    const std::string combined_record =
-        access.substr(combined_record_begin, combined_end + 1u - combined_record_begin);
+    size_t combined_record_begin = 0;
+    size_t combined_record_end = 0;
+    size_t combined_length = 0;
+    if ((combined_begin != std::string::npos &&
+         rut::add_overflow(combined_begin, 1u, &combined_record_begin)) ||
+        rut::add_overflow(combined_end, 1u, &combined_record_end) ||
+        rut::sub_overflow(combined_record_end, combined_record_begin, &combined_length)) {
+        error = "#337 generated access self-check fixture has an invalid combined record span";
+        return false;
+    }
+    const std::string combined_record = access.substr(combined_record_begin, combined_length);
     std::string missing_combined = access;
     missing_combined.erase(combined_record_begin, combined_record.size());
     std::string duplicate_combined = access;
-    duplicate_combined.insert(combined_end + 1u, combined_record);
+    duplicate_combined.insert(combined_record_end, combined_record);
     if (!parse_bodyful_normalized_rut_access_log(access, observation, request_sizes, error) ||
-        !rejects_access(access.substr(0u, access.size() - 1u)) ||
-        !rejects_access(access + access.substr(0u, first + 1u)) || !rejects_access(reordered) ||
+        !rejects_access(access.substr(0u, truncated_size)) ||
+        !rejects_access(access + access.substr(0u, first_end)) || !rejects_access(reordered) ||
         !rejects_access(missing_combined) || !rejects_access(duplicate_combined) ||
         !rejects_access(replace_once(access, " /a//b ", " /a/b ")) ||
         !rejects_access(replace_once(access, " /a//b?x=1 ", " /a//b ")) ||
@@ -20977,7 +21032,7 @@ static bool capture_generated_bodyful_normalized_exact_side(
     const auto same_source = [&](rut::Str value, rut::Span span) {
         return value.ptr != nullptr && span.end >= span.start &&
                span.end - span.start == value.len.value() &&
-               reinterpret_cast<uintptr_t>(value.ptr) - span.start == source_base;
+               span_matches_source(value.ptr, span.start, source_base);
     };
     if (root_location == std::string::npos || root_path == std::string::npos ||
         exact_location == std::string::npos || exact_path == std::string::npos ||
@@ -21369,7 +21424,7 @@ static bool validate_bodyful_normalized_four_way(
             error = "#331 Stage 3 four-way validator received a zero port";
             return false;
         }
-        for (size_t j = i + 1u; j < 8u; j++) {
+        for (size_t j = fixture_position(i); j < 8u; j++) {
             if (ports[i] == ports[j]) {
                 error = "#331 Stage 3 four-way validator received duplicate ports";
                 return false;
@@ -21618,7 +21673,7 @@ static bool run_converter_bodyful_normalized_exact_differential(const std::strin
         }
     }
     for (size_t i = 0u; i < 4u; i++) {
-        for (size_t j = i + 1u; j < 4u; j++) {
+        for (size_t j = fixture_position(i); j < 4u; j++) {
             if (strcmp(temps[i].path, temps[j].path) == 0 ||
                 temps[i].nginx_config == temps[j].nginx_config ||
                 temps[i].source == temps[j].source || temps[i].nginx_log == temps[j].nginx_log ||
@@ -22384,7 +22439,7 @@ static bool run_converter_exact_local_body_multiple_space_differential(
         }
     }
     for (size_t i = 0; i < 8; i++) {
-        for (size_t j = i + 1u; j < 8; j++) {
+        for (size_t j = fixture_position(i); j < 8; j++) {
             if (strcmp(temps[i].path, temps[j].path) == 0 || temps[i].source == temps[j].source ||
                 temps[i].nginx_config == temps[j].nginx_config ||
                 temps[i].nginx_log == temps[j].nginx_log || temps[i].rut_log == temps[j].rut_log ||
@@ -22500,7 +22555,7 @@ static bool run_converter_exact_local_body_multiple_space_differential(
             error = "#322 one of eight sides lacked wire/zero-upstream/single-access evidence";
             return false;
         }
-        for (size_t j = i + 1u; j < 8; j++) {
+        for (size_t j = fixture_position(i); j < 8; j++) {
             if (value.temp_path == observations[j].temp_path ||
                 value.config_path == observations[j].config_path ||
                 value.log_path == observations[j].log_path ||
@@ -24079,7 +24134,7 @@ static bool validate_wildcard_service_no_uri_four_way(
         resources[side][5] = &observations[side].access_scope;
     }
     for (size_t i = 0u; i < std::size(ports); i++)
-        for (size_t j = i + 1u; j < std::size(ports); j++)
+        for (size_t j = fixture_position(i); j < std::size(ports); j++)
             if (ports[i] == 0u || ports[i] == ports[j]) {
                 error = "#357 four-way observations did not retain eight unique ports";
                 return false;
@@ -24325,7 +24380,7 @@ static bool run_wildcard_service_no_uri_four_way_self_checks(std::string& error)
         [&](std::string value, const std::string& from, const std::string& to, const char* label) {
             const size_t offset = from.empty() ? std::string::npos : value.find(from);
             if (from.empty() || from == to || offset == std::string::npos ||
-                value.find(from, offset + from.size()) != std::string::npos) {
+                has_later_fixture_match(value, from, offset)) {
                 error = std::string("#357 self-check mutation was not unique/non-no-op: ") + label;
                 return std::string{};
             }
@@ -25567,7 +25622,7 @@ static bool capture_max_proxy_prefix_side(
         const auto same_source = [&](rut::Str value, rut::Span span) {
             return value.ptr != nullptr && span.end >= span.start &&
                    span.end - span.start == value.len.value() &&
-                   reinterpret_cast<uintptr_t>(value.ptr) - span.start == source_base;
+                   span_matches_source(value.ptr, span.start, source_base);
         };
         if (location_offset == std::string::npos || path_offset == std::string::npos ||
             proxy_offset == std::string::npos ||
@@ -25992,7 +26047,7 @@ static bool validate_max_proxy_prefix_pair(
             error = "#335 pair validator received a zero port";
             return false;
         }
-        for (size_t j = i + 1u; j < 4u; j++) {
+        for (size_t j = fixture_position(i); j < 4u; j++) {
             if (ports[i] == ports[j]) {
                 error = "#335 pair validator received duplicate ports";
                 return false;
@@ -26230,7 +26285,7 @@ static bool run_max_proxy_prefix_self_checks(std::string& error) {
             const std::string original = value;
             const size_t offset = from.empty() ? std::string::npos : value.find(from);
             if (from.empty() || from == to || offset == std::string::npos ||
-                value.find(from, offset + from.size()) != std::string::npos)
+                has_later_fixture_match(value, from, offset))
                 return std::string{};
             value.replace(offset, from.size(), to);
             if (value.empty() || value == original) return std::string{};
@@ -26429,7 +26484,7 @@ static bool run_converter_max_proxy_prefix_differential(
         }
     }
     for (size_t i = 0u; i < 4u; i++) {
-        for (size_t j = i + 1u; j < 4u; j++) {
+        for (size_t j = fixture_position(i); j < 4u; j++) {
             if (ports[i] == ports[j]) {
                 error = std::string(profile.issue) + " reserved duplicate ports";
                 return false;
@@ -26786,7 +26841,7 @@ static bool capture_max_proxy_replacement_side(u16 frontend_port,
         const auto same_source = [&](rut::Str value, rut::Span span) {
             return value.ptr != nullptr && span.end >= span.start &&
                    span.end - span.start == value.len.value() &&
-                   reinterpret_cast<uintptr_t>(value.ptr) - span.start == source_base;
+                   span_matches_source(value.ptr, span.start, source_base);
         };
         if (location_offset == std::string::npos || path_offset == std::string::npos ||
             proxy_offset == std::string::npos || uri_offset == std::string::npos ||
@@ -27070,7 +27125,7 @@ static bool validate_max_proxy_replacement_pair(
             error = "#336 pair validator received a zero port";
             return false;
         }
-        for (size_t j = i + 1u; j < 4u; j++) {
+        for (size_t j = fixture_position(i); j < 4u; j++) {
             if (ports[i] == ports[j]) {
                 error = "#336 pair validator received duplicate ports";
                 return false;
@@ -27507,7 +27562,7 @@ static bool run_converter_max_proxy_replacement_differential(const std::string& 
         }
     }
     for (size_t i = 0u; i < 4u; i++) {
-        for (size_t j = i + 1u; j < 4u; j++) {
+        for (size_t j = fixture_position(i); j < 4u; j++) {
             if (ports[i] == ports[j]) {
                 error = "#336 reserved duplicate ports";
                 return false;
@@ -36421,7 +36476,7 @@ static bool validate_static_query_proxy_pair(
             error = std::string(profile.issue) + " nginx-only oracle pair received a zero port";
             return false;
         }
-        for (size_t j = i + 1u; j < 4u; j++) {
+        for (size_t j = fixture_position(i); j < 4u; j++) {
             if (ports[i] == ports[j]) {
                 error =
                     std::string(profile.issue) + " nginx-only oracle sides shared a reserved port";
@@ -38073,7 +38128,7 @@ static bool run_pinned_static_query_proxy_oracle(
         return false;
     }
     for (size_t i = 0u; i < 4u; i++) {
-        for (size_t j = i + 1u; j < 4u; j++) {
+        for (size_t j = fixture_position(i); j < 4u; j++) {
             if (ports[i] == ports[j]) {
                 error =
                     std::string(profile.issue) + " nginx-only oracle bind-reserved duplicate ports";
@@ -38313,7 +38368,7 @@ static bool capture_generated_static_query_proxy_side(
         const auto same_source = [&](rut::Str value, rut::Span span) {
             return value.ptr != nullptr && span.end >= span.start &&
                    span.end - span.start == value.len.value() &&
-                   reinterpret_cast<uintptr_t>(value.ptr) - span.start == source_base;
+                   span_matches_source(value.ptr, span.start, source_base);
         };
         const std::string expected_listener_value = "127.0.0.1:" + std::to_string(frontend_port);
         const bool exact_listener_model =
@@ -38725,7 +38780,7 @@ static bool validate_static_query_proxy_four_way(
             error = std::string(profile.issue) + " four-side validator received a zero port";
             return false;
         }
-        for (size_t j = i + 1u; j < 8u; j++) {
+        for (size_t j = fixture_position(i); j < 8u; j++) {
             if (ports[i] == ports[j]) {
                 error = std::string(profile.issue) +
                         " nginx/generated sides shared a frontend/backend port";
@@ -39324,7 +39379,7 @@ static bool run_empty_query_proxy_differential_self_checks(std::string& error) {
             std::string changed[2] = {sources[0], sources[1]};
             const size_t offset = changed[side].find(from);
             if (offset == std::string::npos ||
-                changed[side].find(from, offset + from.size()) != std::string::npos || from == to) {
+                has_later_fixture_match(changed[side], from, offset) || from == to) {
                 error = std::string("#360 source mutation precondition failed: ") + name;
                 return false;
             }
@@ -39415,7 +39470,7 @@ static bool run_empty_query_proxy_differential_self_checks(std::string& error) {
         [&](const std::string& from, const std::string& to, const char* name) {
             const size_t offset = records[0].find(from);
             if (from.empty() || from == to || offset == std::string::npos ||
-                records[0].find(from, offset + from.size()) != std::string::npos) {
+                has_later_fixture_match(records[0], from, offset)) {
                 error = std::string("#360 generated access mutation precondition failed: ") + name;
                 return false;
             }
@@ -39525,7 +39580,7 @@ static bool run_root_empty_query_proxy_differential_self_checks(std::string& err
             std::string candidate = sources[0];
             const size_t offset = candidate.find(from);
             if (from.empty() || from == to || offset == std::string::npos ||
-                candidate.find(from, offset + from.size()) != std::string::npos) {
+                has_later_fixture_match(candidate, from, offset)) {
                 error = std::string("#372 source mutation precondition failed: ") + name;
                 return false;
             }
@@ -39693,7 +39748,7 @@ static bool run_converter_static_query_proxy_uri_differential(
         }
     }
     for (size_t i = 0u; i < 4u; i++) {
-        for (size_t j = i + 1u; j < 4u; j++) {
+        for (size_t j = fixture_position(i); j < 4u; j++) {
             if (generated_ports[i] == generated_ports[j]) {
                 error =
                     std::string(profile.issue) + " generated sides bind-reserved duplicate ports";
@@ -40066,7 +40121,7 @@ static bool validate_wildcard_listen_pair(const WildcardListenOracleObservation 
                          observations[1].frontend_port,
                          observations[1].backend_port};
     for (size_t i = 0u; i < 4u; i++) {
-        for (size_t j = i + 1u; j < 4u; j++) {
+        for (size_t j = fixture_position(i); j < 4u; j++) {
             if (ports[i] == ports[j]) {
                 error = std::string(issue) + " declaration orders shared a frontend/backend port";
                 return false;
@@ -40679,7 +40734,7 @@ static bool validate_exact_loopback_listen_pair(
                          observations[1].frontend_port,
                          observations[1].backend_port};
     for (size_t i = 0u; i < 4u; i++) {
-        for (size_t j = i + 1u; j < 4u; j++) {
+        for (size_t j = fixture_position(i); j < 4u; j++) {
             if (ports[i] == ports[j]) {
                 error = "#344 pair shared one of its four unique port numbers";
                 return false;
@@ -41231,7 +41286,7 @@ static bool run_pinned_wildcard_listen_oracle(
         }
     }
     for (size_t i = 0u; i < 4u; i++) {
-        for (size_t j = i + 1u; j < 4u; j++) {
+        for (size_t j = fixture_position(i); j < 4u; j++) {
             if (ports[i] == ports[j]) {
                 error = std::string(profile.issue) + " bind-reserved duplicate ports";
                 return false;
@@ -41341,7 +41396,7 @@ static bool run_pinned_exact_loopback_listen_oracle(
         return false;
     }
     for (size_t i = 0u; i < 4u; i++) {
-        for (size_t j = i + 1u; j < 4u; j++) {
+        for (size_t j = fixture_position(i); j < 4u; j++) {
             if (ports[i] == ports[j]) {
                 error = "#344 six held sockets did not yield four unique port numbers";
                 return false;
@@ -41802,7 +41857,7 @@ static bool validate_exact_loopback_return204_pair(
                          observations[1].frontend_port,
                          observations[1].backend_port};
     for (size_t i = 0u; i < std::size(ports); i++) {
-        for (size_t j = i + 1u; j < std::size(ports); j++) {
+        for (size_t j = fixture_position(i); j < std::size(ports); j++) {
             if (ports[i] == ports[j]) {
                 error = "#348 pair shared one of its four unique port numbers";
                 return false;
@@ -41847,7 +41902,7 @@ static bool run_exact_loopback_return204_oracle_self_checks(std::string& error) 
             const std::string before = value;
             const size_t offset = from.empty() ? std::string::npos : value.find(from);
             if (from.empty() || from == to || offset == std::string::npos ||
-                value.find(from, offset + from.size()) != std::string::npos) {
+                has_later_fixture_match(value, from, offset)) {
                 error = std::string("#348 self-check mutation was not unique/nonempty: ") + label;
                 return std::string{};
             }
@@ -42401,7 +42456,7 @@ static bool run_pinned_exact_loopback_action_oracle(
         return false;
     }
     for (size_t i = 0u; i < std::size(ports); i++) {
-        for (size_t j = i + 1u; j < std::size(ports); j++) {
+        for (size_t j = fixture_position(i); j < std::size(ports); j++) {
             if (ports[i] == ports[j]) {
                 error = std::string(profile.issue) +
                         " six held sockets did not yield four unique ports";
@@ -42604,7 +42659,7 @@ static bool validate_exact_loopback_bodyful_pair(
                          observations[1].frontend_port,
                          observations[1].backend_port};
     for (size_t i = 0u; i < std::size(ports); i++) {
-        for (size_t j = i + 1u; j < std::size(ports); j++) {
+        for (size_t j = fixture_position(i); j < std::size(ports); j++) {
             if (ports[i] == ports[j]) {
                 error = "#349 pair shared one of its four unique ports";
                 return false;
@@ -42649,7 +42704,7 @@ static bool run_exact_loopback_bodyful_oracle_self_checks(std::string& error) {
             const std::string before = value;
             const size_t offset = from.empty() ? std::string::npos : value.find(from);
             if (from.empty() || from == to || offset == std::string::npos ||
-                value.find(from, offset + from.size()) != std::string::npos) {
+                has_later_fixture_match(value, from, offset)) {
                 error = std::string("#349 mutation was not unique/nonempty: ") + label;
                 return std::string{};
             }
@@ -43338,7 +43393,7 @@ static bool validate_exact_loopback_fixed_redirect_pair(
                          observations[1].frontend_port,
                          observations[1].backend_port};
     for (size_t i = 0u; i < std::size(ports); i++) {
-        for (size_t j = i + 1u; j < std::size(ports); j++) {
+        for (size_t j = fixture_position(i); j < std::size(ports); j++) {
             if (ports[i] == ports[j]) {
                 error = "#350 sides shared one of the four reserved port numbers";
                 return false;
@@ -43387,7 +43442,7 @@ static bool run_exact_loopback_fixed_redirect_oracle_self_checks(std::string& er
         [&](std::string value, const std::string& from, const std::string& to, const char* label) {
             const size_t offset = from.empty() ? std::string::npos : value.find(from);
             if (from.empty() || from == to || offset == std::string::npos ||
-                value.find(from, offset + from.size()) != std::string::npos) {
+                has_later_fixture_match(value, from, offset)) {
                 error = std::string("#350 self-check mutation was not unique/non-no-op: ") + label;
                 return std::string{};
             }
@@ -44035,7 +44090,7 @@ static bool run_pinned_exact_loopback_fixed_redirect_oracle(
         return false;
     }
     for (size_t i = 0u; i < std::size(ports); i++) {
-        for (size_t j = i + 1u; j < std::size(ports); j++) {
+        for (size_t j = fixture_position(i); j < std::size(ports); j++) {
             if (ports[i] == ports[j]) {
                 error = "#350 six held sockets did not yield four unique ports";
                 return false;
@@ -44455,7 +44510,7 @@ static bool validate_exact_loopback_fixed_redirect_four_way(
         ports[i * 2u + 1u] = observations[i].backend_port;
     }
     for (size_t i = 0u; i < std::size(ports); i++) {
-        for (size_t j = i + 1u; j < std::size(ports); j++) {
+        for (size_t j = fixture_position(i); j < std::size(ports); j++) {
             if (ports[i] == 0u || ports[i] == ports[j]) {
                 error = "#350 four-way sides did not retain eight unique ports";
                 return false;
@@ -45093,7 +45148,7 @@ static bool run_exact_loopback_fixed_redirect_four_way_self_checks(std::string& 
         [&](std::string value, const std::string& from, const std::string& to, const char* label) {
             const size_t offset = from.empty() ? std::string::npos : value.find(from);
             if (from.empty() || from == to || offset == std::string::npos ||
-                value.find(from, offset + from.size()) != std::string::npos) {
+                has_later_fixture_match(value, from, offset)) {
                 error = std::string("#350 four-way mutation was not unique/non-no-op: ") + label;
                 return std::string{};
             }
@@ -45940,7 +45995,7 @@ static bool validate_exact_loopback_prefix_root_pair(
             error = std::string(profile.issue) + " pair retained a zero port";
             return false;
         }
-        for (size_t j = i + 1u; j < std::size(ports); j++) {
+        for (size_t j = fixture_position(i); j < std::size(ports); j++) {
             if (ports[i] == ports[j]) {
                 error = std::string(profile.issue) +
                         " declaration-order sides shared one of four reserved ports";
@@ -45978,7 +46033,7 @@ static bool run_exact_loopback_prefix_root_self_checks(std::string& error) {
         [&](std::string value, const std::string& from, const std::string& to, const char* label) {
             const size_t offset = from.empty() ? std::string::npos : value.find(from);
             if (from.empty() || from == to || offset == std::string::npos ||
-                value.find(from, offset + from.size()) != std::string::npos) {
+                has_later_fixture_match(value, from, offset)) {
                 error = std::string("#353 mutation was not unique/non-no-op: ") + label;
                 return std::string{};
             }
@@ -46298,7 +46353,7 @@ static bool run_exact_loopback_api_v1_self_checks(std::string& error) {
         [&](std::string value, const std::string& from, const std::string& to, const char* label) {
             const size_t offset = from.empty() ? std::string::npos : value.find(from);
             if (from.empty() || from == to || offset == std::string::npos ||
-                value.find(from, offset + from.size()) != std::string::npos) {
+                has_later_fixture_match(value, from, offset)) {
                 error = std::string("#354 mutation was not unique/non-no-op: ") + label;
                 return std::string{};
             }
@@ -46657,7 +46712,7 @@ static bool run_exact_loopback_api_no_uri_self_checks(std::string& error) {
         [&](std::string value, const std::string& from, const std::string& to, const char* label) {
             const size_t offset = from.empty() ? std::string::npos : value.find(from);
             if (from.empty() || from == to || offset == std::string::npos ||
-                value.find(from, offset + from.size()) != std::string::npos) {
+                has_later_fixture_match(value, from, offset)) {
                 error = std::string("#355 mutation was not unique/non-no-op: ") + label;
                 return std::string{};
             }
@@ -46962,7 +47017,7 @@ static bool run_exact_loopback_service_no_uri_self_checks(std::string& error) {
         [&](std::string value, const std::string& from, const std::string& to, const char* label) {
             const size_t offset = from.empty() ? std::string::npos : value.find(from);
             if (from.empty() || from == to || offset == std::string::npos ||
-                value.find(from, offset + from.size()) != std::string::npos) {
+                has_later_fixture_match(value, from, offset)) {
                 error = std::string("#356 mutation was not unique/non-no-op: ") + label;
                 return std::string{};
             }
@@ -47532,7 +47587,7 @@ static bool run_pinned_exact_loopback_prefix_root_oracle(
         return false;
     }
     for (size_t i = 0u; i < std::size(ports); i++) {
-        for (size_t j = i + 1u; j < std::size(ports); j++) {
+        for (size_t j = fixture_position(i); j < std::size(ports); j++) {
             if (ports[i] == ports[j]) {
                 error = std::string(profile.issue) +
                         " six held sockets did not yield four unique port numbers";
@@ -47988,7 +48043,7 @@ static bool validate_exact_loopback_prefix_root_four_way(
         ports[i * 2u + 1u] = observations[i].backend_port;
     }
     for (size_t i = 0u; i < std::size(ports); i++) {
-        for (size_t j = i + 1u; j < std::size(ports); j++) {
+        for (size_t j = fixture_position(i); j < std::size(ports); j++) {
             if (ports[i] == 0u || ports[i] == ports[j]) {
                 error = std::string(profile.issue) +
                         " four-way observations did not retain eight unique ports";
@@ -48853,8 +48908,7 @@ static bool run_exact_loopback_prefix_root_four_way_self_checks(
                 return std::string{};
             }
             const size_t offset = value.find(from);
-            if (offset == std::string::npos ||
-                value.find(from, offset + from.size()) != std::string::npos) {
+            if (offset == std::string::npos || has_later_fixture_match(value, from, offset)) {
                 error = std::string(profile.issue) +
                         " self-check mutation target was not unique: " + label;
                 return std::string{};
@@ -49671,7 +49725,7 @@ static bool run_converter_exact_max_proxy_prefix_differential(
         return false;
     }
     for (size_t i = 0u; i < std::size(ports); i++) {
-        for (size_t j = i + 1u; j < std::size(ports); j++) {
+        for (size_t j = fixture_position(i); j < std::size(ports); j++) {
             if (ports[i] == ports[j]) {
                 error = std::string(profile.issue) +
                         " P63 reservations did not yield four unique port numbers";
@@ -50296,7 +50350,7 @@ static bool capture_generated_exact_loopback_action_side(
         const auto same_source = [&](rut::Str value, rut::Span span) {
             return value.ptr != nullptr && span.end >= span.start &&
                    span.end - span.start == value.len.value() &&
-                   reinterpret_cast<uintptr_t>(value.ptr) - span.start == source_base;
+                   span_matches_source(value.ptr, span.start, source_base);
         };
         bool action_model_ok = false;
         if (exact_offset != std::string::npos && exact_close != std::string::npos &&
@@ -51298,7 +51352,7 @@ static bool capture_generated_wildcard_listen_side(
         const auto same_source = [&](rut::Str value, rut::Span span) {
             return value.ptr != nullptr && span.end >= span.start &&
                    span.end - span.start == value.len.value() &&
-                   reinterpret_cast<uintptr_t>(value.ptr) - span.start == source_base;
+                   span_matches_source(value.ptr, span.start, source_base);
         };
         const rut::ListenerAddress expected_listener_address =
             profile.exact_loopback_address ? rut::ListenerAddress::IPv4Exact
@@ -51682,7 +51736,7 @@ static bool validate_wildcard_listen_four_way(
             error = std::string(profile.issue) + " four-side validator received a zero endpoint";
             return false;
         }
-        for (size_t j = i + 1u; j < 8u; j++) {
+        for (size_t j = fixture_position(i); j < 8u; j++) {
             if (ports[i] == ports[j]) {
                 error = std::string(profile.issue) +
                         " nginx/generated sides shared a frontend/backend port";
@@ -52013,7 +52067,7 @@ static bool run_wildcard_listen_differential_self_checks(
             error = "#342 shared-port mutation introduced an unintended zero port";
             return false;
         }
-        for (size_t j = i + 1u; j < 8u; j++) {
+        for (size_t j = fixture_position(i); j < 8u; j++) {
             if (shared_ports[i] != shared_ports[j]) continue;
             duplicate_port_pairs++;
             if (i != 0u || j != 6u) {
@@ -52354,7 +52408,7 @@ static bool run_converter_wildcard_listen_differential(
         }
     }
     for (size_t i = 0u; i < 4u; i++) {
-        for (size_t j = i + 1u; j < 4u; j++) {
+        for (size_t j = fixture_position(i); j < 4u; j++) {
             if (generated_ports[i] == generated_ports[j]) {
                 error = std::string(profile.issue) + " generated sides reserved duplicate ports";
                 return false;
@@ -52452,7 +52506,7 @@ static bool validate_exact_loopback_return204_four_way(
             error = "#348 four-side endpoint was zero";
             return false;
         }
-        for (size_t j = i + 1u; j < std::size(ports); j++) {
+        for (size_t j = fixture_position(i); j < std::size(ports); j++) {
             if (ports[i] == ports[j]) {
                 error = "#348 nginx/generated sides shared a frontend/backend port";
                 return false;
@@ -52556,7 +52610,7 @@ static bool validate_exact_loopback_bodyful_four_way(
             error = "#349 four-side endpoint was zero";
             return false;
         }
-        for (size_t j = i + 1u; j < std::size(ports); j++) {
+        for (size_t j = fixture_position(i); j < std::size(ports); j++) {
             if (ports[i] == ports[j]) {
                 error = "#349 nginx/generated sides shared a frontend/backend port";
                 return false;
@@ -52760,7 +52814,7 @@ static bool run_exact_loopback_return204_four_way_self_checks(std::string& error
             const std::string before = record;
             const size_t offset = record.find(from);
             if (from.empty() || from == to || offset == std::string::npos ||
-                record.find(from, offset + from.size()) != std::string::npos) {
+                has_later_fixture_match(record, from, offset)) {
                 error = std::string("#348 access mutation was not unique: ") + label;
                 return false;
             }
@@ -52823,7 +52877,7 @@ static bool run_exact_loopback_return204_four_way_self_checks(std::string& error
         [&](std::string candidate, const std::string& from, const std::string& to) {
             const size_t offset = candidate.find(from);
             if (offset == std::string::npos || from == to ||
-                candidate.find(from, offset + from.size()) != std::string::npos)
+                has_later_fixture_match(candidate, from, offset))
                 return std::string{};
             candidate.replace(offset, from.size(), to);
             if (candidate == sources[0]) return std::string{};
@@ -52991,7 +53045,7 @@ static bool run_exact_loopback_bodyful_four_way_self_checks(std::string& error) 
                                     const char* label) {
         const size_t offset = from.empty() ? std::string::npos : candidate.find(from);
         if (from.empty() || from == to || offset == std::string::npos ||
-            candidate.find(from, offset + from.size()) != std::string::npos) {
+            has_later_fixture_match(candidate, from, offset)) {
             error = std::string("#349 mutation target was not unique: ") + label;
             return std::string{};
         }
@@ -60374,7 +60428,7 @@ static bool validate_proxy_hide_header_final(const ProxyHideHeaderFinalDifferent
             error = "#373 final differential endpoint was not a four-digit port";
             return false;
         }
-        for (size_t j = i + 1u; j < 8u; j++) {
+        for (size_t j = fixture_position(i); j < 8u; j++) {
             if (value.ports[i] == value.ports[j]) {
                 error = "#373 final differential reused one of eight held endpoints";
                 return false;
@@ -66540,9 +66594,7 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_st
     }
     const u64 first_elapsed[2] = {first_downstream_ns[0] - origin_sent_ns[0],
                                   first_downstream_ns[1] - origin_sent_ns[1]};
-    const u64 first_delta = first_elapsed[0] > first_elapsed[1]
-                                ? first_elapsed[0] - first_elapsed[1]
-                                : first_elapsed[1] - first_elapsed[0];
+    const u64 first_delta = elapsed_distance(first_elapsed[0], first_elapsed[1]);
     if (first_delta > 350'000'000ull) {
         error = diagnostic + " W1-relative first-byte timings differed by over 350ms: " +
                 std::to_string(first_elapsed[0]) + "/" + std::to_string(first_elapsed[1]) + "ns";
@@ -74772,9 +74824,7 @@ static bool run_converter_default_buffering_304_content_length_metadata_differen
             return false;
         }
     }
-    const u64 first_delta = first_elapsed[0] > first_elapsed[1]
-                                ? first_elapsed[0] - first_elapsed[1]
-                                : first_elapsed[1] - first_elapsed[0];
+    const u64 first_delta = elapsed_distance(first_elapsed[0], first_elapsed[1]);
     if (first_delta > 350'000'000ull) {
         error = std::string(kDiagnostic) +
                 " request-relative first-byte timings differed by over 350ms: " +
@@ -75364,9 +75414,7 @@ static bool run_converter_default_buffering_206_range_completion_differential(
             return false;
         }
     }
-    const u64 first_delta = first_elapsed[0] > first_elapsed[1]
-                                ? first_elapsed[0] - first_elapsed[1]
-                                : first_elapsed[1] - first_elapsed[0];
+    const u64 first_delta = elapsed_distance(first_elapsed[0], first_elapsed[1]);
     if (first_delta > 350'000'000ull) {
         error = std::string(kDiagnostic) +
                 " request-relative first-byte timings differed by over 350ms: " +
@@ -76150,9 +76198,7 @@ static bool run_converter_default_buffering_206_range_delayed_completion_differe
             return false;
         }
     }
-    const u64 first_delta = first_elapsed[0] > first_elapsed[1]
-                                ? first_elapsed[0] - first_elapsed[1]
-                                : first_elapsed[1] - first_elapsed[0];
+    const u64 first_delta = elapsed_distance(first_elapsed[0], first_elapsed[1]);
     if (first_delta > 350'000'000ull) {
         error = std::string(kDiagnostic) +
                 " W2-relative first-byte timings differed by over 350ms: " +
@@ -77030,9 +77076,7 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
             return false;
         }
     }
-    const u64 first_delta = first_elapsed[0] > first_elapsed[1]
-                                ? first_elapsed[0] - first_elapsed[1]
-                                : first_elapsed[1] - first_elapsed[0];
+    const u64 first_delta = elapsed_distance(first_elapsed[0], first_elapsed[1]);
     if (first_delta > 350'000'000ull) {
         error = std::string(kDiagnostic) +
                 " W3-relative first-byte timings differed by over 350ms: " +
@@ -81085,9 +81129,7 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
                 return false;
             }
         }
-        const u64 first_delta = first_elapsed[0] > first_elapsed[1]
-                                    ? first_elapsed[0] - first_elapsed[1]
-                                    : first_elapsed[1] - first_elapsed[0];
+        const u64 first_delta = elapsed_distance(first_elapsed[0], first_elapsed[1]);
         if (first_delta > 350'000'000ull) {
             error =
                 "#271 third-body-progress differential W3-relative first-byte delta exceeded 350ms";
@@ -81332,9 +81374,7 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
             return false;
         }
     }
-    const u64 first_delta = first_elapsed[0] > first_elapsed[1]
-                                ? first_elapsed[0] - first_elapsed[1]
-                                : first_elapsed[1] - first_elapsed[0];
+    const u64 first_delta = elapsed_distance(first_elapsed[0], first_elapsed[1]);
     if (first_delta > 350'000'000ull) {
         error = "#271 three-publication differential W3-relative first-byte delta exceeded 350ms";
         return false;
@@ -81972,9 +82012,7 @@ static bool run_converter_default_buffering_second_body_progress_refresh_differe
             return false;
         }
     }
-    const u64 first_delta = first_elapsed[0] > first_elapsed[1]
-                                ? first_elapsed[0] - first_elapsed[1]
-                                : first_elapsed[1] - first_elapsed[0];
+    const u64 first_delta = elapsed_distance(first_elapsed[0], first_elapsed[1]);
     if (first_delta > 350'000'000ull) {
         error = "#271 second-body-progress W2-relative first-byte delta exceeded 350ms";
         return false;

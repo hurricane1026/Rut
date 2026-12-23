@@ -130,6 +130,13 @@ inline TestCase* g_head = nullptr;
 inline TestCase** g_tail = &g_head;
 inline thread_local TestCase* g_current_test_case = nullptr;
 
+template <typename Integer, typename Value>
+[[nodiscard]] inline Integer checked_test_integer(Value value) {
+    Integer result{};
+    if (safecpp::add_overflow(value, 0, &result)) test_arithmetic_failure();
+    return result;
+}
+
 template <typename Counter, typename Increment = int>
 inline void add_test_count(Counter& counter, Increment increment = 1) {
     if (!safecpp::try_add_to(&counter, increment)) test_arithmetic_failure();

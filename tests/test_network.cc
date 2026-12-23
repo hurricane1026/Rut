@@ -1,3 +1,4 @@
+#include "http2_test_frames.h"
 #include "posix.h"
 #include "receive_slice_fixture.h"
 #include "route_config_fixture.h"
@@ -849,21 +850,19 @@ static u64 h1_timer_then_redirect_handler(void*, jit::HandlerCtx* ctx, const u8*
 // frame is sufficient; malformed/truncated output returns 0 instead of making
 // a weaker length-only assertion pass.
 static u16 h2_staged_status(const u8* data, u32 len, u32 stream_id) {
-    u32 pos = 0;
+    test::Http2TestFrames frames(data, len);
     hpack::DynamicTable dyn;
     dyn.init(kDefaultHeaderTableSize);
-    while (pos + kFrameHeaderSize <= len) {
-        Http2FrameHeader frame;
-        if (parse_frame_header(data + pos, len - pos, &frame) != ParseStatus::Complete) return 0;
-        const i64 frame_total = kFrameHeaderSize + frame.length.value();
-        if (frame_total < kFrameHeaderSize || frame_total > len - pos) return 0;
+    Http2FrameHeader frame{};
+    const u8* payload = nullptr;
+    while (frames.next(frame, payload)) {
         if (frame.type == static_cast<u8>(Http2FrameType::Headers) &&
             frame.stream_id == stream_id) {
             hpack::Header headers[16];
             u8 scratch[1024];
             i64 count = 0;
             if (!hpack::decode_header_block(dyn,
-                                            data + pos + kFrameHeaderSize,
+                                            payload,
                                             frame.length.value(),
                                             scratch,
                                             sizeof(scratch),
@@ -873,17 +872,10 @@ static u16 h2_staged_status(const u8* data, u32 len, u32 stream_id) {
                 return 0;
             for (u32 i = 0; i < count; i++) {
                 if (!headers[i].name.eq({":status", 7})) continue;
-                if (headers[i].value.len.value() != 3) return 0;
-                u16 status = 0;
-                for (u32 j = 0; j < headers[i].value.len.value(); j++) {
-                    if (headers[i].value.ptr[j] < '0' || headers[i].value.ptr[j] > '9') return 0;
-                    status = static_cast<u16>(status * 10 + headers[i].value.ptr[j] - '0');
-                }
-                return status;
+                return test::http2_test_status(headers[i].value);
             }
             return 0;
         }
-        pos += frame_total;
     }
     return 0;
 }
@@ -10729,7 +10721,7 @@ u32 stage_tls_raw_send_target(
     conn.tls_out_inflight_fd = conn.fd;
     conn.tls_out_inflight_src = View::Borrowed::from(ciphertext, 0);
     conn.send_armed = true;
-    conn.pending_ops++;
+    test::add_test_count(conn.pending_ops, 1);
     conn.on_send = &tls_on_out_drain<IoUringEventLoop>;
     loop.backend.send_state[conn.id] = {View::Borrowed::from(ciphertext, 0),
                                         conn.fd,
@@ -14391,12 +14383,7 @@ TEST(iouring_send, pipelined_burst_sync_completion_accounts_once_and_serves_next
     CHECK_EQ(conn->local_body_cursor.data(), body_bytes.data());
     CHECK_EQ(conn->local_body_remaining, kBodyLen);
     u32 header_end = 0;
-    for (u32 i = 0; i + 4 <= conn->send_buf.len(); ++i) {
-        if (memcmp(conn->send_buf.data() + i, "\r\n\r\n", 4) == 0) {
-            header_end = i + 4;
-            break;
-        }
-    }
+    header_end = find_test_http_header_end(conn->send_buf.data(), conn->send_buf.len());
     REQUIRE_GT(header_end, 0u);
     CHECK_EQ(conn->send_buf.len(), header_end);
     CHECK_EQ(conn->local_response_size, header_end + kBodyLen);
@@ -15564,7 +15551,7 @@ TEST(tls_iouring, drain_completion_invokes_saved_send_continuation) {
     conn.tls_send_off = 5;  // fully encrypted — no parked remainder
     conn.tls_pending_on_send = &tls_pending_send_probe;
     conn.recv_armed = true;  // no real recv target needed for this storage-only fixture
-    conn.pending_ops++;
+    test::add_test_count(conn.pending_ops, 1);
     g_tls_pending_send_called = false;
     g_tls_pending_send_result = 0;
 
@@ -16273,7 +16260,7 @@ TEST(tls_iouring, live_raw_owner_consumes_zero_and_stale_tokens_without_accounti
         REQUIRE_NE(raw_generation, 0u);
         conn.recv_armed = true;
         conn.recv_paused_for_send = true;
-        conn.pending_ops++;
+        test::add_test_count(conn.pending_ops, 1);
         g_tls_pending_send_called = false;
 
         loop.dispatch(tls_send_event(conn.id, sizeof(kCiphertext), bad_generation));
@@ -16352,7 +16339,7 @@ TEST(tls_iouring, single_shot_full_prefix_keeps_appended_suffix_immutable) {
     conn.tls_engine.handshake_done = true;
     conn.tls_handshake_complete = true;
     conn.recv_armed = true;  // keep the storage-only fixture out of recv setup
-    conn.pending_ops++;
+    test::add_test_count(conn.pending_ops, 1);
     u32 logical_generation = 0;
     REQUIRE(conn.next_non_upstream_send_generation(logical_generation));
     conn.tls_send_owner_generation = logical_generation;
@@ -22455,8 +22442,7 @@ TEST(streaming, large_content_length) {
         "HTTP/1.1 200 OK\r\n"
         "Content-Length: 10000\r\n"
         "\r\n";
-    u32 hdr_len = 0;
-    while (resp_hdr[hdr_len]) hdr_len++;
+    const u32 hdr_len = test_cstr_length(resp_hdr);
 
     // Build initial upstream_recv_buf: headers + as much body as fits in 4KB.
     u32 initial_body = SmallLoop::kBufSize - hdr_len;
@@ -22529,8 +22515,7 @@ TEST(streaming, chunked_response) {
         "HTTP/1.1 200 OK\r\n"
         "Transfer-Encoding: chunked\r\n"
         "\r\n";
-    u32 hdr_len = 0;
-    while (resp_hdr[hdr_len]) hdr_len++;
+    const u32 hdr_len = test_cstr_length(resp_hdr);
 
     conn->upstream_recv_buf.reset();
     u8* dst = conn->upstream_recv_buf.write_ptr();
@@ -22589,8 +22574,7 @@ TEST(streaming, no_body_204) {
     const char* resp =
         "HTTP/1.1 204 No Content\r\n"
         "\r\n";
-    u32 resp_len = 0;
-    while (resp[resp_len]) resp_len++;
+    const u32 resp_len = test_cstr_length(resp);
 
     conn->upstream_recv_buf.reset();
     u8* dst = conn->upstream_recv_buf.write_ptr();
@@ -22620,8 +22604,7 @@ TEST(streaming, head_no_body) {
         "HTTP/1.1 200 OK\r\n"
         "Content-Length: 5000\r\n"
         "\r\n";
-    u32 resp_len = 0;
-    while (resp[resp_len]) resp_len++;
+    const u32 resp_len = test_cstr_length(resp);
 
     conn->upstream_recv_buf.reset();
     u8* dst = conn->upstream_recv_buf.write_ptr();
@@ -22667,8 +22650,7 @@ TEST(streaming, until_close) {
         "HTTP/1.1 200 OK\r\n"
         "Connection: close\r\n"
         "\r\n";
-    u32 hdr_len = 0;
-    while (resp_hdr[hdr_len]) hdr_len++;
+    const u32 hdr_len = test_cstr_length(resp_hdr);
 
     conn->upstream_recv_buf.reset();
     u8* dst = conn->upstream_recv_buf.write_ptr();
@@ -22726,8 +22708,7 @@ TEST(streaming, chunked_over_content_length) {
         "Content-Length: 999\r\n"
         "\r\n"
         "5\r\nhello\r\n0\r\n\r\n";
-    u32 resp_len = 0;
-    while (resp[resp_len]) resp_len++;
+    const u32 resp_len = test_cstr_length(resp);
 
     conn->upstream_recv_buf.reset();
     u8* dst = conn->upstream_recv_buf.write_ptr();
@@ -22760,17 +22741,11 @@ TEST(streaming, no_body_head_strips_trailing_bytes) {
         "Content-Length: 100\r\n"
         "\r\n"
         "GARBAGE";
-    u32 resp_len = 0;
-    while (resp[resp_len]) resp_len++;
+    const u32 resp_len = test_cstr_length(resp);
 
     // Compute header length (up to and including \r\n\r\n).
     u32 hdr_len = 0;
-    for (u32 i = 0; i + 3 < resp_len; i++) {
-        if (resp[i] == '\r' && resp[i + 1] == '\n' && resp[i + 2] == '\r' && resp[i + 3] == '\n') {
-            hdr_len = i + 4;
-            break;
-        }
-    }
+    hdr_len = find_test_http_header_end(resp, resp_len);
     REQUIRE(hdr_len > 0);
 
     conn->upstream_recv_buf.reset();
@@ -22807,17 +22782,11 @@ TEST(streaming, content_length_excess_bytes_trimmed) {
         "Content-Length: 5\r\n"
         "\r\n"
         "helloEXTRA";
-    u32 resp_len = 0;
-    while (resp[resp_len]) resp_len++;
+    const u32 resp_len = test_cstr_length(resp);
 
     // Compute header length.
     u32 hdr_len = 0;
-    for (u32 i = 0; i + 3 < resp_len; i++) {
-        if (resp[i] == '\r' && resp[i + 1] == '\n' && resp[i + 2] == '\r' && resp[i + 3] == '\n') {
-            hdr_len = i + 4;
-            break;
-        }
-    }
+    hdr_len = find_test_http_header_end(resp, resp_len);
     REQUIRE(hdr_len > 0);
 
     conn->upstream_recv_buf.reset();
@@ -23118,8 +23087,7 @@ TEST(streaming, request_body_chunked_surplus_advances_the_chunk_parser) {
         "Transfer-Encoding: chunked\r\n"
         "\r\n"
         "5\r\nhello\r\n";
-    u32 req_len = 0;
-    while (req[req_len]) req_len++;
+    const u32 req_len = test_cstr_length(req);
     conn->recv_buf.reset();
     REQUIRE(append_recv_bytes(*conn, reinterpret_cast<const u8*>(req), req_len));
     loop.backend.inject(make_ev(conn->id, IoEventType::Recv, static_cast<i32>(req_len)));
@@ -23184,8 +23152,7 @@ TEST(streaming, keep_alive_after_chunked_request_no_stale_state) {
         "Transfer-Encoding: chunked\r\n"
         "\r\n"
         "5\r\nhello\r\n0\r\n\r\n";
-    u32 req_len = 0;
-    while (req[req_len]) req_len++;
+    const u32 req_len = test_cstr_length(req);
 
     conn->recv_buf.reset();
     u8* dst = conn->recv_buf.write_ptr();
@@ -23245,8 +23212,7 @@ TEST(streaming, http10_until_close) {
     const char* resp =
         "HTTP/1.0 200 OK\r\n"
         "\r\n";
-    u32 resp_len = 0;
-    while (resp[resp_len]) resp_len++;
+    const u32 resp_len = test_cstr_length(resp);
 
     conn->upstream_recv_buf.reset();
     u8* dst = conn->upstream_recv_buf.write_ptr();
@@ -23303,8 +23269,7 @@ TEST(streaming, keepalive_no_cl_no_body) {
     const char* resp =
         "HTTP/1.1 200 OK\r\n"
         "\r\n";
-    u32 resp_len = 0;
-    while (resp[resp_len]) resp_len++;
+    const u32 resp_len = test_cstr_length(resp);
 
     conn->upstream_recv_buf.reset();
     u8* dst = conn->upstream_recv_buf.write_ptr();
@@ -23341,17 +23306,11 @@ TEST(streaming, request_cl_initial_send_capped) {
         "Content-Length: 5\r\n"
         "\r\n"
         "helloEXTRA";
-    u32 req_len = 0;
-    while (req[req_len]) req_len++;
+    const u32 req_len = test_cstr_length(req);
 
     // Compute header end offset.
     u32 hdr_end = 0;
-    for (u32 i = 0; i + 3 < req_len; i++) {
-        if (req[i] == '\r' && req[i + 1] == '\n' && req[i + 2] == '\r' && req[i + 3] == '\n') {
-            hdr_end = i + 4;
-            break;
-        }
-    }
+    hdr_end = find_test_http_header_end(req, req_len);
     REQUIRE(hdr_end > 0);
 
     conn->recv_buf.reset();
@@ -23403,17 +23362,11 @@ TEST(streaming, request_no_body_get_caps_at_headers) {
         "Host: x\r\n"
         "\r\n"
         "PIPELINED_DATA";
-    u32 req_len = 0;
-    while (req[req_len]) req_len++;
+    const u32 req_len = test_cstr_length(req);
 
     // Compute header end offset.
     u32 hdr_end = 0;
-    for (u32 i = 0; i + 3 < req_len; i++) {
-        if (req[i] == '\r' && req[i + 1] == '\n' && req[i + 2] == '\r' && req[i + 3] == '\n') {
-            hdr_end = i + 4;
-            break;
-        }
-    }
+    hdr_end = find_test_http_header_end(req, req_len);
     REQUIRE(hdr_end > 0);
 
     conn->recv_buf.reset();
@@ -23460,8 +23413,7 @@ TEST(streaming, upstream_armed_cleared_after_body_complete) {
         "HTTP/1.1 200 OK\r\n"
         "Content-Length: 10000\r\n"
         "\r\n";
-    u32 hdr_len = 0;
-    while (resp_hdr[hdr_len]) hdr_len++;
+    const u32 hdr_len = test_cstr_length(resp_hdr);
 
     // Build initial recv_buf: headers + as much body as fits.
     u32 initial_body = SmallLoop::kBufSize - hdr_len;
@@ -23564,8 +23516,7 @@ TEST(streaming, malformed_chunked_request_rejected) {
         "Transfer-Encoding: chunked\r\n"
         "\r\n"
         "XY\r\n";
-    u32 req_len = 0;
-    while (req[req_len]) req_len++;
+    const u32 req_len = test_cstr_length(req);
 
     conn->recv_buf.reset();
     u8* dst = conn->recv_buf.write_ptr();
@@ -23609,8 +23560,7 @@ TEST(streaming, response_body_sent_trimmed_not_closed) {
         "HTTP/1.1 200 OK\r\n"
         "Content-Length: 5\r\n"
         "\r\n";
-    u32 hdr_len = 0;
-    while (resp_hdr[hdr_len]) hdr_len++;
+    const u32 hdr_len = test_cstr_length(resp_hdr);
 
     conn->upstream_recv_buf.reset();
     u8* dst = conn->upstream_recv_buf.write_ptr();
@@ -23665,8 +23615,7 @@ TEST(streaming, skip_1xx_continue_then_200) {
         "Content-Length: 2\r\n"
         "\r\n"
         "OK";
-    u32 resp_len = 0;
-    while (resp[resp_len]) resp_len++;
+    const u32 resp_len = test_cstr_length(resp);
 
     conn->upstream_recv_buf.reset();
     u8* dst = conn->upstream_recv_buf.write_ptr();
@@ -23704,8 +23653,7 @@ TEST(streaming, _101_not_skipped) {
         "HTTP/1.1 101 Switching Protocols\r\n"
         "Upgrade: websocket\r\n"
         "\r\n";
-    u32 resp_len = 0;
-    while (resp[resp_len]) resp_len++;
+    const u32 resp_len = test_cstr_length(resp);
 
     conn->upstream_recv_buf.reset();
     u8* dst = conn->upstream_recv_buf.write_ptr();
@@ -23790,8 +23738,7 @@ TEST(streaming, _101_without_client_upgrade_is_rejected) {
         "HTTP/1.1 101 Switching Protocols\r\n"
         "Upgrade: websocket\r\n"
         "\r\n";
-    u32 resp_len = 0;
-    while (resp[resp_len]) resp_len++;
+    const u32 resp_len = test_cstr_length(resp);
     conn->upstream_recv_buf.reset();
     u8* dst = conn->upstream_recv_buf.write_ptr();
     for (u32 i = 0; i < resp_len; i++) dst[i] = static_cast<u8>(resp[i]);
@@ -23819,8 +23766,7 @@ TEST(streaming, _101_rejected_while_request_upload_pending) {
     conn->req_body_remaining = 16;  // request body not finished uploading
 
     const char* resp = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n";
-    u32 resp_len = 0;
-    while (resp[resp_len]) resp_len++;
+    const u32 resp_len = test_cstr_length(resp);
     conn->upstream_recv_buf.reset();
     u8* dst = conn->upstream_recv_buf.write_ptr();
     for (u32 i = 0; i < resp_len; i++) dst[i] = static_cast<u8>(resp[i]);
@@ -23846,8 +23792,7 @@ TEST(streaming, status_205_no_body) {
     const char* resp =
         "HTTP/1.1 205 Reset Content\r\n"
         "\r\n";
-    u32 resp_len = 0;
-    while (resp[resp_len]) resp_len++;
+    const u32 resp_len = test_cstr_length(resp);
 
     conn->upstream_recv_buf.reset();
     u8* dst = conn->upstream_recv_buf.write_ptr();
@@ -23876,8 +23821,7 @@ TEST(streaming, response_body_ignores_client_recv) {
         "HTTP/1.1 200 OK\r\n"
         "Content-Length: 10000\r\n"
         "\r\n";
-    u32 hdr_len = 0;
-    while (resp_hdr[hdr_len]) hdr_len++;
+    const u32 hdr_len = test_cstr_length(resp_hdr);
 
     conn->upstream_recv_buf.reset();
     u8* dst = conn->upstream_recv_buf.write_ptr();
@@ -23947,17 +23891,11 @@ TEST(streaming, chunked_response_initial_buffer_capped) {
         "Transfer-Encoding: chunked\r\n"
         "\r\n"
         "5\r\nhello\r\n0\r\n\r\nEXTRA";
-    u32 resp_len = 0;
-    while (resp[resp_len]) resp_len++;
+    const u32 resp_len = test_cstr_length(resp);
 
     // Compute header length.
     u32 hdr_len = 0;
-    for (u32 i = 0; i + 3 < resp_len; i++) {
-        if (resp[i] == '\r' && resp[i + 1] == '\n' && resp[i + 2] == '\r' && resp[i + 3] == '\n') {
-            hdr_len = i + 4;
-            break;
-        }
-    }
+    hdr_len = find_test_http_header_end(resp, resp_len);
     REQUIRE(hdr_len > 0);
 
     conn->upstream_recv_buf.reset();
@@ -24723,13 +24661,7 @@ TEST(request_admission, fragment_rejected_before_handler_or_upstream) {
                                19));
             const u8* wire = conn->send_buf.data();
             u32 header_end = 0;
-            for (u32 i = 0; i + 3 < conn->send_buf.len(); i++) {
-                if (wire[i] == '\r' && wire[i + 1] == '\n' && wire[i + 2] == '\r' &&
-                    wire[i + 3] == '\n') {
-                    header_end = i + 4;
-                    break;
-                }
-            }
+            header_end = find_test_http_header_end(wire, conn->send_buf.len());
             REQUIRE_NE(header_end, 0u);
             CHECK_EQ(conn->send_buf.len(), header_end);
         }
@@ -30831,8 +30763,7 @@ TEST(buffer_isolation, recv_rearm_during_body_streaming) {
         "HTTP/1.1 200 OK\r\n"
         "Content-Length: 10000\r\n"
         "\r\n";
-    u32 hdr_len = 0;
-    while (resp_hdr[hdr_len]) hdr_len++;
+    const u32 hdr_len = test_cstr_length(resp_hdr);
     conn->upstream_recv_buf.reset();
     u8* dst = conn->upstream_recv_buf.write_ptr();
     for (u32 i = 0; i < hdr_len; i++) dst[i] = static_cast<u8>(resp_hdr[i]);
@@ -30866,8 +30797,7 @@ TEST(buffer_isolation, client_eof_during_body_streaming_closes) {
         "HTTP/1.1 200 OK\r\n"
         "Content-Length: 10000\r\n"
         "\r\n";
-    u32 hdr_len = 0;
-    while (resp_hdr[hdr_len]) hdr_len++;
+    const u32 hdr_len = test_cstr_length(resp_hdr);
     conn->upstream_recv_buf.reset();
     u8* dst2 = conn->upstream_recv_buf.write_ptr();
     for (u32 i = 0; i < hdr_len; i++) dst2[i] = static_cast<u8>(resp_hdr[i]);
@@ -38729,12 +38659,7 @@ TEST(local_response_persistence, ordinary_publishers_share_wire_and_lifecycle_de
             "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n"
             "Connection: keep-alive\r\n\r\n");
         u32 header_end = 0;
-        for (u32 i = 0; i + 4 <= conn->send_buf.len(); ++i) {
-            if (memcmp(conn->send_buf.data() + i, "\r\n\r\n", 4) == 0) {
-                header_end = i + 4;
-                break;
-            }
-        }
+        header_end = find_test_http_header_end(conn->send_buf.data(), conn->send_buf.len());
         CHECK_EQ(conn->send_buf.len(), header_end);
     }
     {
@@ -46199,7 +46124,7 @@ TEST(iouring_upstream_recv, direct_recv_commits_bytes_and_rejects_stale_episode)
         conn.upstream_fd, conn.id, conn.upstream_episode, dst, avail));
     conn.upstream_recv_direct_armed = true;
     conn.upstream_recv_armed = true;
-    conn.pending_ops++;
+    test::add_test_count(conn.pending_ops, 1);
     const auto& sqe = backend.sq_entries[fixture.sq_tail_before & *backend.sq_ring_mask];
     CHECK_EQ(sqe.opcode, static_cast<u8>(IORING_OP_RECV));
     CHECK_EQ(sqe.addr, reinterpret_cast<u64>(dst));
@@ -46236,7 +46161,7 @@ TEST(iouring_upstream_recv, direct_recv_commits_bytes_and_rejects_stale_episode)
     // event loop's rebinding sites reuse the buffer once dispatch observes it.
     CHECK_FALSE(conn.upstream_recv_direct_armed);
     conn.upstream_recv_armed = false;
-    conn.pending_ops--;
+    test::add_test_count(conn.pending_ops, -1);
 
     // A stale (mismatched) episode's direct-recv CQE must never commit bytes
     // into the live buffer, even though the destination memory itself was
@@ -46249,7 +46174,7 @@ TEST(iouring_upstream_recv, direct_recv_commits_bytes_and_rejects_stale_episode)
         conn.upstream_fd, conn.id, conn.upstream_episode, dst2, avail2));
     conn.upstream_recv_direct_armed = true;
     conn.upstream_recv_armed = true;
-    conn.pending_ops++;
+    test::add_test_count(conn.pending_ops, 1);
     for (u32 i = 0; i < 64; i++) dst2[i] = 0xEE;
     append_cqe(64, conn.upstream_episode + 1u);  // stale: does not match conn.upstream_episode
     backend.pending = 0;
@@ -46259,7 +46184,7 @@ TEST(iouring_upstream_recv, direct_recv_commits_bytes_and_rejects_stale_episode)
     CHECK_EQ(conn.upstream_recv_buf.len(), 0u);  // stale completion never committed
     CHECK_FALSE(conn.upstream_recv_direct_armed);
     conn.upstream_recv_armed = false;
-    conn.pending_ops--;
+    test::add_test_count(conn.pending_ops, -1);
     fixture.cleanup();
 }
 
@@ -46287,7 +46212,7 @@ TEST(iouring_upstream_recv, complete_buffered_direct_body_rejects_same_cqe_overr
             View::Borrowed::from(dst, kLen), conn.upstream_episode, true};
         conn.upstream_recv_direct_armed = true;
         conn.upstream_recv_armed = true;
-        conn.pending_ops++;
+        test::add_test_count(conn.pending_ops, 1);
         fixture.restore_ring();
 
         // A foreign token must not consume the active chain target snapshot.
@@ -46332,7 +46257,7 @@ TEST(iouring_upstream_recv, complete_buffered_direct_body_rejects_same_cqe_overr
                 CHECK_EQ(conn.response_body_tail.data()[i],
                          static_cast<u8>((i * 29u + 5u) & 0xFFu));
         }
-        conn.pending_ops--;
+        test::add_test_count(conn.pending_ops, -1);
         conn.upstream_recv_armed = false;
         fixture.cleanup();
     }
@@ -47795,7 +47720,7 @@ bool stage_http1_boundary_retirement(IoUringEventLoop* loop,
     conn->state = ConnState::Sending;
     conn->set_slots(nullptr, &on_proxy_response_sent<IoUringEventLoop>, nullptr, nullptr);
     conn->send_armed = true;
-    conn->pending_ops++;  // downstream response send
+    test::add_test_count(conn->pending_ops, 1);  // downstream response send
     if (buffered_len > 0 && conn->recv_buf.write(buffered, buffered_len) != buffered_len)
         return false;
 
@@ -51541,7 +51466,7 @@ TEST(response_read_deadline_coalesced_get_phase1,
             consume_staged_connect(conn);
             if (terminal_recv) {
                 conn.recv_armed = false;
-                conn.pending_ops--;
+                test::add_test_count(conn.pending_ops, -1);
             }
             if (site == Site::SocketCreate) {
                 close(conn.upstream_fd);
@@ -52780,7 +52705,7 @@ bool stage_async_connect_completion(
     loop->backend.pending = out->backend_pending;
     if (terminal_downstream_recv) {
         conn->recv_armed = false;
-        conn->pending_ops--;
+        test::add_test_count(conn->pending_ops, -1);
     }
     out->conn = conn;
     out->peer_fd = downstream[1];
@@ -52878,7 +52803,7 @@ bool stage_pipeline_generation_successor_upload(
     if (terminal_downstream_recv) {
         if (!conn.recv_armed || conn.pending_ops == 0) return false;
         conn.recv_armed = false;
-        conn.pending_ops--;
+        test::add_test_count(conn.pending_ops, -1);
     }
 
     const u32 ring_tail = __atomic_load_n(loop->backend.sq_tail, __ATOMIC_ACQUIRE);
@@ -53621,7 +53546,7 @@ TEST(http1_pipeline_generation_activation,
                     REQUIRE(conn.recv_armed);
                     REQUIRE_GT(conn.pending_ops, 0u);
                     conn.recv_armed = false;
-                    conn.pending_ops--;
+                    test::add_test_count(conn.pending_ops, -1);
                 }
 
                 const u32 ring_tail_before_request2 =
@@ -55465,7 +55390,7 @@ TEST(iouring_validated_failure_pipeline,
         REQUIRE_EQ(conn.recv_buf.write(kPartial, sizeof(kPartial) - 1u), sizeof(kPartial) - 1u);
         if (terminal_late_recv) {
             conn.recv_armed = false;
-            conn.pending_ops--;
+            test::add_test_count(conn.pending_ops, -1);
         }
 
         __atomic_store_n(loop->backend.sq_tail, fixture.sq_tail, __ATOMIC_RELEASE);
@@ -55548,7 +55473,7 @@ TEST(iouring_validated_failure_pipeline,
     static constexpr u8 kPartial[] = "GET /two HTTP/1.1\r\nHost: client";
     REQUIRE_EQ(conn.recv_buf.write(kPartial, sizeof(kPartial) - 1u), sizeof(kPartial) - 1u);
     conn.recv_armed = false;
-    conn.pending_ops--;
+    test::add_test_count(conn.pending_ops, -1);
 
     const u32 sq_head = __atomic_load_n(loop->backend.sq_head, __ATOMIC_ACQUIRE);
     __atomic_store_n(
@@ -55596,7 +55521,7 @@ TEST(iouring_validated_failure_pipeline,
                    sizeof(kSuccessor) - 1u);
         // Model the late positive terminal Recv in the same harvested batch.
         conn.recv_armed = false;
-        conn.pending_ops--;
+        test::add_test_count(conn.pending_ops, -1);
         __atomic_store_n(loop->backend.sq_tail, fixture.sq_tail, __ATOMIC_RELEASE);
         loop->backend.pending = fixture.backend_pending;
         loop->backend.send_state[id].remaining = 0;
@@ -55642,7 +55567,7 @@ TEST(iouring_validated_failure_pipeline,
         "GET /two HTTP/1.1\r\nHost: client.example\r\nConnection: close\r\n\r\n";
     REQUIRE_EQ(conn.recv_buf.write(kSuccessor, sizeof(kSuccessor) - 1u), sizeof(kSuccessor) - 1u);
     conn.recv_armed = false;
-    conn.pending_ops--;
+    test::add_test_count(conn.pending_ops, -1);
     __atomic_store_n(loop->backend.sq_tail, fixture.sq_tail, __ATOMIC_RELEASE);
     loop->backend.pending = fixture.backend_pending;
     loop->backend.send_state[id].remaining = 0;
@@ -55765,7 +55690,7 @@ TEST(iouring_connect_completion_failure,
         loop->backend.pending = request2_backend_pending;
         if (terminal_downstream_recv) {
             conn.recv_armed = false;
-            conn.pending_ops--;
+            test::add_test_count(conn.pending_ops, -1);
         }
         const IoEvent request2_failure = async_connect_failure_event(conn, -ECONNREFUSED);
         loop->dispatch(request2_failure);
@@ -58437,7 +58362,7 @@ TEST(iouring_prebuilt, invalid_body_layout_source_and_owner_are_transactional) {
         *conn, kUpstreamOpSend, Http1RequestBufferDisposition::PrefixInRecv, request_len));
     loop->backend.upstream_send_state[conn->id].src =
         View::Borrowed::from(conn->recv_buf.data(), 0);
-    conn->pending_ops++;
+    test::add_test_count(conn->pending_ops, 1);
     CHECK_FALSE(loop->begin_prebuilt_http1_response(
         *conn, kUpstreamOpSend, Http1RequestBufferDisposition::PrefixInRecv, request_len));
 
@@ -62198,7 +62123,7 @@ TEST(tls_iouring, deferred_boundary_drains_buffered_next_request_with_recv_still
     // alive path; the event below is positive+MORE, so that owner must survive.
     REQUIRE_FALSE(conn.recv_armed);
     conn.recv_armed = true;
-    conn.pending_ops++;
+    test::add_test_count(conn.pending_ops, 1);
 
     static constexpr u8 kResponse[] = "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx";
     REQUIRE_EQ(conn.upstream_recv_buf.write(kResponse, sizeof(kResponse) - 1u),
@@ -83153,12 +83078,7 @@ static void check_ordinary_local_error(rut::test::TestCase* _tc,
     CHECK_EQ(conn.resp_status, status);
     const u32 content_length = reason_len;
     u32 header_end = 0;
-    for (u32 i = 0; i + 4 <= conn.send_buf.len(); ++i) {
-        if (memcmp(conn.send_buf.data() + i, "\r\n\r\n", 4) == 0) {
-            header_end = i + 4;
-            break;
-        }
-    }
+    header_end = find_test_http_header_end(conn.send_buf.data(), conn.send_buf.len());
     REQUIRE_GT(header_end, 0u);
     CHECK_EQ(conn.send_buf.len(), header_end + (is_head ? 0u : reason_len));
     if (!is_head) CHECK(memcmp(conn.send_buf.data() + header_end, reason, reason_len) == 0);
@@ -85800,7 +85720,7 @@ TEST(request_body_overflow, lossy_successor_final_send_does_not_rearm_during_pau
         conn.recv_paused_for_send = true;
         conn.upstream_send_armed = true;
         conn.on_upstream_send = &on_request_body_sent<IoUringEventLoop>;
-        conn.pending_ops++;
+        test::add_test_count(conn.pending_ops, 1);
 
         loop->dispatch({conn.id, 1, 0, 0, IoEventType::UpstreamSend, 0, 0, conn.upstream_episode});
         CHECK(conn.recv_paused_for_send);
@@ -89049,8 +88969,7 @@ TEST(async_coverage, content_length_streaming) {
         "HTTP/1.1 200 OK\r\n"
         "Content-Length: 8000\r\n"
         "\r\n";
-    u32 hdr_len = 0;
-    while (resp_hdr[hdr_len]) hdr_len++;
+    const u32 hdr_len = test_cstr_length(resp_hdr);
 
     u32 initial_body = AsyncSmallLoop::kBufSize - hdr_len;
     conn->upstream_recv_buf.reset();
@@ -89434,8 +89353,7 @@ TEST(async_coverage, request_body_content_length) {
     REQUIRE(c2 != nullptr);
     c2->recv_buf.reset();
     const char req[] = "POST /data HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\n";
-    u32 req_len = 0;
-    while (req[req_len]) req_len++;
+    const u32 req_len = test_cstr_length(req);
     c2->recv_buf.write(reinterpret_cast<const u8*>(req), req_len);
     IoEvent rev = {c2->id, static_cast<i32>(req_len), 0, 0, IoEventType::Recv, 0};
     loop.backend.inject(rev);
@@ -89473,8 +89391,7 @@ TEST(async_coverage, early_response_on_proxy) {
     REQUIRE(conn != nullptr);
     conn->recv_buf.reset();
     const char req[] = "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 5000\r\n\r\npartial";
-    u32 req_len = 0;
-    while (req[req_len]) req_len++;
+    const u32 req_len = test_cstr_length(req);
     conn->recv_buf.write(reinterpret_cast<const u8*>(req), req_len);
     IoEvent rev = {conn->id, static_cast<i32>(req_len), 0, 0, IoEventType::Recv, 0};
     loop.backend.inject(rev);
@@ -89513,7 +89430,8 @@ TEST(response_headers, dynamic_mutations_merge_with_static_headers_in_order) {
                             u32 name_len,
                             const char* value,
                             u32 value_len) {
-        auto& mutation = conn.resp_header_mutations[conn.resp_header_mutation_count++];
+        auto& mutation =
+            append_mock_entry(conn.resp_header_mutations, conn.resp_header_mutation_count);
         mutation.mode = mode;
         mutation.name = {name, name_len};
         mutation.value = {value, value_len};
@@ -89626,7 +89544,7 @@ TEST(response_headers, content_type_removal_suppresses_direct_response_default) 
 
     Connection conn;
     conn.reset();
-    auto& mutation = conn.resp_header_mutations[conn.resp_header_mutation_count++];
+    auto& mutation = append_mock_entry(conn.resp_header_mutations, conn.resp_header_mutation_count);
     mutation.mode = ConnectionBase::RespHeaderMutationMode::Remove;
     mutation.name = {"content-type", 12};
     mutation.value = {nullptr, 0};
@@ -89684,12 +89602,7 @@ TEST(response_headers, large_config_body_sends_from_pinned_read_only_memory) {
         const u8* slice = conn->send_buf.data();
         const u32 capacity = conn->send_buf.capacity();
         u32 header_end = 0;
-        for (u32 i = 0; i + 4 <= conn->send_buf.len(); ++i) {
-            if (memcmp(slice + i, "\r\n\r\n", 4) == 0) {
-                header_end = i + 4;
-                break;
-            }
-        }
+        header_end = find_test_http_header_end(slice, conn->send_buf.len());
         REQUIRE_GT(header_end, 0u);
         CHECK_EQ(conn->local_response_size, header_end + sizeof(body));
         REQUIRE_EQ(conn->send_buf.data(), slice);
@@ -89773,12 +89686,7 @@ TEST(response_headers, head_large_config_body_never_arms_segmented_send) {
     CHECK_EQ(conn->local_body_base.data(), nullptr);
     CHECK_EQ(conn->local_response_size, 0u);
     u32 header_end = 0;
-    for (u32 i = 0; i + 4 <= conn->send_buf.len(); ++i) {
-        if (memcmp(conn->send_buf.data() + i, "\r\n\r\n", 4) == 0) {
-            header_end = i + 4;
-            break;
-        }
-    }
+    header_end = find_test_http_header_end(conn->send_buf.data(), conn->send_buf.len());
     REQUIRE_GT(header_end, 0u);
     CHECK_EQ(conn->send_buf.len(), header_end);
     const u32 partial = header_end / 2;
@@ -89960,7 +89868,8 @@ TEST(response_headers, committed_after_header_preserves_status_reason_body) {
 
     RouteConfig cfg{};
     conn->request_config.set_borrowed(&cfg);
-    auto& mutation = conn->resp_header_mutations[conn->resp_header_mutation_count++];
+    auto& mutation =
+        append_mock_entry(conn->resp_header_mutations, conn->resp_header_mutation_count);
     mutation.mode = ConnectionBase::RespHeaderMutationMode::Add;
     mutation.name = {"X-After", 7};
     mutation.value = {"yes", 3};
@@ -89986,7 +89895,7 @@ TEST(response_headers, removing_last_header_preserves_headers_only_body_mode) {
 
     Connection conn;
     conn.reset();
-    auto& mutation = conn.resp_header_mutations[conn.resp_header_mutation_count++];
+    auto& mutation = append_mock_entry(conn.resp_header_mutations, conn.resp_header_mutation_count);
     mutation.mode = ConnectionBase::RespHeaderMutationMode::Remove;
     mutation.name = {"x-test", 6};
     mutation.value = {nullptr, 0};
@@ -90028,7 +89937,8 @@ TEST(response_headers, committed_mutations_rewrite_forwarded_h1_headers) {
                             u32 name_len,
                             const char* value,
                             u32 value_len) {
-        auto& mutation = conn.resp_header_mutations[conn.resp_header_mutation_count++];
+        auto& mutation =
+            append_mock_entry(conn.resp_header_mutations, conn.resp_header_mutation_count);
         mutation.mode = mode;
         mutation.name = {name, name_len};
         mutation.value = {value, value_len};
@@ -90159,7 +90069,8 @@ TEST(response_headers, forwarded_mutations_fold_in_source_order) {
     conn.upstream_recv_buf.write(reinterpret_cast<const u8*>(response), sizeof(response) - 1);
     auto add =
         [&](ConnectionBase::RespHeaderMutationMode mode, const char* name, const char* value) {
-            auto& mutation = conn.resp_header_mutations[conn.resp_header_mutation_count++];
+            auto& mutation =
+                append_mock_entry(conn.resp_header_mutations, conn.resp_header_mutation_count);
             mutation.mode = mode;
             mutation.name = {name, static_cast<u32>(strlen(name))};
             mutation.value = {value, value ? static_cast<u32>(strlen(value)) : 0u};
@@ -90195,7 +90106,7 @@ TEST(response_headers, forwarded_header_growth_does_not_need_upstream_body_headr
         static const u8 body = 'x';
         conn.upstream_recv_buf.write(&body, 1);
     }
-    auto& mutation = conn.resp_header_mutations[conn.resp_header_mutation_count++];
+    auto& mutation = append_mock_entry(conn.resp_header_mutations, conn.resp_header_mutation_count);
     mutation.mode = ConnectionBase::RespHeaderMutationMode::Add;
     mutation.name = {"X-Expanded", 10};
     static const char expanded[] = "a header that would not fit in the full upstream buffer";
@@ -90217,7 +90128,7 @@ TEST(response_headers, forwarded_mutations_keep_drain_close_signal) {
     static const char response[] =
         "HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nContent-Length: 0\r\n\r\n";
     conn.upstream_recv_buf.write(reinterpret_cast<const u8*>(response), sizeof(response) - 1);
-    auto& mutation = conn.resp_header_mutations[conn.resp_header_mutation_count++];
+    auto& mutation = append_mock_entry(conn.resp_header_mutations, conn.resp_header_mutation_count);
     mutation.mode = ConnectionBase::RespHeaderMutationMode::Add;
     mutation.name = {"X-Test", 6};
     mutation.value = {"yes", 3};
@@ -90311,7 +90222,7 @@ TEST(response_headers, forwarded_mutations_reject_runtime_header_injection) {
     conn.response_header_buf.bind(header_storage, sizeof(header_storage));
     static const char response[] = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
     conn.upstream_recv_buf.write(reinterpret_cast<const u8*>(response), sizeof(response) - 1);
-    auto& mutation = conn.resp_header_mutations[conn.resp_header_mutation_count++];
+    auto& mutation = append_mock_entry(conn.resp_header_mutations, conn.resp_header_mutation_count);
     mutation.mode = ConnectionBase::RespHeaderMutationMode::Set;
     mutation.name = {"X-Dynamic", 9};
     mutation.value = {"safe\r\nInjected: yes", 19};
@@ -90331,7 +90242,8 @@ TEST(response_headers, forwarded_mutations_reject_framing_headers) {
         conn.response_header_buf.bind(header_storage, sizeof(header_storage));
         static const char response[] = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nbody";
         conn.upstream_recv_buf.write(reinterpret_cast<const u8*>(response), sizeof(response) - 1);
-        auto& mutation = conn.resp_header_mutations[conn.resp_header_mutation_count++];
+        auto& mutation =
+            append_mock_entry(conn.resp_header_mutations, conn.resp_header_mutation_count);
         mutation.mode = mode;
         mutation.name = {name, static_cast<u32>(strlen(name))};
         mutation.value = {"100", 3};
@@ -90361,7 +90273,7 @@ TEST(response_headers, forwarded_mutations_remove_matching_connection_nomination
         "X-Security: origin\r\n"
         "\r\n";
     conn.upstream_recv_buf.write(reinterpret_cast<const u8*>(response), sizeof(response) - 1);
-    auto& mutation = conn.resp_header_mutations[conn.resp_header_mutation_count++];
+    auto& mutation = append_mock_entry(conn.resp_header_mutations, conn.resp_header_mutation_count);
     mutation.mode = ConnectionBase::RespHeaderMutationMode::Set;
     mutation.name = {"X-Security", 10};
     mutation.value = {"enforced", 8};
@@ -90389,7 +90301,7 @@ TEST(response_headers, forwarded_empty_connection_and_header_values) {
         "X-Empty:\r\n"
         "Content-Length: 0\r\n\r\n";
     conn.upstream_recv_buf.write(reinterpret_cast<const u8*>(response), sizeof(response) - 1);
-    auto& mutation = conn.resp_header_mutations[conn.resp_header_mutation_count++];
+    auto& mutation = append_mock_entry(conn.resp_header_mutations, conn.resp_header_mutation_count);
     mutation.mode = ConnectionBase::RespHeaderMutationMode::Set;
     mutation.name = {"X-Added", 7};
     mutation.value = {"ok", 2};
@@ -90417,7 +90329,7 @@ TEST(response_headers, forwarded_remove_strips_stale_connection_nomination) {
         "X-Internal: secret\r\n"
         "\r\n";
     conn.upstream_recv_buf.write(reinterpret_cast<const u8*>(response), sizeof(response) - 1);
-    auto& mutation = conn.resp_header_mutations[conn.resp_header_mutation_count++];
+    auto& mutation = append_mock_entry(conn.resp_header_mutations, conn.resp_header_mutation_count);
     mutation.mode = ConnectionBase::RespHeaderMutationMode::Remove;
     mutation.name = {"X-Internal", 10};
 
@@ -90443,7 +90355,7 @@ TEST(response_headers, forwarded_add_drops_upstream_connection_nominated_field) 
         "Content-Length: 0\r\n"
         "\r\n";
     conn.upstream_recv_buf.write(reinterpret_cast<const u8*>(response), sizeof(response) - 1);
-    auto& mutation = conn.resp_header_mutations[conn.resp_header_mutation_count++];
+    auto& mutation = append_mock_entry(conn.resp_header_mutations, conn.resp_header_mutation_count);
     mutation.mode = ConnectionBase::RespHeaderMutationMode::Add;
     mutation.name = {"X-Internal", 10};
     mutation.value = {"public", 6};
@@ -90473,7 +90385,7 @@ TEST(response_headers, forwarded_connection_nomination_preserves_body_framing) {
         "body";
     constexpr u32 kHeaderLen = sizeof(response) - 1 - 4;
     conn.upstream_recv_buf.write(reinterpret_cast<const u8*>(response), sizeof(response) - 1);
-    auto& mutation = conn.resp_header_mutations[conn.resp_header_mutation_count++];
+    auto& mutation = append_mock_entry(conn.resp_header_mutations, conn.resp_header_mutation_count);
     mutation.mode = ConnectionBase::RespHeaderMutationMode::Add;
     mutation.name = {"X-Test", 6};
     mutation.value = {"yes", 3};
@@ -90502,7 +90414,7 @@ TEST(response_headers, forwarded_101_unrelated_mutation_preserves_upgrade_handsh
         "Upgrade: h2c\r\n"
         "\r\n";
     conn.upstream_recv_buf.write(reinterpret_cast<const u8*>(response), sizeof(response) - 1);
-    auto& mutation = conn.resp_header_mutations[conn.resp_header_mutation_count++];
+    auto& mutation = append_mock_entry(conn.resp_header_mutations, conn.resp_header_mutation_count);
     mutation.mode = ConnectionBase::RespHeaderMutationMode::Set;
     mutation.name = {"X-Trace", 7};
     mutation.value = {"yes", 3};
@@ -90531,7 +90443,8 @@ TEST(response_headers, forwarded_101_rejects_destructive_handshake_mutations) {
             "Upgrade: websocket\r\n"
             "\r\n";
         conn.upstream_recv_buf.write(reinterpret_cast<const u8*>(response), sizeof(response) - 1);
-        auto& mutation = conn.resp_header_mutations[conn.resp_header_mutation_count++];
+        auto& mutation =
+            append_mock_entry(conn.resp_header_mutations, conn.resp_header_mutation_count);
         mutation.mode = mode;
         mutation.name = {name, static_cast<u32>(strlen(name))};
         mutation.value =

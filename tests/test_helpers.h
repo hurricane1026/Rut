@@ -42,8 +42,8 @@
 using namespace rut;
 
 // The mock queues store their live count separately from their backing arrays.
-template <typename T, size_t Capacity>
-inline T& append_mock_entry(T (&entries)[Capacity], u32& count) {
+template <typename T, size_t Capacity, typename Count>
+inline T& append_mock_entry(T (&entries)[Capacity], Count& count) {
     range_int<0, Capacity> index;
     if (!index.try_set(count) || !try_add_to(&count, 1u)) test::test_arithmetic_failure();
     return index.at(entries);
@@ -1564,6 +1564,12 @@ inline i32 recv_timeout_into(i32 fd, Byte (&buffer)[Capacity], Offset offset, i3
     return recv_timeout(fd, reinterpret_cast<char*>(buffer + start), remaining, timeout_ms);
 }
 
+inline u32 test_cstr_length(const char* text) {
+    u32 length = 0;
+    if (add_overflow(__builtin_strlen(text), 0, &length)) test::test_arithmetic_failure();
+    return length;
+}
+
 inline bool has_200(const char* buf, i32 n) {
     if (n < 3) return false;
     for (const char *p = buf, *last = buf + n - 2; p != last; ++p)
@@ -1574,13 +1580,28 @@ inline bool has_200(const char* buf, i32 n) {
 // Byte-literal substring search over a fixed-length buffer. Returns true
 // iff `[needle, needle+nlen)` appears anywhere in `[hay, hay+hlen)`.
 // Handles nlen == 0 (always true) and nlen > hlen (always false).
-inline bool buf_contains(const char* hay, u32 hlen, const char* needle, u32 nlen) {
+inline bool buf_contains(const char* hay, i64 hlen, const char* needle, u32 nlen) {
     if (nlen == 0) return true;
     if (nlen > hlen) return false;
     const char* const limit = (hay + hlen) - nlen + 1;
     for (const char* p = hay; p != limit; ++p)
         if (__builtin_memcmp(p, needle, nlen) == 0) return true;
     return false;
+}
+
+// Return the byte offset immediately after the first HTTP header terminator.
+template <typename Byte>
+inline u32 find_test_http_header_end(const Byte* bytes, i64 length) {
+    static_assert(__is_same(Byte, char) || __is_same(Byte, u8));
+    if (length < 4) return 0;
+    const Byte* const limit = bytes + length - 3;
+    for (const Byte* cursor = bytes; cursor != limit; ++cursor) {
+        if (__builtin_memcmp(cursor, "\r\n\r\n", 4) != 0) continue;
+        u32 end = 0;
+        if (add_overflow(cursor + 4 - bytes, 0, &end)) test::test_arithmetic_failure();
+        return end;
+    }
+    return 0;
 }
 
 struct LoopThread {

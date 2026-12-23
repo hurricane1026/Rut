@@ -1,3 +1,4 @@
+#include "http2_test_frames.h"
 // Real-socket integration tests. Ported from libuv/libevent2 scenarios.
 #include "epoll_tls_test_hooks.h"
 #include "fixtures/envoy_milestone_s.inc"
@@ -37,7 +38,7 @@
 #include "rut/runtime/shard.h"
 #include "rut/runtime/tls.h"
 #include "rut/runtime/tls_engine.h"
-#include "test.h"
+#include "test_buffer.h"
 #include "test_helpers.h"
 #include <algorithm>  // std::sort in the proxy latency bench
 #include <atomic>
@@ -112,6 +113,29 @@ struct TestConn {
 static u32 fill_socket_send_buffer(i32 fd, i32 peer);
 
 namespace {
+
+// Fixture offsets use exact arithmetic even when assertion inputs are corrupt.
+size_t preceding_fragment(size_t index) {
+    if (!try_subtract_from(&index, 1u)) test::test_arithmetic_failure();
+    return index;
+}
+
+double fragment_elapsed_seconds(u64 end, u64 start) {
+    u64 elapsed = 0;
+    if (sub_overflow(end, start, &elapsed)) test::test_arithmetic_failure();
+    return elapsed / 1e9;
+}
+
+i64 test_elapsed_nanoseconds(const timespec& start, const timespec& end) {
+    i64 seconds = 0;
+    i64 nanoseconds = 0;
+    i64 total = 0;
+    if (sub_overflow(end.tv_sec, start.tv_sec, &seconds) ||
+        sub_overflow(end.tv_nsec, start.tv_nsec, &nanoseconds) ||
+        mul_overflow(seconds, 1'000'000'000LL, &total) || !try_add_to(&total, nanoseconds))
+        test::test_arithmetic_failure();
+    return total;
+}
 
 bool g_send_pause_cleared = false;
 bool g_send_pause_observed = false;
@@ -11449,11 +11473,10 @@ TEST(tls_iouring, close_notify_with_plaintext_disables_keepalive) {
 
 namespace {
 bool write_all_fd(i32 fd, const u8* data, u32 len) {
-    u32 sent = 0;
-    while (sent < len) {
-        ssize_t n = write(fd, data + sent, len - sent);
-        if (n <= 0) return false;
-        sent += static_cast<u32>(n);
+    while (len != 0) {
+        const ssize_t n = write(fd, data, len);
+        if (n <= 0 || !try_subtract_from(&len, n)) return false;
+        data += n;
     }
     return true;
 }
@@ -11461,36 +11484,25 @@ bool write_all_fd(i32 fd, const u8* data, u32 len) {
 // Scan h2 frames for a HEADERS frame on `stream_id`, HPACK-decode it, and
 // return its :status (0 if not found / not yet fully received).
 u16 h2_status_for_stream(const u8* buf, u32 len, u32 stream_id) {
-    u32 pos = 0;
+    test::Http2TestFrames frames(buf, len);
     hpack::DynamicTable dyn;
     dyn.init(4096);
-    while (pos + kFrameHeaderSize <= len) {
-        Http2FrameHeader h;
-        parse_frame_header(buf + pos, len - pos, &h);
-        if (pos + kFrameHeaderSize + h.length.value() > len) break;
+    Http2FrameHeader h{};
+    const u8* payload = nullptr;
+    while (frames.next(h, payload)) {
         if (h.type == static_cast<u8>(Http2FrameType::Headers)) {
             hpack::Header hs[32];
             u8 scratch[4096];
             i64 nh = 0;
-            if (hpack::decode_header_block(dyn,
-                                           buf + pos + kFrameHeaderSize,
-                                           h.length.value(),
-                                           scratch,
-                                           sizeof(scratch),
-                                           hs,
-                                           32,
-                                           &nh)) {
+            if (hpack::decode_header_block(
+                    dyn, payload, h.length.value(), scratch, sizeof(scratch), hs, 32, &nh)) {
                 for (u32 i = 0; i < nh; i++) {
                     if (h.stream_id == stream_id && hs[i].name.eq(Str{":status", 7})) {
-                        u16 s = 0;
-                        for (u32 j = 0; j < hs[i].value.len.value(); j++)
-                            s = static_cast<u16>(s * 10 + (hs[i].value.ptr[j] - '0'));
-                        return s;
+                        return test::http2_test_status(hs[i].value);
                     }
                 }
             }
         }
-        pos += kFrameHeaderSize + h.length.value();
     }
     return 0;
 }
@@ -11502,114 +11514,100 @@ u16 h2_response_status(const u8* buf, u32 len) {
 // Does the HEADERS frame for `stream_id` carry header (name, value)?
 bool h2_response_has_header(
     const u8* buf, u32 len, u32 stream_id, const char* name, const char* value) {
-    u32 nl = 0;
-    while (name[nl]) nl++;
-    u32 vl = 0;
-    while (value[vl]) vl++;
-    u32 pos = 0;
+    const u32 nl = test_cstr_length(name);
+    const u32 vl = test_cstr_length(value);
+    test::Http2TestFrames frames(buf, len);
     hpack::DynamicTable dyn;
     dyn.init(4096);
-    while (pos + kFrameHeaderSize <= len) {
-        Http2FrameHeader h;
-        parse_frame_header(buf + pos, len - pos, &h);
-        if (pos + kFrameHeaderSize + h.length.value() > len) break;
+    Http2FrameHeader h{};
+    const u8* payload = nullptr;
+    while (frames.next(h, payload)) {
         if (h.type == static_cast<u8>(Http2FrameType::Headers)) {
             hpack::Header hs[32];
             u8 scratch[4096];
             i64 nh = 0;
-            if (hpack::decode_header_block(dyn,
-                                           buf + pos + kFrameHeaderSize,
-                                           h.length.value(),
-                                           scratch,
-                                           sizeof(scratch),
-                                           hs,
-                                           32,
-                                           &nh)) {
+            if (hpack::decode_header_block(
+                    dyn, payload, h.length.value(), scratch, sizeof(scratch), hs, 32, &nh)) {
                 for (u32 i = 0; i < nh; i++)
                     if (h.stream_id == stream_id && hs[i].name.eq(Str{name, nl}) &&
                         hs[i].value.eq(Str{value, vl}))
                         return true;
             }
         }
-        pos += kFrameHeaderSize + h.length.value();
     }
     return false;
 }
 
 // Concatenate DATA-frame payloads for `stream_id` into out; return total length.
 u32 h2_body_for_stream(const u8* buf, u32 len, u32 stream_id, u8* out, u32 cap) {
-    u32 pos = 0;
+    test::Http2TestFrames frames(buf, len);
     u32 blen = 0;
-    while (pos + kFrameHeaderSize <= len) {
-        Http2FrameHeader h;
-        parse_frame_header(buf + pos, len - pos, &h);
-        if (pos + kFrameHeaderSize + h.length.value() > len) break;
+    Http2FrameHeader h{};
+    const u8* payload = nullptr;
+    while (frames.next(h, payload)) {
         if (h.type == static_cast<u8>(Http2FrameType::Data) && h.stream_id == stream_id) {
-            for (i64 i = 0; i < h.length.value() && blen < cap; i++)
-                out[blen++] = buf[pos + kFrameHeaderSize + i];
+            u32 available = 0;
+            if (sub_overflow(cap, blen, &available)) test::test_arithmetic_failure();
+            const i64 length = h.length.value();
+            const i64 count = length < available ? length : available;
+            size_t bytes = 0;
+            if (add_overflow(count, 0, &bytes)) test::test_arithmetic_failure();
+            if (bytes != 0) __builtin_memcpy(out + blen, payload, bytes);
+            if (!try_add_to(&blen, bytes)) test::test_arithmetic_failure();
         }
-        pos += kFrameHeaderSize + h.length.value();
     }
     return blen;
 }
 
 bool h2_has_data_frame_for_stream(const u8* buf, u32 len, u32 stream_id) {
-    for (u32 pos = 0; pos + kFrameHeaderSize <= len;) {
-        Http2FrameHeader h;
-        if (parse_frame_header(buf + pos, len - pos, &h) != ParseStatus::Complete ||
-            pos + kFrameHeaderSize + h.length.value() > len)
-            break;
+    test::Http2TestFrames frames(buf, len);
+    Http2FrameHeader h{};
+    const u8* payload = nullptr;
+    while (frames.next(h, payload)) {
         if (h.type == static_cast<u8>(Http2FrameType::Data) && h.stream_id == stream_id)
             return true;
-        pos += kFrameHeaderSize + h.length.value();
     }
     return false;
 }
 
 bool h2_headers_end_stream_for_stream(const u8* buf, u32 len, u32 stream_id) {
-    for (u32 pos = 0; pos + kFrameHeaderSize <= len;) {
-        Http2FrameHeader h;
-        if (parse_frame_header(buf + pos, len - pos, &h) != ParseStatus::Complete ||
-            pos + kFrameHeaderSize + h.length.value() > len)
-            break;
+    test::Http2TestFrames frames(buf, len);
+    Http2FrameHeader h{};
+    const u8* payload = nullptr;
+    while (frames.next(h, payload)) {
         if (h.type == static_cast<u8>(Http2FrameType::Headers) && h.stream_id == stream_id) {
             constexpr u8 kTerminalFlags = http2_flag::kEndHeaders | http2_flag::kEndStream;
             return (h.flags & kTerminalFlags) == kTerminalFlags;
         }
-        pos += kFrameHeaderSize + h.length.value();
     }
     return false;
 }
 
 bool h2_stream_response_complete(const u8* buf, u32 len, u32 stream_id) {
-    for (u32 pos = 0; pos + kFrameHeaderSize <= len;) {
-        Http2FrameHeader h;
-        if (parse_frame_header(buf + pos, len - pos, &h) != ParseStatus::Complete ||
-            pos + kFrameHeaderSize + h.length.value() > len)
-            break;
+    test::Http2TestFrames frames(buf, len);
+    Http2FrameHeader h{};
+    const u8* payload = nullptr;
+    while (frames.next(h, payload)) {
         if (h.stream_id == stream_id &&
             (h.type == static_cast<u8>(Http2FrameType::Headers) ||
              h.type == static_cast<u8>(Http2FrameType::Data)) &&
             (h.flags & http2_flag::kEndStream) != 0)
             return true;
-        pos += kFrameHeaderSize + h.length.value();
     }
     return false;
 }
 
 u32 h2_stream_reset_error(const u8* buf, u32 len, u32 stream_id) {
-    for (u32 pos = 0; pos + kFrameHeaderSize <= len;) {
-        Http2FrameHeader h{};
-        if (parse_frame_header(buf + pos, len - pos, &h) != ParseStatus::Complete ||
-            pos + kFrameHeaderSize + h.length.value() > len)
-            break;
+    test::Http2TestFrames frames(buf, len);
+    Http2FrameHeader h{};
+    const u8* payload = nullptr;
+    while (frames.next(h, payload)) {
         if (h.type == static_cast<u8>(Http2FrameType::RstStream) && h.stream_id == stream_id &&
             h.length.value() == 4) {
-            const u8* p = buf + pos + kFrameHeaderSize;
+            const u8* p = payload;
             return (static_cast<u32>(p[0]) << 24) | (static_cast<u32>(p[1]) << 16) |
                    (static_cast<u32>(p[2]) << 8) | p[3];
         }
-        pos += kFrameHeaderSize + h.length.value();
     }
     return 0;
 }
@@ -11633,12 +11631,10 @@ void dump_h2_tls_read_failure(const char* label,
             saved_errno,
             SSL_state_string_long(ssl),
             openssl_message);
-    for (u32 pos = 0; pos + kFrameHeaderSize <= frames_len;) {
-        Http2FrameHeader h{};
-        if (parse_frame_header(frames + pos, frames_len - pos, &h) != ParseStatus::Complete ||
-            pos + kFrameHeaderSize + h.length.value() > frames_len)
-            break;
-        const u8* payload = frames + pos + kFrameHeaderSize;
+    test::Http2TestFrames wire(frames, frames_len);
+    Http2FrameHeader h{};
+    const u8* payload = nullptr;
+    while (wire.next(h, payload)) {
         if (h.type == static_cast<u8>(Http2FrameType::RstStream) && h.length == 4) {
             const u32 error = (static_cast<u32>(payload[0]) << 24) |
                               (static_cast<u32>(payload[1]) << 16) |
@@ -11669,7 +11665,6 @@ void dump_h2_tls_read_failure(const char* label,
                     h.flags,
                     h.length.to<Http2WireFrameLength>());
         }
-        pos += kFrameHeaderSize + h.length.value();
     }
 }
 
@@ -11691,7 +11686,10 @@ u32 h2_client_get(u8* out, u32 cap, u32 stream_id, const char* path, u32 path_le
         {{":path", 5}, {path, path_len}},
         {{":authority", 10}, {"localhost", 9}},
     };
-    return http2_write_headers(out, cap, stream_id, hs, 4, /*end_stream=*/true);
+    u32 bytes = 0;
+    const auto written = http2_write_headers(out, cap, stream_id, hs, 4, /*end_stream=*/true);
+    if (add_overflow(written, 0, &bytes) || bytes > cap) test::test_arithmetic_failure();
+    return bytes;
 }
 
 u32 h2_client_get_tls(u8* out, u32 cap, u32 stream_id, const char* path, u32 path_len) {
@@ -11701,7 +11699,10 @@ u32 h2_client_get_tls(u8* out, u32 cap, u32 stream_id, const char* path, u32 pat
         {{":path", 5}, {path, path_len}},
         {{":authority", 10}, {"localhost", 9}},
     };
-    return http2_write_headers(out, cap, stream_id, hs, 4, /*end_stream=*/true);
+    u32 bytes = 0;
+    const auto written = http2_write_headers(out, cap, stream_id, hs, 4, /*end_stream=*/true);
+    if (add_overflow(written, 0, &bytes) || bytes > cap) test::test_arithmetic_failure();
+    return bytes;
 }
 
 u32 h2_client_head(u8* out, u32 cap, u32 stream_id, const char* path, u32 path_len) {
@@ -11711,7 +11712,10 @@ u32 h2_client_head(u8* out, u32 cap, u32 stream_id, const char* path, u32 path_l
         {{":path", 5}, {path, path_len}},
         {{":authority", 10}, {"localhost", 9}},
     };
-    return http2_write_headers(out, cap, stream_id, hs, 4, /*end_stream=*/true);
+    u32 bytes = 0;
+    const auto written = http2_write_headers(out, cap, stream_id, hs, 4, /*end_stream=*/true);
+    if (add_overflow(written, 0, &bytes) || bytes > cap) test::test_arithmetic_failure();
+    return bytes;
 }
 }  // namespace
 
@@ -11741,7 +11745,7 @@ TEST(shard, serves_http2_cleartext) {
         {{":path", 5}, {"/", 1}},
         {{":authority", 10}, {"localhost", 9}},
     };
-    n += http2_write_headers(out + n, sizeof(out) - n, 1, hs, 4, /*end_stream=*/true);
+    test::append_test_frame(out, n, http2_write_headers, 1, hs, 4, /*end_stream=*/true);
     REQUIRE(write_all_fd(c, out, n));
 
     // Server replies with its SETTINGS, a SETTINGS ACK, and the :status response.
@@ -12027,7 +12031,7 @@ TEST(shard, serves_http2_cleartext_iouring) {
 
     u8 out[512];
     u32 n = h2_client_prologue(out);
-    n += h2_client_get(out + n, sizeof(out) - n, 1, "/", 1);
+    test::append_test_frame(out, n, h2_client_get, 1, "/", 1);
     REQUIRE(write_all_fd(c, out, n));
 
     u8 resp[4096];
@@ -12174,9 +12178,9 @@ TEST(shard, serves_http2_routed) {
 
     u8 out[512];
     u32 n = h2_client_prologue(out);
-    n += h2_client_get(out + n, sizeof(out) - n, 1, "/health", 7);
-    n += h2_client_get(out + n, sizeof(out) - n, 3, "/nope", 5);
-    n += h2_client_get(out + n, sizeof(out) - n, 5, "/api/x", 6);
+    test::append_test_frame(out, n, h2_client_get, 1, "/health", 7);
+    test::append_test_frame(out, n, h2_client_get, 3, "/nope", 5);
+    test::append_test_frame(out, n, h2_client_get, 5, "/api/x", 6);
     REQUIRE(write_all_fd(c, out, n));
 
     u8 resp[4096];
@@ -12231,7 +12235,7 @@ TEST(shard, serves_http2_firewall_denies) {
     // can't follow across streams.)
     u8 out[512];
     u32 n = h2_client_prologue(out);
-    n += h2_client_get(out + n, sizeof(out) - n, 1, "/api/x", 6);
+    test::append_test_frame(out, n, h2_client_get, 1, "/api/x", 6);
     REQUIRE(write_all_fd(c, out, n));
 
     u8 resp[4096];
@@ -12267,9 +12271,9 @@ TEST(shard, serves_http2_concurrent_streams) {
     // Three interleaved streams in a single batch.
     u8 out[512];
     u32 n = h2_client_prologue(out);
-    n += h2_client_get(out + n, sizeof(out) - n, 1, "/", 1);
-    n += h2_client_get(out + n, sizeof(out) - n, 3, "/", 1);
-    n += h2_client_get(out + n, sizeof(out) - n, 5, "/", 1);
+    test::append_test_frame(out, n, h2_client_get, 1, "/", 1);
+    test::append_test_frame(out, n, h2_client_get, 3, "/", 1);
+    test::append_test_frame(out, n, h2_client_get, 5, "/", 1);
     REQUIRE(write_all_fd(c, out, n));
 
     u8 resp[4096];
@@ -12307,7 +12311,7 @@ TEST(shard, serves_http2_sequential_requests) {
     // First request (with the prologue).
     u8 out[512];
     u32 n = h2_client_prologue(out);
-    n += h2_client_get(out + n, sizeof(out) - n, 1, "/", 1);
+    test::append_test_frame(out, n, h2_client_get, 1, "/", 1);
     REQUIRE(write_all_fd(c, out, n));
     u8 resp[4096];
     u32 total = 0;
@@ -12406,7 +12410,7 @@ TEST(shard, rejects_malformed_http2_request) {
     u8 out[512];
     u32 n = h2_client_prologue(out);
     const hpack::Header bad[] = {{{":path", 5}, {"/", 1}}, {{":scheme", 7}, {"http", 4}}};
-    n += http2_write_headers(out + n, sizeof(out) - n, 1, bad, 2, /*end_stream=*/true);
+    test::append_test_frame(out, n, http2_write_headers, 1, bad, 2, /*end_stream=*/true);
     REQUIRE(write_all_fd(c, out, n));
 
     u8 resp[4096];
@@ -12457,7 +12461,7 @@ TEST(shard, serves_http2_over_tls_alpn) {
     // Send the h2 client preface + SETTINGS + a GET / over TLS.
     u8 out[512];
     u32 n = h2_client_prologue(out);
-    n += h2_client_get(out + n, sizeof(out) - n, 1, "/", 1);
+    test::append_test_frame(out, n, h2_client_get, 1, "/", 1);
     REQUIRE(ssl_write_all(ssl, reinterpret_cast<const char*>(out), n));
 
     u8 resp[4096];
@@ -12515,7 +12519,7 @@ TEST(shard, serves_http2_over_tls_alpn_iouring) {
 
     u8 out[512];
     u32 n = h2_client_prologue(out);
-    n += h2_client_get(out + n, sizeof(out) - n, 1, "/", 1);
+    test::append_test_frame(out, n, h2_client_get, 1, "/", 1);
     REQUIRE(ssl_write_all(ssl, reinterpret_cast<const char*>(out), n));
 
     u8 resp[4096];
@@ -14249,8 +14253,7 @@ static void requires_verified_client_certificate_with_h2_alpn_body(rut::test::Te
         return h2_stream_response_complete(response_bytes, response_len, stream_id);
     };
     u32 request_len = h2_client_prologue(request_bytes);
-    request_len += h2_client_get_tls(
-        request_bytes + request_len, sizeof(request_bytes) - request_len, 1, "/private", 8);
+    test::append_test_frame(request_bytes, request_len, h2_client_get_tls, 1, "/private", 8);
     REQUIRE(ssl_write_all(ssl, reinterpret_cast<const char*>(request_bytes), request_len));
     REQUIRE(read_until_complete(1));
     CHECK_EQ(h2_status_for_stream(response_bytes, response_len, 1), 200u);
@@ -14289,10 +14292,8 @@ static void requires_verified_client_certificate_with_h2_alpn_body(rut::test::Te
     CHECK(test_bytes_contain(
         reinterpret_cast<const char*>(response_bytes), response_len, "test-client", 11));
     request_len = h2_client_get_tls(request_bytes, sizeof(request_bytes), 7, "/private", 8);
-    request_len += h2_client_get_tls(
-        request_bytes + request_len, sizeof(request_bytes) - request_len, 9, "/private", 8);
-    request_len += h2_client_get_tls(
-        request_bytes + request_len, sizeof(request_bytes) - request_len, 11, "/wrong-pin", 10);
+    test::append_test_frame(request_bytes, request_len, h2_client_get_tls, 9, "/private", 8);
+    test::append_test_frame(request_bytes, request_len, h2_client_get_tls, 11, "/wrong-pin", 10);
     REQUIRE(ssl_write_all(ssl, reinterpret_cast<const char*>(request_bytes), request_len));
     const u64 concurrent_deadline_us = monotonic_us() + 5000000;
     while (!(h2_stream_response_complete(response_bytes, response_len, 7) &&
@@ -14441,8 +14442,8 @@ TEST(shard, plain_tls_http2_concurrent_dynamic_routes_baseline) {
                 {{":authority", 10}, {"localhost", 9}},
                 {{"authorization", 13}, {auth, auth_len}},
             };
-            request_len += http2_write_headers(
-                request + request_len, sizeof(request) - request_len, stream_id, headers, 5, true);
+            test::append_test_frame(
+                request, request_len, http2_write_headers, stream_id, headers, 5, true);
         };
     append_dynamic_get(1, "/one", 4, "one");
     append_dynamic_get(3, "/two", 4, "two");
@@ -16196,13 +16197,7 @@ TEST(route, wait_jit_handler_real_socket) {
     i32 n = recv_timeout(c, buf, sizeof(buf), 3000);
     CHECK_GT(n, 0);
     // Response should contain the 204 status code.
-    bool found_204 = false;
-    for (i32 i = 0; i + 2 < n; i++) {
-        if (buf[i] == '2' && buf[i + 1] == '0' && buf[i + 2] == '4') {
-            found_204 = true;
-            break;
-        }
-    }
+    const bool found_204 = buf_contains(buf, n, "204", 3);
     CHECK(found_204);
     close(c);
     lt.stop();
@@ -16299,7 +16294,7 @@ TEST(shard, serves_http2_async_wait_head_then_get) {
 
     u8 out[512];
     u32 n = h2_client_prologue(out);
-    n += h2_client_head(out + n, sizeof(out) - n, 1, "/sleep", 6);
+    test::append_test_frame(out, n, h2_client_head, 1, "/sleep", 6);
     REQUIRE(write_all_fd(c, out, n));
 
     u8 resp[4096];
@@ -16396,7 +16391,7 @@ TEST(shard, serves_http2_async_wait_sequential) {
         u8 out[512];
         u32 n = 0;
         if (stream_id == 1) n = h2_client_prologue(out);  // preface + SETTINGS once
-        n += h2_client_get(out + n, sizeof(out) - n, stream_id, "/sleep", 6);
+        test::append_test_frame(out, n, h2_client_get, stream_id, "/sleep", 6);
         if (!write_all_fd(c, out, n)) return 0;
         u8 resp[4096];
         u32 total = 0;
@@ -16475,8 +16470,8 @@ TEST(shard, serves_http2_async_wait_coalesced) {
     // Both streams in ONE write so they arrive coalesced in a single read.
     u8 out[512];
     u32 n = h2_client_prologue(out);
-    n += h2_client_get(out + n, sizeof(out) - n, 1, "/sleep", 6);
-    n += h2_client_get(out + n, sizeof(out) - n, 3, "/sleep", 6);
+    test::append_test_frame(out, n, h2_client_get, 1, "/sleep", 6);
+    test::append_test_frame(out, n, h2_client_get, 3, "/sleep", 6);
     REQUIRE(write_all_fd(c, out, n));
 
     u8 resp[4096];
@@ -16557,18 +16552,11 @@ TEST(route, wait_ms_precision_sub_second) {
     // Compute delta in signed nanoseconds so tv_nsec underflow (t1.tv_nsec
     // < t0.tv_nsec) doesn't wrap to a huge u64 when the tv_sec carry should
     // handle it.
-    i64 elapsed_ns = static_cast<i64>(t1.tv_sec - t0.tv_sec) * 1'000'000'000LL +
-                     (static_cast<i64>(t1.tv_nsec) - static_cast<i64>(t0.tv_nsec));
+    i64 elapsed_ns = test_elapsed_nanoseconds(t0, t1);
     i64 elapsed_ms = elapsed_ns / 1'000'000LL;
 
     CHECK_GT(n, 0);
-    bool found_204 = false;
-    for (i32 i = 0; i + 2 < n; i++) {
-        if (buf[i] == '2' && buf[i + 1] == '0' && buf[i + 2] == '4') {
-            found_204 = true;
-            break;
-        }
-    }
+    const bool found_204 = buf_contains(buf, n, "204", 3);
     CHECK(found_204);
     // 50ms wait should complete in well under a second. The legacy
     // TimerWheel rounds to 1000ms; a 500ms ceiling proves we're using
@@ -16645,18 +16633,11 @@ TEST(route, let_across_wait_drives_return_real_socket) {
     i32 n = recv_timeout(c, buf, sizeof(buf), 2000);
     struct timespec t1;
     clock_gettime(CLOCK_MONOTONIC, &t1);
-    i64 elapsed_ns = static_cast<i64>(t1.tv_sec - t0.tv_sec) * 1'000'000'000LL +
-                     (static_cast<i64>(t1.tv_nsec) - static_cast<i64>(t0.tv_nsec));
+    i64 elapsed_ns = test_elapsed_nanoseconds(t0, t1);
     i64 elapsed_ms = elapsed_ns / 1'000'000LL;
 
     CHECK_GT(n, 0);
-    bool found_201 = false;
-    for (i32 i = 0; i + 2 < n; i++) {
-        if (buf[i] == '2' && buf[i + 1] == '0' && buf[i + 2] == '1') {
-            found_201 = true;
-            break;
-        }
-    }
+    const bool found_201 = buf_contains(buf, n, "201", 3);
     CHECK(found_201);
     // wait(100) must actually fire — otherwise this test could pass
     // even if the yield path was bypassed and state 0 fell through
@@ -16738,18 +16719,11 @@ TEST(route, wait_longer_than_keepalive_not_resumed_by_wheel) {
     // Compute delta in signed nanoseconds so tv_nsec underflow (t1.tv_nsec
     // < t0.tv_nsec) doesn't wrap to a huge u64 when the tv_sec carry should
     // handle it.
-    i64 elapsed_ns = static_cast<i64>(t1.tv_sec - t0.tv_sec) * 1'000'000'000LL +
-                     (static_cast<i64>(t1.tv_nsec) - static_cast<i64>(t0.tv_nsec));
+    i64 elapsed_ns = test_elapsed_nanoseconds(t0, t1);
     i64 elapsed_ms = elapsed_ns / 1'000'000LL;
 
     CHECK_GT(n, 0);
-    bool found_204 = false;
-    for (i32 i = 0; i + 2 < n; i++) {
-        if (buf[i] == '2' && buf[i + 1] == '0' && buf[i + 2] == '4') {
-            found_204 = true;
-            break;
-        }
-    }
+    const bool found_204 = buf_contains(buf, n, "204", 3);
     CHECK(found_204);
     // Must not have been woken by the 1s wheel tick. 1700ms floor leaves
     // comfortable margin above the tick; 3000ms ceiling catches stuck
@@ -17161,13 +17135,7 @@ TEST(route, forward_jit_handler_enters_proxy_state) {
     char buf[1024];
     i32 n = recv_timeout(c, buf, sizeof(buf), 500);
     CHECK_GT(n, 0);
-    bool found_502 = false;
-    for (i32 i = 0; i + 2 < n; i++) {
-        if (buf[i] == '5' && buf[i + 1] == '0' && buf[i + 2] == '2') {
-            found_502 = true;
-            break;
-        }
-    }
+    const bool found_502 = buf_contains(buf, n, "502", 3);
     CHECK(found_502);
 
     close(c);
@@ -17275,13 +17243,7 @@ TEST(route, forward_jit_handler_rejects_unknown_upstream_id) {
     char buf[1024];
     i32 n = recv_timeout(c, buf, sizeof(buf), 500);
     CHECK_GT(n, 0);
-    bool found_502 = false;
-    for (i32 i = 0; i + 2 < n; i++) {
-        if (buf[i] == '5' && buf[i + 1] == '0' && buf[i + 2] == '2') {
-            found_502 = true;
-            break;
-        }
-    }
+    const bool found_502 = buf_contains(buf, n, "502", 3);
     CHECK(found_502);
 
     close(c);
@@ -17351,8 +17313,8 @@ TEST(shard, serves_http2_jit_handler_head_and_get_multiplexed) {
 
     u8 out[512];
     u32 n = h2_client_prologue(out);
-    n += h2_client_head(out + n, sizeof(out) - n, 1, "/hello", 6);
-    n += h2_client_get(out + n, sizeof(out) - n, 3, "/hello", 6);
+    test::append_test_frame(out, n, h2_client_head, 1, "/hello", 6);
+    test::append_test_frame(out, n, h2_client_get, 3, "/hello", 6);
     REQUIRE(write_all_fd(c, out, n));
 
     u8 resp[4096];
@@ -20420,7 +20382,7 @@ TEST(shard, serves_http2_proxy) {
 
     u8 out[512];
     u32 n = h2_client_prologue(out);
-    n += h2_client_get(out + n, sizeof(out) - n, 1, "/api", 4);
+    test::append_test_frame(out, n, h2_client_get, 1, "/api", 4);
     REQUIRE(write_all_fd(c, out, n));
 
     u8 resp[4096];
@@ -20488,7 +20450,7 @@ TEST(shard, serves_http2_jit_forward_with_response_mutations) {
     set_socket_timeouts(c, 2);
     u8 out[512];
     u32 n = h2_client_prologue(out);
-    n += h2_client_get(out + n, sizeof(out) - n, 1, "/api", 4);
+    test::append_test_frame(out, n, h2_client_get, 1, "/api", 4);
     REQUIRE(write_all_fd(c, out, n));
 
     u8 resp[4096];
@@ -20545,7 +20507,7 @@ TEST(shard, serves_http2_jit_forward_stabilizes_route_param_mutation) {
     set_socket_timeouts(c, 2);
     u8 out[512];
     u32 n = h2_client_prologue(out);
-    n += h2_client_get(out + n, sizeof(out) - n, 1, "/users/alice", 12);
+    test::append_test_frame(out, n, h2_client_get, 1, "/users/alice", 12);
     REQUIRE(write_all_fd(c, out, n));
 
     u8 resp[4096];
@@ -20604,8 +20566,8 @@ TEST(shard, serves_http2_jit_forward_after_timer_resume) {
         {{"x-new-path", 10}, {"/rewritten", 10}},
         {{"x-token", 7}, {"trusted", 7}},
     };
-    n += http2_write_headers(out + n, sizeof(out) - n, 1, hs, 6, /*end_stream=*/false);
-    n += http2_write_data(out + n, sizeof(out) - n, 1, reinterpret_cast<const u8*>(""), 0, true);
+    test::append_test_frame(out, n, http2_write_headers, 1, hs, 6, /*end_stream=*/false);
+    test::append_test_frame(out, n, http2_write_data, 1, reinterpret_cast<const u8*>(""), 0, true);
     REQUIRE(write_all_fd(c, out, n));
 
     u8 resp[4096];
@@ -20667,7 +20629,7 @@ TEST(shard, serves_http2_proxy_truncated_upstream) {
 
     u8 out[512];
     u32 n = h2_client_prologue(out);
-    n += h2_client_get(out + n, sizeof(out) - n, 1, "/api", 4);
+    test::append_test_frame(out, n, h2_client_get, 1, "/api", 4);
     REQUIRE(write_all_fd(c, out, n));
 
     u8 resp[4096];
@@ -20719,13 +20681,14 @@ TEST(shard, serves_http2_proxy_rejects_request_body) {
     };
     u8 out[512];
     u32 n = h2_client_prologue(out);
-    n += http2_write_headers(out + n, sizeof(out) - n, 1, hs, 4, /*end_stream=*/false);
-    n += http2_write_data(out + n,
-                          sizeof(out) - n,
-                          1,
-                          reinterpret_cast<const u8*>("body"),
-                          4,
-                          /*end_stream=*/true);
+    test::append_test_frame(out, n, http2_write_headers, 1, hs, 4, /*end_stream=*/false);
+    test::append_test_frame(out,
+                            n,
+                            http2_write_data,
+                            1,
+                            reinterpret_cast<const u8*>("body"),
+                            4,
+                            /*end_stream=*/true);
     REQUIRE(write_all_fd(c, out, n));
 
     u8 resp[4096];
@@ -20774,9 +20737,9 @@ TEST(shard, serves_http2_jit_forward_rejects_request_body) {
     };
     u8 out[512];
     u32 n = h2_client_prologue(out);
-    n += http2_write_headers(out + n, sizeof(out) - n, 1, hs, 4, /*end_stream=*/false);
-    n +=
-        http2_write_data(out + n, sizeof(out) - n, 1, reinterpret_cast<const u8*>("body"), 4, true);
+    test::append_test_frame(out, n, http2_write_headers, 1, hs, 4, /*end_stream=*/false);
+    test::append_test_frame(
+        out, n, http2_write_data, 1, reinterpret_cast<const u8*>("body"), 4, true);
     REQUIRE(write_all_fd(c, out, n));
 
     u8 resp[4096];
@@ -20831,8 +20794,8 @@ TEST(shard, serves_http2_jit_forward_accepts_deferred_empty_data) {
     };
     u8 out[512];
     u32 n = h2_client_prologue(out);
-    n += http2_write_headers(out + n, sizeof(out) - n, 1, hs, 4, /*end_stream=*/false);
-    n += http2_write_data(out + n, sizeof(out) - n, 1, reinterpret_cast<const u8*>(""), 0, true);
+    test::append_test_frame(out, n, http2_write_headers, 1, hs, 4, /*end_stream=*/false);
+    test::append_test_frame(out, n, http2_write_data, 1, reinterpret_cast<const u8*>(""), 0, true);
     REQUIRE(write_all_fd(c, out, n));
 
     u8 resp[4096];
@@ -20877,7 +20840,7 @@ TEST(shard, serves_http2_jit_forward_rejects_non_forwardable_headers) {
     };
     u8 out[512];
     u32 n = h2_client_prologue(out);
-    n += http2_write_headers(out + n, sizeof(out) - n, 1, hs, 3, /*end_stream=*/true);
+    test::append_test_frame(out, n, http2_write_headers, 1, hs, 3, /*end_stream=*/true);
     REQUIRE(write_all_fd(c, out, n));
 
     u8 resp[4096];
@@ -20931,7 +20894,7 @@ TEST(shard, serves_http2_proxy_skips_1xx) {
     set_socket_timeouts(c, 2);
     u8 out[512];
     u32 n = h2_client_prologue(out);
-    n += h2_client_get(out + n, sizeof(out) - n, 1, "/api", 4);
+    test::append_test_frame(out, n, h2_client_get, 1, "/api", 4);
     REQUIRE(write_all_fd(c, out, n));
 
     u8 resp[4096];
@@ -20983,7 +20946,7 @@ TEST(shard, serves_http2_proxy_upstream_101) {
     set_socket_timeouts(c, 2);
     u8 out[512];
     u32 n = h2_client_prologue(out);
-    n += h2_client_get(out + n, sizeof(out) - n, 1, "/api", 4);
+    test::append_test_frame(out, n, h2_client_get, 1, "/api", 4);
     REQUIRE(write_all_fd(c, out, n));
 
     u8 resp[4096];
@@ -21030,7 +20993,7 @@ TEST(shard, serves_http2_proxy_no_body_status) {
     set_socket_timeouts(c, 2);
     u8 out[512];
     u32 n = h2_client_prologue(out);
-    n += h2_client_get(out + n, sizeof(out) - n, 1, "/api", 4);
+    test::append_test_frame(out, n, h2_client_get, 1, "/api", 4);
     REQUIRE(write_all_fd(c, out, n));
 
     u8 resp[4096];
@@ -21373,7 +21336,7 @@ TEST(proxy_e2e, serves_http2_proxy_upstream_timeout) {
     set_socket_timeouts(c, 6);
     u8 out[512];
     u32 n = h2_client_prologue(out);
-    n += h2_client_get(out + n, sizeof(out) - n, 1, "/api", 4);
+    test::append_test_frame(out, n, h2_client_get, 1, "/api", 4);
     REQUIRE(write_all_fd(c, out, n));
 
     u8 resp[4096];
@@ -21410,7 +21373,7 @@ TEST(proxy_e2e, serves_http2_proxy_upstream_timeout_with_response_mutations) {
     set_socket_timeouts(c, 6);
     u8 out[512];
     u32 n = h2_client_prologue(out);
-    n += h2_client_get(out + n, sizeof(out) - n, 1, "/api", 4);
+    test::append_test_frame(out, n, h2_client_get, 1, "/api", 4);
     REQUIRE(write_all_fd(c, out, n));
 
     u8 resp[4096];
@@ -23104,7 +23067,7 @@ TEST(shard, serves_http2_jit_handler_with_headers) {
 
     u8 out[512];
     u32 n = h2_client_prologue(out);
-    n += h2_client_get(out + n, sizeof(out) - n, 1, "/hello", 6);
+    test::append_test_frame(out, n, h2_client_get, 1, "/hello", 6);
     REQUIRE(write_all_fd(c, out, n));
 
     u8 resp[4096];
@@ -23131,12 +23094,7 @@ TEST(shard, serves_http2_jit_handler_with_headers) {
 static u64 h2_echo_body_handler(
     void* /*conn*/, rut::jit::HandlerCtx* /*ctx*/, const u8* req, u32 len, void* /*arena*/) {
     u32 body_off = len;
-    for (u32 i = 0; i + 3 < len; i++) {
-        if (req[i] == '\r' && req[i + 1] == '\n' && req[i + 2] == '\r' && req[i + 3] == '\n') {
-            body_off = i + 4;
-            break;
-        }
-    }
+    body_off = find_test_http_header_end(req, len);
     const u32 blen = len - body_off;
     const bool ok = blen == 4 && req[body_off] == 'p' && req[body_off + 1] == 'i' &&
                     req[body_off + 2] == 'n' && req[body_off + 3] == 'g';
@@ -23151,12 +23109,7 @@ static u64 h2_echo_body_handler(
 static u64 h2_echo_body_with_response_handler(
     void* /*conn*/, rut::jit::HandlerCtx* /*ctx*/, const u8* req, u32 len, void* /*arena*/) {
     u32 body_off = len;
-    for (u32 i = 0; i + 3 < len; i++) {
-        if (req[i] == '\r' && req[i + 1] == '\n' && req[i + 2] == '\r' && req[i + 3] == '\n') {
-            body_off = i + 4;
-            break;
-        }
-    }
+    body_off = find_test_http_header_end(req, len);
     const u32 blen = len - body_off;
     const bool ok = blen == 4 && req[body_off] == 'p' && req[body_off + 1] == 'i' &&
                     req[body_off + 2] == 'n' && req[body_off + 3] == 'g';
@@ -23255,13 +23208,14 @@ TEST(shard, serves_http2_request_body) {
         {{":authority", 10}, {"localhost", 9}},
         {{"content-length", 14}, {"4", 1}},
     };
-    n += http2_write_headers(out + n, sizeof(out) - n, 1, hs, 5, /*end_stream=*/false);
-    n += http2_write_data(out + n,
-                          sizeof(out) - n,
-                          1,
-                          reinterpret_cast<const u8*>("ping"),
-                          4,
-                          /*end_stream=*/true);
+    test::append_test_frame(out, n, http2_write_headers, 1, hs, 5, /*end_stream=*/false);
+    test::append_test_frame(out,
+                            n,
+                            http2_write_data,
+                            1,
+                            reinterpret_cast<const u8*>("ping"),
+                            4,
+                            /*end_stream=*/true);
     REQUIRE(write_all_fd(c, out, n));
 
     u8 resp[4096];
@@ -23330,14 +23284,9 @@ TEST(shard, serves_http2_head_with_deferred_request_body) {
         {{":authority", 10}, {"localhost", 9}},
         {{"content-length", 14}, {"4", 1}},
     };
-    request_len += http2_write_headers(
-        request + request_len, sizeof(request) - request_len, 1, head_headers, 5, false);
-    request_len += http2_write_data(request + request_len,
-                                    sizeof(request) - request_len,
-                                    1,
-                                    reinterpret_cast<const u8*>("ping"),
-                                    4,
-                                    true);
+    test::append_test_frame(request, request_len, http2_write_headers, 1, head_headers, 5, false);
+    test::append_test_frame(
+        request, request_len, http2_write_data, 1, reinterpret_cast<const u8*>("ping"), 4, true);
     REQUIRE(write_all_fd(c, request, request_len));
 
     u8 response[4096];
@@ -23373,12 +23322,8 @@ TEST(shard, serves_http2_head_with_deferred_request_body) {
         {{"content-length", 14}, {"4", 1}},
     };
     request_len += http2_write_headers(request, sizeof(request), 3, get_headers, 5, false);
-    request_len += http2_write_data(request + request_len,
-                                    sizeof(request) - request_len,
-                                    3,
-                                    reinterpret_cast<const u8*>("ping"),
-                                    4,
-                                    true);
+    test::append_test_frame(
+        request, request_len, http2_write_data, 3, reinterpret_cast<const u8*>("ping"), 4, true);
     REQUIRE(write_all_fd(c, request, request_len));
     for (int attempt = 0; attempt < 8 && total < sizeof(response); attempt++) {
         const i32 got = recv_timeout_into(c, response, total, 2000);
@@ -23437,14 +23382,15 @@ TEST(shard, serves_http2_body_defer_blocks_concurrent_async) {
         {{":authority", 10}, {"localhost", 9}},
         {{"content-length", 14}, {"4", 1}},
     };
-    n += http2_write_headers(out + n, sizeof(out) - n, 1, up, 5, /*end_stream=*/false);
-    n += h2_client_get(out + n, sizeof(out) - n, 3, "/api", 4);
-    n += http2_write_data(out + n,
-                          sizeof(out) - n,
-                          1,
-                          reinterpret_cast<const u8*>("ping"),
-                          4,
-                          /*end_stream=*/true);
+    test::append_test_frame(out, n, http2_write_headers, 1, up, 5, /*end_stream=*/false);
+    test::append_test_frame(out, n, h2_client_get, 3, "/api", 4);
+    test::append_test_frame(out,
+                            n,
+                            http2_write_data,
+                            1,
+                            reinterpret_cast<const u8*>("ping"),
+                            4,
+                            /*end_stream=*/true);
     REQUIRE(write_all_fd(c, out, n));
 
     u8 resp[4096];
@@ -23494,13 +23440,14 @@ TEST(shard, serves_http2_request_body_with_synthesized_content_length) {
         {{":path", 5}, {"/upload", 7}},
         {{":authority", 10}, {"localhost", 9}},
     };
-    n += http2_write_headers(out + n, sizeof(out) - n, 1, hs, 4, /*end_stream=*/false);
-    n += http2_write_data(out + n,
-                          sizeof(out) - n,
-                          1,
-                          reinterpret_cast<const u8*>("ping"),
-                          4,
-                          /*end_stream=*/true);
+    test::append_test_frame(out, n, http2_write_headers, 1, hs, 4, /*end_stream=*/false);
+    test::append_test_frame(out,
+                            n,
+                            http2_write_data,
+                            1,
+                            reinterpret_cast<const u8*>("ping"),
+                            4,
+                            /*end_stream=*/true);
     REQUIRE(write_all_fd(c, out, n));
 
     u8 resp[4096];
@@ -23552,7 +23499,7 @@ TEST(shard, serves_http2_body_agnostic_jit_before_body_end) {
         {{":path", 5}, {"/upload", 7}},
         {{":authority", 10}, {"localhost", 9}},
     };
-    n += http2_write_headers(out + n, sizeof(out) - n, 1, hs, 4, /*end_stream=*/false);
+    test::append_test_frame(out, n, http2_write_headers, 1, hs, 4, /*end_stream=*/false);
     REQUIRE(write_all_fd(c, out, n));
 
     u8 resp[4096];
@@ -23603,21 +23550,23 @@ TEST(shard, serves_http2_request_body_too_large) {
         {{":path", 5}, {"/upload", 7}},
         {{"content-length", 14}, {"20000", 5}},
     };
-    n += http2_write_headers(big + n, sizeof(big) - n, 1, hs, 4, /*end_stream=*/false);
+    test::append_test_frame(big, n, http2_write_headers, 1, hs, 4, /*end_stream=*/false);
     static u8 body[10000];
     for (u32 i = 0; i < sizeof(body); i++) body[i] = 'a';
-    n += http2_write_data(big + n,
-                          sizeof(big) - n,
-                          1,
-                          body,
-                          sizeof(body),
-                          /*end_stream=*/false);
-    n += http2_write_data(big + n,
-                          sizeof(big) - n,
-                          1,
-                          body,
-                          sizeof(body),
-                          /*end_stream=*/true);
+    test::append_test_frame(big,
+                            n,
+                            http2_write_data,
+                            1,
+                            body,
+                            sizeof(body),
+                            /*end_stream=*/false);
+    test::append_test_frame(big,
+                            n,
+                            http2_write_data,
+                            1,
+                            body,
+                            sizeof(body),
+                            /*end_stream=*/true);
     REQUIRE(write_all_fd(c, big, n));
 
     u8 resp[4096];
@@ -23664,21 +23613,23 @@ TEST(shard, serves_http2_large_body_for_jit_that_ignores_body) {
         {{":path", 5}, {"/upload", 7}},
         {{"content-length", 14}, {"20000", 5}},
     };
-    n += http2_write_headers(req + n, sizeof(req) - n, 1, hs, 4, /*end_stream=*/false);
+    test::append_test_frame(req, n, http2_write_headers, 1, hs, 4, /*end_stream=*/false);
     static u8 body[10000];
     for (u32 i = 0; i < sizeof(body); i++) body[i] = 'a';
-    n += http2_write_data(req + n,
-                          sizeof(req) - n,
-                          1,
-                          body,
-                          sizeof(body),
-                          /*end_stream=*/false);
-    n += http2_write_data(req + n,
-                          sizeof(req) - n,
-                          1,
-                          body,
-                          sizeof(body),
-                          /*end_stream=*/true);
+    test::append_test_frame(req,
+                            n,
+                            http2_write_data,
+                            1,
+                            body,
+                            sizeof(body),
+                            /*end_stream=*/false);
+    test::append_test_frame(req,
+                            n,
+                            http2_write_data,
+                            1,
+                            body,
+                            sizeof(body),
+                            /*end_stream=*/true);
     REQUIRE(write_all_fd(c, req, n));
 
     u8 resp[4096];
@@ -23725,13 +23676,14 @@ TEST(shard, rejects_http2_content_length_mismatch_on_body_agnostic_jit_route) {
         {{":path", 5}, {"/upload", 7}},
         {{"content-length", 14}, {"4", 1}},
     };
-    n += http2_write_headers(out + n, sizeof(out) - n, 1, hs, 4, /*end_stream=*/false);
-    n += http2_write_data(out + n,
-                          sizeof(out) - n,
-                          1,
-                          reinterpret_cast<const u8*>("abc"),
-                          3,
-                          /*end_stream=*/true);
+    test::append_test_frame(out, n, http2_write_headers, 1, hs, 4, /*end_stream=*/false);
+    test::append_test_frame(out,
+                            n,
+                            http2_write_data,
+                            1,
+                            reinterpret_cast<const u8*>("abc"),
+                            3,
+                            /*end_stream=*/true);
     REQUIRE(write_all_fd(c, out, n));
 
     u8 resp[4096];
@@ -23778,13 +23730,14 @@ TEST(shard, rejects_http2_content_length_mismatch_on_static_route) {
         {{":path", 5}, {"/upload", 7}},
         {{"content-length", 14}, {"4", 1}},
     };
-    n += http2_write_headers(out + n, sizeof(out) - n, 1, hs, 4, /*end_stream=*/false);
-    n += http2_write_data(out + n,
-                          sizeof(out) - n,
-                          1,
-                          reinterpret_cast<const u8*>("abc"),
-                          3,
-                          /*end_stream=*/true);
+    test::append_test_frame(out, n, http2_write_headers, 1, hs, 4, /*end_stream=*/false);
+    test::append_test_frame(out,
+                            n,
+                            http2_write_data,
+                            1,
+                            reinterpret_cast<const u8*>("abc"),
+                            3,
+                            /*end_stream=*/true);
     REQUIRE(write_all_fd(c, out, n));
 
     u8 resp[4096];
@@ -25636,13 +25589,7 @@ TEST(route, req_param_jit_handler_real_socket) {
         char buf[1024];
         i32 n = recv_timeout(c, buf, sizeof(buf), 2000);
         CHECK_GT(n, 0);
-        bool found = false;
-        for (i32 i = 0; i + 2 < n; i++) {
-            if (buf[i] == status[0] && buf[i + 1] == status[1] && buf[i + 2] == status[2]) {
-                found = true;
-                break;
-            }
-        }
+        const bool found = buf_contains(buf, n, status, 3);
         CHECK(found);
         close(c);
     };
@@ -25710,13 +25657,7 @@ TEST(route, req_header_jit_handler_real_socket) {
         char buf[1024];
         i32 n = recv_timeout(c, buf, sizeof(buf), 2000);
         CHECK_GT(n, 0);
-        bool found = false;
-        for (i32 i = 0; i + 2 < n; i++) {
-            if (buf[i] == status[0] && buf[i + 1] == status[1] && buf[i + 2] == status[2]) {
-                found = true;
-                break;
-            }
-        }
+        const bool found = buf_contains(buf, n, status, 3);
         CHECK(found);
         close(c);
     };
@@ -25786,13 +25727,7 @@ TEST(route, req_cookie_jit_handler_real_socket) {
         char buf[1024];
         i32 n = recv_timeout(c, buf, sizeof(buf), 2000);
         CHECK_GT(n, 0);
-        bool found = false;
-        for (i32 i = 0; i + 2 < n; i++) {
-            if (buf[i] == status[0] && buf[i + 1] == status[1] && buf[i + 2] == status[2]) {
-                found = true;
-                break;
-            }
-        }
+        const bool found = buf_contains(buf, n, status, 3);
         CHECK(found);
         close(c);
     };
@@ -26001,13 +25936,7 @@ TEST(route, req_query_or_allows_expected_alternative) {
         char buf[1024];
         i32 n = recv_timeout(c, buf, sizeof(buf), 2000);
         CHECK_GT(n, 0);
-        bool found = false;
-        for (i32 i = 0; i + 2 < n; i++) {
-            if (buf[i] == status[0] && buf[i + 1] == status[1] && buf[i + 2] == status[2]) {
-                found = true;
-                break;
-            }
-        }
+        const bool found = buf_contains(buf, n, status, 3);
         CHECK(found);
         close(c);
     };
@@ -26077,13 +26006,7 @@ TEST(route, req_query_all_allows_expected_alternative) {
         char buf[1024];
         i32 n = recv_timeout(c, buf, sizeof(buf), 2000);
         CHECK_GT(n, 0);
-        bool found = false;
-        for (i32 i = 0; i + 2 < n; i++) {
-            if (buf[i] == status[0] && buf[i + 1] == status[1] && buf[i + 2] == status[2]) {
-                found = true;
-                break;
-            }
-        }
+        const bool found = buf_contains(buf, n, status, 3);
         CHECK(found);
         close(c);
     };
@@ -26277,13 +26200,7 @@ TEST(route, req_query_accepts_parenthesized_pipe_with_bool_operator_real_socket)
         char buf[1024];
         i32 n = recv_timeout(c, buf, sizeof(buf), 2000);
         CHECK_GT(n, 0);
-        bool found = false;
-        for (i32 i = 0; i + 2 < n; i++) {
-            if (buf[i] == status[0] && buf[i + 1] == status[1] && buf[i + 2] == status[2]) {
-                found = true;
-                break;
-            }
-        }
+        const bool found = buf_contains(buf, n, status, 3);
         CHECK(found);
         close(c);
     };
@@ -26352,13 +26269,7 @@ TEST(route, req_query_jit_handler_real_socket) {
         char buf[1024];
         i32 n = recv_timeout(c, buf, sizeof(buf), 2000);
         CHECK_GT(n, 0);
-        bool found = false;
-        for (i32 i = 0; i + 2 < n; i++) {
-            if (buf[i] == status[0] && buf[i + 1] == status[1] && buf[i + 2] == status[2]) {
-                found = true;
-                break;
-            }
-        }
+        const bool found = buf_contains(buf, n, status, 3);
         CHECK(found);
         close(c);
     };
@@ -26430,13 +26341,7 @@ TEST(route, req_query_all_non_short_circuit_eager_rhs_is_observed_real_socket) {
         char buf[1024];
         i32 n = recv_timeout(c, buf, sizeof(buf), 2000);
         CHECK_GT(n, 0);
-        bool found = false;
-        for (i32 i = 0; i + 2 < n; i++) {
-            if (buf[i] == status[0] && buf[i + 1] == status[1] && buf[i + 2] == status[2]) {
-                found = true;
-                break;
-            }
-        }
+        const bool found = buf_contains(buf, n, status, 3);
         CHECK(found);
         close(c);
     };
@@ -26508,13 +26413,7 @@ TEST(route, req_query_any_non_short_circuit_eager_rhs_is_observed_real_socket) {
         char buf[1024];
         i32 n = recv_timeout(c, buf, sizeof(buf), 2000);
         CHECK_GT(n, 0);
-        bool found = false;
-        for (i32 i = 0; i + 2 < n; i++) {
-            if (buf[i] == status[0] && buf[i + 1] == status[1] && buf[i + 2] == status[2]) {
-                found = true;
-                break;
-            }
-        }
+        const bool found = buf_contains(buf, n, status, 3);
         CHECK(found);
         close(c);
     };
@@ -26585,13 +26484,7 @@ TEST(route, req_header_all_non_short_circuit_eager_rhs_is_observed_real_socket) 
         char buf[1024];
         i32 n = recv_timeout(c, buf, sizeof(buf), 2000);
         CHECK_GT(n, 0);
-        bool found = false;
-        for (i32 i = 0; i + 2 < n; i++) {
-            if (buf[i] == status[0] && buf[i + 1] == status[1] && buf[i + 2] == status[2]) {
-                found = true;
-                break;
-            }
-        }
+        const bool found = buf_contains(buf, n, status, 3);
         CHECK(found);
         close(c);
     };
@@ -26662,13 +26555,7 @@ TEST(route, req_header_any_non_short_circuit_eager_rhs_is_observed_real_socket) 
         char buf[1024];
         i32 n = recv_timeout(c, buf, sizeof(buf), 2000);
         CHECK_GT(n, 0);
-        bool found = false;
-        for (i32 i = 0; i + 2 < n; i++) {
-            if (buf[i] == status[0] && buf[i + 1] == status[1] && buf[i + 2] == status[2]) {
-                found = true;
-                break;
-            }
-        }
+        const bool found = buf_contains(buf, n, status, 3);
         CHECK(found);
         close(c);
     };
@@ -26739,13 +26626,7 @@ TEST(route, req_cookie_all_non_short_circuit_eager_rhs_is_observed_real_socket) 
         char buf[1024];
         i32 n = recv_timeout(c, buf, sizeof(buf), 2000);
         CHECK_GT(n, 0);
-        bool found = false;
-        for (i32 i = 0; i + 2 < n; i++) {
-            if (buf[i] == status[0] && buf[i + 1] == status[1] && buf[i + 2] == status[2]) {
-                found = true;
-                break;
-            }
-        }
+        const bool found = buf_contains(buf, n, status, 3);
         CHECK(found);
         close(c);
     };
@@ -26818,13 +26699,7 @@ TEST(route, req_cookie_any_non_short_circuit_eager_rhs_is_observed_real_socket) 
         char buf[1024];
         i32 n = recv_timeout(c, buf, sizeof(buf), 2000);
         CHECK_GT(n, 0);
-        bool found = false;
-        for (i32 i = 0; i + 2 < n; i++) {
-            if (buf[i] == status[0] && buf[i + 1] == status[1] && buf[i + 2] == status[2]) {
-                found = true;
-                break;
-            }
-        }
+        const bool found = buf_contains(buf, n, status, 3);
         CHECK(found);
         close(c);
     };
@@ -26898,13 +26773,7 @@ TEST(route, req_query_string_all_non_short_circuit_eager_rhs_is_observed_real_so
         char buf[1024];
         i32 n = recv_timeout(c, buf, sizeof(buf), 2000);
         CHECK_GT(n, 0);
-        bool found = false;
-        for (i32 i = 0; i + 2 < n; i++) {
-            if (buf[i] == status[0] && buf[i + 1] == status[1] && buf[i + 2] == status[2]) {
-                found = true;
-                break;
-            }
-        }
+        const bool found = buf_contains(buf, n, status, 3);
         CHECK(found);
         close(c);
     };
@@ -30627,13 +30496,7 @@ static bool read_public_close_response(
         if (got <= 0) return false;
         length += static_cast<u32>(got);
         if (header_end == 0) {
-            for (u32 i = 0; i + 3 < length; i++) {
-                if (out[i] == '\r' && out[i + 1] == '\n' && out[i + 2] == '\r' &&
-                    out[i + 3] == '\n') {
-                    header_end = i + 4;
-                    break;
-                }
-            }
+            header_end = find_test_http_header_end(out, length);
         }
         if (header_end != 0) {
             const u32 expected = header_end + expected_body_len;
@@ -30665,12 +30528,7 @@ static bool read_public_head_response(i32 fd,
                              static_cast<u64>(first_byte.tv_nsec);
         }
         length += static_cast<u32>(got);
-        for (u32 i = 0; i + 3 < length; i++) {
-            if (out[i] == '\r' && out[i + 1] == '\n' && out[i + 2] == '\r' && out[i + 3] == '\n') {
-                header_end = i + 4;
-                break;
-            }
-        }
+        header_end = find_test_http_header_end(out, length);
         if (header_end != 0) break;
     }
     if (header_end == 0 || length != header_end) return false;
@@ -33875,8 +33733,7 @@ TEST(shard, serves_http2_jit_target_transform_initial_fails_closed) {
     set_socket_timeouts(guard.client_fd, 2);
     u8 request[512];
     u32 request_len = h2_client_prologue(request);
-    request_len +=
-        h2_client_get(request + request_len, sizeof(request) - request_len, 1, "/api", 4);
+    test::append_test_frame(request, request_len, h2_client_get, 1, "/api", 4);
     REQUIRE(write_all_fd(guard.client_fd, request, request_len));
 
     u8 response[4096];
@@ -33941,8 +33798,7 @@ TEST(shard, serves_http2_jit_target_transform_after_timer_resume_fails_closed) {
     set_socket_timeouts(guard.client_fd, 2);
     u8 request[512];
     u32 request_len = h2_client_prologue(request);
-    request_len +=
-        h2_client_get(request + request_len, sizeof(request) - request_len, 1, "/api", 4);
+    test::append_test_frame(request, request_len, h2_client_get, 1, "/api", 4);
     REQUIRE(write_all_fd(guard.client_fd, request, request_len));
 
     u8 response[4096];
@@ -36601,7 +36457,7 @@ TEST(shard, serves_http2_jit_request_policy_fails_closed) {
     set_socket_timeouts(guard.client_fd, 2);
     u8 out[512];
     u32 n = h2_client_prologue(out);
-    n += h2_client_get(out + n, sizeof(out) - n, 1, "/api", 4);
+    test::append_test_frame(out, n, h2_client_get, 1, "/api", 4);
     REQUIRE(write_all_fd(guard.client_fd, out, n));
 
     u8 response[4096];
@@ -36778,13 +36634,7 @@ TEST(route, failure_policy_connect_error_serializes_binary_body_and_releases_slo
             if (n <= 0) return n;
             test::add_test_count(total, n);
             if (body_start == 0) {
-                for (u32 i = 0; i + 3 < total; i++) {
-                    if (out[i] == '\r' && out[i + 1] == '\n' && out[i + 2] == '\r' &&
-                        out[i + 3] == '\n') {
-                        body_start = i + 4;
-                        break;
-                    }
-                }
+                body_start = find_test_http_header_end(out, total);
             }
             if (body_start != 0 && total >= body_start + sizeof(body))
                 return static_cast<i32>(total);
@@ -36919,13 +36769,7 @@ TEST(route, failure_policy_close_intent_emits_close_and_eof) {
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         if (body_start == 0) {
-            for (u32 i = 0; i + 3 < response_len; i++) {
-                if (response[i] == '\r' && response[i + 1] == '\n' && response[i + 2] == '\r' &&
-                    response[i + 3] == '\n') {
-                    body_start = i + 4;
-                    break;
-                }
-            }
+            body_start = find_test_http_header_end(response, response_len);
         }
         if (body_start != 0 && response_len >= body_start + 1) break;
     }
@@ -37034,13 +36878,7 @@ TEST(route, failure_policy_suppress_body_connect_error_serializes_head_bundle) {
                     return false;
                 }
                 test::add_test_count(response_len, got);
-                for (u32 i = 0; i + 3 < response_len; i++) {
-                    if (response_wire[i] == '\r' && response_wire[i + 1] == '\n' &&
-                        response_wire[i + 2] == '\r' && response_wire[i + 3] == '\n') {
-                        header_end = i + 4;
-                        break;
-                    }
-                }
+                header_end = find_test_http_header_end(response_wire, response_len);
                 if (header_end != 0) break;
             }
             if (header_end == 0 || response_len != header_end) {
@@ -37322,13 +37160,7 @@ TEST(route, response_and_failure_bundle_suppress_head_serializes_live_success) {
             REQUIRE_GT(got, 0);
             test::add_test_count(response_len, got);
             if (buf_contains(response, response_len, "\r\n\r\n", 4)) {
-                for (u32 i = 0; i + 3 < response_len; i++) {
-                    if (response[i] == '\r' && response[i + 1] == '\n' && response[i + 2] == '\r' &&
-                        response[i + 3] == '\n') {
-                        header_end = i + 4;
-                        break;
-                    }
-                }
+                header_end = find_test_http_header_end(response, response_len);
             }
             if (header_end != 0) break;
         }
@@ -37542,13 +37374,7 @@ TEST(route, response_and_failure_bundle_serializes_live_success_response) {
         REQUIRE_GT(got, 0);
         n += static_cast<u32>(got);
         if (body_start == 0) {
-            for (u32 i = 0; i + 3 < n; i++) {
-                if (response[i] == '\r' && response[i + 1] == '\n' && response[i + 2] == '\r' &&
-                    response[i + 3] == '\n') {
-                    body_start = i + 4;
-                    break;
-                }
-            }
+            body_start = find_test_http_header_end(response, n);
         }
         if (body_start != 0 && n >= body_start + 2) break;
     }
@@ -38131,7 +37957,7 @@ TEST(shard, serves_http2_jit_response_policy_fails_closed) {
     set_socket_timeouts(guard.client_fd, 2);
     u8 out[512];
     u32 n = h2_client_prologue(out);
-    n += h2_client_get(out + n, sizeof(out) - n, 1, "/api", 4);
+    test::append_test_frame(out, n, h2_client_get, 1, "/api", 4);
     REQUIRE(write_all_fd(guard.client_fd, out, n));
 
     u8 response[4096];
@@ -38187,8 +38013,7 @@ TEST(shard, serves_http2_timer_resume_response_policy_fails_closed) {
     set_socket_timeouts(guard.client_fd, 2);
     u8 request[512];
     u32 request_len = h2_client_prologue(request);
-    request_len +=
-        h2_client_get(request + request_len, sizeof(request) - request_len, 1, "/api", 4);
+    test::append_test_frame(request, request_len, h2_client_get, 1, "/api", 4);
     REQUIRE(write_all_fd(guard.client_fd, request, request_len));
     u8 response[4096];
     u32 total = 0;
@@ -38251,7 +38076,7 @@ TEST(shard, serves_http2_response_policy_with_committed_mutation_fails_closed) {
     set_socket_timeouts(guard.client_fd, 2);
     u8 out[512];
     u32 n = h2_client_prologue(out);
-    n += h2_client_get(out + n, sizeof(out) - n, 1, "/api", 4);
+    test::append_test_frame(out, n, h2_client_get, 1, "/api", 4);
     REQUIRE(write_all_fd(guard.client_fd, out, n));
 
     u8 response[4096];
@@ -38450,13 +38275,7 @@ TEST(route, req_query_string_any_non_short_circuit_eager_rhs_is_observed_real_so
         char buf[1024];
         i32 n = recv_timeout(c, buf, sizeof(buf), 2000);
         CHECK_GT(n, 0);
-        bool found = false;
-        for (i32 i = 0; i + 2 < n; i++) {
-            if (buf[i] == status[0] && buf[i + 1] == status[1] && buf[i + 2] == status[2]) {
-                found = true;
-                break;
-            }
-        }
+        const bool found = buf_contains(buf, n, status, 3);
         CHECK(found);
         close(c);
     };
@@ -38796,36 +38615,26 @@ TEST(route, dsl_regex_guard_real_socket) {
 // End-to-end cleartext HTTP/2 (h2c, prior knowledge) over a real epoll shard.
 namespace {
 u32 h2_extract_status(const u8* buf, u32 len) {
-    u32 pos = 0;
-    while (pos + kFrameHeaderSize <= len) {
-        Http2FrameHeader h;
-        parse_frame_header(buf + pos, len - pos, &h);
-        if (pos + kFrameHeaderSize + h.length.value() > len) break;
+    test::Http2TestFrames frames(buf, len);
+    Http2FrameHeader h{};
+    const u8* payload = nullptr;
+    while (frames.next(h, payload)) {
         if (h.type == static_cast<u8>(Http2FrameType::Headers)) {
             hpack::DynamicTable dyn;
             dyn.init(4096);
             u8 scratch[4096];
             hpack::Header hs[32];
             i64 nh = 0;
-            if (hpack::decode_header_block(dyn,
-                                           buf + pos + kFrameHeaderSize,
-                                           h.length.value(),
-                                           scratch,
-                                           sizeof(scratch),
-                                           hs,
-                                           32,
-                                           &nh)) {
+            if (hpack::decode_header_block(
+                    dyn, payload, h.length.value(), scratch, sizeof(scratch), hs, 32, &nh)) {
                 for (u32 i = 0; i < nh; i++) {
                     if (hs[i].name.eq(Str{":status", 7}) && hs[i].value.len.value() == 3) {
-                        return static_cast<u32>((hs[i].value.ptr[0] - '0') * 100 +
-                                                (hs[i].value.ptr[1] - '0') * 10 +
-                                                (hs[i].value.ptr[2] - '0'));
+                        return test::http2_test_status(hs[i].value);
                     }
                 }
             }
             return 0;
         }
-        pos += kFrameHeaderSize + h.length.value();
     }
     return 0;
 }
@@ -38850,7 +38659,7 @@ TEST(io, serves_h2c_prior_knowledge) {
         {{":scheme", 7}, {"http", 4}},
         {{":authority", 10}, {"localhost", 9}},
     };
-    rp += http2_write_headers(req + rp, sizeof(req) - rp, 1, hs, 4, /*end_stream=*/true);
+    test::append_test_frame(req, rp, http2_write_headers, 1, hs, 4, /*end_stream=*/true);
     REQUIRE(send_all(c, reinterpret_cast<const char*>(req), rp));
 
     u8 rbuf[8192];
@@ -41149,12 +40958,13 @@ TEST(route, public_ordinary_source_fragmented_incomplete_head_uses_initial_deadl
         REQUIRE_NE(fragment_times[i], 0u);
         REQUIRE_LT(fragment_times[i], first_downstream_byte_ns);
         if (i == 0) continue;
-        const double gap = static_cast<double>(fragment_times[i] - fragment_times[i - 1]) / 1e9;
+        const double gap =
+            fragment_elapsed_seconds(fragment_times[i], fragment_times[preceding_fragment(i)]);
         CHECK_GT(gap, 0.10);
         CHECK_LT(gap, 0.65);
     }
     REQUIRE_LE(request_recorded_ns, fragment_times[0]);
-    const u64 last_fragment_ns = fragment_times[fragment_count - 1];
+    const u64 last_fragment_ns = fragment_times[preceding_fragment(fragment_count)];
     const double request_to_last_fragment_seconds =
         static_cast<double>(last_fragment_ns - request_recorded_ns) / 1e9;
     CHECK_GT(request_to_last_fragment_seconds, 0.35);
@@ -41179,7 +40989,7 @@ TEST(route, public_ordinary_source_fragmented_incomplete_head_uses_initial_deadl
     CHECK_FALSE(backend.first_peer_close_timed_out.load(std::memory_order_acquire));
     CHECK_FALSE(backend.first_peer_observation_aborted.load(std::memory_order_acquire));
     const u64 peer_closed_ns = backend.first_peer_closed_ns.load(std::memory_order_acquire);
-    REQUIRE_GT(peer_closed_ns, fragment_times[fragment_count - 1]);
+    REQUIRE_GT(peer_closed_ns, fragment_times[preceding_fragment(fragment_count)]);
     const double request_to_peer_close_seconds =
         static_cast<double>(peer_closed_ns - request_recorded_ns) / 1e9;
     CHECK_GT(request_to_peer_close_seconds, 0.75);
@@ -41310,7 +41120,8 @@ TEST(route,
             backend.first_response_fragment_sent_ns[i].load(std::memory_order_acquire);
         REQUIRE_NE(fragment_times[i], 0u);
         if (i == 0) continue;
-        const double gap = static_cast<double>(fragment_times[i] - fragment_times[i - 1]) / 1e9;
+        const double gap =
+            fragment_elapsed_seconds(fragment_times[i], fragment_times[preceding_fragment(i)]);
         CHECK_GT(gap, 0.10);
         CHECK_LT(gap, 0.65);
     }
@@ -41319,7 +41130,7 @@ TEST(route,
         backend.response_last_application_write_completed_ns[0].load(std::memory_order_acquire);
     REQUIRE_NE(request_recorded_ns, 0u);
     REQUIRE_NE(complete_header_sent_ns, 0u);
-    REQUIRE_LE(complete_header_sent_ns, fragment_times[fragment_count - 1u]);
+    REQUIRE_LE(complete_header_sent_ns, fragment_times[preceding_fragment(fragment_count)]);
     REQUIRE_GT(complete_header_sent_ns, request_recorded_ns);
     const u64 header_elapsed_ns = complete_header_sent_ns - request_recorded_ns;
     CHECK_GE(header_elapsed_ns, 500000000ull);
@@ -41338,7 +41149,7 @@ TEST(route,
     CHECK_FALSE(backend.first_peer_close_timed_out.load(std::memory_order_acquire));
     CHECK_FALSE(backend.first_peer_observation_aborted.load(std::memory_order_acquire));
     const u64 peer_closed_ns = backend.first_peer_closed_ns.load(std::memory_order_acquire);
-    REQUIRE_GT(peer_closed_ns, fragment_times[fragment_count - 1]);
+    REQUIRE_GT(peer_closed_ns, fragment_times[preceding_fragment(fragment_count)]);
 
     REQUIRE_EQ(backend.accepted_count.load(std::memory_order_acquire), 1u);
     REQUIRE_EQ(backend.request_count.load(std::memory_order_acquire), 1u);
@@ -41492,8 +41303,9 @@ TEST(route, public_ordinary_source_get_positive_cl_fragmented_response_deadline_
             backend.first_response_fragment_sent_ns[i].load(std::memory_order_acquire);
         REQUIRE_NE(fragment_times[i], 0u);
         if (i == 0) continue;
-        REQUIRE_GT(fragment_times[i], fragment_times[i - 1]);
-        const double gap = static_cast<double>(fragment_times[i] - fragment_times[i - 1]) / 1e9;
+        REQUIRE_GT(fragment_times[i], fragment_times[preceding_fragment(i)]);
+        const double gap =
+            fragment_elapsed_seconds(fragment_times[i], fragment_times[preceding_fragment(i)]);
         CHECK_GE(gap, 0.10);
         CHECK_LT(gap, 0.65);
     }
@@ -41523,7 +41335,7 @@ TEST(route, public_ordinary_source_get_positive_cl_fragmented_response_deadline_
     CHECK_FALSE(backend.first_peer_close_timed_out.load(std::memory_order_acquire));
     CHECK_FALSE(backend.first_peer_observation_aborted.load(std::memory_order_acquire));
     const u64 peer_closed_ns = backend.first_peer_closed_ns.load(std::memory_order_acquire);
-    REQUIRE_GT(peer_closed_ns, fragment_times[fragment_count - 1]);
+    REQUIRE_GT(peer_closed_ns, fragment_times[preceding_fragment(fragment_count)]);
 
     REQUIRE_EQ(backend.accepted_count.load(std::memory_order_acquire), 1u);
     REQUIRE_EQ(backend.request_count.load(std::memory_order_acquire), 1u);
@@ -41708,13 +41520,14 @@ TEST(
             backend.first_response_fragment_sent_ns[i].load(std::memory_order_acquire);
         REQUIRE_NE(fragment_times[i], 0u);
         if (i == 0) continue;
-        REQUIRE_GT(fragment_times[i], fragment_times[i - 1u]);
-        const double gap = static_cast<double>(fragment_times[i] - fragment_times[i - 1u]) / 1e9;
+        REQUIRE_GT(fragment_times[i], fragment_times[preceding_fragment(i)]);
+        const double gap =
+            fragment_elapsed_seconds(fragment_times[i], fragment_times[preceding_fragment(i)]);
         CHECK_GE(gap, 0.35);
         CHECK_LT(gap, 0.65);
     }
-    const double first_to_final =
-        static_cast<double>(fragment_times[fragment_count - 1u] - fragment_times[0]) / 1e9;
+    const double first_to_final = fragment_elapsed_seconds(
+        fragment_times[preceding_fragment(fragment_count)], fragment_times[0]);
     CHECK_GT(first_to_final, 1.0);
     CHECK_LT(first_to_final, 2.0);
 
@@ -41731,7 +41544,7 @@ TEST(
     CHECK_FALSE(backend.first_peer_close_timed_out.load(std::memory_order_acquire));
     CHECK_FALSE(backend.first_peer_observation_aborted.load(std::memory_order_acquire));
     REQUIRE_GT(backend.first_peer_closed_ns.load(std::memory_order_acquire),
-               fragment_times[fragment_count - 1u]);
+               fragment_times[preceding_fragment(fragment_count)]);
 
     REQUIRE_EQ(backend.accepted_count.load(std::memory_order_acquire), 1u);
     REQUIRE_EQ(backend.request_count.load(std::memory_order_acquire), 1u);
@@ -42256,13 +42069,14 @@ TEST(
             backend.first_response_fragment_sent_ns[i].load(std::memory_order_acquire);
         REQUIRE_NE(fragment_times[i], 0u);
         if (i == 0) continue;
-        REQUIRE_GT(fragment_times[i], fragment_times[i - 1u]);
-        const double gap = static_cast<double>(fragment_times[i] - fragment_times[i - 1u]) / 1e9;
+        REQUIRE_GT(fragment_times[i], fragment_times[preceding_fragment(i)]);
+        const double gap =
+            fragment_elapsed_seconds(fragment_times[i], fragment_times[preceding_fragment(i)]);
         CHECK_GE(gap, 0.35);
         CHECK_LT(gap, 0.65);
     }
-    const double first_to_final =
-        static_cast<double>(fragment_times[fragment_count - 1u] - fragment_times[0]) / 1e9;
+    const double first_to_final = fragment_elapsed_seconds(
+        fragment_times[preceding_fragment(fragment_count)], fragment_times[0]);
     CHECK_GT(first_to_final, 1.0);
     CHECK_LT(first_to_final, 2.0);
 
@@ -42279,7 +42093,7 @@ TEST(
     CHECK_FALSE(backend.first_peer_close_timed_out.load(std::memory_order_acquire));
     CHECK_FALSE(backend.first_peer_observation_aborted.load(std::memory_order_acquire));
     REQUIRE_GT(backend.first_peer_closed_ns.load(std::memory_order_acquire),
-               fragment_times[fragment_count - 1u]);
+               fragment_times[preceding_fragment(fragment_count)]);
 
     REQUIRE_EQ(backend.accepted_count.load(std::memory_order_acquire), 1u);
     REQUIRE_EQ(backend.request_count.load(std::memory_order_acquire), 1u);
@@ -45738,8 +45552,9 @@ TEST(
             backend.first_response_fragment_sent_ns[i].load(std::memory_order_acquire);
         REQUIRE_NE(fragment_times[i], 0u);
         if (i == 0) continue;
-        REQUIRE_GT(fragment_times[i], fragment_times[i - 1u]);
-        const double gap = static_cast<double>(fragment_times[i] - fragment_times[i - 1u]) / 1e9;
+        REQUIRE_GT(fragment_times[i], fragment_times[preceding_fragment(i)]);
+        const double gap =
+            fragment_elapsed_seconds(fragment_times[i], fragment_times[preceding_fragment(i)]);
         CHECK_GE(gap, 0.35);
         CHECK_LT(gap, 0.65);
     }
@@ -46690,13 +46505,14 @@ TEST(
             backend.first_response_fragment_sent_ns[i].load(std::memory_order_acquire);
         REQUIRE_NE(fragment_times[i], 0u);
         if (i == 0) continue;
-        REQUIRE_GT(fragment_times[i], fragment_times[i - 1u]);
-        const double gap = static_cast<double>(fragment_times[i] - fragment_times[i - 1u]) / 1e9;
+        REQUIRE_GT(fragment_times[i], fragment_times[preceding_fragment(i)]);
+        const double gap =
+            fragment_elapsed_seconds(fragment_times[i], fragment_times[preceding_fragment(i)]);
         CHECK_GE(gap, 0.35);
         CHECK_LT(gap, 0.65);
     }
-    const double first_to_final =
-        static_cast<double>(fragment_times[fragment_count - 1u] - fragment_times[0]) / 1e9;
+    const double first_to_final = fragment_elapsed_seconds(
+        fragment_times[preceding_fragment(fragment_count)], fragment_times[0]);
     CHECK_GT(first_to_final, 1.0);
     CHECK_LT(first_to_final, 2.0);
 
@@ -46713,7 +46529,7 @@ TEST(
     CHECK_FALSE(backend.first_peer_close_timed_out.load(std::memory_order_acquire));
     CHECK_FALSE(backend.first_peer_observation_aborted.load(std::memory_order_acquire));
     REQUIRE_GT(backend.first_peer_closed_ns.load(std::memory_order_acquire),
-               fragment_times[fragment_count - 1u]);
+               fragment_times[preceding_fragment(fragment_count)]);
 
     REQUIRE_EQ(backend.accepted_count.load(std::memory_order_acquire), 1u);
     REQUIRE_EQ(backend.request_count.load(std::memory_order_acquire), 1u);
@@ -47034,13 +46850,14 @@ TEST(
             backend.first_response_fragment_sent_ns[i].load(std::memory_order_acquire);
         REQUIRE_NE(fragment_times[i], 0u);
         if (i == 0) continue;
-        REQUIRE_GT(fragment_times[i], fragment_times[i - 1u]);
-        const double gap = static_cast<double>(fragment_times[i] - fragment_times[i - 1u]) / 1e9;
+        REQUIRE_GT(fragment_times[i], fragment_times[preceding_fragment(i)]);
+        const double gap =
+            fragment_elapsed_seconds(fragment_times[i], fragment_times[preceding_fragment(i)]);
         CHECK_GE(gap, 0.35);
         CHECK_LT(gap, 0.65);
     }
-    const double first_to_final =
-        static_cast<double>(fragment_times[fragment_count - 1u] - fragment_times[0]) / 1e9;
+    const double first_to_final = fragment_elapsed_seconds(
+        fragment_times[preceding_fragment(fragment_count)], fragment_times[0]);
     CHECK_GT(first_to_final, 1.0);
     CHECK_LT(first_to_final, 2.0);
     // fragment_times[] is stamped by the origin thread after send_all() returns, so
@@ -47061,7 +46878,7 @@ TEST(
     CHECK_FALSE(backend.first_peer_close_timed_out.load(std::memory_order_acquire));
     CHECK_FALSE(backend.first_peer_observation_aborted.load(std::memory_order_acquire));
     REQUIRE_GT(backend.first_peer_closed_ns.load(std::memory_order_acquire),
-               fragment_times[fragment_count - 1u]);
+               fragment_times[preceding_fragment(fragment_count)]);
     REQUIRE_EQ(backend.accepted_count.load(std::memory_order_acquire), 1u);
     REQUIRE_EQ(backend.request_count.load(std::memory_order_acquire), 1u);
 
@@ -47412,16 +47229,18 @@ TEST(
             backend.first_response_fragment_sent_ns[i].load(std::memory_order_acquire);
         REQUIRE_NE(fragment_times[i], 0u);
         if (i == 0) continue;
-        REQUIRE_GT(fragment_times[i], fragment_times[i - 1u]);
-        const double gap = static_cast<double>(fragment_times[i] - fragment_times[i - 1u]) / 1e9;
+        REQUIRE_GT(fragment_times[i], fragment_times[preceding_fragment(i)]);
+        const double gap =
+            fragment_elapsed_seconds(fragment_times[i], fragment_times[preceding_fragment(i)]);
         CHECK_GE(gap, 0.35);
         CHECK_LT(gap, 0.65);
     }
-    const double first_to_final =
-        static_cast<double>(fragment_times[fragment_count - 1u] - fragment_times[0]) / 1e9;
+    const double first_to_final = fragment_elapsed_seconds(
+        fragment_times[preceding_fragment(fragment_count)], fragment_times[0]);
     CHECK_GT(first_to_final, 1.0);
     CHECK_LT(first_to_final, 2.0);
-    REQUIRE_GE(request_one_response_complete_ns, fragment_times[fragment_count - 1u]);
+    REQUIRE_GE(request_one_response_complete_ns,
+               fragment_times[preceding_fragment(fragment_count)]);
 
     for (u32 waited = 0;
          waited < 1200 && !backend.first_peer_closed.load(std::memory_order_acquire) &&
@@ -47436,7 +47255,7 @@ TEST(
     CHECK_FALSE(backend.first_peer_close_timed_out.load(std::memory_order_acquire));
     CHECK_FALSE(backend.first_peer_observation_aborted.load(std::memory_order_acquire));
     REQUIRE_GT(backend.first_peer_closed_ns.load(std::memory_order_acquire),
-               fragment_times[fragment_count - 1u]);
+               fragment_times[preceding_fragment(fragment_count)]);
     REQUIRE_EQ(backend.accepted_count.load(std::memory_order_acquire), 1u);
     REQUIRE_EQ(backend.request_count.load(std::memory_order_acquire), 1u);
 
@@ -47787,16 +47606,18 @@ TEST(
             backend.first_response_fragment_sent_ns[i].load(std::memory_order_acquire);
         REQUIRE_NE(fragment_times[i], 0u);
         if (i == 0) continue;
-        REQUIRE_GT(fragment_times[i], fragment_times[i - 1u]);
-        const double gap = static_cast<double>(fragment_times[i] - fragment_times[i - 1u]) / 1e9;
+        REQUIRE_GT(fragment_times[i], fragment_times[preceding_fragment(i)]);
+        const double gap =
+            fragment_elapsed_seconds(fragment_times[i], fragment_times[preceding_fragment(i)]);
         CHECK_GE(gap, 0.35);
         CHECK_LT(gap, 0.65);
     }
-    const double first_to_final =
-        static_cast<double>(fragment_times[fragment_count - 1u] - fragment_times[0]) / 1e9;
+    const double first_to_final = fragment_elapsed_seconds(
+        fragment_times[preceding_fragment(fragment_count)], fragment_times[0]);
     CHECK_GT(first_to_final, 1.0);
     CHECK_LT(first_to_final, 2.0);
-    REQUIRE_GE(request_one_response_complete_ns, fragment_times[fragment_count - 1u]);
+    REQUIRE_GE(request_one_response_complete_ns,
+               fragment_times[preceding_fragment(fragment_count)]);
 
     for (u32 waited = 0;
          waited < 1200 && !backend.first_peer_closed.load(std::memory_order_acquire) &&
@@ -47811,7 +47632,7 @@ TEST(
     CHECK_FALSE(backend.first_peer_close_timed_out.load(std::memory_order_acquire));
     CHECK_FALSE(backend.first_peer_observation_aborted.load(std::memory_order_acquire));
     REQUIRE_GT(backend.first_peer_closed_ns.load(std::memory_order_acquire),
-               fragment_times[fragment_count - 1u]);
+               fragment_times[preceding_fragment(fragment_count)]);
     REQUIRE_EQ(backend.accepted_count.load(std::memory_order_acquire), 1u);
     REQUIRE_EQ(backend.request_count.load(std::memory_order_acquire), 1u);
 
@@ -48163,16 +47984,18 @@ TEST(
             backend.first_response_fragment_sent_ns[i].load(std::memory_order_acquire);
         REQUIRE_NE(fragment_times[i], 0u);
         if (i == 0) continue;
-        REQUIRE_GT(fragment_times[i], fragment_times[i - 1u]);
-        const double gap = static_cast<double>(fragment_times[i] - fragment_times[i - 1u]) / 1e9;
+        REQUIRE_GT(fragment_times[i], fragment_times[preceding_fragment(i)]);
+        const double gap =
+            fragment_elapsed_seconds(fragment_times[i], fragment_times[preceding_fragment(i)]);
         CHECK_GE(gap, 0.35);
         CHECK_LT(gap, 0.65);
     }
-    const double first_to_final =
-        static_cast<double>(fragment_times[fragment_count - 1u] - fragment_times[0]) / 1e9;
+    const double first_to_final = fragment_elapsed_seconds(
+        fragment_times[preceding_fragment(fragment_count)], fragment_times[0]);
     CHECK_GT(first_to_final, 1.0);
     CHECK_LT(first_to_final, 2.0);
-    REQUIRE_GE(request_one_response_complete_ns, fragment_times[fragment_count - 1u]);
+    REQUIRE_GE(request_one_response_complete_ns,
+               fragment_times[preceding_fragment(fragment_count)]);
 
     for (u32 waited = 0;
          waited < 1200 && !backend.first_peer_closed.load(std::memory_order_acquire) &&
@@ -48187,7 +48010,7 @@ TEST(
     CHECK_FALSE(backend.first_peer_close_timed_out.load(std::memory_order_acquire));
     CHECK_FALSE(backend.first_peer_observation_aborted.load(std::memory_order_acquire));
     REQUIRE_GT(backend.first_peer_closed_ns.load(std::memory_order_acquire),
-               fragment_times[fragment_count - 1u]);
+               fragment_times[preceding_fragment(fragment_count)]);
     REQUIRE_EQ(backend.accepted_count.load(std::memory_order_acquire), 1u);
     REQUIRE_EQ(backend.request_count.load(std::memory_order_acquire), 1u);
 
@@ -48538,8 +48361,9 @@ TEST(
             backend.first_response_fragment_sent_ns[i].load(std::memory_order_acquire);
         REQUIRE_NE(fragment_times[i], 0u);
         if (i == 0) continue;
-        REQUIRE_GT(fragment_times[i], fragment_times[i - 1u]);
-        const double gap = static_cast<double>(fragment_times[i] - fragment_times[i - 1u]) / 1e9;
+        REQUIRE_GT(fragment_times[i], fragment_times[preceding_fragment(i)]);
+        const double gap =
+            fragment_elapsed_seconds(fragment_times[i], fragment_times[preceding_fragment(i)]);
         CHECK_GE(gap, 0.35);
         CHECK_LE(gap, 0.80);
     }
@@ -49459,8 +49283,9 @@ TEST(
             backend.first_response_fragment_sent_ns[i].load(std::memory_order_acquire);
         REQUIRE_NE(fragment_times[i], 0u);
         if (i == 0) continue;
-        REQUIRE_GT(fragment_times[i], fragment_times[i - 1u]);
-        const double gap = static_cast<double>(fragment_times[i] - fragment_times[i - 1u]) / 1e9;
+        REQUIRE_GT(fragment_times[i], fragment_times[preceding_fragment(i)]);
+        const double gap =
+            fragment_elapsed_seconds(fragment_times[i], fragment_times[preceding_fragment(i)]);
         CHECK_GE(gap, 0.35);
         CHECK_LE(gap, 0.80);
         CHECK_LT(gap, 1.0);
@@ -49832,8 +49657,9 @@ TEST(
             backend.first_response_fragment_sent_ns[i].load(std::memory_order_acquire);
         REQUIRE_NE(fragment_times[i], 0u);
         if (i == 0) continue;
-        REQUIRE_GT(fragment_times[i], fragment_times[i - 1u]);
-        const double gap = static_cast<double>(fragment_times[i] - fragment_times[i - 1u]) / 1e9;
+        REQUIRE_GT(fragment_times[i], fragment_times[preceding_fragment(i)]);
+        const double gap =
+            fragment_elapsed_seconds(fragment_times[i], fragment_times[preceding_fragment(i)]);
         CHECK_GE(gap, 0.35);
         CHECK_LE(gap, 0.80);
     }
@@ -51565,7 +51391,8 @@ TEST(route, public_ordinary_source_any_trace_cl0_fragmented_response_deadline_re
             backend.first_response_fragment_sent_ns[i].load(std::memory_order_acquire);
         REQUIRE_NE(fragment_times[i], 0u);
         if (i == 0) continue;
-        const double gap = static_cast<double>(fragment_times[i] - fragment_times[i - 1]) / 1e9;
+        const double gap =
+            fragment_elapsed_seconds(fragment_times[i], fragment_times[preceding_fragment(i)]);
         CHECK_GT(gap, 0.10);
         CHECK_LT(gap, 0.65);
     }
@@ -51588,7 +51415,7 @@ TEST(route, public_ordinary_source_any_trace_cl0_fragmented_response_deadline_re
     CHECK_FALSE(backend.first_peer_close_timed_out.load(std::memory_order_acquire));
     CHECK_FALSE(backend.first_peer_observation_aborted.load(std::memory_order_acquire));
     const u64 peer_closed_ns = backend.first_peer_closed_ns.load(std::memory_order_acquire);
-    REQUIRE_GT(peer_closed_ns, fragment_times[fragment_count - 1]);
+    REQUIRE_GT(peer_closed_ns, fragment_times[preceding_fragment(fragment_count)]);
 
     REQUIRE_EQ(backend.accepted_count.load(std::memory_order_acquire), 1u);
     REQUIRE_EQ(backend.request_count.load(std::memory_order_acquire), 1u);
@@ -52175,13 +52002,7 @@ TEST(route, public_ordinary_source_get_cl0_response_deadline_reuses_downstream_i
                 if (got <= 0) return false;
                 output_len += static_cast<u32>(got);
                 if (header_end == 0) {
-                    for (u32 i = 0; i + 3 < output_len; i++) {
-                        if (output[i] == '\r' && output[i + 1] == '\n' && output[i + 2] == '\r' &&
-                            output[i + 3] == '\n') {
-                            header_end = i + 4;
-                            break;
-                        }
-                    }
+                    header_end = find_test_http_header_end(output, output_len);
                 }
                 if (header_end != 0) {
                     const u32 expected = header_end + body_len;
@@ -52698,13 +52519,7 @@ TEST(route, public_ordinary_source_post_cl0_response_deadline_reuses_downstream_
                 if (got <= 0) return false;
                 output_len += static_cast<u32>(got);
                 if (header_end == 0) {
-                    for (u32 i = 0; i + 3 < output_len; i++) {
-                        if (output[i] == '\r' && output[i + 1] == '\n' && output[i + 2] == '\r' &&
-                            output[i + 3] == '\n') {
-                            header_end = i + 4;
-                            break;
-                        }
-                    }
+                    header_end = find_test_http_header_end(output, output_len);
                 }
                 if (header_end != 0) {
                     const u32 expected = header_end + body_len;
@@ -52998,13 +52813,7 @@ TEST(route, public_ordinary_source_fixed_cl_post_deadline_starts_after_upload_io
                 if (got <= 0) return false;
                 output_len += static_cast<u32>(got);
                 if (header_end == 0) {
-                    for (u32 i = 0; i + 3 < output_len; i++) {
-                        if (output[i] == '\r' && output[i + 1] == '\n' && output[i + 2] == '\r' &&
-                            output[i + 3] == '\n') {
-                            header_end = i + 4;
-                            break;
-                        }
-                    }
+                    header_end = find_test_http_header_end(output, output_len);
                 }
                 if (header_end != 0) {
                     const u32 expected = header_end + body_len;
@@ -53188,7 +52997,8 @@ TEST(route, public_ordinary_source_fixed_cl_post_fragmented_response_deadline_re
             backend.first_response_fragment_sent_ns[i].load(std::memory_order_acquire);
         REQUIRE_NE(fragment_times[i], 0u);
         if (i == 0) continue;
-        const double gap = static_cast<double>(fragment_times[i] - fragment_times[i - 1]) / 1e9;
+        const double gap =
+            fragment_elapsed_seconds(fragment_times[i], fragment_times[preceding_fragment(i)]);
         CHECK_GT(gap, 0.10);
         CHECK_LT(gap, 0.65);
     }
@@ -53211,7 +53021,7 @@ TEST(route, public_ordinary_source_fixed_cl_post_fragmented_response_deadline_re
     CHECK_FALSE(backend.first_peer_close_timed_out.load(std::memory_order_acquire));
     CHECK_FALSE(backend.first_peer_observation_aborted.load(std::memory_order_acquire));
     const u64 peer_closed_ns = backend.first_peer_closed_ns.load(std::memory_order_acquire);
-    REQUIRE_GT(peer_closed_ns, fragment_times[fragment_count - 1u]);
+    REQUIRE_GT(peer_closed_ns, fragment_times[preceding_fragment(fragment_count)]);
 
     REQUIRE_EQ(backend.accepted_count.load(std::memory_order_acquire), 1u);
     REQUIRE_EQ(backend.request_count.load(std::memory_order_acquire), 1u);
@@ -53398,13 +53208,7 @@ TEST(route, public_ordinary_source_fixed_cl_post_progress_then_response_deadline
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         if (header_end == 0) {
-            for (u32 i = 0; i + 3 < response_len; i++) {
-                if (response[i] == '\r' && response[i + 1] == '\n' && response[i + 2] == '\r' &&
-                    response[i + 3] == '\n') {
-                    header_end = i + 4;
-                    break;
-                }
-            }
+            header_end = find_test_http_header_end(response, response_len);
         }
         if (header_end != 0 && response_len >= header_end + 20u) break;
     }
@@ -53593,13 +53397,7 @@ TEST(
             if (first_byte_ns == 0) first_byte_ns = monotonic_ns();
             output_len += static_cast<u32>(got);
             if (header_end == 0) {
-                for (u32 i = 0; i + 3 < output_len; i++) {
-                    if (output[i] == '\r' && output[i + 1] == '\n' && output[i + 2] == '\r' &&
-                        output[i + 3] == '\n') {
-                        header_end = i + 4;
-                        break;
-                    }
-                }
+                header_end = find_test_http_header_end(output, output_len);
             }
             if (header_end != 0) {
                 const u32 expected = header_end + body_len;

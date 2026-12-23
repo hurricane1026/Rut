@@ -439,14 +439,17 @@ jobs:
             --strict-arithmetic-proofs-in libs/safecpp/include \
             --strict-arithmetic-proofs-in bench \
             --strict-arithmetic-proofs-in helpers/envoy \
+            --strict-arithmetic-proofs-in helpers/geoip \
             --strict-arithmetic-proofs-in testing/bench.h \
             --strict-arithmetic-proofs-in testing/concurrency_reference.h \
             --strict-arithmetic-proofs-in testing/es256_fixture.h \
             --strict-arithmetic-proofs-in testing/fault_injection.cc \
+            --strict-arithmetic-proofs-in testing/http2_test_frames.h \
             --strict-arithmetic-proofs-in testing/route_config_fixture.h \
             --strict-arithmetic-proofs-in testing/rs256_fixture.h \
             --strict-arithmetic-proofs-in testing/token_fixture_encoding.h \
             --strict-arithmetic-proofs-in testing/test.h \
+            --strict-arithmetic-proofs-in testing/test_buffer.h \
             --strict-arithmetic-proofs-in testing/test_output.h \
             --arithmetic-inventory integer-arithmetic.txt --range-cast-inventory range-casts.txt \
             --nodiscard-inventory nodiscard.txt --strict-bench-casts --strict-prod-c-and-functional-casts --strict-prod-integer-static-casts --cast-inventory explicit-casts.txt \
