@@ -79,7 +79,9 @@ i64 bad_case(const u8* buf, i64 len, HttpParser* parser, ParsedRequest* req, boo
 i64 bad_case(const u8* buf, i64 len, HttpParser* parser, ParsedRequest* req, bool branch) {
     auto permit = Http1AdmissionLedger::try_admit(buf, len, parser, req);
     if (!permit) return 0;
-    if (branch) (void)admit_http1_request_for_dispatch(permit.transfer());
+    if (branch) {
+        [[maybe_unused]] const i64 first = admit_http1_request_for_dispatch(permit.transfer());
+    }
     return admit_http1_request_for_dispatch(permit.transfer());
 }
 #elif defined(BAD_DEFAULT_H1_PERMIT_INTO_SINK)

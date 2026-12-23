@@ -3598,7 +3598,7 @@ struct FakeH2Loop {
     bool closed = false;
     bool recv_submitted = false;
     bool send_submitted = false;
-    i64 connect_calls = 0;
+    range_int<0, INT64_MAX> connect_calls{};
     TimerWheel timer;
     u32 keepalive_timeout = 60;
     PinnedConfigSlot* config_ptr = nullptr;
@@ -3669,8 +3669,8 @@ struct FakeH2Loop {
         send_submitted = true;
         return true;
     }
-    bool submit_connect(Connection&, const void*, i64) {
-        connect_calls++;
+    [[nodiscard]] bool submit_connect(Connection&, const void*, i64) {
+        if (!connect_calls.try_increment()) RUT_TRAP("FakeH2Loop connect_calls overflow");
         return true;
     }
     bool schedule_yield_timer(Connection&, u32) { return true; }
@@ -6639,34 +6639,41 @@ TEST(parser_callback_gate, h2_every_invalid_header_block_rejected_before_routing
         conn.request_config.set_borrowed(cfg.get());
         FakeH2Loop loop;
         loop.bind_h2(conn, &h2);
-        u8 response[512]{};
-        H2Dispatch<FakeH2Loop> d{&loop, &conn, response, sizeof(response), 0, false};
+        constexpr i64 kResponseCap = 512;
+        u8 response[kResponseCap]{};
+        H2Dispatch<FakeH2Loop> d{&loop, &conn, response, kResponseCap, 0, false};
         h2_dispatch_request(d, 1, headers, nheaders, true);
 
-        CHECK_EQ(loop.connect_calls, 0);
+        CHECK_EQ(loop.connect_calls.value(), 0);
         CHECK_FALSE(h2.pending_prepared_forward);
         REQUIRE_GT(d.resp_len, kFrameHeaderSize);
 
         Http2FrameHeader fh{};
         REQUIRE_EQ(parse_frame_header(response, d.resp_len, &fh), ParseStatus::Complete);
         CHECK_EQ(fh.type, 1);  // Http2FrameType::Headers
+        const auto frame_end = range_constant<kFrameHeaderSize>() + range_int{fh.length};
+        REQUIRE_LE(frame_end.value(), d.resp_len);
         hpack::DynamicTable dyn{};
         dyn.init(4096);
-        u8 decoded_buf[256]{};
-        hpack::Header decoded[16]{};
+        constexpr i64 kDecodedBufCap = 256;
+        constexpr i64 kDecodedCap = 16;
+        u8 decoded_buf[kDecodedBufCap]{};
+        hpack::Header decoded[kDecodedCap]{};
         i64 decoded_count = 0;
         REQUIRE(hpack::decode_header_block(dyn,
                                            response + kFrameHeaderSize,
                                            fh.length.value(),
                                            decoded_buf,
-                                           sizeof(decoded_buf),
+                                           kDecodedBufCap,
                                            decoded,
-                                           16,
+                                           kDecodedCap,
                                            &decoded_count));
+        checked_index_range<kDecodedCap> decoded_range;
+        REQUIRE(decltype(decoded_range)::try_make(decoded_count, &decoded_range));
         bool saw_400 = false;
-        for (i64 i = 0; i < decoded_count; ++i) {
-            if (decoded[i].name.eq(lit_str(":status")) && decoded[i].value.eq(lit_str("400")))
-                saw_400 = true;
+        for (const auto idx : decoded_range) {
+            const auto& h = idx.at(decoded);
+            if (h.name.eq(lit_str(":status")) && h.value.eq(lit_str("400"))) saw_400 = true;
         }
         CHECK(saw_400);
     };
