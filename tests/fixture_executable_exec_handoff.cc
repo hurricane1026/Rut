@@ -1,5 +1,6 @@
 #include "fixture_executable_exec_handoff.h"
 
+#include "rut/common/checked_arithmetic.h"
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
@@ -15,6 +16,16 @@
 
 namespace rut::test::fixture_executable_exec_handoff {
 namespace {
+
+constexpr struct DescriptorPair {
+    std::size_t first;
+    std::size_t second;
+} kDescriptorPairs[] = {{0, 1}, {0, 2}, {1, 2}};
+
+template <typename Counter>
+void record_attempt(Counter& count) {
+    if (!try_add_to(&count, 1u)) count = std::numeric_limits<Counter>::max();
+}
 
 void fail(Diagnostic& diagnostic, FailurePhase phase, int error_number) {
     diagnostic = {phase, error_number == 0 ? EIO : error_number};
@@ -76,31 +87,37 @@ bool pack_arguments(std::span<const std::string_view> input,
         fail(diagnostic, FailurePhase::Argument, EINVAL);
         return false;
     }
+    if (add_overflow(input.size(), 0u, &packed.argc)) {
+        fail(diagnostic, FailurePhase::Argument, E2BIG);
+        return false;
+    }
     std::size_t encoded = 0;
-    packed.argc = static_cast<std::uint16_t>(input.size());
-    for (std::size_t index = 0; index < input.size(); ++index) {
-        const std::string_view argument = input[index];
-        if ((!argument.empty() && std::memchr(argument.data(), '\0', argument.size()) != nullptr)) {
+    auto* offset = packed.offsets.data();
+    for (const std::string_view argument : input) {
+        if (!argument.empty() && std::memchr(argument.data(), '\0', argument.size()) != nullptr) {
             fail(diagnostic, FailurePhase::Argument, EINVAL);
             return false;
         }
-        if (argument.size() > child_fixture::kMaxExecArgumentEncodedBytes - 1) {
+        std::size_t terminator = 0, next = 0;
+        if (argument.size() >= child_fixture::kMaxExecArgumentEncodedBytes ||
+            add_overflow(encoded, argument.size(), &terminator) ||
+            add_overflow(terminator, 1u, &next) ||
+            next > child_fixture::kMaxExecArgumentsEncodedBytes ||
+            add_overflow(encoded, 0u, offset)) {
             fail(diagnostic, FailurePhase::Argument, E2BIG);
             return false;
         }
-        const std::size_t encoded_length = argument.size() + 1;
-        if (encoded > child_fixture::kMaxExecArgumentsEncodedBytes - encoded_length) {
-            fail(diagnostic, FailurePhase::Argument, E2BIG);
-            return false;
-        }
-        packed.offsets[index] = static_cast<std::uint16_t>(encoded);
         if (!argument.empty())
             std::memcpy(packed.arena.data() + encoded, argument.data(), argument.size());
-        encoded += argument.size();
-        packed.arena[encoded++] = '\0';
-        packed.offsets[index + 1] = static_cast<std::uint16_t>(encoded);
+        packed.arena[terminator] = '\0';
+        encoded = next;
+        ++offset;
     }
-    packed.encoded_bytes = static_cast<std::uint16_t>(encoded);
+    if (add_overflow(encoded, 0u, &packed.encoded_bytes)) {
+        fail(diagnostic, FailurePhase::Argument, E2BIG);
+        return false;
+    }
+    *offset = packed.encoded_bytes;
     if (!child_fixture::validate_bounded_exec_arguments(packed, canonical_path)) {
         fail(diagnostic, FailurePhase::Argument, EINVAL);
         return false;
@@ -240,7 +257,10 @@ bool ExecutableExecHandoffLease::validate_status_triad(int first,
     unsigned int present = 0;
     for (const int fd : descriptors) {
         if (fd < 0) continue;
-        ++present;
+        if (!try_add_to(&present, 1u)) {
+            fail(diagnostic, FailurePhase::Custody, EOVERFLOW);
+            return false;
+        }
         errno = 0;
         const int descriptor_flags = fcntl(fd, F_GETFD);
         const int status_flags = fcntl(fd, F_GETFL);
@@ -257,16 +277,13 @@ bool ExecutableExecHandoffLease::validate_status_triad(int first,
         fail(diagnostic, FailurePhase::Custody, EBADF);
         return false;
     }
-    for (std::size_t first_index = 0; first_index < descriptors.size(); ++first_index) {
-        if (descriptors[first_index] < 0) continue;
-        for (std::size_t second_index = first_index + 1; second_index < descriptors.size();
-             ++second_index) {
-            if (descriptors[second_index] < 0) continue;
-            if (!same_ofd(
-                    getpid(), getpid(), descriptors[first_index], descriptors[second_index])) {
-                fail(diagnostic, FailurePhase::Custody, errno == 0 ? ESTALE : errno);
-                return false;
-            }
+    for (const auto [first_index, second_index] : kDescriptorPairs) {
+        const int left = descriptors[first_index];
+        const int right = descriptors[second_index];
+        if (left < 0 || right < 0) continue;
+        if (!same_ofd(getpid(), getpid(), left, right)) {
+            fail(diagnostic, FailurePhase::Custody, errno == 0 ? ESTALE : errno);
+            return false;
         }
     }
     return true;
@@ -425,7 +442,7 @@ bool ExecutableExecHandoffLease::release_and_observe(executable::ExecutableLease
     }
     executable::Diagnostic source_diagnostic;
     child_fixture::Diagnostic child_diagnostic;
-    ++cleanup_->semantic_attempts;
+    record_attempt(cleanup_->semantic_attempts);
     cleanup_->semantic_validated = false;
     cleanup_->semantic_diagnostic = {};
     if (!source.revalidate(source_diagnostic)) {
@@ -460,7 +477,7 @@ bool ExecutableExecHandoffLease::release_and_observe(executable::ExecutableLease
         cleanup_->semantic_diagnostic = diagnostic;
         return false;
     }
-    ++cleanup_->release_close_attempts;
+    record_attempt(cleanup_->release_close_attempts);
     cleanup_->release_close_attempted = true;
     Diagnostic close_diagnostic;
     bool writer_close_success = true;
@@ -491,7 +508,7 @@ bool ExecutableExecHandoffLease::release_and_observe(executable::ExecutableLease
     }
     const bool reportable_success = send_state == child_fixture::ReleaseSendState::Sent;
 
-    ++cleanup_->status_attempts;
+    record_attempt(cleanup_->status_attempts);
     const auto publish_status = [&](ExecOutcome outcome, const Diagnostic& status_diagnostic) {
         cleanup_->status_observed = true;
         cleanup_->status_outcome = outcome;
@@ -525,9 +542,15 @@ bool ExecutableExecHandoffLease::release_and_observe(executable::ExecutableLease
             publish_status(ExecOutcome::None, diagnostic);
             return false;
         }
+        std::size_t remaining = 0;
+        if (sub_overflow(sizeof(bytes), used, &remaining)) {
+            fail(diagnostic, FailurePhase::Status, EOVERFLOW);
+            publish_status(ExecOutcome::None, diagnostic);
+            return false;
+        }
         ssize_t count;
         do {
-            count = read(status_reader_fd_, bytes + used, sizeof(bytes) - used);
+            count = read(status_reader_fd_, bytes + used, remaining);
         } while (count < 0 && errno == EINTR);
         if (count < 0) {
             fail(diagnostic, FailurePhase::Status, errno);
@@ -536,8 +559,10 @@ bool ExecutableExecHandoffLease::release_and_observe(executable::ExecutableLease
         }
         if (count == 0) {
             eof = true;
-        } else {
-            used += static_cast<std::size_t>(count);
+        } else if (!try_add_to(&used, count) || used > sizeof(bytes)) {
+            fail(diagnostic, FailurePhase::Status, EOVERFLOW);
+            publish_status(ExecOutcome::None, diagnostic);
+            return false;
         }
     }
     if (!eof || (used != 0 && used != 16)) {
@@ -674,7 +699,7 @@ bool ExecutableExecHandoffLease::close_status_one(int& fd,
                                                   CloseOutcome& outcome,
                                                   Diagnostic& diagnostic) {
     if (fd < 0) return true;
-    ++outcome.attempts;
+    record_attempt(outcome.attempts);
     outcome.attempted = true;
     const int detached = fd;
     fd = -1;
@@ -693,7 +718,7 @@ bool ExecutableExecHandoffLease::close_status_one(int& fd,
 
 bool ExecutableExecHandoffLease::close(Diagnostic& diagnostic) {
     diagnostic = {};
-    ++cleanup_->cleanup_attempts;
+    record_attempt(cleanup_->cleanup_attempts);
     cleanup_->cleanup_attempted = true;
     if (!active_) {
         fail(diagnostic, FailurePhase::Settlement, EPERM);
@@ -769,13 +794,11 @@ void ExecutableExecHandoffLease::destructor_close_status_triad(
     }
     std::array<std::array<bool, 3>, 3> same{};
     unsigned int same_edges = 0;
-    for (std::size_t left = 0; left < descriptors.size(); ++left) {
-        for (std::size_t right = left + 1; right < descriptors.size(); ++right) {
-            if (candidates[left] && candidates[right] &&
-                same_ofd(getpid(), getpid(), descriptors[left], descriptors[right])) {
-                same[left][right] = true;
-                ++same_edges;
-            }
+    for (const auto [left, right] : kDescriptorPairs) {
+        if (candidates[left] && candidates[right] &&
+            same_ofd(getpid(), getpid(), descriptors[left], descriptors[right])) {
+            same[left][right] = true;
+            if (!try_add_to(&same_edges, 1u)) return;
         }
     }
     if (same_edges != 1 && same_edges != 3) return;
@@ -783,12 +806,12 @@ void ExecutableExecHandoffLease::destructor_close_status_triad(
     if (same_edges == 3) {
         originals = {true, true, true};
     } else {
-        for (std::size_t left = 0; left < descriptors.size(); ++left)
-            for (std::size_t right = left + 1; right < descriptors.size(); ++right)
-                if (same[left][right]) {
-                    originals[left] = true;
-                    originals[right] = true;
-                }
+        for (const auto [left, right] : kDescriptorPairs) {
+            if (same[left][right]) {
+                originals[left] = true;
+                originals[right] = true;
+            }
+        }
     }
     std::array<int*, 3> slots = {&first, &second, &third};
     Diagnostic ignored;
@@ -797,7 +820,7 @@ void ExecutableExecHandoffLease::destructor_close_status_triad(
 }
 
 void ExecutableExecHandoffLease::destructor_cleanup() {
-    ++cleanup_->cleanup_attempts;
+    record_attempt(cleanup_->cleanup_attempts);
     cleanup_->cleanup_attempted = true;
     cleanup_->cleanup_succeeded = false;
     cleanup_->cleanup_diagnostic = {FailurePhase::Settlement, EPERM};

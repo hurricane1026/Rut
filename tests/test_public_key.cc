@@ -3,7 +3,7 @@
 #include "rut/runtime/crypto_c.h"
 #include "rut/runtime/json.h"
 #include "rut/runtime/public_key.h"
-#include "test.h"
+#include "test_buffer.h"
 
 #include <openssl/err.h>
 #include <pthread.h>
@@ -44,7 +44,7 @@ TEST(public_key, invalid_input_does_not_publish_a_partial_key) {
     char too_big[RsaPublicKey::kMaxDerBytes + 1]{};
     CHECK(!key.load({too_big, sizeof(too_big)}));
     const Str full = der(kRfcRsaSpki);
-    for (u32 len = 1; len < full.len.value(); ++len) {
+    for (u32 len = 1; len < full.len.value(); test::add_test_count(len)) {
         CHECK(!key.load({full.ptr, len}));
         CHECK(!key.valid());
     }
@@ -82,7 +82,8 @@ TEST(public_key, noncanonical_ber_is_not_an_alternate_key_configuration) {
     ber[0] = kRfcRsaSpki[0];
     ber[1] = 0x83;
     ber[2] = 0;
-    for (u32 i = 2; i < sizeof(kRfcRsaSpki); ++i) ber[i + 1] = kRfcRsaSpki[i];
+    for (u32 i = 2; i < sizeof(kRfcRsaSpki); ++i)
+        ber[test::checked_test_sum<u32>(i, 1)] = kRfcRsaSpki[i];
     CHECK(!key.load(der(ber)));
     CHECK(!key.valid());
     REQUIRE(key.load(der(kRfcRsaSpki)));
@@ -116,7 +117,8 @@ static Str jwk(char (&buffer)[2048],
     u32 length = 0;
     const Str parts[] = {prefix, modulus, suffix};
     for (Str part : parts) {
-        for (u32 i = 0; i < part.len.value(); ++i) buffer[length++] = part.ptr[i];
+        for (u32 i = 0; i < part.len.value(); test::add_test_count(i))
+            test::append_test_byte(buffer, length) = part.ptr[i];
     }
     return {buffer, length};
 }
@@ -350,7 +352,7 @@ TEST(public_key, jwks_rejects_ambiguous_ids_and_invalid_set_shapes) {
     CHECK(!key.load_rs256_jwks(valid, lit_str("")));
     char oversized_id[129]{};
     CHECK(!key.load_rs256_jwks(valid, {oversized_id, sizeof(oversized_id)}));
-    for (u32 length = 0; length < valid.len.value(); ++length) {
+    for (u32 length = 0; length < valid.len.value(); test::add_test_count(length)) {
         CHECK(!key.load_rs256_jwks({valid.ptr, length}, lit_str("fixed")));
         CHECK(!key.valid());
     }
@@ -370,7 +372,7 @@ TEST(public_key, jwks_enforces_set_count_and_decoded_id_bounds) {
         output.text(first);
         for (u32 i = 1; i < count; ++i) {
             output.text(lit_str(R"(,{"kid":")"));
-            output.put(static_cast<char>('A' + i));
+            output.put(static_cast<char>(test::checked_test_sum<char>('A', i)));
             output.text(lit_str(R"("})"));
         }
         output.text(lit_str("]}"));
@@ -493,7 +495,7 @@ TEST(public_key, trusted_key_set_bounds_ids_and_preserves_decoded_bytes) {
     char id_bytes[17];
     Str ids[17];
     for (u32 i = 0; i < 17; ++i) {
-        id_bytes[i] = static_cast<char>('A' + i);
+        id_bytes[i] = static_cast<char>(test::checked_test_sum<char>('A', i));
         ids[i] = {id_bytes + i, 1};
     }
     Rs256KeySet keys;
@@ -566,11 +568,12 @@ TEST(public_key, each_execution_thread_activates_its_own_verifier_set) {
     for (u32 i = 0; i < 2; ++i) {
         REQUIRE(pthread_create(
                     &threads.threads[i], nullptr, exercise_key_set_on_shard, &cases[i]) == 0);
-        ++threads.count;
+        test::add_test_count(threads.count);
     }
     while (threads.count != 0) {
-        REQUIRE(pthread_join(threads.threads[threads.count - 1], nullptr) == 0);
-        --threads.count;
+        REQUIRE(pthread_join(threads.threads[test::checked_test_difference<u32>(threads.count, 1)],
+                             nullptr) == 0);
+        test::subtract_test_count(threads.count);
     }
     CHECK(cases[0].ok);
     CHECK(cases[1].ok);

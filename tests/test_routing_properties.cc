@@ -2,7 +2,7 @@
 #include "rut/runtime/connection.h"
 #include "rut/runtime/route_table.h"
 #include "rut/runtime/slice_pool.h"
-#include "test.h"
+#include "test_buffer.h"
 
 using namespace rut;
 
@@ -67,7 +67,7 @@ TEST(routing_properties, normalized_values_are_owned_and_fail_closed) {
     CHECK_EQ(has, 0);
     CHECK(value == nullptr);
     connection.reset();
-    CHECK_EQ(pool.count - pool.available(), 0u);
+    CHECK_EQ(test::checked_test_difference<u32>(pool.count, pool.available()), 0u);
     pool.destroy();
 }
 
@@ -141,9 +141,9 @@ TEST(routing_properties, host_length_and_authority_boundaries_remain_checked) {
     i64 total_length = 0;
     const i64 total253_labels[] = {63, 63, 63, 61};
     for (i64 label = 0; label < 4; ++label) {
-        if (label != 0) total253[total_length++] = '.';
+        if (label != 0) test::append_test_byte(total253, total_length) = '.';
         for (i64 byte = 0; byte < total253_labels[label]; ++byte)
-            total253[total_length++] = "abcd"[label];
+            test::append_test_byte(total253, total_length) = "abcd"[label];
     }
     CHECK_EQ(total_length, 253u);
     CHECK(route_host_pattern_valid({total253, total_length}));
@@ -151,9 +151,9 @@ TEST(routing_properties, host_length_and_authority_boundaries_remain_checked) {
     total_length = 0;
     const i64 total254_labels[] = {63, 63, 63, 62};
     for (i64 label = 0; label < 4; ++label) {
-        if (label != 0) total254[total_length++] = '.';
+        if (label != 0) test::append_test_byte(total254, total_length) = '.';
         for (i64 byte = 0; byte < total254_labels[label]; ++byte)
-            total254[total_length++] = "abcd"[label];
+            test::append_test_byte(total254, total_length) = "abcd"[label];
     }
     CHECK_EQ(total_length, 254u);
     CHECK_FALSE(route_host_pattern_valid({total254, total_length}));
@@ -209,7 +209,7 @@ TEST(routing_properties, regex_captures_are_bounded_and_preserve_participation) 
     CHECK_EQ(length, i64{0});
     CHECK(value != nullptr);
     connection.reset();
-    CHECK_EQ(pool.count - pool.available(), 0u);
+    CHECK_EQ(test::checked_test_difference<u32>(pool.count, pool.available()), 0u);
     pool.destroy();
 }
 
@@ -260,7 +260,7 @@ TEST(routing_properties, capture_ambiguous_nonmatch_and_missing_allocator_are_di
     CHECK(value == nullptr);
     CHECK_EQ(length, i64{0});
     connection.reset();
-    CHECK_EQ(pool.count - pool.available(), 0u);
+    CHECK_EQ(test::checked_test_difference<u32>(pool.count, pool.available()), 0u);
     // No request allocator is a resource error, never a normal absent capture.
     connection.json_arena.backend.pool = nullptr;
     CHECK_EQ(rut_helper_regex_capture(&connection, "a", 1, program, 1, &value, &length), 2);

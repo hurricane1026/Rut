@@ -14,11 +14,11 @@ namespace {
 bool tracking = false;
 u32 allocations = 0;
 void* crypto_alloc(size_t size, const char*, int) {
-    if (tracking) ++allocations;
+    if (tracking) test::add_test_count(allocations);
     return malloc(size);
 }
 void* crypto_realloc(void* pointer, size_t size, const char*, int) {
-    if (tracking) ++allocations;
+    if (tracking) test::add_test_count(allocations);
     return realloc(pointer, size);
 }
 void crypto_free(void* pointer, const char*, int) {
@@ -40,7 +40,7 @@ TEST(jwt_es256, published_rfc_decode_and_failure_publication) {
     CHECK(document.source.ptr == payload);
     char token[1024];
     __builtin_memcpy(token, kEs256Token.ptr, kEs256Token.len.value());
-    for (u32 i = 0; i < kEs256Token.len.value(); ++i) {
+    for (u32 i = 0; i < kEs256Token.len.value(); test::add_test_count(i)) {
         const char original = token[i];
         token[i] = original == 'A' ? 'B' : 'A';
         CHECK(!jwt_es256_decode(verifier,

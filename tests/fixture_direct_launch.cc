@@ -218,14 +218,14 @@ bool validate_launcher_ancestry(DirectLaunch& launch,
     ino_t later_nsenter_netns = launch.allowed.holder_netns;
     bool later_sudo_is_caller = false;
     std::vector<LaunchStage> reverse_stages;
-    for (size_t index = 0; index != ancestry.size(); ++index) {
-        const ProcIdentity& identity = ancestry[index];
+    const auto* direct_identity = &ancestry.back();
+    for (const ProcIdentity& identity : ancestry) {
         if (identity.pid != expected_pid) {
             reason = "sudo-wrapper ancestry parent link changed";
             launch.reason = reason;
             return false;
         }
-        const bool direct = index + 1 == ancestry.size();
+        const bool direct = &identity == direct_identity;
         LaunchStage stage = LaunchStage::Sudo;
         if (!exact_stage_identity(launch, identity, direct, stage, reason) ||
             stage == LaunchStage::Launcher || stage_rank(stage) > previous_rank ||
@@ -321,9 +321,11 @@ std::string direct_launch_diagnostic(const DirectLaunch& launch) {
         << ",gid=" << launch.anchor.caller_gid << ",host_netns=" << launch.anchor.host_netns
         << ",marker=" << (launch.marker_valid ? "exact" : "invalid")
         << "} mode=" << launch_mode_name(launch.mode) << " observed=[";
-    for (size_t i = 0; i != launch.observed_stages.size(); ++i) {
-        if (i != 0) out << ',';
-        out << launch_stage_name(launch.observed_stages[i]);
+    bool first_stage = true;
+    for (LaunchStage stage : launch.observed_stages) {
+        if (!first_stage) out << ',';
+        first_stage = false;
+        out << launch_stage_name(stage);
     }
     out << ']';
     if (launch.current_valid)

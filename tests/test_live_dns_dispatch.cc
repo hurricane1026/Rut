@@ -49,7 +49,7 @@ TEST(live_dns_dispatch, full_destination_has_no_partial_publish_and_retries) {
     LiveDnsMessage message{LiveDnsConfigToken::from_config(&config), 1};
     message.snapshot.count = 1;
     for (u32 i = 0; i < RouteConfig::kMaxUpstreams; ++i) {
-        message.snapshot.addresses[0] = static_cast<u32>(i + 1);
+        message.snapshot.addresses[0] = test::checked_test_sum<u32>(i, 1);
         REQUIRE(dispatch.publish(message));
         LiveDnsMessage received{};
         REQUIRE(dispatch.consume(0, received));
@@ -154,7 +154,7 @@ TEST(live_dns_connection, selection_and_pin_survive_refresh) {
 TEST(live_dns_snapshot, eight_address_boundary) {
     LiveDnsSnapshot snapshot{};
     u32 ips[9]{};
-    for (u32 i = 0; i < 9; ++i) ips[i] = htonl(0x7f000001 + i);
+    for (u32 i = 0; i < 9; ++i) ips[i] = htonl(test::checked_test_sum<u32>(0x7f000001, i));
     REQUIRE(snapshot.set(ips, 8, 42));
     CHECK_EQ(snapshot.count, 8u);
     CHECK(!snapshot.set(ips, 9, 99));

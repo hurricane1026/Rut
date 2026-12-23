@@ -1,4 +1,6 @@
+#include "../testing/test_buffer.h"
 #include "fixture_identity_bundle.h"
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <chrono>
@@ -18,6 +20,7 @@
 namespace {
 
 using namespace rut::test::fixture_identity_bundle;
+namespace arithmetic = rut::test;
 
 enum class CmsgShape { Exact, Missing, Short, Long, ExtraCredentials };
 
@@ -33,22 +36,29 @@ static bool send_plain(int fd,
         if (left <= 0) return false;
         pollfd descriptor{fd, POLLOUT, 0};
         if (poll(&descriptor, 1, static_cast<int>(left)) <= 0) return false;
-        const ssize_t count = send(fd, data + offset, size - offset, MSG_NOSIGNAL);
-        if (count > 0)
-            offset += static_cast<size_t>(count);
-        else if (count < 0 && errno == EINTR)
+        size_t remaining = 0;
+        if (safecpp::sub_overflow(size, offset, &remaining)) return false;
+        const ssize_t count = send(fd, data + offset, remaining, MSG_NOSIGNAL);
+        if (count > 0) {
+            if (!safecpp::try_add_to(&offset, count) || offset > size) return false;
+        } else if (count < 0 && errno == EINTR) {
             continue;
-        else
+        } else {
             return false;
+        }
     }
     return true;
 }
 
 static std::array<int, kBundleFdCount> flatten(const IdentityBundle& bundle) {
     std::array<int, kBundleFdCount> result{};
-    size_t at = 0;
+    auto next = result.begin();
     for (const RoleBundle& role : bundle.roles)
-        for (int fd : role.fds) result[at++] = fd;
+        for (int fd : role.fds) {
+            if (next == result.end()) arithmetic::test_arithmetic_failure();
+            *next = fd;
+            ++next;
+        }
     return result;
 }
 
@@ -59,18 +69,25 @@ static std::array<int, kDroppedFdCount> flatten_role(const RoleBundle& role) {
 }
 
 static u64 read_wire_u64(const std::vector<unsigned char>& wire, size_t offset) {
-    u64 value = 0;
-    for (unsigned shift = 0; shift != 64; shift += 8)
-        value |= static_cast<u64>(wire[offset + shift / 8]) << shift;
-    return value;
+    const size_t end = arithmetic::checked_test_sum<size_t>(offset, sizeof(u64));
+    if (end > wire.size()) arithmetic::test_arithmetic_failure();
+    safecpp::ModularBits<u64> value{};
+    const auto* begin = wire.data() + offset;
+    for (const auto* cursor = wire.data() + end; cursor != begin;) {
+        --cursor;
+        value = value.shift_left<8>() | safecpp::ModularBits<u64>{*cursor};
+    }
+    return value.bits();
 }
 
 static bool xor_nonzero_wire_u64(std::vector<unsigned char>& wire, size_t offset) {
     const u64 before = read_wire_u64(wire, offset);
-    for (size_t byte = 0; byte != sizeof(u64); ++byte) {
-        wire[offset + byte] ^= 0x01;
-        if (read_wire_u64(wire, offset) != 0 && read_wire_u64(wire, offset) != before) return true;
-        wire[offset + byte] ^= 0x01;
+    unsigned char* const first = wire.data() + offset;
+    for (auto* byte = first; byte != first + sizeof(u64); ++byte) {
+        *byte ^= 0x01;
+        const u64 after = read_wire_u64(wire, offset);
+        if (after != 0 && after != before) return true;
+        *byte ^= 0x01;
     }
     return false;
 }
@@ -97,15 +114,20 @@ static bool send_dropped_raw(int fd,
     message.msg_iov = &vector;
     message.msg_iovlen = 1;
     if (shape != CmsgShape::Missing) {
+        safecpp::range_int<0, (kDroppedFdCount + 1u) * sizeof(int) + 1u> rights_length;
+        if (!rights_length.try_set(arithmetic::checked_test_product<size_t>(count, sizeof(int))))
+            return false;
+        const auto rights_bytes = rights_length.to_u64();
         message.msg_control = control.data();
-        message.msg_controllen = CMSG_SPACE(count * sizeof(int));
-        if (shape == CmsgShape::ExtraCredentials)
-            message.msg_controllen += CMSG_SPACE(sizeof(struct ucred));
+        message.msg_controllen = CMSG_SPACE(rights_bytes);
+        if (shape == CmsgShape::ExtraCredentials &&
+            !safecpp::try_add_to(&message.msg_controllen, CMSG_SPACE(sizeof(struct ucred))))
+            return false;
         cmsghdr* header = CMSG_FIRSTHDR(&message);
         header->cmsg_level = SOL_SOCKET;
         header->cmsg_type = SCM_RIGHTS;
-        header->cmsg_len = CMSG_LEN(count * sizeof(int));
-        memcpy(CMSG_DATA(header), rights.data(), count * sizeof(int));
+        header->cmsg_len = CMSG_LEN(rights_bytes);
+        memcpy(CMSG_DATA(header), rights.data(), rights_bytes);
         if (shape == CmsgShape::ExtraCredentials) {
             cmsghdr* credentials_header = CMSG_NXTHDR(&message, header);
             if (credentials_header == nullptr) return false;
@@ -120,17 +142,18 @@ static bool send_dropped_raw(int fd,
     do {
         sent = sendmsg(fd, &message, MSG_NOSIGNAL);
     } while (sent < 0 && errno == EINTR);
-    if (sent < 0) return false;
-    if (static_cast<size_t>(sent) != first_bytes &&
+    size_t pending = 0;
+    if (sent < 0 || safecpp::sub_overflow(first_bytes, sent, &pending)) return false;
+    if (pending != 0 &&
         !send_plain(fd,
                     wire.data() + sent,
-                    first_bytes - static_cast<size_t>(sent),
+                    pending,
                     std::chrono::steady_clock::now() + std::chrono::milliseconds(500)))
         return false;
     if (complete && first_bytes != wire.size() &&
         !send_plain(fd,
                     wire.data() + first_bytes,
-                    wire.size() - first_bytes,
+                    arithmetic::checked_test_difference<size_t>(wire.size(), first_bytes),
                     std::chrono::steady_clock::now() + std::chrono::milliseconds(500)))
         return false;
     if (trailing) {
@@ -163,6 +186,7 @@ static bool send_raw(int fd,
                      bool trailing_rights = false,
                      bool complete = true,
                      bool rest_rights = false) {
+    if (first_bytes > wire.size()) return false;
     const size_t count = shape == CmsgShape::Short  ? kBundleFdCount - 1
                          : shape == CmsgShape::Long ? kBundleFdCount + 1
                                                     : kBundleFdCount;
@@ -178,15 +202,20 @@ static bool send_raw(int fd,
     message.msg_iov = &vector;
     message.msg_iovlen = 1;
     if (shape != CmsgShape::Missing) {
+        safecpp::range_int<0, (kBundleFdCount + 1u) * sizeof(int) + 1u> rights_length;
+        if (!rights_length.try_set(arithmetic::checked_test_product<size_t>(count, sizeof(int))))
+            return false;
+        const auto rights_bytes = rights_length.to_u64();
         message.msg_control = control.data();
-        message.msg_controllen = CMSG_SPACE(count * sizeof(int));
-        if (shape == CmsgShape::ExtraCredentials)
-            message.msg_controllen += CMSG_SPACE(sizeof(struct ucred));
+        message.msg_controllen = CMSG_SPACE(rights_bytes);
+        if (shape == CmsgShape::ExtraCredentials &&
+            !safecpp::try_add_to(&message.msg_controllen, CMSG_SPACE(sizeof(struct ucred))))
+            return false;
         cmsghdr* header = CMSG_FIRSTHDR(&message);
         header->cmsg_level = SOL_SOCKET;
         header->cmsg_type = SCM_RIGHTS;
-        header->cmsg_len = CMSG_LEN(count * sizeof(int));
-        memcpy(CMSG_DATA(header), rights.data(), count * sizeof(int));
+        header->cmsg_len = CMSG_LEN(rights_bytes);
+        memcpy(CMSG_DATA(header), rights.data(), rights_bytes);
         if (shape == CmsgShape::ExtraCredentials) {
             cmsghdr* credentials_header = CMSG_NXTHDR(&message, header);
             if (credentials_header == nullptr) return false;
@@ -201,16 +230,18 @@ static bool send_raw(int fd,
     do {
         sent = sendmsg(fd, &message, MSG_NOSIGNAL);
     } while (sent < 0 && errno == EINTR);
-    if (sent < 0) return false;
-    if (static_cast<size_t>(sent) != first_bytes &&
+    size_t pending = 0;
+    if (sent < 0 || safecpp::sub_overflow(first_bytes, sent, &pending)) return false;
+    if (pending != 0 &&
         !send_plain(fd,
                     wire.data() + sent,
-                    first_bytes - static_cast<size_t>(sent),
+                    pending,
                     std::chrono::steady_clock::now() + std::chrono::milliseconds(500))) {
         return false;
     }
     if (complete && first_bytes != wire.size()) {
-        const size_t remaining = wire.size() - first_bytes;
+        const size_t remaining =
+            arithmetic::checked_test_difference<size_t>(wire.size(), first_bytes);
         if (rest_rights) {
             alignas(cmsghdr) std::array<unsigned char, CMSG_SPACE(sizeof(int))> rest_control{};
             iovec rest_vector{const_cast<unsigned char*>(wire.data() + first_bytes), remaining};
@@ -227,11 +258,12 @@ static bool send_raw(int fd,
             do {
                 sent = sendmsg(fd, &rest_message, MSG_NOSIGNAL);
             } while (sent < 0 && errno == EINTR);
-            if (sent < 0) return false;
-            if (static_cast<size_t>(sent) != remaining &&
+            size_t pending_rest = 0;
+            if (sent < 0 || safecpp::sub_overflow(remaining, sent, &pending_rest)) return false;
+            if (pending_rest != 0 &&
                 !send_plain(fd,
                             wire.data() + first_bytes + sent,
-                            remaining - static_cast<size_t>(sent),
+                            pending_rest,
                             std::chrono::steady_clock::now() + std::chrono::milliseconds(500)))
                 return false;
         } else if (!send_plain(fd,
@@ -267,7 +299,7 @@ static size_t fd_count() {
     DIR* directory = opendir("/proc/self/fd");
     if (directory == nullptr) return 0;
     size_t count = 0;
-    while (readdir(directory) != nullptr) ++count;
+    while (readdir(directory) != nullptr) arithmetic::add_test_count(count);
     closedir(directory);
     return count;
 }
@@ -316,14 +348,13 @@ static bool receive_dropped_fails(const std::vector<unsigned char>& wire,
 
 static std::vector<unsigned char> dropped_header() {
     std::vector<unsigned char> wire;
-    const auto put16 = [&](u16 value) {
-        wire.push_back(static_cast<unsigned char>(value));
-        wire.push_back(static_cast<unsigned char>(value >> 8));
+    const auto put = [&]<typename Integer>(Integer value) {
+        unsigned char bytes[sizeof(Integer)];
+        arithmetic::write_test_little_endian(value, bytes);
+        wire.insert(wire.end(), bytes, bytes + sizeof(bytes));
     };
-    const auto put32 = [&](u32 value) {
-        for (unsigned shift = 0; shift != 32; shift += 8)
-            wire.push_back(static_cast<unsigned char>(value >> shift));
-    };
+    const auto put16 = [&](u16 value) { put(value); };
+    const auto put32 = [&](u32 value) { put(value); };
     put32(kDroppedMagic);
     put16(kDroppedVersion);
     put16(static_cast<u16>(Role::Dropped));
@@ -384,7 +415,7 @@ static bool receive_fails(const std::vector<unsigned char>& wire,
 }
 
 static bool compare_manifests(const IdentityBundle& expected, const IdentityBundle& actual) {
-    for (size_t i = 0; i != kRoleCount; ++i) {
+    for (size_t i = 0; i < kRoleCount; arithmetic::add_test_count(i)) {
         const RoleManifest& a = expected.roles[i].manifest;
         const RoleManifest& b = actual.roles[i].manifest;
         if (a.role != b.role || a.pid != b.pid || a.start != b.start || a.ppid != b.ppid ||
@@ -409,7 +440,8 @@ static bool read_path(const std::string& path, std::string& output) {
     for (;;) {
         const ssize_t count = read(fd, buffer.data(), buffer.size());
         if (count > 0) {
-            if (output.size() > 16384 - static_cast<size_t>(count)) {
+            size_t end = 0;
+            if (safecpp::add_overflow(output.size(), count, &end) || end > 16384u) {
                 close(fd);
                 return false;
             }
@@ -439,7 +471,12 @@ static std::string remove_line(std::string value, const std::string& prefix) {
     const size_t at = value.find(prefix);
     if (at == std::string::npos) return {};
     const size_t end = value.find('\n', at);
-    value.erase(at, end == std::string::npos ? value.size() - at : end + 1 - at);
+    if (end == std::string::npos) {
+        value.erase(at);
+    } else {
+        const size_t after = arithmetic::checked_test_sum<size_t>(end, 1u);
+        value.erase(at, arithmetic::checked_test_difference<size_t>(after, at));
+    }
     return value;
 }
 
@@ -561,7 +598,10 @@ int main() {
         const std::string prefix = std::string(capability) + ":";
         const size_t start = strict_status.find(prefix);
         const size_t end = strict_status.find('\n', start);
-        const std::string line = strict_status.substr(start, end + 1 - start);
+        if (start == std::string::npos || end == std::string::npos) return 1;
+        const size_t after = arithmetic::checked_test_sum<size_t>(end, 1u);
+        const std::string line =
+            strict_status.substr(start, arithmetic::checked_test_difference<size_t>(after, start));
         ok &= check(start != std::string::npos &&
                         status_rejected(remove_line(strict_status, prefix)) &&
                         status_rejected(strict_status + line) &&
@@ -733,7 +773,7 @@ int main() {
         waitpid(foreign_child, nullptr, 0);
     }
     std::vector<unsigned char> bad_pid = wire;
-    ++bad_pid[kHeaderBytes + 8];
+    bad_pid[kHeaderBytes + 8] ^= 1u;
     ok &= check(bad_pid != wire, "manifest pid mutation differs");
     ok &= check(receive_fails(bad_pid, fds, CmsgShape::Exact, bad_pid.size()),
                 "manifest pid mutation rejected");
@@ -774,12 +814,10 @@ int main() {
                 "send dropped role");
     const std::array<int, kDroppedFdCount> dropped_source_fds = dropped_source.fds;
     bool dropped_source_fds_valid = true;
-    for (size_t i = 0; i != dropped_source_fds.size(); ++i) {
-        dropped_source_fds_valid = dropped_source_fds_valid && dropped_source_fds[i] >= 0;
-        for (size_t j = i + 1; j != dropped_source_fds.size(); ++j)
-            dropped_source_fds_valid =
-                dropped_source_fds_valid && dropped_source_fds[i] != dropped_source_fds[j];
-    }
+    for (auto current = dropped_source_fds.begin(); current != dropped_source_fds.end(); ++current)
+        dropped_source_fds_valid =
+            dropped_source_fds_valid && *current >= 0 &&
+            std::find(dropped_source_fds.begin(), current, *current) == current;
     ok &= check(dropped_source_fds_valid, "dropped source FD snapshot valid and unique");
     dropped_source.close();
     for (int fd : dropped_source_fds) {
@@ -840,8 +878,12 @@ int main() {
     const std::vector<unsigned char> dropped_wire = dropped_header();
     auto dropped_header_mutation = [&](size_t offset, u32 value, size_t bytes) {
         std::vector<unsigned char> changed = dropped_wire;
-        for (size_t index = 0; index != bytes; ++index)
-            changed[offset + index] = static_cast<unsigned char>(value >> (index * 8));
+        unsigned char encoded[sizeof(value)];
+        arithmetic::write_test_little_endian(value, encoded);
+        if (bytes > sizeof(encoded) ||
+            arithmetic::checked_test_sum<size_t>(offset, bytes) > changed.size())
+            arithmetic::test_arithmetic_failure();
+        std::memcpy(changed.data() + offset, encoded, bytes);
         return changed;
     };
     std::vector<unsigned char> bad_dropped_magic = dropped_wire;

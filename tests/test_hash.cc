@@ -473,7 +473,7 @@ TEST(password, random_salt_failure_and_preflight) {
     u32 length = 99;
     u32 calls = 0;
     auto entropy = [&](u8* bytes, u32 count) -> i32 {
-        ++calls;
+        test::add_test_count(calls);
         for (u32 i = 0; i < count; ++i) bytes[i] = 42;
         return -1;
     };
@@ -517,7 +517,7 @@ TEST(password, random_salt_success_and_system_entropy) {
                                          kPasswordRecordBytes,
                                          length,
                                          [&](u8* bytes, u32 count) -> i32 {
-                                             ++calls;
+                                             test::add_test_count(calls);
                                              for (u32 i = 0; i < count; ++i)
                                                  bytes[i] = static_cast<u8>(i);
                                              return static_cast<i32>(count);
@@ -829,7 +829,7 @@ TEST(hash, consistent_hash_distribution_remapping_and_eligibility) {
     for (u32 i = 0; i < 8; ++i) {
         addresses[i].sin_family = AF_INET;
         addresses[i].sin_addr.s_addr = htonl(0x7f000001);
-        addresses[i].sin_port = htons(static_cast<u16>(9000 + i));
+        addresses[i].sin_port = htons(test::checked_test_sum<u16>(9000, i));
     }
     u32 hits[2]{};
     ForwardLoadBalance spec{};
@@ -844,7 +844,7 @@ TEST(hash, consistent_hash_distribution_remapping_and_eligibility) {
             {reinterpret_cast<const char*>(key), 4}, 1, seed, spec.hash_digest));
         const u32 old = select_consistent_hash(spec, addresses, weights, 2, 3);
         REQUIRE(old < 2);
-        ++hits[old];
+        test::add_test_count(hits[old]);
         const u32 added = select_consistent_hash(spec, addresses, weights, 3, 7);
         CHECK(added == old || added == 2);
         const u32 removed = select_consistent_hash(spec, addresses, weights, 3, 3);
@@ -854,7 +854,8 @@ TEST(hash, consistent_hash_distribution_remapping_and_eligibility) {
         CHECK(changed == old || changed == 0);
         const sockaddr_in reverse[] = {addresses[1], addresses[0]};
         const u16 reversed[] = {3, 1};
-        CHECK_EQ(select_consistent_hash(spec, reverse, reversed, 2, 3), 1 - old);
+        CHECK_EQ(select_consistent_hash(spec, reverse, reversed, 2, 3),
+                 test::checked_test_difference<u32>(1u, old));
         CHECK_EQ(select_consistent_hash(spec, addresses, weights, 8, 128), 7u);
     }
     CHECK(hits[0] > 24000 && hits[0] < 26000);

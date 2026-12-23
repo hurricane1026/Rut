@@ -49,7 +49,8 @@ TEST(string_split, matches_a_nonoverlapping_reference_on_repetitive_inputs) {
     REQUIRE(arena.init(&pool));
     u32 state = 173;
     const auto kNext = [&]() {
-        state = state * 1664525u + 1013904223u;
+        state = test::checked_test_sum<u32>(test::checked_test_product<u32>(state, 1664525u),
+                                            1013904223u);
         return state;
     };
     for (u32 sample = 0; sample < 2048; ++sample) {
@@ -63,16 +64,18 @@ TEST(string_split, matches_a_nonoverlapping_reference_on_repetitive_inputs) {
         FixedVec<Str, 81> expected;
         u32 start = 0;
         u32 offset = 0;
-        while (offset <= kLength && kSeparatorLength <= kLength - offset) {
+        while (offset <= kLength &&
+               kSeparatorLength <= test::checked_test_difference<u32>(kLength, offset)) {
             if (memcmp(text + offset, separator, kSeparatorLength) != 0) {
-                ++offset;
+                test::add_test_count(offset);
                 continue;
             }
-            REQUIRE(expected.push({text + start, offset - start}));
-            offset += kSeparatorLength;
+            REQUIRE(
+                expected.push({text + start, test::checked_test_difference<u32>(offset, start)}));
+            test::add_test_count(offset, kSeparatorLength);
             start = offset;
         }
-        REQUIRE(expected.push({text + start, kLength - start}));
+        REQUIRE(expected.push({text + start, test::checked_test_difference<u32>(kLength, start)}));
         arena.reset();
         auto* values = split_string(&arena, {text, kLength}, {separator, kSeparatorLength});
         if (expected.len > 64) {
@@ -149,13 +152,18 @@ TEST(string_split, rejects_bounds_before_allocating_and_exposes_no_partial_resul
 
 TEST(string_split, bounded_spans_need_no_terminator_or_padding) {
     const auto kPage = static_cast<size_t>(sysconf(_SC_PAGESIZE));
-    auto* memory = static_cast<char*>(
-        mmap(nullptr, kPage * 4, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    auto* memory = static_cast<char*>(mmap(nullptr,
+                                           test::checked_test_product<size_t>(kPage, 4),
+                                           PROT_READ | PROT_WRITE,
+                                           MAP_PRIVATE | MAP_ANONYMOUS,
+                                           -1,
+                                           0));
     REQUIRE(memory != MAP_FAILED);
     REQUIRE_EQ(mprotect(memory + kPage, kPage, PROT_NONE), 0);
-    REQUIRE_EQ(mprotect(memory + kPage * 3, kPage, PROT_NONE), 0);
+    REQUIRE_EQ(mprotect(memory + test::checked_test_product<size_t>(kPage, 3), kPage, PROT_NONE),
+               0);
     char* text = memory + kPage - 7;
-    char* separator = memory + kPage * 3 - 2;
+    char* separator = memory + test::checked_test_product<size_t>(kPage, 3) - 2;
     // These spans deliberately end at protected pages without a terminator.
     // NOLINTNEXTLINE(bugprone-not-null-terminated-result)
     memcpy(text, "ab::c::", 7);
@@ -171,7 +179,7 @@ TEST(string_split, bounded_spans_need_no_terminator_or_padding) {
     CHECK(static_cast<const Str*>(values->get(2, sizeof(Str)))->eq(lit_str("")));
     arena.destroy();
     pool.destroy();
-    REQUIRE_EQ(munmap(memory, kPage * 4), 0);
+    REQUIRE_EQ(munmap(memory, test::checked_test_product<size_t>(kPage, 4)), 0);
 }
 
 TEST(string_split, separator_256_and_prefix_fallback_boundaries) {

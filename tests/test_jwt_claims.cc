@@ -2,7 +2,7 @@
 #include "rut/runtime/json.h"
 #include "rut/runtime/jwt_claims.h"
 #include "rut/runtime/oauth_introspection.h"
-#include "test.h"
+#include "test_buffer.h"
 
 #include <string.h>
 
@@ -429,10 +429,10 @@ TEST(oauth_client, scoped_form_encoding_rejects_injection_and_bounds) {
     json::Writer encoded{decoded, sizeof(decoded)};
     REQUIRE(document.string(document.pointer(lit_str("/body")), encoded));
     CHECK_EQ(encoded.len, 36u + 3u * 1024u);
-    for (u32 i = 36; i < encoded.len; i += 3) {
+    for (u32 i = 36; i < encoded.len; test::add_test_count(i, 3)) {
         CHECK_EQ(decoded[i], '%');
-        CHECK_EQ(decoded[i + 1], '2');
-        CHECK_EQ(decoded[i + 2], '6');
+        CHECK_EQ(decoded[test::checked_test_sum<u32>(i, 1)], '2');
+        CHECK_EQ(decoded[test::checked_test_sum<u32>(i, 2)], '6');
     }
     json::Writer oversized{output_bytes};
     CHECK(!oauth_client_credentials_request({scopes, 1025}, lit_str("Basic YTpi"), oversized));
@@ -535,7 +535,8 @@ TEST(oauth_client, resource_request_preserves_identifier_and_rejects_unsafe_uris
     }
     char hostname[262];
     __builtin_memcpy(hostname, "https://", 8);
-    for (u32 i = 0; i < 254; ++i) hostname[8 + i] = i == 63 || i == 127 || i == 191 ? '.' : 'a';
+    for (u32 i = 0; i < 254; ++i)
+        hostname[test::checked_test_sum<u32>(8, i)] = i == 63 || i == 127 || i == 191 ? '.' : 'a';
     json::Writer label_limit{bytes};
     CHECK(oauth_client_credentials_request(
         lit_str("read"), lit_str("Basic YTpi"), {hostname, 71}, label_limit));
@@ -688,15 +689,16 @@ TEST(oauth_client, token_exchange_has_fixed_types_and_strict_policy) {
                                        {policy, resource_config.len},
                                        resource_limit));
     // Extend the decoded identifier by one byte while keeping policy JSON valid.
-    policy[resource_config.len - 2] = 'a';
-    policy[resource_config.len - 1] = '"';
+    policy[test::checked_test_difference<i64>(resource_config.len, 2)] = 'a';
+    policy[test::checked_test_difference<i64>(resource_config.len, 1)] = '"';
     policy[resource_config.len] = '}';
     json::Writer resource_over{bytes};
-    CHECK(!oauth_token_exchange_request(scratch,
-                                        lit_str("s"),
-                                        lit_str("Basic YTpi"),
-                                        {policy, resource_config.len + 1},
-                                        resource_over));
+    CHECK(
+        !oauth_token_exchange_request(scratch,
+                                      lit_str("s"),
+                                      lit_str("Basic YTpi"),
+                                      {policy, test::checked_test_sum<i64>(resource_config.len, 1)},
+                                      resource_over));
     char tiny[8];
     json::Writer short_output{tiny, sizeof(tiny)};
     CHECK(!oauth_token_exchange_request(
@@ -846,7 +848,7 @@ TEST(jwt_claims, all_scopes_matches_independent_three_permission_set_oracle) {
         output.text(lit_str("{\"scope\":\""));
         bool first = true;
         for (u32 bit = 0; bit < 3; ++bit) {
-            if (!(granted & (1u << bit))) continue;
+            if (!(granted & (test::test_bit<u32>(bit)))) continue;
             if (!first) output.put(' ');
             first = false;
             output.text(kTokens[bit]);
@@ -858,10 +860,12 @@ TEST(jwt_claims, all_scopes_matches_independent_three_permission_set_oracle) {
             first = true;
             // Reverse ordering relative to the grant list.
             for (u32 bit = 3; bit > 0; --bit) {
-                if (!(required & (1u << (bit - 1)))) continue;
+                if (!(required &
+                      (test::test_bit<u32>(test::checked_test_difference<u32>(bit, 1u)))))
+                    continue;
                 if (!first) policy.put(' ');
                 first = false;
-                policy.text(kTokens[bit - 1]);
+                policy.text(kTokens[test::checked_test_difference<u32>(bit, 1)]);
             }
             CHECK_EQ(jwt_has_all_scopes(scratch, {claims, output.len}, {scopes, policy.len}),
                      (granted & required) == required);
@@ -940,7 +944,8 @@ TEST(jwt_claims, any_scope_bounds_and_scratch_aliases) {
     required[4] = ' ';
     CHECK(!jwt_has_any_scope(scratch, lit_str(R"({"scope":"read"})"), {required, 1025}));
     const Str policy = lit_str("missing read");
-    for (u32 i = 0; i < policy.len.value(); ++i) scratch.scratch[i] = policy.ptr[i];
+    for (u32 i = 0; i < policy.len.value(); test::add_test_count(i))
+        scratch.scratch[i] = policy.ptr[i];
     CHECK(jwt_has_any_scope(
         scratch, lit_str(R"({"scope":"read write"})"), {scratch.scratch, policy.len.value()}));
     CHECK(!jwt_has_any_scope(scratch, lit_str(R"({"scope":"read write"})"), lit_str("reader")));

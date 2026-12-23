@@ -2,7 +2,7 @@
 #include "rut/runtime/ws_deflate.h"
 #include "rut/runtime/ws_frame.h"
 #include "rut/runtime/ws_terminate.h"
-#include "test.h"
+#include "test_buffer.h"
 #include <cstring>
 #include <vector>
 
@@ -33,13 +33,13 @@ constexpr u8 kHelloAgain[] = {0xf2, 0x00, 0x11, 0x00, 0x00};
 
 std::vector<u8> frame(
     WsOpcode opcode, bool fin, bool masked, bool compressed, const u8* payload, u32 length) {
-    std::vector<u8> wire(length + kWsMaxHeaderSize);
+    std::vector<u8> wire(test::checked_test_sum<u32>(length, kWsMaxHeaderSize));
     const u8 key[] = {1, 2, 3, 4};
     const u32 header = ws_write_header(wire.data(), opcode, fin, masked, key, length, compressed);
     if (!header) return {};
     if (length) memcpy(wire.data() + header, payload, length);
     if (masked) ws_unmask(wire.data() + header, length, key);
-    wire.resize(header + length);
+    wire.resize(test::checked_test_sum<u32>(header, length));
     return wire;
 }
 struct MessageProbe {
@@ -53,7 +53,7 @@ struct MessageProbe {
 };
 WsFrameAction observe_message(void* value, WsOpcode opcode, const u8* bytes, u64 len, bool) {
     auto& probe = *static_cast<MessageProbe*>(value);
-    ++probe.calls;
+    test::add_test_count(probe.calls);
     probe.valid &= opcode == probe.opcode && len == probe.expected->size() &&
                    memcmp(bytes, probe.expected->data(), len) == 0;
     if (probe.drop_first && probe.calls == 1) return WsFrameAction::Drop;
@@ -122,9 +122,11 @@ TEST(ws_deflate, rfc_vectors_decode_with_split_input_and_frame_relative_masking)
                 auto wire = bytes;
                 if (masked) ws_unmask(wire.data(), wire.size(), key);
                 for (u32 offset = 0; offset < wire.size();) {
-                    const u32 take = wire.size() - offset < stride
-                                         ? static_cast<u32>(wire.size()) - offset
-                                         : stride;
+                    const u32 take =
+                        test::checked_test_difference<size_t>(wire.size(), offset) < stride
+                            ? test::checked_test_difference<u32>(
+                                  test::checked_test_integer<u32>(wire.size()), offset)
+                            : stride;
                     REQUIRE_EQ(ws_inflate_chunk(*owner.codec(),
                                                 wire.data() + offset,
                                                 take,
@@ -135,7 +137,7 @@ TEST(ws_deflate, rfc_vectors_decode_with_split_input_and_frame_relative_masking)
                                                 masked ? key : nullptr,
                                                 offset),
                                WsDeflateStatus::Ok);
-                    offset += take;
+                    test::add_test_count(offset, take);
                 }
                 REQUIRE_EQ(ws_inflate_chunk(*owner.codec(), nullptr, 0, true, output, 32, &length),
                            WsDeflateStatus::Ok);
@@ -242,9 +244,10 @@ TEST(ws_deflate, all_window_sizes_and_large_incompressible_payloads_fit_one_code
         std::vector<u8> input(kWsMaxMessageCapacity);
         u32 random = 0x12345678;
         for (u8& byte : input) {
-            random ^= random << 13;
-            random ^= random >> 17;
-            random ^= random << 5;
+            auto bits = safecpp::ModularBits<u32>{random};
+            bits ^= bits.shift_left<13>();
+            bits ^= bits.shift_right<17>();
+            random = (bits ^ bits.shift_left<5>()).bits();
             byte = static_cast<u8>(random);
         }
         std::vector<u8> compressed(ws_deflate_wire_limit(kWsMaxMessageCapacity).to_u64());
@@ -361,12 +364,14 @@ TEST(ws_deflate,
                         frame(WsOpcode::Text, false, masked, receive_compressed, body.data(), half);
                     const u8 ping_payload[] = {'p'};
                     const auto ping = frame(WsOpcode::Ping, true, masked, false, ping_payload, 1);
-                    const auto tail = frame(WsOpcode::Continuation,
-                                            true,
-                                            masked,
-                                            false,
-                                            body.data() + half,
-                                            static_cast<u32>(body.size()) - half);
+                    const auto tail =
+                        frame(WsOpcode::Continuation,
+                              true,
+                              masked,
+                              false,
+                              body.data() + half,
+                              test::checked_test_difference<u32>(
+                                  test::checked_test_integer<u32>(body.size()), half));
                     wire.insert(wire.end(), ping.begin(), ping.end());
                     wire.insert(wire.end(), tail.begin(), tail.end());
                     WsHandlerOutput publication{};
@@ -383,12 +388,14 @@ TEST(ws_deflate,
                     std::vector<u8> pending, forwarded;
                     u32 offset = 0;
                     while (offset < wire.size() || !pending.empty()) {
-                        const u32 take = wire.size() - offset > 257
-                                             ? 257u
-                                             : static_cast<u32>(wire.size()) - offset;
+                        const u32 take =
+                            test::checked_test_difference<size_t>(wire.size(), offset) > 257
+                                ? 257u
+                                : test::checked_test_difference<u32>(
+                                      test::checked_test_integer<u32>(wire.size()), offset);
                         pending.insert(
                             pending.end(), wire.data() + offset, wire.data() + offset + take);
-                        offset += take;
+                        test::add_test_count(offset, take);
                         i64 consumed = 0, produced = 0;
                         REQUIRE_EQ(ws_inspect(inspector,
                                               pending.data(),
@@ -423,14 +430,17 @@ TEST(ws_deflate,
                                ParseStatus::Complete);
                     CHECK_EQ(header.opcode, WsOpcode::Ping);
                     CHECK_FALSE(header.compressed);
-                    const u32 control_size =
-                        header.header_len + static_cast<u32>(header.payload_len);
-                    REQUIRE_EQ(ws_parse_header(forwarded.data() + control_size,
-                                               static_cast<u32>(forwarded.size()) - control_size,
-                                               masked,
-                                               &header,
-                                               true),
-                               ParseStatus::Complete);
+                    const u32 control_size = test::checked_test_sum<u32>(
+                        header.header_len, test::checked_test_integer<u32>(header.payload_len));
+                    REQUIRE_EQ(
+                        ws_parse_header(
+                            forwarded.data() + control_size,
+                            test::checked_test_difference<u32>(
+                                test::checked_test_integer<u32>(forwarded.size()), control_size),
+                            masked,
+                            &header,
+                            true),
+                        ParseStatus::Complete);
                     CHECK_EQ(header.opcode, dynamic ? WsOpcode::Binary : WsOpcode::Text);
                     CHECK_EQ(header.compressed, send_compressed);
                     const u8* bytes = forwarded.data() + control_size + header.header_len;
@@ -550,9 +560,10 @@ TEST(ws_deflate, inspector_incompressible_maximum_falls_back_without_losing_owne
         std::vector<u8> input(kWsMaxMessageCapacity);
         u32 random = 0x42;
         for (u8& byte : input) {
-            random ^= random << 13;
-            random ^= random >> 17;
-            random ^= random << 5;
+            auto bits = safecpp::ModularBits<u32>{random};
+            bits ^= bits.shift_left<13>();
+            bits ^= bits.shift_right<17>();
+            random = (bits ^ bits.shift_left<5>()).bits();
             byte = static_cast<u8>(random);
         }
         const auto wire = frame(

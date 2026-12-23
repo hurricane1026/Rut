@@ -1,9 +1,11 @@
 #include "../testing/posix.h"
+#include "../testing/test_buffer.h"
 #include "fixture_collision_release_protocol.h"
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdio>
+#include <utility>
 #include <vector>
 
 #include <poll.h>
@@ -11,6 +13,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+namespace arithmetic = rut::test;
 namespace protocol = rut::test::fixture_collision_release_protocol;
 namespace worker = rut::test::fixture_worker_protocol;
 
@@ -27,8 +30,10 @@ bool check(bool condition, const char* message) {
 
 worker::Token token(unsigned char seed = 0x80u) {
     worker::Token value;
-    for (std::size_t index = 0u; index != value.bytes.size(); ++index)
-        value.bytes[index] = static_cast<unsigned char>(seed + index);
+    for (auto& byte : value.bytes) {
+        byte = seed;
+        arithmetic::add_test_count(seed);
+    }
     return value;
 }
 
@@ -78,7 +83,7 @@ protocol::Phase decision_phase(protocol::DecisionKind decision) {
 }
 
 u64 decision_sequence(protocol::DecisionKind decision) {
-    return 2u * static_cast<u64>(decision);
+    return arithmetic::checked_test_product<u64>(2u, std::to_underlying(decision));
 }
 
 protocol::DecisionV2 decision(protocol::DecisionKind kind, u64 transaction = kTransaction) {
@@ -122,31 +127,24 @@ bool same(const protocol::SettlementV2& left, const protocol::SettlementV2& righ
            left.terminal_phase == right.terminal_phase && left.sequence == right.sequence;
 }
 
-void append_u16(std::vector<unsigned char>& bytes, worker::u16 value) {
-    bytes.push_back(static_cast<unsigned char>(value));
-    bytes.push_back(static_cast<unsigned char>(value >> 8u));
-}
-
-void append_u32(std::vector<unsigned char>& bytes, worker::u32 value) {
-    for (unsigned int shift = 0u; shift != 32u; shift += 8u)
-        bytes.push_back(static_cast<unsigned char>(value >> shift));
-}
-
-void append_u64(std::vector<unsigned char>& bytes, u64 value) {
-    for (unsigned int shift = 0u; shift != 64u; shift += 8u)
-        bytes.push_back(static_cast<unsigned char>(value >> shift));
+template <typename Integer>
+void append_wire_value(std::vector<unsigned char>& bytes, Integer value) {
+    unsigned char octets[sizeof(value)];
+    arithmetic::write_test_little_endian(value, octets);
+    bytes.insert(bytes.end(), octets, octets + sizeof(octets));
 }
 
 std::vector<unsigned char> golden_frame(worker::u16 type,
                                         const worker::Token& frame_token,
                                         const std::vector<u64>& fields) {
     std::vector<unsigned char> bytes;
-    append_u32(bytes, worker::kMagic);
-    append_u16(bytes, worker::kVersion);
-    append_u16(bytes, type);
-    append_u32(bytes, static_cast<worker::u32>(fields.size() * sizeof(u64)));
+    append_wire_value(bytes, worker::kMagic);
+    append_wire_value(bytes, worker::kVersion);
+    append_wire_value(bytes, type);
+    append_wire_value(bytes,
+                      arithmetic::checked_test_product<worker::u32>(fields.size(), sizeof(u64)));
     bytes.insert(bytes.end(), frame_token.bytes.begin(), frame_token.bytes.end());
-    for (const u64 field : fields) append_u64(bytes, field);
+    for (const u64 field : fields) append_wire_value(bytes, field);
     return bytes;
 }
 
@@ -227,9 +225,12 @@ bool round_trips() {
 }
 
 void set_field(worker::Frame& frame, std::size_t index, u64 value) {
-    const std::size_t offset = index * sizeof(u64);
-    for (unsigned int shift = 0u; shift != 64u; shift += 8u)
-        frame.payload[offset + shift / 8u] = static_cast<unsigned char>(value >> shift);
+    const auto offset = arithmetic::checked_test_product<std::size_t>(index, sizeof(value));
+    if (arithmetic::checked_test_sum<std::size_t>(offset, sizeof(value)) > frame.payload.size())
+        arithmetic::test_arithmetic_failure();
+    unsigned char bytes[sizeof(value)];
+    arithmetic::write_test_little_endian(value, bytes);
+    __builtin_memcpy(frame.payload.data() + offset, bytes, sizeof(bytes));
 }
 
 template <typename Value, typename Decoder, typename Equal>
@@ -262,7 +263,7 @@ std::vector<worker::Frame> common_invalid_frames(Encoder encoder,
     worker::Frame trailing = encoder(expected_token, value);
     trailing.payload.push_back(0u);
     invalid.push_back(trailing);
-    for (std::size_t field = 0u; field != 4u; ++field) {
+    for (std::size_t field = 0u; field != 4u; arithmetic::add_test_count(field)) {
         worker::Frame changed = encoder(expected_token, value);
         set_field(changed, field, field == 0u ? 1u : (field == 1u ? 0u : 2u));
         invalid.push_back(changed);
@@ -446,7 +447,7 @@ constexpr std::array<protocol::State, 14u> kPrefixStates{
 };
 
 bool apply_prefix(protocol::StateMachine& machine, std::size_t count) {
-    for (std::size_t index = 0u; index != count; ++index)
+    for (std::size_t index = 0u; index != count; arithmetic::add_test_count(index))
         if (!apply_event(machine, index)) return false;
     return machine.state() == kPrefixStates[count];
 }
@@ -476,11 +477,12 @@ bool canonical_and_rejection_matrix() {
         canonical.transaction_id() != kTransaction)
         return false;
 
-    for (std::size_t next = 0u; next != event_count; ++next) {
+    for (std::size_t next = 0u; next != event_count; arithmetic::add_test_count(next)) {
         protocol::StateMachine prefix;
         if (!apply_prefix(prefix, next)) return false;
         protocol::StateMachine correct = prefix;
-        if (!apply_event(correct, next) || correct.state() != kPrefixStates[next + 1u])
+        if (!apply_event(correct, next) ||
+            correct.state() != kPrefixStates[arithmetic::checked_test_sum<std::size_t>(next, 1u)])
             return false;
 
         const worker::Token expected_token = token();
@@ -489,7 +491,7 @@ bool canonical_and_rejection_matrix() {
         worker::Frame wrong_type = event_frame(next, expected_token);
         wrong_type.type = wrong_type.type == protocol::kSettlementFrameType
                               ? protocol::kCommandFrameType
-                              : static_cast<worker::u16>(wrong_type.type + 1u);
+                              : arithmetic::checked_test_sum<worker::u16>(wrong_type.type, 1u);
         if (!frame_rejection_is_terminal(prefix, next, wrong_type)) return false;
         worker::Frame wrong_version = event_frame(next, expected_token);
         set_field(wrong_version, 0u, 1u);
@@ -499,20 +501,27 @@ bool canonical_and_rejection_matrix() {
         if (!frame_rejection_is_terminal(prefix, next, wrong_profile)) return false;
         worker::Frame wrong_sequence = event_frame(next, expected_token);
         set_field(wrong_sequence,
-                  wrong_sequence.payload.size() / sizeof(u64) - 1u,
-                  static_cast<u64>(next + 101u));
+                  arithmetic::checked_test_difference<std::size_t>(
+                      wrong_sequence.payload.size() / sizeof(u64), 1u),
+                  arithmetic::checked_test_sum<u64>(next, 101u));
         if (!frame_rejection_is_terminal(prefix, next, wrong_sequence)) return false;
 
         if (next > 0u && !rejection_is_terminal(prefix, next, next, kTransaction + 1u))
             return false;
-        if (next > 0u && !rejection_is_terminal(prefix, next - 1u, next)) return false;
-        if (next + 1u < event_count && !rejection_is_terminal(prefix, next + 1u, next))
+        if (next > 0u &&
+            !rejection_is_terminal(
+                prefix, arithmetic::checked_test_difference<std::size_t>(next, 1u), next))
             return false;
-        const std::size_t reordered = (next + 3u) % event_count;
+        if (arithmetic::checked_test_sum<std::size_t>(next, 1u) < event_count &&
+            !rejection_is_terminal(
+                prefix, arithmetic::checked_test_sum<std::size_t>(next, 1u), next))
+            return false;
+        const std::size_t reordered =
+            (arithmetic::checked_test_sum<std::size_t>(next, 3u)) % event_count;
         if (reordered != next && !rejection_is_terminal(prefix, reordered, next)) return false;
     }
 
-    for (std::size_t replay = 0u; replay != event_count; ++replay) {
+    for (std::size_t replay = 0u; replay != event_count; arithmetic::add_test_count(replay)) {
         protocol::StateMachine complete;
         if (!apply_prefix(complete, event_count) || apply_event(complete, replay) ||
             complete.state() != protocol::State::Failed || apply_event(complete, replay) ||
@@ -535,11 +544,14 @@ bool canonical_and_rejection_matrix() {
 bool send_fragments(int fd, const std::vector<unsigned char>& bytes) {
     std::size_t offset = 0u;
     while (offset != bytes.size()) {
-        const std::size_t count = std::min<std::size_t>((offset % 5u) + 1u, bytes.size() - offset);
+        const std::size_t count = std::min<std::size_t>(
+            (offset % 5u) + 1u,
+            arithmetic::checked_test_difference<std::size_t>(bytes.size(), offset));
         const ssize_t sent = send(fd, bytes.data() + offset, count, MSG_NOSIGNAL);
         if (sent < 0 && errno == EINTR) continue;
-        if (sent <= 0 || sent > static_cast<ssize_t>(count)) return false;
-        offset += static_cast<std::size_t>(sent);
+        if (sent <= 0 || sent > arithmetic::checked_test_integer<ssize_t>(count) ||
+            !safecpp::try_add_to(&offset, sent))
+            return false;
         (void)poll(nullptr, 0, 1);
     }
     return true;
@@ -628,7 +640,7 @@ int main() {
     ok = check(golden_frames(), "v2 exact frames and unchanged v1 common headers") && ok;
     ok = check(round_trips(), "v2 closed-domain round trips") && ok;
     ok = check(atomic_decoder_rejections(), "authenticated atomic decoder rejection") && ok;
-    for (unsigned int repetition = 0u; repetition != 200u; ++repetition)
+    for (unsigned int repetition = 0u; repetition != 200u; arithmetic::add_test_count(repetition))
         ok = check(canonical_and_rejection_matrix(), "canonical/replay causal matrix") && ok;
     ok = check(common_transport_round_trip(), "common send/receive transport round trip") && ok;
     ok = check(fragmented_same_deadline(), "fragmented frames under one absolute deadline") && ok;

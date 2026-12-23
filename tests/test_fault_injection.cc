@@ -255,7 +255,7 @@ TEST(io_fault, single_recv_eintr_helper_injects_once) {
 }
 
 TEST(syscall_fault, clock_gettime_fixed_time_can_match_all_clock_ids) {
-    const u64 fixed_us = monotonic_us() + 1000000ULL;
+    const u64 fixed_us = test::checked_test_sum<unsigned long long>(monotonic_us(), 1000000ULL);
     SyscallFaultConfig fault_config;
     fault_config.clock_gettime_fixed = true;
     fault_config.clock_gettime_sec = static_cast<time_t>(fixed_us / 1000000ULL);
@@ -394,7 +394,8 @@ TEST(syscall_fault, monotonic_us_clamps_first_success_after_clock_error) {
     fault_config.clock_gettime_errno = EIO;
     fault_config.clock_gettime_failures = 1;
     fault_config.clock_gettime_fixed = true;
-    fault_config.clock_gettime_sec = static_cast<time_t>(last_monotonic / 1000000ULL + 10ULL);
+    fault_config.clock_gettime_sec =
+        test::checked_test_sum<i64>(last_monotonic / 1000000ULL, 10ULL);
     fault_config.clock_gettime_nsec = static_cast<long>((last_monotonic % 1000000ULL) * 1000ULL);
 
     ScopedSyscallFault fault(fault_config);

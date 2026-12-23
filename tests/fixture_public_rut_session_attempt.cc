@@ -1,7 +1,10 @@
 #include "fixture_public_rut_session_attempt.h"
 
+#include "../testing/posix.h"
 #include "fixture_worker_protocol.h"
+#include "rut/common/checked_arithmetic.h"
 #include <cerrno>
+#include <limits>
 
 #include <fcntl.h>
 #include <poll.h>
@@ -331,7 +334,7 @@ bool PublicRutAttemptLease::settle_killed(int expected_signal,
     record_attempt(child_settled, cleanup_->child_attempted, cleanup_->child_settled);
     const bool exact = child_settled && settlement_ && settlement_->terminal &&
                        settlement_->reaped && settlement_->error_number == 0 &&
-                       WIFSIGNALED(settlement_->wait_status) &&
+                       rut::test::is_signaled_wait_status(settlement_->wait_status) &&
                        WTERMSIG(settlement_->wait_status) == expected_signal;
     const bool owners_settled = settlement_ && settlement_->reaped
                                     ? settle_after_reap(State::KilledReapedEvidenceOpen, diagnostic)
@@ -384,7 +387,9 @@ bool PublicRutAttemptLease::cleanup_child(Clock::time_point deadline,
 
 bool PublicRutAttemptLease::cleanup(Clock::time_point deadline, Diagnostic& diagnostic) {
     diagnostic = {};
-    ++cleanup_->explicit_cleanup_calls;
+    if (!try_add_to(&cleanup_->explicit_cleanup_calls, 1u))
+        cleanup_->explicit_cleanup_calls =
+            std::numeric_limits<decltype(cleanup_->explicit_cleanup_calls)>::max();
     cleanup_->explicit_cleanup_attempted = true;
     if (cleanup_->explicit_cleanup_complete) {
         diagnostic = cleanup_->explicit_cleanup_diagnostic;

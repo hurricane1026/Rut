@@ -15,11 +15,11 @@ using namespace rut;
 static bool tracking = false;
 static u32 allocations = 0;
 static void* counted_malloc(size_t n, const char*, int) {
-    if (tracking) ++allocations;
+    if (tracking) test::add_test_count(allocations);
     return malloc(n);
 }
 static void* counted_realloc(void* p, size_t n, const char*, int) {
-    if (tracking) ++allocations;
+    if (tracking) test::add_test_count(allocations);
     return realloc(p, n);
 }
 static void counted_free(void* p, const char*, int) {
@@ -156,8 +156,12 @@ TEST(rsa_verify, key_widths_binary_empty_limits_and_strict_encoding) {
             unsigned char em[512];
             REQUIRE(RSA_public_decrypt(signature_len, signature, em, rsa, RSA_NO_PADDING) ==
                     static_cast<int>(signature_len));
-            const u32 positions[] = {
-                0, 1, 2, signature_len - 52, signature_len - 33, signature_len - 1};
+            const u32 positions[] = {0,
+                                     1,
+                                     2,
+                                     test::checked_test_difference<u32>(signature_len, 52),
+                                     test::checked_test_difference<u32>(signature_len, 33),
+                                     test::checked_test_difference<u32>(signature_len, 1)};
             for (u32 index : positions) {
                 // A leading 1 can exceed a non-byte-aligned modulus; that
                 // representative is already covered by the explicit s == n test.

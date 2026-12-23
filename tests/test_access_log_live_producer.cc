@@ -48,7 +48,7 @@ struct Pipe {
 AccessLogEntry entry_with_size(u32 size) {
     AccessLogEntry entry{};
     entry.req_size = size;
-    entry.resp_size = size + 1000u;
+    entry.resp_size = test::checked_test_sum<u32>(size, 1000u);
     return entry;
 }
 
@@ -388,13 +388,13 @@ TEST(access_log_live_host, invalid_descriptors_reject_before_borrowing_or_public
         hosts.init(&ring, &lease);
         switch (poison) {
             case 0:
-                hosts.schema++;
+                test::add_test_count(hosts.schema);
                 break;
             case 1:
-                hosts.record_size++;
+                test::add_test_count(hosts.record_size);
                 break;
             case 2:
-                hosts.capacity--;
+                test::subtract_test_count(hosts.capacity);
                 break;
             case 3:
                 hosts.owner_ring = nullptr;

@@ -1,4 +1,6 @@
 #pragma once
+
+#include "test.h"
 #include "ws_callback_probe.h"
 namespace rut::test::ws_connection_context {
 inline constexpr char kSource[] = R"rut(upstream ws at "127.0.0.1:9999"
@@ -35,13 +37,14 @@ void check(TestCase* _tc, const Config& config) {
                 const Str prefix = tls ? lit_str("") : lit_str("plain:");
                 __builtin_memcpy(expected, prefix.ptr, prefix.len.value());
                 __builtin_memcpy(expected + prefix.len.value(), protocol.ptr, protocol.len.value());
-                probe.expect(_tc,
-                             config.routes[0].ws_frame_handler,
-                             WsOpcode::Binary,
-                             lit_str("payload"),
-                             client,
-                             WsFrameAction::ForwardText,
-                             {expected, prefix.len.value() + protocol.len.value()});
+                probe.expect(
+                    _tc,
+                    config.routes[0].ws_frame_handler,
+                    WsOpcode::Binary,
+                    lit_str("payload"),
+                    client,
+                    WsFrameAction::ForwardText,
+                    {expected, checked_test_sum<i64>(prefix.len.value(), protocol.len.value())});
                 CHECK(probe.conn->json_arena.space_used() >= 64u);
             }
         }

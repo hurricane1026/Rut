@@ -2,7 +2,7 @@
 #include "rut/runtime/json.h"
 #include "rut/runtime/jwt_claims.h"
 #include "rut/runtime/jwt_hs256.h"
-#include "test.h"
+#include "test_buffer.h"
 
 #include <openssl/crypto.h>
 #include <stdlib.h>
@@ -14,11 +14,11 @@ bool tracking = false;
 u32 allocations = 0;
 
 void* counted_malloc(size_t size, const char*, int) {
-    if (tracking) ++allocations;
+    if (tracking) test::add_test_count(allocations);
     return malloc(size);
 }
 void* counted_realloc(void* pointer, size_t size, const char*, int) {
-    if (tracking) ++allocations;
+    if (tracking) test::add_test_count(allocations);
     return realloc(pointer, size);
 }
 void counted_free(void* pointer, const char*, int) {
@@ -28,38 +28,43 @@ void counted_free(void* pointer, const char*, int) {
 bool decode_base64url(Str input, char* output, u32 capacity, u32& length) {
     length = 0;
     if (!input.ptr || input.len.value() % 4 == 1) return false;
-    u32 accumulator = 0;
+    safecpp::ModularBits<u32> accumulator{};
     u32 bits = 0;
-    for (u32 i = 0; i < input.len.value(); ++i) {
+    for (u32 i = 0; i < input.len.value(); test::add_test_count(i)) {
         const char c = input.ptr[i];
         u32 value;
         if (c >= 'A' && c <= 'Z')
-            value = static_cast<u32>(c - 'A');
+            value = test::checked_test_difference<u32>(c, 'A');
         else if (c >= 'a' && c <= 'z')
-            value = static_cast<u32>(c - 'a' + 26);
+            value = test::checked_test_sum<u32>(c - 'a', 26);
         else if (c >= '0' && c <= '9')
-            value = static_cast<u32>(c - '0' + 52);
+            value = test::checked_test_sum<u32>(c - '0', 52);
         else if (c == '-')
             value = 62;
         else if (c == '_')
             value = 63;
         else
             return false;
-        accumulator = (accumulator << 6) | value;
-        bits += 6;
+        accumulator = accumulator.shift_left<6>() | safecpp::ModularBits<u32>{value};
+        test::add_test_count(bits, 6);
         if (bits >= 8) {
-            bits -= 8;
-            if (length == capacity) return false;
-            output[length++] = static_cast<char>((accumulator >> bits) & 255);
+            if (!safecpp::try_subtract_from(&bits, 8u) || length == capacity) return false;
+            range_int<0, 8> shift;
+            if (!shift.try_set(bits)) return false;
+            const u8 octet =
+                test::checked_test_integer<u8>((accumulator.bits() >> shift.to<u32>()) & 0xffu);
+            __builtin_memcpy(output + length, &octet, sizeof(octet));
+            test::add_test_count(length);
         }
     }
-    return bits == 0 || (accumulator & ((1u << bits) - 1)) == 0;
+    const u32 mask = test::checked_test_difference<u32>(test::test_bit<u32>(bits), 1u);
+    return (accumulator.bits() & mask) == 0;
 }
 
 bool authenticate(Str token, Str key, char* payload, u32 capacity, u32& payload_len) {
     u32 first = token.len.value();
     u32 second = token.len.value();
-    for (u32 i = 0; i < token.len.value(); ++i) {
+    for (u32 i = 0; i < token.len.value(); test::add_test_count(i)) {
         if (token.ptr[i] != '.') continue;
         if (first == token.len.value())
             first = i;
@@ -69,7 +74,7 @@ bool authenticate(Str token, Str key, char* payload, u32 capacity, u32& payload_
             return false;
     }
     if (first == token.len.value() || second == token.len.value() || first == 0 ||
-        second <= first + 1)
+        second <= test::checked_test_sum<u32>(first, 1))
         return false;
     char header[128];
     u32 header_len = 0;
@@ -99,7 +104,11 @@ bool authenticate(Str token, Str key, char* payload, u32 capacity, u32& payload_
         !rut_crypto_equal_v1(reinterpret_cast<const u8*>(signature), expected, sizeof(expected)))
         return false;
     return decode_base64url(
-        {token.ptr + first + 1, second - first - 1}, payload, capacity, payload_len);
+        {token.ptr + first + 1,
+         test::checked_test_difference<u32>(test::checked_test_difference<u32>(second, first), 1)},
+        payload,
+        capacity,
+        payload_len);
 }
 }  // namespace
 
@@ -147,7 +156,8 @@ TEST(jwt_hs256_issue, fixed_profile_round_trips_signature_and_lifetime_claims) {
 
     char changed[kMaxJwtHs256TokenBytes];
     for (u32 i = 0; i < token_len; ++i) changed[i] = token[i];
-    changed[token_len - 1] = changed[token_len - 1] == 'A' ? 'B' : 'A';
+    changed[test::checked_test_difference<u32>(token_len, 1)] =
+        changed[test::checked_test_difference<u32>(token_len, 1)] == 'A' ? 'B' : 'A';
     CHECK(!authenticate(
         {changed, token_len}, {key, sizeof(key)}, payload, sizeof(payload), payload_len));
     key[0] = 'x';
@@ -203,8 +213,15 @@ TEST(jwt_hs256_issue, rejects_weak_keys_bad_text_bad_time_and_small_output) {
     CHECK(jwt_hs256_issue({key, 32}, valid, valid, valid, 1000, 1, token, sizeof(token), length));
     const u32 exact_length = length;
     for (u32 i = 0; i < exact_length; ++i) token[i] = 'z';
-    CHECK(
-        !jwt_hs256_issue({key, 32}, valid, valid, valid, 1000, 1, token, exact_length - 1, length));
+    CHECK(!jwt_hs256_issue({key, 32},
+                           valid,
+                           valid,
+                           valid,
+                           1000,
+                           1,
+                           token,
+                           test::checked_test_difference<u32>(exact_length, 1),
+                           length));
     CHECK_EQ(length, 0u);
     for (u32 i = 0; i < exact_length; ++i) CHECK_EQ(token[i], 'z');
     CHECK(jwt_hs256_issue({key, 32}, valid, valid, valid, 1000, 1, token, exact_length, length));
@@ -304,7 +321,8 @@ TEST(jwt_hs256_issue, issues_jti_with_bounded_validation_and_verified_signature)
         claims, {payload, payload_len}, lit_str("issuer"), lit_str("orders"), 1700000000, 60, 60));
     char tampered[kMaxJwtHs256TokenBytes];
     for (u32 i = 0; i < length; ++i) tampered[i] = token[i];
-    tampered[length - 1] = tampered[length - 1] == 'A' ? 'B' : 'A';
+    tampered[test::checked_test_difference<u32>(length, 1)] =
+        tampered[test::checked_test_difference<u32>(length, 1)] == 'A' ? 'B' : 'A';
     CHECK(!authenticate(
         {tampered, length}, {key, sizeof(key)}, payload, sizeof(payload), payload_len));
 
@@ -348,7 +366,8 @@ TEST(jwt_hs256_issue, issues_jti_with_bounded_validation_and_verified_signature)
     REQUIRE(fixed_text.len.to(&fixed_payload));
     char boundary[kMaxJwtHs256PayloadBytes];
     for (char& byte : boundary) byte = 'x';
-    const u32 exact_id_length = kMaxJwtHs256PayloadBytes - fixed_payload;
+    const u32 exact_id_length =
+        test::checked_test_difference<u32>(kMaxJwtHs256PayloadBytes, fixed_payload);
     CHECK(jwt_hs256_issue_with_id({key, sizeof(key)},
                                   lit_str("s"),
                                   lit_str("i"),
@@ -374,7 +393,7 @@ TEST(jwt_hs256_issue, issues_jti_with_bounded_validation_and_verified_signature)
                                    lit_str("s"),
                                    lit_str("i"),
                                    lit_str("a"),
-                                   {boundary, exact_id_length + 1},
+                                   {boundary, test::checked_test_sum<u32>(exact_id_length, 1)},
                                    1000,
                                    1,
                                    token,
@@ -411,7 +430,7 @@ TEST(jwt_hs256_issue, issues_jti_with_bounded_validation_and_verified_signature)
                                    1000,
                                    1,
                                    token,
-                                   exact - 1,
+                                   test::checked_test_difference<u32>(exact, 1),
                                    length));
     CHECK_EQ(length, 0u);
     char aliased[32] = "identifier";
@@ -472,7 +491,8 @@ TEST(jwt_hs256_issue, issues_jti_and_one_scope_with_verified_signature_without_a
                 "\"iat\":1700000000,\"exp\":1700000900}"))));
     char tampered[kMaxJwtHs256TokenBytes];
     __builtin_memcpy(tampered, token, length);
-    tampered[length - 1] = tampered[length - 1] == 'A' ? 'B' : 'A';
+    tampered[test::checked_test_difference<u32>(length, 1)] =
+        tampered[test::checked_test_difference<u32>(length, 1)] == 'A' ? 'B' : 'A';
     CHECK(!authenticate(
         {tampered, length}, {key, sizeof(key)}, payload, sizeof(payload), payload_len));
     json::Document claims;
@@ -492,7 +512,8 @@ TEST(jwt_hs256_issue, issues_jti_and_one_scope_with_verified_signature_without_a
     u32 high = sizeof(large_subject);
     u32 largest_valid = 0;
     while (low <= high) {
-        const u32 mid = low + (high - low) / 2;
+        const u32 mid =
+            test::checked_test_sum<u32>(low, (test::checked_test_difference<u32>(high, low)) / 2);
         u32 trial_len = 0;
         if (jwt_hs256_issue_with_id_and_scope({key, sizeof(key)},
                                               {large_subject, mid},
@@ -506,10 +527,10 @@ TEST(jwt_hs256_issue, issues_jti_and_one_scope_with_verified_signature_without_a
                                               sizeof(token),
                                               trial_len)) {
             largest_valid = mid;
-            low = mid + 1;
+            low = test::checked_test_sum<u32>(mid, 1);
         } else {
             if (mid == 0) break;
-            high = mid - 1;
+            high = test::checked_test_difference<u32>(mid, 1);
         }
     }
     CHECK_GT(largest_valid, 0u);
@@ -591,7 +612,7 @@ TEST(jwt_hs256_issue, issues_jti_and_one_scope_with_verified_signature_without_a
                                              1700000000,
                                              900,
                                              token,
-                                             token_size - 1,
+                                             test::checked_test_difference<u32>(token_size, 1),
                                              length));
     CHECK_EQ(length, 0u);
     u32 scope_overlap[4] = {};
@@ -671,12 +692,13 @@ TEST(jwt_hs256_issue, scope_list_preserves_bytes_and_matches_independent_signatu
     CHECK(!jwt_has_scope(document, {payload, payload_len}, scope));
 
     // A whole-list limit does not relax the existing combined payload bound.
-    const u32 overhead = payload_len - scope.len.value();
+    const u32 overhead = test::checked_test_difference<u32>(payload_len, scope.len.value());
     char large_scopes[json::kMaxBytes + 1];
     for (u32 i = 0; i < sizeof(large_scopes); ++i) large_scopes[i] = i % 2 == 0 ? 'a' : ' ';
-    const u32 exact_scope_bytes = kMaxJwtHs256PayloadBytes - overhead;
+    const u32 exact_scope_bytes =
+        test::checked_test_difference<u32>(kMaxJwtHs256PayloadBytes, overhead);
     // End on a nonempty token without changing the requested boundary length.
-    large_scopes[exact_scope_bytes - 1] = 'a';
+    large_scopes[test::checked_test_difference<u32>(exact_scope_bytes, 1)] = 'a';
     REQUIRE(jwt_hs256_issue_with_id_and_scope({key, sizeof(key)},
                                               lit_str("alice"),
                                               lit_str("issuer"),
@@ -693,17 +715,18 @@ TEST(jwt_hs256_issue, scope_list_preserves_bytes_and_matches_independent_signatu
     CHECK_EQ(payload_len, kMaxJwtHs256PayloadBytes);
     CHECK_EQ(length, kMaxJwtHs256TokenBytes);
     large_scopes[exact_scope_bytes] = 'a';
-    CHECK(!jwt_hs256_issue_with_id_and_scope({key, sizeof(key)},
-                                             lit_str("alice"),
-                                             lit_str("issuer"),
-                                             lit_str("orders"),
-                                             lit_str("request-18"),
-                                             {large_scopes, exact_scope_bytes + 1},
-                                             1700000000,
-                                             900,
-                                             token,
-                                             sizeof(token),
-                                             length));
+    CHECK(!jwt_hs256_issue_with_id_and_scope(
+        {key, sizeof(key)},
+        lit_str("alice"),
+        lit_str("issuer"),
+        lit_str("orders"),
+        lit_str("request-18"),
+        {large_scopes, test::checked_test_sum<u32>(exact_scope_bytes, 1)},
+        1700000000,
+        900,
+        token,
+        sizeof(token),
+        length));
     CHECK_EQ(length, 0u);
 }
 

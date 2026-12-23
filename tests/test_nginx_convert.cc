@@ -34,9 +34,12 @@ bool write_file(const std::string& path, const std::string& contents) {
     if (fd < 0) return false;
     size_t offset = 0u;
     while (offset < contents.size()) {
-        const ssize_t count = write(fd, contents.data() + offset, contents.size() - offset);
+        const ssize_t count =
+            write(fd,
+                  contents.data() + offset,
+                  rut::test::checked_test_difference<size_t>(contents.size(), offset));
         if (count > 0) {
-            offset += static_cast<size_t>(count);
+            rut::test::add_test_count(offset, rut::test::checked_test_integer<size_t>(count));
             continue;
         }
         if (count < 0 && errno == EINTR) continue;
@@ -73,8 +76,10 @@ bool wait_bounded(pid_t child, int* status) {
         if (waited < 0) return false;
         timespec now{};
         clock_gettime(CLOCK_MONOTONIC, &now);
-        const time_t elapsed_seconds = now.tv_sec - started.tv_sec;
-        const long elapsed_nanoseconds = now.tv_nsec - started.tv_nsec;
+        const time_t elapsed_seconds =
+            rut::test::checked_test_difference<rut::i64>(now.tv_sec, started.tv_sec);
+        const long elapsed_nanoseconds =
+            rut::test::checked_test_difference<rut::i64>(now.tv_nsec, started.tv_nsec);
         if (elapsed_seconds > 5 || (elapsed_seconds == 5 && elapsed_nanoseconds >= 0)) {
             kill(child, SIGKILL);
             while (waitpid(child, status, 0) < 0 && errno == EINTR) {
@@ -284,7 +289,9 @@ TEST(nginx_convert, exact_local_return_cli_body_capacity_boundaries) {
         CHECK(result.err.empty());
         const size_t body_start = result.out.find(body);
         REQUIRE_NE(body_start, std::string::npos);
-        CHECK_EQ(result.out.find(body, body_start + body.size()), std::string::npos);
+        CHECK_EQ(
+            result.out.find(body, rut::test::checked_test_sum<size_t>(body_start, body.size())),
+            std::string::npos);
     }
 
     const std::string oversized_body(rut::nginx::kMaxLocalReturnBodyLen + 1u, 'a');
@@ -448,11 +455,16 @@ TEST(nginx_convert, nginx_http_output_matches_complete_api_and_rejects_unsupport
                                       const std::string& token) {
         const size_t offset = input.find(token);
         if (offset == std::string::npos) return std::string{};
+        const size_t newline = input.rfind('\n', offset);
         const size_t line_start =
-            input.rfind('\n', offset) == std::string::npos ? 0u : input.rfind('\n', offset) + 1u;
-        const unsigned line = static_cast<unsigned>(
-            std::count(input.begin(), input.begin() + static_cast<ptrdiff_t>(offset), '\n') + 1u);
-        const unsigned col = static_cast<unsigned>(offset - line_start + 1u);
+            newline == std::string::npos ? 0u : rut::test::checked_test_sum<size_t>(newline, 1u);
+        const unsigned line = static_cast<unsigned>(rut::test::checked_test_sum<rut::u32>(
+            std::count(input.begin(),
+                       input.begin() + rut::test::checked_test_integer<rut::i64>(offset),
+                       '\n'),
+            1u));
+        const unsigned col = rut::test::checked_test_sum<rut::u32>(
+            rut::test::checked_test_difference<size_t>(offset, line_start), 1u);
         return filename + ":" + std::to_string(line) + ":" + std::to_string(col) + ": ";
     };
     const auto parsed =
@@ -575,16 +587,21 @@ TEST(nginx_convert_issue621, converts_explicit_buffering_custom_hide_timeout_cli
                                       size_t occurrence = 0u) {
         size_t offset = std::string::npos;
         size_t search = 0u;
-        for (size_t index = 0u; index <= occurrence; index++) {
+        for (size_t index = 0u; index <= occurrence; rut::test::add_test_count(index)) {
             offset = input.find(token, search);
             if (offset == std::string::npos) return std::string{};
-            search = offset + token.size();
+            search = rut::test::checked_test_sum<size_t>(offset, token.size());
         }
+        const size_t newline = input.rfind('\n', offset);
         const size_t line_start =
-            input.rfind('\n', offset) == std::string::npos ? 0u : input.rfind('\n', offset) + 1u;
-        const unsigned line = static_cast<unsigned>(
-            std::count(input.begin(), input.begin() + static_cast<ptrdiff_t>(offset), '\n') + 1u);
-        const unsigned col = static_cast<unsigned>(offset - line_start + 1u);
+            newline == std::string::npos ? 0u : rut::test::checked_test_sum<size_t>(newline, 1u);
+        const unsigned line = static_cast<unsigned>(rut::test::checked_test_sum<rut::u32>(
+            std::count(input.begin(),
+                       input.begin() + rut::test::checked_test_integer<rut::i64>(offset),
+                       '\n'),
+            1u));
+        const unsigned col = rut::test::checked_test_sum<rut::u32>(
+            rut::test::checked_test_difference<size_t>(offset, line_start), 1u);
         return filename + ":" + std::to_string(line) + ":" + std::to_string(col) + ": ";
     };
     const std::string negative_prefix =
@@ -731,7 +748,8 @@ TEST(nginx_convert, accepts_exact_one_mib_regular_input_with_valid_prefix) {
         "http://127.0.0.1:9000; } }\n";
     REQUIRE_LT(prefix.size(), 1024u * 1024u);
     std::string boundary = prefix;
-    boundary.append(1024u * 1024u - boundary.size(), ' ');
+    boundary.append(rut::test::checked_test_difference<size_t>(1024u * 1024u, boundary.size()),
+                    ' ');
     REQUIRE_EQ(boundary.size(), 1024u * 1024u);
     REQUIRE(write_file(path, boundary));
     const RunResult result = run_converter(g_executable, "server", path, path);

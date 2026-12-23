@@ -145,7 +145,7 @@ TEST(regex_capture, replacement_limits_are_atomic_and_storage_is_owned) {
                1);
     CHECK_EQ(output.len.value(), 64u);
     for (auto& c : input) c = 'z';
-    for (u32 i = 0; i < output.len.value(); ++i) CHECK_EQ(output.ptr[i], 'b');
+    for (u32 i = 0; i < output.len.value(); test::add_test_count(i)) CHECK_EQ(output.ptr[i], 'b');
     SliceArena absent;
     CHECK_EQ(capture_regex_replace(*program, absent, lit_str("a"), {}, &output), 0);
     CHECK(output.ptr == nullptr);
@@ -186,7 +186,7 @@ TEST(regex_capture, replacement_match_count_boundaries_and_empty_output) {
     CHECK(output.ptr != nullptr);
     CHECK(output.ptr != empty_subject.ptr);
     CHECK_EQ(output.len.value(), 0u);
-    CHECK_EQ(memory.arena.space_used(), used_before_empty + 8);
+    CHECK_EQ(memory.arena.space_used(), test::checked_test_sum<size_t>(used_before_empty, 8));
 }
 
 TEST(regex_capture, replacement_output_limit_checks_final_size_and_keeps_segments) {

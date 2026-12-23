@@ -1,3 +1,4 @@
+#include "../testing/posix.h"
 // Tests for common/types.h: Str, FixedVec, ListNode
 #include "rut/common/byte_span.h"
 #include "rut/common/checked_index_range.h"
@@ -316,8 +317,9 @@ static void check_trap(test::TestCase* _tc, const char* diagnostic, auto action)
     close(diagnostics[0]);
     CHECK(count > 0);
     CHECK(strstr(message, diagnostic) != nullptr);
-    CHECK(WIFSIGNALED(status));
-    CHECK(!WIFSIGNALED(status) || WTERMSIG(status) == SIGILL || WTERMSIG(status) == SIGTRAP);
+    CHECK(rut::test::is_signaled_wait_status(status));
+    CHECK(!rut::test::is_signaled_wait_status(status) || WTERMSIG(status) == SIGILL ||
+          WTERMSIG(status) == SIGTRAP);
 }
 
 TEST(str, invalid_trusted_construction_traps) {
@@ -437,7 +439,7 @@ TEST(fixedvec, begin_end_iteration) {
     v.push(2);
     v.push(3);
     i32 sum = 0;
-    for (i32* it = v.begin(); it != v.end(); ++it) sum += *it;
+    for (i32* it = v.begin(); it != v.end(); ++it) test::add_test_count(sum, *it);
     CHECK_EQ(sum, 6);
 }
 
@@ -598,7 +600,8 @@ constexpr bool checked_index_range_constexpr_checks() {
     if (!decltype(zero)::try_make(i64{0}, &zero)) return false;
     if (zero.size() != 0 || zero.begin() != zero.end()) return false;
     i64 zero_visited = 0;
-    for (const auto index : zero) zero_visited += index.value() + 1;
+    for (const auto index : zero)
+        test::add_test_count(zero_visited, test::checked_test_sum<i64>(index.value(), 1));
     if (zero_visited != 0) return false;
 
     checked_index_range<4> one;
@@ -614,8 +617,8 @@ constexpr bool checked_index_range_constexpr_checks() {
     i64 expected = 0;
     for (const auto index : full) {
         if (index.value() != expected) return false;
-        sum += index.value();
-        ++expected;
+        test::add_test_count(sum, index.value());
+        test::add_test_count(expected);
     }
     if (sum != 6 || expected != 4) return false;
 
@@ -623,13 +626,14 @@ constexpr bool checked_index_range_constexpr_checks() {
     for (const auto index : full) {
         if (index.value() == 1) continue;
         if (index.value() == 3) break;
-        controlled += index.value();
+        test::add_test_count(controlled, index.value());
     }
     if (controlled != 2) return false;
 
     i64 nested = 0;
     for (const auto outer : one) {
-        for (const auto inner : full) nested += outer.value() + inner.value();
+        for (const auto inner : full)
+            test::add_test_count(nested, test::checked_test_sum<i64>(outer.value(), inner.value()));
     }
     if (nested != 6) return false;
 
@@ -669,13 +673,14 @@ TEST(checked_index_range, supports_unsigned_capacity_and_control_flow) {
     for (const auto index : range) {
         if (index.value() == 1) continue;
         if (index.value() == 3) break;
-        sum += index.value();
+        test::add_test_count(sum, index.value());
     }
     CHECK_EQ(sum, 2);
 
     i64 nested = 0;
     for (const auto outer : range) {
-        for (const auto inner : range) nested += outer.value() + inner.value();
+        for (const auto inner : range)
+            test::add_test_count(nested, test::checked_test_sum<i64>(outer.value(), inner.value()));
     }
     CHECK_EQ(nested, 48);
 }
@@ -689,7 +694,7 @@ TEST(checked_index_range, maximum_count_is_constructible_without_iteration) {
     Maximum max_small;
     REQUIRE(Maximum::try_make(i64{2}, &max_small));
     i64 sum = 0;
-    for (const auto index : max_small) sum += index.value();
+    for (const auto index : max_small) test::add_test_count(sum, index.value());
     CHECK_EQ(sum, 1);
 
     FixedVec<u8, 4> malformed{};
@@ -864,9 +869,11 @@ template <detail::WrappingInteger T>
         range_int<0, kBits> distance;
         if (!distance.try_set(n.value())) return false;
         for (const T value : values) {
-            const unsigned __int128 wide = value;
-            const unsigned __int128 mask = maximum;
-            const T expected = (wide << distance.value()) & mask;
+            const T low_bits = maximum >> 1u;
+            T expected = value;
+            for (u64 i = 0; i < distance.to_u64(); test::add_test_count(i)) {
+                if (safecpp::mul_overflow(expected & low_bits, 2u, &expected)) return false;
+            }
             if (ModularBits{value}.shift_left(distance).bits() != expected) return false;
         }
     }

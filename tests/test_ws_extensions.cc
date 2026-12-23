@@ -86,7 +86,7 @@ TEST(ws_extensions, window_number_grammar_and_two_digit_bound_are_preserved) {
     };
     for (const char* value : invalid) {
         i64 length = 0;
-        while (value[length]) ++length;
+        while (value[length]) test::add_test_count(length);
         Header header = extension({value, length});
         WsDeflateAgreement selected{};
         REQUIRE(ws_select_deflate_offer(&header, 1, &selected));
@@ -160,8 +160,10 @@ TEST(ws_extensions, canonical_values_round_trip_every_window_pair_without_overwr
             CHECK(parsed.client_no_context_takeover);
             char short_value[192];
             memset(short_value, 0x5a, sizeof(short_value));
-            CHECK_EQ(ws_format_deflate_agreement(selected, short_value, length - 1), 0u);
-            CHECK_EQ(short_value[length - 1], 0x5a);
+            CHECK_EQ(ws_format_deflate_agreement(
+                         selected, short_value, test::checked_test_difference<i64>(length, 1)),
+                     0u);
+            CHECK_EQ(short_value[test::checked_test_difference<i64>(length, 1)], 0x5a);
             CHECK_EQ(ws_format_deflate_agreement(selected, short_value, length), length);
             CHECK_EQ(memcmp(value, short_value, length), 0);
         }
@@ -200,14 +202,16 @@ TEST(ws_extensions, failed_header_rewrites_leave_the_original_request_intact) {
     const std::string original = "GET /ws HTTP/1.1\r\nHost: test\r\n\r\nEARLY";
     std::vector<u8> buffer(original.begin(), original.end());
     const i64 total = original.size();
-    const i64 header = total - 5;
+    const i64 header = test::checked_test_difference<i64>(total, 5);
     CHECK_EQ(ws_rewrite_extensions(buffer.data(), header, total, total, kWsDeflateOffer), 0u);
     CHECK_EQ(memcmp(buffer.data(), original.data(), original.size()), 0);
     CHECK_EQ(
         ws_rewrite_extensions(buffer.data(), header, total, total, lit_str("bad\r\nInjected: x")),
         0u);
     CHECK_EQ(memcmp(buffer.data(), original.data(), original.size()), 0);
-    CHECK_EQ(ws_rewrite_extensions(buffer.data(), header - 1, total, total, {}), 0u);
+    CHECK_EQ(ws_rewrite_extensions(
+                 buffer.data(), test::checked_test_difference<i64>(header, 1), total, total, {}),
+             0u);
     CHECK_EQ(memcmp(buffer.data(), original.data(), original.size()), 0);
 }
 

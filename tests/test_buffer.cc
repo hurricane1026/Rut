@@ -1,3 +1,4 @@
+#include "../testing/posix.h"
 // Buffer/View typestate tests
 #include "rut/common/buffer.h"
 #include "test.h"
@@ -196,8 +197,9 @@ TEST(buffer, named_transfer_with_live_views_traps) {
         close(diagnostics[0]);
         REQUIRE_EQ(waited, child);
         CHECK(count > 0);
-        CHECK(WIFSIGNALED(status));
-        CHECK(!WIFSIGNALED(status) || WTERMSIG(status) == SIGILL || WTERMSIG(status) == SIGTRAP);
+        CHECK(rut::test::is_signaled_wait_status(status));
+        CHECK(!rut::test::is_signaled_wait_status(status) || WTERMSIG(status) == SIGILL ||
+              WTERMSIG(status) == SIGTRAP);
         const char* expected = scenario == 0 ? "Buffer move construction while a view is alive"
                                : scenario == 1
                                    ? "Buffer move assignment from a buffer with a live view"
@@ -235,8 +237,9 @@ TEST(buffer, move_with_live_view_logs_before_trapping) {
     close(diagnostics[0]);
     REQUIRE_EQ(waited, child);
     CHECK(count > 0);
-    CHECK(WIFSIGNALED(status));
-    CHECK(!WIFSIGNALED(status) || WTERMSIG(status) == SIGILL || WTERMSIG(status) == SIGTRAP);
+    CHECK(rut::test::is_signaled_wait_status(status));
+    CHECK(!rut::test::is_signaled_wait_status(status) || WTERMSIG(status) == SIGILL ||
+          WTERMSIG(status) == SIGTRAP);
     CHECK(strstr(message, "buffer.h:") != nullptr);
     CHECK(strstr(message, "Buffer move construction while a view is alive") != nullptr);
 }

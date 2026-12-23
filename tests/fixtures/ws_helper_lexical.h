@@ -70,7 +70,7 @@ void check(const Config& config, TestCase* _tc) {
     auto conn = rut::make_mapped<ConnectionBase>();
     REQUIRE(conn->json_arena.init(&pool));
     const Str hash = lit_str("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
-    for (u32 route = 0; route < 7; ++route) {
+    for (u32 route = 0; route < 7; add_test_count(route)) {
         const Str input = route == 1 ? lit_str(R"("a\u0000b")") : lit_str("abc");
         const auto handler = config.routes[route].ws_frame_handler;
         REQUIRE(handler);

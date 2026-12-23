@@ -10,7 +10,7 @@ using namespace rut;
 namespace {
 constexpr Str S(const char* s) {
     u32 n = 0;
-    while (s[n]) n++;
+    while (s[n]) test::add_test_count(n);
     return Str{s, n};
 }
 }  // namespace

@@ -113,11 +113,14 @@ std::string line_at(const std::string& text, u32 line) {
     while (current < line) {
         start = text.find('\n', start);
         if (start == std::string::npos) return {};
-        start++;
+        test::add_test_count(start);
         current++;
     }
     const auto end = text.find('\n', start);
-    return text.substr(start, end == std::string::npos ? std::string::npos : end - start);
+    return text.substr(start,
+                       end == std::string::npos
+                           ? std::string::npos
+                           : test::checked_test_difference<size_t>(end, start));
 }
 
 }  // namespace
@@ -134,7 +137,7 @@ TEST(envoy_json, parses_milestone_document_with_spans_and_lookup) {
     CHECK(top.kind == envoy::JsonKind::Object);
     CHECK_EQ(top.child_count, 1u);
     CHECK_EQ(top.span.start, 0u);
-    CHECK_EQ(top.span.end, static_cast<u32>(text.size() - 1u));
+    CHECK_EQ(top.span.end, test::checked_test_difference<u32>(text.size(), 1u));
     CHECK_EQ(top.span.line, 1u);
     CHECK_EQ(top.span.col, 1u);
 
@@ -160,7 +163,8 @@ TEST(envoy_json, parses_milestone_document_with_spans_and_lookup) {
     CHECK_EQ(doc.at(name).span.line, 4u);
     CHECK_EQ(doc.at(name).span.col, 9u);
     // The value span includes both quotes.
-    CHECK_EQ(doc.at(name).span.end - doc.at(name).span.start, 9u);
+    CHECK_EQ(test::checked_test_difference<u32>(doc.at(name).span.end, doc.at(name).span.start),
+             9u);
 
     const u32 address = doc.member(listener, lit_str("address"));
     const u32 socket = doc.member(address, lit_str("socket_address"));
@@ -300,7 +304,7 @@ TEST(envoy_json, numbers) {
     const bool expected[] = {true, true, true, false, false, false, false, false, false};
     u32 i = 0;
     for (u32 c = doc.at(root.value()).first_child; c != envoy::kJsonNoNode;
-         c = doc.at(c).next_sibling, i++) {
+         c = doc.at(c).next_sibling, test::add_test_count(i)) {
         u32 value = 0;
         CHECK_EQ(envoy::json_u32(doc.at(c), &value), expected[i]);
     }
@@ -402,7 +406,8 @@ TEST(envoy_json, bounded_object_member_count) {
     REQUIRE(result);
     CHECK_EQ(doc.at(doc.root).child_count, envoy::kMaxJsonObjectMembers);
 
-    std::string over_cap = at_cap.substr(0, at_cap.size() - 1);
+    std::string over_cap =
+        at_cap.substr(0, test::checked_test_difference<size_t>(at_cap.size(), 1));
     over_cap += ",\"" + prefix + std::to_string(envoy::kMaxJsonObjectMembers) + "\":0}";
     result = envoy::parse_json(str(over_cap), doc);
     REQUIRE_FALSE(result);
@@ -419,7 +424,7 @@ TEST(envoy_parser, accepts_milestone_bootstrap) {
     REQUIRE(result);
     const envoy::Bootstrap& b = result.value();
     CHECK_EQ(b.span.start, 0u);
-    CHECK_EQ(b.span.end, static_cast<u32>(text.size() - 1u));
+    CHECK_EQ(b.span.end, test::checked_test_difference<u32>(text.size(), 1u));
 
     CHECK(b.listener.name.eq(lit_str("ingress")));
     CHECK_EQ(b.listener.name_span.line, 4u);
@@ -571,7 +576,9 @@ TEST(envoy_parser, rejects_nondefault_socket_protocol_and_lb_policy) {
                 const auto code = malformed && i != 6 ? FrontendError::UnexpectedToken
                                                       : FrontendError::UnsupportedSyntax;
                 const Span span = expect_reject(text, code, socket ? "protocol" : "lb_policy");
-                CHECK_EQ(text.substr(span.start, span.end - span.start), values[i]);
+                CHECK_EQ(text.substr(span.start,
+                                     test::checked_test_difference<u32>(span.end, span.start)),
+                         values[i]);
             }
         }
     }
@@ -595,7 +602,7 @@ TEST(envoy_parser, rejects_both_spellings_of_one_field) {
         expect_reject(text, FrontendError::UnexpectedToken, "both snake_case and camelCase");
     CHECK_EQ(span.line, 25u);
     CHECK_EQ(line_at(text, span.line).find("\"connectTimeout\""),
-             static_cast<size_t>(span.col - 1u));
+             test::checked_test_integer<size_t>(test::checked_test_difference<u32>(span.col, 1u)));
 }
 
 TEST(envoy_parser, rejects_unknown_fields_at_their_key) {
@@ -1368,7 +1375,8 @@ TEST(envoy_parser, clusters_list_is_bounded_ordered_and_unique) {
     std::string clusters = "[";
     for (u32 i = 0; i < envoy::kMaxEnvoyClusters; i++) {
         if (i != 0) clusters += ", ";
-        clusters += cluster_json("backend" + std::to_string(i), static_cast<u16>(9000 + i));
+        clusters +=
+            cluster_json("backend" + std::to_string(i), test::checked_test_sum<u16>(9000, i));
     }
     clusters += "]";
     b.clusters = clusters;
@@ -1389,7 +1397,8 @@ TEST(envoy_parser, clusters_list_is_bounded_ordered_and_unique) {
         std::string too_many = "[";
         for (u32 i = 0; i < envoy::kMaxEnvoyClusters + 1u; i++) {
             if (i != 0) too_many += ", ";
-            too_many += cluster_json("backend" + std::to_string(i), static_cast<u16>(9000 + i));
+            too_many +=
+                cluster_json("backend" + std::to_string(i), test::checked_test_sum<u16>(9000, i));
         }
         too_many += "]";
         Bootstrap b2;

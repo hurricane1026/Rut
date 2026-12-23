@@ -1,5 +1,5 @@
 #include "rut/runtime/access_log_live.h"
-#include "test.h"
+#include "test_buffer.h"
 #include <atomic>
 #include <cstring>
 #include <limits>
@@ -14,16 +14,18 @@ AccessLogEntry live_entry(u64 sequence) {
     entry.timestamp_us = sequence;
     entry.duration_us = static_cast<u32>(sequence ^ 0xa5a5a5a5u);
     entry.req_size = static_cast<u32>(sequence);
-    entry.resp_size = static_cast<u32>(sequence * 3u);
-    entry.upstream_us = static_cast<u32>(sequence * 5u);
+    entry.resp_size = test::checked_test_product<u32>(sequence, 3u);
+    entry.upstream_us = test::checked_test_product<u32>(sequence, 5u);
     entry.addr = static_cast<u32>(sequence ^ 0x0100007fu);
     entry.status = static_cast<u16>(200u + sequence % 300u);
     entry.method = static_cast<u8>(sequence % 10u);
     entry.shard_id = static_cast<u8>(sequence % 64u);
     for (u32 i = 0; i < sizeof(entry.path); i++)
-        entry.path[i] = static_cast<char>('a' + (sequence + i) % 26u);
+        entry.path[i] =
+            static_cast<char>('a' + (test::checked_test_sum<size_t>(sequence, i)) % 26u);
     for (u32 i = 0; i < sizeof(entry.upstream); i++)
-        entry.upstream[i] = static_cast<char>('A' + (sequence + i) % 26u);
+        entry.upstream[i] =
+            static_cast<char>('A' + (test::checked_test_sum<size_t>(sequence, i)) % 26u);
     entry.target_length = kAccessLogCompleteTargetMax;
     entry.target_state = AccessLogTargetState::Complete;
     return entry;
@@ -41,12 +43,12 @@ bool peek_is(const LiveAccessLogPeek& peek, u64 position, u64 sequence) {
 
 u64 entries_hash(const LiveAccessLogRing& ring) {
     const auto* bytes = reinterpret_cast<const unsigned char*>(ring.entries);
-    u64 hash = 1469598103934665603ull;
+    safecpp::ModularBits<u64> hash{1469598103934665603ull};
     for (u32 i = 0; i < sizeof(ring.entries); i++) {
-        hash ^= bytes[i];
-        hash *= 1099511628211ull;
+        hash ^= safecpp::ModularBits<u64>{bytes[i]};
+        hash *= safecpp::ModularBits<u64>{1099511628211ull};
     }
-    return hash;
+    return hash.bits();
 }
 
 }  // namespace
@@ -98,7 +100,7 @@ TEST(access_log_live, publish_peek_commit_and_ack_are_causal) {
     CHECK_FALSE(ring.peek().valid);
 
     AccessLogEntry corrupted = entry;
-    corrupted.req_size++;
+    test::add_test_count(corrupted.req_size);
     CHECK_FALSE(entry_is(corrupted, 17u));
     CHECK_FALSE(peek_is(first, 1u, 17u));
     CHECK_FALSE(peek_is(first, 0u, 18u));
@@ -130,7 +132,7 @@ TEST(access_log_live, full_rejects_transactionally_then_one_commit_reopens_one_s
         const auto result = ring.try_publish(live_entry(sequence));
         REQUIRE(result.status == LiveAccessLogPublishStatus::Published);
         REQUIRE(result.ticket.valid);
-        CHECK_EQ(result.ticket.end_position, sequence + 1u);
+        CHECK_EQ(result.ticket.end_position, test::checked_test_sum<size_t>(sequence, 1u));
     }
     CHECK_EQ(ring.published_pos.load(std::memory_order_relaxed), 512u);
     CHECK_EQ(ring.committed_pos.load(std::memory_order_relaxed), 0u);

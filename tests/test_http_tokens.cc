@@ -1,5 +1,5 @@
 #include "rut/runtime/http_tokens.h"
-#include "test.h"
+#include "test_buffer.h"
 
 using namespace rut;
 
@@ -50,13 +50,13 @@ TEST(http_tokens, bounded_bytes_and_items) {
     char list[2 * kMaxHttpTokenListItems + 2];
     u32 list_len = 0;
     for (u32 i = 0; i < kMaxHttpTokenListItems; ++i) {
-        if (i) list[list_len++] = ',';
-        list[list_len++] = 'x';
+        if (i) test::append_test_byte(list, list_len) = ',';
+        test::append_test_byte(list, list_len) = 'x';
     }
     const Str item_limit{list, list_len};
     CHECK(http_token_list_allows(item_limit, lit_str("x"), true));
-    list[list_len++] = ',';
-    list[list_len++] = 'x';
+    test::append_test_byte(list, list_len) = ',';
+    test::append_test_byte(list, list_len) = 'x';
     const Str item_over_limit{list, list_len};
     CHECK(!http_token_list_allows(item_over_limit, lit_str("x"), true));
     CHECK(!http_token_list_allows(lit_str("x"), item_over_limit, true));
@@ -146,11 +146,11 @@ TEST(http_tokens, origin_lists_validate_all_entries_and_credentials) {
     u32 list32_len = 12;
     for (u32 i = 1; i < 32; ++i) {
         __builtin_memcpy(list32 + list32_len, ",https://host", 13);
-        list32_len += 13;
+        test::add_test_count(list32_len, 13);
     }
     CHECK(http_origin_list_allows({list32, list32_len}, {}, true));
     __builtin_memcpy(list32 + list32_len, ",https://host", 13);
-    list32_len += 13;
+    test::add_test_count(list32_len, 13);
     CHECK(!http_origin_list_allows({list32, list32_len}, {}, true));
     char long_text[4097];
     for (char& value : long_text) value = 'x';
@@ -159,7 +159,8 @@ TEST(http_tokens, origin_lists_validate_all_entries_and_credentials) {
     char too_long_ipv6[64];
     const u32 too_long_prefix_len = 9;
     __builtin_memcpy(too_long_ipv6, "https://[", too_long_prefix_len);
-    for (u32 i = 0; i < 46; ++i) too_long_ipv6[too_long_prefix_len + i] = 'a';
+    for (u32 i = 0; i < 46; ++i)
+        too_long_ipv6[test::checked_test_sum<u32>(too_long_prefix_len, i)] = 'a';
     too_long_ipv6[too_long_prefix_len + 46] = ']';
     CHECK(!http_origin_list_allows({too_long_ipv6, too_long_prefix_len + 47}, {}, false));
     char padded[4096];

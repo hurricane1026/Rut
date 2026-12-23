@@ -17,17 +17,22 @@ bool reference(Str text, bool wide, i64& output) {
     if (!text.ptr || text.len.value() <= 0) return false;
     i64 i = 0;
     const bool negative = text.ptr[0] == '-';
-    if (negative || text.ptr[0] == '+') ++i;
+    if (negative || text.ptr[0] == '+') test::add_test_count(i);
     if (i == text.len.value()) return false;
-    const u64 limit = (wide ? 9223372036854775807ULL : 2147483647ULL) + negative;
+    const u64 limit =
+        test::checked_test_sum<u64>(wide ? 9223372036854775807ULL : 2147483647ULL, negative);
     u64 value = 0;
-    for (; i < text.len.value(); ++i) {
-        const u32 digit = static_cast<u8>(text.ptr[i]) - static_cast<u32>('0');
-        if (digit > 9 || value > (limit - digit) / 10) return false;
-        value = value * 10 + digit;
+    for (; i < text.len.value(); test::add_test_count(i)) {
+        const char c = text.ptr[i];
+        if (c < '0' || c > '9') return false;
+        const auto digit = test::checked_test_difference<u32>(c, '0');
+        const auto cutoff = test::checked_test_difference<u64>(limit, digit) / 10u;
+        if (value > cutoff || mul_overflow(value, 10u, &value) || !try_add_to(&value, digit))
+            return false;
     }
-    output =
-        negative ? -static_cast<i64>(value - (value != 0)) - (value != 0) : static_cast<i64>(value);
+    i64 result = 0;
+    if (negative ? sub_overflow(0, value, &result) : add_overflow(value, 0, &result)) return false;
+    output = result;
     return true;
 }
 void compare(rut::test::TestCase* _tc, Str text) {
@@ -98,12 +103,13 @@ TEST(parse_integer, packed_digits_match_cutoff_oracle) {
     char text[160];
     for (u32 number = 0; number < 10000; ++number) {
         u32 n = number;
-        for (u32 j = 4; j; --j) {
-            text[j - 1] = static_cast<char>('0' + n % 10);
+        for (u32 j = 4; j != 0;) {
+            test::subtract_test_count(j);
+            text[j] = test::checked_test_sum<char>('0', n % 10u);
             n /= 10;
         }
         compare(_tc, {text, 4});
-        for (u32 i = 0; i < 4; ++i) text[4 + i] = static_cast<char>('1' + i);
+        memcpy(text + 4, "1234", 4);
         compare(_tc, {text, 8});
     }
     const Str bases[] = {lit_str("12345678"),
@@ -118,7 +124,7 @@ TEST(parse_integer, packed_digits_match_cutoff_oracle) {
     }
     for (const auto base : bases) {
         memcpy(text, base.ptr, base.len.value());
-        for (u32 i = 0; i < base.len.value(); ++i) {
+        for (i64 i = 0; i < base.len.value(); test::add_test_count(i)) {
             for (u32 byte = 0; byte < 256; ++byte) {
                 text[i] = static_cast<char>(byte);
                 compare(_tc, {text, base.len.value()});
@@ -126,17 +132,23 @@ TEST(parse_integer, packed_digits_match_cutoff_oracle) {
             text[i] = base.ptr[i];
         }
     }
-    u64 random = 0x937bf093d28e1f3bULL;
+    ModularBits<u64> random{0x937bf093d28e1f3bULL};
+    const auto next = [&] {
+        random ^= random.shift_left<13>();
+        random ^= random.shift_right<7>();
+        random ^= random.shift_left<17>();
+        return random.bits();
+    };
     for (u32 trial = 0; trial < 40000; ++trial) {
-        random ^= random << 13;
-        random ^= random >> 7;
-        random ^= random << 17;
-        const u32 length = static_cast<u32>(random % sizeof(text));
+        const u32 length = test::checked_test_integer<u32>(next() % sizeof(text));
         for (u32 i = 0; i < length; ++i) {
-            random ^= random << 13;
-            random ^= random >> 7;
-            random ^= random << 17;
-            text[i] = static_cast<char>(trial % 3 ? '0' + random % 10 : random & 255);
+            const u64 bits = next();
+            if (trial % 3) {
+                text[i] = test::checked_test_sum<char>('0', bits % 10u);
+            } else {
+                const u8 byte = test::checked_test_integer<u8>(bits & 255u);
+                __builtin_memcpy(text + i, &byte, sizeof(byte));
+            }
         }
         if (length && trial % 4 == 0) text[0] = trial % 8 ? '+' : '-';
         compare(_tc, {text, length});
@@ -144,11 +156,14 @@ TEST(parse_integer, packed_digits_match_cutoff_oracle) {
 }
 
 TEST(parse_integer, spans_can_end_at_an_unreadable_page) {
-    const auto page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+    const long page_result = sysconf(_SC_PAGESIZE);
+    REQUIRE_GT(page_result, 0);
+    const size_t page = test::checked_test_integer<size_t>(page_result);
+    const auto mapped = test::checked_test_product<size_t>(page, 2u);
     void* mapping =
-        mmap(nullptr, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        mmap(nullptr, mapped, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     REQUIRE(mapping != MAP_FAILED);
-    char* end = static_cast<char*>(mapping) + page;
+    char* end = reinterpret_cast<char*>(mapping) + page;
     REQUIRE_EQ(mprotect(end, page, PROT_NONE), 0);
     for (u32 length = 0; length < 128; ++length) {
         char* data = end - length;
@@ -161,7 +176,7 @@ TEST(parse_integer, spans_can_end_at_an_unreadable_page) {
             compare(_tc, {data, length});
         }
     }
-    CHECK_EQ(munmap(mapping, page * 2), 0);
+    CHECK_EQ(munmap(mapping, mapped), 0);
 }
 
 TEST(parse_integer, wide_span_length_is_not_truncated_before_validation) {
@@ -197,7 +212,11 @@ TEST(parse_integer, wide_leading_zero_span_preserves_i64_length) {
     const long page_result = sysconf(_SC_PAGESIZE);
     REQUIRE(page_result > 0);
     const size_t page = range_int{page_result}.max(range_int<0, 1>{}).to_u64();
-    const size_t mapped = (kLength + page - 1) / page * page;
+    const size_t rounded =
+        test::checked_test_sum<size_t>(kLength, test::checked_test_difference<size_t>(page, 1u));
+    size_t pages = 0;
+    REQUIRE(safecpp::try_unsigned_divide(rounded, page, &pages));
+    const size_t mapped = test::checked_test_product<size_t>(pages, page);
     const long fd_result = syscall(SYS_memfd_create, "rut-parser-wide-test", 0);
     range_int<0, __int128_t{INT32_MAX} + 1> bounded_fd;
     REQUIRE(bounded_fd.try_set(fd_result));
@@ -210,18 +229,20 @@ TEST(parse_integer, wide_leading_zero_span_preserves_i64_length) {
     REQUIRE(reserved != MAP_FAILED);
     char* region = reinterpret_cast<char*>(reserved);
     size_t offset = 0;
-    while (mapped - offset >= kChunk) {
+    size_t remaining = mapped;
+    while (remaining >= kChunk) {
         REQUIRE(mmap(region + offset, kChunk, PROT_READ, MAP_PRIVATE | MAP_FIXED, fd, 0) !=
                 MAP_FAILED);
-        offset += kChunk;
+        test::add_test_count(offset, kChunk);
+        test::subtract_test_count(remaining, kChunk);
     }
     REQUIRE(mmap(region + offset,
-                 mapped - offset,
+                 remaining,
                  PROT_READ | PROT_WRITE,
                  MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED,
                  -1,
                  0) != MAP_FAILED);
-    memset(region + offset, '0', mapped - offset);
+    memset(region + offset, '0', remaining);
     region[kLength - 1] = '1';
     i64 output = 99;
     CHECK(parse_integer<true>({region, i64{UINT32_MAX} + 2}, &output));

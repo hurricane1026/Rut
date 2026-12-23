@@ -16,15 +16,15 @@ thread_local u64 allocations = 0;
 thread_local i64 allocation_budget = -1;
 
 void* crypto_alloc(size_t size, const char*, int) {
-    if (count_allocations) ++allocations;
+    if (count_allocations) test::add_test_count(allocations);
     if (allocation_budget == 0) return nullptr;
-    if (allocation_budget > 0) --allocation_budget;
+    if (allocation_budget > 0) test::subtract_test_count(allocation_budget);
     return malloc(size);
 }
 void* crypto_realloc(void* pointer, size_t size, const char*, int) {
-    if (count_allocations) ++allocations;
+    if (count_allocations) test::add_test_count(allocations);
     if (allocation_budget == 0) return nullptr;
-    if (allocation_budget > 0) --allocation_budget;
+    if (allocation_budget > 0) test::subtract_test_count(allocation_budget);
     return realloc(pointer, size);
 }
 void crypto_free(void* pointer, const char*, int) {
@@ -38,25 +38,31 @@ Str bytes(const unsigned char (&data)[N]) {
 
 Str combine(char* output, u32 capacity, Str first, Str second, Str third = {}) {
     if (first.len.value() > capacity || second.len.value() > capacity - first.len.value() ||
-        third.len.value() > capacity - first.len.value() - second.len.value())
+        third.len.value() >
+            test::checked_test_difference<i64>(capacity - first.len.value(), second.len.value()))
         return {};
     __builtin_memcpy(output, first.ptr, first.len.value());
     __builtin_memcpy(output + first.len.value(), second.ptr, second.len.value());
     if (third.len.value())
         __builtin_memcpy(
             output + first.len.value() + second.len.value(), third.ptr, third.len.value());
-    return {output, first.len.value() + second.len.value() + third.len.value()};
+    return {
+        output,
+        test::checked_test_sum<i64>(
+            test::checked_test_sum<i64>(first.len.value(), second.len.value()), third.len.value())};
 }
 
 Str replace(char* output, Str source, Str before, Str after) {
-    for (u32 i = 0; i + before.len.value() <= source.len.value(); ++i) {
+    for (u32 i = 0; test::checked_test_sum<i64>(i, before.len.value()) <= source.len.value();
+         test::add_test_count(i)) {
         if (Str{source.ptr + i, before.len.value()}.eq(before))
             return combine(
                 output,
                 2048,
                 {source.ptr, i},
                 after,
-                {source.ptr + i + before.len.value(), source.len.value() - i - before.len.value()});
+                {source.ptr + i + before.len.value(),
+                 test::checked_test_difference<i64>(source.len.value() - i, before.len.value())});
     }
     return {};
 }

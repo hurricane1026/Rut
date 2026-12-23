@@ -1,4 +1,6 @@
 #pragma once
+
+#include "test.h"
 #include "ws_callback_probe.h"
 namespace rut::test::ws_error_values {
 inline constexpr char kSource[] = R"rut(upstream ws at "127.0.0.1:9999"
@@ -50,7 +52,7 @@ void check(TestCase* _tc, const Config& config) {
     WsCallbackProbe probe;
     REQUIRE(probe.init());
     for (bool client : {false, true}) {
-        for (u32 route = 0; route < config.route_count; ++route) {
+        for (u32 route = 0; route < config.route_count; add_test_count(route)) {
             for (Str input : {lit_str("ok"), lit_str("fail"), lit_str("nil"), lit_str("")}) {
                 const bool failed = input.eq(lit_str("fail")) || input.eq(lit_str("nil"));
                 const Str expected = route == 4                 ? lit_str("unused")

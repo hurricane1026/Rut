@@ -48,7 +48,8 @@
 #include "rut/runtime/ws_terminate.h"
 #endif
 #include "format_precision.h"
-#include "test.h"
+#include "posix.h"
+#include "test_buffer.h"
 #include <filesystem>
 #include <fstream>
 
@@ -215,7 +216,7 @@ extern "C" u32 rut_helper_regex_scratch_cache_count_for_test();
 
 static Str lit(const char* s) {
     u32 n = 0;
-    while (s[n]) n++;
+    while (s[n]) test::add_test_count(n);
     return {s, n};
 }
 
@@ -316,9 +317,9 @@ route GET "/wide" {
                 CHECK(!inst.checked_arithmetic_result);
                 CHECK(!inst.compute_in_i64);
                 if (inst.op == rir::Opcode::Div)
-                    ++proven_divisions;
+                    test::add_test_count(proven_divisions);
                 else
-                    ++proven_remainders;
+                    test::add_test_count(proven_remainders);
             }
         }
     }
@@ -331,7 +332,7 @@ route GET "/wide" {
     constexpr const char* kWideCall = "call i8 @rut_helper_checked_wide";
     i64 wide_calls = 0;
     for (const char* call = strstr(ir, kWideCall); call; call = strstr(call + 1, kWideCall))
-        ++wide_calls;
+        test::add_test_count(wide_calls);
     CHECK_EQ(wide_calls, 2);
     CHECK(strstr(ir, "sdiv i128") == nullptr);
     CHECK(strstr(ir, "udiv i128") == nullptr);
@@ -602,7 +603,7 @@ TEST(helpers, random_bytes_enforces_bounds_arena_budget_and_csprng_output) {
         REQUIRE_EQ(has, 1);
         CHECK(ptr != nullptr);
         CHECK_EQ(len, test.count);
-        CHECK_EQ(arena.space_used(), before + test.charged);
+        CHECK_EQ(arena.space_used(), test::checked_test_sum<size_t>(before, test.charged));
     }
     rut_helper_random_bytes(nullptr, &arena, 32, &has, &ptr, &len);
     REQUIRE_EQ(has, 1);
@@ -1356,7 +1357,7 @@ TEST(jit, codegen_rejects_yielding_cycle_and_returns_counterexample) {
     const u32 resume_block =
         fn.has_explicit_resume_blocks ? fn.resume_blocks[1] : fn.resume_terminal_block;
     auto& resume = fn.blocks[resume_block];
-    auto& terminal = resume.insts[resume.inst_count - 1];
+    auto& terminal = resume.insts[test::checked_test_difference<u32>(resume.inst_count, 1)];
     const Instruction original = terminal;
     terminal = {};
     terminal.op = Opcode::Jmp;
@@ -1462,7 +1463,7 @@ TEST(jit, source_receive_before_send_deadlocks_under_reply_after_request_contrac
             const auto& node = automaton.nodes[i];
             if (node.kind != VerifyHandlerNodeKind::Yield) continue;
             REQUIRE(binding_count < 3);
-            auto& binding = bindings[binding_count++];
+            auto& binding = test::append_test_byte(bindings, binding_count);
             binding.block_index = i;
             if (node.wait_arm_mask == kWaitEventArmUpstreamSend)
                 binding.submit_set = 1;
@@ -1693,7 +1694,7 @@ TEST(jit, websocket_message_inputs_reuse_general_expression_codegen) {
     connection->peer_port = 43210;
     connection->tls_active = true;
     connection->ws_subprotocol = lit("chat-v1");
-    for (u32 id = 0; ws_message_field_valid(id); ++id) {
+    for (u32 id = 0; ws_message_field_valid(id); test::add_test_count(id)) {
         const auto field = static_cast<WsMessageFieldId>(id);
         TestContext tc;
         REQUIRE(tc.init());
@@ -1746,8 +1747,10 @@ TEST(jit, websocket_message_inputs_reuse_general_expression_codegen) {
                 const u32 expected =
                     field == WsMessageFieldId::Payload || field == WsMessageFieldId::Length
                         ? sizeof(bytes)
-                    : field == WsMessageFieldId::Kind                  ? opcode - 1u
-                    : field == WsMessageFieldId::Direction             ? 1u - client
+                    : field == WsMessageFieldId::Kind
+                        ? test::checked_test_difference<u32>(opcode, 1u)
+                    : field == WsMessageFieldId::Direction
+                        ? test::checked_test_difference<u32>(1u, client)
                     : field == WsMessageFieldId::FromClient            ? client
                     : field == WsMessageFieldId::IsText                ? opcode == 1u
                     : field == WsMessageFieldId::IsBinary              ? opcode == 2u
@@ -1764,7 +1767,7 @@ TEST(jit, websocket_message_inputs_reuse_general_expression_codegen) {
                         : 1u;
                 auto result = HandlerResult::unpack(handler(
                     connection.get(), nullptr, bytes, sizeof(bytes), nullptr, opcode, client));
-                CHECK_EQ(result.status_code, 200u + expected);
+                CHECK_EQ(result.status_code, test::checked_test_sum<u32>(200u, expected));
             }
         }
         engine.shutdown();
@@ -2016,8 +2019,12 @@ TEST(jit, bytes_find_checks_raw_spans_and_protected_page_boundaries) {
     CHECK_EQ(rut_helper_bytes_find("aaaaa", 5, "aaa", 3, 1), 1);
     CHECK_EQ(rut_helper_bytes_find("\xff\0\xff", 3, "\0\xff", 2, 0), 1);
     const auto page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
-    auto* memory = static_cast<char*>(
-        mmap(nullptr, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    auto* memory = static_cast<char*>(mmap(nullptr,
+                                           test::checked_test_product<size_t>(page, 2),
+                                           PROT_READ | PROT_WRITE,
+                                           MAP_PRIVATE | MAP_ANONYMOUS,
+                                           -1,
+                                           0));
     REQUIRE(memory != MAP_FAILED);
     REQUIRE_EQ(mprotect(memory + page, page, PROT_NONE), 0);
     char* end = memory + page;
@@ -2025,12 +2032,12 @@ TEST(jit, bytes_find_checks_raw_spans_and_protected_page_boundaries) {
         memset(end - width, 'a', width);
         end[-1] = 'b';
         CHECK_EQ(rut_helper_bytes_find(end - width, width, "ab", 2, 0),
-                 width > 1 ? static_cast<i32>(width - 2) : -1);
+                 width > 1 ? test::checked_test_difference<int>(width, 2) : -1);
         CHECK_EQ(rut_helper_bytes_find(end - width, width, end - width, width, 0), 0);
         CHECK_EQ(rut_helper_bytes_find(end - width, width, "c", 1, 0), -1);
         CHECK_EQ(rut_helper_bytes_find(end - width, width, end, 0, width), static_cast<i32>(width));
     }
-    CHECK_EQ(munmap(memory, page * 2), 0);
+    CHECK_EQ(munmap(memory, test::checked_test_product<size_t>(page, 2)), 0);
 }
 
 TEST(jit, bytes_field_intrinsics_reject_malformed_rir) {
@@ -3649,7 +3656,7 @@ route GET "/safe-inline-projection" {
         for (i64 bi = 0; bi < rir.module.functions[fi].block_count; ++bi)
             for (i64 ii = 0; ii < rir.module.functions[fi].blocks[bi].inst_count; ++ii)
                 if (rir.module.functions[fi].blocks[bi].insts[ii].op == rir::Opcode::Div)
-                    ++divisions;
+                    test::add_test_count(divisions);
     CHECK_EQ(divisions, 3);
     for (auto opt : {OptLevel::O0, OptLevel::O2}) {
         auto cg = codegen(rir.module);
@@ -3893,7 +3900,7 @@ route GET "/unused" {
         for (i64 bi = 0; bi < rir.module.functions[fi].block_count; ++bi)
             for (i64 ii = 0; ii < rir.module.functions[fi].blocks[bi].inst_count; ++ii)
                 if (rir.module.functions[fi].blocks[bi].insts[ii].op == rir::Opcode::Div)
-                    ++divisions;
+                    test::add_test_count(divisions);
     CHECK_EQ(divisions, 3);
     for (auto opt : {OptLevel::O0, OptLevel::O2}) {
         auto cg = codegen(rir.module);
@@ -12372,7 +12379,7 @@ TEST(helpers, http_call_budget_caps_semantic_invocations_per_request) {
                                       &length),
                  0u);
         CHECK(present);
-        CHECK_EQ(frame.http_calls_started, i + 1);
+        CHECK_EQ(frame.http_calls_started, test::checked_test_sum<i64>(i, 1));
         CHECK_EQ(frame.http_call_active, 0u);
     }
     CHECK_EQ(rut_helper_http_call(&conn,
@@ -22107,11 +22114,13 @@ route GET "/" {
         for (i64 bi = 0; bi < rir.module.functions[fi].block_count; ++bi)
             for (i64 ii = 0; ii < rir.module.functions[fi].blocks[bi].inst_count; ++ii)
                 if (rir.module.functions[fi].route_pattern.eq({"/equal", 6}))
-                    equal_reads += rir.module.functions[fi].blocks[bi].insts[ii].op ==
-                                   rir::Opcode::TimeNowMicros;
+                    test::add_test_count(equal_reads,
+                                         rir.module.functions[fi].blocks[bi].insts[ii].op ==
+                                             rir::Opcode::TimeNowMicros);
                 else if (rir.module.functions[fi].route_pattern.eq({"/", 1}))
-                    fnv_reads += rir.module.functions[fi].blocks[bi].insts[ii].op ==
-                                 rir::Opcode::TimeNowMicros;
+                    test::add_test_count(fnv_reads,
+                                         rir.module.functions[fi].blocks[bi].insts[ii].op ==
+                                             rir::Opcode::TimeNowMicros);
     CHECK_EQ(equal_reads, 1);
     CHECK_EQ(fnv_reads, 1);
     auto cg = codegen(rir.module);
@@ -24972,7 +24981,7 @@ route GET "/sleep" { wait(500) wait(1000) return 201 }
                                                sizeof(kGetRootRequest) - 1,
                                                nullptr));
         CHECK_EQ(static_cast<u8>(r.action), static_cast<u8>(HandlerAction::Yield));
-        CHECK_EQ(r.next_state, static_cast<u16>(s + 1));
+        CHECK_EQ(r.next_state, test::checked_test_sum<u16>(s, 1));
         CHECK_EQ(r.status_code, kExpectedMs[s]);
         ctx.state = r.next_state;
     }
@@ -25623,8 +25632,9 @@ TEST(jit, websocket_explicit_control_graphs_use_the_condition_node_budget) {
         nodes[i].accessor = i == 0 ? 2 : 35;
         nodes[i].cmp = 2;
         nodes[i].bound = 1;
-        nodes[i].pass_target =
-            i + 1 < WsLenGuardSpec::kMaxConditions ? i + 1 : ws_control_return(0);
+        nodes[i].pass_target = test::checked_test_sum<u32>(i, 1) < WsLenGuardSpec::kMaxConditions
+                                   ? test::checked_test_sum<u32>(i, 1)
+                                   : ws_control_return(0);
         nodes[i].fail_target = ws_control_return(1);
     }
     auto generated = codegen_ws_handler(0, nodes, WsLenGuardSpec::kMaxConditions, 69);
@@ -25876,13 +25886,13 @@ TEST(jit, websocket_json_stringify_guard_uses_compact_serializer) {
     u32 expanded_len = 0;
     const char prefix[] = R"({"payload":")";
     memcpy(expanded, prefix, sizeof(prefix) - 1);
-    expanded_len += sizeof(prefix) - 1;
+    test::add_test_count(expanded_len, sizeof(prefix) - 1);
     for (u32 i = 0; i < 1400; ++i) {
-        expanded[expanded_len++] = '\\';
-        expanded[expanded_len++] = 'b';
+        test::append_test_byte(expanded, expanded_len) = '\\';
+        test::append_test_byte(expanded, expanded_len) = 'b';
     }
-    expanded[expanded_len++] = '"';
-    expanded[expanded_len++] = '}';
+    test::append_test_byte(expanded, expanded_len) = '"';
+    test::append_test_byte(expanded, expanded_len) = '}';
     CHECK_EQ(
         static_cast<u8>(handler(
             nullptr, WsOpcode::Text, reinterpret_cast<const u8*>(expanded), expanded_len, true)),
@@ -27466,7 +27476,7 @@ TEST(jit, uuid_storage_budget_failure_and_live_views) {
             first = ptr;
             __builtin_memcpy(saved, ptr, sizeof(saved));
         }
-        ++successes;
+        test::add_test_count(successes);
     }
     REQUIRE(successes > 0);
     CHECK(successes <= kUuidRequestBudget / 40u);
@@ -27515,7 +27525,8 @@ route GET "/id" {
     for (u32 fi = 0; fi < rir.module.func_count; ++fi)
         for (u32 bi = 0; bi < rir.module.functions[fi].block_count; ++bi)
             for (u32 ii = 0; ii < rir.module.functions[fi].blocks[bi].inst_count; ++ii)
-                calls += rir.module.functions[fi].blocks[bi].insts[ii].op == Opcode::Uuid;
+                test::add_test_count(
+                    calls, rir.module.functions[fi].blocks[bi].insts[ii].op == Opcode::Uuid);
     CHECK_EQ(calls, 1u);
     auto cg = codegen(rir.module);
     REQUIRE(cg.ok);
@@ -27546,7 +27557,7 @@ route GET "/id" {
         REQUIRE_EQ(id.len.value(), kUuidTextLength);
         CHECK_EQ(id.ptr[14], '4');
         CHECK(id.ptr[19] == '8' || id.ptr[19] == '9' || id.ptr[19] == 'a' || id.ptr[19] == 'b');
-        for (u32 j = 0; j < id.len.value(); ++j) {
+        for (u32 j = 0; j < id.len.value(); test::add_test_count(j)) {
             if (j == 8 || j == 13 || j == 18 || j == 23)
                 CHECK_EQ(id.ptr[j], '-');
             else
@@ -27608,13 +27619,14 @@ TEST(jit, art_segment_boundary_at_unreadable_page) {
         ~Mapping() {
             if (ptr != MAP_FAILED) munmap(ptr, size);
         }
-    } mapping{mmap(nullptr,
-                   static_cast<size_t>(page_size) * 2,
-                   PROT_READ | PROT_WRITE,
-                   MAP_PRIVATE | MAP_ANONYMOUS,
-                   -1,
-                   0),
-              static_cast<size_t>(page_size) * 2};
+    } mapping{
+        mmap(nullptr,
+             test::checked_test_product<size_t>(test::checked_test_integer<size_t>(page_size), 2),
+             PROT_READ | PROT_WRITE,
+             MAP_PRIVATE | MAP_ANONYMOUS,
+             -1,
+             0),
+        test::checked_test_product<size_t>(test::checked_test_integer<size_t>(page_size), 2)};
     REQUIRE(mapping.ptr != MAP_FAILED);
     char* end = static_cast<char*>(mapping.ptr) + page_size;
     REQUIRE(mprotect(end, static_cast<size_t>(page_size), PROT_NONE) == 0);
@@ -27637,18 +27649,21 @@ TEST(jit, art_segment_boundary_at_unreadable_page) {
 TEST(jit, art_chunk_comparison_all_bytes_and_guard_page) {
     const long page_size = sysconf(_SC_PAGESIZE);
     REQUIRE(page_size > 128);
-    void* mapping = mmap(nullptr,
-                         static_cast<size_t>(page_size) * 2,
-                         PROT_READ | PROT_WRITE,
-                         MAP_PRIVATE | MAP_ANONYMOUS,
-                         -1,
-                         0);
+    void* mapping =
+        mmap(nullptr,
+             test::checked_test_product<size_t>(test::checked_test_integer<size_t>(page_size), 2),
+             PROT_READ | PROT_WRITE,
+             MAP_PRIVATE | MAP_ANONYMOUS,
+             -1,
+             0);
     REQUIRE(mapping != MAP_FAILED);
     struct MappingGuard {
         void* ptr;
         size_t size;
         ~MappingGuard() { munmap(ptr, size); }
-    } mapping_guard{mapping, static_cast<size_t>(page_size) * 2};
+    } mapping_guard{
+        mapping,
+        test::checked_test_product<size_t>(test::checked_test_integer<size_t>(page_size), 2)};
     char* end = static_cast<char*>(mapping) + page_size;
     REQUIRE(mprotect(end, static_cast<size_t>(page_size), PROT_NONE) == 0);
     JitEngine engine;
@@ -28113,7 +28128,7 @@ TEST(jit, json_helper_rejects_combined_depth_and_request_budget_overflow) {
             CHECK_EQ(len, 0u);
             break;
         }
-        ++successes;
+        test::add_test_count(successes);
         CHECK_EQ(len, sizeof(text) + 2);
         CHECK(arena.space_used() <= 262144u);
     }
@@ -28162,7 +28177,7 @@ route GET "/x" { guard let encoded = json(make()) else { return 500 } return res
         if (local.name.len.value() == 0 && local.init.kind == MirValueKind::StructInit &&
             local.init.struct_index < mir.value().structs.len &&
             mir.value().structs[local.init.struct_index].name.eq(lit_str("Outer")))
-            ++producers;
+            test::add_test_count(producers);
     }
     CHECK_EQ(producers, 1u);
     FrontendRirModule rir{};
@@ -28215,7 +28230,8 @@ route POST "/decode" {
     u32 synthetic_sources = 0;
     for (u32 i = 0; i < route.locals.len; ++i) {
         const auto& local = route.locals[i];
-        if (local.is_runtime_synthetic && local.type == HirTypeKind::Json) synthetic_sources++;
+        if (local.is_runtime_synthetic && local.type == HirTypeKind::Json)
+            test::add_test_count(synthetic_sources);
     }
     CHECK_EQ(synthetic_sources, 1u);
 
@@ -28235,18 +28251,20 @@ route POST "/decode" {
     u32 body_len = 0;
     const char* prefix = "{\"padding\":\"";
     __builtin_memcpy(body + body_len, prefix, strlen(prefix));
-    body_len += static_cast<u32>(strlen(prefix));
+    test::add_test_count(body_len, test::checked_test_integer<u32>(strlen(prefix)));
     __builtin_memset(body + body_len, 'x', 7000);
-    body_len += 7000;
+    test::add_test_count(body_len, 7000);
     const char* suffix =
         "\",\"x1\":1,\"x2\":2,\"x3\":3,\"x4\":4,\"a\":1,\"b\":2,\"c\":3,\"d\":4,\"e\":5,\"f\":6,"
         "\"g\":7,\"h\":8}";
     __builtin_memcpy(body + body_len, suffix, strlen(suffix));
-    body_len += static_cast<u32>(strlen(suffix));
+    test::add_test_count(body_len, test::checked_test_integer<u32>(strlen(suffix)));
     char request[json::kMaxBytes + 128];
     const int header_len = snprintf(
         request, sizeof(request), "POST /decode HTTP/1.1\r\nContent-Length: %u\r\n\r\n", body_len);
-    REQUIRE(header_len > 0 && static_cast<u32>(header_len) + body_len < sizeof(request));
+    REQUIRE(header_len > 0 &&
+            test::checked_test_sum<u32>(test::checked_test_integer<u32>(header_len), body_len) <
+                sizeof(request));
     __builtin_memcpy(request + header_len, body, body_len);
 
     SlicePool pool;
@@ -28254,11 +28272,12 @@ route POST "/decode" {
     auto connection = rut::make_mapped<Connection>();
     connection->reset();
     connection->json_arena.backend.pool = &pool;
-    const auto result = HandlerResult::unpack(handler(connection.get(),
-                                                      nullptr,
-                                                      reinterpret_cast<const u8*>(request),
-                                                      static_cast<u32>(header_len) + body_len,
-                                                      nullptr));
+    const auto result = HandlerResult::unpack(
+        handler(connection.get(),
+                nullptr,
+                reinterpret_cast<const u8*>(request),
+                test::checked_test_sum<u32>(test::checked_test_integer<u32>(header_len), body_len),
+                nullptr));
     CHECK_EQ(result.status_code, 200u);
     CHECK(connection->json_arena.space_used() < 128 * 1024u);
     connection->reset();
@@ -28273,7 +28292,7 @@ TEST(jit, json_struct_producer_respects_route_local_capacity) {
         u32 length = 0;
         auto append = [&](const char* text, u32 text_length) {
             __builtin_memcpy(source + length, text, text_length);
-            length += text_length;
+            test::add_test_count(length, text_length);
         };
         const char* prefix =
             "struct Inner { value: i32 }\n"
@@ -28288,7 +28307,7 @@ TEST(jit, json_struct_producer_respects_route_local_capacity) {
                    1);
         for (u32 i = 0; i < local_count; ++i) {
             char declaration[] = "let v00 = 0\n";
-            declaration[5] = static_cast<char>('0' + i / 10);
+            declaration[5] = test::checked_test_sum<char>('0', i / 10);
             declaration[6] = static_cast<char>('0' + i % 10);
             append(declaration, sizeof(declaration) - 1);
         }
@@ -28320,13 +28339,13 @@ TEST(jit, json_decode_source_respects_route_local_capacity) {
         u32 length = 0;
         auto append = [&](const char* text, u32 text_length) {
             __builtin_memcpy(source + length, text, text_length);
-            length += text_length;
+            test::add_test_count(length, text_length);
         };
         const char* prefix = "struct Payload { value: i32 }\nroute POST \"/\" {\n";
         append(prefix, static_cast<u32>(strlen(prefix)));
         for (u32 i = 0; i < local_count; ++i) {
             char declaration[] = "let v00 = 0\n";
-            declaration[5] = static_cast<char>('0' + i / 10);
+            declaration[5] = test::checked_test_sum<char>('0', i / 10);
             declaration[6] = static_cast<char>('0' + i % 10);
             append(declaration, sizeof(declaration) - 1);
         }
@@ -28489,8 +28508,9 @@ return 200
     for (u32 fi = 0; fi < rir.module.func_count; ++fi)
         for (u32 bi = 0; bi < rir.module.functions[fi].block_count; ++bi)
             for (u32 ii = 0; ii < rir.module.functions[fi].blocks[bi].inst_count; ++ii)
-                secure_comparisons += rir.module.functions[fi].blocks[bi].insts[ii].op ==
-                                      Opcode::StrConstantTimeEqual;
+                test::add_test_count(secure_comparisons,
+                                     rir.module.functions[fi].blocks[bi].insts[ii].op ==
+                                         Opcode::StrConstantTimeEqual);
     CHECK_EQ(secure_comparisons, 3u);
     auto cg = codegen(rir.module);
     REQUIRE(cg.ok);
@@ -28625,7 +28645,7 @@ route GET "/ordinary" {
     };
     for (const auto& tc : cases) {
         char name[] = "handler_route_0";
-        name[14] = static_cast<char>('0' + tc.route);
+        name[14] = test::checked_test_sum<char>('0', tc.route);
         auto handler = reinterpret_cast<HandlerFn>(engine.lookup(name));
         REQUIRE(handler);
         const std::string request =
@@ -28991,8 +29011,10 @@ TEST(jit, large_inlined_auth_policy_grows_expression_pools) {
     // A balanced tree exercises thousands of nodes without making source nesting
     // depth or the number of locals/guards the limiting factor.
     auto choices = [](auto&& self, u32 begin, u32 end) -> std::string {
-        if (end - begin == 1) return "value == \"consumer-" + std::to_string(begin) + "\"";
-        const u32 middle = begin + (end - begin) / 2;
+        if (test::checked_test_difference<u32>(end, begin) == 1)
+            return "value == \"consumer-" + std::to_string(begin) + "\"";
+        const u32 middle = test::checked_test_sum<u32>(
+            begin, (test::checked_test_difference<u32>(end, begin)) / 2);
         return "(" + self(self, begin, middle) + " || " + self(self, middle, end) + ")";
     };
     const std::string source =
@@ -29046,10 +29068,10 @@ TEST(jit, codegen_grows_block_map_beyond_stack_scratch) {
     for (auto& block : blocks) block = V(b.create_block(fn, lit("step")));
     for (u32 i = 0; i < 96; ++i) {
         b.set_insert_point(fn, blocks[i]);
-        if (i + 1 == 96) {
+        if (test::checked_test_sum<u32>(i, 1) == 96) {
             VOK(b.emit_ret_status(204));
         } else {
-            VOK(b.emit_jmp(blocks[i + 1]));
+            VOK(b.emit_jmp(blocks[test::checked_test_sum<u32>(i, 1)]));
         }
     }
     auto cg = codegen(tc.mod);
@@ -29552,12 +29574,14 @@ TEST(jit, github_webhook_rotation_pins_wire_profile_and_preserves_identity) {
                       fixture.body,
                       configs[i].invalid);
                 std::string upper = signature;
-                for (u32 j = 7; j < upper.size(); ++j)
-                    if (upper[j] >= 'a' && upper[j] <= 'f') upper[j] -= 'a' - 'A';
+                for (u32 j = 7; j < upper.size(); test::add_test_count(j))
+                    if (upper[j] >= 'a' && upper[j] <= 'f')
+                        test::subtract_test_count(upper[j], 'a' - 'A');
                 check(i, version, header(upper), fixture.body, configs[i].invalid);
                 check(i,
                       version,
-                      header(signature.substr(0, signature.size() - 1)),
+                      header(signature.substr(
+                          0, test::checked_test_difference<size_t>(signature.size(), 1))),
                       fixture.body,
                       configs[i].invalid);
                 check(i, version, header(signature + "0"), fixture.body, configs[i].invalid);
@@ -29591,7 +29615,7 @@ TEST(jit, github_webhook_rotation_example_compiles) {
         auto pos = source.find(expression);
         while (pos != std::string::npos) {
             source.replace(pos, expression.size(), std::string("\"") + binding.second + "\"");
-            ++replacements;
+            test::add_test_count(replacements);
             pos = source.find(expression);
         }
         REQUIRE(replacements != 0);
@@ -30211,7 +30235,7 @@ route POST "/" {
     std::string signature;
     signature_for(timestamp, signature);
     REQUIRE(!signature.empty());
-    const std::string stale = std::to_string(now.tv_sec - 1000);
+    const std::string stale = std::to_string(test::checked_test_difference<i64>(now.tv_sec, 1000));
     std::string stale_signature;
     signature_for(stale, stale_signature);
     REQUIRE(!stale_signature.empty());
@@ -30337,11 +30361,11 @@ route POST "/signed" {
     CHECK_EQ(invoke("POST", target, body, good, "Digest: SHA-256=invalid"), 401u);
     CHECK_EQ(invoke("POST", target, body, good, "Authorization: " + good.authorization), 401u);
 
-    const auto stale =
-        ::rut::test::signed_request::make_headers("POST", target, body, now.tv_sec - 600);
+    const auto stale = ::rut::test::signed_request::make_headers(
+        "POST", target, body, test::checked_test_difference<i64>(now.tv_sec, 600));
     CHECK_EQ(invoke("POST", target, body, stale), 401u);
-    const auto future =
-        ::rut::test::signed_request::make_headers("POST", target, body, now.tv_sec + 600);
+    const auto future = ::rut::test::signed_request::make_headers(
+        "POST", target, body, test::checked_test_sum<i64>(now.tv_sec, 600));
     CHECK_EQ(invoke("POST", target, body, future), 401u);
     const std::string oversized_body(16 * 1024 + 1, 'x');
     const auto oversized =
@@ -30358,10 +30382,12 @@ route POST "/signed" {
     const std::string ordered = good.authorization;
     const size_t signature_start = ordered.find("signature=\"");
     REQUIRE(signature_start != std::string::npos);
-    const size_t signature_value = signature_start + sizeof("signature=\"") - 1;
+    const size_t signature_value = test::checked_test_difference<size_t>(
+        test::checked_test_sum<size_t>(signature_start, sizeof("signature=\"")), 1);
     const size_t signature_end = ordered.find('"', signature_value);
     REQUIRE(signature_end != std::string::npos);
-    const std::string signature = ordered.substr(signature_value, signature_end - signature_value);
+    const std::string signature = ordered.substr(
+        signature_value, test::checked_test_difference<size_t>(signature_end, signature_value));
     auto reordered = good;
     reordered.authorization =
         "Signature signature=\"" + signature +
@@ -31273,17 +31299,31 @@ route GET "/large" {
     REQUIRE(clock_gettime(CLOCK_REALTIME, &now) == 0);
     REQUIRE(now.tv_sec > 1000);
     const auto current = std::int64_t{now.tv_sec};
-    check_claims(::rut::test::jwt_lifetime::claims(current - 60, current + 3600), 204);
-    check_claims(::rut::test::jwt_lifetime::claims(current - 400, current + 3600), 401);
-    check_claims(::rut::test::jwt_lifetime::claims(current - 60, current + 8000), 401);
-    check_claims(::rut::test::jwt_lifetime::claims(current - 60, current + 3600, "issuer", false),
+    check_claims(::rut::test::jwt_lifetime::claims(test::checked_test_difference<i64>(current, 60),
+                                                   test::checked_test_sum<i64>(current, 3600)),
+                 204);
+    check_claims(::rut::test::jwt_lifetime::claims(test::checked_test_difference<i64>(current, 400),
+                                                   test::checked_test_sum<i64>(current, 3600)),
                  401);
-    check_claims(::rut::test::jwt_lifetime::claims(current - 60, current + 3600, "wrong-issuer"),
+    check_claims(::rut::test::jwt_lifetime::claims(test::checked_test_difference<i64>(current, 60),
+                                                   test::checked_test_sum<i64>(current, 8000)),
                  401);
-    check_claims(::rut::test::jwt_lifetime::claims(current - 60, current - 1), 401);
+    check_claims(::rut::test::jwt_lifetime::claims(test::checked_test_difference<i64>(current, 60),
+                                                   test::checked_test_sum<i64>(current, 3600),
+                                                   "issuer",
+                                                   false),
+                 401);
+    check_claims(::rut::test::jwt_lifetime::claims(test::checked_test_difference<i64>(current, 60),
+                                                   test::checked_test_sum<i64>(current, 3600),
+                                                   "wrong-issuer"),
+                 401);
+    check_claims(::rut::test::jwt_lifetime::claims(test::checked_test_difference<i64>(current, 60),
+                                                   test::checked_test_difference<i64>(current, 1)),
+                 401);
     arena.reset();
     const auto large_token = ::rut::test::jwt_lifetime::make_token(
-        ::rut::test::jwt_lifetime::claims(current - 60, current + 3600));
+        ::rut::test::jwt_lifetime::claims(test::checked_test_difference<i64>(current, 60),
+                                          test::checked_test_sum<i64>(current, 3600)));
     const std::string large_request =
         "GET /large HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer " + large_token +
         "\r\n\r\n";
@@ -31494,7 +31534,7 @@ route GET "/qualified" {
     const char* paths[] = {"/direct", "/qualified"};
     for (u32 i = 0; i < 2; ++i) {
         char handler_name[] = "handler_route_0";
-        handler_name[14] = static_cast<char>('0' + i);
+        handler_name[14] = test::checked_test_sum<char>('0', i);
         auto handler = reinterpret_cast<HandlerFn>(engine.lookup(handler_name));
         REQUIRE(handler);
         char request[128];
@@ -31585,7 +31625,7 @@ route GET "/bad-suffix" {
     const u16 statuses[] = {204, 204, 403, 403, 503, 503};
     for (u32 i = 0; i < 6; ++i) {
         char handler_name[] = "handler_route_0";
-        handler_name[14] = static_cast<char>('0' + i);
+        handler_name[14] = test::checked_test_sum<char>('0', i);
         auto handler = reinterpret_cast<HandlerFn>(engine.lookup(handler_name));
         REQUIRE(handler);
         char request[128];
@@ -31655,7 +31695,8 @@ TEST(jit, rotating_jwt_secrets_preserve_claims_and_pin_algorithms) {
     std::string source = "import \"middleware/auth.rut\"\n";
     for (u32 algorithm = 0; algorithm < 3; ++algorithm) {
         for (u32 config = 0; config < kConfigurations; ++config) {
-            const u32 route = algorithm * kConfigurations + config;
+            const u32 route = test::checked_test_sum<u32>(
+                test::checked_test_product<u32>(algorithm, kConfigurations), config);
             source += "route GET \"/" + std::to_string(route) + "\" {\n";
             source += "let claims = auth.rotatingJwtDocumentHs" +
                       std::string(kTokens[algorithm].algorithm + 2) +
@@ -31741,7 +31782,8 @@ TEST(jit, rotating_jwt_secrets_preserve_claims_and_pin_algorithms) {
     for (u32 algorithm = 0; algorithm < 3; ++algorithm) {
         const auto& fixture = kTokens[algorithm];
         for (u32 config = 0; config < kConfigurations; ++config) {
-            const u32 route = algorithm * kConfigurations + config;
+            const u32 route = test::checked_test_sum<u32>(
+                test::checked_test_product<u32>(algorithm, kConfigurations), config);
             const u16 current_status = config == 3 ? 503 : (config == 2 || config >= 5 ? 401 : 204);
             const u16 previous_status =
                 config == 3 ? 503 : (config == 1 || config == 4 || config == 7 ? 401 : 204);
@@ -31753,7 +31795,7 @@ TEST(jit, rotating_jwt_secrets_preserve_claims_and_pin_algorithms) {
                   bearer(fixture.current) + "authorization: Bearer " + fixture.previous + "\r\n",
                   config == 3 ? 503 : 401);
         }
-        const u32 route = algorithm * kConfigurations;
+        const u32 route = test::checked_test_product<u32>(algorithm, kConfigurations);
         const char* invalid[] = {fixture.unknown,
                                  fixture.expired,
                                  fixture.previousExpired,
@@ -31770,14 +31812,22 @@ TEST(jit, rotating_jwt_secrets_preserve_claims_and_pin_algorithms) {
         check(route, bearer(fixture.missingScope), 403);
         check(route, bearer(fixture.current), 401, 1);
         check(route, bearer(fixture.previous), 401, 2);
-        check(algorithm * kConfigurations + 6, bearer(fixture.shortKey), 401);
-        check(algorithm * kConfigurations + 7, bearer(fixture.shortKey), 401);
+        check(test::checked_test_sum<u32>(
+                  test::checked_test_product<u32>(algorithm, kConfigurations), 6),
+              bearer(fixture.shortKey),
+              401);
+        check(test::checked_test_sum<u32>(
+                  test::checked_test_product<u32>(algorithm, kConfigurations), 7),
+              bearer(fixture.shortKey),
+              401);
         check(route, "Authorization: Basic YWxpY2U6cHc=\r\n", 401);
         check(route,
               bearer(fixture.current) + "X-Consumer-ID: mallory\r\nX-JWT-Sub: mallory\r\n",
               204);
         std::string tampered = fixture.current;
-        const auto signature = tampered.rfind('.') + 1;
+        const size_t dot = tampered.rfind('.');
+        REQUIRE_NE(dot, std::string::npos);
+        const size_t signature = test::checked_test_sum<size_t>(dot, 1u);
         tampered[signature] = tampered[signature] == 'A' ? 'B' : 'A';
         check(route, bearer(tampered.c_str()), 401);
     }
@@ -31983,7 +32033,7 @@ TEST(jit, custom_header_keys_rotate_and_never_downgrade_presented_credentials) {
         }
         check(8, version, "X-API-Key: a:b /+==\r\n", "", 204);
         for (u32 i = 0; i < kOptionalConfigs + 2; ++i) {
-            const u32 route = kRotations + i;
+            const u32 route = test::checked_test_sum<u32>(kRotations, i);
             const bool invalid_config = i > 0 && i < kOptionalConfigs;
             const u16 success = invalid_config ? 503 : 204;
             const u16 denied = invalid_config ? 503 : 401;
@@ -32007,7 +32057,11 @@ TEST(jit, custom_header_keys_rotate_and_never_downgrade_presented_credentials) {
                 route, version, "X-API-Key: current-key\r\nx-api-key: current-key\r\n", "", denied);
         }
         for (u32 i = 0; i < kInconsistent; ++i)
-            check(kRotations + kOptionalConfigs + 2 + i, version, "", "", 401);
+            check(test::checked_test_sum<u32>(kRotations + kOptionalConfigs + 2, i),
+                  version,
+                  "",
+                  "",
+                  401);
     }
     engine.shutdown();
     rir.destroy();
@@ -33804,7 +33858,7 @@ route GET "/forged" {
     kFingerprintInst->result = rir::kNoValue;
     check_invalid();
     *kFingerprintInst = kSavedInst;
-    kFingerprintInst->result.id = kFingerprintFn->value_count + 1;
+    kFingerprintInst->result.id = test::checked_test_sum<u32>(kFingerprintFn->value_count, 1);
     check_invalid();
     *kFingerprintInst = kSavedInst;
     const rir::Type* kSavedType = kFingerprintFn->values[kSavedInst.result.id].type;
@@ -33820,7 +33874,7 @@ route GET "/forged" {
     kPinValidatorInst->result = rir::kNoValue;
     check_invalid();
     *kPinValidatorInst = kSavedValidatorInst;
-    kPinValidatorInst->result.id = kPinValidatorFn->value_count + 1;
+    kPinValidatorInst->result.id = test::checked_test_sum<u32>(kPinValidatorFn->value_count, 1);
     check_invalid();
     *kPinValidatorInst = kSavedValidatorInst;
     const rir::Type* kSavedValidatorType =
@@ -33863,7 +33917,7 @@ route GET "/forged" {
     const u16 statuses[] = {204, 403, 503, 503, 503, 204};
     for (u32 i = 0; i < 6; ++i) {
         char name[] = "handler_route_0";
-        name[14] = static_cast<char>('0' + i);
+        name[14] = test::checked_test_sum<char>('0', i);
         auto fn = reinterpret_cast<HandlerFn>(engine.lookup(name));
         REQUIRE(fn);
         char request[128];
@@ -34177,7 +34231,7 @@ TEST(jit, password_header_prefix_suspends_before_effects_and_resumes_once) {
         conn.req_header_override_count = 0;
         const std::string request =
             std::string("GET /login HTTP/1.1\r\nHost: localhost\r\n") + header + "\r\n";
-        const u64 deadline = monotonic_us() + 10000000;
+        const u64 deadline = test::checked_test_sum<size_t>(monotonic_us(), 10000000);
         for (;;) {
             PasswordHandlerScope scope(&gateway, password_loop, conn);
             auto result = HandlerResult::unpack(handler(&conn,
@@ -34191,17 +34245,17 @@ TEST(jit, password_header_prefix_suspends_before_effects_and_resumes_once) {
             CHECK(result.next_state == 0);
             CHECK(result.yield_payload_u32() > 0 && result.yield_payload_u32() <= 10);
             if (monotonic_us() > deadline) return u16{599};
-            usleep(result.yield_payload_u32() * 1000);
+            usleep(test::checked_test_product<u32>(result.yield_payload_u32(), 1000));
         }
     };
     CHECK(run("X-Password: password\r\n") == 200);
     CHECK_EQ(conn.req_header_override_count, 1u);
-    ++conn.handler_gen;
+    test::add_test_count(conn.handler_gen);
     CHECK(run("X-Password: wrong\r\n") == 401);
     CHECK_EQ(conn.req_header_override_count, 0u);
-    ++conn.handler_gen;
+    test::add_test_count(conn.handler_gen);
     CHECK(run("X-Password: password\r\nx-password: password\r\n") == 401);
-    ++conn.handler_gen;
+    test::add_test_count(conn.handler_gen);
     CHECK(run("") == 401);
     gateway.stop();
     engine.shutdown();
@@ -34341,7 +34395,7 @@ TEST(jit, websocket_lexical_values_evaluate_once_at_the_reached_declaration) {
         route->is_ws_callback = true;
         auto store = [&](const HirExpr& value) -> HirExpr* {
             if (!route->exprs.push(value)) return nullptr;
-            return &route->exprs[route->exprs.len - 1];
+            return &route->exprs[test::checked_test_difference<u32>(route->exprs.len, 1)];
         };
         HirExpr uuid{};
         uuid.kind = HirExprKind::Uuid;
@@ -36151,7 +36205,7 @@ TEST(jit, basic_and_header_key_rotation_revoke_slots_and_preserve_identity) {
                                       config.previous_id}) {
                 source += "\"" + std::string(value) + "\", ";
             }
-            source.resize(source.size() - 2);
+            source.resize(test::checked_test_difference<size_t>(source.size(), 2));
             source += ")\n guard identity.consumerId == \"customer\" && identity.method == \"";
             source += basic ? "basic" : "apiKey";
             source += "\" else { return 500 }\n";
@@ -37113,8 +37167,9 @@ route GET "/bad-policy" {
                         const auto& headers = rir.module.header_sets[result.next_state - 1];
                         CHECK_EQ(headers.count, password.owner == 0 ? 2u : 1u);
                         for (u32 j = 0; j < headers.count; ++j)
-                            CHECK(rir.module.header_keys[headers.offset + j].eq(
-                                lit("WWW-Authenticate")));
+                            CHECK(rir.module
+                                      .header_keys[test::checked_test_sum<u32>(headers.offset, j)]
+                                      .eq(lit("WWW-Authenticate")));
                         CHECK(rir.module.header_values[headers.offset].eq(
                             password.owner == 0 ? lit("Bearer") : lit("ApiKey")));
                     } else {
@@ -37406,7 +37461,8 @@ TEST(jit, jwt_session_writes_require_command_specific_acknowledgements) {
     REQUIRE(mapper_begin != std::string::npos);
     REQUIRE(mapper_end != std::string::npos);
     REQUIRE(mapper_begin < mapper_end);
-    source.append(original, mapper_begin, mapper_end - mapper_begin);
+    source.append(
+        original, mapper_begin, test::checked_test_difference<size_t>(mapper_end, mapper_begin));
     struct ReplyCase {
         i32 kind;
         const char* data;
@@ -38102,7 +38158,12 @@ TEST(helpers, request_query_all_enforces_capacity_and_storage_failures) {
     const auto* bytes = reinterpret_cast<const u8*>(request.ptr);
     CHECK(!rut_helper_req_query_all(nullptr, nullptr, bytes, request.len.value(), "tag", 3));
     CHECK(!rut_helper_req_query_all(nullptr, &arena, nullptr, 0, "tag", 3));
-    CHECK(!rut_helper_req_query_all(nullptr, &arena, bytes, request.len.value() - 2, "tag", 3));
+    CHECK(!rut_helper_req_query_all(nullptr,
+                                    &arena,
+                                    bytes,
+                                    test::checked_test_difference<u32>(request.len.value(), 2),
+                                    "tag",
+                                    3));
     for (const char* key : {"", "a&b", "a=b", "a#b", "a b", "a\n"})
         CHECK(!rut_helper_req_query_all(
             nullptr, &arena, bytes, request.len.value(), key, strlen(key)));
@@ -38163,7 +38224,9 @@ TEST(jit, request_query_all_executes_dynamic_matrix_at_both_optimization_levels)
             const u64 minimum = sizeof(CollectedValues) + capacity * sizeof(Str);
             // All reads of the bound helper result must share one allocation.
             CHECK(arena.space_used() >= minimum);
-            CHECK(arena.space_used() <= minimum + request.size() + 7u * item.count);
+            CHECK(arena.space_used() <= test::checked_test_sum<size_t>(
+                                            test::checked_test_sum<size_t>(minimum, request.size()),
+                                            test::checked_test_product<u32>(7u, item.count)));
         }
         const auto request = lit("GET /?tag=x HTTP/1.1\r\nHost: local\r\n\r\n");
         const auto failed = HandlerResult::unpack(handler(nullptr,
@@ -38253,12 +38316,14 @@ TEST(jit, string_find_returns_absolute_optional_offsets_without_arena_storage) {
         REQUIRE(handler);
         auto connection = rut::make_mapped<ConnectionBase>();
         for (const auto& item : test::string_find::kCases) {
-            std::string request =
-                "POST / HTTP/1.1\r\nHost: local\r\nX-Width: " +
-                std::to_string(item.delimiter.len.value()) +
-                "\r\nX-Start: " + std::to_string(item.start) +
-                "\r\nX-Expected: " + std::to_string(item.expected) + "\r\nContent-Length: " +
-                std::to_string(item.delimiter.len.value() + item.input.len.value()) + "\r\n\r\n";
+            std::string request = "POST / HTTP/1.1\r\nHost: local\r\nX-Width: " +
+                                  std::to_string(item.delimiter.len.value()) +
+                                  "\r\nX-Start: " + std::to_string(item.start) +
+                                  "\r\nX-Expected: " + std::to_string(item.expected) +
+                                  "\r\nContent-Length: " +
+                                  std::to_string(test::checked_test_sum<i64>(
+                                      item.delimiter.len.value(), item.input.len.value())) +
+                                  "\r\n\r\n";
             request.append(item.delimiter.ptr, item.delimiter.len.value());
             const auto text_offset = request.size();
             request.append(item.input.ptr, item.input.len.value());
@@ -38331,7 +38396,8 @@ TEST(jit, string_split_executes_owned_dynamic_fields_at_both_optimization_levels
             if (item.status == 204) {
                 const u64 minimum = sizeof(CollectedValues) + item.count * sizeof(Str);
                 CHECK(arena.space_used() >= minimum);
-                CHECK(arena.space_used() <= minimum + item.input.len.value() + 7u * item.count);
+                CHECK(arena.space_used() <= minimum + item.input.len.value() +
+                                                test::checked_test_product<u32>(7u, item.count));
             } else {
                 CHECK_EQ(arena.space_used(), 0u);
             }
@@ -38559,7 +38625,7 @@ TEST(jit, string_length_i32_boundary_traps_invalid_carriers) {
         }
         int status = 0;
         REQUIRE(waitpid(child, &status, 0) == child);
-        REQUIRE(WIFSIGNALED(status));
+        REQUIRE(test::is_signaled_wait_status(status));
         CHECK(WTERMSIG(status) == SIGILL || WTERMSIG(status) == SIGTRAP);
     }
     engine.shutdown();
@@ -39073,7 +39139,7 @@ route GET "/loop-fail" {
                 if (const auto& inst = rir.module.functions[fi].blocks[bi].insts[ii];
                     inst.op == rir::Opcode::IntegerCast &&
                     rir.module.functions[fi].values[inst.result.id].type->kind == rir::TypeKind::I8)
-                    ++narrow_casts;
+                    test::add_test_count(narrow_casts);
     CHECK_EQ(narrow_casts, 1);
     for (auto opt : {OptLevel::O0, OptLevel::O2}) {
         auto cg = codegen(rir.module);
@@ -39483,8 +39549,9 @@ route GET "/tuple-safe" {
     i64 narrowing_casts = 0;
     for (i64 block = 0; block < tuple_route.block_count; ++block)
         for (i64 instruction = 0; instruction < tuple_route.blocks[block].inst_count; ++instruction)
-            narrowing_casts +=
-                tuple_route.blocks[block].insts[instruction].op == rir::Opcode::IntegerCast;
+            test::add_test_count(
+                narrowing_casts,
+                tuple_route.blocks[block].insts[instruction].op == rir::Opcode::IntegerCast);
     CHECK_EQ(narrowing_casts, 1);
     auto cg = codegen(rir.module);
     REQUIRE(cg.ok);
@@ -39639,8 +39706,9 @@ route GET "/loop" {
     for (i64 fi = 0; fi < rir.module.func_count; ++fi)
         for (i64 bi = 0; bi < rir.module.functions[fi].block_count; ++bi)
             for (i64 ii = 0; ii < rir.module.functions[fi].blocks[bi].inst_count; ++ii)
-                now_reads +=
-                    rir.module.functions[fi].blocks[bi].insts[ii].op == rir::Opcode::TimeNowMicros;
+                test::add_test_count(
+                    now_reads,
+                    rir.module.functions[fi].blocks[bi].insts[ii].op == rir::Opcode::TimeNowMicros);
     CHECK_EQ(now_reads, 1);
     static constexpr const char kMutable[] = "GET /mutable HTTP/1.1\r\nHost: local\r\n\r\n";
     static constexpr const char kMutableOverflow[] =
@@ -42027,7 +42095,7 @@ route GET "/compact-wait" {
         // `a` and `b` are both compacted to 1 slot each, adjacent in the frame.
         CHECK_EQ(compact_store_count.value(), 2);
         CHECK(compact_load_count.value() >= 2);
-        CHECK_EQ(compact_store_slots[1], compact_store_slots[0] + 1);
+        CHECK_EQ(compact_store_slots[1], test::checked_test_sum<i64>(compact_store_slots[0], 1));
 
         auto cg = jit::codegen(rir.module);
         REQUIRE(cg.ok);

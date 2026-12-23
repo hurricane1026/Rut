@@ -1,7 +1,10 @@
+#include "../testing/posix.h"
+#include "../testing/test_buffer.h"
 #include "fixture_exact_input_mount_owner.h"
 #include "fixture_ipv4_topology.h"
 #include "rut/common/mapped_unique.h"
 #include <algorithm>
+#include <bit>
 #include <cerrno>
 #include <cstdlib>
 #include <functional>
@@ -55,7 +58,7 @@ bool topology_config_builder(const ExactInputTopologyBuildRequest& request,
                              ExactInputTopologyBuildSink& sink,
                              void* opaque) {
     auto& context = *static_cast<BuilderContext*>(opaque);
-    ++context.calls;
+    rut::test::add_test_count(context.calls);
     context.token = request.token.data();
     context.positive_ip = request.positive_ipv4.data();
     context.guard_ip = request.guard_ipv4.data();
@@ -286,13 +289,17 @@ bool operation_failure_terminal(const ExactInputMountRecoveryReceipt& receipt,
 bool write_all(int fd, const std::string& bytes) {
     size_t written = 0;
     while (written < bytes.size()) {
-        const ssize_t count = write(fd, bytes.data() + written, bytes.size() - written);
+        const ssize_t count =
+            write(fd,
+                  bytes.data() + written,
+                  rut::test::checked_test_difference<std::size_t>(bytes.size(), written));
         if (count > 0)
-            written += static_cast<size_t>(count);
-        else if (count < 0 && errno == EINTR)
-            continue;
-        else
-            return false;
+            if (!safecpp::try_add_to(&written, count) || written > bytes.size())
+                return false;
+            else if (count < 0 && errno == EINTR)
+                continue;
+            else
+                return false;
     }
     return true;
 }
@@ -302,7 +309,8 @@ int run_exact_read_helper(const std::string& name, const char* argument = nullpt
     if (name == "max") {
         std::string bytes(8192, '\0');
         for (size_t index = 0; index < bytes.size(); ++index)
-            bytes[index] = static_cast<char>((index % 251u) + 1u);
+            bytes[index] =
+                std::bit_cast<char>(rut::test::checked_test_sum<unsigned char>(index % 251u, 1u));
         return write_all(STDOUT_FILENO, bytes) ? 0 : 126;
     }
     if (name == "nul") return write_all(STDOUT_FILENO, std::string("a\0b", 3)) ? 0 : 126;
@@ -818,7 +826,8 @@ bool recover_injected_write_refusal(ExactInputMountFailurePoint point,
     if (controller.observe_input_write_refusal(handle, failed, diagnostic) || !failed.attempted ||
         !failed.terminal_frozen || failed.outcome == ExactInputWriteRefusalOutcome::Complete ||
         diagnostic.phase != ExactInputMountPhase::WriteRefusalObservation ||
-        exact_input_mount_test_observation_command_count() - before !=
+        rut::test::checked_test_difference<size_t>(
+            exact_input_mount_test_observation_command_count(), before) !=
             expected_attempted_commands) {
         error = "write-refusal injected failure was not truthful: " + diagnostic.message;
         return false;
@@ -1028,7 +1037,7 @@ bool wait_for_abort(pid_t child, std::string& error) {
         error = "waitpid for fatal-fallback child failed";
         return false;
     }
-    if (!WIFSIGNALED(status) || WTERMSIG(status) != SIGABRT) {
+    if (!rut::test::is_signaled_wait_status(status) || WTERMSIG(status) != SIGABRT) {
         error = "fatal-fallback child did not terminate by SIGABRT";
         return false;
     }
@@ -1837,7 +1846,8 @@ int main(int argc, char** argv) {
     {
         std::string maximum(8192, '\0');
         for (size_t index = 0; index < maximum.size(); ++index)
-            maximum[index] = static_cast<char>((index % 251u) + 1u);
+            maximum[index] =
+                std::bit_cast<char>(rut::test::checked_test_sum<unsigned char>(index % 251u, 1u));
         ExactInputMountRecoveryController max_owner;
         ExactInputMountHandle max_handle;
         ExactInputReadObservation max_read;
@@ -2180,7 +2190,7 @@ int main(int argc, char** argv) {
             kConfig,
             point,
             [&](const ExactInputRotationLiveEvidence& evidence, std::string& error) {
-                ++callback_count;
+                rut::test::add_test_count(callback_count);
                 return validate_exact_input_rotation_live_evidence(evidence, error);
             },
             rotation_receipt,
@@ -2228,7 +2238,7 @@ int main(int argc, char** argv) {
             "",
             ExactInputRotationFailurePoint::None,
             [&](const ExactInputRotationLiveEvidence& evidence, std::string& error) {
-                ++callback_count;
+                rut::test::add_test_count(callback_count);
                 return validate_exact_input_rotation_live_evidence(evidence, error);
             },
             rotation_receipt,

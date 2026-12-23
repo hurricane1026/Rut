@@ -53,7 +53,7 @@ void check(const Config& config, TestCase* _tc) {
     auto conn = rut::make_mapped<ConnectionBase>();
     REQUIRE(conn->json_arena.init(&pool));
     const u8 input[] = {'x', 0, 'y'};
-    for (u32 route = 0; route < 5; ++route) {
+    for (u32 route = 0; route < 5; add_test_count(route)) {
         const auto& entry = config.routes[route];
         REQUIRE(entry.ws_frame_handler);
         CHECK(entry.ws_forward_text.source == WsTextSource::Dynamic);

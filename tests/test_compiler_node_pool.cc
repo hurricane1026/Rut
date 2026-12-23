@@ -89,14 +89,14 @@ TEST(node_pool, hir_and_mir_copies_rebase_pointers_across_chunks) {
         HirExpr expr{};
         expr.kind = HirExprKind::IntLit;
         expr.int_value = i;
-        if (i != 0) expr.lhs = &route.exprs[i - 1];
+        if (i != 0) expr.lhs = &route.exprs[test::checked_test_difference<u32>(i, 1)];
         REQUIRE(route.exprs.push(expr));
-        expr.lhs = i == 0 ? nullptr : &helper.exprs[i - 1];
+        expr.lhs = i == 0 ? nullptr : &helper.exprs[test::checked_test_difference<u32>(i, 1)];
         REQUIRE(helper.exprs.push(expr));
         MirValue value{};
         value.kind = MirValueKind::IntConst;
         value.int_value = i;
-        if (i != 0) value.lhs = &function.values[i - 1];
+        if (i != 0) value.lhs = &function.values[test::checked_test_difference<u32>(i, 1)];
         REQUIRE(function.values.push(value));
     }
     HirRoute route_copy(route);
@@ -106,9 +106,12 @@ TEST(node_pool, hir_and_mir_copies_rebase_pointers_across_chunks) {
     REQUIRE(helper_copy.exprs.ok());
     REQUIRE(function_copy.values.ok());
     for (u32 i = 1; i < 1024; ++i) {
-        CHECK(route_copy.exprs[i].lhs == &route_copy.exprs[i - 1]);
-        CHECK(helper_copy.exprs[i].lhs == &helper_copy.exprs[i - 1]);
-        CHECK(function_copy.values[i].lhs == &function_copy.values[i - 1]);
+        CHECK(route_copy.exprs[i].lhs ==
+              &route_copy.exprs[test::checked_test_difference<u32>(i, 1)]);
+        CHECK(helper_copy.exprs[i].lhs ==
+              &helper_copy.exprs[test::checked_test_difference<u32>(i, 1)]);
+        CHECK(function_copy.values[i].lhs ==
+              &function_copy.values[test::checked_test_difference<u32>(i, 1)]);
     }
     route_copy.exprs[0].int_value = 99;
     CHECK(route.exprs[0].int_value == 0);
@@ -117,9 +120,9 @@ TEST(node_pool, hir_and_mir_copies_rebase_pointers_across_chunks) {
     helper = static_cast<HirFunction&&>(helper_copy);
     function = static_cast<MirFunction&&>(function_copy);
     for (u32 i = 1; i < 1024; ++i) {
-        CHECK(route.exprs[i].lhs == &route.exprs[i - 1]);
-        CHECK(helper.exprs[i].lhs == &helper.exprs[i - 1]);
-        CHECK(function.values[i].lhs == &function.values[i - 1]);
+        CHECK(route.exprs[i].lhs == &route.exprs[test::checked_test_difference<u32>(i, 1)]);
+        CHECK(helper.exprs[i].lhs == &helper.exprs[test::checked_test_difference<u32>(i, 1)]);
+        CHECK(function.values[i].lhs == &function.values[test::checked_test_difference<u32>(i, 1)]);
     }
 }
 
@@ -157,19 +160,22 @@ TEST(node_pool, address_index_distinguishes_pools_and_rejects_uncommitted_slots)
     NodePool<u64> left, right;
     for (u32 i = 0; i < 32769; ++i) {
         REQUIRE(left.push(i));
-        if (i % 3 == 0) REQUIRE(right.push(i + 1));
+        if (i % 3 == 0) REQUIRE(right.push(test::checked_test_sum<u32>(i, 1)));
     }
     for (u32 i = left.len; i > 0; --i) {
-        CHECK_EQ(left.index_of(&left[i - 1]), i - 1);
-        CHECK_EQ(right.index_of(&left[i - 1]), 0xffffffffu);
+        CHECK_EQ(left.index_of(&left[test::checked_test_difference<u32>(i, 1)]),
+                 test::checked_test_difference<u32>(i, 1));
+        CHECK_EQ(right.index_of(&left[test::checked_test_difference<u32>(i, 1)]), 0xffffffffu);
     }
-    CHECK_EQ(left.index_of(&left[left.len - 1] + 1), 0xffffffffu);
+    CHECK_EQ(left.index_of(&left[test::checked_test_difference<u32>(left.len, 1)] + 1),
+             0xffffffffu);
     const auto* misaligned =
         reinterpret_cast<const u64*>(reinterpret_cast<const u8*>(&left[31]) + 1);
     CHECK_EQ(left.index_of(misaligned), 0xffffffffu);
     NodePool<u64> copied(left);
     REQUIRE(copied.ok());
-    CHECK_EQ(copied.index_of(&copied[copied.len - 1]), copied.len - 1);
+    CHECK_EQ(copied.index_of(&copied[test::checked_test_difference<u32>(copied.len, 1)]),
+             test::checked_test_difference<u32>(copied.len, 1));
     CHECK_EQ(copied.index_of(&left[0]), 0xffffffffu);
 }
 

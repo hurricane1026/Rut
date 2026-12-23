@@ -4,7 +4,7 @@
 // exercise every Huffman symbol.
 
 #include "rut/runtime/hpack.h"
-#include "test.h"
+#include "test_buffer.h"
 
 #include <sys/mman.h>
 #include <unistd.h>
@@ -150,7 +150,9 @@ TEST(hpack_huffman, byte_rounding_and_carry_boundaries) {
     for (i64 n = 1; n <= 11; ++n) {
         const auto bytes = hpack::huffman_encoded_len(input, n);
         REQUIRE(hpack::huffman_encode(encoded, input, n) == bytes);
-        CHECK_EQ(hpack::huffman_decode(decoded, n - 1, encoded, bytes), -1);
+        CHECK_EQ(hpack::huffman_decode(
+                     decoded, test::checked_test_difference<i64>(n, 1), encoded, bytes),
+                 -1);
         REQUIRE(hpack::huffman_decode(decoded, n, encoded, bytes) == n);
         CHECK_EQ(__builtin_memcmp(input, decoded, range_int{n}.max(range_constant<0>()).to_u64()),
                  0);
@@ -418,7 +420,7 @@ TEST(hpack_string, decode_truncated_payload_is_error) {
 namespace {
 u32 cstr_len(const char* s) {
     u32 n = 0;
-    while (s[n]) n++;
+    while (s[n]) test::add_test_count(n);
     return n;
 }
 bool hdr_is(const hpack::Header& h, const char* name, const char* value) {
@@ -648,9 +650,10 @@ TEST(hpack_encode, roundtrip_literal_name_and_value) {
 namespace {
 u32 g_rng = 0x12345678u;
 u32 next_rng() {
-    g_rng ^= g_rng << 13;
-    g_rng ^= g_rng >> 17;
-    g_rng ^= g_rng << 5;
+    auto bits = safecpp::ModularBits<u32>{g_rng};
+    bits ^= bits.shift_left<13>();
+    bits ^= bits.shift_right<17>();
+    g_rng = (bits ^ bits.shift_left<5>()).bits();
     return g_rng;
 }
 }  // namespace
@@ -671,18 +674,22 @@ TEST(hpack_fuzz, encode_decode_roundtrip) {
         for (u32 i = 0; i < nh; i++) {
             const u32 nl = 1 + (next_rng() % 20);
             const u32 vl = next_rng() % 60;
-            if (sp + nl + vl > sizeof(src)) {
+            if (test::checked_test_sum<u32>(test::checked_test_sum<u32>(sp, nl), vl) >
+                sizeof(src)) {
                 fit = false;
                 break;
             }
             noff[i] = sp;
             nlen[i] = nl;
             // Names: printable, lowercase-ish (avoids ':' pseudo-header ambiguity).
-            for (u32 j = 0; j < nl; j++) src[sp++] = static_cast<u8>('a' + (next_rng() % 26));
+            for (u32 j = 0; j < nl; j++)
+                test::append_test_byte(src, sp) = test::checked_test_sum<u8>('a', next_rng() % 26u);
             voff[i] = sp;
             vlen[i] = vl;
             // Values: full octet range to stress Huffman.
-            for (u32 j = 0; j < vl; j++) src[sp++] = static_cast<u8>(next_rng() & 0xff);
+            for (u32 j = 0; j < vl; j++)
+                test::append_test_byte(src, sp) =
+                    test::checked_test_integer<u8>(next_rng() & 0xffu);
         }
         if (!fit) continue;
 
@@ -691,7 +698,7 @@ TEST(hpack_fuzz, encode_decode_roundtrip) {
         for (u32 i = 0; i < nh; i++) {
             const Str name{reinterpret_cast<const char*>(src + noff[i]), nlen[i]};
             const Str value{reinterpret_cast<const char*>(src + voff[i]), vlen[i]};
-            bp += hpack::encode_header(block + bp, name, value);
+            test::add_test_count(bp, hpack::encode_header(block + bp, name, value));
         }
 
         hpack::DynamicTable dyn;
@@ -778,7 +785,7 @@ TEST(hpack_encoder, shrink_then_grow_signals_minimum_size) {
     i64 bp = enc.emit_pending_size_update(block);
     REQUIRE(bp >= 2u);                // two §6.3 updates: 0 then 4096
     CHECK_EQ(block[0] & 0xe0, 0x20);  // first instruction is a size update
-    bp += enc.encode(block + bp, cstr(":status"), cstr("200"));
+    test::add_test_count(bp, enc.encode(block + bp, cstr(":status"), cstr("200")));
     n = 0;
     u32 encoded_len;
     REQUIRE(range_int{bp}.to(&encoded_len));
@@ -827,7 +834,7 @@ TEST(hpack_encoder, honors_peer_table_size_with_size_update) {
     REQUIRE(bp >= 1u);
     CHECK_EQ(block[0] & 0xe0, 0x20);        // 001xxxxx
     CHECK_EQ(enc.pending_size_update, -1);  // disarmed after emit
-    bp += enc.encode(block + bp, cstr(":status"), cstr("200"));
+    test::add_test_count(bp, enc.encode(block + bp, cstr(":status"), cstr("200")));
     u8 scratch[256];
     hpack::Header out[8];
     i64 n = 0;
@@ -868,7 +875,8 @@ TEST(hpack_encoder, sequence_stays_in_sync_with_decoder) {
     for (u32 round = 0; round < 3; round++) {
         u8 block[512];
         u32 bp = 0;
-        for (u32 i = 0; i < 4; i++) bp += enc.encode(block + bp, cstr(names[i]), cstr(values[i]));
+        for (u32 i = 0; i < 4; i++)
+            test::add_test_count(bp, enc.encode(block + bp, cstr(names[i]), cstr(values[i])));
         if (round == 0) first_size = bp;
         last_size = bp;
 

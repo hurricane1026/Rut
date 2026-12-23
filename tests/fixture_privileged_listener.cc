@@ -1,5 +1,6 @@
 #include "fixture_privileged_listener.h"
 
+#include "rut/common/checked_arithmetic.h"
 #include "rut/runtime/error.h"
 #include <algorithm>
 #include <cerrno>
@@ -56,8 +57,11 @@ bool split_tokens(std::string_view line,
         if (cursor == line.size()) break;
         const std::size_t begin = cursor;
         while (cursor < line.size() && line[cursor] != ' ' && line[cursor] != '\t') cursor++;
-        if (count == tokens.size() || cursor - begin > 64u) return false;
-        tokens[count++] = line.substr(begin, cursor - begin);
+        std::size_t length = 0;
+        if (count == tokens.size() || sub_overflow(cursor, begin, &length) || length > 64u)
+            return false;
+        tokens[count] = line.substr(begin, length);
+        if (!try_add_to(&count, 1u)) return false;
     }
     return true;
 }
@@ -78,11 +82,20 @@ bool parse_endpoint(std::string_view token, std::uint32_t& ipv4, std::uint16_t& 
 
 bool valid_owned_inodes(const std::vector<std::uint64_t>& inodes) {
     if (inodes.size() > kMaxOwnedSocketInodes) return false;
-    for (std::size_t i = 0u; i < inodes.size(); ++i) {
-        if (inodes[i] == 0u) return false;
-        for (std::size_t j = i + 1u; j < inodes.size(); ++j)
-            if (inodes[i] == inodes[j]) return false;
-    }
+    for (auto current = inodes.begin(); current != inodes.end(); ++current)
+        if (*current == 0u || std::find(inodes.begin(), current, *current) != current) return false;
+    return true;
+}
+
+bool take_bounded_line(std::string_view contents, std::size_t& offset, std::string_view& line) {
+    const std::size_t newline = contents.find('\n', offset);
+    std::size_t length = 0;
+    std::size_t next = 0;
+    if (newline == std::string_view::npos || sub_overflow(newline, offset, &length) ||
+        length > kMaxLineBytes || add_overflow(newline, 1u, &next))
+        return false;
+    line = contents.substr(offset, length);
+    offset = next;
     return true;
 }
 
@@ -152,24 +165,22 @@ bool parse_proc_net_tcp(const std::string& contents, ProcTcpTable& table, Diagno
     }
 
     std::size_t offset = 0u;
-    std::size_t line_number = 0u;
     while (offset < contents.size()) {
-        const std::size_t newline = contents.find('\n', offset);
-        if (newline == std::string::npos || newline - offset > kMaxLineBytes) {
+        const bool header = offset == 0u;
+        std::string_view line;
+        if (!take_bounded_line(contents, offset, line)) {
             fail(diagnostic, DiagnosticPhase::ProcRow, table.count);
             return false;
         }
-        const std::string_view line(contents.data() + offset, newline - offset);
-        offset = newline + 1u;
         std::array<std::string_view, kMaxTokensPerLine> tokens{};
         std::size_t token_count = 0u;
         if (!split_tokens(line, tokens, token_count)) {
             fail(diagnostic,
-                 line_number == 0u ? DiagnosticPhase::ProcHeader : DiagnosticPhase::ProcRow,
+                 header ? DiagnosticPhase::ProcHeader : DiagnosticPhase::ProcRow,
                  table.count);
             return false;
         }
-        if (line_number++ == 0u) {
+        if (header) {
             static constexpr std::array<std::string_view, 10> kHeader{"sl",
                                                                       "local_address",
                                                                       "rem_address",
@@ -204,10 +215,13 @@ bool parse_proc_net_tcp(const std::string& contents, ProcTcpTable& table, Diagno
             return false;
         }
         std::uint64_t slot = 0u;
-        if (tokens[0].back() != ':' || !parse_unsigned(tokens[0].substr(0u, tokens[0].size() - 1u),
-                                                       10,
-                                                       std::numeric_limits<std::uint32_t>::max(),
-                                                       slot)) {
+        auto slot_text = tokens[0];
+        if (slot_text.empty() || slot_text.back() != ':') {
+            fail(diagnostic, DiagnosticPhase::ProcRow, table.count);
+            return false;
+        }
+        slot_text.remove_suffix(1u);
+        if (!parse_unsigned(slot_text, 10, std::numeric_limits<std::uint32_t>::max(), slot)) {
             fail(diagnostic, DiagnosticPhase::ProcRow, table.count);
             return false;
         }
@@ -237,7 +251,11 @@ bool parse_proc_net_tcp(const std::string& contents, ProcTcpTable& table, Diagno
                 return false;
             }
         }
-        table.rows[table.count++] = record;
+        table.rows[table.count] = record;
+        if (!try_add_to(&table.count, 1u)) {
+            fail(diagnostic, DiagnosticPhase::ProcRow, table.count);
+            return false;
+        }
     }
     diagnostic.row_count = table.count;
     return true;
@@ -264,7 +282,10 @@ bool classify_guard_reservation(const ProcTcpTable& table,
     std::size_t port_records = 0u;
     for (std::size_t i = 0u; i < table.count; ++i) {
         const ProcTcpRecord& row = table.rows[i];
-        if (row.local_port == selected_port) port_records++;
+        if (row.local_port == selected_port && !try_add_to(&port_records, 1u)) {
+            fail(diagnostic, DiagnosticPhase::Evidence, table.count);
+            return false;
+        }
     }
     if (port_records != 0u) {
         fail(diagnostic, DiagnosticPhase::Evidence, table.count, port_records, 1u);
@@ -316,16 +337,21 @@ bool classify_listener_evidence(const ProcTcpTable& table,
     for (std::size_t i = 0u; i < table.count; ++i) {
         const ProcTcpRecord& row = table.rows[i];
         if (row.local_port != selected_port) continue;
-        port_records++;
-        if (row.state != kTcpListen) continue;
-        listeners++;
-        if (row.local_ipv4 == plan.positive_ipv4) positive++;
-        if (row.local_ipv4 == 0u) wildcard++;
-        if (row.local_ipv4 == plan.guard_ipv4) guard++;
-        if (is_owned(row.inode, child_owned_socket_inodes)) {
-            owned++;
-            selected_inode = row.inode;
+        if (!try_add_to(&port_records, 1u)) {
+            fail(diagnostic, DiagnosticPhase::Evidence, table.count);
+            return false;
         }
+        if (row.state != kTcpListen) continue;
+        const bool belongs_to_child = is_owned(row.inode, child_owned_socket_inodes);
+        if (!try_add_to(&listeners, 1u) ||
+            !try_add_to(&positive, row.local_ipv4 == plan.positive_ipv4) ||
+            !try_add_to(&wildcard, row.local_ipv4 == 0u) ||
+            !try_add_to(&guard, row.local_ipv4 == plan.guard_ipv4) ||
+            !try_add_to(&owned, belongs_to_child)) {
+            fail(diagnostic, DiagnosticPhase::Evidence, table.count);
+            return false;
+        }
+        if (belongs_to_child) selected_inode = row.inode;
     }
 
     const bool exact_ok = expected == ListenerEvidenceKind::ExactPositive && listeners == 1u &&
@@ -373,14 +399,11 @@ bool classify_collision_log(const std::string& log,
     std::size_t count = 0u;
     std::size_t offset = 0u;
     while (offset < log.size()) {
-        const std::size_t newline = log.find('\n', offset);
-        if (newline == std::string::npos || newline - offset > kMaxLineBytes ||
-            count == lines.size()) {
+        if (count == lines.size() || !take_bounded_line(log, offset, lines[count]) ||
+            !try_add_to(&count, 1u)) {
             fail(diagnostic, DiagnosticPhase::CollisionLog, count);
             return false;
         }
-        lines[count++] = std::string_view(log).substr(offset, newline - offset);
-        offset = newline + 1u;
     }
     const std::string loaded = "Loaded program: " + expected_source_path + " (opt O" +
                                std::to_string(expected_optimization_level) + ")";

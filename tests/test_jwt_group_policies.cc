@@ -13,7 +13,7 @@
 #include "rut/native_program.h"
 #include "rut/runtime/arena.h"
 #include "rut/runtime/slice_pool.h"
-#include "test.h"
+#include "test_buffer.h"
 
 #include <fcntl.h>
 #include <limits.h>
@@ -40,22 +40,22 @@ struct Text {
         return value;
     }
     bool append(Str s) {
-        if (s.len.value() >= sizeof(value) - len) {
+        if (s.len.value() >= test::checked_test_difference<size_t>(sizeof(value), len)) {
             valid = false;
             return false;
         }
         memcpy(value + len, s.ptr, s.len.value());
-        len += s.len.value();
+        test::add_test_count(len, s.len.value());
         value[len] = 0;
         return true;
     }
     bool append(const char* s) { return append({s, static_cast<u32>(strlen(s))}); }
     bool append(char c) {
-        if (len + 1 >= sizeof(value)) {
+        if (test::checked_test_sum<u32>(len, 1) >= sizeof(value)) {
             valid = false;
             return false;
         }
-        value[len++] = c;
+        test::append_test_byte(value, len) = c;
         value[len] = 0;
         return true;
     }
@@ -90,8 +90,9 @@ struct Text {
         return x;
     }
     u32 find_last_of(char c) const {
-        for (u32 i = len; i; i--)
-            if (value[i - 1] == c) return i - 1;
+        for (u32 i = len; i; test::subtract_test_count(i))
+            if (value[test::checked_test_difference<u32>(i, 1)] == c)
+                return test::checked_test_difference<u32>(i, 1);
         return len;
     }
 };
@@ -103,8 +104,8 @@ Text num(u32 n) {
 Text base64url(const unsigned char* p, u32 n) {
     Text out;
     if (n > static_cast<u32>(INT_MAX) - 2) return Text::invalid();
-    const u32 kRequired = 4 * ((n + 2) / 3);
-    if (kRequired + 1 > sizeof(out.value)) return Text::invalid();
+    const u32 kRequired = test::checked_test_product<u32>(4, ((n + 2) / 3));
+    if (test::checked_test_sum<u32>(kRequired, 1) > sizeof(out.value)) return Text::invalid();
     const int kEncoded =
         EVP_EncodeBlock(reinterpret_cast<unsigned char*>(out.value), p, static_cast<int>(n));
     if (kEncoded <= 0 || static_cast<u32>(kEncoded) != kRequired) return Text::invalid();
@@ -116,7 +117,10 @@ Text base64url(const unsigned char* p, u32 n) {
         else if (out.value[i] == '/')
             out.value[i] = '_';
     }
-    while (out.len && out.value[out.len - 1] == '=') out.value[--out.len] = 0;
+    while (out.len && out.value[test::checked_test_difference<u32>(out.len, 1)] == '=') {
+        test::subtract_test_count(out.len);
+        out.value[out.len] = 0;
+    }
     return out;
 }
 Text token(const Text& claims) {
@@ -148,8 +152,12 @@ Text auth_path() {
     char* s = strrchr(b, '/');
     if (s) *s = 0;
     const size_t kUsed = strlen(b);
-    const int kWritten = snprintf(b + kUsed, sizeof(b) - kUsed, "/../examples/middleware/auth.rut");
-    if (kWritten < 0 || static_cast<size_t>(kWritten) >= sizeof(b) - kUsed) return Text::invalid();
+    const int kWritten = snprintf(b + kUsed,
+                                  test::checked_test_difference<size_t>(sizeof(b), kUsed),
+                                  "/../examples/middleware/auth.rut");
+    if (kWritten < 0 || test::checked_test_integer<size_t>(kWritten) >=
+                            test::checked_test_difference<size_t>(sizeof(b), kUsed))
+        return Text::invalid();
     return Text(b);
 }
 Text sibling(const char* name) {
@@ -271,21 +279,22 @@ void matrix(test::TestCase* _tc, Invoke invoke) {
         401);
     const Text kToken = token(claims(",\"groups\":[\"readers\",\"auditors\"]"));
     const Text kHeaders = "Authorization: Bearer " + kToken + "\r\n";
-    for (u32 i = 0; i < 4; ++i) {
+    for (u32 i = 0; i < 4; test::add_test_count(i)) {
         check_headers(i, kHeaders, 204);
         check_headers(i, "", 401);
         check_headers(i, "X-Consumer-Groups: readers auditors\r\n", 401);
         check_headers(i, kHeaders + kHeaders, 401);
         Text forged = kToken;
         const u32 kDot = forged.find_last_of('.');
-        forged.value[kDot + 1] = kToken.value[kDot + 1] == 'A' ? 'B' : 'A';
+        forged.value[test::checked_test_sum<u32>(kDot, 1)] =
+            kToken.value[test::checked_test_sum<u32>(kDot, 1)] == 'A' ? 'B' : 'A';
         check_headers(i, "Authorization: Bearer " + forged + "\r\n", 401);
     }
     const Text kAuditorToken = token(claims(",\"groups\":[\"auditors\"]"));
     const Text kAuditor = "Authorization: Bearer " + kAuditorToken + "\r\n";
     check_headers(2, kAuditor, 403);
     check_headers(3, kAuditor, 403);
-    for (u32 i = 4; i < 8; ++i) {
+    for (u32 i = 4; i < 8; test::add_test_count(i)) {
         check_headers(i, kHeaders, 503);
         check_headers(i, "", 401);
     }
@@ -329,9 +338,9 @@ void matrix(test::TestCase* _tc, Invoke invoke) {
     const Text kReader = token(claims(",\"groups\":[\"readers\"]"));
     REQUIRE(kReader.good());
     Text forged_reader = kReader;
-    const u32 kSignature = forged_reader.find_last_of('.') + 1;
+    const u32 kSignature = test::checked_test_sum<u32>(forged_reader.find_last_of('.'), 1);
     forged_reader.value[kSignature] = kReader.value[kSignature] == 'A' ? 'B' : 'A';
-    for (u32 route = 8; route < 12; ++route) {
+    for (u32 route = 8; route < 12; test::add_test_count(route)) {
         check_headers(route, "", 401);
         check_headers(route, "X-Consumer-Groups: readers\r\n", 401);
         check_headers(route, "Authorization: Bearer " + forged_reader + "\r\n", 401);
@@ -355,9 +364,10 @@ struct TempSource {
     bool append(const char* data, u32 length) {
         u32 offset = 0;
         while (offset < length) {
-            const auto kN = write(fd, data + offset, length - offset);
+            const auto kN =
+                write(fd, data + offset, test::checked_test_difference<u32>(length, offset));
             if (kN <= 0) return false;
-            offset += static_cast<u32>(kN);
+            test::add_test_count(offset, test::checked_test_integer<u32>(kN));
         }
         return true;
     }

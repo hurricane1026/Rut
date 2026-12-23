@@ -279,11 +279,15 @@ static inline int rut_iouring_gate_lock_identity(struct rut_iouring_gate* gate, 
         return 0;
     struct timespec deadline;
     if (clock_gettime(CLOCK_REALTIME, &deadline) != 0) return 0;
-    deadline.tv_sec += timeout_ms / 1000;
-    deadline.tv_nsec += (timeout_ms % 1000) * 1000000L;
+    long nanoseconds = 0;
+    if (SAFECPP_ADD_OVERFLOW(deadline.tv_sec, timeout_ms / 1000, &deadline.tv_sec) ||
+        SAFECPP_MUL_OVERFLOW(timeout_ms % 1000, 1000000L, &nanoseconds) ||
+        SAFECPP_ADD_OVERFLOW(deadline.tv_nsec, nanoseconds, &deadline.tv_nsec))
+        return 0;
     if (deadline.tv_nsec >= 1000000000L) {
-        deadline.tv_sec++;
-        deadline.tv_nsec -= 1000000000L;
+        if (SAFECPP_ADD_OVERFLOW(deadline.tv_sec, 1, &deadline.tv_sec) ||
+            SAFECPP_SUB_OVERFLOW(deadline.tv_nsec, 1000000000L, &deadline.tv_nsec))
+            return 0;
     }
     const int result = pthread_mutex_timedlock(&gate->identity_mutex, &deadline);
     if (result == 0) return 1;
@@ -306,17 +310,20 @@ static inline int rut_iouring_gate_wait_until(struct rut_iouring_gate* gate,
                                               int timeout_ms) {
     const int64_t start = rut_downstream_gate_now_ms();
     if (start < 0) return 0;
-    const int64_t deadline = start + timeout_ms;
+    int64_t deadline = 0;
+    if (SAFECPP_ADD_OVERFLOW(start, timeout_ms, &deadline)) return 0;
     for (;;) {
         const uint32_t current = rut_downstream_gate_load(&gate->state);
         if (current == wanted) return 1;
         if (current == RUT_DOWNSTREAM_GATE_FAILED) return 0;
         const int64_t now = rut_downstream_gate_now_ms();
         if (now < 0 || now >= deadline) return 0;
-        const int64_t remaining = deadline - now;
+        int64_t remaining = 0;
+        if (SAFECPP_SUB_OVERFLOW(deadline, now, &remaining)) return 0;
         struct timespec timeout;
-        timeout.tv_sec = remaining / 1000;
-        timeout.tv_nsec = (remaining % 1000) * 1000000;
+        if (SAFECPP_ADD_OVERFLOW(remaining / 1000, 0, &timeout.tv_sec) ||
+            SAFECPP_MUL_OVERFLOW(remaining % 1000, 1000000L, &timeout.tv_nsec))
+            return 0;
         const long rc = syscall(SYS_futex, &gate->state, FUTEX_WAIT, current, &timeout, 0, 0);
         if (rc == 0 || errno == EAGAIN || errno == EINTR) continue;
         if (errno == ETIMEDOUT) return 0;

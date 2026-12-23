@@ -97,7 +97,8 @@ route GET "/borrowed" { return websocket(ws) { msg in
 template <typename Config>
 void check(TestCase* _tc, const Config& config) {
     REQUIRE_EQ(config.route_count, 8u);
-    for (u32 i = 0; i < config.route_count; ++i) REQUIRE(config.routes[i].ws_frame_handler);
+    for (u32 i = 0; i < config.route_count; add_test_count(i))
+        REQUIRE(config.routes[i].ws_frame_handler);
     WsCallbackProbe probe;
     REQUIRE(probe.init());
     for (bool client : {false, true}) {

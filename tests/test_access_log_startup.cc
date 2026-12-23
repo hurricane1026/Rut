@@ -44,7 +44,7 @@ AccessLogSinkSpec source_spec(const std::string& path) {
 std::string make_temp_dir(const char* pattern) {
     char path[128]{};
     u32 i = 0;
-    for (; pattern[i] != '\0'; i++) path[i] = pattern[i];
+    for (; pattern[i] != '\0'; test::add_test_count(i)) path[i] = pattern[i];
     path[i] = '\0';
     char* created = mkdtemp(path);
     return created == nullptr ? std::string{} : std::string(created);
@@ -55,12 +55,14 @@ bool write_file(const std::string& path, const std::string& bytes, mode_t mode =
     if (fd < 0) return false;
     u32 written = 0;
     while (written < bytes.size()) {
-        const ssize_t n = write(fd, bytes.data() + written, bytes.size() - written);
+        const ssize_t n = write(fd,
+                                bytes.data() + written,
+                                test::checked_test_difference<size_t>(bytes.size(), written));
         if (n <= 0) {
             close(fd);
             return false;
         }
-        written += static_cast<u32>(n);
+        test::add_test_count(written, test::checked_test_integer<u32>(n));
     }
     return close(fd) == 0;
 }
@@ -82,7 +84,7 @@ i32 open_fd_count() {
         if (entry->d_name[0] == '.' &&
             (entry->d_name[1] == '\0' || (entry->d_name[1] == '.' && entry->d_name[2] == '\0')))
             continue;
-        count++;
+        test::add_test_count(count);
     }
     closedir(dir);
     return count;
@@ -337,8 +339,8 @@ bool exited_one(const ProcessResult& result) {
                       result.forced_kill ? 1 : 0,
                       WIFEXITED(result.status) ? 1 : 0,
                       WIFEXITED(result.status) ? WEXITSTATUS(result.status) : -1,
-                      WIFSIGNALED(result.status) ? 1 : 0,
-                      WIFSIGNALED(result.status) ? WTERMSIG(result.status) : 0,
+                      test::is_signaled_wait_status(result.status) ? 1 : 0,
+                      test::is_signaled_wait_status(result.status) ? WTERMSIG(result.status) : 0,
                       result.output.c_str());
     }
     return ok;
@@ -369,9 +371,10 @@ struct LoopbackTrace {
 bool write_all(i32 fd, const char* bytes, size_t length) {
     size_t written = 0u;
     while (written < length) {
-        const ssize_t n = write(fd, bytes + written, length - written);
+        const ssize_t n =
+            write(fd, bytes + written, test::checked_test_difference<size_t>(length, written));
         if (n > 0) {
-            written += static_cast<size_t>(n);
+            test::add_test_count(written, test::checked_test_integer<size_t>(n));
             continue;
         }
         if (n < 0 && errno == EINTR) continue;
@@ -413,7 +416,7 @@ void record_one_proxy_request(i32 listener, ProxyBackendResult& result, u32 acce
         close(listener);
         return;
     }
-    result.accepts++;
+    test::add_test_count(result.accepts);
     result.accepted_at_ns = monotonic_ns();
     char bytes[512];
     for (u32 attempt = 0; attempt < 50u; attempt++) {
@@ -430,13 +433,13 @@ void record_one_proxy_request(i32 listener, ProxyBackendResult& result, u32 acce
         break;
     }
     if (result.request.find("\r\n\r\n") == std::string::npos) result.timed_out = true;
-    if (write_all(client, kResponse, sizeof(kResponse) - 1u)) result.sends++;
+    if (write_all(client, kResponse, sizeof(kResponse) - 1u)) test::add_test_count(result.sends);
     close(client);
     struct pollfd retry{listener, POLLIN, 0};
     if (poll(&retry, 1, 300) > 0) {
         const i32 extra = rut::test::cloexec_accept(listener);
         if (extra >= 0) {
-            result.accepts++;
+            test::add_test_count(result.accepts);
             close(extra);
         }
     }
@@ -481,7 +484,7 @@ bool transact_loopback(u16 port,
         const i32 polled = poll(&ready, 1, 100);
         if (polled < 0 && errno == EINTR) continue;
         if (polled <= 0) {
-            trace.idle_polls++;
+            test::add_test_count(trace.idle_polls);
             continue;
         }
         const ssize_t n = read(fd, bytes, sizeof(bytes));
@@ -506,15 +509,17 @@ bool transact_loopback(u16 port,
 i64 monotonic_ns() {
     struct timespec now{};
     if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return 0;
-    return i64{now.tv_sec} * 1'000'000'000LL + i64{now.tv_nsec};
+    return test::checked_test_sum<long long>(
+        test::checked_test_product<long long>(i64{now.tv_sec}, 1'000'000'000LL), i64{now.tv_nsec});
 }
 
 // Milliseconds to wait in one poll step: at most 100, 0 once the deadline has passed.
 i32 poll_wait_ms(i64 deadline_ns) {
-    const i64 remaining_ns = deadline_ns - monotonic_ns();
+    const i64 remaining_ns = test::checked_test_difference<i64>(deadline_ns, monotonic_ns());
     if (remaining_ns <= 0) return 0;
     if (remaining_ns >= 100'000'000LL) return 100;
-    return static_cast<i32>(remaining_ns / 1'000'000LL) + 1;
+    return test::checked_test_sum<int>(test::checked_test_integer<int>(remaining_ns / 1'000'000LL),
+                                       1);
 }
 
 ProcessResult run_rut(const std::vector<std::string>& args,
@@ -533,7 +538,7 @@ ProcessResult run_rut(const std::vector<std::string>& args,
         else
             unsetenv("RUE_ACCESS_LOG_COMPRESS");
         std::vector<char*> argv;
-        argv.reserve(args.size() + 1u);
+        argv.reserve(test::checked_test_sum<size_t>(args.size(), 1u));
         for (const std::string& arg : args) argv.push_back(const_cast<char*>(arg.c_str()));
         argv.push_back(nullptr);
         execv(argv[0], argv.data());
@@ -558,7 +563,7 @@ ProcessResult run_rut(const std::vector<std::string>& args,
     // precede the child becoming reapable; once EOF is seen, poll(2) on the pipe
     // returns immediately, so a wakeup-count budget could be spent in microseconds
     // and SIGKILL a child that was already exiting 1.
-    const i64 deadline_ns = monotonic_ns() + 5'000'000'000LL;
+    const i64 deadline_ns = test::checked_test_sum<long long>(monotonic_ns(), 5'000'000'000LL);
     while (output_nonblocking && !reaped) {
         const i32 wait_ms = poll_wait_ms(deadline_ns);
         if (wait_ms <= 0) break;
@@ -638,7 +643,7 @@ struct SourceLiveProxyResult {
 };
 
 i64 ms_since(i64 origin_ns, i64 at_ns) {
-    return at_ns == 0 ? -1 : (at_ns - origin_ns) / 1'000'000LL;
+    return at_ns == 0 ? -1 : (test::checked_test_difference<i64>(at_ns, origin_ns)) / 1'000'000LL;
 }
 
 // Reachability recheck, run while the child is still alive: one fresh loopback
@@ -665,15 +670,19 @@ i32 recheck_loopback_reachable(u16 port, i64 deadline_ns) {
     if (connect(fd, reinterpret_cast<const struct sockaddr*>(&address), sizeof(address)) != 0) {
         result = errno;
         if (result == EINPROGRESS || result == EINTR) {
-            const i64 cap_ns = monotonic_ns() + 500'000'000LL;
+            const i64 cap_ns = test::checked_test_sum<long long>(monotonic_ns(), 500'000'000LL);
             const i64 until_ns = deadline_ns < cap_ns ? deadline_ns : cap_ns;
             result = ETIMEDOUT;
             for (;;) {
-                const i64 remaining_ns = until_ns - monotonic_ns();
+                const i64 remaining_ns =
+                    test::checked_test_difference<i64>(until_ns, monotonic_ns());
                 if (remaining_ns <= 0) break;
                 struct pollfd ready{fd, POLLOUT, 0};
                 const i32 polled =
-                    poll(&ready, 1, static_cast<i32>(remaining_ns / 1'000'000LL) + 1);
+                    poll(&ready,
+                         1,
+                         test::checked_test_sum<int>(
+                             test::checked_test_integer<int>(remaining_ns / 1'000'000LL), 1));
                 if (polled < 0 && errno == EINTR) continue;
                 if (polled < 0) {
                     result = errno;
@@ -789,12 +798,16 @@ u16 listening_port(const std::string& output) {
     static constexpr char kTerminator[] = " with ";
     const size_t marker = output.find(kMarker);
     if (marker == std::string::npos) return 0u;
-    size_t cursor = marker + sizeof(kMarker) - 1u;
+    size_t cursor = test::checked_test_difference<size_t>(
+        test::checked_test_sum<size_t>(marker, sizeof(kMarker)), 1u);
     u32 value = 0u;
     u32 digits = 0u;
     while (cursor < output.size() && output[cursor] >= '0' && output[cursor] <= '9') {
-        if (++digits > 5u) return 0u;
-        value = value * 10u + static_cast<u32>(output[cursor] - '0');
+        test::add_test_count(digits);
+        if (digits > 5u) return 0u;
+        value =
+            test::checked_test_sum<u32>(test::checked_test_product<u32>(value, 10u),
+                                        test::checked_test_difference<u32>(output[cursor], '0'));
         cursor++;
     }
     if (digits == 0u || value == 0u || value > 65535u) return 0u;
@@ -840,7 +853,7 @@ SourceLiveProxyResult run_source_live_proxy(const std::vector<std::string>& args
         if (child_pre_exec_delay_ms != 0u)
             (void)poll(nullptr, 0, static_cast<i32>(child_pre_exec_delay_ms));
         std::vector<char*> argv;
-        argv.reserve(args.size() + 1u);
+        argv.reserve(test::checked_test_sum<size_t>(args.size(), 1u));
         for (const std::string& arg : args) argv.push_back(const_cast<char*>(arg.c_str()));
         argv.push_back(nullptr);
         execv(argv[0], argv.data());
@@ -866,7 +879,7 @@ SourceLiveProxyResult run_source_live_proxy(const std::vector<std::string>& args
     bool termination_sent = false;
     bool output_eof = false;
     // Wall-clock budget; see run_rut for why a wakeup-count budget is unsound.
-    const i64 deadline_ns = monotonic_ns() + 8'000'000'000LL;
+    const i64 deadline_ns = test::checked_test_sum<long long>(monotonic_ns(), 8'000'000'000LL);
     while (output_nonblocking && !reaped) {
         const i32 wait_ms = poll_wait_ms(deadline_ns);
         if (wait_ms <= 0) break;
@@ -987,8 +1000,8 @@ u32 count_occurrences(const std::string& text, const std::string& needle) {
     for (size_t offset = 0u;;) {
         offset = text.find(needle, offset);
         if (offset == std::string::npos) return count;
-        count++;
-        offset += needle.size();
+        test::add_test_count(count);
+        test::add_test_count(offset, needle.size());
     }
 }
 
@@ -1034,7 +1047,7 @@ TEST(access_log_startup, listening_port_waits_for_the_complete_readiness_line) {
     const size_t digits_end = line.find(" with ");
     for (size_t cut = 0u; cut < line.size(); cut++) {
         const u16 port = listening_port(line.substr(0u, cut));
-        if (cut < digits_end + 6u) {
+        if (cut < test::checked_test_sum<size_t>(digits_end, 6u)) {
             CHECK_EQ(port, 0u);
         } else {
             CHECK_EQ(port, 36875u);

@@ -1,3 +1,4 @@
+#include "http2_test_frames.h"
 #include "rut/common/mapped_unique.h"
 #include "rut/runtime/password_gateway.h"
 #include "test_helpers.h"
@@ -5,6 +6,7 @@
 #include "rut/runtime/iouring_event_loop.h"
 #endif
 #include <string>
+#include <utility>
 
 namespace {
 constexpr auto kRecord = lit_str(
@@ -25,7 +27,7 @@ u64 password_handler(void* connection, jit::HandlerCtx*, const u8* data, u32 len
             !request.headers[i].name.eq(lit_str("x-password")))
             continue;
         password = request.headers[i].value;
-        ++count;
+        test::add_test_count(count);
     }
     if (count != 1) return jit::HandlerResult::make_status(400).pack();
     const u32 timeout = request.path.eq(lit_str("/timeout")) ? 1 : 10000;
@@ -382,11 +384,16 @@ struct PasswordH2Client {
         return count != 0 && send_all(fd, reinterpret_cast<const char*>(out), count);
     }
     bool receive_status(u32 stream, u16 status) {
-        const i64 deadline = test_mono_ms() + 10000;
+        if (stream >= sizeof(statuses) / sizeof(statuses[0])) return false;
+        const i64 start = test_mono_ms();
+        i64 deadline = 0;
+        if (start < 0 || add_overflow(start, 10000, &deadline)) return false;
         for (;;) {
             Http2FrameHeader header{};
+            u32 consumed = 0;
             if (parse_frame_header(input, used, &header) == ParseStatus::Complete &&
-                header.length <= used - kFrameHeaderSize) {
+                !add_overflow(kFrameHeaderSize, header.length.value(), &consumed) &&
+                consumed <= used) {
                 if (header.type == static_cast<u8>(Http2FrameType::Goaway)) return false;
                 if (header.type == static_cast<u8>(Http2FrameType::Headers)) {
                     if (!(header.flags & http2_flag::kEndHeaders) || header.stream_id >= 32)
@@ -403,30 +410,28 @@ struct PasswordH2Client {
                                                     32,
                                                     &count))
                         return false;
-                    for (u32 i = 0; i < count; ++i) {
+                    for (i64 i = 0; i < count; ++i) {
                         if (!headers[i].name.eq(lit_str(":status"))) continue;
-                        const auto value = headers[i].value;
-                        if (value.len.value() != 3) return false;
-                        for (u32 j = 0; j < 3; ++j)
-                            if (value.ptr[j] < '0' || value.ptr[j] > '9') return false;
-                        statuses[header.stream_id] =
-                            static_cast<u16>((value.ptr[0] - '0') * 100 +
-                                             (value.ptr[1] - '0') * 10 + value.ptr[2] - '0');
+                        const u16 decoded_status = test::http2_test_status(headers[i].value);
+                        if (decoded_status == 0) return false;
+                        statuses[header.stream_id] = decoded_status;
                     }
                 }
-                const i64 consumed = kFrameHeaderSize + header.length.value();
-                memmove(input, input + consumed, used - consumed);
-                used -= consumed;
+                if (!try_subtract_from(&used, consumed)) return false;
+                memmove(input, input + consumed, used);
                 if (statuses[stream] != 0) return statuses[stream] == status;
                 continue;
             }
-            if (used == sizeof(input) || test_mono_ms() >= deadline) return false;
-            const i32 got = recv_timeout(fd,
-                                         reinterpret_cast<char*>(input + used),
-                                         sizeof(input) - used,
-                                         static_cast<i32>(deadline - test_mono_ms()));
-            if (got <= 0) return false;
-            used += static_cast<u32>(got);
+            u32 available = 0;
+            i32 timeout_ms = 0;
+            const i64 now = test_mono_ms();
+            if (sub_overflow(sizeof(input), used, &available) || available == 0 || now < 0 ||
+                sub_overflow(deadline, now, &timeout_ms) || timeout_ms <= 0)
+                return false;
+            const i32 got =
+                recv_timeout(fd, reinterpret_cast<char*>(input + used), available, timeout_ms);
+            if (got <= 0 || std::cmp_greater(got, available) || !try_add_to(&used, got))
+                return false;
         }
     }
 };
@@ -449,11 +454,14 @@ void exercise_password_h2(rut::test::TestCase* _tc, PasswordServer<Loop>& server
     u32 count =
         PasswordH2Client::request(batch, sizeof(batch), 9, lit_str("/ok"), lit_str("password"));
     REQUIRE(count != 0);
-    count += write_rst_stream(batch + count, 9, Http2Error::Cancel).value();
-    const u32 second = PasswordH2Client::request(
-        batch + count, sizeof(batch) - count, 11, lit_str("/ok"), lit_str("wrong"));
+    u8 reset[kFrameHeaderSize + 4u];
+    const auto reset_size = write_rst_stream(reset, 9, Http2Error::Cancel);
+    test::append_test_bytes(batch, count, reset, reset_size.to_u64());
+    const u32 remaining = test::checked_test_difference<u32>(sizeof(batch), count);
+    const u32 second =
+        PasswordH2Client::request(batch + count, remaining, 11, lit_str("/ok"), lit_str("wrong"));
     REQUIRE(second != 0);
-    count += second;
+    test::add_test_count(count, second);
     REQUIRE(send_all(client.fd, reinterpret_cast<const char*>(batch), count));
     CHECK(client.receive_status(11, 401));
     CHECK(client.statuses[9] == 0);

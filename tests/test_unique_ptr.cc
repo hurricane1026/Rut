@@ -1,3 +1,4 @@
+#include "../testing/posix.h"
 #include "rut/common/mapped_unique.h"
 #include "rut/common/unique_ptr.h"
 #include "rut/runtime/arena.h"
@@ -119,7 +120,7 @@ TEST(unique_ptr, transfer_reset_and_replacement) {
 TEST(unique_ptr, mapped_move_replaces_and_destroys_once) {
     struct Counted {
         i64* count;
-        ~Counted() { ++*count; }
+        ~Counted() { test::add_test_count(*count); }
     };
     i64 count = 0;
     {
@@ -193,7 +194,7 @@ bool traps(Action action) {
     }
     if (child < 0) return false;
     int status = 0;
-    return waitpid(child, &status, 0) == child && WIFSIGNALED(status) &&
+    return waitpid(child, &status, 0) == child && rut::test::is_signaled_wait_status(status) &&
            (WTERMSIG(status) == SIGILL || WTERMSIG(status) == SIGTRAP);
 }
 

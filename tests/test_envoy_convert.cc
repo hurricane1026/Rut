@@ -4,6 +4,7 @@
 #include "fixtures/envoy_routes_c.inc"
 #include "fixtures/envoy_routes_f.inc"
 #include "fixtures/envoy_routes_shadowed_siblings.inc"
+#include "posix.h"
 #include "rut/compiler/analyze.h"
 #include "rut/compiler/lexer.h"
 #include "rut/compiler/lower_rir.h"
@@ -54,7 +55,7 @@ FrontendResult<envoy::RutSource>* lower_result_slot() {
     static FrontendResult<envoy::RutSource> slots[kLowerResultSlots];
     static u32 next = 0;
     FrontendResult<envoy::RutSource>* slot = &slots[next];
-    next = (next + 1u) % kLowerResultSlots;
+    next = (test::checked_test_sum<u32>(next, 1u)) % kLowerResultSlots;
     return slot;
 }
 
@@ -102,9 +103,11 @@ bool write_file(const std::string& path, const std::string& contents) {
     if (fd < 0) return false;
     size_t offset = 0u;
     while (offset < contents.size()) {
-        const ssize_t count = write(fd, contents.data() + offset, contents.size() - offset);
+        const ssize_t count = write(fd,
+                                    contents.data() + offset,
+                                    test::checked_test_difference<size_t>(contents.size(), offset));
         if (count > 0) {
-            offset += static_cast<size_t>(count);
+            test::add_test_count(offset, test::checked_test_integer<size_t>(count));
             continue;
         }
         if (count < 0 && errno == EINTR) continue;
@@ -141,8 +144,10 @@ bool wait_bounded(pid_t child, int* status) {
         if (waited < 0) return false;
         timespec now{};
         clock_gettime(CLOCK_MONOTONIC, &now);
-        const time_t elapsed_seconds = now.tv_sec - started.tv_sec;
-        const long elapsed_nanoseconds = now.tv_nsec - started.tv_nsec;
+        const time_t elapsed_seconds =
+            test::checked_test_difference<i64>(now.tv_sec, started.tv_sec);
+        const long elapsed_nanoseconds =
+            test::checked_test_difference<i64>(now.tv_nsec, started.tv_nsec);
         if (elapsed_seconds > 5 || (elapsed_seconds == 5 && elapsed_nanoseconds >= 0)) {
             kill(child, SIGKILL);
             while (waitpid(child, status, 0) < 0 && errno == EINTR) {
@@ -291,7 +296,7 @@ std::string replace_all(std::string text, const std::string& from, const std::st
     size_t pos = 0;
     while ((pos = text.find(from, pos)) != std::string::npos) {
         text.replace(pos, from.size(), to);
-        pos += to.size();
+        test::add_test_count(pos, to.size());
     }
     return text;
 }
@@ -608,7 +613,7 @@ bool sim_is_strict_ancestor(const std::string& m, const std::string& node) {
 
 std::string sim_strip_trailing_slash(const std::string& prefix) {
     if (prefix == "/") return "/";
-    return prefix.substr(0, prefix.size() - 1);
+    return prefix.substr(0, test::checked_test_difference<size_t>(prefix.size(), 1));
 }
 
 // Envoy's real semantics: first declared route (in list order) whose match
@@ -718,9 +723,9 @@ std::string sim_dispatch(const std::vector<SimRoute>& routes, const std::string&
 // already escape-free, so this only guards against a fixture growing one.
 std::string rut_unescape(const std::string& s) {
     std::string out;
-    for (size_t i = 0; i < s.size(); i++) {
-        if (s[i] == '\\' && i + 1u < s.size()) {
-            i++;
+    for (size_t i = 0; i < s.size(); test::add_test_count(i)) {
+        if (s[i] == '\\' && test::checked_test_sum<size_t>(i, 1u) < s.size()) {
+            test::add_test_count(i);
         }
         out += s[i];
     }
@@ -751,46 +756,58 @@ std::vector<RutNode> parse_rut_route_nodes(const std::string& rut_text) {
     while (true) {
         pos = rut_text.find("\nroute \"", pos);
         if (pos == std::string::npos) break;
-        const size_t text_start = pos + std::string("\nroute \"").size();
+        const size_t text_start =
+            test::checked_test_sum<size_t>(pos, std::string("\nroute \"").size());
         const size_t text_end = rut_text.find("\" {\n", text_start);
         if (text_end == std::string::npos) break;
         RutNode node;
-        node.text = rut_unescape(rut_text.substr(text_start, text_end - text_start));
+        node.text = rut_unescape(rut_text.substr(
+            text_start, test::checked_test_difference<size_t>(text_end, text_start)));
 
-        const size_t body_start = text_end + std::string("\" {\n").size();
+        const size_t body_start =
+            test::checked_test_sum<size_t>(text_end, std::string("\" {\n").size());
         size_t i = body_start;
         int depth = 1;
         for (; i < rut_text.size() && depth > 0; i++) {
             if (rut_text[i] == '{')
-                depth++;
+                test::add_test_count(depth);
             else if (rut_text[i] == '}')
-                depth--;
+                test::subtract_test_count(depth);
         }
-        const std::string body = rut_text.substr(body_start, i - 1u - body_start);
+        const std::string body =
+            rut_text.substr(body_start,
+                            test::checked_test_difference<size_t>(
+                                test::checked_test_difference<size_t>(i, 1u), body_start));
 
         std::vector<std::pair<bool, std::string>> conditions;
         size_t cpos = 0;
         while (true) {
             cpos = body.find("req.pathOnly ", cpos);
             if (cpos == std::string::npos) break;
-            const size_t op_start = cpos + std::string("req.pathOnly ").size();
+            const size_t op_start =
+                test::checked_test_sum<size_t>(cpos, std::string("req.pathOnly ").size());
             const bool is_exact = body.compare(op_start, 2u, "==") == 0;
             const size_t q1 = body.find('"', op_start);
-            const size_t q2 = body.find('"', q1 + 1u);
-            conditions.emplace_back(is_exact, rut_unescape(body.substr(q1 + 1u, q2 - q1 - 1u)));
-            cpos = q2 + 1u;
+            const size_t q2 = body.find('"', test::checked_test_sum<size_t>(q1, 1u));
+            conditions.emplace_back(
+                is_exact,
+                rut_unescape(body.substr(test::checked_test_sum<size_t>(q1, 1u),
+                                         test::checked_test_difference<size_t>(
+                                             test::checked_test_difference<size_t>(q2, q1), 1u))));
+            cpos = test::checked_test_sum<size_t>(q2, 1u);
         }
         std::vector<u32> clusters;
         size_t fpos = 0;
         while (true) {
             fpos = body.find("forward(envoy_cluster_", fpos);
             if (fpos == std::string::npos) break;
-            const size_t num_start = fpos + std::string("forward(envoy_cluster_").size();
+            const size_t num_start =
+                test::checked_test_sum<size_t>(fpos, std::string("forward(envoy_cluster_").size());
             size_t num_end = num_start;
             while (num_end < body.size() && std::isdigit(static_cast<unsigned char>(body[num_end])))
                 num_end++;
-            clusters.push_back(
-                static_cast<u32>(std::stoul(body.substr(num_start, num_end - num_start))));
+            clusters.push_back(test::checked_test_integer<u32>(std::stoul(body.substr(
+                num_start, test::checked_test_difference<size_t>(num_end, num_start)))));
             fpos = num_end;
         }
         for (size_t k = 0; k < conditions.size(); k++) {
@@ -834,7 +851,8 @@ std::string rut_dispatch(const std::vector<RutNode>& nodes,
     if (node == nullptr || node->arms.empty()) return "<404>";  // no emitted node applies
     for (size_t i = 0; i < node->arms.size(); i++) {
         const RutArm& arm = node->arms[i];
-        if (i + 1u == node->arms.size()) return rut_cluster_name(cluster_names, arm.cluster_index);
+        if (test::checked_test_sum<size_t>(i, 1u) == node->arms.size())
+            return rut_cluster_name(cluster_names, arm.cluster_index);
         const bool matches =
             arm.is_exact ? (probe == arm.compare_text) : (probe != arm.compare_text);
         if (matches) return rut_cluster_name(cluster_names, arm.cluster_index);
@@ -1088,10 +1106,12 @@ bool is_input_fd(pid_t pid, u64 fd, const struct stat& input) {
 bool pwrite_all(int fd, const std::string& contents) {
     size_t offset = 0u;
     while (offset < contents.size()) {
-        const ssize_t count = pwrite(
-            fd, contents.data() + offset, contents.size() - offset, static_cast<off_t>(offset));
+        const ssize_t count = pwrite(fd,
+                                     contents.data() + offset,
+                                     test::checked_test_difference<size_t>(contents.size(), offset),
+                                     test::checked_test_integer<i64>(offset));
         if (count > 0) {
-            offset += static_cast<size_t>(count);
+            test::add_test_count(offset, test::checked_test_integer<size_t>(count));
             continue;
         }
         if (count < 0 && errno == EINTR) continue;
@@ -1182,7 +1202,7 @@ TracedRun run_converter_with_rewrites(const char* executable,
                 kill(child, SIGKILL);
                 break;
             }
-            if (WIFEXITED(status) || WIFSIGNALED(status)) {
+            if (WIFEXITED(status) || test::is_signaled_wait_status(status)) {
                 reaped = true;
                 break;
             }
@@ -1204,7 +1224,7 @@ TracedRun run_converter_with_rewrites(const char* executable,
             ReadPoint point = ReadPoint::InputClose;
             if (info.entry.nr == SYS_pread64 && info.entry.args[3] == 0u &&
                 is_input_fd(child, info.entry.args[0], input)) {
-                offset_zero_reads++;
+                test::add_test_count(offset_zero_reads);
                 reached = offset_zero_reads <= 2u;
                 point = offset_zero_reads == 1u ? ReadPoint::FirstReadStart
                                                 : ReadPoint::SecondReadStart;
@@ -1223,7 +1243,7 @@ TracedRun run_converter_with_rewrites(const char* executable,
                     kill(child, SIGKILL);
                     break;
                 }
-                traced.rewrites_done++;
+                test::add_test_count(traced.rewrites_done);
             }
             // `read_input` closes the input on every path out of it, so the
             // close also ends tracing when an earlier check already failed
@@ -1418,7 +1438,8 @@ TEST(envoy_convert, cli_milestone_s_converts) {
     CHECK_EQ(result.err.rfind("warning: connect_timeout \"5s\"", 0), 0u);
     const size_t first_newline = result.err.find('\n');
     REQUIRE(first_newline != std::string::npos);
-    CHECK_EQ(result.err.substr(first_newline + 1u), std::string(envoy::kH2cPrefaceWarningText));
+    CHECK_EQ(result.err.substr(test::checked_test_sum<size_t>(first_newline, 1u)),
+             std::string(envoy::kH2cPrefaceWarningText));
     CHECK_EQ(result.out, std::string(kEnvoyMilestoneSGolden));
 }
 
@@ -1434,8 +1455,11 @@ TEST(envoy_convert, explicit_tcp_and_round_robin_keep_golden_output) {
                     std::string("\"socket_address\": {\"protocol\": ") + protocol + ", ";
                 REQUIRE(replace_first(&text, "\"socket_address\": {", socket));
                 // Skip the listener occurrence already rewritten above.
-                const size_t endpoint =
-                    text.find("\"socket_address\": {", text.find(socket) + socket.size());
+                const size_t listener = text.find(socket);
+                REQUIRE_NE(listener, std::string::npos);
+                const size_t after_listener =
+                    test::checked_test_sum<size_t>(listener, socket.size());
+                const size_t endpoint = text.find("\"socket_address\": {", after_listener);
                 REQUIRE(endpoint != std::string::npos);
                 text.replace(endpoint, std::string("\"socket_address\": {").size(), socket);
                 REQUIRE(replace_first(
@@ -2672,7 +2696,8 @@ TEST(envoy_convert, capacity_covers_worst_case_node_arm_duplication) {
     for (size_t i = 0; i < prefixes.size(); i++) {
         const std::string cluster_name = "backend" + std::to_string(i);
         routes.push_back(prefix_route_json(prefixes[i], cluster_name));
-        clusters.push_back(cluster_json(cluster_name, 9000 + static_cast<int>(i)));
+        clusters.push_back(cluster_json(
+            cluster_name, test::checked_test_sum<int>(9000, test::checked_test_integer<int>(i))));
     }
 
     const std::string text = route_list_json(json_array(routes), json_array(clusters));
@@ -3237,7 +3262,7 @@ TEST(envoy_convert, golden_compiles) {
 
     u32 unmatched_count = 0;
     for (u32 i = 0; i < kStrictLocalResponseMethodSlots; i++)
-        if (rir.module.unmatched_policy_ids[i] != 0) unmatched_count++;
+        if (rir.module.unmatched_policy_ids[i] != 0) test::add_test_count(unmatched_count);
     CHECK_EQ(unmatched_count, 1u);
 
     rir.destroy();
@@ -3277,5 +3302,5 @@ int main(int argc, char** argv) {
     // Forward any options after the converter path (e.g. --filter=...) to the
     // runner, with argv[0] kept in front so it sees the usual argv shape.
     argv[1] = argv[0];
-    return rut::test::run_all(argc - 1, argv + 1);
+    return rut::test::run_all(test::checked_test_difference<int>(argc, 1), argv + 1);
 }
