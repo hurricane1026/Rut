@@ -62,6 +62,7 @@
 // small fixed case table) and does not need that file's much larger
 // process-launch self-check infrastructure.
 
+#include "../testing/test.h"
 #include "safecpp/checked_arithmetic.h"
 #include <algorithm>
 #include <atomic>
@@ -108,6 +109,8 @@
 
 namespace {
 
+int64_t deadline_after_ms(int64_t timeout);
+
 constexpr const char* kEnvoyImage = RUT_PINNED_ENVOY_IMAGE;
 constexpr int kClientTimeoutMs = 3000;
 // How many times to retry Envoy's own listener port after a bind collision
@@ -142,7 +145,7 @@ constexpr int kTrailingBytesGraceMs = 200;
 // execvp/_exit) once inside the child.
 std::vector<char*> build_argv(const std::vector<std::string>& args) {
     std::vector<char*> argv;
-    argv.reserve(args.size() + 1);
+    argv.reserve(rut::test::checked_test_sum<size_t>(args.size(), 1u));
     for (const auto& a : args) argv.push_back(const_cast<char*>(a.c_str()));
     argv.push_back(nullptr);
     return argv;
@@ -166,11 +169,7 @@ int run_and_wait(const std::vector<std::string>& argv, int timeout_ms) {
         execvp(args[0], args.data());
         _exit(127);
     }
-    const int64_t deadline_ms =
-        static_cast<int64_t>(timeout_ms) +
-        static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                 std::chrono::steady_clock::now().time_since_epoch())
-                                 .count());
+    const int64_t deadline_ms = deadline_after_ms(timeout_ms);
     int status = 0;
     for (;;) {
         const pid_t waited = waitpid(child, &status, WNOHANG);
@@ -233,11 +232,7 @@ bool run_and_capture(const std::vector<std::string>& argv,
     }
     close(pipe_fds[1]);
     output->clear();
-    const int64_t deadline_ms =
-        static_cast<int64_t>(timeout_ms) +
-        static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                 std::chrono::steady_clock::now().time_since_epoch())
-                                 .count());
+    const int64_t deadline_ms = deadline_after_ms(timeout_ms);
     char buf[4096];
     bool child_reaped = false;
     int status = 0;
@@ -321,14 +316,16 @@ bool command_on_path(const char* name) {
     size_t start = 0;
     while (start <= path.size()) {
         const size_t colon = path.find(':', start);
-        const std::string dir =
-            path.substr(start, colon == std::string::npos ? colon : colon - start);
+        const std::string dir = path.substr(
+            start,
+            colon == std::string::npos ? colon
+                                       : rut::test::checked_test_difference<size_t>(colon, start));
         if (!dir.empty()) {
             const std::string candidate = dir + "/" + name;
             if (access(candidate.c_str(), X_OK) == 0) return true;
         }
         if (colon == std::string::npos) break;
-        start = colon + 1;
+        start = rut::test::checked_test_sum<size_t>(colon, 1u);
     }
     return false;
 }
@@ -567,9 +564,12 @@ bool tcp_port_open(uint16_t port) {
 bool send_all(int fd, const std::string& data) {
     size_t offset = 0;
     while (offset < data.size()) {
-        const ssize_t n = send(fd, data.data() + offset, data.size() - offset, MSG_NOSIGNAL);
+        const ssize_t n = send(fd,
+                               data.data() + offset,
+                               rut::test::checked_test_difference<size_t>(data.size(), offset),
+                               MSG_NOSIGNAL);
         if (n > 0) {
-            offset += static_cast<size_t>(n);
+            rut::test::add_test_count(offset, n);
             continue;
         }
         if (n < 0 && errno == EINTR) continue;
@@ -610,7 +610,8 @@ bool find_header(const std::string& headers, const std::string& name, std::strin
     while (start < headers.size()) {
         size_t line_end = headers.find("\r\n", start);
         if (line_end == std::string::npos) line_end = headers.size();
-        const std::string line = headers.substr(start, line_end - start);
+        const std::string line =
+            headers.substr(start, rut::test::checked_test_difference<size_t>(line_end, start));
         const size_t colon = line.find(':');
         if (colon != std::string::npos) {
             std::string key = line.substr(0, colon);
@@ -622,12 +623,16 @@ bool find_header(const std::string& headers, const std::string& name, std::strin
                 std::string v = line.substr(colon + 1);
                 size_t a = v.find_first_not_of(" \t");
                 size_t b = v.find_last_not_of(" \t");
-                *value = a == std::string::npos ? "" : v.substr(a, b - a + 1);
+                *value = a == std::string::npos
+                             ? ""
+                             : v.substr(a,
+                                        rut::test::checked_test_sum<size_t>(
+                                            rut::test::checked_test_difference<size_t>(b, a), 1u));
                 return true;
             }
         }
         if (line_end == headers.size()) break;
-        start = line_end + 2;
+        start = rut::test::checked_test_sum<size_t>(line_end, 2u);
     }
     return false;
 }
@@ -638,7 +643,9 @@ bool starts_with(const std::string& s, const std::string& prefix) {
 
 bool ends_with(const std::string& s, const std::string& suffix) {
     return s.size() >= suffix.size() &&
-           s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
+           s.compare(rut::test::checked_test_difference<size_t>(s.size(), suffix.size()),
+                     suffix.size(),
+                     suffix) == 0;
 }
 
 bool header_equals_ci(const std::string& raw, const std::string& name, const std::string& expect) {
@@ -745,19 +752,26 @@ BodyFramingDecision decide_body_framing(bool is_response,
 // framing()'s caller then simply does not treat the response as
 // status-forbidden, which is the safe default for a malformed line another
 // check elsewhere is responsible for rejecting.
+int fixture_decimal(const char* text, size_t width) {
+    int value = 0;
+    for (const char* end = text + width; text != end; ++text) {
+        int digit = 0;
+        if (safecpp::sub_overflow(*text, '0', &digit) || digit < 0 || digit > 9 ||
+            safecpp::mul_overflow(value, 10, &value) || !safecpp::try_add_to(&value, digit))
+            return -1;
+    }
+    return value;
+}
+
 int parse_response_status_code(const std::string& headers) {
     const size_t line_end = headers.find("\r\n");
     const std::string status_line =
         line_end == std::string::npos ? headers : headers.substr(0, line_end);
     const size_t sp1 = status_line.find(' ');
-    if (sp1 == std::string::npos || status_line.size() < sp1 + 4) return -1;
-    const char c0 = status_line[sp1 + 1];
-    const char c1 = status_line[sp1 + 2];
-    const char c2 = status_line[sp1 + 3];
-    if (!isdigit(static_cast<unsigned char>(c0)) || !isdigit(static_cast<unsigned char>(c1)) ||
-        !isdigit(static_cast<unsigned char>(c2)))
+    if (sp1 == std::string::npos ||
+        status_line.size() < rut::test::checked_test_sum<size_t>(sp1, 4u))
         return -1;
-    return (c0 - '0') * 100 + (c1 - '0') * 10 + (c2 - '0');
+    return fixture_decimal(status_line.data() + sp1 + 1, 3);
 }
 
 // Reads one complete HTTP/1.x message (a response; see decide_body_framing()
@@ -843,7 +857,8 @@ ReadResult read_http_message(int fd,
         // this grace window -- return incomplete the instant either is
         // observed, rather than merely capturing it and still reporting
         // complete=true.
-        if (buf.size() > header_end + 4) return {buf, false, {}};
+        if (buf.size() > rut::test::checked_test_sum<size_t>(header_end, 4u))
+            return {buf, false, {}};
         const int64_t grace_deadline = deadline_after_ms(kTrailingBytesGraceMs);
         for (;;) {
             const int64_t remaining = remaining_until_ms(grace_deadline);
@@ -876,8 +891,10 @@ ReadResult read_http_message(int fd,
     }
 
     if (decision.kind == BodyFraming::kContentLength) {
-        const size_t body_start = header_end + 4;
-        const size_t total = body_start + decision.content_length;
+        const size_t body_start = rut::test::checked_test_sum<size_t>(header_end, 4u);
+        size_t total = 0;
+        if (safecpp::add_overflow(body_start, decision.content_length, &total))
+            return {buf, false, {}};
         while (buf.size() < total) {
             const int64_t remaining = remaining_until_ms(deadline);
             if (remaining <= 0) return {buf, false, {}};
@@ -1060,7 +1077,9 @@ bool probe_confirms_envoy_ownership(uint16_t port, int timeout_ms, std::string* 
     }
     const size_t header_end = read.bytes.find("\r\n\r\n");
     const std::string body =
-        header_end == std::string::npos ? std::string() : read.bytes.substr(header_end + 4);
+        header_end == std::string::npos
+            ? std::string()
+            : read.bytes.substr(rut::test::checked_test_sum<size_t>(header_end, 4u));
     if (!body.empty()) {
         *error = "ownership probe: expected an empty body for the router-not-found local reply";
         return false;
@@ -1122,8 +1141,10 @@ std::string wrap_wire_literal(const std::string& bytes) {
             pieces.push_back(bytes.substr(start));
             break;
         }
-        pieces.push_back(bytes.substr(start, crlf + 2 - start));
-        start = crlf + 2;
+        const size_t end = rut::test::checked_test_sum<size_t>(crlf, 2u);
+        pieces.push_back(
+            bytes.substr(start, rut::test::checked_test_difference<size_t>(end, start)));
+        start = end;
     }
     if (!pieces.empty() && pieces.back().empty()) pieces.pop_back();
     std::ostringstream out;
@@ -1153,46 +1174,48 @@ bool decode_wire_literal(const std::string& wrapped, std::string* out) {
     };
     while (i < wrapped.size()) {
         if (wrapped[i] != '"') return false;
-        i++;
+        rut::test::add_test_count(i);
         while (i < wrapped.size() && wrapped[i] != '"') {
             if (wrapped[i] == '\\') {
-                i++;
+                rut::test::add_test_count(i);
                 if (i >= wrapped.size()) return false;
                 const char e = wrapped[i];
                 if (e == '\\' || e == '"') {
                     out->push_back(e);
-                    i++;
+                    rut::test::add_test_count(i);
                 } else if (e == 'r') {
                     out->push_back('\r');
-                    i++;
+                    rut::test::add_test_count(i);
                 } else if (e == 'n') {
                     out->push_back('\n');
-                    i++;
+                    rut::test::add_test_count(i);
                 } else if (e == 't') {
                     out->push_back('\t');
-                    i++;
+                    rut::test::add_test_count(i);
                 } else if (e == 'x') {
-                    i++;
+                    rut::test::add_test_count(i);
                     if (i >= wrapped.size() || !is_hex(wrapped[i])) return false;
-                    unsigned value = 0;
+                    unsigned char value = 0;
                     while (i < wrapped.size() && is_hex(wrapped[i])) {
-                        value = value * 16u + static_cast<unsigned>(hex_val(wrapped[i]));
-                        i++;
+                        if (safecpp::mul_overflow(value, 16u, &value) ||
+                            !safecpp::try_add_to(&value, hex_val(wrapped[i])))
+                            return false;
+                        rut::test::add_test_count(i);
                     }
-                    out->push_back(static_cast<char>(value & 0xffu));
+                    out->append(reinterpret_cast<const char*>(&value), 1);
                 } else {
                     return false;
                 }
             } else {
                 out->push_back(wrapped[i]);
-                i++;
+                rut::test::add_test_count(i);
             }
         }
         if (i >= wrapped.size() || wrapped[i] != '"') return false;
-        i++;
+        rut::test::add_test_count(i);
         while (i < wrapped.size() && (wrapped[i] == ' ' || wrapped[i] == '\n' ||
                                       wrapped[i] == '\t' || wrapped[i] == '\r'))
-            i++;
+            rut::test::add_test_count(i);
     }
     return true;
 }
@@ -1647,12 +1670,12 @@ private:
             const std::string headers = buf.substr(0, header_end);
             std::string cl_value;
             const bool has_cl = find_header(headers, "Content-Length", &cl_value);
-            const size_t body_start = header_end + 4;
+            const size_t body_start = rut::test::checked_test_sum<size_t>(header_end, 4u);
             size_t total = body_start;
             if (has_cl) {
                 char* end = nullptr;
                 const long want = strtol(cl_value.c_str(), &end, 10);
-                if (want > 0) total += static_cast<size_t>(want);
+                if (want > 0 && !safecpp::try_add_to(&total, want)) return;
             }
             while (buf.size() < total) {
                 pollfd pfd{fd, POLLIN, 0};
@@ -1672,9 +1695,12 @@ private:
             const size_t sp1 = request_line.find(' ');
             const size_t sp2 =
                 sp1 == std::string::npos ? std::string::npos : request_line.find(' ', sp1 + 1);
-            const std::string target = (sp1 == std::string::npos || sp2 == std::string::npos)
-                                           ? std::string{}
-                                           : request_line.substr(sp1 + 1, sp2 - sp1 - 1);
+            const std::string target =
+                (sp1 == std::string::npos || sp2 == std::string::npos)
+                    ? std::string{}
+                    : request_line.substr(rut::test::checked_test_sum<size_t>(sp1, 1u),
+                                          rut::test::checked_test_difference<size_t>(
+                                              sp2, rut::test::checked_test_sum<size_t>(sp1, 1u)));
             const std::string key = path_key(target);
             std::string reply;
             {
@@ -1774,7 +1800,7 @@ int g_docker_rm_confirm_window_ms = 5000;
 // failure, `*detail` (when given) receives the last CLI output and exit
 // status so the FAIL message says what docker actually reported.
 bool docker_rm_force(const std::string& name, std::string* detail = nullptr) {
-    g_docker_rm_invocations++;
+    rut::test::add_test_count(g_docker_rm_invocations);
     const int64_t deadline = deadline_after_ms(g_docker_rm_confirm_window_ms);
     for (;;) {
         std::string output;
@@ -1798,11 +1824,22 @@ bool docker_rm_force(const std::string& name, std::string* detail = nullptr) {
     }
 }
 
-// Renders a `waitpid` status for a FAIL message: "exited N" for a normal
-// exit, "killed by signal N" for one it did not ask for. Forward-declared
-// here (defined below, "RUT process management") so `EnvoyInstance::stop()`
-// can share it with `RutInstance::stop()` rather than duplicating it.
-std::string describe_wait_status(int status);
+pid_t wait_child_exit(pid_t pid, siginfo_t& status, int options) {
+    id_t child = 0;
+    if (pid <= 0 || safecpp::add_overflow(pid, 0, &child)) {
+        errno = EINVAL;
+        return -1;
+    }
+    status = {};
+    return waitid(P_PID, child, &status, WEXITED | options) == 0 ? status.si_pid : -1;
+}
+
+std::string describe_wait_status(const siginfo_t& status) {
+    if (status.si_code == CLD_EXITED) return "exited " + std::to_string(status.si_status);
+    if (status.si_code == CLD_KILLED || status.si_code == CLD_DUMPED)
+        return "killed by signal " + std::to_string(status.si_status);
+    return "unknown wait status";
+}
 
 struct EnvoyInstance {
     pid_t pid = -1;
@@ -1984,11 +2021,11 @@ struct EnvoyInstance {
             }
             return true;
         }
-        int status = 0;
+        siginfo_t status{};
         // Check before signaling/removing the container: if the child is
         // already a zombie here, it exited on its own, not because we asked
         // it to.
-        const pid_t precheck = waitpid(pid, &status, WNOHANG);
+        const pid_t precheck = wait_child_exit(pid, status, WNOHANG);
         if (precheck == pid) {
             exited_unexpectedly = true;
             unexpected_exit_description = describe_wait_status(status);
@@ -2070,11 +2107,10 @@ struct EnvoyInstance {
         // checks require every asserted case's exchange to have already
         // completed before stop() is ever called.
         siginfo_t zombie_info{};
-        if (waitid(P_PID, pid, &zombie_info, WEXITED | WNOHANG | WNOWAIT) == 0 &&
-            zombie_info.si_pid == pid) {
-            int reap_status = 0;
+        if (wait_child_exit(pid, zombie_info, WNOHANG | WNOWAIT) == pid) {
+            siginfo_t reap_status{};
             pid_t reap_waited;
-            while ((reap_waited = waitpid(pid, &reap_status, 0)) < 0 && errno == EINTR) {
+            while ((reap_waited = wait_child_exit(pid, reap_status, 0)) < 0 && errno == EINTR) {
             }
             exited_unexpectedly = true;
             // Sweep-14 review, "Reject capture when waitpid did not reap the
@@ -2089,7 +2125,7 @@ struct EnvoyInstance {
             // "exited 0" instead of admitting nothing was actually reaped.
             unexpected_exit_description = reap_waited == pid
                                               ? describe_wait_status(reap_status)
-                                              : "no child status could be reaped (waitpid "
+                                              : "no child status could be reaped (waitid "
                                                 "failed, e.g. ECHILD)";
             pid = -1;
             // Sweep-3 review, "Preserve cleanup state when docker rm
@@ -2134,15 +2170,11 @@ struct EnvoyInstance {
         // reaped": mirrors the identical fix in `RutInstance::stop()` (same
         // file) -- `status` was zero-initialized above and is otherwise
         // never written except by a successful reap, so the pre-existing
-        // ECHILD branch just below used to fall through to the `clean`
-        // check with `status` still zero, which WIFEXITED(0)/WEXITSTATUS(0)
-        // decode indistinguishably from a real exit-0 status. `reaped`
-        // tracks whether any waitpid() call in this function's teardown
-        // actually reaped one, so that phantom zero status can never be
-        // mistaken for evidence of anything.
+        // ECHILD branch just below has no child status. Require an
+        // actual reap before classifying the exit as clean.
         bool reaped = false;
         for (;;) {
-            const pid_t waited = waitpid(pid, &status, WNOHANG);
+            const pid_t waited = wait_child_exit(pid, status, WNOHANG);
             if (waited == pid) {
                 reaped = true;
                 break;
@@ -2164,7 +2196,7 @@ struct EnvoyInstance {
                 kill(pid, SIGKILL);
                 escalated = true;
                 pid_t reap_waited;
-                while ((reap_waited = waitpid(pid, &status, 0)) < 0 && errno == EINTR) {
+                while ((reap_waited = wait_child_exit(pid, status, 0)) < 0 && errno == EINTR) {
                 }
                 reaped = (reap_waited == pid);
                 break;
@@ -2198,16 +2230,17 @@ struct EnvoyInstance {
         // status reaped at all -- is unexpected, however it was (or was
         // not) reaped.
         const bool clean =
-            reaped && (escalated ? (WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL)
-                                 : (WIFEXITED(status) &&
-                                    (WEXITSTATUS(status) == 128 + SIGKILL ||
-                                     (term_sent && (WEXITSTATUS(status) == 0 ||
-                                                    WEXITSTATUS(status) == 128 + SIGTERM)))));
+            reaped &&
+            (escalated
+                 ? (status.si_code == CLD_KILLED && status.si_status == SIGKILL)
+                 : (status.si_code == CLD_EXITED &&
+                    (status.si_status == 128 + SIGKILL ||
+                     (term_sent && (status.si_status == 0 || status.si_status == 128 + SIGTERM)))));
         if (!clean) {
             exited_unexpectedly = true;
             unexpected_exit_description =
                 reaped ? describe_wait_status(status)
-                       : "no child status could be reaped (waitpid failed, e.g. ECHILD)";
+                       : "no child status could be reaped (waitid failed, e.g. ECHILD)";
             // Both failed: the removal above and the teardown reap. The
             // caller's abort-retry report uses this description, so docker's
             // error must survive alongside the child status.
@@ -2378,7 +2411,7 @@ int count_listeners_on_port(const std::string& tcp_table, uint16_t port, uid_t u
         }
         for (size_t i = 0; i < eligible_count; i++) {
             if (local_addr == eligible[i]) {
-                count++;
+                rut::test::add_test_count(count);
                 break;
             }
         }
@@ -2405,8 +2438,9 @@ int count_listeners_on_port(const std::string& tcp_table, uint16_t port, uid_t u
 // (below), while one checking a `rut` listener (a plain host process, not a
 // container) passes `getuid()`.
 int count_listeners_on_port(uint16_t port, uid_t uid) {
-    return count_listeners_on_port(read_file_contents("/proc/net/tcp"), port, uid) +
-           count_listeners_on_port(read_file_contents("/proc/net/tcp6"), port, uid);
+    return rut::test::checked_test_sum<int>(
+        count_listeners_on_port(read_file_contents("/proc/net/tcp"), port, uid),
+        count_listeners_on_port(read_file_contents("/proc/net/tcp6"), port, uid));
 }
 
 // The uid EnvoyInstance::launch() always runs the container as, regardless
@@ -2571,14 +2605,6 @@ bool wait_port_closed(uint16_t port, int timeout_ms) {
 
 // ── RUT process management (PR 6) ───────────────────────────────────────
 
-// Renders a `waitpid` status for a FAIL message: "exited N" for a normal
-// exit, "killed by signal N" for one it did not ask for.
-std::string describe_wait_status(int status) {
-    if (WIFEXITED(status)) return "exited " + std::to_string(WEXITSTATUS(status));
-    if (WIFSIGNALED(status)) return "killed by signal " + std::to_string(WTERMSIG(status));
-    return "unknown wait status";
-}
-
 // Launches the real `rut` binary (built by this repo, not a container) on
 // the listener/upstream ports baked into `rut_source_path` by
 // `rut-envoy-convert`. Mirrors `EnvoyInstance` above: fork/exec, redirect
@@ -2638,10 +2664,10 @@ struct RutInstance {
     // because of the SIGTERM/SIGKILL sent here (an intentional teardown).
     bool stop() {
         if (pid <= 0) return true;
-        int status = 0;
+        siginfo_t status{};
         // Check before signaling: if the child is already a zombie here, it
         // exited on its own, not because we asked it to.
-        const pid_t precheck = waitpid(pid, &status, WNOHANG);
+        const pid_t precheck = wait_child_exit(pid, status, WNOHANG);
         if (precheck == pid) {
             exited_unexpectedly = true;
             unexpected_exit_description = describe_wait_status(status);
@@ -2703,11 +2729,10 @@ struct RutInstance {
         // opposed to sometime during the run, has no in-flight evidence left
         // to corrupt.
         siginfo_t zombie_info{};
-        if (waitid(P_PID, pid, &zombie_info, WEXITED | WNOHANG | WNOWAIT) == 0 &&
-            zombie_info.si_pid == pid) {
-            int reap_status = 0;
+        if (wait_child_exit(pid, zombie_info, WNOHANG | WNOWAIT) == pid) {
+            siginfo_t reap_status{};
             pid_t reap_waited;
-            while ((reap_waited = waitpid(pid, &reap_status, 0)) < 0 && errno == EINTR) {
+            while ((reap_waited = wait_child_exit(pid, reap_status, 0)) < 0 && errno == EINTR) {
             }
             exited_unexpectedly = true;
             // Sweep-14 review, "Reject capture when waitpid did not reap the
@@ -2722,7 +2747,7 @@ struct RutInstance {
             // "exited 0" instead of admitting nothing was actually reaped.
             unexpected_exit_description = reap_waited == pid
                                               ? describe_wait_status(reap_status)
-                                              : "no child status could be reaped (waitpid "
+                                              : "no child status could be reaped (waitid "
                                                 "failed, e.g. ECHILD)";
             pid = -1;
             return false;
@@ -2740,7 +2765,7 @@ struct RutInstance {
         const int64_t deadline = deadline_after_ms(5000);
         bool escalated = false;
         // Sweep-13 review, "Reject teardown when no child status was
-        // reaped": tracks whether a waitpid() call in this loop actually
+        // reaped": tracks whether a waitid() call in this loop actually
         // reaped `status`, as opposed to merely exiting the loop. `status`
         // was zero-initialized above and is otherwise never written except
         // by a successful reap; without this, a `waited < 0` failure (most
@@ -2755,7 +2780,7 @@ struct RutInstance {
         // reported as a clean teardown.
         bool reaped = false;
         for (;;) {
-            const pid_t waited = waitpid(pid, &status, WNOHANG);
+            const pid_t waited = wait_child_exit(pid, status, WNOHANG);
             if (waited == pid) {
                 reaped = true;
                 break;
@@ -2769,7 +2794,7 @@ struct RutInstance {
                 kill(pid, SIGKILL);
                 escalated = true;
                 pid_t reap_waited;
-                while ((reap_waited = waitpid(pid, &status, 0)) < 0 && errno == EINTR) {
+                while ((reap_waited = wait_child_exit(pid, status, 0)) < 0 && errno == EINTR) {
                 }
                 reaped = (reap_waited == pid);
                 break;
@@ -2797,13 +2822,14 @@ struct RutInstance {
         // false), or no status reaped at all -- is unexpected, however it
         // was (or was not) reaped.
         const bool clean =
-            reaped && (escalated ? (WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL)
-                                 : (term_sent && WIFEXITED(status) && WEXITSTATUS(status) == 0));
+            reaped &&
+            (escalated ? (status.si_code == CLD_KILLED && status.si_status == SIGKILL)
+                       : (term_sent && status.si_code == CLD_EXITED && status.si_status == 0));
         if (!clean) {
             exited_unexpectedly = true;
             unexpected_exit_description =
                 reaped ? describe_wait_status(status)
-                       : "no child status could be reaped (waitpid failed, e.g. ECHILD)";
+                       : "no child status could be reaped (waitid failed, e.g. ECHILD)";
             return false;
         }
         return true;
@@ -2841,11 +2867,13 @@ bool converter_stderr_is_warnings_only(const std::string& text) {
     size_t pos = 0;
     while (pos < text.size()) {
         const size_t end = text.find('\n', pos);
-        const std::string line =
-            text.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
+        const std::string line = text.substr(
+            pos,
+            end == std::string::npos ? std::string::npos
+                                     : rut::test::checked_test_difference<size_t>(end, pos));
         if (!line.empty() && line.rfind("warning: ", 0) != 0) return false;
         if (end == std::string::npos) break;
-        pos = end + 1;
+        pos = rut::test::checked_test_sum<size_t>(end, 1u);
     }
     return true;
 }
@@ -2952,7 +2980,7 @@ void replace_all(std::string* text, const std::string& from, const std::string& 
     size_t pos = 0;
     while ((pos = text->find(from, pos)) != std::string::npos) {
         text->replace(pos, from.size(), to);
-        pos += to.size();
+        rut::test::add_test_count(pos, to.size());
     }
 }
 
@@ -2971,9 +2999,12 @@ bool write_file_mode(const std::string& path, const std::string& contents, mode_
     size_t offset = 0;
     bool wrote_ok = true;
     while (offset < contents.size()) {
-        const ssize_t n = write(fd, contents.data() + offset, contents.size() - offset);
+        const ssize_t n =
+            write(fd,
+                  contents.data() + offset,
+                  rut::test::checked_test_difference<size_t>(contents.size(), offset));
         if (n > 0) {
-            offset += static_cast<size_t>(n);
+            rut::test::add_test_count(offset, n);
             continue;
         }
         if (n < 0 && errno == EINTR) continue;
@@ -3403,10 +3434,12 @@ bool run_client_case(uint16_t listen_port, const CaseSpec& spec, CaseResult* res
         const size_t request_head_end = spec.client_bytes.find("\r\n\r\n");
         if (request_line_end != std::string::npos && request_head_end != std::string::npos &&
             request_head_end > request_line_end) {
-            find_header(spec.client_bytes.substr(request_line_end + 2,
-                                                 request_head_end - request_line_end - 2),
-                        "Connection",
-                        &request_connection);
+            const size_t start = rut::test::checked_test_sum<size_t>(request_line_end, 2u);
+            find_header(
+                spec.client_bytes.substr(
+                    start, rut::test::checked_test_difference<size_t>(request_head_end, start)),
+                "Connection",
+                &request_connection);
         }
         std::transform(request_connection.begin(),
                        request_connection.end(),
@@ -3778,7 +3811,6 @@ std::string validate_results(const std::vector<CaseResult>& results) {
 bool is_rfc1123_http_date(const std::string& value) {
     if (value.size() != 29) return false;
     const char* date = value.data();
-    const auto is_digit = [](char c) { return c >= '0' && c <= '9'; };
     const auto find_token_index =
         [](const char* v, const char* const* tokens, size_t count) -> int {
         for (size_t i = 0; i < count; i++)
@@ -3791,12 +3823,6 @@ bool is_rfc1123_http_date(const std::string& value) {
     static const char* const kWeekdays[] = {"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"};
     static const char* const kMonths[] = {
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-    const auto two_digits = [&](size_t offset) {
-        return is_digit(date[offset]) && is_digit(date[offset + 1])
-                   ? static_cast<unsigned>(date[offset] - '0') * 10u +
-                         static_cast<unsigned>(date[offset + 1] - '0')
-                   : 100u;
-    };
     const int weekday_index =
         find_token_index(date, kWeekdays, sizeof(kWeekdays) / sizeof(kWeekdays[0]));
     const int month_index =
@@ -3805,37 +3831,36 @@ bool is_rfc1123_http_date(const std::string& value) {
         month_index < 0 || date[11] != ' ' || date[16] != ' ' || date[19] != ':' ||
         date[22] != ':' || date[25] != ' ' || memcmp(date + 26, "GMT", 3) != 0)
         return false;
-    for (size_t i = 12; i < 16; i++)
-        if (!is_digit(date[i])) return false;
-    const unsigned day = two_digits(5);
-    const unsigned year = static_cast<unsigned>((date[12] - '0') * 1000 + (date[13] - '0') * 100 +
-                                                (date[14] - '0') * 10 + (date[15] - '0'));
-    const unsigned hour = two_digits(17);
-    const unsigned minute = two_digits(20);
-    const unsigned second = two_digits(23);
-    if (hour > 23 || minute > 59 || second > 59) return false;
+    const int day = fixture_decimal(date + 5, 2);
+    const int year = fixture_decimal(date + 12, 4);
+    const int hour = fixture_decimal(date + 17, 2);
+    const int minute = fixture_decimal(date + 20, 2);
+    const int second = fixture_decimal(date + 23, 2);
+    if (year < 0 || hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59)
+        return false;
 
     // Day-of-month must be valid for THIS month and year, not just <= 31.
-    static const unsigned kDaysInMonth[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    static const int kDaysInMonth[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
     const bool leap_year = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
-    const unsigned days_in_month =
-        (month_index == 1 && leap_year) ? 29u : kDaysInMonth[static_cast<size_t>(month_index)];
+    const int days_in_month = (month_index == 1 && leap_year) ? 29 : kDaysInMonth[month_index];
     if (day < 1 || day > days_in_month) return false;
 
     // Sakamoto's algorithm: the weekday for a Gregorian calendar date, as
     // 0 = Sunday .. 6 = Saturday.
     static const int kSakamotoMonthTable[] = {0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4};
-    int adjusted_year = static_cast<int>(year);
-    const int month_1based = month_index + 1;
-    if (month_1based < 3) adjusted_year -= 1;
-    const int sakamoto_weekday =
-        (adjusted_year + adjusted_year / 4 - adjusted_year / 100 + adjusted_year / 400 +
-         kSakamotoMonthTable[month_index] + static_cast<int>(day)) %
-        7;
+    const int adjusted_year =
+        rut::test::checked_test_difference<int>(year, month_index < 2 ? 1 : 0);
+    int weekday = adjusted_year;
+    rut::test::add_test_count(weekday, adjusted_year / 4);
+    rut::test::subtract_test_count(weekday, adjusted_year / 100);
+    rut::test::add_test_count(weekday, adjusted_year / 400);
+    rut::test::add_test_count(weekday, kSakamotoMonthTable[month_index]);
+    rut::test::add_test_count(weekday, day);
+    const int sakamoto_weekday = weekday % 7;
     // Translate Sakamoto's 0=Sunday..6=Saturday into kWeekdays' 0=Mon..6=Sun
     // indexing: Sunday (0) maps to kWeekdays' last slot (6), Monday (1) to
     // kWeekdays' first slot (0), and so on.
-    const int computed_weekday_index = (sakamoto_weekday + 6) % 7;
+    const int computed_weekday_index = rut::test::checked_test_sum<int>(sakamoto_weekday, 6) % 7;
     if (computed_weekday_index != weekday_index) return false;
 
     return true;
@@ -3874,23 +3899,20 @@ bool rfc1123_http_date_is_current(const std::string& value, time_t now, int tole
         }
     }
     if (month_index < 0) return false;
-    const auto two_digits = [&](size_t offset) {
-        return static_cast<unsigned>(date[offset] - '0') * 10u +
-               static_cast<unsigned>(date[offset + 1] - '0');
-    };
     struct tm parsed{};
-    parsed.tm_mday = static_cast<int>(two_digits(5));
+    parsed.tm_mday = fixture_decimal(date + 5, 2);
     parsed.tm_mon = month_index;
-    parsed.tm_year = static_cast<int>((date[12] - '0') * 1000 + (date[13] - '0') * 100 +
-                                      (date[14] - '0') * 10 + (date[15] - '0')) -
-                     1900;
-    parsed.tm_hour = static_cast<int>(two_digits(17));
-    parsed.tm_min = static_cast<int>(two_digits(20));
-    parsed.tm_sec = static_cast<int>(two_digits(23));
+    parsed.tm_year = rut::test::checked_test_difference<int>(fixture_decimal(date + 12, 4), 1900);
+    parsed.tm_hour = fixture_decimal(date + 17, 2);
+    parsed.tm_min = fixture_decimal(date + 20, 2);
+    parsed.tm_sec = fixture_decimal(date + 23, 2);
     const time_t parsed_time = timegm(&parsed);
     if (parsed_time == static_cast<time_t>(-1)) return false;
-    const long long diff = static_cast<long long>(parsed_time) - static_cast<long long>(now);
-    return diff >= -tolerance_seconds && diff <= tolerance_seconds;
+    int64_t difference = 0;
+    int64_t lower = 0;
+    return !safecpp::sub_overflow(parsed_time, now, &difference) &&
+           !safecpp::sub_overflow(0, tolerance_seconds, &lower) && difference >= lower &&
+           difference <= tolerance_seconds;
 }
 
 // Formats `t` (interpreted as UTC/GMT) in the exact 29-byte RFC 1123 shape
@@ -3912,7 +3934,7 @@ std::string format_rfc1123_http_date(time_t t) {
                   kWeekdays[tm_buf.tm_wday],
                   tm_buf.tm_mday,
                   kMonths[tm_buf.tm_mon],
-                  tm_buf.tm_year + 1900,
+                  rut::test::checked_test_sum<int>(tm_buf.tm_year, 1900),
                   tm_buf.tm_hour,
                   tm_buf.tm_min,
                   tm_buf.tm_sec);
@@ -3964,8 +3986,8 @@ std::string normalize_date_for_compare(const std::string& raw,
             lines.push_back(head.substr(start));
             break;
         }
-        lines.push_back(head.substr(start, nl - start));
-        start = nl + 2;
+        lines.push_back(head.substr(start, rut::test::checked_test_difference<size_t>(nl, start)));
+        start = rut::test::checked_test_sum<size_t>(nl, 2u);
     }
     for (auto& line : lines) {
         const size_t colon = line.find(':');
@@ -3979,7 +4001,12 @@ std::string normalize_date_for_compare(const std::string& raw,
         std::string value = line.substr(colon + 1);
         const size_t a = value.find_first_not_of(" \t");
         const size_t b = value.find_last_not_of(" \t");
-        const std::string trimmed = a == std::string::npos ? "" : value.substr(a, b - a + 1);
+        const std::string trimmed =
+            a == std::string::npos
+                ? ""
+                : value.substr(a,
+                               rut::test::checked_test_sum<size_t>(
+                                   rut::test::checked_test_difference<size_t>(b, a), 1u));
         // Sweep-6 review, "Reject an empty synthesized Date value":
         // `preserved_date` is empty for every case except
         // `get_upstream_date_server` (see this function's comment), so an
@@ -4018,7 +4045,9 @@ std::string normalize_date_for_compare(const std::string& raw,
         // never hides a real formatting difference elsewhere on the line.
         {
             const std::string prefix = a == std::string::npos ? value : value.substr(0, a);
-            const std::string suffix = a == std::string::npos ? "" : value.substr(b + 1);
+            const std::string suffix =
+                a == std::string::npos ? ""
+                                       : value.substr(rut::test::checked_test_sum<size_t>(b, 1u));
             std::string new_line = line.substr(0, colon + 1);
             new_line += prefix;
             new_line += "<normalized-date>";
@@ -4287,7 +4316,8 @@ int count_header(const std::string& raw, const std::string& name) {
     while (start < headers.size()) {
         size_t line_end = headers.find("\r\n", start);
         if (line_end == std::string::npos) line_end = headers.size();
-        const std::string line = headers.substr(start, line_end - start);
+        const std::string line =
+            headers.substr(start, rut::test::checked_test_difference<size_t>(line_end, start));
         const size_t colon = line.find(':');
         if (colon != std::string::npos) {
             std::string key = line.substr(0, colon);
@@ -4296,10 +4326,10 @@ int count_header(const std::string& raw, const std::string& name) {
                     return std::tolower(static_cast<unsigned char>(a)) ==
                            std::tolower(static_cast<unsigned char>(b));
                 }))
-                count++;
+                rut::test::add_test_count(count);
         }
         if (line_end == headers.size()) break;
-        start = line_end + 2;
+        start = rut::test::checked_test_sum<size_t>(line_end, 2u);
     }
     return count;
 }
@@ -4370,8 +4400,10 @@ bool assert_connect_failure(const std::vector<CaseResult>& results) {
 int container_name_suffix_counter = 0;
 
 std::string make_container_name(const char* label) {
+    const int suffix = container_name_suffix_counter;
+    rut::test::add_test_count(container_name_suffix_counter);
     return std::string("rut-envoy-oracle-") + std::to_string(getpid()) + "-" + label + "-" +
-           std::to_string(container_name_suffix_counter++);
+           std::to_string(suffix);
 }
 
 // Case-insensitive scan of an Envoy log for a bind-collision message (Envoy
@@ -6249,7 +6281,7 @@ bool self_test_wait_idle_redrains_after_active_handler() {
     int delayed_fd = -1;
     upstream.set_test_before_active_handler_wait_hook(
         [port, persistent_fd, &hook_calls, &delayed_fd] {
-            hook_calls++;
+            rut::test::add_test_count(hook_calls);
             if (hook_calls != 1) return;  // only the first time step 4 is entered
             delayed_fd = connect_with_timeout(port, kClientTimeoutMs);
             if (delayed_fd >= 0) {
@@ -6365,7 +6397,7 @@ bool self_test_wait_idle_fails_on_relentless_arrivals() {
     constexpr int kInjectionSleepMs = 5;
     int hook_calls = 0;
     upstream.set_test_before_quiet_window_poll_hook([port, &hook_calls] {
-        hook_calls++;
+        rut::test::add_test_count(hook_calls);
         struct timespec delay{0, static_cast<long>(kInjectionSleepMs) * 1'000'000};
         nanosleep(&delay, nullptr);
         const int fd = connect_with_timeout(port, kClientTimeoutMs);
@@ -7424,9 +7456,10 @@ bool self_test_argv_builder() {
     bool ok = true;
     const std::vector<std::string> input = {"printf", "one", "two"};
     const std::vector<char*> argv = build_argv(input);
-    if (argv.size() != input.size() + 1) {
-        std::cerr << "FAIL [self-test argv builder]: expected " << (input.size() + 1)
-                  << " entries, got " << argv.size() << "\n";
+    if (argv.size() != rut::test::checked_test_sum<size_t>(input.size(), 1u)) {
+        std::cerr << "FAIL [self-test argv builder]: expected "
+                  << (rut::test::checked_test_sum<size_t>(input.size(), 1u)) << " entries, got "
+                  << argv.size() << "\n";
         ok = false;
     } else {
         if (argv.back() != nullptr) {
@@ -7501,8 +7534,8 @@ bool self_test_allocate_distinct_ports_exhaustion() {
         uint16_t out1 = 0, out2 = 0;
         uint16_t next = 100;
         const bool result = allocate_distinct_ports_with({&out1, &out2}, [&next](uint16_t* port) {
-            *port = next++;
-            return true;
+            *port = next;
+            return safecpp::try_add_to(&next, 1u);
         });
         if (!result || out1 != 100 || out2 != 101) {
             std::cerr << "FAIL [self-test allocate distinct ports exhaustion]: expected success "
@@ -8153,10 +8186,10 @@ bool self_test_envoy_instance_cleans_up_after_readiness_reaps_docker() {
     const int after = g_docker_rm_invocations;
 
     bool ok = true;
-    if (after != before + 1) {
+    if (after != rut::test::checked_test_sum<int>(before, 1)) {
         std::cerr << "FAIL [self-test envoy instance cleans up reaped docker]: expected exactly "
                      "one docker rm -f invocation, got "
-                  << (after - before) << "\n";
+                  << rut::test::checked_test_difference<int>(after, before) << "\n";
         ok = false;
     }
     if (envoy.launched) {
@@ -8250,10 +8283,10 @@ bool self_test_docker_rm_failure_preserves_launched() {
         const bool stopped = envoy.stop();
         const int after = g_docker_rm_invocations;
 
-        if (after != before + 1) {
+        if (after != rut::test::checked_test_sum<int>(before, 1)) {
             std::cerr << "FAIL [self-test docker rm outcomes]: case \"" << c.label
-                      << "\" expected exactly one docker rm -f invocation, got " << (after - before)
-                      << "\n";
+                      << "\" expected exactly one docker rm -f invocation, got "
+                      << rut::test::checked_test_difference<int>(after, before) << "\n";
             ok = false;
         }
         if (envoy.launched != !c.expect_launched_cleared) {
@@ -8326,10 +8359,10 @@ bool self_test_docker_rm_rides_out_autoremove_race() {
     const bool stopped = envoy.stop();
     const int after = g_docker_rm_invocations;
 
-    if (after != before + 1) {
+    if (after != rut::test::checked_test_sum<int>(before, 1)) {
         std::cerr << "FAIL [self-test docker rm autoremove race]: expected exactly one "
                      "docker_rm_force invocation, got "
-                  << (after - before) << "\n";
+                  << rut::test::checked_test_difference<int>(after, before) << "\n";
         ok = false;
     }
     std::ifstream calls_in(calls_path);
@@ -10046,11 +10079,12 @@ bool make_orphan_sentinel(pid_t* sentinel_pid) {
         if (grand > 0) {
             ssize_t written = 0;
             while (written < static_cast<ssize_t>(sizeof(grand))) {
-                const ssize_t n = write(fds[1],
-                                        reinterpret_cast<const char*>(&grand) + written,
-                                        sizeof(grand) - written);
+                const ssize_t n =
+                    write(fds[1],
+                          reinterpret_cast<const char*>(&grand) + written,
+                          rut::test::checked_test_difference<size_t>(sizeof(grand), written));
                 if (n <= 0) break;
-                written += n;
+                rut::test::add_test_count(written, n);
             }
         }
         close(fds[1]);
@@ -10061,9 +10095,11 @@ bool make_orphan_sentinel(pid_t* sentinel_pid) {
     ssize_t total_read = 0;
     while (total_read < static_cast<ssize_t>(sizeof(grand))) {
         const ssize_t n =
-            read(fds[0], reinterpret_cast<char*>(&grand) + total_read, sizeof(grand) - total_read);
+            read(fds[0],
+                 reinterpret_cast<char*>(&grand) + total_read,
+                 rut::test::checked_test_difference<size_t>(sizeof(grand), total_read));
         if (n <= 0) break;
-        total_read += n;
+        rut::test::add_test_count(total_read, n);
     }
     close(fds[0]);
     int status = 0;
@@ -12239,7 +12275,8 @@ bool self_test_malformed_date_rejected() {
     // well-formed RFC 1123 date (is_rfc1123_http_date() alone still accepts
     // it, exercised directly below), just not one anywhere near "now".
     const time_t self_test_now = time(nullptr);
-    const std::string valid = format_rfc1123_http_date(self_test_now + 60);
+    const std::string valid =
+        format_rfc1123_http_date(rut::test::checked_test_sum<time_t>(self_test_now, 60));
     if (!is_rfc1123_http_date(valid)) {
         std::cerr << "FAIL [self-test malformed date]: a valid RFC 1123 date was rejected\n";
         ok = false;
@@ -12322,8 +12359,10 @@ bool self_test_malformed_date_rejected() {
     }
     // Two well-formed, different (but both current) synthesized dates: the
     // placeholder still hides the unavoidable timestamp difference.
-    if (!compare_pair_case(
-            make_pair("trace", valid, format_rfc1123_http_date(self_test_now + 120)))) {
+    if (!compare_pair_case(make_pair(
+            "trace",
+            valid,
+            format_rfc1123_http_date(rut::test::checked_test_sum<time_t>(self_test_now, 120))))) {
         std::cerr << "FAIL [self-test malformed date]: compare_pair_case rejected two valid, "
                      "differing synthesized Date values\n";
         ok = false;
@@ -12519,7 +12558,8 @@ bool self_test_preserved_upstream_date_enforced() {
     // live, current, well-formed values -- different from each other, but
     // each individually valid, exactly what previously normalized to the
     // same placeholder and reported a false MATCH.
-    if (compare_pair_case(make_pair(live_now, format_rfc1123_http_date(now + 60)))) {
+    if (compare_pair_case(make_pair(
+            live_now, format_rfc1123_http_date(rut::test::checked_test_sum<time_t>(now, 60))))) {
         std::cerr << "FAIL [self-test preserved upstream date]: compare_pair_case matched two "
                      "sides that both incorrectly replaced the preserved upstream Date with "
                      "fresh synthesized values\n";
@@ -13101,8 +13141,11 @@ int run_route_boundaries(const std::string& rut_binary,
         R"({"match":{"path":"/apix"},"route":{"cluster":"api","timeout":"0s"}},)" +
         old_route;
     replace_all(&bootstrap, old_route, routes);
+    constexpr char clusters[] = "\"clusters\": [";
+    const size_t cluster_offset = bootstrap.find(clusters);
+    if (cluster_offset == std::string::npos) return 1;
     const size_t cluster_start =
-        bootstrap.find("\"clusters\": [") + std::string("\"clusters\": [").size();
+        rut::test::checked_test_sum<size_t>(cluster_offset, sizeof(clusters) - 1);
     const std::string api_cluster =
         R"({"name":"api","type":"STATIC","connect_timeout":"5s","load_assignment":{"cluster_name":"api","endpoints":[{"lb_endpoints":[{"endpoint":{"address":{"socket_address":{"address":"127.0.0.1","port_value":)" +
         std::to_string(upstream_ports[1]) + R"(}}}}]}]}},)";
@@ -13168,10 +13211,10 @@ int run_route_boundaries(const std::string& rut_binary,
         for (size_t i = 0; i < results.size(); ++i) {
             const auto& result = results[i];
             const size_t end = result.downstream_bytes.find("\r\n\r\n");
-            bool matched =
-                result.exchange_complete && end != std::string::npos &&
-                result.downstream_bytes.rfind("HTTP/1.1 200 ", 0) == 0 &&
-                result.downstream_bytes.substr(end + 4) == std::to_string(paths[i].second);
+            bool matched = result.exchange_complete && end != std::string::npos &&
+                           result.downstream_bytes.rfind("HTTP/1.1 200 ", 0) == 0 &&
+                           result.downstream_bytes.substr(rut::test::checked_test_sum<size_t>(
+                               end, 4u)) == std::to_string(paths[i].second);
             if (pair && side == 1) {
                 bool envoy_date_valid = true, rut_date_valid = true;
                 matched &= normalize_date_for_compare(
@@ -13187,7 +13230,8 @@ int run_route_boundaries(const std::string& rut_binary,
             const auto requests = upstreams[endpoint].all_requests();
             std::map<std::string, size_t> expected;
             for (size_t i = 0; i < cases.size(); ++i)
-                if (paths[i].second == endpoint) ++expected[cases[i].upstream_path];
+                if (paths[i].second == endpoint)
+                    rut::test::add_test_count(expected[cases[i].upstream_path]);
             ok &= requests.size() == expected.size();
             for (const auto& entry : expected) {
                 auto found = requests.find(entry.first);
