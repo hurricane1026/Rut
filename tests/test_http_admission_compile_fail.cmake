@@ -50,6 +50,16 @@ void valid_h2_paths(const hpack::Header* headers, i64 nheaders, ParsedRequest* r
     admit_http2_request_for_dispatch(permit.transfer());
 }
 
+i64 valid_resp_paths(const u8* buf, i64 len, HttpResponseParser* parser, ParsedResponse* resp, bool abort_early) {
+    auto permit = HttpResponseAdmissionLedger::try_admit(buf, len, parser, resp);
+    if (!permit) return 0;
+    if (abort_early) {
+        permit.dismiss();
+        return -1;
+    }
+    return admit_http1_response_for_dispatch(permit.transfer());
+}
+
 #if defined(BAD_FORGE_H1_PERMIT)
 i64 bad_case() {
     Http1AdmissionPermit forged{16, true};
@@ -126,6 +136,43 @@ void bad_case() {
     Http2AdmissionPermit empty{};
     admit_http2_request_for_dispatch(empty.transfer());
 }
+#elif defined(BAD_FORGE_RESP_PERMIT)
+i64 bad_case() {
+    HttpResponseAdmissionPermit forged{16, true};
+    return admit_http1_response_for_dispatch(forged.transfer());
+}
+#elif defined(BAD_COPY_RESP_PERMIT)
+void bad_case(const u8* buf, i64 len, HttpResponseParser* parser, ParsedResponse* resp) {
+    auto permit = HttpResponseAdmissionLedger::try_admit(buf, len, parser, resp);
+    if (!permit) return;
+    auto copy = permit;
+    permit.dismiss();
+    copy.dismiss();
+}
+#elif defined(BAD_UNCHECKED_RESP_PERMIT)
+i64 bad_case(const u8* buf, i64 len, HttpResponseParser* parser, ParsedResponse* resp) {
+    auto permit = HttpResponseAdmissionLedger::try_admit(buf, len, parser, resp);
+    return admit_http1_response_for_dispatch(permit.transfer());
+}
+#elif defined(BAD_LEAK_RESP_PERMIT_BRANCH)
+i64 bad_case(const u8* buf, i64 len, HttpResponseParser* parser, ParsedResponse* resp, bool branch) {
+    auto permit = HttpResponseAdmissionLedger::try_admit(buf, len, parser, resp);
+    if (!permit) return 0;
+    if (branch) return 0;
+    return admit_http1_response_for_dispatch(permit.transfer());
+}
+#elif defined(BAD_DOUBLE_CONSUME_RESP_PERMIT)
+i64 bad_case(const u8* buf, i64 len, HttpResponseParser* parser, ParsedResponse* resp, bool branch) {
+    auto permit = HttpResponseAdmissionLedger::try_admit(buf, len, parser, resp);
+    if (!permit) return 0;
+    if (branch) (void)admit_http1_response_for_dispatch(permit.transfer());
+    return admit_http1_response_for_dispatch(permit.transfer());
+}
+#elif defined(BAD_DEFAULT_RESP_PERMIT_INTO_SINK)
+i64 bad_case() {
+    HttpResponseAdmissionPermit empty{};
+    return admit_http1_response_for_dispatch(empty.transfer());
+}
 #endif
 ]=])
 
@@ -166,6 +213,12 @@ set(negative_cases
     BAD_LEAK_H2_PERMIT_BRANCH
     BAD_DOUBLE_CONSUME_H2_PERMIT
     BAD_DEFAULT_H2_PERMIT_INTO_SINK
+    BAD_FORGE_RESP_PERMIT
+    BAD_COPY_RESP_PERMIT
+    BAD_UNCHECKED_RESP_PERMIT
+    BAD_LEAK_RESP_PERMIT_BRANCH
+    BAD_DOUBLE_CONSUME_RESP_PERMIT
+    BAD_DEFAULT_RESP_PERMIT_INTO_SINK
 )
 
 foreach(case_macro IN LISTS negative_cases)
@@ -179,15 +232,15 @@ foreach(case_macro IN LISTS negative_cases)
         message(FATAL_ERROR
             "Expected compile failure for ${case_macro}, but compilation succeeded!")
     endif()
-    if(case_macro MATCHES "^BAD_FORGE_H[12]_PERMIT$")
+    if(case_macro MATCHES "^BAD_FORGE_(H[12]|RESP)_PERMIT$")
         if(NOT case_err MATCHES "private constructor")
             message(FATAL_ERROR "Expected private constructor diagnostic for ${case_macro}: ${case_err}")
         endif()
-    elseif(case_macro MATCHES "^BAD_COPY_H[12]_PERMIT$")
+    elseif(case_macro MATCHES "^BAD_COPY_(H[12]|RESP)_PERMIT$")
         if(NOT case_err MATCHES "deleted constructor")
             message(FATAL_ERROR "Expected deleted copy constructor diagnostic for ${case_macro}: ${case_err}")
         endif()
-    elseif(case_macro MATCHES "^BAD_(UNCHECKED|LEAK|DOUBLE_CONSUME|DEFAULT)_H[12]_PERMIT")
+    elseif(case_macro MATCHES "^BAD_(UNCHECKED|LEAK|DOUBLE_CONSUME|DEFAULT)_(H[12]|RESP)_PERMIT")
         if(NOT case_err MATCHES "-Wconsumed")
             message(FATAL_ERROR "Expected -Wconsumed diagnostic for ${case_macro}: ${case_err}")
         endif()
