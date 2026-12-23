@@ -420,7 +420,14 @@ template <typename Size>
                                       const hpack::Header* hs,
                                       i64 n,
                                       bool end_stream) {
-    auto permit = OutboundH2HeaderLedger::try_admit_headers(hs, n);
+    const auto frame_hdr = range_constant<kFrameHeaderSize>();
+    if (out_cap < frame_hdr.value()) return 0;
+    range_int<0, kI64ExclusiveEnd> cap;
+    if (!cap.try_set(out_cap)) return 0;
+    const auto avail = (cap - frame_hdr).max(range_constant<0>());
+    const auto max_payload = avail.min(range_constant<kMaxAllowedFrameSize>());
+    auto permit = OutboundH2HeaderLedger::try_admit_headers(
+        hs, n, /*allow_request_te_trailers=*/true, max_payload.value());
     if (!permit) return 0;
     return http2_write_headers_admitted(
         out, out_cap, stream_id, hs, n, end_stream, permit.transfer());

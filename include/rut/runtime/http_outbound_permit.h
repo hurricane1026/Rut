@@ -7,6 +7,7 @@
 #include "rut/common/trap.h"
 #include "rut/common/types.h"
 #include "rut/runtime/hpack.h"
+#include "rut/runtime/http2_frame.h"
 #include "rut/runtime/http_parser.h"
 
 namespace rut {
@@ -523,18 +524,38 @@ public:
     }
 };
 
+using H2HeaderBound = range_int<0, range_constant<kMaxAllowedFrameSize>().value() + 1>;
+static constexpr i64 kMaxH2ResponseHeaderBlockBytes = 8192;
+
+[[nodiscard]] inline bool http_outbound_h2_field_len_ok(i64 nlen,
+                                                        i64 vlen,
+                                                        H2HeaderBound max_bytes) {
+    if (nlen <= 0 || vlen < 0) return false;
+    H2HeaderBound nsize;
+    H2HeaderBound vsize;
+    H2HeaderBound total;
+    return nsize.try_set(nlen) && vsize.try_set(vlen) &&
+           total.try_set_at_most(nsize + vsize, max_bytes);
+}
+
 struct OutboundH2HeaderLedger {
     // Admit outbound HTTP/2 response headers for `http2_write_response_impl`.
     // Enforces RFC 9113 §8.2.1 (valid field names, strict values with no leading/trailing OWS,
     // no pseudo-headers in caller list, no uppercase names > 256 bytes), §8.2.2 (no connection-
     // specific/hop-by-hop headers), and RFC 9110 §8.6 (no 101, no body or content-length on
     // 1xx/204, no body on 205/304, no duplicate content-length).
-    [[nodiscard]] static OutboundH2HeaderPermit try_admit_response(u16 status,
-                                                                   const hpack::Header* hdrs,
-                                                                   i64 nhdrs,
-                                                                   i64 body_len,
-                                                                   bool headers_only,
-                                                                   i64 advertised_length = -1) {
+    // Rejects oversized name/value lengths against `max_block_bytes` before dereferencing field
+    // pointers.
+    [[nodiscard]] static OutboundH2HeaderPermit try_admit_response(
+        u16 status,
+        const hpack::Header* hdrs,
+        i64 nhdrs,
+        i64 body_len,
+        bool headers_only,
+        i64 advertised_length = -1,
+        i64 max_block_bytes = kMaxH2ResponseHeaderBlockBytes) {
+        H2HeaderBound max_bytes;
+        if (!max_bytes.try_set(max_block_bytes)) return OutboundH2HeaderPermit{};
         if (status < 100 || status > 599 || status == 101) return OutboundH2HeaderPermit{};
         if (nhdrs < 0 || body_len < 0) return OutboundH2HeaderPermit{};
         if (nhdrs > 0 && !hdrs) return OutboundH2HeaderPermit{};
@@ -554,6 +575,10 @@ struct OutboundH2HeaderLedger {
             const i64 nlen = field.name.len.value();
             const char* vptr = field.value.ptr;
             const i64 vlen = field.value.len.value();
+            // Reject oversized lengths before dereferencing name/value pointers.
+            if (!http_outbound_h2_field_len_ok(nlen, vlen, max_bytes)) {
+                return OutboundH2HeaderPermit{};
+            }
             // Reject empty names, pseudo-headers (':'), and non-tchar bytes.
             if (!http_outbound_header_name_ok(nptr, nlen)) return OutboundH2HeaderPermit{};
             // Names > 256 bytes are not lowercased by http2_write_response_impl; reject uppercase.
@@ -589,8 +614,15 @@ struct OutboundH2HeaderLedger {
     //   - All field values satisfy strict RFC 9113 `http_outbound_h2_value_ok`.
     //   - No connection-specific / hop-by-hop headers (`te: trailers` allowed only on requests).
     //   - No `content-length` on 1xx/204 responses or trailers (blocks with zero pseudo-headers).
+    // Rejects oversized name/value lengths against `max_payload_bytes` before dereferencing field
+    // pointers.
     [[nodiscard]] static OutboundH2HeaderPermit try_admit_headers(
-        const hpack::Header* hs, i64 n, bool allow_request_te_trailers = true) {
+        const hpack::Header* hs,
+        i64 n,
+        bool allow_request_te_trailers = true,
+        i64 max_payload_bytes = range_constant<kMaxAllowedFrameSize>().value()) {
+        H2HeaderBound max_bytes;
+        if (!max_bytes.try_set(max_payload_bytes)) return OutboundH2HeaderPermit{};
         if (n < 0 || (n > 0 && !hs)) return OutboundH2HeaderPermit{};
 
         bool saw_regular = false;
@@ -609,7 +641,10 @@ struct OutboundH2HeaderLedger {
             const i64 nlen = field.name.len.value();
             const char* vptr = field.value.ptr;
             const i64 vlen = field.value.len.value();
-            if (nlen <= 0 || !nptr) return OutboundH2HeaderPermit{};
+            if (!http_outbound_h2_field_len_ok(nlen, vlen, max_bytes)) {
+                return OutboundH2HeaderPermit{};
+            }
+            if (!nptr) return OutboundH2HeaderPermit{};
             if (!http_outbound_h2_value_ok(vptr, vlen)) return OutboundH2HeaderPermit{};
 
             if (nptr[0] == ':') {

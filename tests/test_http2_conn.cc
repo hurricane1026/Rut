@@ -12,6 +12,7 @@
 #include "rut/runtime/callbacks_h2.h"
 #include "rut/runtime/http2_conn.h"
 #include "rut/runtime/http2_frame.h"
+#include "rut/runtime/http_outbound_permit.h"
 #include "rut/runtime/timer_wheel.h"
 #include "test.h"
 #ifdef __linux__
@@ -2993,7 +2994,36 @@ TEST(http2_conn, header_writers_check_wide_bounds_before_encoding) {
 
     const char byte = 'x';
     const hpack::Header huge[] = {{{&byte, UINT32_MAX}, {&byte, 1}}};
+    const hpack::Header huge_val[] = {{{&byte, 1}, {&byte, UINT32_MAX}}};
+    const hpack::Header over_frame_name[] = {
+        {{&byte, range_constant<kMaxAllowedFrameSize>().value() + 1}, {&byte, 1}}};
+    const hpack::Header over_frame_val[] = {
+        {{&byte, 1}, {&byte, range_constant<kMaxAllowedFrameSize>().value() + 1}}};
+    const hpack::Header over_resp_block[] = {{{&byte, 1}, {&byte, kMaxH2ResponseHeaderBlockBytes}}};
     CHECK_EQ(http2_write_headers(probe, sizeof(probe), 1, huge, 1, true), 0u);
+    CHECK_EQ(http2_write_headers(probe, sizeof(probe), 1, huge_val, 1, true), 0u);
+
+    auto reject_headers = [&](const hpack::Header* hs) {
+        auto permit = OutboundH2HeaderLedger::try_admit_headers(hs, 1);
+        if (permit) {
+            CHECK(false);
+            permit.dismiss();
+        }
+    };
+    auto reject_response = [&](const hpack::Header* hs) {
+        auto permit = OutboundH2HeaderLedger::try_admit_response(200, hs, 1, 0, false);
+        if (permit) {
+            CHECK(false);
+            permit.dismiss();
+        }
+    };
+    reject_headers(huge);
+    reject_headers(huge_val);
+    reject_headers(over_frame_name);
+    reject_headers(over_frame_val);
+    reject_response(huge);
+    reject_response(huge_val);
+    reject_response(over_resp_block);
 
     hpack::Encoder enc;
     enc.init(4096);
