@@ -72,6 +72,7 @@ struct Http2Stream {
     i32 send_window;  // how much DATA we may send to the peer on this stream
     i32 recv_window;  // how much DATA the peer may send us on this stream
     bool got_headers;
+    u8 interim_headers_count;
     bool websocket;  // validated RFC 8441 request; DATA is a duplex tunnel
     // 1-based index into RouteConfig::routes (0 = none).
     i64 websocket_route_ref;
@@ -116,6 +117,7 @@ struct RUT_POOLED_OBJECT Http2Conn {
     static constexpr i64 kMaxInboundControlFrames = 128;
     static constexpr i64 kInboundControlRefillPerSec = 4;
     static constexpr i64 kMaxNonProductiveFrames = 128;
+    static constexpr i64 kMaxInterimResponses = 16;
 
     // Delivered when a stream's header block completes (END_HEADERS). `headers`
     // points into engine scratch valid only for the call.

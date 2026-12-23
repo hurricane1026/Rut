@@ -94664,3 +94664,375 @@ TEST(backend_health, classified_zero_threshold_keeps_success_streak_and_other_co
     CHECK_EQ(health->active_successes, 0);
     CHECK(health->active_down);
 }
+
+TEST(outbound_framing_security, iterative_1xx_flood_capped_without_stack_overflow) {
+    // 1. H1->H1 on_upstream_response: 16x 100 Continue + 200 OK succeeds.
+    {
+        SmallLoop loop;
+        loop.setup();
+        auto* conn = loop.alloc_conn();
+        REQUIRE(conn != nullptr);
+        conn->fd = 10;
+        conn->upstream_fd = 11;
+        conn->state = ConnState::Proxying;
+        conn->keep_alive = true;
+        conn->req_keep_alive = true;
+        REQUIRE(loop.alloc_upstream_buf(*conn));
+        static constexpr char kInterim[] = "HTTP/1.1 100 Continue\r\n\r\n";
+        static constexpr char kFinal[] = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+        constexpr auto kSixteen = checked_index_range<Connection::kMaxInterimResponses>::constant<
+            Connection::kMaxInterimResponses>();
+        for ([[maybe_unused]] const auto i : kSixteen) {
+            REQUIRE_EQ(conn->upstream_recv_buf.write(reinterpret_cast<const u8*>(kInterim),
+                                                     sizeof(kInterim) - 1),
+                       sizeof(kInterim) - 1);
+        }
+        REQUIRE_EQ(
+            conn->upstream_recv_buf.write(reinterpret_cast<const u8*>(kFinal), sizeof(kFinal) - 1),
+            sizeof(kFinal) - 1);
+        const auto len = range_int{conn->upstream_recv_buf.len()};
+        decltype(IoEvent::result) ev_len = 0;
+        REQUIRE(len.to(&ev_len));
+        on_upstream_response<SmallLoop>(
+            &loop, *conn, make_ev(conn->id, IoEventType::UpstreamRecv, ev_len));
+        CHECK_EQ(conn->resp_status, 200u);
+        CHECK_EQ(conn->interim_resp_count, Connection::kMaxInterimResponses);
+        CHECK_GE(conn->fd, 0);
+        loop.close_conn(*conn);
+    }
+
+    // 2. H1->H1 on_upstream_response: 17x 100 Continue + 200 OK fails closed.
+    {
+        SmallLoop loop;
+        loop.setup();
+        auto* conn = loop.alloc_conn();
+        REQUIRE(conn != nullptr);
+        conn->fd = 10;
+        conn->upstream_fd = 11;
+        conn->state = ConnState::Proxying;
+        REQUIRE(loop.alloc_upstream_buf(*conn));
+        static constexpr char kInterim[] = "HTTP/1.1 100 Continue\r\n\r\n";
+        static constexpr char kFinal[] = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+        constexpr auto kSeventeen =
+            checked_index_range<Connection::kMaxInterimResponses +
+                                1>::constant<Connection::kMaxInterimResponses + 1>();
+        for ([[maybe_unused]] const auto i : kSeventeen) {
+            REQUIRE_EQ(conn->upstream_recv_buf.write(reinterpret_cast<const u8*>(kInterim),
+                                                     sizeof(kInterim) - 1),
+                       sizeof(kInterim) - 1);
+        }
+        REQUIRE_EQ(
+            conn->upstream_recv_buf.write(reinterpret_cast<const u8*>(kFinal), sizeof(kFinal) - 1),
+            sizeof(kFinal) - 1);
+        const auto len = range_int{conn->upstream_recv_buf.len()};
+        decltype(IoEvent::result) ev_len = 0;
+        REQUIRE(len.to(&ev_len));
+        on_upstream_response<SmallLoop>(
+            &loop, *conn, make_ev(conn->id, IoEventType::UpstreamRecv, ev_len));
+        CHECK_EQ(conn->fd, -1);
+    }
+
+    // 3. H1->H1 on_upstream_response: 150x 100 Continue in a single 4 KiB buffer must NOT
+    // overflow the stack and must close fail-closed after hitting the cap.
+    {
+        SmallLoop loop;
+        loop.setup();
+        auto* conn = loop.alloc_conn();
+        REQUIRE(conn != nullptr);
+        conn->fd = 10;
+        conn->upstream_fd = 11;
+        conn->state = ConnState::Proxying;
+        REQUIRE(loop.alloc_upstream_buf(*conn));
+        static constexpr char kInterim[] = "HTTP/1.1 100 Continue\r\n\r\n";
+        constexpr auto kFlood = checked_index_range<150>::constant<150>();
+        for ([[maybe_unused]] const auto i : kFlood) {
+            REQUIRE_EQ(conn->upstream_recv_buf.write(reinterpret_cast<const u8*>(kInterim),
+                                                     sizeof(kInterim) - 1),
+                       sizeof(kInterim) - 1);
+        }
+        const auto len = range_int{conn->upstream_recv_buf.len()};
+        decltype(IoEvent::result) ev_len = 0;
+        REQUIRE(len.to(&ev_len));
+        on_upstream_response<SmallLoop>(
+            &loop, *conn, make_ev(conn->id, IoEventType::UpstreamRecv, ev_len));
+        CHECK_EQ(conn->fd, -1);
+    }
+
+    // 4. H2->H1 h2_on_upstream_response: 150x 100 Continue in a single buffer fails cleanly with
+    // 502 and zero stack recursion.
+    {
+        struct SmallH2Loop : SmallLoop {
+            Http2Conn owned_h2{};
+            [[nodiscard]] Http2Conn* resolve_h2(H2Handle h) {
+                return (h.valid() && h.gen == 1 && h.index == 0) ? &owned_h2 : nullptr;
+            }
+            [[nodiscard]] bool alloc_h2(Connection& c) {
+                c.h2.slot_handle = H2Handle{0, 1};
+                return true;
+            }
+        };
+        SmallH2Loop loop;
+        loop.setup();
+        auto* conn = loop.alloc_conn();
+        REQUIRE(conn != nullptr);
+        conn->fd = 10;
+        conn->upstream_fd = 11;
+        conn->state = ConnState::Proxying;
+        REQUIRE(loop.alloc_upstream_buf(*conn));
+        REQUIRE(loop.alloc_h2(*conn));
+        Http2Conn* h2 = resolve_h2(&loop, *conn);
+        REQUIRE(h2 != nullptr);
+        h2->init();
+        h2->async_stream = 1;
+        h2->async_kind = H2AsyncKind::Proxy;
+        static constexpr char kInterim[] = "HTTP/1.1 100 Continue\r\n\r\n";
+        constexpr auto kFlood = checked_index_range<150>::constant<150>();
+        for ([[maybe_unused]] const auto i : kFlood) {
+            REQUIRE_EQ(conn->upstream_recv_buf.write(reinterpret_cast<const u8*>(kInterim),
+                                                     sizeof(kInterim) - 1),
+                       sizeof(kInterim) - 1);
+        }
+        const auto len = range_int{conn->upstream_recv_buf.len()};
+        decltype(IoEvent::result) ev_len = 0;
+        REQUIRE(len.to(&ev_len));
+        h2_on_upstream_response<SmallH2Loop>(
+            &loop, *conn, make_ev(conn->id, IoEventType::UpstreamRecv, ev_len));
+        // h2_proxy_fail emits a 502 HEADERS frame into send_buf and clears async_stream.
+        CHECK_EQ(h2->async_stream, 0u);
+        CHECK_GT(conn->send_buf.len(), 0u);
+        loop.close_conn(*conn);
+    }
+}
+
+TEST(outbound_framing_security, host_mutation_guard_blocks_add_remove_and_invalid_authority) {
+    auto make_conn_with_req = [](SmallLoop& loop, const char* req, size_t req_len) -> Connection* {
+        auto* c = loop.alloc_conn();
+        if (!c) return nullptr;
+        if (c->recv_buf.write(reinterpret_cast<const u8*>(req), req_len) != req_len) return nullptr;
+        range_int<0, UINT32_MAX> rlen;
+        if (!rlen.try_set(req_len)) return nullptr;
+        c->req_header_end = rlen.to<decltype(c->req_header_end)>();
+        c->req_initial_send_len = rlen.value();
+        return c;
+    };
+
+    static constexpr char kReq[] = "GET /api HTTP/1.1\r\nHost: origin.example\r\nX-A: 1\r\n\r\n";
+
+    // 1. req.add("Host", ...) rejected (would create duplicate Host headers).
+    {
+        SmallLoop loop;
+        loop.setup();
+        auto* c = make_conn_with_req(loop, kReq, sizeof(kReq) - 1);
+        REQUIRE(c != nullptr);
+        c->req_header_overrides[0] = {lit_str("Host"), lit_str("second.example")};
+        c->req_header_override_count = 1;
+        c->req_header_append_mask = 1;
+        CHECK_FALSE(apply_request_header_overrides(*c));
+        loop.close_conn(*c);
+    }
+
+    // 2. req.remove("Host") rejected (would create hostless HTTP/1.1 request).
+    {
+        SmallLoop loop;
+        loop.setup();
+        auto* c = make_conn_with_req(loop, kReq, sizeof(kReq) - 1);
+        REQUIRE(c != nullptr);
+        c->req_header_overrides[0] = {lit_str("host"), Str{nullptr, 0}};
+        c->req_header_override_count = 1;
+        c->req_header_remove_mask = 1;
+        CHECK_FALSE(apply_request_header_overrides(*c));
+        loop.close_conn(*c);
+    }
+
+    // 3. req.set("Host", invalid) rejected (empty, whitespace, bad port, userinfo).
+    const Str bad_hosts[] = {
+        Str{"", 0},
+        lit_str("evil host"),
+        lit_str("evil.example:99999"),
+        lit_str("user@evil.example"),
+        lit_str("evil.example/path"),
+    };
+    for (const Str bad : bad_hosts) {
+        SmallLoop loop;
+        loop.setup();
+        auto* c = make_conn_with_req(loop, kReq, sizeof(kReq) - 1);
+        REQUIRE(c != nullptr);
+        c->req_header_overrides[0] = {lit_str("Host"), bad};
+        c->req_header_override_count = 1;
+        CHECK_FALSE(apply_request_header_overrides(*c));
+        loop.close_conn(*c);
+    }
+
+    // 4. Valid req.set("Host", "api.example.com:8443") succeeds with single Host header.
+    {
+        SmallLoop loop;
+        loop.setup();
+        auto* c = make_conn_with_req(loop, kReq, sizeof(kReq) - 1);
+        REQUIRE(c != nullptr);
+        c->req_header_overrides[0] = {lit_str("Host"), lit_str("api.example.com:8443")};
+        c->req_header_override_count = 1;
+        REQUIRE(apply_request_header_overrides(*c));
+        const u8* d = c->recv_buf.data();
+        const auto n = c->recv_buf.len();
+        CHECK_EQ(count_occurrences(d, n, "Host:"), 1u);
+        CHECK(buf_has(d, n, "Host: api.example.com:8443\r\n"));
+        CHECK_FALSE(buf_has(d, n, "origin.example"));
+        loop.close_conn(*c);
+    }
+}
+
+TEST(outbound_framing_security, hop_by_hop_stripping_h2_downgrade_and_local_formatter_gates) {
+    // 1. Hop-by-hop + dynamic Connection-nominated header stripping, while protecting
+    // Content-Length and Host from malicious Connection nominations.
+    {
+        static constexpr char kRaw[] =
+            "GET /res HTTP/1.1\r\n"
+            "Host: safe.example\r\n"
+            "Content-Length: 4\r\n"
+            "Connection: keep-alive, X-Hop-Secret, Host, Content-Length\r\n"
+            "Keep-Alive: timeout=5\r\n"
+            "Proxy-Connection: keep-alive\r\n"
+            "Proxy-Authorization: Basic secret\r\n"
+            "TE: trailers\r\n"
+            "Trailer: X-Sum\r\n"
+            "Upgrade: h2c\r\n"
+            "X-Hop-Secret: drop-me\r\n"
+            "X-End-To-End: preserve-me\r\n"
+            "\r\n";
+        const auto* raw_bytes = reinterpret_cast<const u8*>(kRaw);
+        const i64 raw_len = range_constant<sizeof(kRaw) - 1>().value();
+        CHECK(http_outbound_h1_block_needs_hop_by_hop_strip(raw_bytes, raw_len, false));
+        // Unstripped block MUST NOT be admitted by OutboundH1HeaderLedger.
+        auto rejected =
+            OutboundH1HeaderLedger::try_admit_proxy_header_block(raw_bytes, raw_len, false);
+        if (rejected) {
+            CHECK(false);
+            rejected.dismiss();
+        }
+
+        u8 stripped[1024];
+        const i64 out_len = http_outbound_strip_h1_hop_by_hop(
+            raw_bytes, raw_len, stripped, sizeof(stripped), false);
+        REQUIRE_GT(out_len, 0);
+        auto admitted =
+            OutboundH1HeaderLedger::try_admit_proxy_header_block(stripped, out_len, false);
+        if (!admitted) {
+            REQUIRE(false);
+            return;
+        }
+        CHECK_EQ(admit_outbound_h1_headers(admitted.transfer()), out_len);
+
+        range_int<0, sizeof(stripped) + 1> slen;
+        REQUIRE(slen.try_set(out_len));
+        const auto n = slen.to<decltype(Connection::upstream_send_len)>();
+        CHECK(buf_has(stripped, n, "Host: safe.example\r\n"));
+        CHECK(buf_has(stripped, n, "Content-Length: 4\r\n"));
+        CHECK(buf_has(stripped, n, "X-End-To-End: preserve-me\r\n"));
+        CHECK(buf_has(stripped, n, "Connection: keep-alive\r\n"));
+        CHECK_FALSE(buf_has(stripped, n, "X-Hop-Secret"));
+        CHECK_FALSE(buf_has(stripped, n, "Keep-Alive:"));
+        CHECK_FALSE(buf_has(stripped, n, "Proxy-Connection"));
+        CHECK_FALSE(buf_has(stripped, n, "Proxy-Authorization"));
+        CHECK_FALSE(buf_has(stripped, n, "TE:"));
+        CHECK_FALSE(buf_has(stripped, n, "Trailer:"));
+        CHECK_FALSE(buf_has(stripped, n, "Upgrade:"));
+    }
+
+    // 2. H2->H1 downgrade strips te: trailers, proxy-*, trailer and rejects invalid :path.
+    {
+        const hpack::Header hs[] = {
+            {{":method", 7}, {"POST", 4}},
+            {{":path", 5}, {"/submit", 7}},
+            {{":authority", 10}, {"api.example", 11}},
+            {{"te", 2}, {"trailers", 8}},
+            {{"proxy-authorization", 19}, {"Basic x", 7}},
+            {{"trailer", 7}, {"x-sum", 5}},
+            {{"x-keep", 6}, {"yes", 3}},
+        };
+        u8 out[512];
+        const i64 n = h2_synth_h1_request(hs, 7, out, sizeof(out));
+        REQUIRE_GT(n, 0);
+        range_int<0, sizeof(out) + 1> nlen;
+        REQUIRE(nlen.try_set(n));
+        const auto nu = nlen.to<decltype(Connection::upstream_send_len)>();
+        CHECK(buf_has(out, nu, "POST /submit HTTP/1.1\r\n"));
+        CHECK(buf_has(out, nu, "host: api.example\r\n"));
+        CHECK(buf_has(out, nu, "x-keep: yes\r\n"));
+        CHECK_FALSE(buf_has(out, nu, "te:"));
+        CHECK_FALSE(buf_has(out, nu, "proxy-authorization"));
+        CHECK_FALSE(buf_has(out, nu, "trailer:"));
+
+        const hpack::Header bad_path[] = {
+            {{":method", 7}, {"GET", 3}},
+            {{":path", 5}, {"/bad path", 9}},
+        };
+        CHECK_EQ(h2_synth_h1_request(bad_path, 2, out, sizeof(out)), 0);
+    }
+
+    // 3. format_response_with_body_and_headers rejects CRLF injection, invalid names,
+    // Transfer-Encoding, and Connection (fails closed to 500 + Connection: close).
+    {
+        const ResponseHeaderKV bad_kvs[] = {
+            {"X-Bad", 5, "ok\r\nInjected: 1", 15},
+            {"Bad Name", 8, "1", 1},
+            {"Transfer-Encoding", 17, "chunked", 7},
+            {"Connection", 10, "keep-alive", 10},
+        };
+        for (const auto& kv : bad_kvs) {
+            SmallLoop loop;
+            loop.setup();
+            auto* c = loop.alloc_conn();
+            REQUIRE(c != nullptr);
+            c->resp_status = 200;
+            c->keep_alive = true;
+            CHECK_FALSE(format_response_with_body_and_headers(
+                *c, 200, "hi", 2, &kv, 1, /*keep_alive=*/true));
+            CHECK_EQ(c->resp_status, 500u);
+            CHECK_FALSE(c->keep_alive);
+            CHECK(buf_has(c->send_buf.data(), c->send_buf.len(), "HTTP/1.1 500 "));
+            CHECK(buf_has(c->send_buf.data(), c->send_buf.len(), "Connection: close\r\n"));
+            loop.close_conn(*c);
+        }
+    }
+
+    // 4. HttpResponseAdmissionLedger rejects 304+TE, 1xx+CL, and 204+nonzero-CL.
+    {
+        constexpr const char* kBadResps[] = {
+            "HTTP/1.1 304 Not Modified\r\nTransfer-Encoding: chunked\r\n\r\n",
+            "HTTP/1.1 100 Continue\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 204 No Content\r\nContent-Length: 5\r\n\r\n",
+        };
+        for (const char* wire : kBadResps) {
+            HttpResponseParser p;
+            ParsedResponse r;
+            StrLength len;
+            REQUIRE(len.try_set(__builtin_strlen(wire)));
+            auto perm = HttpResponseAdmissionLedger::try_admit(
+                reinterpret_cast<const u8*>(wire), len.value(), &p, &r);
+            if (perm) {
+                CHECK(false);
+                perm.dismiss();
+            }
+        }
+
+        // Positive controls: 304 with Content-Length and 204 with Content-Length: 0 remain
+        // admitted.
+        constexpr const char* kOkResps[] = {
+            "HTTP/1.1 304 Not Modified\r\nContent-Length: 42\r\n\r\n",
+            "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n",
+        };
+        for (const char* wire : kOkResps) {
+            HttpResponseParser p;
+            ParsedResponse r;
+            StrLength len;
+            REQUIRE(len.try_set(__builtin_strlen(wire)));
+            auto perm = HttpResponseAdmissionLedger::try_admit(
+                reinterpret_cast<const u8*>(wire), len.value(), &p, &r);
+            if (!perm) {
+                REQUIRE(false);
+                return;
+            }
+            CHECK_GT(admit_http1_response_for_dispatch(perm.transfer()), 0);
+        }
+    }
+}

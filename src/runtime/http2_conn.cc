@@ -6,6 +6,7 @@
 #include "rut/common/range_int.h"
 #include "rut/common/route_host.h"
 #include "rut/runtime/format_integer.h"
+#include "rut/runtime/http_outbound_permit.h"
 #include "rut/runtime/http_parser.h"
 #include "rut/runtime/parse_integer.h"
 #include "rut/runtime/route_canon.h"
@@ -366,15 +367,16 @@ template <typename Size>
     Size count;
     return count.try_set(encoded) && used->try_set((*used + count).value());
 }
-}  // namespace
 
-[[nodiscard]] i64 http2_write_headers(u8* out,
-                                      i64 out_cap,
-                                      Http2WireStreamId stream_id,
-                                      const hpack::Header* hs,
-                                      i64 n,
-                                      bool end_stream) {
-    if (out_cap < range_constant<kFrameHeaderSize>().value() || n < 0) return 0;
+[[nodiscard]] i64 http2_write_headers_admitted(u8* out,
+                                               i64 out_cap,
+                                               Http2WireStreamId stream_id,
+                                               const hpack::Header* hs,
+                                               i64 n,
+                                               bool end_stream,
+                                               RUT_CONSUME_PARAM OutboundH2HeaderPermit&& permit) {
+    const i64 admitted = admit_outbound_h2_headers(permit.transfer());
+    if (admitted != n || out_cap < range_constant<kFrameHeaderSize>().value() || n < 0) return 0;
     range_int<0, kI64ExclusiveEnd> header_count;
     if (!header_count.try_set(n)) return 0;
     FramePayload payload;
@@ -410,6 +412,19 @@ template <typename Size>
     if (write_frame_header(out, h) != kFrameHeaderSize) return 0;
     return (kFrameHeader + payload).value();
 }
+}  // namespace
+
+[[nodiscard]] i64 http2_write_headers(u8* out,
+                                      i64 out_cap,
+                                      Http2WireStreamId stream_id,
+                                      const hpack::Header* hs,
+                                      i64 n,
+                                      bool end_stream) {
+    auto permit = OutboundH2HeaderLedger::try_admit_headers(hs, n);
+    if (!permit) return 0;
+    return http2_write_headers_admitted(
+        out, out_cap, stream_id, hs, n, end_stream, permit.transfer());
+}
 
 [[nodiscard]] i64 http2_write_data(
     u8* out, i64 out_cap, Http2WireStreamId stream_id, const u8* data, i64 len, bool end_stream) {
@@ -431,20 +446,23 @@ template <typename Size>
     return (kFrameHeader + payload).value();
 }
 
-[[nodiscard]] static i64 http2_write_response_impl(u8* out,
-                                                   i64 out_cap,
-                                                   hpack::Encoder& enc,
-                                                   Http2WireStreamId stream_id,
-                                                   u16 status,
-                                                   const hpack::Header* hdrs,
-                                                   i64 nhdrs,
-                                                   const u8* body,
-                                                   i64 body_len,
-                                                   bool headers_only,
-                                                   bool end_stream,
-                                                   i64 advertised_length = -1) {
+[[nodiscard]] static i64 http2_write_response_admitted(
+    u8* out,
+    i64 out_cap,
+    hpack::Encoder& enc,
+    Http2WireStreamId stream_id,
+    u16 status,
+    const hpack::Header* hdrs,
+    i64 nhdrs,
+    const u8* body,
+    i64 body_len,
+    bool headers_only,
+    bool end_stream,
+    i64 advertised_length,
+    RUT_CONSUME_PARAM OutboundH2HeaderPermit&& permit) {
+    const i64 admitted = admit_outbound_h2_headers(permit.transfer());
     range_int<0, UINT32_MAX + 1LL> header_count;
-    if (!header_count.try_set(nhdrs)) return 0;
+    if (admitted != nhdrs || !header_count.try_set(nhdrs)) return 0;
     // Encode the header block: :status, caller headers, then content-length when
     // there's a body. Sized for the bounded route-config header set + slack.
     u8 hblock[8192];
@@ -469,7 +487,9 @@ template <typename Size>
     // Reserve a complete content-length field before admitting caller headers.
     // Bound each literal before encoding, even when indexing would save space.
     if (body_len < 0) return 0;
-    const bool has_content_length = body_len > 0 || (headers_only && advertised_length >= 0);
+    const bool no_cl_status = (status < 200 || status == 204);
+    const bool has_content_length =
+        !no_cl_status && (body_len > 0 || (headers_only && advertised_length >= 0));
     const i64 cl_value = headers_only && advertised_length >= 0 ? advertised_length : body_len;
     constexpr auto kMaxCl = hpack_field_bound(range_constant<14>(), range_constant<19>());
     BlockBytes reserve;
@@ -556,6 +576,36 @@ template <typename Size>
             out + headers_size.index(), data_size.value(), stream_id, body, payload.value(), true))
         return 0;
     return (headers_size + data_size).value();
+}
+
+[[nodiscard]] static i64 http2_write_response_impl(u8* out,
+                                                   i64 out_cap,
+                                                   hpack::Encoder& enc,
+                                                   Http2WireStreamId stream_id,
+                                                   u16 status,
+                                                   const hpack::Header* hdrs,
+                                                   i64 nhdrs,
+                                                   const u8* body,
+                                                   i64 body_len,
+                                                   bool headers_only,
+                                                   bool end_stream,
+                                                   i64 advertised_length = -1) {
+    auto permit = OutboundH2HeaderLedger::try_admit_response(
+        status, hdrs, nhdrs, body_len, headers_only, advertised_length);
+    if (!permit) return 0;
+    return http2_write_response_admitted(out,
+                                         out_cap,
+                                         enc,
+                                         stream_id,
+                                         status,
+                                         hdrs,
+                                         nhdrs,
+                                         body,
+                                         body_len,
+                                         headers_only,
+                                         end_stream,
+                                         advertised_length,
+                                         permit.transfer());
 }
 
 [[nodiscard]] i64 http2_write_response_headers(u8* out,
@@ -1000,11 +1050,25 @@ struct OutWriter {
         }
         if (!status_seen || (informational && end_stream)) return Http2Error::ProtocolError;
         if (informational) {
-            if (auto* stream = c.find_stream(stream_id)) stream->got_headers = false;
+            if (auto* stream = c.find_stream(stream_id)) {
+                range_int<0, Http2Conn::kMaxInterimResponses> interim;
+                if (!interim.try_set(stream->interim_headers_count))
+                    return Http2Error::EnhanceYourCalm;
+                const auto next_interim = interim + range_constant<1>();
+                stream->interim_headers_count = next_interim.template to<u8>();
+                stream->got_headers = false;
+            }
+            if (!increment_bounded_counter<Http2Conn::kMaxNonProductiveFrames>(
+                    &c.non_productive_frames))
+                return Http2Error::EnhanceYourCalm;
+        } else {
+            c.empty_data_frames = 0;
+            c.non_productive_frames = 0;
         }
+    } else {
+        c.empty_data_frames = 0;
+        c.non_productive_frames = 0;
     }
-    c.empty_data_frames = 0;
-    c.non_productive_frames = 0;
     if (c.on_headers) c.on_headers(cb_ctx, c, stream_id, hs, headers.size().value(), end_stream);
     return Http2Error::NoError;
 }

@@ -20,6 +20,7 @@
 #include "rut/runtime/format_integer.h"
 #include "rut/runtime/http_admission_permit.h"
 #include "rut/runtime/http_cache_connection.h"
+#include "rut/runtime/http_outbound_permit.h"
 #include "rut/runtime/http_parser.h"
 #include "rut/runtime/io_event.h"
 #include "rut/runtime/jit_dispatch.h"
@@ -4023,6 +4024,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
     if (conn.response_header_buf.valid()) conn.response_header_buf.reset();
     conn.response_header_timeout_armed = false;
     conn.proxy_resp_started = false;
+    conn.interim_resp_count = 0;
     conn.upstream_abandoned = false;
     conn.upstream_keep_alive = false;
     conn.upstream_reused = false;
@@ -8507,6 +8509,15 @@ inline bool apply_request_header_overrides(Connection& conn) {
             validate_response_header(name.ptr, name.len, val.ptr, val.len) !=
                 HttpHeaderValidation::Ok)
             return false;
+        // Guard `Host` against duplicate injection (append), deletion (remove), or
+        // invalid authority syntax (set) so .rut mutations cannot produce hostless,
+        // dual-Host, or malformed-authority upstream HTTP/1.1 requests.
+        if (http_header_name_eq_ci(name.ptr, name.len.value(), "host", 4)) {
+            if (remove || append || val.len.value() == 0 ||
+                !http_outbound_authority_valid(val.ptr, val.len.value())) {
+                return false;
+            }
+        }
 
         auto limit = [&]() {
             return (range_int{conn.req_header_end} - two).max(range_constant<0>());
@@ -10607,6 +10618,60 @@ void on_upstream_connected(void* lp, Connection& conn, IoEvent ev) {
         conn.req_header_end = header_end.to<decltype(conn.req_header_end)>();
     }
 #endif
+    conn.interim_resp_count = 0;
+    // Strip hop-by-hop and dynamic Connection-nominated headers on the default
+    // transparent H1->H1 forwarding path, then admit through the compile-time
+    // outbound H1 permit before handing bytes to the upstream socket.
+    if (conn.retry_req_send_len == 0 && conn.request_policy_id == 0 && conn.req_header_end >= 4 &&
+        conn.req_header_end <= conn.recv_buf.len()) {
+        const auto old_hdr = range_int{conn.req_header_end};
+        if (http_outbound_h1_block_needs_hop_by_hop_strip(
+                conn.recv_buf.data(), old_hdr.value(), conn.req_wants_upgrade)) {
+            u8 stripped[16384];
+            const i64 stripped_len = http_outbound_strip_h1_hop_by_hop(conn.recv_buf.data(),
+                                                                       old_hdr.value(),
+                                                                       stripped,
+                                                                       sizeof(stripped),
+                                                                       conn.req_wants_upgrade);
+            const auto old_total = range_int{conn.recv_buf.len()};
+            const auto trailing = (old_total - old_hdr).max(range_constant<0>());
+            range_int<0, __int128_t{UINT32_MAX} + 1> new_hdr;
+            range_int<0, __int128_t{UINT32_MAX} + 1> new_total;
+            u8* dst = conn.recv_buf.mutable_data();
+            if (stripped_len <= 0 || !dst || !new_hdr.try_set(stripped_len) ||
+                !new_total.try_set((new_hdr + trailing).value()) ||
+                new_total.value() > range_int{conn.recv_buf.capacity()}.value()) {
+                loop->close_conn(conn);
+                return;
+            }
+            if (trailing.value() > 0 && new_hdr.value() != old_hdr.value()) {
+                __builtin_memmove(dst + new_hdr.index(), dst + old_hdr.index(), trailing.to_u64());
+            }
+            __builtin_memcpy(dst, stripped, new_hdr.to_u64());
+            conn.recv_buf.set_len(new_total.value());
+            conn.req_header_end = new_hdr.template to<decltype(conn.req_header_end)>();
+            if (conn.req_initial_send_len > 0) {
+                range_int<0, __int128_t{UINT32_MAX} + 1> old_init;
+                if (!old_init.try_set(conn.req_initial_send_len)) {
+                    loop->close_conn(conn);
+                    return;
+                }
+                const auto init_body = (old_init - old_hdr).max(range_constant<0>());
+                conn.req_initial_send_len = (new_hdr + init_body).value();
+            }
+        }
+        auto outbound_permit = OutboundH1HeaderLedger::try_admit_proxy_header_block(
+            conn.recv_buf.data(), range_int{conn.req_header_end}.value(), conn.req_wants_upgrade);
+        if (!outbound_permit) {
+            loop->close_conn(conn);
+            return;
+        }
+        if (admit_outbound_h1_headers(outbound_permit.transfer()) !=
+            range_int{conn.req_header_end}.value()) {
+            loop->close_conn(conn);
+            return;
+        }
+    }
     // Pick the request source. A retried fresh connect (after a reused socket died
     // post-send) has retry_req_send_len > 0: recv_buf was reset at request-sent, so
     // replay the snapshot stashed in send_buf. Otherwise this is the initial connect
@@ -11126,7 +11191,10 @@ inline bool h2_drop_response_header(Str name) {
     return http_header_name_eq_ci(kName, kLen, "connection", 10) ||
            http_header_name_eq_ci(kName, kLen, "keep-alive", 10) ||
            http_header_name_eq_ci(kName, kLen, "proxy-connection", 16) ||
+           http_header_name_eq_ci(kName, kLen, "proxy-authenticate", 18) ||
+           http_header_name_eq_ci(kName, kLen, "proxy-authorization", 19) ||
            http_header_name_eq_ci(kName, kLen, "transfer-encoding", 17) ||
+           http_header_name_eq_ci(kName, kLen, "trailer", 7) ||
            http_header_name_eq_ci(kName, kLen, "te", 2) ||
            http_header_name_eq_ci(kName, kLen, "upgrade", 7) ||
            http_header_name_eq_ci(kName, kLen, "content-length", 14);
@@ -11520,87 +11588,76 @@ void h2_on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
     }
     HttpResponseParser parser;
     ParsedResponse resp;
-    ParseStatus ps = ParseStatus::Incomplete;
-    auto resp_admission = HttpResponseAdmissionLedger::try_admit(
-        conn.upstream_recv_buf.data(), conn.upstream_recv_buf.len(), &parser, &resp, &ps);
-    if (!resp_admission) {
-        if (ps == ParseStatus::Incomplete) {
-            // Headers not complete yet: need more bytes, unless the peer closed or the
-            // buffer is full (header block larger than we will buffer).
-            if (ev.result <= 0 || conn.upstream_recv_buf.write_avail() == 0) {
+    range_int<0, __int128_t{UINT32_MAX} + 1> header;
+    for (;;) {
+        ParseStatus ps = ParseStatus::Incomplete;
+        auto resp_admission = HttpResponseAdmissionLedger::try_admit(
+            conn.upstream_recv_buf.data(), conn.upstream_recv_buf.len(), &parser, &resp, &ps);
+        if (!resp_admission) {
+            if (ps == ParseStatus::Incomplete) {
+                // Headers not complete yet: need more bytes, unless the peer closed or the
+                // buffer is full (header block larger than we will buffer).
+                if (ev.result <= 0 || conn.upstream_recv_buf.write_avail() == 0) {
+                    h2_proxy_fail(loop, conn, 502);
+                    return;
+                }
+                if (!loop->submit_recv_upstream(conn)) h2_proxy_fail(loop, conn, 502);
+                return;
+            }
+            h2_proxy_fail(loop, conn, 502);
+            return;
+        }
+        const i64 admitted_hdr_end = admit_http1_response_for_dispatch(resp_admission.transfer());
+        if (!header.try_set(admitted_hdr_end)) {
+            h2_proxy_fail(loop, conn, 502);
+            return;
+        }
+        const Http2Conn* passive_h2 = resolve_h2(loop, conn);
+        record_passive_response_status(
+            loop,
+            passive_h2 ? passive_h2->async_cfg.config_ptr() : conn.request_config.config_ptr(),
+            conn,
+            resp.status_code);
+        http_cache_observe_status(conn, resp.status_code);
+        // Headers complete.
+        const auto received = range_int{conn.upstream_recv_buf.len()};
+
+        // 101 Switching Protocols means the backend upgraded — no final HTTP response
+        // follows, and the h2 proxy can't tunnel an upgrade. Fail now (502) instead of
+        // stalling until the upstream timeout (504).
+        if (resp.status_code == 101) {
+            h2_proxy_fail(loop, conn, 502);
+            return;
+        }
+        // Discard other 1xx informational responses (100 Continue, 103 Early Hints)
+        // iteratively with a strict per-exchange cap (Connection::kMaxInterimResponses)
+        // so a flood of 1xx blocks cannot overflow the stack or spin indefinitely.
+        if (resp.status_code >= 100 && resp.status_code < 200) {
+            range_int<0, Connection::kMaxInterimResponses> interim;
+            if (!interim.try_set(conn.interim_resp_count) || header > received.value()) {
                 h2_proxy_fail(loop, conn, 502);
                 return;
+            }
+            conn.interim_resp_count = (interim + range_constant<1>()).template to<u8>();
+            const auto remaining = (received - header).max(range_constant<0>());
+            u8* dst = conn.upstream_recv_buf.mutable_data();
+            range_int<0, UINT32_MAX> start;
+            if (remaining.value() > 0 &&
+                start.try_set_at_most(header, received - range_constant<1>()) && dst) {
+                __builtin_memmove(dst, dst + start.index(), remaining.to_u64());
+            }
+            conn.upstream_recv_buf.reset();
+            if (remaining.value() > 0) {
+                conn.upstream_recv_buf.commit(remaining.value());
+                continue;
             }
             if (!loop->submit_recv_upstream(conn)) h2_proxy_fail(loop, conn, 502);
             return;
         }
-        h2_proxy_fail(loop, conn, 502);
-        return;
-    }
-    const i64 admitted_hdr_end = admit_http1_response_for_dispatch(resp_admission.transfer());
-    range_int<0, __int128_t{UINT32_MAX} + 1> header;
-    if (!header.try_set(admitted_hdr_end)) {
-        h2_proxy_fail(loop, conn, 502);
-        return;
+        break;
     }
     const auto kHdrEnd = header.to<decltype(parser.header_end)>();
-    const Http2Conn* passive_h2 = resolve_h2(loop, conn);
-    record_passive_response_status(
-        loop,
-        passive_h2 ? passive_h2->async_cfg.config_ptr() : conn.request_config.config_ptr(),
-        conn,
-        resp.status_code);
-    http_cache_observe_status(conn, resp.status_code);
-    // Headers complete.
     const auto received = range_int{conn.upstream_recv_buf.len()};
-
-    // 101 Switching Protocols means the backend upgraded — no final HTTP response
-    // follows, and the h2 proxy can't tunnel an upgrade. Fail now (502) instead of
-    // stalling until the upstream timeout (504).
-    if (resp.status_code == 101) {
-        h2_proxy_fail(loop, conn, 502);
-        return;
-    }
-    // Discard other 1xx informational responses (100 Continue, 103 Early Hints):
-    // they carry no body and precede the final response. Drop the 1xx block and
-    // re-parse the remainder (it may already be buffered), else the final response
-    // would be reframed as the body of a :status 1xx (or stall waiting on it).
-    // (101 is handled above; this range covers 100/102/103/...)
-    if (resp.status_code >= 100 && resp.status_code < 200) {
-        if (header > received.value()) {
-            h2_proxy_fail(loop, conn, 502);
-            return;
-        }
-        const auto remaining = (received - header).max(range_constant<0>());
-        range_int<0, UINT32_MAX> start;
-        if (start.try_set_at_most(header, received - range_constant<1>()) &&
-            conn.upstream_recv_slice) {
-            __builtin_memmove(conn.upstream_recv_slice.data(),
-                              conn.upstream_recv_slice.data() + start.index(),
-                              remaining.to_u64());
-        }
-        conn.upstream_recv_buf.reset();
-        if (remaining.value() > 0) {
-            conn.upstream_recv_buf.commit(remaining.value());
-            decltype(IoEvent::result) synth_result = 0;
-            if (!remaining.to(&synth_result)) {
-                h2_proxy_fail(loop, conn, 502);
-                return;
-            }
-            IoEvent synth{conn.id,
-                          synth_result,
-                          0,
-                          0,
-                          IoEventType::UpstreamRecv,
-                          0,
-                          0,
-                          conn.upstream_episode};
-            h2_on_upstream_response<Loop>(lp, conn, synth);
-        } else if (!loop->submit_recv_upstream(conn)) {
-            h2_proxy_fail(loop, conn, 502);
-        }
-        return;
-    }
 
     // No-body responses carry no body regardless of content-length: 204/205/304,
     // and any response to a HEAD request (the synthesized request is in
@@ -11870,6 +11927,7 @@ void h2_proxy_begin(Loop* loop, Connection& conn) {
     // stays false (h2 buffers the whole response before sending to the client).
     conn.state = ConnState::Proxying;
     conn.proxy_resp_started = false;
+    conn.interim_resp_count = 0;
     // Refresh the wheel now so a CONNECT that hangs (never producing an
     // UpstreamConnect event to refresh it) is still reaped on upstream_timeout
     // rather than the much longer keepalive deadline it was last scheduled at.
@@ -17398,6 +17456,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
 
     HttpResponseParser resp_parser;
     ParsedResponse resp;
+parse_next_response:
     ParseStatus ps = ParseStatus::Incomplete;
     auto resp_admission = HttpResponseAdmissionLedger::try_admit(
         conn.upstream_recv_buf.data(), conn.upstream_recv_buf.len(), &resp_parser, &resp, &ps);
@@ -18081,7 +18140,22 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
     }
 #endif
 
-    if (resp.status_code >= 100 && resp.status_code < 200 && resp.status_code != 101) {
+    if (resp.status_code == 101) {
+        conn.upstream_keep_alive = false;
+        conn.upstream_episode_quarantined = true;
+        loop->close_conn(conn);
+        return;
+    }
+
+    if (resp.status_code >= 100 && resp.status_code < 200) {
+        range_int<0, Connection::kMaxInterimResponses> interim;
+        if (!interim.try_set(conn.interim_resp_count)) {
+            conn.upstream_keep_alive = false;
+            conn.upstream_episode_quarantined = true;
+            loop->close_conn(conn);
+            return;
+        }
+        conn.interim_resp_count = (interim + range_constant<1>()).template to<u8>();
         const auto kInterimEnd = range_int{resp_parser.header_end};
         const auto kTotal = range_int{conn.upstream_recv_buf.len()};
         if (kInterimEnd.value() < kTotal.value()) {
@@ -18092,8 +18166,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
                 u8* dst = conn.upstream_recv_buf.write_ptr();
                 __builtin_memmove(dst, src, remaining.to_u64());
                 conn.upstream_recv_buf.commit(remaining.value());
-                on_upstream_response<Loop>(lp, conn, ev);
-                return;
+                goto parse_next_response;
             }
         }
         conn.upstream_recv_buf.reset();
@@ -18400,9 +18473,52 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
         loop->close_conn(conn);
         return;
     }
+    decltype(conn.upstream_send_len) emit_header_len = kHeaderLen;
+    if (http_outbound_h1_block_needs_hop_by_hop_strip(conn.upstream_recv_buf.data(),
+                                                      range_int{emit_header_len}.value(),
+                                                      /*allow_upgrade=*/false)) {
+        u8 stripped[16384];
+        const auto old_hdr = range_int{emit_header_len};
+        const i64 stripped_len = http_outbound_strip_h1_hop_by_hop(conn.upstream_recv_buf.data(),
+                                                                   old_hdr.value(),
+                                                                   stripped,
+                                                                   sizeof(stripped),
+                                                                   /*allow_upgrade=*/false);
+        const auto old_total = range_int{conn.upstream_recv_buf.len()};
+        const auto trailing = (old_total - old_hdr).max(range_constant<0>());
+        range_int<0, __int128_t{UINT32_MAX} + 1> new_hdr;
+        range_int<0, __int128_t{UINT32_MAX} + 1> new_total;
+        u8* dst = conn.upstream_recv_buf.mutable_data();
+        if (stripped_len <= 0 || !dst || !new_hdr.try_set(stripped_len) ||
+            !new_total.try_set((new_hdr + trailing).value()) ||
+            new_total.value() > range_int{conn.upstream_recv_buf.capacity()}.value()) {
+            loop->close_conn(conn);
+            return;
+        }
+        if (trailing.value() > 0 && new_hdr.value() != old_hdr.value()) {
+            __builtin_memmove(dst + new_hdr.index(), dst + old_hdr.index(), trailing.to_u64());
+        }
+        __builtin_memcpy(dst, stripped, new_hdr.to_u64());
+        conn.upstream_recv_buf.set_len(new_total.value());
+        emit_header_len = new_hdr.template to<decltype(emit_header_len)>();
+    }
+    auto outbound_permit =
+        OutboundH1HeaderLedger::try_admit_proxy_header_block(conn.upstream_recv_buf.data(),
+                                                             range_int{emit_header_len}.value(),
+                                                             /*allow_upgrade=*/false);
+    if (!outbound_permit) {
+        loop->close_conn(conn);
+        return;
+    }
+    if (admit_outbound_h1_headers(outbound_permit.transfer()) !=
+        range_int{emit_header_len}.value()) {
+        loop->close_conn(conn);
+        return;
+    }
+
     if (loop->is_draining() &&
         detail::stage_drain_close(
-            conn.upstream_recv_buf, conn.send_buf, range_int{kHeaderLen}, bounded_body)) {
+            conn.upstream_recv_buf, conn.send_buf, range_int{emit_header_len}, bounded_body)) {
         conn.keep_alive = false;
         conn.resp_body_sent = conn.send_buf.len();
         if (body_complete)
@@ -18421,7 +18537,7 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
             loop->study_note_response_size(conn, payload_len);
     }
 
-    const auto total_send = range_int{kHeaderLen} + bounded_body;
+    const auto total_send = range_int{emit_header_len} + bounded_body;
     if (!total_send.to(&conn.upstream_send_len)) {
         loop->close_conn(conn);
         return;

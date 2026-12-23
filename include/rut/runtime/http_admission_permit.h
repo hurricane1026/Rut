@@ -273,11 +273,18 @@ struct HttpResponseAdmissionLedger {
         if (end <= 0) return HttpResponseAdmissionPermit{};
         if (resp->status_code < 100 || resp->status_code > 599)
             return HttpResponseAdmissionPermit{};
+        // RFC 9110 §8.6 / RFC 9112 §6.3: 1xx responses MUST NOT carry Content-Length,
+        // 204 responses MUST NOT carry non-zero Content-Length, and 1xx/204/304 responses
+        // MUST NOT carry Transfer-Encoding.
+        if (resp->has_content_length &&
+            (resp->status_code < 200 || (resp->status_code == 204 && resp->content_length != 0))) {
+            return HttpResponseAdmissionPermit{};
+        }
         if (resp->transfer_encoding != RequestTransferEncoding::None &&
             resp->transfer_encoding != RequestTransferEncoding::Unparsed) {
             if (resp->transfer_encoding != RequestTransferEncoding::FinalChunked ||
                 resp->has_content_length || resp->version != HttpVersion::Http11 ||
-                resp->status_code < 200 || resp->status_code == 204)
+                resp->status_code < 200 || resp->status_code == 204 || resp->status_code == 304)
                 return HttpResponseAdmissionPermit{};
         }
         return HttpResponseAdmissionPermit{end, true};
