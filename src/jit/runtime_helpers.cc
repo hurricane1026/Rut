@@ -2151,11 +2151,15 @@ struct CacheLocalState {
             }
             gauge_generation = 0;
             for (auto& st : set_tables) st.destroy();
-            for (i64 i = 0; i < CidrSetRegistry::kMaxInstances; i++) {
-                set_identities[i] = 0;
-                set_kinds[i] = 0;
-                set_birth_generations[i] = 0;
-                set_alloc_failed_logged[i] = false;
+            for (range_int<0, CidrSetRegistry::kMaxInstances + 1> i;
+                 i < CidrSetRegistry::kMaxInstances;
+                 ++i) {
+                range_int<0, CidrSetRegistry::kMaxInstances> slot;
+                if (!slot.try_set(i.value())) break;
+                slot.at(set_identities) = 0;
+                slot.at(set_kinds) = 0;
+                slot.at(set_birth_generations) = 0;
+                slot.at(set_alloc_failed_logged) = false;
             }
             set_generation = 0;
         }
@@ -2692,32 +2696,48 @@ struct CidrSetRegistrySnapshot {
     u64 births[rut::CidrSetRegistry::kMaxInstances];
 
     [[nodiscard]] i64 resolve(u64 identity, i64 hint) const {
-        if (hint >= 0 && hint < count && identities[hint] == identity) return hint;
-        for (i64 i = 0; i < count; ++i) {
-            if (identities[i] == identity) return i;
+        range_int<0, rut::CidrSetRegistry::kMaxInstances + 1> bounded_count;
+        if (!bounded_count.try_set(count)) return count;
+        range_int<0, rut::CidrSetRegistry::kMaxInstances> hint_slot;
+        if (hint_slot.try_set(hint) && hint_slot < bounded_count.value() &&
+            hint_slot.at(identities) == identity)
+            return hint_slot.value();
+        for (range_int<0, rut::CidrSetRegistry::kMaxInstances + 1> i; i < bounded_count.value();
+             ++i) {
+            range_int<0, rut::CidrSetRegistry::kMaxInstances> slot;
+            if (!slot.try_set(i.value())) break;
+            if (slot.at(identities) == identity) return slot.value();
         }
-        return count;
+        return bounded_count.value();
     }
 };
 
 [[nodiscard]] bool read_cidr_set_registry(CidrSetRegistrySnapshot& snapshot) {
     auto& reg = rut::cidr_set_registry();
-    for (i64 tries = 0; tries <= 8; ++tries) {
+    for (;;) {
         const u64 generation = reg.generation.load(std::memory_order_acquire);
         if (generation == 0) return false;
-        if ((generation & 1u) != 0) continue;
+        if ((generation & 1u) != 0) {
+            hash_registry_pause();
+            continue;
+        }
         snapshot.generation = generation;
         snapshot.count = reg.count.load(std::memory_order_relaxed);
-        for (i64 i = 0; i < rut::CidrSetRegistry::kMaxInstances; ++i) {
-            snapshot.capacities[i] = reg.capacities[i].load(std::memory_order_relaxed);
-            snapshot.identities[i] = reg.identities[i].load(std::memory_order_relaxed);
-            snapshot.kinds[i] = reg.kinds[i].load(std::memory_order_relaxed);
-            snapshot.births[i] = reg.birth_generations[i].load(std::memory_order_relaxed);
+        for (range_int<0, rut::CidrSetRegistry::kMaxInstances + 1> i;
+             i < rut::CidrSetRegistry::kMaxInstances;
+             ++i) {
+            range_int<0, rut::CidrSetRegistry::kMaxInstances> slot;
+            if (!slot.try_set(i.value())) break;
+            slot.at(snapshot.capacities) = slot.at(reg.capacities).load(std::memory_order_relaxed);
+            slot.at(snapshot.identities) = slot.at(reg.identities).load(std::memory_order_relaxed);
+            slot.at(snapshot.kinds) = slot.at(reg.kinds).load(std::memory_order_relaxed);
+            slot.at(snapshot.births) =
+                slot.at(reg.birth_generations).load(std::memory_order_relaxed);
         }
         std::atomic_thread_fence(std::memory_order_acq_rel);
         if (reg.generation.load(std::memory_order_acquire) == generation) return true;
+        hash_registry_pause();
     }
-    return false;
 }
 
 [[nodiscard]] rut::CidrSetTable* cidr_set_table_for(i64 instance, rut::u64 expected_identity) {
@@ -2733,44 +2753,50 @@ struct CidrSetRegistrySnapshot {
     const u64 gen = snapshot.generation;
     const i64 live_count = snapshot.count;
     if (gen != t_state.set_generation) {
-        for (i64 i = 0; i < rut::CidrSetRegistry::kMaxInstances; i++) {
-            if (t_state.set_tables[i].nodes == nullptr) continue;
-            const bool kLive = i < live_count &&
-                               snapshot.identities[i] == t_state.set_identities[i] &&
-                               snapshot.births[i] == t_state.set_birth_generations[i] &&
-                               snapshot.capacities[i] == t_state.set_tables[i].capacity.value() &&
-                               snapshot.kinds[i] == t_state.set_kinds[i];
+        for (range_int<0, rut::CidrSetRegistry::kMaxInstances + 1> i;
+             i < rut::CidrSetRegistry::kMaxInstances;
+             ++i) {
+            range_int<0, rut::CidrSetRegistry::kMaxInstances> slot;
+            if (!slot.try_set(i.value())) break;
+            if (slot.at(t_state.set_tables).nodes == nullptr) continue;
+            const bool kLive =
+                slot < live_count &&
+                slot.at(snapshot.identities) == slot.at(t_state.set_identities) &&
+                slot.at(snapshot.births) == slot.at(t_state.set_birth_generations) &&
+                slot.at(snapshot.capacities) == slot.at(t_state.set_tables).capacity.value() &&
+                slot.at(snapshot.kinds) == slot.at(t_state.set_kinds);
             if (!kLive) {
-                t_state.set_tables[i].destroy();
-                t_state.set_identities[i] = 0;
-                t_state.set_kinds[i] = 0;
-                t_state.set_birth_generations[i] = 0;
+                slot.at(t_state.set_tables).destroy();
+                slot.at(t_state.set_identities) = 0;
+                slot.at(t_state.set_kinds) = 0;
+                slot.at(t_state.set_birth_generations) = 0;
             }
         }
         t_state.set_generation = gen;
     }
     instance = snapshot.resolve(expected_identity, instance);
-    if (instance < 0 || instance >= live_count) return nullptr;
-    const i64 cap = snapshot.capacities[instance];
-    const u8 kind_raw = snapshot.kinds[instance];
+    range_int<0, rut::CidrSetRegistry::kMaxInstances> slot;
+    if (instance < 0 || instance >= live_count || !slot.try_set(instance)) return nullptr;
+    const i64 cap = slot.at(snapshot.capacities);
+    const u8 kind_raw = slot.at(snapshot.kinds);
     if (cap <= 0 || kind_raw > 1u) return nullptr;
-    rut::CidrSetTable& t = t_state.set_tables[instance];
+    rut::CidrSetTable& t = slot.at(t_state.set_tables);
     if (t.nodes == nullptr) {
         if (!t.init(rut::cidr_set_kind_from_u8(kind_raw), cap)) {
-            if (!t_state.set_alloc_failed_logged[instance]) {
-                t_state.set_alloc_failed_logged[instance] = true;
+            if (!slot.at(t_state.set_alloc_failed_logged)) {
+                slot.at(t_state.set_alloc_failed_logged) = true;
                 fprintf(stderr,
                         "rut: set table mmap failed (instance %" PRId64 ", capacity %" PRId64
                         ") — set ops fail closed on this shard\n",
-                        instance,
+                        slot.value(),
                         cap);
             }
             return nullptr;
         }
-        t_state.set_identities[instance] = snapshot.identities[instance];
-        t_state.set_kinds[instance] = kind_raw;
-        t_state.set_birth_generations[instance] = snapshot.births[instance];
-        t_state.set_alloc_failed_logged[instance] = false;
+        slot.at(t_state.set_identities) = slot.at(snapshot.identities);
+        slot.at(t_state.set_kinds) = kind_raw;
+        slot.at(t_state.set_birth_generations) = slot.at(snapshot.births);
+        slot.at(t_state.set_alloc_failed_logged) = false;
     }
     return &t;
 }

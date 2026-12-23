@@ -6299,7 +6299,7 @@ template <typename Predicate>
     }
     out.module.gauge_instance_count = gauge_count.value();
 
-    if (mir.sets.len > rir::Module::kMaxSetInstances) {
+    if (range_int{mir.sets.len}.value() > range_constant<rir::Module::kMaxSetInstances>().value()) {
         return frontend_error(FrontendError::TooManyItems,
                               mir.sets.len > 0 ? mir.sets[0].span : Span{});
     }

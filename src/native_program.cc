@@ -966,12 +966,16 @@ void activate_native_program(const NativeProgram& p) {
     i64 scaps[RouteConfig::kMaxSetInstances]{};
     u64 sids[RouteConfig::kMaxSetInstances]{};
     CidrSetKind skinds[RouteConfig::kMaxSetInstances]{};
-    for (i64 i = 0; i < range_int{p.config.set_instance_count}.value(); i++) {
-        const auto& e = p.config.set_instances[i];
-        scaps[i] = e.capacity;
-        sids[i] = cidr_set_instance_identity(e.name, e.name_len);
-        skinds[i] = cidr_set_kind_from_u8(e.kind);
+    range_int<0, RouteConfig::kMaxSetInstances + 1> set_count;
+    if (!set_count.try_set(p.config.set_instance_count)) return;
+    for (range_int<0, RouteConfig::kMaxSetInstances + 1> i; i < set_count.value(); ++i) {
+        range_int<0, RouteConfig::kMaxSetInstances> slot;
+        if (!slot.try_set(i.value())) break;
+        const auto& e = slot.at(p.config.set_instances);
+        slot.at(scaps) = e.capacity;
+        slot.at(sids) = cidr_set_instance_identity(e.name, e.name_len);
+        slot.at(skinds) = cidr_set_kind_from_u8(e.kind);
     }
-    cidr_set_registry_publish(scaps, sids, skinds, p.config.set_instance_count, &p);
+    cidr_set_registry_publish(scaps, sids, skinds, set_count.value(), &p);
 }
 }  // namespace rut

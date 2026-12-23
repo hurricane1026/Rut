@@ -518,16 +518,20 @@ inline void cidr_set_registry_publish_config(const RouteConfig& cfg, const void*
     i64 caps[RouteConfig::kMaxSetInstances] = {};
     u64 idents[RouteConfig::kMaxSetInstances] = {};
     CidrSetKind kinds[RouteConfig::kMaxSetInstances] = {};
-    const i64 n = cfg.set_instance_count < RouteConfig::kMaxSetInstances
-                      ? cfg.set_instance_count
-                      : RouteConfig::kMaxSetInstances;
-    for (i64 i = 0; i < n; i++) {
-        caps[i] = cfg.set_instances[i].capacity;
-        idents[i] =
-            cidr_set_instance_identity(cfg.set_instances[i].name, cfg.set_instances[i].name_len);
-        kinds[i] = cidr_set_kind_from_u8(cfg.set_instances[i].kind);
+    const i64 raw_count = range_int{cfg.set_instance_count}.value();
+    const i64 raw_n =
+        raw_count < RouteConfig::kMaxSetInstances ? raw_count : RouteConfig::kMaxSetInstances;
+    range_int<0, RouteConfig::kMaxSetInstances + 1> n;
+    if (!n.try_set(raw_n)) return;
+    for (range_int<0, RouteConfig::kMaxSetInstances + 1> i; i < n.value(); ++i) {
+        range_int<0, RouteConfig::kMaxSetInstances> slot;
+        if (!slot.try_set(i.value())) break;
+        const auto& entry = slot.at(cfg.set_instances);
+        slot.at(caps) = entry.capacity;
+        slot.at(idents) = cidr_set_instance_identity(entry.name, entry.name_len);
+        slot.at(kinds) = cidr_set_kind_from_u8(entry.kind);
     }
-    cidr_set_registry_publish(caps, idents, kinds, n, owner);
+    cidr_set_registry_publish(caps, idents, kinds, n.value(), owner);
 }
 
 namespace detail {
@@ -1006,10 +1010,12 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
         if (!cfg.add_gauge_instance(gi.name.ptr, gi.name.len.value(), gi.capacity)) return false;
     }
     if (cfg.set_instance_count != 0) return false;
-    if (mod.set_instance_count < 0 || mod.set_instance_count > RouteConfig::kMaxSetInstances)
-        return false;
-    for (i64 i = 0; i < mod.set_instance_count; i++) {
-        const auto& si = mod.set_instances[i];
+    range_int<0, RouteConfig::kMaxSetInstances + 1> set_count;
+    if (!set_count.try_set(mod.set_instance_count)) return false;
+    for (range_int<0, RouteConfig::kMaxSetInstances + 1> i; i < set_count.value(); ++i) {
+        range_int<0, RouteConfig::kMaxSetInstances> slot;
+        if (!slot.try_set(i.value())) return false;
+        const auto& si = slot.at(mod.set_instances);
         if (si.name.len.value() > 0 && si.name.ptr == nullptr) return false;
         if (!cfg.add_set_instance(si.name.ptr, si.name.len.value(), si.kind, si.capacity))
             return false;

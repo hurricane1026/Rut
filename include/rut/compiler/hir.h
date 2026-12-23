@@ -721,14 +721,16 @@ struct HirExpr {
         (value.int_value == range_int{u8(json::Op::BytesConcat)}.value() ||
          value.int_value == range_int{u8(json::Op::FormatInt)}.value()))
         return true;
-    // Cache, Hash, and Gauge operations observe or mutate per-shard state. They
-    // must be evaluated at their source position rather than duplicated when a
-    // tuple/record local is substituted after a wait, or speculatively run
-    // across short-circuit/conditional branches.
+    // Cache, Hash, Gauge, and Set operations observe or mutate per-shard state.
+    // They must be evaluated at their source position rather than duplicated
+    // when a tuple/record local is substituted after a wait, or speculatively
+    // run across short-circuit/conditional branches.
     if (value.kind == HirExprKind::CacheGet || value.kind == HirExprKind::HashGet ||
         value.kind == HirExprKind::HashSet || value.kind == HirExprKind::HashDelete ||
         value.kind == HirExprKind::HashCount || value.kind == HirExprKind::GaugeGet ||
-        value.kind == HirExprKind::GaugeAcquire || value.kind == HirExprKind::GaugeCapacity)
+        value.kind == HirExprKind::GaugeAcquire || value.kind == HirExprKind::GaugeCapacity ||
+        value.kind == HirExprKind::SetContains || value.kind == HirExprKind::SetAdd ||
+        value.kind == HirExprKind::SetRemove || value.kind == HirExprKind::SetCount)
         return true;
     if (value.kind == HirExprKind::BoundValue) return false;
     if (value.lhs && hir_requires_ordered_evaluation(*value.lhs, depth + 1)) return true;
