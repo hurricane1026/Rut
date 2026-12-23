@@ -473,12 +473,14 @@ jobs:
             --strict-arithmetic-proofs-in tests/test_expected.cc \
             --strict-arithmetic-proofs-in tests/fixture_ancestry_bundle.cc \
             --strict-arithmetic-proofs-in tests/fixture_identity_bundle.cc \
+            --strict-arithmetic-proofs-in tests/fixture_ipv4_topology.cc \
             --strict-arithmetic-proofs-in tests/fixture_wire.h \
             --strict-arithmetic-proofs-in tests/fixture_worker_protocol.cc \
             --strict-arithmetic-proofs-in tests/test_fixture_ancestry_bundle.cc \
             --strict-arithmetic-proofs-in tests/test_fixture_worker_protocol.cc \
             --strict-arithmetic-proofs-in tests/test_grpc_proxy.cc \
             --strict-arithmetic-proofs-in tests/test_health_probes.cc \
+            --strict-arithmetic-proofs-in tests/test_http2_conn.cc \
             --strict-arithmetic-proofs-in tests/test_iouring_idle_trim.cc \
             --strict-arithmetic-proofs-in tests/test_json.cc \
             --strict-arithmetic-proofs-in tests/test_splice.cc \

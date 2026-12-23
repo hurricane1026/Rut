@@ -863,10 +863,12 @@ static bool test_bytes_contain(const char* data,
                                size_t len,
                                const char* needle,
                                size_t needle_len) {
-    if (needle_len > len) return false;
-    for (size_t i = 0; i + needle_len <= len; test::add_test_count(i)) {
-        if (memcmp(data + i, needle, needle_len) == 0) return true;
-    }
+    if (needle_len == 0) return true;
+    size_t last = 0;
+    if (sub_overflow(len, needle_len, &last)) return false;
+    const char* const end = data + last;
+    for (const char* pos = data; pos <= end; ++pos)
+        if (memcmp(pos, needle, needle_len) == 0) return true;
     return false;
 }
 
@@ -3193,19 +3195,13 @@ TEST(http2_synth, combines_split_cookie_fields) {
     REQUIRE(kLen > 0);
     Str s{reinterpret_cast<const char*>(out), kLen};
     auto count = [&](const char* sub) {
-        u32 sl = 0;
-        while (sub[sl]) sl++;
-        int c = 0;
-        for (u32 i = 0; i + sl <= s.len.value(); test::add_test_count(i)) {
-            bool m = true;
-            for (u32 j = 0; j < sl; j++)
-                if (s.ptr[i + j] != sub[j]) {
-                    m = false;
-                    break;
-                }
-            if (m) c++;
-        }
-        return c;
+        const size_t needle_len = __builtin_strlen(sub);
+        size_t last = 0;
+        if (needle_len == 0 || sub_overflow(s.len.value(), needle_len, &last)) return 0u;
+        u32 matches = 0;
+        for (const char* pos = s.ptr; pos <= s.ptr + last; ++pos)
+            if (__builtin_memcmp(pos, sub, needle_len) == 0) test::add_test_count(matches);
+        return matches;
     };
     CHECK_EQ(count("cookie: "), 1);                  // exactly one Cookie line
     CHECK_EQ(count("cookie: a=1; sid=xyz\r\n"), 1);  // values joined, RFC 6265 form
@@ -14286,20 +14282,16 @@ static void requires_verified_client_certificate_with_h2_alpn_body(rut::test::Te
                 h2_status_for_stream(response_bytes, response_len, 1),
                 stream3_status,
                 stream5_status);
-        for (u32 pos = 0; pos + kFrameHeaderSize <= response_len;) {
-            Http2FrameHeader h{};
-            if (parse_frame_header(response_bytes + pos, response_len - pos, &h) !=
-                    ParseStatus::Complete ||
-                pos + kFrameHeaderSize + h.length.value() > response_len)
-                break;
+        test::Http2TestFrames response_frames(response_bytes, response_len);
+        Http2FrameHeader h{};
+        const u8* frame_payload = nullptr;
+        while (response_frames.next(h, frame_payload)) {
             fprintf(stderr,
                     "mTLS H2 frame type=%u flags=%u stream=%u length=%u\n",
                     h.type,
                     h.flags,
                     h.stream_id,
                     h.length.to<Http2WireFrameLength>());
-            test::add_test_count(pos,
-                                 test::checked_test_sum<i64>(kFrameHeaderSize, h.length.value()));
         }
     }
     CHECK_EQ(stream5_status, 403u);
@@ -14309,7 +14301,7 @@ static void requires_verified_client_certificate_with_h2_alpn_body(rut::test::Te
     test::append_test_frame(request_bytes, request_len, h2_client_get_tls, 9, "/private", 8);
     test::append_test_frame(request_bytes, request_len, h2_client_get_tls, 11, "/wrong-pin", 10);
     REQUIRE(ssl_write_all(ssl, reinterpret_cast<const char*>(request_bytes), request_len));
-    const u64 concurrent_deadline_us = monotonic_us() + 5000000;
+    const u64 concurrent_deadline_us = test::checked_test_sum<u64>(monotonic_us(), 5000000);
     while (!(h2_stream_response_complete(response_bytes, response_len, 7) &&
              h2_stream_reset_error(response_bytes, response_len, 9) != 0 &&
              h2_stream_reset_error(response_bytes, response_len, 11) != 0) &&
@@ -14332,7 +14324,7 @@ static void requires_verified_client_certificate_with_h2_alpn_body(rut::test::Te
     CHECK_EQ(h2_status_for_stream(response_bytes, response_len, 7), 200u);
     request_len = h2_client_get_tls(request_bytes, sizeof(request_bytes), 13, "/private", 8);
     REQUIRE(ssl_write_all(ssl, reinterpret_cast<const char*>(request_bytes), request_len));
-    const u64 retry_deadline_us = monotonic_us() + 5000000;
+    const u64 retry_deadline_us = test::checked_test_sum<u64>(monotonic_us(), 5000000);
     while (!h2_stream_response_complete(response_bytes, response_len, 13) &&
            response_len < sizeof(response_bytes)) {
         REQUIRE(monotonic_us() < retry_deadline_us);
@@ -14465,7 +14457,7 @@ TEST(shard, plain_tls_http2_concurrent_dynamic_routes_baseline) {
     REQUIRE(ssl_write_all(ssl, reinterpret_cast<const char*>(request), request_len));
     u8 response[8192]{};
     u32 response_len = 0;
-    const u64 deadline_us = monotonic_us() + 5000000;
+    const u64 deadline_us = test::checked_test_sum<u64>(monotonic_us(), 5000000);
     while (!(h2_stream_response_complete(response, response_len, 1) &&
              h2_stream_reset_error(response, response_len, 3) != 0 &&
              h2_stream_reset_error(response, response_len, 5) != 0) &&
@@ -14489,7 +14481,7 @@ TEST(shard, plain_tls_http2_concurrent_dynamic_routes_baseline) {
     request_len = 0;
     append_dynamic_get(7, "/two", 4, "two");
     REQUIRE(ssl_write_all(ssl, reinterpret_cast<const char*>(request), request_len));
-    const u64 retry_deadline_us = monotonic_us() + 5000000;
+    const u64 retry_deadline_us = test::checked_test_sum<u64>(monotonic_us(), 5000000);
     while (!h2_stream_response_complete(response, response_len, 7) &&
            response_len < sizeof(response)) {
         REQUIRE(monotonic_us() < retry_deadline_us);
@@ -16989,9 +16981,13 @@ static u64 wait_then_forward_with_request_overrides_handler(
     void* raw_conn, rut::jit::HandlerCtx* ctx, const u8* req, u32 len, void*) {
     if (ctx != nullptr && ctx->state == 7) return rut::jit::HandlerResult::make_forward(0).pack();
     auto find_value = [&](const char* prefix, u32 prefix_len, u32 value_len) -> const char* {
-        for (u32 i = 0; i + prefix_len + value_len <= len; test::add_test_count(i)) {
-            if (__builtin_memcmp(req + i, prefix, prefix_len) == 0)
-                return reinterpret_cast<const char*>(req + i + prefix_len);
+        u32 extent = 0;
+        u32 last = 0;
+        if (add_overflow(prefix_len, value_len, &extent) || sub_overflow(len, extent, &last))
+            return nullptr;
+        for (const u8* cursor = req; cursor <= req + last; ++cursor) {
+            if (__builtin_memcmp(cursor, prefix, prefix_len) == 0)
+                return reinterpret_cast<const char*>(cursor + prefix_len);
         }
         return nullptr;
     };
@@ -17360,11 +17356,10 @@ TEST(shard, serves_http2_jit_handler_head_and_get_multiplexed) {
     bool head_end_stream = false;
     bool head_data = false;
     bool get_data = false;
-    for (u32 pos = 0; pos + kFrameHeaderSize <= total;) {
-        Http2FrameHeader frame;
-        if (parse_frame_header(resp + pos, total - pos, &frame) != ParseStatus::Complete ||
-            pos + kFrameHeaderSize + frame.length.value() > total)
-            break;
+    test::Http2TestFrames response_frames(resp, total);
+    Http2FrameHeader frame{};
+    const u8* frame_payload = nullptr;
+    while (response_frames.next(frame, frame_payload)) {
         if (frame.type == static_cast<u8>(Http2FrameType::Headers) && frame.stream_id == 1)
             head_end_stream = (frame.flags & (http2_flag::kEndHeaders | http2_flag::kEndStream)) ==
                               (http2_flag::kEndHeaders | http2_flag::kEndStream);
@@ -17372,8 +17367,6 @@ TEST(shard, serves_http2_jit_handler_head_and_get_multiplexed) {
             head_data = true;
         if (frame.type == static_cast<u8>(Http2FrameType::Data) && frame.stream_id == 3)
             get_data = true;
-        test::add_test_count(pos,
-                             test::checked_test_sum<i64>(kFrameHeaderSize, frame.length.value()));
     }
     CHECK(head_end_stream);
     CHECK_FALSE(head_data);
@@ -17413,57 +17406,15 @@ TEST(route, jit_handler_custom_body_real_socket) {
     // Response must contain "200", "Content-Length: 12", default
     // Content-Type, and the body bytes literal.
     const Str response{buf, static_cast<u32>(n)};
-    bool has_200 = false;
-    bool has_cl = false;
-    bool has_ct = false;
-    bool has_body = false;
-    for (u32 i = 0; i + 2 < response.len.value(); test::add_test_count(i)) {
-        if (response.ptr[i] == '2' && response.ptr[i + 1] == '0' && response.ptr[i + 2] == '0') {
-            has_200 = true;
-            break;
-        }
-    }
-    static const char kCL[] = "Content-Length: 12";
-    for (u32 i = 0; i + sizeof(kCL) - 1 <= response.len.value(); test::add_test_count(i)) {
-        bool match = true;
-        for (u32 j = 0; j < sizeof(kCL) - 1; j++) {
-            if (response.ptr[i + j] != static_cast<u8>(kCL[j])) {
-                match = false;
-                break;
-            }
-        }
-        if (match) {
-            has_cl = true;
-            break;
-        }
-    }
-    static const char kCT[] = "Content-Type: text/plain";
-    for (u32 i = 0; i + sizeof(kCT) - 1 <= response.len.value(); test::add_test_count(i)) {
-        bool match = true;
-        for (u32 j = 0; j < sizeof(kCT) - 1; j++) {
-            if (response.ptr[i + j] != static_cast<u8>(kCT[j])) {
-                match = false;
-                break;
-            }
-        }
-        if (match) {
-            has_ct = true;
-            break;
-        }
-    }
-    for (u32 i = 0; i + sizeof(kBody) - 1 <= response.len.value(); test::add_test_count(i)) {
-        bool match = true;
-        for (u32 j = 0; j < sizeof(kBody) - 1; j++) {
-            if (response.ptr[i + j] != static_cast<u8>(kBody[j])) {
-                match = false;
-                break;
-            }
-        }
-        if (match) {
-            has_body = true;
-            break;
-        }
-    }
+    static constexpr char kCL[] = "Content-Length: 12";
+    static constexpr char kCT[] = "Content-Type: text/plain";
+    const bool has_200 = test_bytes_contain(response.ptr, response.len.to_u64(), "200", 3);
+    const bool has_cl =
+        test_bytes_contain(response.ptr, response.len.to_u64(), kCL, sizeof(kCL) - 1);
+    const bool has_ct =
+        test_bytes_contain(response.ptr, response.len.to_u64(), kCT, sizeof(kCT) - 1);
+    const bool has_body =
+        test_bytes_contain(response.ptr, response.len.to_u64(), kBody, sizeof(kBody) - 1);
     CHECK(has_200);
     CHECK(has_cl);
     CHECK(has_ct);
@@ -18429,7 +18380,7 @@ TEST(iouring_provided_ring_burst, exhausted_ring_never_resets_clients) {
     REQUIRE(shard.spawn(-1).has_value());
     cleanup.spawned = true;
 
-    const u64 burst_deadline_us = monotonic_us() + 120000000;
+    const u64 burst_deadline_us = test::checked_test_sum<u64>(monotonic_us(), 120000000);
     u32 served = 0;
     u32 failed = 0;
     for (u32 round = 0; round < 2; round++) {
@@ -23291,15 +23242,12 @@ TEST(shard, serves_http2_head_with_deferred_request_body) {
     CHECK_EQ(h2_body_for_stream(response, total, 1, request, sizeof(request)), 0u);
     CHECK_FALSE(h2_has_data_frame_for_stream(response, total, 1));
     bool head_headers_end_stream = false;
-    for (u32 pos = 0; pos + kFrameHeaderSize <= total;) {
-        Http2FrameHeader frame;
-        if (parse_frame_header(response + pos, total - pos, &frame) != ParseStatus::Complete ||
-            pos + kFrameHeaderSize + frame.length.value() > total)
-            break;
+    test::Http2TestFrames response_frames(response, total);
+    Http2FrameHeader frame{};
+    const u8* frame_payload = nullptr;
+    while (response_frames.next(frame, frame_payload)) {
         if (frame.type == static_cast<u8>(Http2FrameType::Headers) && frame.stream_id == 1)
             head_headers_end_stream = (frame.flags & http2_flag::kEndStream) != 0;
-        test::add_test_count(pos,
-                             test::checked_test_sum<i64>(kFrameHeaderSize, frame.length.value()));
     }
     CHECK(head_headers_end_stream);
 
@@ -23311,7 +23259,7 @@ TEST(shard, serves_http2_head_with_deferred_request_body) {
         {{":authority", 10}, {"localhost", 9}},
         {{"content-length", 14}, {"4", 1}},
     };
-    request_len += http2_write_headers(request, sizeof(request), 3, get_headers, 5, false);
+    test::append_test_frame(request, request_len, http2_write_headers, 3, get_headers, 5, false);
     test::append_test_frame(
         request, request_len, http2_write_data, 3, reinterpret_cast<const u8*>("ping"), 4, true);
     REQUIRE(write_all_fd(c, request, request_len));
@@ -30752,7 +30700,7 @@ route POST "/" { return forward(backend, load_balance: .roundRobin) }
     // Give a wrongly admitted connect time to reach the bound upstream. Its
     // nonblocking accept queue must stay empty after the downstream was closed.
     bool upstream_connection_seen = false;
-    const u64 upstream_quiet_deadline_us = monotonic_us() + 100000u;
+    const u64 upstream_quiet_deadline_us = test::checked_test_sum<u64>(monotonic_us(), 100000u);
     while (monotonic_us() < upstream_quiet_deadline_us && !upstream_connection_seen) {
         const i32 accepted_fd = accept(upstream_fd, nullptr, nullptr);
         if (accepted_fd >= 0) {

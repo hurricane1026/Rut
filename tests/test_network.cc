@@ -589,10 +589,11 @@ TEST(event_loop, default_alloc_h2_refuses) {
 namespace {
 // Count non-overlapping occurrences of `needle` in buf[0..len).
 u32 count_occurrences(const u8* buf, u32 len, const char* needle) {
-    const u32 nlen = static_cast<u32>(strlen(needle));
-    if (nlen == 0 || len < nlen) return 0;
+    const u32 nlen = test::checked_test_integer<u32>(strlen(needle));
+    u32 last = 0;
+    if (nlen == 0 || sub_overflow(len, nlen, &last)) return 0;
     u32 count = 0;
-    for (u32 i = 0; i + nlen <= len;) {
+    for (u32 i = 0; i <= last;) {
         if (__builtin_memcmp(buf + i, needle, nlen) == 0) {
             test::add_test_count(count);
             test::add_test_count(i, nlen);
@@ -11156,20 +11157,19 @@ TEST(http2, outbound_owner_refuses_after_continuation_and_keeps_control_sync) {
     CHECK_EQ(h2.streams[0].send_window, static_cast<i32>(kDefaultInitialWindowSize + 1));
 
     u32 refused_count = 0;
-    for (u32 pos = 0; pos + kFrameHeaderSize <= output_len;) {
-        Http2FrameHeader frame{};
-        REQUIRE_EQ(parse_frame_header(output + pos, output_len - pos, &frame),
-                   ParseStatus::Complete);
-        REQUIRE_LE(pos + kFrameHeaderSize + frame.length.value(), output_len);
+    test::Http2TestFrames response_frames(output, output_len);
+    Http2FrameHeader frame{};
+    const u8* frame_payload = nullptr;
+    while (response_frames.has_remaining()) {
+        REQUIRE(response_frames.next(frame, frame_payload));
         if (frame.type == static_cast<u8>(Http2FrameType::RstStream) &&
             (frame.stream_id == 3 || frame.stream_id == 5)) {
             REQUIRE_EQ(frame.length, 4u);
-            const u8* error = output + pos + kFrameHeaderSize;
+            const u8* error = frame_payload;
             if (error[0] == 0 && error[1] == 0 && error[2] == 0 &&
                 error[3] == static_cast<u8>(Http2Error::RefusedStream))
                 test::add_test_count(refused_count);
         }
-        test::add_test_count(pos, test::checked_test_sum<i64>(kFrameHeaderSize, frame.length.value()));
     }
     CHECK_EQ(refused_count, 2u);
 
@@ -11352,13 +11352,12 @@ TEST(http2, head_return_status_keeps_length_without_body_owners) {
     REQUIRE(head_stream != nullptr);
     CHECK(head_stream->state == Http2StreamState::HalfClosedLocal);
     bool has_data = false;
-    for (u32 pos = 0; pos + kFrameHeaderSize <= dispatch.resp_len;) {
-        Http2FrameHeader frame{};
-        REQUIRE_EQ(parse_frame_header(response + pos, dispatch.resp_len - pos, &frame),
-                   ParseStatus::Complete);
-        REQUIRE_LE(pos + kFrameHeaderSize + frame.length.value(), dispatch.resp_len);
+    test::Http2TestFrames response_frames(response, dispatch.resp_len);
+    Http2FrameHeader frame{};
+    const u8* frame_payload = nullptr;
+    while (response_frames.has_remaining()) {
+        REQUIRE(response_frames.next(frame, frame_payload));
         has_data |= frame.type == static_cast<u8>(Http2FrameType::Data);
-        test::add_test_count(pos, test::checked_test_sum<i64>(kFrameHeaderSize, frame.length.value()));
     }
     CHECK_FALSE(has_data);
 }
@@ -11444,18 +11443,18 @@ TEST(http2, flow_controlled_route_body_boundaries_and_window_resume) {
             REQUIRE(n > kFrameHeaderSize);
             test::add_test_count(dispatch.resp_len, n);
         }
-        u32 cursor = header_len;
-        while (cursor < dispatch.resp_len) {
-            Http2FrameHeader frame{};
-            REQUIRE_EQ(parse_frame_header(wire + cursor, dispatch.resp_len - cursor, &frame),
-                       ParseStatus::Complete);
+        const i64 remaining = test::checked_test_difference<i64>(dispatch.resp_len, header_len);
+        REQUIRE_GE(remaining, 0);
+        test::Http2TestFrames response_frames(wire + header_len, remaining);
+        Http2FrameHeader frame{};
+        const u8* frame_payload = nullptr;
+        while (response_frames.has_remaining()) {
+            REQUIRE(response_frames.next(frame, frame_payload));
             REQUIRE_EQ(frame.type, static_cast<u8>(Http2FrameType::Data));
-            REQUIRE(cursor + kFrameHeaderSize + frame.length.value() <= dispatch.resp_len);
-            CHECK_EQ(
-                memcmp(wire + cursor + kFrameHeaderSize, body + body_seen, frame.length.value()),
-                0);
+            const i64 body_remaining = test::checked_test_difference<i64>(body_len, body_seen);
+            REQUIRE_LE(frame.length.value(), body_remaining);
+            CHECK_EQ(memcmp(frame_payload, body + body_seen, frame.length.to_u64()), 0);
             test::add_test_count(body_seen, frame.length.value());
-            test::add_test_count(cursor, test::checked_test_sum<i64>(kFrameHeaderSize, frame.length.value()));
         }
         CHECK_EQ(body_seen, body_len);
         CHECK_EQ(h2.outbound_body_offset, body_len);
@@ -13577,17 +13576,16 @@ TEST(http2, bodyless_then_bodyful_owner_rolls_back_on_peer_reset) {
     REQUIRE_GT(conn->send_buf.len(), 0u);
     bool saw_stream1_headers = false;
     bool saw_stream3_frame = false;
-    for (u32 offset = 0; offset < conn->send_buf.len();) {
-        Http2FrameHeader frame{};
-        REQUIRE_EQ(parse_frame_header(
-                       conn->send_buf.data() + offset, conn->send_buf.len() - offset, &frame),
-                   ParseStatus::Complete);
+    test::Http2TestFrames response_frames(conn->send_buf.data(), conn->send_buf.len());
+    Http2FrameHeader frame{};
+    const u8* frame_payload = nullptr;
+    while (response_frames.has_remaining()) {
+        REQUIRE(response_frames.next(frame, frame_payload));
         if (frame.stream_id == 1 && frame.type == static_cast<u8>(Http2FrameType::Headers))
             saw_stream1_headers = true;
         if (frame.stream_id == 3 && (frame.type == static_cast<u8>(Http2FrameType::Headers) ||
                                      frame.type == static_cast<u8>(Http2FrameType::Data)))
             saw_stream3_frame = true;
-        test::add_test_count(offset, test::checked_test_sum<i64>(kFrameHeaderSize, frame.length.value()));
     }
     CHECK(saw_stream1_headers);
     CHECK_FALSE(saw_stream3_frame);
@@ -13670,17 +13668,16 @@ TEST(http2, bodyless_then_bodyful_owner_rolls_back_on_invalid_window_update) {
     REQUIRE_GT(conn->send_buf.len(), 0u);
     bool saw_stream1_headers = false;
     bool saw_stream3_frame = false;
-    for (u32 offset = 0; offset < conn->send_buf.len();) {
-        Http2FrameHeader frame{};
-        REQUIRE_EQ(parse_frame_header(
-                       conn->send_buf.data() + offset, conn->send_buf.len() - offset, &frame),
-                   ParseStatus::Complete);
+    test::Http2TestFrames response_frames(conn->send_buf.data(), conn->send_buf.len());
+    Http2FrameHeader frame{};
+    const u8* frame_payload = nullptr;
+    while (response_frames.has_remaining()) {
+        REQUIRE(response_frames.next(frame, frame_payload));
         if (frame.stream_id == 1 && frame.type == static_cast<u8>(Http2FrameType::Headers))
             saw_stream1_headers = true;
         if (frame.stream_id == 3 && (frame.type == static_cast<u8>(Http2FrameType::Headers) ||
                                      frame.type == static_cast<u8>(Http2FrameType::Data)))
             saw_stream3_frame = true;
-        test::add_test_count(offset, test::checked_test_sum<i64>(kFrameHeaderSize, frame.length.value()));
     }
     CHECK(saw_stream1_headers);
     CHECK_FALSE(saw_stream3_frame);

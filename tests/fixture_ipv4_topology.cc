@@ -1,10 +1,13 @@
 #include "fixture_ipv4_topology.h"
 
+#include "../testing/test.h"
 #include "fixture_bounded_http_exchange.h"
 #include "fixture_exact_input_file_lease.h"
 #include "fixture_exact_input_mount_owner.h"
 #include "fixture_private_directory_lease.h"
 #include "fixture_privileged_listener.h"
+#include "rut/common/modular_int.h"
+#include "rut/common/types.h"
 #include "safecpp/checked_arithmetic.h"
 #include <algorithm>
 #include <array>
@@ -134,8 +137,38 @@ static std::string trim(std::string value) {
     return value.substr(first);
 }
 
+static pid_t group_wait_target(pid_t pgid) {
+    pid_t target = 0;
+    if (pgid <= 1 || safecpp::sub_overflow(0, pgid, &target)) rut::test::test_arithmetic_failure();
+    return target;
+}
+
+template <typename State>
+static u32 fixture_state_bit(State state) {
+    safecpp::range_int<0, 32> shift;
+    if (!shift.try_set(static_cast<unsigned>(state))) rut::test::test_arithmetic_failure();
+    return u32{1} << shift.to<u32>();
+}
+
+// Low wait-status bits distinguish a Linux signal exit from an exit code or a stop.
+static bool fixture_wait_was_signaled(int status) {
+    const int signal = WTERMSIG(status);
+    return signal != 0 && signal != 0x7f;
+}
+
+template <typename Sequence>
+static Sequence fixture_next_order(Sequence& order) {
+    rut::test::add_test_count(order);
+    return order;
+}
+
+static bool bracket_gap_at_least(std::int64_t start, std::int64_t finish, std::int64_t minimum) {
+    std::int64_t elapsed = 0;
+    return !safecpp::sub_overflow(finish, start, &elapsed) && elapsed >= minimum;
+}
+
 static bool process_group_gone(pid_t pgid) {
-    if (kill(-pgid, 0) == 0) return false;
+    if (kill(group_wait_target(pgid), 0) == 0) return false;
     return errno == ESRCH;
 }
 
@@ -150,20 +183,20 @@ static bool process_group_gone(pid_t pgid) {
     // CommandResult.
     for (;;) {
         if (process_group_gone(pgid)) _exit(125);
-        (void)kill(-pgid, SIGKILL);
+        (void)kill(group_wait_target(pgid), SIGKILL);
         (void)usleep(10000);
     }
 }
 
 static bool terminate_group_bounded(pid_t pgid) {
     if (process_group_gone(pgid)) return true;
-    (void)kill(-pgid, SIGTERM);
+    (void)kill(group_wait_target(pgid), SIGTERM);
     const auto term_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
     while (std::chrono::steady_clock::now() < term_deadline) {
         if (process_group_gone(pgid)) return true;
         (void)usleep(10000);
     }
-    (void)kill(-pgid, SIGKILL);
+    (void)kill(group_wait_target(pgid), SIGKILL);
     const auto kill_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1000);
     while (std::chrono::steady_clock::now() < kill_deadline) {
         if (process_group_gone(pgid)) return true;
@@ -228,7 +261,7 @@ static bool run_command_impl(const std::vector<std::string>& arguments,
                              bool inject_descendant,
                              DescendantProbe* descendant_probe,
                              size_t output_limit) {
-    ++command_invocation_count;
+    rut::test::add_test_count(command_invocation_count);
     const std::int64_t invocation_now = exact_read_monotonic_ns();
     std::int64_t relative_deadline_ns = 0;
     if (!command_deadline_after_ms(invocation_now, timeout_ms, &relative_deadline_ns)) {
@@ -276,9 +309,11 @@ static bool run_command_impl(const std::vector<std::string>& arguments,
                 size_t written = 0;
                 while (written < sizeof(marker)) {
                     const ssize_t count =
-                        write(marker_fds[1], bytes + written, sizeof(marker) - written);
+                        write(marker_fds[1],
+                              bytes + written,
+                              rut::test::checked_test_difference<size_t>(sizeof(marker), written));
                     if (count > 0)
-                        written += static_cast<size_t>(count);
+                        rut::test::add_test_count(written, count);
                     else if (count < 0 && errno == EINTR)
                         continue;
                     else
@@ -298,7 +333,7 @@ static bool run_command_impl(const std::vector<std::string>& arguments,
         (void)dup2(pipe_fds[1], STDERR_FILENO);
         close(pipe_fds[1]);
         std::vector<char*> argv;
-        argv.reserve(arguments.size() + 1);
+        argv.reserve(rut::test::checked_test_sum<size_t>(arguments.size(), 1u));
         for (const auto& argument : arguments) argv.push_back(const_cast<char*>(argument.c_str()));
         argv.push_back(nullptr);
         execvp(argv[0], argv.data());
@@ -343,11 +378,12 @@ static bool run_command_impl(const std::vector<std::string>& arguments,
         } marker{};
         size_t received = 0;
         while (received < sizeof(marker)) {
-            const ssize_t count = read(marker_fds[0],
-                                       reinterpret_cast<char*>(&marker) + received,
-                                       sizeof(marker) - received);
+            const ssize_t count =
+                read(marker_fds[0],
+                     reinterpret_cast<char*>(&marker) + received,
+                     rut::test::checked_test_difference<size_t>(sizeof(marker), received));
             if (count > 0)
-                received += static_cast<size_t>(count);
+                rut::test::add_test_count(received, count);
             else if (count < 0 && errno == EINTR)
                 continue;
             else if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
@@ -377,7 +413,9 @@ static bool run_command_impl(const std::vector<std::string>& arguments,
         for (;;) {
             const ssize_t count = read(pipe_fds[0], buffer, sizeof(buffer));
             if (count > 0) {
-                if (result.output.size() + static_cast<size_t>(count) > output_limit) {
+                size_t output_end = 0;
+                if (safecpp::add_overflow(result.output.size(), count, &output_end) ||
+                    output_end > output_limit) {
                     if (!terminate_group_bounded(child))
                         runner_fail_stop(child, "output limit PGID remained alive");
                     for (;;) {
@@ -431,9 +469,9 @@ static bool run_command_impl(const std::vector<std::string>& arguments,
             break;
         }
         if (exact_read_monotonic_ns() >= deadline_ns) {
-            (void)kill(-child, SIGTERM);
+            (void)kill(group_wait_target(child), SIGTERM);
             (void)usleep(100000);
-            if (!reaped) (void)kill(-child, SIGKILL);
+            if (!reaped) (void)kill(group_wait_target(child), SIGKILL);
             while (!reaped) {
                 const pid_t waited = waitpid(child, &result.status, 0);
                 if (waited == child)
@@ -751,12 +789,14 @@ static std::string resolve_exact_read_executable(const std::string& requested) {
     size_t begin = 0;
     while (begin <= path.size()) {
         const size_t end = path.find(':', begin);
-        const std::string directory =
-            path.substr(begin, end == std::string::npos ? std::string::npos : end - begin);
+        const std::string directory = path.substr(
+            begin,
+            end == std::string::npos ? std::string::npos
+                                     : rut::test::checked_test_difference<size_t>(end, begin));
         const std::string candidate = (directory.empty() ? "." : directory) + "/" + requested;
         if (access(candidate.c_str(), X_OK) == 0) return candidate;
         if (end == std::string::npos) break;
-        begin = end + 1u;
+        begin = rut::test::checked_test_sum<size_t>(end, 1u);
     }
     return requested;
 }
@@ -808,11 +848,11 @@ static bool exact_read_validate_exec_record(const ExactReadExecFailureRecord& re
             (void)exact_read_send_datagram(status_fd, &record, sizeof(record));
             break;
         case ExactReadRunnerFault::StatusBadMagic:
-            record.magic++;
+            rut::test::add_test_count(record.magic);
             (void)exact_read_send_datagram(status_fd, &record, sizeof(record));
             break;
         case ExactReadRunnerFault::StatusBadVersion:
-            record.version++;
+            rut::test::add_test_count(record.version);
             (void)exact_read_send_datagram(status_fd, &record, sizeof(record));
             break;
         case ExactReadRunnerFault::StatusReserved:
@@ -885,10 +925,10 @@ static bool exact_read_recv_control(int fd, ExactReadControlRecord& record, bool
             static_cast<long long>(deadline_ns),
             reason);
     for (;;) {
-        if (worker > 0) (void)kill(-worker, SIGKILL);
+        if (worker > 0) (void)kill(group_wait_target(worker), SIGKILL);
         for (;;) {
             int status = 0;
-            const pid_t reaped = waitpid(-worker, &status, WNOHANG | __WALL);
+            const pid_t reaped = waitpid(group_wait_target(worker), &status, WNOHANG | __WALL);
             if (reaped > 0) continue;
             if (reaped < 0 && errno == ECHILD) _exit(125);
             if (reaped < 0 && errno == EINTR) continue;
@@ -1022,17 +1062,17 @@ static bool exact_read_send_receipt(int fd, const ExactReadSupervisorReceipt& re
             recv(control_fd, &control_probe, sizeof(control_probe), MSG_PEEK | MSG_DONTWAIT);
         if (control_count == 0) {
             launch_control_eof = true;
-            (void)kill(-worker, SIGKILL);
+            (void)kill(group_wait_target(worker), SIGKILL);
         } else if (control_count < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
             launch_control_eof = true;
-            (void)kill(-worker, SIGKILL);
+            (void)kill(group_wait_target(worker), SIGKILL);
         }
         for (;;) {
             ExactReadExecFailureRecord candidate{};
             const ssize_t count =
                 recv(status_pair[0], &candidate, sizeof(candidate), MSG_DONTWAIT | MSG_TRUNC);
             if (count > 0) {
-                ++status_datagrams;
+                rut::test::add_test_count(status_datagrams);
                 if (count != static_cast<ssize_t>(sizeof(candidate)) || status_datagrams != 1u ||
                     !exact_read_validate_exec_record(candidate)) {
                     status_protocol_failure = true;
@@ -1108,7 +1148,7 @@ static bool exact_read_send_receipt(int fd, const ExactReadSupervisorReceipt& re
             break;
         }
         if (count > 0) {
-            ++status_datagrams;
+            rut::test::add_test_count(status_datagrams);
             if (count != static_cast<ssize_t>(sizeof(candidate)) || status_datagrams != 1u ||
                 !exact_read_validate_exec_record(candidate)) {
                 status_protocol_failure = true;
@@ -1171,7 +1211,7 @@ static bool exact_read_send_receipt(int fd, const ExactReadSupervisorReceipt& re
         pre_cleanup.si_pid == worker)
         terminal_flags |= kExactReadFlagLeaderExitedBeforeCleanup;
 
-    (void)kill(-worker, SIGTERM);
+    (void)kill(group_wait_target(worker), SIGTERM);
     std::int64_t grace_end = 0;
     if (command_deadline_after_ms(exact_read_monotonic_ns(), 50, &grace_end)) {
         grace_end = std::min(start.final_deadline_ns, grace_end);
@@ -1179,16 +1219,16 @@ static bool exact_read_send_receipt(int fd, const ExactReadSupervisorReceipt& re
              now = exact_read_monotonic_ns())
             poll(nullptr, 0, 2);
     }
-    (void)kill(-worker, SIGKILL);
+    (void)kill(group_wait_target(worker), SIGKILL);
 
     std::uint32_t reap_count = 0;
     int leader_status = 0;
     bool leader_reaped = false;
     for (;;) {
         int status = 0;
-        const pid_t reaped = waitpid(-worker, &status, WNOHANG | __WALL);
+        const pid_t reaped = waitpid(group_wait_target(worker), &status, WNOHANG | __WALL);
         if (reaped > 0) {
-            ++reap_count;
+            rut::test::add_test_count(reap_count);
             if (reaped == worker) {
                 leader_reaped = true;
                 leader_status = status;
@@ -1236,8 +1276,8 @@ static bool run_exact_read_command_until_impl(const std::vector<std::string>& ar
                                               std::int64_t final_deadline_ns,
                                               ExactReadCommandResult& result,
                                               ExactReadRunnerFault fault) {
-    ++command_invocation_count;
-    ++observation_command_invocation_count;
+    rut::test::add_test_count(command_invocation_count);
+    rut::test::add_test_count(observation_command_invocation_count);
     result = {};
     const std::int64_t now_ns = exact_read_monotonic_ns();
     if (arguments.empty() || stdout_limit == 0u || now_ns <= 0 || final_deadline_ns <= now_ns)
@@ -1259,7 +1299,7 @@ static bool run_exact_read_command_until_impl(const std::vector<std::string>& ar
         return false;
     }
     std::vector<char*> child_argv;
-    child_argv.reserve(arguments.size() + 1u);
+    child_argv.reserve(rut::test::checked_test_sum<size_t>(arguments.size(), 1u));
     for (const std::string& argument : arguments)
         child_argv.push_back(const_cast<char*>(argument.c_str()));
     child_argv.push_back(nullptr);
@@ -1383,7 +1423,8 @@ static bool run_exact_read_command_until_impl(const std::vector<std::string>& ar
             const ssize_t count = read(fd, buffer, sizeof(buffer));
             if (count > 0) {
                 const size_t available = static_cast<size_t>(count);
-                const size_t remaining = bytes.size() <= limit ? limit - bytes.size() : 0u;
+                size_t remaining = 0;
+                if (safecpp::sub_overflow(limit, bytes.size(), &remaining)) remaining = 0;
                 const size_t retained = std::min(remaining, available);
                 bytes.append(buffer, retained);
                 if (available > remaining) {
@@ -1594,7 +1635,7 @@ static ExactInputReadOutcome classify_exact_read(const ExactReadCommandResult& r
         !result.stderr_eof || !result.child_reaped || !result.wait_status_valid ||
         !result.process_group_gone)
         return ExactInputReadOutcome::StreamError;
-    if (WIFSIGNALED(result.wait_status)) return ExactInputReadOutcome::ExitSignaled;
+    if (fixture_wait_was_signaled(result.wait_status)) return ExactInputReadOutcome::ExitSignaled;
     if (!WIFEXITED(result.wait_status) || WEXITSTATUS(result.wait_status) != 0)
         return ExactInputReadOutcome::ExitNonzero;
     if (!result.stderr_bytes.empty()) return ExactInputReadOutcome::StderrNotEmpty;
@@ -1647,7 +1688,8 @@ static bool read_file(const std::string& path, std::string& output) {
     for (;;) {
         const ssize_t count = read(fd, buffer, sizeof(buffer));
         if (count > 0) {
-            if (output.size() + static_cast<size_t>(count) > 65536) {
+            size_t output_end = 0;
+            if (safecpp::add_overflow(output.size(), count, &output_end) || output_end > 65536) {
                 close(fd);
                 return false;
             }
@@ -1731,9 +1773,12 @@ static bool split_exact(const std::string& text,
     size_t start = 0;
     for (;;) {
         const size_t end = text.find(delimiter, start);
-        fields.push_back(text.substr(start, end == std::string::npos ? end : end - start));
+        fields.push_back(text.substr(start,
+                                     end == std::string::npos
+                                         ? end
+                                         : rut::test::checked_test_difference<size_t>(end, start)));
         if (end == std::string::npos) break;
-        start = end + 1;
+        start = rut::test::checked_test_sum<size_t>(end, 1);
     }
     return fields.size() == expected;
 }
@@ -1750,7 +1795,7 @@ static bool endpoint_set_equal(const std::vector<Endpoint>& expected,
     for (const Endpoint& wanted : expected) {
         size_t matches = 0;
         for (const Endpoint& observed : actual)
-            if (endpoint_equal(wanted, observed)) matches++;
+            if (endpoint_equal(wanted, observed)) rut::test::add_test_count(matches);
         if (matches != 1) return false;
     }
     return true;
@@ -1783,9 +1828,21 @@ private:
     static constexpr size_t kMaximumDepth = 32;
     static constexpr size_t kMaximumNodes = 4096;
 
+    bool bytes_available(size_t count) const {
+        size_t end = 0;
+        return !safecpp::add_overflow(position_, count, &end) && end <= input_.size();
+    }
+
+    char take_char() {
+        if (!bytes_available(1u)) rut::test::test_arithmetic_failure();
+        const char value = input_[position_];
+        rut::test::add_test_count(position_);
+        return value;
+    }
+
     bool consume(char expected) {
         if (position_ == input_.size() || input_[position_] != expected) return false;
-        ++position_;
+        rut::test::add_test_count(position_);
         return true;
     }
 
@@ -1793,7 +1850,7 @@ private:
         while (position_ < input_.size() &&
                (input_[position_] == ' ' || input_[position_] == '\t' ||
                 input_[position_] == '\n' || input_[position_] == '\r'))
-            ++position_;
+            rut::test::add_test_count(position_);
     }
 
     static bool hex_digit(char value) {
@@ -1802,24 +1859,28 @@ private:
     }
 
     static unsigned hex_value(char value) {
-        if (value >= '0' && value <= '9') return static_cast<unsigned>(value - '0');
-        if (value >= 'a' && value <= 'f') return static_cast<unsigned>(value - 'a' + 10);
-        return static_cast<unsigned>(value - 'A' + 10);
+        if (value >= '0' && value <= '9')
+            return rut::test::checked_test_difference<unsigned>(value, '0');
+        const char base = value >= 'a' && value <= 'f' ? 'a' : 'A';
+        const unsigned offset = rut::test::checked_test_difference<unsigned>(value, base);
+        return rut::test::checked_test_sum<unsigned>(offset, 10u);
     }
 
     bool unicode_escape(unsigned& code_unit) {
-        if (position_ + 4 > input_.size()) return false;
+        if (!bytes_available(4u)) return false;
         code_unit = 0;
         for (size_t count = 0; count < 4; ++count) {
-            const char digit = input_[position_++];
+            const char digit = take_char();
             if (!hex_digit(digit)) return false;
-            code_unit = code_unit * 16 + hex_value(digit);
+            if (safecpp::mul_overflow(code_unit, 16u, &code_unit) ||
+                !safecpp::try_add_to(&code_unit, hex_value(digit)))
+                return false;
         }
         return true;
     }
 
     bool raw_utf8() {
-        const unsigned char first = static_cast<unsigned char>(input_[position_]);
+        const unsigned char first = rut::byte_value(input_[position_]);
         size_t continuation_count = 0;
         unsigned code_point = 0;
         unsigned minimum = 0;
@@ -1838,12 +1899,14 @@ private:
         } else {
             return false;
         }
-        if (position_ + continuation_count >= input_.size()) return false;
-        ++position_;
+        const size_t length = rut::test::checked_test_sum<size_t>(continuation_count, 1u);
+        if (!bytes_available(length)) return false;
+        rut::test::add_test_count(position_);
         for (size_t count = 0; count < continuation_count; ++count) {
-            const unsigned char next = static_cast<unsigned char>(input_[position_++]);
+            const unsigned char next = rut::byte_value(take_char());
             if ((next & 0xc0) != 0x80) return false;
-            code_point = (code_point << 6) | (next & 0x3f);
+            if (safecpp::mul_overflow(code_point, 64u, &code_point)) return false;
+            code_point |= next & 0x3f;
         }
         return code_point >= minimum && code_point <= 0x10ffff &&
                !(code_point >= 0xd800 && code_point <= 0xdfff);
@@ -1852,12 +1915,12 @@ private:
     bool parse_string() {
         if (!consume('"')) return false;
         while (position_ < input_.size()) {
-            const unsigned char character = static_cast<unsigned char>(input_[position_++]);
+            const unsigned char character = rut::byte_value(take_char());
             if (character == '"') return true;
             if (character < 0x20) return false;
             if (character == '\\') {
                 if (position_ == input_.size()) return false;
-                const char escape = input_[position_++];
+                const char escape = take_char();
                 if (escape == '"' || escape == '\\' || escape == '/' || escape == 'b' ||
                     escape == 'f' || escape == 'n' || escape == 'r' || escape == 't')
                     continue;
@@ -1865,10 +1928,10 @@ private:
                 unsigned code_unit = 0;
                 if (!unicode_escape(code_unit)) return false;
                 if (code_unit >= 0xd800 && code_unit <= 0xdbff) {
-                    if (position_ + 2 > input_.size() || input_[position_] != '\\' ||
-                        input_[position_ + 1] != 'u')
+                    if (!bytes_available(2u) || input_[position_] != '\\' ||
+                        input_.data()[rut::test::checked_test_sum<size_t>(position_, 1u)] != 'u')
                         return false;
-                    position_ += 2;
+                    rut::test::add_test_count(position_, 2u);
                     unsigned low_surrogate = 0;
                     if (!unicode_escape(low_surrogate) || low_surrogate < 0xdc00 ||
                         low_surrogate > 0xdfff)
@@ -1879,7 +1942,7 @@ private:
                 continue;
             }
             if (character >= 0x80) {
-                --position_;
+                rut::test::subtract_test_count(position_);
                 if (!raw_utf8()) return false;
             }
         }
@@ -1889,40 +1952,40 @@ private:
     bool literal(const char* expected) {
         const size_t length = std::strlen(expected);
         if (input_.compare(position_, length, expected) != 0) return false;
-        position_ += length;
-        return true;
+        return safecpp::try_add_to(&position_, length);
     }
 
     bool number() {
         const size_t start = position_;
-        if (position_ < input_.size() && input_[position_] == '-') ++position_;
+        if (position_ < input_.size() && input_[position_] == '-')
+            rut::test::add_test_count(position_);
         if (position_ == input_.size()) return false;
         if (input_[position_] == '0') {
-            ++position_;
+            rut::test::add_test_count(position_);
             if (position_ < input_.size() && input_[position_] >= '0' && input_[position_] <= '9')
                 return false;
         } else {
             if (input_[position_] < '1' || input_[position_] > '9') return false;
             while (position_ < input_.size() && input_[position_] >= '0' &&
                    input_[position_] <= '9')
-                ++position_;
+                rut::test::add_test_count(position_);
         }
         if (position_ < input_.size() && input_[position_] == '.') {
-            ++position_;
+            rut::test::add_test_count(position_);
             const size_t fraction = position_;
             while (position_ < input_.size() && input_[position_] >= '0' &&
                    input_[position_] <= '9')
-                ++position_;
+                rut::test::add_test_count(position_);
             if (fraction == position_) return false;
         }
         if (position_ < input_.size() && (input_[position_] == 'e' || input_[position_] == 'E')) {
-            ++position_;
+            rut::test::add_test_count(position_);
             if (position_ < input_.size() && (input_[position_] == '+' || input_[position_] == '-'))
-                ++position_;
+                rut::test::add_test_count(position_);
             const size_t exponent = position_;
             while (position_ < input_.size() && input_[position_] >= '0' &&
                    input_[position_] <= '9')
-                ++position_;
+                rut::test::add_test_count(position_);
             if (exponent == position_) return false;
         }
         return position_ != start;
@@ -1935,7 +1998,7 @@ private:
         if (consume(']')) return true;
         for (;;) {
             JsonValue element;
-            if (!parse_value(element, depth + 1)) return false;
+            if (!parse_value(element, rut::test::checked_test_sum<size_t>(depth, 1u))) return false;
             value.children.push_back(std::move(element));
             skip_whitespace();
             if (consume(']')) return true;
@@ -1955,7 +2018,7 @@ private:
             if (!consume(':')) return false;
             skip_whitespace();
             JsonValue member;
-            if (!parse_value(member, depth + 1)) return false;
+            if (!parse_value(member, rut::test::checked_test_sum<size_t>(depth, 1u))) return false;
             value.children.push_back(std::move(member));
             skip_whitespace();
             if (consume('}')) return true;
@@ -1965,7 +2028,8 @@ private:
     }
 
     bool parse_value(JsonValue& value, size_t depth) {
-        if (depth > kMaximumDepth || ++nodes_ > kMaximumNodes || position_ == input_.size())
+        if (depth > kMaximumDepth || !safecpp::try_add_to(&nodes_, 1u) || nodes_ > kMaximumNodes ||
+            position_ == input_.size())
             return false;
         const char first = input_[position_];
         if (first == '[') return parse_array(value, depth);
@@ -2207,7 +2271,7 @@ static bool proc_identity(pid_t pid, ProcIdentity& identity, bool require_netns 
     if (!read_file("/proc/" + std::to_string(pid) + "/stat", stat_contents)) return false;
     const size_t end = stat_contents.rfind(") ");
     if (end == std::string::npos) return false;
-    std::istringstream fields(stat_contents.substr(end + 2));
+    std::istringstream fields(stat_contents.substr(rut::test::checked_test_sum<size_t>(end, 2)));
     char state = 0;
     long ignored = 0;
     if (!(fields >> state >> ignored >> ignored)) return false;
@@ -2265,10 +2329,16 @@ static bool parse_cidr_range(const std::string& text,
     if (!parse_ipv4(address_text, address) || !format_ipv4(address, canonical_address) ||
         canonical_address != address_text)
         return false;
-    const u32 mask = prefix == 0 ? 0u : 0xffffffffu << (32u - static_cast<u32>(prefix));
+    u32 mask = 0;
+    if (prefix != 0) {
+        safecpp::range_int<1, 33> prefix_length;
+        if (!prefix_length.try_set(prefix)) return false;
+        const auto host_bits = safecpp::range_constant<32>() - prefix_length;
+        mask = safecpp::ModularBits<u32>{UINT32_MAX}.shift_left(host_bits).bits();
+    }
     range.low = address & mask;
     range.high = range.low | ~mask;
-    range.prefix = static_cast<unsigned>(prefix);
+    range.prefix = rut::test::checked_test_integer<unsigned>(prefix);
     return !require_network_address || address == range.low;
 }
 
@@ -2298,7 +2368,7 @@ static bool valid_network_plan(const NetworkPlan& plan, IPv4Range* parsed = null
     if (!parse_cidr_range(plan.subnet, true, subnet) || subnet.prefix != 28 ||
         !private_rfc1918(subnet) || !parse_ipv4(plan.gateway, gateway) ||
         !format_ipv4(gateway, canonical_gateway) || canonical_gateway != plan.gateway ||
-        gateway != subnet.low + 1 || gateway >= subnet.high)
+        gateway != rut::test::checked_test_sum<u32>(subnet.low, 1u) || gateway >= subnet.high)
         return false;
     if (parsed != nullptr) *parsed = subnet;
     return true;
@@ -2570,7 +2640,8 @@ static bool choose_address(const std::string& subnet,
     if (!parse_cidr(subnet, low, high) || !valid_gateway(subnet, gateway) ||
         !parse_ipv4(gateway, gateway_value))
         return false;
-    for (u32 candidate = low + 1; candidate < high; candidate++) {
+    for (u32 candidate = rut::test::checked_test_sum<u32>(low, 1u); candidate < high;
+         rut::test::add_test_count(candidate)) {
         if (candidate == gateway_value || ((candidate >> 24) & 0xffu) == 127u ||
             ((candidate >> 24) & 0xffu) == 0u || candidate == low || candidate == high)
             continue;
@@ -2594,7 +2665,10 @@ static bool container_netns_inode(const std::string& holder, ino_t& inode) {
     const size_t right = text.find(']', left == std::string::npos ? left : left + 1);
     if (left == std::string::npos || right == std::string::npos || right <= left + 1) return false;
     char* end = nullptr;
-    const std::string value_text = text.substr(left + 1, right - left - 1);
+    const std::string value_text =
+        text.substr(rut::test::checked_test_sum<size_t>(left, 1u),
+                    rut::test::checked_test_difference<size_t>(
+                        right, rut::test::checked_test_sum<size_t>(left, 1u)));
     const unsigned long long value = strtoull(value_text.c_str(), &end, 10);
     if (end == value_text.c_str() || *end != '\0' || value == 0) return false;
     inode = static_cast<ino_t>(value);
@@ -2765,7 +2839,7 @@ static bool generation_receipt_composition_transition(GenerationReceiptCompositi
         return false;
     }
     owner.state = next;
-    owner.state_visit_mask |= 1u << static_cast<unsigned>(next);
+    owner.state_visit_mask |= fixture_state_bit(next);
     return true;
 }
 
@@ -2880,7 +2954,7 @@ static bool recreated_sidecar_transition(RecreatedSidecarOwner& owner, Recreated
         return false;
     }
     owner.state = next;
-    owner.state_visit_mask |= 1u << static_cast<unsigned>(next);
+    owner.state_visit_mask |= fixture_state_bit(next);
     return true;
 }
 
@@ -2949,7 +3023,8 @@ static bool generation_receipt_composition_self_checks(std::string& error) {
     normal.frozen_receipt = normal.receipt;
     const u32 frozen_mask = normal.state_visit_mask;
     HeldNamespaceGenerationRotationReceipt probe_mutation = normal.frozen_receipt;
-    ++probe_mutation.old_generation.topology.probe_evidence.selected_port_absence_checks;
+    rut::test::add_test_count(
+        probe_mutation.old_generation.topology.probe_evidence.selected_port_absence_checks);
     if (generation_receipt_composition_transition(
             normal, GenerationReceiptCompositionState::NewGenerationCreated) ||
         normal.state != GenerationReceiptCompositionState::Published ||
@@ -3033,7 +3108,7 @@ static CleanupPhaseResult pure_holder_retirement_transition(PureHolderRetirement
     }
 
     if (state.holder_removal_uncertain) {
-        ++state.observation_count;
+        rut::test::add_test_count(state.observation_count);
         if (fault == PureHolderRetirementFault::RemovalRecoveryUncertain) {
             error = "pure holder retirement recovery observation was uncertain";
             state.operation_ok = false;
@@ -3049,7 +3124,7 @@ static CleanupPhaseResult pure_holder_retirement_transition(PureHolderRetirement
         if (!state.holder_exists) state.holder_removal_uncertain = false;
     }
 
-    ++state.observation_count;
+    rut::test::add_test_count(state.observation_count);
     const bool pre_removal_fault = fault == PureHolderRetirementFault::HolderId ||
                                    fault == PureHolderRetirementFault::HolderName ||
                                    fault == PureHolderRetirementFault::HolderPid ||
@@ -3071,7 +3146,7 @@ static CleanupPhaseResult pure_holder_retirement_transition(PureHolderRetirement
             error = "pure holder removal was suppressed with exact running holder retained";
             return {false, false};
         }
-        ++state.holder_remove_count;
+        rut::test::add_test_count(state.holder_remove_count);
         if (fault == PureHolderRetirementFault::RemovalTimeoutHolderPresent) {
             state.holder_removal_uncertain = true;
             state.operation_ok = false;
@@ -3084,7 +3159,7 @@ static CleanupPhaseResult pure_holder_retirement_transition(PureHolderRetirement
             state.operation_ok = false;
     }
 
-    ++state.observation_count;
+    rut::test::add_test_count(state.observation_count);
     if (fault == PureHolderRetirementFault::HolderIdAbsence ||
         fault == PureHolderRetirementFault::HolderNameAbsence ||
         fault == PureHolderRetirementFault::ProcessAbsence) {
@@ -3096,7 +3171,7 @@ static CleanupPhaseResult pure_holder_retirement_transition(PureHolderRetirement
     state.absence.holder_name = "rut358-holder-pure";
     state.absence.holder_name_absent = true;
 
-    ++state.observation_count;
+    rut::test::add_test_count(state.observation_count);
     if (fault == PureHolderRetirementFault::RetainedNetworkIdentity ||
         fault == PureHolderRetirementFault::RetainedNetworkIpam ||
         fault == PureHolderRetirementFault::RetainedNetworkMembership) {
@@ -3197,7 +3272,8 @@ static bool pure_holder_retirement_self_checks(std::string& error) {
             timeout, PureHolderRetirementFault::RemovalRecoveryUncertain, error);
         if (result.settled || result.operation_ok || !timeout.holder_exists ||
             timeout.holder_remove_count != 1u ||
-            timeout.observation_count != observations_before + 1u) {
+            timeout.observation_count !=
+                rut::test::checked_test_sum<u32>(observations_before, 1u)) {
             error = "pure holder retirement uncertain recovery did not fail closed";
             return false;
         }
@@ -3456,12 +3532,12 @@ public:
         if (!create_network(network_a_, point, error)) return false;
         if (point == FailurePoint::AfterNetworkACreated) return injected(error);
         if (!verify_network(network_a_, error)) return false;
-        ++setup_event_evidence_.network_a_verify_count;
+        rut::test::add_test_count(setup_event_evidence_.network_a_verify_count);
         if (point == FailurePoint::AfterNetworkAVerified) return injected(error);
         if (!create_network(network_b_, point, error)) return false;
         if (point == FailurePoint::AfterNetworkBCreated) return injected(error);
         if (!verify_network(network_b_, error)) return false;
-        ++setup_event_evidence_.network_b_verify_count;
+        rut::test::add_test_count(setup_event_evidence_.network_b_verify_count);
         if (point == FailurePoint::AfterNetworkBVerified) return injected(error);
         u32 low_a = 0, high_a = 0, low_b = 0, high_b = 0;
         if (!parse_cidr(network_a_.subnet, low_a, high_a) ||
@@ -3472,7 +3548,7 @@ public:
             error = "Docker-managed IPAM was overlapping or did not provide valid addresses";
             return false;
         }
-        ++setup_event_evidence_.both_ipam_verify_count;
+        rut::test::add_test_count(setup_event_evidence_.both_ipam_verify_count);
         if (point == FailurePoint::AfterBothIpamVerified) return injected(error);
         return true;
     }
@@ -3515,7 +3591,7 @@ public:
             error = "holder was created but exact ID/PID discovery failed";
             return false;
         }
-        ++setup_event_evidence_.holder_create_count;
+        rut::test::add_test_count(setup_event_evidence_.holder_create_count);
         if (point == FailurePoint::AfterHolderCreated) return injected(error);
         return true;
     }
@@ -3525,7 +3601,7 @@ public:
             error = "holder attachment to bridge A was not exact: " + error;
             return false;
         }
-        ++setup_event_evidence_.holder_attach_a_verify_count;
+        rut::test::add_test_count(setup_event_evidence_.holder_attach_a_verify_count);
         if (point == FailurePoint::AfterHolderAttachedA) return injected(error);
         CommandResult result;
         if (!run_command(
@@ -3535,7 +3611,7 @@ public:
             error = "holder attachment to bridge B failed: " + trim(result.output);
             return false;
         }
-        ++setup_event_evidence_.holder_attach_b_count;
+        rut::test::add_test_count(setup_event_evidence_.holder_attach_b_count);
         if (point == FailurePoint::AfterHolderAttachedB) return injected(error);
         return true;
     }
@@ -4123,7 +4199,7 @@ private:
                 holder_removal_suppression_armed_ = false;
                 holder_removal_suppression_consumed_ = true;
                 holder_removal_may_have_mutated_ = true;
-                ++holder_remove_suppression_count_;
+                rut::test::add_test_count(holder_remove_suppression_count_);
                 holder_settlement_operation_ok_ = false;
                 if (!error.empty()) error += "; ";
                 error += "injected holder removal suppression with exact running holder retained";
@@ -4132,7 +4208,7 @@ private:
 
             CommandResult removal;
             holder_removal_may_have_mutated_ = true;
-            ++holder_remove_command_count_;
+            rut::test::add_test_count(holder_remove_command_count_);
             const bool command_ok = run_command({"docker", "rm", "-f", holder_id_}, removal);
             if (!command_ok || !exited_zero(removal)) {
                 operation_ok = false;
@@ -4408,9 +4484,9 @@ private:
             snapshot.host_netns = host_identity.netns;
         }
         if (sidecar_revalidation_fault_ == HeldNamespaceSidecarRevalidationFault::StartIdentity)
-            ++snapshot.start;
+            rut::test::add_test_count(snapshot.start);
         if (sidecar_revalidation_fault_ == HeldNamespaceSidecarRevalidationFault::NetworkNamespace)
-            ++snapshot.netns;
+            rut::test::add_test_count(snapshot.netns);
         return true;
     }
 
@@ -4649,9 +4725,9 @@ private:
             return false;
         }
         if (&network == &network_a_)
-            ++setup_event_evidence_.network_a_create_count;
+            rut::test::add_test_count(setup_event_evidence_.network_a_create_count);
         else if (&network == &network_b_)
-            ++setup_event_evidence_.network_b_create_count;
+            rut::test::add_test_count(setup_event_evidence_.network_b_create_count);
         if (point == FailurePoint::AfterNetworkACreated && &network == &network_a_) {
             return injected(error);
         }
@@ -4940,7 +5016,7 @@ private:
                 error = "network reciprocal endpoint association was not exact";
                 return false;
             }
-            ++count;
+            rut::test::add_test_count(count);
         }
         if (count != 1) {
             error = "network had unexpected container membership count";
@@ -5041,7 +5117,7 @@ private:
 
 void Fixture::transition_recreated_holder(HolderOnlyRecreationState state) {
     recreated_holder_.state = state;
-    recreated_holder_.state_visit_mask |= 1u << static_cast<unsigned>(state);
+    recreated_holder_.state_visit_mask |= fixture_state_bit(state);
 }
 
 bool Fixture::recreate_holder_only(HolderOnlyRecreationFailurePoint failure_point,
@@ -5249,7 +5325,7 @@ bool Fixture::recreate_holder_only(HolderOnlyRecreationFailurePoint failure_poin
 
     transition_recreated_holder(HolderOnlyRecreationState::CreateMayHaveMutated);
     fresh.create_may_have_mutated = true;
-    ++fresh.create_command_count;
+    rut::test::add_test_count(fresh.create_command_count);
     CommandResult create;
     const bool create_reported_timeout =
         failure_point == HolderOnlyRecreationFailurePoint::CreateReportedTimeout;
@@ -5322,7 +5398,7 @@ bool Fixture::recreate_holder_only(HolderOnlyRecreationFailurePoint failure_poin
 
     transition_recreated_holder(HolderOnlyRecreationState::StartMayHaveMutated);
     fresh.start_may_have_mutated = true;
-    ++fresh.start_command_count;
+    rut::test::add_test_count(fresh.start_command_count);
     CommandResult start;
     const bool start_ok =
         run_command({"docker", "start", fresh.id},
@@ -5384,7 +5460,7 @@ bool Fixture::recreate_holder_only(HolderOnlyRecreationFailurePoint failure_poin
 
     transition_recreated_holder(HolderOnlyRecreationState::NetworkBConnectMayHaveMutated);
     fresh.connect_b_may_have_mutated = true;
-    ++fresh.connect_b_command_count;
+    rut::test::add_test_count(fresh.connect_b_command_count);
     CommandResult connect;
     const bool connect_ok = run_command(
         {"docker", "network", "connect", "--ip", guard_ip_, network_b_.id, fresh.id},
@@ -5502,7 +5578,7 @@ bool Fixture::cleanup_recreated_holder(std::string& error) {
     if (present) {
         transition_recreated_holder(HolderOnlyRecreationState::RemovalMayHaveMutated);
         fresh.removal_may_have_mutated = true;
-        ++fresh.remove_command_count;
+        rut::test::add_test_count(fresh.remove_command_count);
         CommandResult removal;
         const bool removal_ok = run_command(
             {"docker", "rm", "-f", fresh.id},
@@ -5588,11 +5664,11 @@ bool Fixture::build_current_generation_topology(HeldTopologySnapshot& topology,
     }
     HeldTopologyProbeEvidence probe;
     probe.policy = HeldTopologyProbePolicy::RequireHostRefusalProbes;
-    ++probe.selected_port_absence_checks;
+    rut::test::add_test_count(probe.selected_port_absence_checks);
     for (const std::string* address : {&positive_ip_, &guard_ip_}) {
-        ++probe.host_parent_af_inet_socket_calls;
+        rut::test::add_test_count(probe.host_parent_af_inet_socket_calls);
         if (!probe_refused(*address, kProbePort, error)) return false;
-        ++probe.successful_refusal_probes;
+        rut::test::add_test_count(probe.successful_refusal_probes);
     }
 
     ProcIdentity after{};
@@ -5776,11 +5852,11 @@ bool Fixture::build_recreated_holder_topology(HeldTopologySnapshot& topology, st
     }
     HeldTopologyProbeEvidence probe;
     probe.policy = HeldTopologyProbePolicy::RequireHostRefusalProbes;
-    ++probe.selected_port_absence_checks;
+    rut::test::add_test_count(probe.selected_port_absence_checks);
     for (const std::string* address : {&positive_ip_, &guard_ip_}) {
-        ++probe.host_parent_af_inet_socket_calls;
+        rut::test::add_test_count(probe.host_parent_af_inet_socket_calls);
         if (!probe_refused(*address, kProbePort, error)) return false;
-        ++probe.successful_refusal_probes;
+        rut::test::add_test_count(probe.successful_refusal_probes);
     }
     ProcIdentity after{};
     const bool after_ok = proc_identity(holder.pid, after, false);
@@ -5925,7 +6001,7 @@ bool Fixture::recreate_sidecar(RecreatedSidecarFailurePoint failure_point, std::
                                      std::string("rut.role=") + kSidecarRole,
                                      RUT_PINNED_NGINX_IMAGE,
                                      "infinity"};
-    ++fresh.create_command_count;
+    rut::test::add_test_count(fresh.create_command_count);
     CommandResult create;
     const bool create_ok = run_command(
         argv, create, 15000, failure_point == RecreatedSidecarFailurePoint::CreateReportedTimeout);
@@ -6169,14 +6245,14 @@ bool Fixture::cleanup_recreated_sidecar(std::string& error) {
             fresh.removal_suppression_consumed = true;
             fresh.removal_may_have_mutated = true;
             fresh.operation_ok = false;
-            ++fresh.remove_suppression_count;
+            rut::test::add_test_count(fresh.remove_suppression_count);
             transition_recreated_sidecar(RecreatedSidecarState::RemovalMayHaveMutated);
             error = "injected fresh sidecar removal suppression with exact object retained";
             return false;
         }
         transition_recreated_sidecar(RecreatedSidecarState::RemovalMayHaveMutated);
         fresh.removal_may_have_mutated = true;
-        ++fresh.remove_command_count;
+        rut::test::add_test_count(fresh.remove_command_count);
         CommandResult removal;
         const bool removal_ok = run_command(
             {"docker", "rm", "-f", fresh.snapshot.id},
@@ -6210,9 +6286,12 @@ static bool write_manifest(const TempDir& temp, const Fixture& fixture) {
         "\nsidecar=" + fixture.sidecar_name() + "\n";
     size_t offset = 0;
     while (offset < contents.size()) {
-        const ssize_t count = write(fd, contents.data() + offset, contents.size() - offset);
+        const ssize_t count =
+            write(fd,
+                  contents.data() + offset,
+                  rut::test::checked_test_difference<size_t>(contents.size(), offset));
         if (count > 0)
-            offset += static_cast<size_t>(count);
+            rut::test::add_test_count(offset, count);
         else if (count < 0 && errno == EINTR)
             continue;
         else {
@@ -6326,7 +6405,10 @@ static bool split_mount_list(const std::string& text,
             return false;
         }
         std::vector<std::string> fields;
-        if (!split_exact(text.substr(begin, end - begin), '|', requested ? 5u : 6u, fields)) {
+        if (!split_exact(text.substr(begin, rut::test::checked_test_difference<size_t>(end, begin)),
+                         '|',
+                         requested ? 5u : 6u,
+                         fields)) {
             error = "mount inspection record field count was not exact";
             return false;
         }
@@ -6344,7 +6426,7 @@ static bool split_mount_list(const std::string& text,
         mount.read_only = requested ? boolean : !boolean;
         mount.propagation = fields[requested ? 4u : 5u];
         mounts.push_back(std::move(mount));
-        begin = end + 1;
+        begin = rut::test::checked_test_sum<size_t>(end, 1);
     }
     return true;
 }
@@ -6364,12 +6446,14 @@ static bool canonical_absolute_mount_destination(const std::string& path) {
     size_t begin = 1u;
     while (begin < path.size()) {
         const size_t end = path.find('/', begin);
-        const size_t length = (end == std::string::npos ? path.size() : end) - begin;
+        const size_t length = rut::test::checked_test_difference<size_t>(
+            end == std::string::npos ? path.size() : end, begin);
         if (length == 0u || (length == 1u && path[begin] == '.') ||
-            (length == 2u && path[begin] == '.' && path[begin + 1u] == '.'))
+            (length == 2u && path[begin] == '.' &&
+             path[rut::test::checked_test_sum<size_t>(begin, 1u)] == '.'))
             return false;
         if (end == std::string::npos) break;
-        begin = end + 1u;
+        begin = rut::test::checked_test_sum<size_t>(end, 1u);
     }
     return true;
 }
@@ -6410,8 +6494,16 @@ static bool validate_mount_inspect_record(const std::string& record,
         return false;
     }
     if (!split_mount_list(
-            record.substr(first + 1, second - first - 1), true, parsed.requested, error) ||
-        !split_mount_list(record.substr(second + 1), false, parsed.realized, error) ||
+            record.substr(rut::test::checked_test_sum<size_t>(first, 1u),
+                          rut::test::checked_test_difference<size_t>(
+                              second, rut::test::checked_test_sum<size_t>(first, 1u))),
+            true,
+            parsed.requested,
+            error) ||
+        !split_mount_list(record.substr(rut::test::checked_test_sum<size_t>(second, 1u)),
+                          false,
+                          parsed.realized,
+                          error) ||
         parsed.requested.size() != requested_count) {
         if (error.empty()) error = "requested mount record cardinality differed from typed count";
         return false;
@@ -6430,7 +6522,7 @@ static bool validate_mount_inspect_record(const std::string& record,
             return false;
         }
         if (mount.destination == kExactInputMountDestination) {
-            ++exact_target_count;
+            rut::test::add_test_count(exact_target_count);
             if (mount.type != "bind" || mount.source != expected_source || mount.mode != "" ||
                 !mount.read_only || mount.propagation != "rprivate") {
                 error = "realized exact-target bind mount semantics were not exact";
@@ -6496,7 +6588,11 @@ static bool mount_parser_self_checks(std::uint32_t& rejections, std::string& err
     mutations.push_back(replace_once(
         "|1#bind|",
         "|2#bind|" + source + "|" + kExactInputMountDestination + "|true|rprivate;bind|"));
-    const size_t realized = valid.find("#bind|", valid.find('#') + 1);
+    const size_t first_separator = valid.find('#');
+    const size_t realized =
+        first_separator == std::string::npos
+            ? std::string::npos
+            : valid.find("#bind|", rut::test::checked_test_sum<size_t>(first_separator, 1u));
     if (realized == std::string::npos) {
         error = "valid mount mutation seed lacked realized record";
         return false;
@@ -6524,7 +6620,8 @@ static bool mount_parser_self_checks(std::uint32_t& rejections, std::string& err
     mutations.push_back(valid + "bind|other|/etc/nginx/|ro|false|rprivate;");
     mutations.push_back(valid + "bind|" + source + "|" + kExactInputMountDestination +
                         "||false|rprivate;");
-    mutations.push_back(valid.substr(0, valid.size() - 1));
+    mutations.push_back(
+        valid.substr(0, rut::test::checked_test_difference<size_t>(valid.size(), 1u)));
     mutations.push_back("malformed");
     rejections = 0;
     for (const std::string& mutation : mutations) {
@@ -6535,7 +6632,7 @@ static bool mount_parser_self_checks(std::uint32_t& rejections, std::string& err
             error = "mount parser field/duplicate/shadow mutation was accepted";
             return false;
         }
-        ++rejections;
+        rut::test::add_test_count(rejections);
     }
     return true;
 }
@@ -6579,11 +6676,13 @@ static bool label_exact_input_for_docker(
         errno = EPROTO;
         return false;
     }
-    std::string label(original.substr(0, type + 1));
+    std::string label(original.substr(0, rut::test::checked_test_sum<size_t>(type, 1u)));
     label += "container_file_t:s0";
-    return original == label ||
-           fsetxattr(input.descriptor(), "security.selinux", label.c_str(), label.size() + 1, 0) ==
-               0;
+    return original == label || fsetxattr(input.descriptor(),
+                                          "security.selinux",
+                                          label.c_str(),
+                                          rut::test::checked_test_sum<size_t>(label.size(), 1u),
+                                          0) == 0;
 }
 
 static bool proc_credentials_exact(pid_t pid, std::uint64_t uid, std::uint64_t gid) {
@@ -6646,14 +6745,17 @@ static bool exact_input_mount_argv(const std::vector<std::string>& argv,
                               ",readonly,bind-propagation=rprivate";
     const auto exact_pair = [&](const std::string& option, const std::string& value) {
         size_t count = 0;
-        for (size_t index = 0; index + 1 < argv.size(); ++index)
-            if (argv[index] == option && argv[index + 1] == value) ++count;
+        for (size_t index = 1; index < argv.size(); rut::test::add_test_count(index))
+            if (argv[rut::test::checked_test_difference<size_t>(index, 1u)] == option &&
+                argv[index] == value)
+                rut::test::add_test_count(count);
         return count == 1u;
     };
     return argv.size() >= 4u && argv[0] == "docker" && argv[1] == "run" &&
-           argv[argv.size() - 2] == RUT_PINNED_NGINX_IMAGE && argv.back() == "infinity" &&
-           exact_pair("--user", user) && exact_pair("--mount", mount) &&
-           std::count(argv.begin(), argv.end(), "--user") == 1 &&
+           argv[rut::test::checked_test_difference<size_t>(argv.size(), 2u)] ==
+               RUT_PINNED_NGINX_IMAGE &&
+           argv.back() == "infinity" && exact_pair("--user", user) &&
+           exact_pair("--mount", mount) && std::count(argv.begin(), argv.end(), "--user") == 1 &&
            std::count(argv.begin(), argv.end(), "--mount") == 1 &&
            std::find(argv.begin(), argv.end(), "-v") == argv.end() &&
            std::find(argv.begin(), argv.end(), "--volume") == argv.end();
@@ -6737,7 +6839,7 @@ static bool proc_status_scalar(pid_t pid, const char* wanted, std::int64_t& valu
         long long parsed = 0;
         if ((fields >> label >> parsed) && label == wanted) {
             value = parsed;
-            ++matches;
+            rut::test::add_test_count(matches);
         }
     }
     return matches == 1u;
@@ -6752,14 +6854,14 @@ static bool proc_nspid_exact(pid_t pid, bool master) {
     bool exact = false;
     while (std::getline(lines, line)) {
         if (line.rfind("NSpid:", 0u) != 0u) continue;
-        ++matches;
+        rut::test::add_test_count(matches);
         std::istringstream values(line.substr(6u));
         long long value = 0;
         long long last = 0;
         std::size_t count = 0u;
         while (values >> value) {
             last = value;
-            ++count;
+            rut::test::add_test_count(count);
         }
         exact = count >= 2u && (master ? last == 1 : last > 1);
     }
@@ -6775,7 +6877,7 @@ static bool read_unified_cgroup(pid_t pid, std::string& path) {
     while (std::getline(lines, line)) {
         if (line.rfind("0::/", 0u) != 0u || line.find('\0') != std::string::npos) return false;
         path = line.substr(3u);
-        ++count;
+        rut::test::add_test_count(count);
     }
     return count == 1u && !path.empty() && path[0] == '/' && path.find("..") == std::string::npos;
 }
@@ -6872,7 +6974,8 @@ static bool proc_socket_inodes(pid_t pid, std::vector<std::uint64_t>& inodes) {
         target[static_cast<std::size_t>(size)] = '\0';
         const std::string value(target.data());
         if (value.rfind("socket:[", 0u) != 0u || value.back() != ']') continue;
-        const std::string number = value.substr(8u, value.size() - 9u);
+        const std::string number =
+            value.substr(8u, rut::test::checked_test_difference<size_t>(value.size(), 9u));
         char* end = nullptr;
         errno = 0;
         const unsigned long long inode = strtoull(number.c_str(), &end, 10);
@@ -6918,8 +7021,12 @@ static bool nginx_proc_tokens(std::string_view line,
         if (cursor == line.size()) break;
         const std::size_t begin = cursor;
         while (cursor < line.size() && line[cursor] != ' ' && line[cursor] != '\t') ++cursor;
-        if (count == tokens.size() || cursor - begin > 64u) return false;
-        tokens[count++] = line.substr(begin, cursor - begin);
+        if (count == tokens.size() ||
+            rut::test::checked_test_difference<size_t>(cursor, begin) > 64u)
+            return false;
+        tokens[count] =
+            line.substr(begin, rut::test::checked_test_difference<size_t>(cursor, begin));
+        rut::test::add_test_count(count);
     }
     return true;
 }
@@ -6934,11 +7041,16 @@ static bool nginx_proc_hex_pair(std::string_view text,
                                 std::size_t right_width,
                                 u64 left_maximum = std::numeric_limits<u64>::max(),
                                 u64 right_maximum = std::numeric_limits<u64>::max()) {
-    if (text.size() != left_width + right_width + 1u || text[left_width] != ':') return false;
+    size_t start_right = 0;
+    size_t width = 0;
+    if (safecpp::add_overflow(left_width, 1u, &start_right) ||
+        safecpp::add_overflow(start_right, right_width, &width) || text.size() != width ||
+        text[left_width] != ':')
+        return false;
     u64 left = 0u;
     u64 right = 0u;
     return nginx_proc_exact_hex(text.substr(0u, left_width), left_width, left) &&
-           nginx_proc_exact_hex(text.substr(left_width + 1u), right_width, right) &&
+           nginx_proc_exact_hex(text.substr(start_right), right_width, right) &&
            left <= left_maximum && right <= right_maximum;
 }
 
@@ -6946,11 +7058,14 @@ static bool nginx_proc_endpoint(std::string_view text,
                                 std::size_t address_width,
                                 u32& ipv4,
                                 u16& port) {
-    if ((address_width != 8u && address_width != 32u) || text.size() != address_width + 5u ||
+    if ((address_width != 8u && address_width != 32u) ||
+        text.size() != rut::test::checked_test_sum<size_t>(address_width, 5u) ||
         text[address_width] != ':')
         return false;
     u64 parsed_port = 0u;
-    if (!nginx_proc_exact_hex(text.substr(address_width + 1u), 4u, parsed_port)) return false;
+    if (!nginx_proc_exact_hex(
+            text.substr(rut::test::checked_test_sum<size_t>(address_width, 1u)), 4u, parsed_port))
+        return false;
     port = static_cast<u16>(parsed_port);
     ipv4 = 0u;
     if (address_width == 8u) {
@@ -6979,13 +7094,16 @@ static bool parse_nginx_proc_net_tcp(const std::string& contents,
     std::size_t line_number = 0u;
     while (offset < contents.size()) {
         const std::size_t newline = contents.find('\n', offset);
-        if (newline == std::string::npos || newline - offset > 512u) return false;
-        const std::string_view line(contents.data() + offset, newline - offset);
-        offset = newline + 1u;
+        if (newline == std::string::npos ||
+            rut::test::checked_test_difference<size_t>(newline, offset) > 512u)
+            return false;
+        const std::string_view line(contents.data() + offset,
+                                    rut::test::checked_test_difference<size_t>(newline, offset));
+        offset = rut::test::checked_test_sum<size_t>(newline, 1u);
         std::array<std::string_view, 18u> tokens{};
         std::size_t count = 0u;
         if (!nginx_proc_tokens(line, tokens, count)) return false;
-        if (line_number++ == 0u) {
+        if (fixture_next_order(line_number) == 1u) {
             if (count != 12u || tokens[0] != "sl" || tokens[1] != "local_address" ||
                 (tokens[2] != "remote_address" && tokens[2] != "rem_address") ||
                 tokens[3] != "st" || tokens[4] != "tx_queue" || tokens[5] != "rx_queue" ||
@@ -6997,10 +7115,12 @@ static bool parse_nginx_proc_net_tcp(const std::string& contents,
         if (count < 12u || table.count == table.rows.size()) return false;
         u64 slot = 0u;
         if (tokens[0].size() < 2u || tokens[0].back() != ':' ||
-            !nginx_proc_unsigned(tokens[0].substr(0u, tokens[0].size() - 1u),
-                                 10,
-                                 std::numeric_limits<u32>::max(),
-                                 slot))
+            !nginx_proc_unsigned(
+                tokens[0].substr(0u,
+                                 rut::test::checked_test_difference<size_t>(tokens[0].size(), 1u)),
+                10,
+                std::numeric_limits<u32>::max(),
+                slot))
             return false;
         fixture_privileged_listener::ProcTcpRecord row{};
         u32 remote_ipv4 = 0u;
@@ -7036,7 +7156,8 @@ static bool parse_nginx_proc_net_tcp(const std::string& contents,
                 !nginx_proc_signed_ssthresh(tokens[16]))
                 return false;
         }
-        table.rows[table.count++] = row;
+        table.rows[table.count] = row;
+        rut::test::add_test_count(table.count);
     }
     return true;
 }
@@ -7066,7 +7187,7 @@ static bool strict_exact_nginx_listener(const NginxProcTcpTable& table,
     for (std::size_t index = 0u; index < table.count; ++index) {
         const auto& row = table.rows[index];
         if (row.local_port != kExactInputTopologyBuilderPort) continue;
-        ++selected_rows;
+        rut::test::add_test_count(selected_rows);
         if (row.local_ipv4 != positive || row.state != 0x0au || row.inode == 0u ||
             std::find(process_socket_inodes.begin(), process_socket_inodes.end(), row.inode) ==
                 process_socket_inodes.end())
@@ -7087,7 +7208,8 @@ static bool nginx_samples_stable(const ExactInputNginxProcessSample& first,
                                  const ExactInputNginxProcessSample& second) {
     return first.complete && second.complete && first.bracket_start_nanoseconds > 0 &&
            first.bracket_end_nanoseconds >= first.bracket_start_nanoseconds &&
-           second.bracket_start_nanoseconds - first.bracket_end_nanoseconds >= 250000000LL &&
+           bracket_gap_at_least(
+               first.bracket_end_nanoseconds, second.bracket_start_nanoseconds, 250000000LL) &&
            second.bracket_end_nanoseconds >= second.bracket_start_nanoseconds &&
            first.container_identity_verified && first.source_revalidated && first.mount_verified &&
            first.topology_verified && first.cgroup_exact && first.pidfile_exact &&
@@ -7131,8 +7253,12 @@ static bool pinned_nginx_date(const std::string& value) {
     for (std::size_t i : {0u, 1u, 2u, 8u, 9u, 10u})
         if (!std::isalpha(static_cast<unsigned char>(value[i]))) return false;
     const auto pair = [&](std::size_t offset, unsigned maximum, unsigned minimum = 0u) {
-        const unsigned number = static_cast<unsigned>(value[offset] - '0') * 10u +
-                                static_cast<unsigned>(value[offset + 1] - '0');
+        unsigned tens = 0, ones = 0, number = 0;
+        const size_t next = rut::test::checked_test_sum<size_t>(offset, 1u);
+        if (safecpp::sub_overflow(value[offset], '0', &tens) ||
+            safecpp::sub_overflow(value[next], '0', &ones) ||
+            safecpp::mul_overflow(tens, 10u, &number) || !safecpp::try_add_to(&number, ones))
+            return false;
         return number >= minimum && number <= maximum;
     };
     if (!pair(5u, 31u, 1u) || !pair(17u, 23u) || !pair(20u, 59u) || !pair(23u, 59u)) return false;
@@ -7237,20 +7363,22 @@ static bool validate_pinned_nginx_http_observation(ExactInputNginxLifecycleObser
         const std::size_t newline = observation.nginx_logs.find('\n', offset);
         const std::size_t end =
             newline == std::string::npos ? observation.nginx_logs.size() : newline;
-        const std::string_view line(observation.nginx_logs.data() + offset, end - offset);
+        const std::string_view line(observation.nginx_logs.data() + offset,
+                                    rut::test::checked_test_difference<size_t>(end, offset));
         const std::size_t marker = line.find("connect() failed");
         if (marker != std::string_view::npos) {
-            ++refusal_lines;
-            if (line.find("connect() failed", marker + sizeof("connect() failed") - 1u) !=
-                std::string_view::npos)
-                ++refusal_lines;
+            rut::test::add_test_count(refusal_lines);
+            if (line.find("connect() failed",
+                          rut::test::checked_test_sum<size_t>(
+                              marker, sizeof("connect() failed") - 1u)) != std::string_view::npos)
+                rut::test::add_test_count(refusal_lines);
             scoped = line.find("127.0.0.1:9000") != std::string_view::npos &&
                      line.find("request: \"GET / HTTP/1.1\"") != std::string_view::npos &&
                      line.find("upstream: \"http://127.0.0.1:9000/\"") != std::string_view::npos &&
                      line.find("host: \"client.example\"") != std::string_view::npos;
         }
         if (newline == std::string::npos) break;
-        offset = newline + 1u;
+        offset = rut::test::checked_test_sum<size_t>(newline, 1u);
     }
     const bool scoped_log = observation.logs_captured && refusal_lines == 1u && scoped;
     observation.scoped_refusal_log_exact = scoped_log;
@@ -7294,11 +7422,14 @@ static bool mountinfo_entry(pid_t pid,
         const unsigned long long parsed = strtoull(id.c_str(), &end, 10);
         if (errno != 0 || end == id.c_str() || *end != '\0' || parsed == 0u) return false;
         mount_id = parsed;
-        read_only = options == "ro" || options.rfind("ro,", 0u) == 0u ||
-                    options.find(",ro,") != std::string::npos ||
-                    (options.size() > 3u && options.compare(options.size() - 3u, 3u, ",ro") == 0);
+        read_only =
+            options == "ro" || options.rfind("ro,", 0u) == 0u ||
+            options.find(",ro,") != std::string::npos ||
+            (options.size() > 3u &&
+             options.compare(
+                 rut::test::checked_test_difference<size_t>(options.size(), 3u), 3u, ",ro") == 0);
         tmpfs = filesystem == "tmpfs";
-        ++matches;
+        rut::test::add_test_count(matches);
     }
     return matches == 1u;
 }
@@ -7309,6 +7440,11 @@ static bool exact_nginx_create_argv(const std::vector<std::string>& argv,
                                     const std::string& holder_id,
                                     const std::string& source,
                                     const std::string& credentials) {
+    const size_t colon = credentials.find(':');
+    size_t group_start = 0;
+    if (colon == std::string::npos || safecpp::add_overflow(colon, 1u, &group_start)) return false;
+    const std::string ownership =
+        "uid=" + credentials.substr(0u, colon) + ",gid=" + credentials.substr(group_start);
     const std::string mount = "type=bind,src=" + source + ",dst=" + kExactInputMountDestination +
                               ",readonly,bind-propagation=rprivate";
     const std::string global =
@@ -7345,17 +7481,11 @@ static bool exact_nginx_create_argv(const std::vector<std::string>& argv,
         "--mount",
         mount,
         "--tmpfs",
-        "/tmp:rw,noexec,nosuid,nodev,size=1m,mode=0700,uid=" +
-            credentials.substr(0u, credentials.find(':')) +
-            ",gid=" + credentials.substr(credentials.find(':') + 1u),
+        "/tmp:rw,noexec,nosuid,nodev,size=1m,mode=0700," + ownership,
         "--tmpfs",
-        "/var/cache/nginx:rw,noexec,nosuid,nodev,size=4m,mode=0700,uid=" +
-            credentials.substr(0u, credentials.find(':')) +
-            ",gid=" + credentials.substr(credentials.find(':') + 1u),
+        "/var/cache/nginx:rw,noexec,nosuid,nodev,size=4m,mode=0700," + ownership,
         "--tmpfs",
-        "/var/log/nginx:rw,noexec,nosuid,nodev,size=4m,mode=0700,uid=" +
-            credentials.substr(0u, credentials.find(':')) +
-            ",gid=" + credentials.substr(credentials.find(':') + 1u),
+        "/var/log/nginx:rw,noexec,nosuid,nodev,size=4m,mode=0700," + ownership,
         "--entrypoint",
         "/usr/sbin/nginx",
         RUT_PINNED_NGINX_IMAGE,
@@ -7471,9 +7601,9 @@ static bool capture_rotation_terminal_tcp(ExactInputMountOwner& owner,
         const auto& row = table.rows[index];
         if (row.local_port != kExactInputTopologyBuilderPort) continue;
         if (row.state == 0x0au) {
-            ++listeners;
+            rut::test::add_test_count(listeners);
         } else if (row.state == 0x06u) {
-            ++time_wait;
+            rut::test::add_test_count(time_wait);
             terminal = row;
         }
     }
@@ -7572,7 +7702,8 @@ static bool contains_exact_json_string(const std::string& json, const std::strin
     const std::string needle = "\"" + value + "\"";
     const size_t first = json.find(needle);
     return first != std::string::npos &&
-           json.find(needle, first + needle.size()) == std::string::npos;
+           json.find(needle, rut::test::checked_test_sum<size_t>(first, needle.size())) ==
+               std::string::npos;
 }
 
 static bool nginx_auto_remove_disabled(const std::string& value) {
@@ -8101,7 +8232,8 @@ static bool capture_builder_bracket(ExactInputMountOwner& owner,
     evidence.topology_verified = true;
     const bool is_a = owner.builder_baseline.token.empty();
     if (is_a) owner.builder_baseline = bracket;
-    if (owner.options.failure_point == bracket_fault) ++bracket.holder_start;
+    if (owner.options.failure_point == bracket_fault)
+        rut::test::add_test_count(bracket.holder_start);
     if (!topology_snapshot_equal(owner.builder_baseline, bracket)) {
         owner_failure(owner,
                       diagnostic,
@@ -8125,7 +8257,7 @@ static bool capture_builder_bracket(ExactInputMountOwner& owner,
         observed = true;
         if (!fresh_builder_identity(owner.fixture, owner.builder_baseline, after, error))
             return false;
-        if (owner.options.failure_point == fault) ++after.holder_start;
+        if (owner.options.failure_point == fault) rut::test::add_test_count(after.holder_start);
         post_equal = topology_snapshot_equal(owner.builder_baseline, after);
         if (!post_equal) error = "builder observation topology bracket drifted";
         return post_equal;
@@ -8159,7 +8291,7 @@ static bool capture_builder_bracket(ExactInputMountOwner& owner,
         observed = true;
         if (!fresh_builder_identity(owner.fixture, owner.builder_baseline, after, error))
             return false;
-        if (owner.options.failure_point == fault) ++after.holder_start;
+        if (owner.options.failure_point == fault) rut::test::add_test_count(after.holder_start);
         post_equal = topology_snapshot_equal(owner.builder_baseline, after);
         if (!post_equal) error = "builder refusal-probe topology bracket drifted";
         return post_equal;
@@ -8412,7 +8544,8 @@ static ExactInputWriteRefusalOutcome classify_write_control(const ExactReadComma
     if (result.output_overflow) return ExactInputWriteRefusalOutcome::OutputLimitExceeded;
     if (!exact_supervisor_command_complete(result))
         return ExactInputWriteRefusalOutcome::StreamError;
-    if (WIFSIGNALED(result.wait_status)) return ExactInputWriteRefusalOutcome::ExitSignaled;
+    if (fixture_wait_was_signaled(result.wait_status))
+        return ExactInputWriteRefusalOutcome::ExitSignaled;
     if (!WIFEXITED(result.wait_status) || WEXITSTATUS(result.wait_status) != 0)
         return ExactInputWriteRefusalOutcome::ControlExitNonzero;
     if (!result.stdout_bytes.empty() || !result.stderr_bytes.empty())
@@ -8427,7 +8560,8 @@ static ExactInputWriteRefusalOutcome classify_write_target(const ExactReadComman
     if (result.output_overflow) return ExactInputWriteRefusalOutcome::OutputLimitExceeded;
     if (!exact_supervisor_command_complete(result))
         return ExactInputWriteRefusalOutcome::StreamError;
-    if (WIFSIGNALED(result.wait_status)) return ExactInputWriteRefusalOutcome::ExitSignaled;
+    if (fixture_wait_was_signaled(result.wait_status))
+        return ExactInputWriteRefusalOutcome::ExitSignaled;
     if (!WIFEXITED(result.wait_status)) return ExactInputWriteRefusalOutcome::TargetWrongExit;
     if (WEXITSTATUS(result.wait_status) == 0)
         return ExactInputWriteRefusalOutcome::TargetUnexpectedSuccess;
@@ -8467,7 +8601,7 @@ static bool write_refusal_self_checks_impl(std::uint32_t& mutation_rejections,
     const auto control_rejects = [&](ExactReadCommandResult changed,
                                      ExactInputWriteRefusalOutcome expected_outcome) {
         if (classify_write_control(changed) != expected_outcome) return false;
-        ++mutation_rejections;
+        rut::test::add_test_count(mutation_rejections);
         return true;
     };
     ExactReadCommandResult changed = valid;
@@ -8493,7 +8627,7 @@ static bool write_refusal_self_checks_impl(std::uint32_t& mutation_rejections,
     const auto target_rejects = [&](ExactReadCommandResult changed_result,
                                     ExactInputWriteRefusalOutcome expected_outcome) {
         if (classify_write_target(changed_result, expected) != expected_outcome) return false;
-        ++mutation_rejections;
+        rut::test::add_test_count(mutation_rejections);
         return true;
     };
     changed = target;
@@ -8528,7 +8662,7 @@ static bool write_refusal_self_checks_impl(std::uint32_t& mutation_rejections,
     bracket.source_ctime_nanoseconds = 7;
     const auto bracket_rejects = [&](ExactInputWriteSourceBracket mutated) {
         if (exact_write_source_bracket_equal(bracket, mutated)) return false;
-        ++mutation_rejections;
+        rut::test::add_test_count(mutation_rejections);
         return true;
     };
     auto mutated = bracket;
@@ -8544,10 +8678,10 @@ static bool write_refusal_self_checks_impl(std::uint32_t& mutation_rejections,
     mutated.registered_mount_matched = false;
     if (!bracket_rejects(mutated)) return false;
     mutated = bracket;
-    ++mutated.source_inode;
+    rut::test::add_test_count(mutated.source_inode);
     if (!bracket_rejects(mutated)) return false;
     mutated = bracket;
-    ++mutated.source_ctime_nanoseconds;
+    rut::test::add_test_count(mutated.source_ctime_nanoseconds);
     if (!bracket_rejects(mutated)) return false;
     if (mutation_rejections != 16u) {
         diagnostic = {ExactInputMountPhase::WriteRefusalObservation,
@@ -8585,8 +8719,8 @@ static bool record_exact_mount_topology_settlement(void* opaque,
         [&](bool acquired, bool& settled, std::uint32_t& event_order, std::uint32_t& remove_count) {
             if (settled) return;
             settled = true;
-            if (acquired) event_order = ++*context.order;
-            if (removed) ++remove_count;
+            if (acquired) event_order = fixture_next_order(*context.order);
+            if (removed) rut::test::add_test_count(remove_count);
         };
     switch (event) {
         case TopologySettlementEvent::Holder:
@@ -8933,7 +9067,7 @@ static void invoke_topology_builder(ExactInputTopologyBuilder builder,
                                     ExactInputTopologyBuildSink& sink,
                                     ExactInputBuilderEvidence& evidence,
                                     std::atomic<bool>& builder_active) {
-    ++evidence.invocation_count;
+    rut::test::add_test_count(evidence.invocation_count);
     builder_active.store(true, std::memory_order_release);
     try {
         evidence.callback_reported_success = builder(request, sink, context);
@@ -9265,9 +9399,12 @@ static bool settle_nginx_sibling(ExactInputMountOwner& owner,
         close_nginx_pidfds(lease);
         return true;
     }
-    const std::int64_t quit_deadline = final_deadline_ns - 8000000000LL;
-    const std::int64_t term_deadline = final_deadline_ns - 5000000000LL;
-    const std::int64_t kill_deadline = final_deadline_ns - 3000000000LL;
+    const std::int64_t quit_deadline =
+        rut::test::checked_test_difference<std::int64_t>(final_deadline_ns, 8000000000LL);
+    const std::int64_t term_deadline =
+        rut::test::checked_test_difference<std::int64_t>(final_deadline_ns, 5000000000LL);
+    const std::int64_t kill_deadline =
+        rut::test::checked_test_difference<std::int64_t>(final_deadline_ns, 3000000000LL);
     NginxInspectEvidence inspect;
     std::string inspect_error;
     if (!inspect_nginx_sibling(owner, inspect, inspect_error, final_deadline_ns)) {
@@ -9352,8 +9489,8 @@ static bool settle_nginx_sibling(ExactInputMountOwner& owner,
         return false;
     }
     CommandResult removal;
-    ++observation.remove_count;
-    ++owner.receipt.nginx_remove_count;
+    rut::test::add_test_count(observation.remove_count);
+    rut::test::add_test_count(owner.receipt.nginx_remove_count);
     const bool report_timeout =
         owner.options.failure_point == ExactInputMountFailurePoint::NginxRemoveReportedTimeout;
     const bool removal_ok =
@@ -9481,12 +9618,17 @@ static bool recover_exact_input_mount(ExactInputMountOwner& owner,
         error.clear();
         ExactInputNginxLifecycleObservation recovery_observation =
             owner.nginx_lifecycle_observation;
-        if (!settle_nginx_sibling(owner, recovery_observation, now + 30000000000LL, false, error)) {
+        if (!settle_nginx_sibling(owner,
+                                  recovery_observation,
+                                  rut::test::checked_test_sum<std::int64_t>(now, 30000000000LL),
+                                  false,
+                                  error)) {
             owner_failure(owner, diagnostic, ExactInputMountPhase::Lifecycle, error);
             return false;
         }
         owner.receipt.nginx_sibling_settled = true;
-        if (owner.receipt.nginx_sibling_acquired) owner.receipt.nginx_sibling_order = ++order;
+        if (owner.receipt.nginx_sibling_acquired)
+            owner.receipt.nginx_sibling_order = fixture_next_order(order);
         if (owner.nginx_sibling.operation_failed)
             owner_operation_failure(owner, ExactInputMountPhase::Lifecycle, error);
     }
@@ -9530,7 +9672,7 @@ static bool recover_exact_input_mount(ExactInputMountOwner& owner,
             error.empty() ? "sidecar settlement reported an operation failure" : error);
     if (!owner.receipt.sidecar_settled) {
         owner.receipt.sidecar_settled = true;
-        if (owner.receipt.sidecar_acquired) owner.receipt.sidecar_order = ++order;
+        if (owner.receipt.sidecar_acquired) owner.receipt.sidecar_order = fixture_next_order(order);
     }
 
     const bool topology_cleanup_already_started = owner.receipt.holder_settled ||
@@ -9587,7 +9729,7 @@ static bool recover_exact_input_mount(ExactInputMountOwner& owner,
     }
     if (!owner.receipt.input_settled) {
         owner.receipt.input_settled = true;
-        if (owner.receipt.input_acquired) owner.receipt.input_order = ++order;
+        if (owner.receipt.input_acquired) owner.receipt.input_order = fixture_next_order(order);
     }
 
     fixture_private_directory_lease::Diagnostic directory_diagnostic;
@@ -9604,7 +9746,8 @@ static bool recover_exact_input_mount(ExactInputMountOwner& owner,
     }
     if (!owner.receipt.directory_settled) {
         owner.receipt.directory_settled = true;
-        if (owner.receipt.directory_acquired) owner.receipt.directory_order = ++order;
+        if (owner.receipt.directory_acquired)
+            owner.receipt.directory_order = fixture_next_order(order);
     }
 
     if (owner.topology_complete && !topology_cleanup_already_started) {
@@ -9624,7 +9767,7 @@ static bool recover_exact_input_mount(ExactInputMountOwner& owner,
         }
         owner.holder_disappearance_consumed = true;
         owner.receipt.holder_settled = true;
-        owner.receipt.holder_order = ++order;
+        owner.receipt.holder_order = fixture_next_order(order);
     }
     error.clear();
     ExactMountTopologySettlementContext settlement_context{&owner, &order};
@@ -9673,12 +9816,14 @@ static bool recover_exact_input_mount(ExactInputMountOwner& owner,
 
 bool ExactInputTopologyBuildSink::append(const void* bytes, std::size_t size) noexcept {
     if (overflowed_) return false;
-    if ((bytes == nullptr && size != 0u) || size > bytes_.size() - size_) {
+    size_t end = 0;
+    if ((bytes == nullptr && size != 0u) || safecpp::add_overflow(size_, size, &end) ||
+        end > bytes_.size()) {
         overflowed_ = true;
         return false;
     }
     if (size != 0u) std::memcpy(bytes_.data() + size_, bytes, size);
-    size_ += size;
+    size_ = end;
     return true;
 }
 
@@ -9721,8 +9866,10 @@ bool exact_input_mount_test_nginx_lifecycle_self_checks(std::uint32_t& mutation_
     first.end_master_start = first.master_start;
     first.end_worker_start = first.worker_start;
     ExactInputNginxProcessSample second = first;
-    second.bracket_start_nanoseconds = first.bracket_end_nanoseconds + 250000000LL;
-    second.bracket_end_nanoseconds = second.bracket_start_nanoseconds + 10000000LL;
+    second.bracket_start_nanoseconds =
+        rut::test::checked_test_sum<std::int64_t>(first.bracket_end_nanoseconds, 250000000LL);
+    second.bracket_end_nanoseconds =
+        rut::test::checked_test_sum<std::int64_t>(second.bracket_start_nanoseconds, 10000000LL);
     second.monotonic_nanoseconds = second.bracket_end_nanoseconds;
     if (!nginx_samples_stable(first, second)) {
         diagnostic = {ExactInputMountPhase::Lifecycle, 0, "valid nginx sample seed was rejected"};
@@ -9730,36 +9877,37 @@ bool exact_input_mount_test_nginx_lifecycle_self_checks(std::uint32_t& mutation_
     }
     const auto reject_sample = [&](ExactInputNginxProcessSample mutation) {
         if (nginx_samples_stable(first, mutation)) return false;
-        ++mutation_rejections;
+        rut::test::add_test_count(mutation_rejections);
         return true;
     };
     ExactInputNginxProcessSample mutation = second;
     mutation.complete = false;
     if (!reject_sample(mutation)) return false;
     mutation = second;
-    mutation.bracket_start_nanoseconds = first.bracket_end_nanoseconds + 249999999LL;
+    mutation.bracket_start_nanoseconds =
+        rut::test::checked_test_sum<std::int64_t>(first.bracket_end_nanoseconds, 249999999LL);
     if (!reject_sample(mutation)) return false;
     mutation = second;
-    ++mutation.master_pid;
+    rut::test::add_test_count(mutation.master_pid);
     if (!reject_sample(mutation)) return false;
     mutation = second;
-    ++mutation.worker_pid;
+    rut::test::add_test_count(mutation.worker_pid);
     if (!reject_sample(mutation)) return false;
     mutation = second;
-    ++mutation.master_start;
+    rut::test::add_test_count(mutation.master_start);
     if (!reject_sample(mutation)) return false;
     mutation = second;
-    ++mutation.worker_start;
+    rut::test::add_test_count(mutation.worker_start);
     if (!reject_sample(mutation)) return false;
     mutation = second;
-    ++mutation.listener_inode;
+    rut::test::add_test_count(mutation.listener_inode);
     if (!reject_sample(mutation)) return false;
     ExactInputNginxProcessSample zero_listener = first;
     zero_listener.listener_inode = 0u;
     if (nginx_samples_stable(zero_listener, second)) return false;
-    ++mutation_rejections;
+    rut::test::add_test_count(mutation_rejections);
     mutation = second;
-    ++mutation.end_worker_start;
+    rut::test::add_test_count(mutation.end_worker_start);
     if (!reject_sample(mutation)) return false;
     mutation = second;
     mutation.end_topology_verified = false;
@@ -9775,7 +9923,7 @@ bool exact_input_mount_test_nginx_lifecycle_self_checks(std::uint32_t& mutation_
     if (!nginx_graceful_cleanup_complete(cleanup)) return false;
     const auto reject_cleanup = [&](ExactInputNginxLifecycleObservation value) {
         if (nginx_graceful_cleanup_complete(value)) return false;
-        ++mutation_rejections;
+        rut::test::add_test_count(mutation_rejections);
         return true;
     };
 #define RUT_REJECT_NGINX_CLEANUP(field, value)                 \
@@ -9839,7 +9987,7 @@ bool exact_input_mount_test_nginx_lifecycle_self_checks(std::uint32_t& mutation_
         std::string mutation_error;
         if (validate_pinned_nginx_http_observation(mutation, "127.0.0.1", mutation_error))
             return false;
-        ++mutation_rejections;
+        rut::test::add_test_count(mutation_rejections);
         return true;
     };
     if (!validate_pinned_nginx_http_observation(valid_http, "127.0.0.1", error)) {
@@ -9898,8 +10046,12 @@ bool exact_input_mount_test_nginx_lifecycle_self_checks(std::uint32_t& mutation_
     if (!reject_http(http_mutation)) return false;
     ParsedResponse limited;
     std::string parse_error;
-    if (parse_response(http_wire, limited, parse_error, http_wire.size() - 1u)) return false;
-    ++mutation_rejections;
+    if (parse_response(http_wire,
+                       limited,
+                       parse_error,
+                       rut::test::checked_test_difference<size_t>(http_wire.size(), 1u)))
+        return false;
+    rut::test::add_test_count(mutation_rejections);
 
     const std::string tcp_header =
         "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  "
@@ -9939,18 +10091,18 @@ bool exact_input_mount_test_nginx_lifecycle_self_checks(std::uint32_t& mutation_
                                     valid_tcp + tcp_row("00000000:A381", "0A", "302", 2u),
                                     valid_tcp + tcp_row("0402010A:A381", "0A", "303", 2u)}) {
         if (exact_listener(rejected)) return false;
-        ++mutation_rejections;
+        rut::test::add_test_count(mutation_rejections);
     }
     NginxProcTcpTable upstream_tcp;
     if (!parse_nginx_proc_net_tcp(
             valid_tcp + tcp_row("00000000:2328", "07", "998", 3u), 8u, upstream_tcp) ||
         strict_tcp_port_absent(upstream_tcp, 9000u))
         return false;
-    ++mutation_rejections;
+    rut::test::add_test_count(mutation_rejections);
     const auto reject_tcp = [&](std::string contents) {
         NginxProcTcpTable ignored;
         if (parse_nginx_proc_net_tcp(contents, 8u, ignored)) return false;
-        ++mutation_rejections;
+        rut::test::add_test_count(mutation_rejections);
         return true;
     };
     const std::string selected_ten_tokens = tcp_header +
@@ -10010,16 +10162,16 @@ bool exact_input_mount_test_nginx_lifecycle_self_checks(std::uint32_t& mutation_
             ExactInputMountPhase::Lifecycle, 0, "strict nginx TCP6 parser self-check failed"};
         return false;
     }
-    mutation_rejections += 5u;
+    rut::test::add_test_count(mutation_rejections, 5u);
     if (!nginx_auto_remove_disabled("false") || nginx_auto_remove_disabled("true") ||
         nginx_auto_remove_disabled("False") || nginx_auto_remove_disabled("false "))
         return false;
-    mutation_rejections += 3u;
+    rut::test::add_test_count(mutation_rejections, 3u);
     CommandResult generic_timeout;
     generic_timeout.timed_out = true;
     if (!command_outcome_uncertain(generic_timeout) || command_outcome_uncertain(CommandResult{}))
         return false;
-    ++mutation_rejections;
+    rut::test::add_test_count(mutation_rejections);
     const std::int64_t final = 30000000000LL;
     if (!(final - 15000000000LL < final - 12000000000LL &&
           final - 12000000000LL < final - 8000000000LL &&
@@ -10028,7 +10180,7 @@ bool exact_input_mount_test_nginx_lifecycle_self_checks(std::uint32_t& mutation_
         diagnostic = {ExactInputMountPhase::Lifecycle, 0, "nginx deadline partition was invalid"};
         return false;
     }
-    ++mutation_rejections;
+    rut::test::add_test_count(mutation_rejections);
     return mutation_rejections == 58u;
 }
 
@@ -10061,7 +10213,7 @@ bool exact_input_mount_test_builder_self_checks(std::uint32_t& mutation_rejectio
     }
     const auto reject = [&](HeldTopologySnapshot mutation) {
         if (topology_snapshot_equal(seed, mutation)) return false;
-        ++mutation_rejections;
+        rut::test::add_test_count(mutation_rejections);
         return true;
     };
 #define RUT_REJECT_BUILDER_FIELD(field, value)          \
@@ -10102,7 +10254,7 @@ bool exact_input_mount_test_builder_self_checks(std::uint32_t& mutation_rejectio
                       "TCP/TCP6 selected-port parser self-check failed"};
         return false;
     }
-    mutation_rejections += 4u;
+    rut::test::add_test_count(mutation_rejections, 4u);
 
     ExactInputTopologyBuildRequest request;
     std::atomic<bool> active{false};
@@ -10260,7 +10412,9 @@ bool exact_input_mount_test_read_runner_case(ExactInputReadRunnerTestCase test_c
             name = "max";
             expected.resize(fixture_exact_input_file_lease::kMaximumInputBytes);
             for (size_t index = 0; index < expected.size(); ++index)
-                expected[index] = static_cast<char>((index % 251u) + 1u);
+                reinterpret_cast<unsigned char*>(expected.data())[index] =
+                    (safecpp::bounded_remainder<251>(index) + safecpp::range_constant<1>())
+                        .to<u8>();
             break;
         case ExactInputReadRunnerTestCase::EmbeddedNulExact:
             name = "nul";
@@ -10338,8 +10492,11 @@ bool exact_input_mount_test_read_runner_case(ExactInputReadRunnerTestCase test_c
         }
     }
     ExactReadCommandResult result;
-    (void)run_exact_read_command(
-        observation.command_argv, expected.size() + 1u, timeout_ms, result, fault);
+    (void)run_exact_read_command(observation.command_argv,
+                                 rut::test::checked_test_sum<size_t>(expected.size(), 1u),
+                                 timeout_ms,
+                                 result,
+                                 fault);
     copy_exact_read_result(result, observation);
     if (test_case == ExactInputReadRunnerTestCase::ForkHandoffChain) {
         observation.setpgid_denied = result.stdout_bytes == "handoff";
@@ -10573,7 +10730,7 @@ bool ExactInputMountRecoveryController::start(const void* bytes,
         return false;
     }
     owner->options = options;
-    ++generation_;
+    rut::test::add_test_count(generation_);
     owner->snapshot.generation = generation_;
     if (!setup_exact_input_mount(*owner, diagnostic)) return false;
     handle.controller_address_ = reinterpret_cast<std::uintptr_t>(this);
@@ -10640,7 +10797,7 @@ bool ExactInputMountRecoveryController::start_with_topology_builder(
         return false;
     }
     owner->options = options;
-    ++generation_;
+    rut::test::add_test_count(generation_);
     owner->snapshot.generation = generation_;
     reentry_attempted_.store(false, std::memory_order_release);
     operation_thread_.store(thread, std::memory_order_release);
@@ -10766,7 +10923,7 @@ bool ExactInputMountRecoveryController::observe_input_read(const ExactInputMount
         return freeze_failure(ExactInputReadOutcome::OutputLimitExceeded,
                               "expected input size cannot form a one-byte sentinel",
                               EOVERFLOW);
-    const size_t stdout_limit = owner->bytes.size() + 1u;
+    const size_t stdout_limit = rut::test::checked_test_sum<size_t>(owner->bytes.size(), 1u);
     const std::string user = std::to_string(owner->input.identity().uid) + ":" +
                              std::to_string(owner->input.identity().gid);
     current.command_argv = {"docker",
@@ -11010,7 +11167,8 @@ static bool observe_nginx_lifecycle_impl(ExactInputMountOwner* owner,
     const std::int64_t now = exact_read_monotonic_ns();
     if (now > 0 && now <= std::numeric_limits<std::int64_t>::max() - 30000000000LL) {
         current.caller_deadline_recorded = true;
-        current.final_deadline_nanoseconds = now + 30000000000LL;
+        current.final_deadline_nanoseconds =
+            rut::test::checked_test_sum<std::int64_t>(now, 30000000000LL);
     }
     const auto freeze_failure = [&](ExactInputNginxLifecycleOutcome outcome,
                                     const std::string& message,
@@ -11057,8 +11215,10 @@ static bool observe_nginx_lifecycle_impl(ExactInputMountOwner* owner,
                               "unified cgroup v2 process-membership proof is unsupported",
                               ENOTSUP);
 
-    const std::int64_t sample_a_deadline = current.final_deadline_nanoseconds - 15000000000LL;
-    const std::int64_t sample_b_deadline = current.final_deadline_nanoseconds - 12000000000LL;
+    const std::int64_t sample_a_deadline = rut::test::checked_test_difference<std::int64_t>(
+        current.final_deadline_nanoseconds, 15000000000LL);
+    const std::int64_t sample_b_deadline = rut::test::checked_test_difference<std::int64_t>(
+        current.final_deadline_nanoseconds, 12000000000LL);
     CommandDeadlineScope command_deadline(sample_a_deadline);
     fixture_exact_input_file_lease::Diagnostic source_diagnostic;
     std::string error;
@@ -11140,8 +11300,8 @@ static bool observe_nginx_lifecycle_impl(ExactInputMountOwner* owner,
     owner->receipt.recovery_required = true;
     owner->receipt.mutation_may_have_occurred = true;
     current.create_attempted = true;
-    ++current.create_count;
-    ++owner->receipt.nginx_create_count;
+    rut::test::add_test_count(current.create_count);
+    rut::test::add_test_count(owner->receipt.nginx_create_count);
     CommandResult create;
     const bool create_reported_timeout =
         owner->options.failure_point == ExactInputMountFailurePoint::NginxCreateReportedTimeout;
@@ -11171,8 +11331,8 @@ static bool observe_nginx_lifecycle_impl(ExactInputMountOwner* owner,
                               "injected post-create nginx identity rejection");
 
     current.start_attempted = true;
-    ++current.start_count;
-    ++owner->receipt.nginx_start_count;
+    rut::test::add_test_count(current.start_count);
+    rut::test::add_test_count(owner->receipt.nginx_start_count);
     CommandResult start;
     const bool start_reported_timeout =
         owner->options.failure_point == ExactInputMountFailurePoint::NginxStartReportedTimeout;
@@ -11219,7 +11379,8 @@ static bool observe_nginx_lifecycle_impl(ExactInputMountOwner* owner,
     // second stable LISTEN sample before the request, not after it.
     if (owner->rotated_lifecycle_authority) {
         command_deadline.set(sample_b_deadline);
-        const std::int64_t earliest_b = current.sample_a.bracket_end_nanoseconds + 250000000LL;
+        const std::int64_t earliest_b = rut::test::checked_test_sum<std::int64_t>(
+            current.sample_a.bracket_end_nanoseconds, 250000000LL);
         while (exact_read_monotonic_ns() < earliest_b &&
                remaining_command_ms(sample_b_deadline) > 0)
             (void)poll(nullptr, 0, 10);
@@ -11228,8 +11389,9 @@ static bool observe_nginx_lifecycle_impl(ExactInputMountOwner* owner,
             return freeze_failure(ExactInputNginxLifecycleOutcome::SampleFailed,
                                   error.empty() ? "injected/rejected nginx sample B" : error);
         current.samples_at_least_250ms_apart =
-            current.sample_b.bracket_start_nanoseconds - current.sample_a.bracket_end_nanoseconds >=
-            250000000LL;
+            bracket_gap_at_least(current.sample_a.bracket_end_nanoseconds,
+                                 current.sample_b.bracket_start_nanoseconds,
+                                 250000000LL);
         if (!current.samples_at_least_250ms_apart ||
             !nginx_samples_stable(current.sample_a, current.sample_b))
             return freeze_failure(ExactInputNginxLifecycleOutcome::SampleDrift,
@@ -11238,9 +11400,9 @@ static bool observe_nginx_lifecycle_impl(ExactInputMountOwner* owner,
 
     // The transport phase has its own cutoff inside the single lifecycle
     // deadline, leaving the final twelve seconds for sample B and cleanup.
-    const std::int64_t http_deadline =
-        current.final_deadline_nanoseconds -
-        (owner->rotated_lifecycle_authority ? 10000000000LL : 13000000000LL);
+    const std::int64_t http_deadline = rut::test::checked_test_difference<std::int64_t>(
+        current.final_deadline_nanoseconds,
+        owner->rotated_lifecycle_authority ? 10000000000LL : 13000000000LL);
     command_deadline.set(http_deadline);
     static constexpr char kPinnedRequest[] =
         "GET / HTTP/1.1\r\nHost: client.example\r\nConnection: close\r\n\r\n";
@@ -11259,7 +11421,8 @@ static bool observe_nginx_lifecycle_impl(ExactInputMountOwner* owner,
 
     if (!owner->rotated_lifecycle_authority) {
         command_deadline.set(sample_b_deadline);
-        const std::int64_t earliest_b = current.sample_a.bracket_end_nanoseconds + 250000000LL;
+        const std::int64_t earliest_b = rut::test::checked_test_sum<std::int64_t>(
+            current.sample_a.bracket_end_nanoseconds, 250000000LL);
         while (exact_read_monotonic_ns() < earliest_b &&
                remaining_command_ms(sample_b_deadline) > 0)
             (void)poll(nullptr, 0, 10);
@@ -11273,10 +11436,11 @@ static bool observe_nginx_lifecycle_impl(ExactInputMountOwner* owner,
             return freeze_failure(ExactInputNginxLifecycleOutcome::SampleDrift,
                                   "nginx HTTP exchange was not ordered between lifecycle samples");
         if (owner->options.failure_point == ExactInputMountFailurePoint::NginxDriftSampleB)
-            ++current.sample_b.worker_start;
+            rut::test::add_test_count(current.sample_b.worker_start);
         current.samples_at_least_250ms_apart =
-            current.sample_b.bracket_start_nanoseconds - current.sample_a.bracket_end_nanoseconds >=
-            250000000LL;
+            bracket_gap_at_least(current.sample_a.bracket_end_nanoseconds,
+                                 current.sample_b.bracket_start_nanoseconds,
+                                 250000000LL);
         const bool stable = current.samples_at_least_250ms_apart &&
                             nginx_samples_stable(current.sample_a, current.sample_b);
         if (!stable)
@@ -11287,7 +11451,8 @@ static bool observe_nginx_lifecycle_impl(ExactInputMountOwner* owner,
     if (owner->rotated_lifecycle_authority &&
         !capture_rotation_terminal_tcp(*owner,
                                        owner->lifecycle_terminal_tcp,
-                                       current.final_deadline_nanoseconds - 9000000000LL,
+                                       rut::test::checked_test_difference<std::int64_t>(
+                                           current.final_deadline_nanoseconds, 9000000000LL),
                                        error))
         return freeze_failure(ExactInputNginxLifecycleOutcome::SampleDrift,
                               "terminal nginx TIME_WAIT evidence failed: " + error);
@@ -11591,7 +11756,9 @@ bool validate_held_namespace_generation_rotation_receipt(
         old_topology.holder_id, old_sidecar.id, new_topology.holder_id, new_sidecar.id};
     bool pairwise_distinct_ids = true;
     for (size_t left = 0; left < container_ids.size(); ++left)
-        for (size_t right = left + 1; right < container_ids.size(); ++right)
+        for (size_t right = rut::test::checked_test_sum<size_t>(left, 1u);
+             right < container_ids.size();
+             ++right)
             pairwise_distinct_ids =
                 pairwise_distinct_ids && container_ids[left] != container_ids[right];
     if (!require(retained_rotation_topology_equal(old_topology, new_topology),
@@ -12183,7 +12350,8 @@ bool validate_exact_input_rotation_live_evidence(const ExactInputRotationLiveEvi
                                          evidence.old_mounted.id,
                                          evidence.fresh_mounted.id};
     for (std::size_t left = 0; left < ids.size(); ++left)
-        for (std::size_t right = left + 1; right < ids.size(); ++right)
+        for (std::size_t right = rut::test::checked_test_sum<size_t>(left, 1u); right < ids.size();
+             ++right)
             if (ids[left] == ids[right]) return reject("pairwise distinct container IDs");
     const auto tuple_distinct =
         [](pid_t left_pid, std::uint64_t left_start, pid_t right_pid, std::uint64_t right_start) {
@@ -13341,12 +13509,12 @@ RunResult run_with_held_topology(HeldTopologyProbePolicy policy,
     HeldTopologyProbeEvidence probe_evidence;
     probe_evidence.policy = policy;
     if (!fixture.probe_port_absent(kProbePort, result.error)) return fail_after_cleanup();
-    ++probe_evidence.selected_port_absence_checks;
+    rut::test::add_test_count(probe_evidence.selected_port_absence_checks);
     if (policy == HeldTopologyProbePolicy::RequireHostRefusalProbes) {
         const auto probe_refused = [&](const std::string& address) {
-            ++probe_evidence.host_parent_af_inet_socket_calls;
+            rut::test::add_test_count(probe_evidence.host_parent_af_inet_socket_calls);
             if (!fixture.probe_refused(address, kProbePort, result.error)) return false;
-            ++probe_evidence.successful_refusal_probes;
+            rut::test::add_test_count(probe_evidence.successful_refusal_probes);
             return true;
         };
         if (!probe_refused(fixture.positive_ip()) || !probe_refused(fixture.guard_ip()))
@@ -13488,12 +13656,12 @@ RunResult run_with_held_topology_and_sidecar(
     HeldTopologyProbeEvidence probe_evidence;
     probe_evidence.policy = policy;
     if (!fixture.probe_port_absent(kProbePort, result.error)) return finish_after_cleanup(false);
-    ++probe_evidence.selected_port_absence_checks;
+    rut::test::add_test_count(probe_evidence.selected_port_absence_checks);
     if (policy == HeldTopologyProbePolicy::RequireHostRefusalProbes) {
         const auto probe_refused = [&](const std::string& address) {
-            ++probe_evidence.host_parent_af_inet_socket_calls;
+            rut::test::add_test_count(probe_evidence.host_parent_af_inet_socket_calls);
             if (!fixture.probe_refused(address, kProbePort, result.error)) return false;
-            ++probe_evidence.successful_refusal_probes;
+            rut::test::add_test_count(probe_evidence.successful_refusal_probes);
             return true;
         };
         if (!probe_refused(fixture.positive_ip()) || !probe_refused(fixture.guard_ip()))
@@ -14982,12 +15150,12 @@ static bool record_exact_input_rotation_network_order(void* opaque,
             error = "exact-input rotation network B settlement order was not unique";
             return false;
         }
-        context.receipt->network_b_order = ++*context.order;
+        context.receipt->network_b_order = fixture_next_order(*context.order);
         return true;
     }
     if (event == TopologySettlementEvent::NetworkA && context.receipt->network_b_order != 0u &&
         context.receipt->network_a_order == 0u) {
-        context.receipt->network_a_order = ++*context.order;
+        context.receipt->network_a_order = fixture_next_order(*context.order);
         return true;
     }
     error = "exact-input rotation network A settlement order was not exact";
@@ -15130,8 +15298,17 @@ static bool validate_stopped_mount_record(const std::string& record,
         !split_exact(record.substr(0, first), '|', 5u, prefix) || prefix[0] != id ||
         prefix[1] != "/" + name || prefix[2] != user || prefix[3] != network_mode ||
         !decimal_size(prefix[4], count) || count != 1u ||
-        !split_mount_list(record.substr(first + 1u, second - first - 1u), true, requested, error) ||
-        !split_mount_list(record.substr(second + 1u), false, realized, error) ||
+        !split_mount_list(
+            record.substr(rut::test::checked_test_sum<size_t>(first, 1u),
+                          rut::test::checked_test_difference<size_t>(
+                              second, rut::test::checked_test_sum<size_t>(first, 1u))),
+            true,
+            requested,
+            error) ||
+        !split_mount_list(record.substr(rut::test::checked_test_sum<size_t>(second, 1u)),
+                          false,
+                          realized,
+                          error) ||
         requested.size() != 1u || realized.size() != 1u) {
         if (error.empty()) error = "stopped mounted-sidecar mount envelope was not exact";
         return false;
@@ -15322,7 +15499,7 @@ static bool create_rotation_mounted(const std::string& token,
                                                   RUT_PINNED_NGINX_IMAGE,
                                                   "infinity"};
     CommandResult created;
-    ++create_count;
+    rut::test::add_test_count(create_count);
     const bool create_ok = run_command(create_argv, created, 30000, reported_timeout);
     if ((!create_ok || !exited_zero(created)) && !created.timed_out) {
         error = "mounted-sidecar exact create failed";
@@ -15367,7 +15544,7 @@ static bool create_rotation_mounted(const std::string& token,
         return false;
     }
     CommandResult started;
-    ++start_count;
+    rut::test::add_test_count(start_count);
     if (!run_command({"docker", "start", id}, started) || !exited_zero(started) ||
         trim(started.output) != id) {
         error = "mounted-sidecar exact full-ID start failed";
@@ -15404,7 +15581,7 @@ static bool capture_rotation_read(ExactInputMountOwner& root,
         return false;
     }
     read.caller_deadline_recorded = true;
-    read.final_deadline_nanoseconds = now + kReadBudgetNs;
+    read.final_deadline_nanoseconds = rut::test::checked_test_sum<std::int64_t>(now, kReadBudgetNs);
     // This scope caps every run_command issued by both source and target
     // brackets.  It ends before rotation cleanup starts, so an expired read
     // deadline cannot prevent authoritative resource settlement.
@@ -15473,7 +15650,7 @@ static bool capture_rotation_read(ExactInputMountOwner& root,
                                 kExactInputMountDestination};
     }
     command.attempted = true;
-    const std::size_t stdout_limit = root.bytes.size() + 1u;
+    const std::size_t stdout_limit = rut::test::checked_test_sum<size_t>(root.bytes.size(), 1u);
     ExactReadCommandResult command_result;
     (void)run_exact_read_command_until(
         command.command_argv, stdout_limit, read.final_deadline_nanoseconds, command_result);
@@ -15561,7 +15738,7 @@ static bool capture_rotation_write_bracket(ExactInputMountOwner& root,
     if (mutate) {
         // Narrow evidence-only seam: preserve the real Docker object and make
         // one bracket disagree, forcing fail-closed publication.
-        ++bracket.source.inode;
+        rut::test::add_test_count(bracket.source.inode);
     }
     return true;
 }
@@ -15617,7 +15794,8 @@ static bool capture_rotation_write_refusal(ExactInputMountOwner& root,
         return false;
     }
     write.caller_deadline_recorded = true;
-    write.final_deadline_nanoseconds = now + kWriteBudgetNs;
+    write.final_deadline_nanoseconds =
+        rut::test::checked_test_sum<std::int64_t>(now, kWriteBudgetNs);
     CommandDeadlineScope write_deadline_scope(write.final_deadline_nanoseconds);
     const std::string credentials =
         std::to_string(root.input.identity().uid) + ":" + std::to_string(root.input.identity().gid);
@@ -15805,8 +15983,10 @@ static bool remove_rotation_mounted(MountedSidecarRotationOwner& owner,
     }
     cleanup_source.uid =
         strtoull(mounted.user.substr(0, credential_separator).c_str(), nullptr, 10);
-    cleanup_source.gid =
-        strtoull(mounted.user.substr(credential_separator + 1u).c_str(), nullptr, 10);
+    cleanup_source.gid = strtoull(
+        mounted.user.substr(rut::test::checked_test_sum<size_t>(credential_separator, 1u)).c_str(),
+        nullptr,
+        10);
     const std::string holder_id = mounted.network_mode.substr(std::string("container:").size());
     std::string running_error;
     bool inspected = inspect_rotation_mounted(mounted.id,
@@ -15849,7 +16029,7 @@ static bool remove_rotation_mounted(MountedSidecarRotationOwner& owner,
         owner.removal_suppression_consumed = true;
         owner.fresh_removal_may_have_mutated = true;
         owner.operation_ok = false;
-        ++owner.fresh_remove_suppression_count;
+        rut::test::add_test_count(owner.fresh_remove_suppression_count);
         (void)mounted_rotation_transition(owner,
                                           ExactInputRotationState::FreshRemovalMayHaveMutated);
         error = "injected fresh mounted-sidecar removal suppression";
@@ -15861,9 +16041,9 @@ static bool remove_rotation_mounted(MountedSidecarRotationOwner& owner,
         return false;
     }
     if (old_generation)
-        ++owner.old_remove_count;
+        rut::test::add_test_count(owner.old_remove_count);
     else
-        ++owner.fresh_remove_count;
+        rut::test::add_test_count(owner.fresh_remove_count);
     if (!prove_rotation_mounted_absent(mounted, absence, error)) return false;
     if (old_generation)
         (void)mounted_rotation_transition(owner, ExactInputRotationState::OldMountedSettled);
@@ -16309,7 +16489,8 @@ RunResult run_with_exact_input_rotation(const std::string& bytes,
         if (remove_rotation_mounted(mounted, false, true, suppressed) || suppressed.empty() ||
             mounted.fresh_remove_count != 0u || mounted.fresh_remove_suppression_count != 1u ||
             command_invocation_count !=
-                before_observation + kRunningMountedCleanupObservationCommands ||
+                rut::test::checked_test_sum<u64>(before_observation,
+                                                 kRunningMountedCleanupObservationCommands) ||
             mounted.state != ExactInputRotationState::FreshRemovalMayHaveMutated ||
             !mounted.fresh_exists || mounted.fresh_absence.id_absent ||
             mounted.fresh_absence.name_absent) {
@@ -16356,30 +16537,30 @@ RunResult run_with_exact_input_rotation(const std::string& bytes,
         result.error = error;
         return finish_failure(false);
     }
-    terminal_receipt.fresh_mounted_order = ++order;
+    terminal_receipt.fresh_mounted_order = fixture_next_order(order);
     std::string cleanup_error;
     if (!cleanup_inert_after_mounted(cleanup_error)) {
         result.error = cleanup_error;
         return finish_failure(false);
     }
-    terminal_receipt.fresh_inert_order = ++order;
+    terminal_receipt.fresh_inert_order = fixture_next_order(order);
     if (!cleanup_source_after_mounted(cleanup_error)) {
         result.error = "exact source cleanup failed";
         return finish_failure(false);
     }
-    terminal_receipt.input_order = ++order;
+    terminal_receipt.input_order = fixture_next_order(order);
     if (!root.directory.settle(directory_error)) {
         result.error = "exact source directory cleanup failed";
         return finish_failure(false);
     }
-    terminal_receipt.directory_order = ++order;
+    terminal_receipt.directory_order = fixture_next_order(order);
     input_acquired = false;
     directory_acquired = false;
     if (!cleanup_holder_after_mounted(cleanup_error)) {
         result.error = cleanup_error;
         return finish_failure(false);
     }
-    terminal_receipt.holder_order = ++order;
+    terminal_receipt.holder_order = fixture_next_order(order);
     ExactInputRotationNetworkOrder network_order{&terminal_receipt, &order, false};
     CleanupPhaseResult topology;
     if (require_mounted_settled("retained topology cleanup", cleanup_error))
@@ -16475,7 +16656,7 @@ bool exact_input_rotation_pure_self_checks(std::uint32_t& mutation_rejections, s
             "events {}\n",
             ExactInputRotationFailurePoint::None,
             [&](const ExactInputRotationLiveEvidence&, std::string&) {
-                ++callback_count;
+                rut::test::add_test_count(callback_count);
                 return true;
             },
             invalid_receipt,
@@ -16500,7 +16681,7 @@ bool exact_input_rotation_pure_self_checks(std::uint32_t& mutation_rejections, s
             bytes,
             ExactInputRotationFailurePoint::None,
             [&](const ExactInputRotationLiveEvidence&, std::string&) {
-                ++callback_count;
+                rut::test::add_test_count(callback_count);
                 return true;
             },
             receipt,
@@ -16841,7 +17022,7 @@ bool exact_input_rotation_pure_self_checks(std::uint32_t& mutation_rejections, s
         std::string rejected;
         if (validate_exact_input_rotation_live_evidence(changed, rejected) || rejected.empty())
             return false;
-        ++mutation_rejections;
+        rut::test::add_test_count(mutation_rejections);
         return true;
     };
     if (!reject([](auto& value) { ++value.fresh_source.inode; }) ||
@@ -16912,7 +17093,7 @@ bool exact_input_rotation_pure_self_checks(std::uint32_t& mutation_rejections, s
             std::string rejected;
             if (validate_exact_input_rotation_live_evidence(changed, rejected) || rejected.empty())
                 return false;
-            ++mutation_rejections;
+            rut::test::add_test_count(mutation_rejections);
             return true;
         };
     if (!reject_write([](auto& value) { value.fresh_write.control.command_argv.back() = "bad"; }) ||
