@@ -5963,6 +5963,71 @@ route GET "/count" {
     rir.destroy();
 }
 
+TEST(jit, frontend_set_helper_lexical_mutation) {
+    const auto src = R"rut(
+let deny = Set<CIDR>(capacity: 2)
+
+func touch() -> str {
+    let ignored = deny.add("10.0.0.0/8")
+    "ok"
+}
+
+route GET "/touch" {
+    let tag = touch()
+    if tag == "ok" && deny.contains(req.remoteAddr) { return 403 } else { return 200 }
+}
+
+route GET "/count" {
+    let n = deny.count
+    if n == 1 { return 201 } else { return 500 }
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+
+    auto touch_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+    auto cnt_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_1"));
+    REQUIRE(touch_fn != nullptr);
+    REQUIRE(cnt_fn != nullptr);
+
+    const i64 caps[1] = {2};
+    const u64 idents[1] = {cidr_set_instance_identity("deny", 4)};
+    const CidrSetKind kinds[1] = {CidrSetKind::Cidr};
+    const int owner = 1;
+    cidr_set_registry_publish(caps, idents, kinds, 1, &owner);
+
+    auto call = [](HandlerFn fn, i64 peer) -> i64 {
+        Connection conn;
+        conn.reset();
+        range_int<0, 0x1'0000'0000LL> peer_r;
+        if (peer_r.try_set(peer)) conn.peer_addr = peer_r.to<decltype(conn.peer_addr)>();
+        return HandlerResult::unpack(fn(&conn, nullptr, nullptr, 0, nullptr)).status_code;
+    };
+
+    const i64 ip_10 = 0x0302010ALL;   // 10.1.2.3 in network byte order
+    const i64 ip_192 = 0x0501A8C0LL;  // 192.168.1.5 in network byte order
+    CHECK_EQ(call(touch_fn, ip_10), 403);
+    CHECK_EQ(call(touch_fn, ip_192), 200);
+    CHECK_EQ(call(cnt_fn, ip_10), 201);
+
+    CHECK(cidr_set_registry_unpublish_if_owner(&owner));
+    engine.shutdown();
+    rir.destroy();
+}
+
 TEST(jit, frontend_cache_counter_pattern_executes) {
     // The first real algorithm-in-Rut: a per-IP request counter. Three
     // invocations of the same handler → 200, 200, 429; a different IP

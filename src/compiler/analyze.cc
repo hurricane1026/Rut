@@ -9661,7 +9661,8 @@ template <typename Predicate>
 [[nodiscard]] static bool hir_contains_hash_mutation(const HirExpr& value) {
     return hir_expr_matches_bounded(value, [](HirExprKind kind) {
         return kind == HirExprKind::HashSet || kind == HirExprKind::HashDelete ||
-               kind == HirExprKind::GaugeAcquire;
+               kind == HirExprKind::GaugeAcquire || kind == HirExprKind::SetAdd ||
+               kind == HirExprKind::SetRemove;
     });
 }
 
@@ -9670,7 +9671,9 @@ template <typename Predicate>
         return kind == HirExprKind::HashGet || kind == HirExprKind::HashSet ||
                kind == HirExprKind::HashDelete || kind == HirExprKind::HashCount ||
                kind == HirExprKind::GaugeGet || kind == HirExprKind::GaugeAcquire ||
-               kind == HirExprKind::GaugeCapacity;
+               kind == HirExprKind::GaugeCapacity || kind == HirExprKind::SetContains ||
+               kind == HirExprKind::SetAdd || kind == HirExprKind::SetRemove ||
+               kind == HirExprKind::SetCount;
     });
 }
 
