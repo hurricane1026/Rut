@@ -14,6 +14,7 @@
 #include "rut/runtime/slice_pool.h"
 #include "rut/sim/simulate_engine.h"
 #include "test.h"
+#include "test_buffer.h"
 
 #include <errno.h>
 #include <poll.h>
@@ -62,20 +63,14 @@ static u64 repeated_timer_yield_handler(void*, jit::HandlerCtx*, const u8*, u32,
 
 static CaptureEntry make_entry(const char* req, u16 status, const char* upstream = nullptr) {
     CaptureEntry entry{};
-    u32 len = 0;
-    while (req[len]) len++;
-    const u32 bounded_len =
-        len > CaptureEntry::kMaxHeaderLen ? static_cast<u32>(CaptureEntry::kMaxHeaderLen) : len;
-    __builtin_memcpy(entry.raw_headers, req, bounded_len);
-    entry.raw_header_len = static_cast<u16>(bounded_len);
+    const auto length = strnlen(req, sizeof(entry.raw_headers));
+    __builtin_memcpy(entry.raw_headers, req, length);
+    entry.raw_header_len = test::checked_test_integer<u16>(length);
     entry.resp_status = status;
     if (upstream) {
-        u32 i = 0;
-        while (upstream[i] && i + 1 < sizeof(entry.upstream_name)) {
-            entry.upstream_name[i] = upstream[i];
-            i++;
-        }
-        entry.upstream_name[i] = '\0';
+        const auto length = strnlen(upstream, sizeof(entry.upstream_name) - 1);
+        __builtin_memcpy(entry.upstream_name, upstream, length);
+        entry.upstream_name[length] = '\0';
     }
     return entry;
 }
@@ -86,7 +81,7 @@ static bool init_engine(const Manifest& manifest, ModuleContext& ctx, Engine& en
 }
 
 static Str arena_copy(MmapArena& arena, const char* src, u32 len) {
-    char* mem = arena.alloc_array<char>(len + 1);
+    char* mem = arena.alloc_array<char>((range_int{len} + range_constant<1>()).value());
     if (!mem) RUT_TRAP("Simulator test arena allocation failed");
     for (u32 i = 0; i < len; i++) mem[i] = src[i];
     mem[len] = '\0';
@@ -105,44 +100,28 @@ static bool load_manifest_text(const char* text, Manifest* manifest) {
     return ok;
 }
 
+static u32 remaining_test_text_capacity(u32 capacity, u32 used) {
+    u32 available = 0;
+    if (sub_overflow(capacity, used, &available) || !try_subtract_from(&available, 1u)) return 0;
+    return available;
+}
+
 static bool read_all_fd(i32 fd, char* buf, u32 cap, u32* out_len) {
     if (out_len) *out_len = 0;
-    if (cap == 0) {
-        char discard[256];
-        for (;;) {
-            const ssize_t n = read(fd, discard, sizeof(discard));
-            if (n < 0) {
-                if (errno == EINTR) continue;
-                return false;
-            }
-            if (n == 0) return true;
-        }
-    }
-
     u32 pos = 0;
     char discard[256];
     for (;;) {
-        char* dst = discard;
-        u32 to_read = sizeof(discard);
-        if (pos + 1 < cap) {
-            dst = buf + pos;
-            to_read = cap - 1 - pos;
-        }
-
-        const ssize_t n = read(fd, dst, to_read);
+        const u32 room = remaining_test_text_capacity(cap, pos);
+        char* dst = room == 0 ? discard : buf + pos;
+        const ssize_t n = read(fd, dst, room == 0 ? sizeof(discard) : room);
         if (n < 0) {
             if (errno == EINTR) continue;
             return false;
         }
         if (n == 0) break;
-
-        if (pos + 1 < cap) {
-            const u32 remaining = cap - 1 - pos;
-            const u32 stored = static_cast<u32>(n) > remaining ? remaining : static_cast<u32>(n);
-            pos += stored;
-        }
+        if (room != 0 && (n > room || !try_add_to(&pos, n))) return false;
     }
-    buf[pos] = '\0';
+    if (cap != 0) buf[pos] = '\0';
     if (out_len) *out_len = pos;
     return true;
 }
@@ -151,14 +130,9 @@ static bool read_ready_fd(i32 fd, char* buf, u32 cap, u32* pos, bool* done) {
     if (*done) return true;
 
     char discard[256];
-    char* dst = discard;
-    u32 to_read = sizeof(discard);
-    if (*pos + 1 < cap) {
-        dst = buf + *pos;
-        to_read = cap - 1 - *pos;
-    }
-
-    const ssize_t n = read(fd, dst, to_read);
+    const u32 room = remaining_test_text_capacity(cap, *pos);
+    char* dst = room == 0 ? discard : buf + *pos;
+    const ssize_t n = read(fd, dst, room == 0 ? sizeof(discard) : room);
     if (n < 0) {
         if (errno == EINTR || errno == EAGAIN) return true;
         return false;
@@ -168,10 +142,8 @@ static bool read_ready_fd(i32 fd, char* buf, u32 cap, u32* pos, bool* done) {
         return true;
     }
 
-    if (*pos + 1 < cap) {
-        const u32 remaining = cap - 1 - *pos;
-        const u32 stored = static_cast<u32>(n) > remaining ? remaining : static_cast<u32>(n);
-        *pos += stored;
+    if (room != 0) {
+        if (n > room || !try_add_to(pos, n)) return false;
         buf[*pos] = '\0';
     }
     return true;
@@ -195,39 +167,24 @@ static bool read_pipes_interleaved(i32 out_fd,
     bool out_done = false;
     bool err_done = false;
     while (!out_done || !err_done) {
-        pollfd fds[2];
-        nfds_t nfds = 0;
-        if (!out_done) {
-            fds[nfds].fd = out_fd;
-            fds[nfds].events = POLLIN | POLLHUP;
-            fds[nfds].revents = 0;
-            nfds++;
-        }
-        if (!err_done) {
-            fds[nfds].fd = err_fd;
-            fds[nfds].events = POLLIN | POLLHUP;
-            fds[nfds].revents = 0;
-            nfds++;
-        }
-
-        const int poll_rc = poll(fds, nfds, -1);
+        pollfd fds[] = {{out_done ? -1 : out_fd, POLLIN | POLLHUP, 0},
+                        {err_done ? -1 : err_fd, POLLIN | POLLHUP, 0}};
+        const int poll_rc = poll(fds, 2, -1);
         if (poll_rc < 0) {
             if (errno == EINTR) continue;
             return false;
         }
 
-        nfds_t idx = 0;
         if (!out_done) {
-            if (fds[idx].revents & (POLLERR | POLLNVAL)) return false;
-            if ((fds[idx].revents & (POLLIN | POLLHUP)) &&
+            if (fds[0].revents & (POLLERR | POLLNVAL)) return false;
+            if ((fds[0].revents & (POLLIN | POLLHUP)) &&
                 !read_ready_fd(out_fd, out_buf, out_cap, &out_pos, &out_done)) {
                 return false;
             }
-            idx++;
         }
         if (!err_done) {
-            if (fds[idx].revents & (POLLERR | POLLNVAL)) return false;
-            if ((fds[idx].revents & (POLLIN | POLLHUP)) &&
+            if (fds[1].revents & (POLLERR | POLLNVAL)) return false;
+            if ((fds[1].revents & (POLLIN | POLLHUP)) &&
                 !read_ready_fd(err_fd, err_buf, err_cap, &err_pos, &err_done)) {
                 return false;
             }
@@ -414,7 +371,7 @@ TEST(simulate_engine, host_scopes_precede_path_match_and_fall_back_to_global) {
     u32 scoped_routes = 0;
     for (u32 i = 0; i < engine.route_count; i++) {
         if (engine.routes[i].host_len == 0) continue;
-        scoped_routes++;
+        test::add_test_count(scoped_routes);
         CHECK(engine.routes[i].host != rir.module.functions[i].route_host.ptr);
     }
     CHECK_EQ(scoped_routes, 7u);
@@ -533,13 +490,12 @@ TEST(simulate_engine, routes_using_uncaptured_transport_metadata_are_unsupported
 
     const auto check_unsupported = [&](const char* path) {
         char request[96];
-        const u32 path_len = static_cast<u32>(strlen(path));
+        size_t used = 0;
         const char prefix[] = "GET ";
-        __builtin_memcpy(request, prefix, sizeof(prefix) - 1);
-        __builtin_memcpy(request + sizeof(prefix) - 1, path, path_len);
         const char suffix[] = " HTTP/1.1\r\nHost: x\r\n\r\n";
-        const u32 request_len = static_cast<u32>(sizeof(prefix) - 1) + path_len;
-        __builtin_memcpy(request + request_len, suffix, sizeof(suffix));
+        test::append_test_bytes(request, used, prefix, sizeof(prefix) - 1);
+        test::append_test_bytes(request, used, path, strlen(path));
+        test::append_test_bytes(request, used, suffix, sizeof(suffix));
         const SimulateResult result = simulate_one(engine, make_entry(request, 201));
         CHECK_EQ(result.verdict, Verdict::Unsupported);
         CHECK_EQ(result.actual_status, 0u);
@@ -862,8 +818,9 @@ TEST(simulate_engine, maximum_bounded_yields_complete) {
 
     for (u32 i = 0; i < kYieldCount; ++i) {
         b.set_insert_point(fn, resume_blocks[i]);
-        REQUIRE(
-            b.emit_yield_event(static_cast<u8>(jit::YieldKind::Timer), 1, static_cast<u16>(i + 1)));
+        u16 state = 0;
+        REQUIRE(!add_overflow(i, 1, &state));
+        REQUIRE(b.emit_yield_event(std::to_underlying(jit::YieldKind::Timer), 1, state));
     }
     b.set_insert_point(fn, resume_blocks[kYieldCount]);
     REQUIRE(b.emit_ret_status(200));
@@ -1079,7 +1036,9 @@ TEST(simulate_engine, redirect_action_is_explicitly_unsupported) {
     REQUIRE(rir.module.func_count == 1);
     auto& fn = rir.module.functions[0];
     REQUIRE(fn.entry() != nullptr);
-    auto& term = fn.entry()->insts[fn.entry()->inst_count - 1];
+    u32 terminator = 0;
+    REQUIRE(!sub_overflow(fn.entry()->inst_count, 1, &terminator));
+    auto& term = fn.entry()->insts[terminator];
     term.op = rir::Opcode::RetRedirect;
     term.operand_count = 0;
     term.imm.i32_val = 1;
@@ -1105,13 +1064,13 @@ TEST(simulate_engine, recorded_target_transform_is_unsupported_before_forward) {
     REQUIRE(fn.entry() != nullptr);
     REQUIRE(fn.entry()->inst_count > 0);
     REQUIRE(fn.entry()->inst_count < fn.entry()->inst_cap);
-    const u32 terminator = fn.entry()->inst_count - 1;
-    for (u32 i = fn.entry()->inst_count; i > terminator; i--)
-        fn.entry()->insts[i] = fn.entry()->insts[i - 1];
+    u32 terminator = 0;
+    REQUIRE(!sub_overflow(fn.entry()->inst_count, 1, &terminator));
+    fn.entry()->insts[fn.entry()->inst_count] = fn.entry()->insts[terminator];
     fn.entry()->insts[terminator] = {};
     fn.entry()->insts[terminator].op = rir::Opcode::ReqSetTargetTransform;
     fn.entry()->insts[terminator].imm.i32_val = 1;
-    fn.entry()->inst_count++;
+    REQUIRE(try_add_to(&fn.entry()->inst_count, 1));
 
     Engine engine;
     REQUIRE(engine.init(rir.module, nullptr, 0));
@@ -1541,7 +1500,7 @@ TEST(simulate_engine, colon_inside_segment_matches_literal_colon) {
 
 TEST(simulate_engine, make_entry_clamps_long_headers) {
     char req[CaptureEntry::kMaxHeaderLen + 32];
-    for (u32 i = 0; i + 1 < sizeof(req); i++) req[i] = 'a';
+    __builtin_memset(req, 'a', sizeof(req) - 1);
     req[sizeof(req) - 1] = '\0';
 
     const auto entry = make_entry(req, 204);
@@ -1566,7 +1525,7 @@ TEST(simulate_engine, load_manifest_rejects_overflowing_u32) {
 TEST(simulate_engine, load_manifest_rejects_too_long_pattern) {
     char pattern[160];
     pattern[0] = '/';
-    for (u32 i = 1; i + 1 < sizeof(pattern); i++) pattern[i] = 'a';
+    __builtin_memset(pattern + 1, 'a', sizeof(pattern) - 2);
     pattern[sizeof(pattern) - 1] = '\0';
 
     char manifest_buf[256];
@@ -1587,7 +1546,7 @@ TEST(simulate_engine, load_manifest_rejects_too_long_pattern) {
 
 TEST(simulate_engine, load_manifest_rejects_too_long_upstream_name) {
     char name[64];
-    for (u32 i = 0; i + 1 < sizeof(name); i++) name[i] = 'a';
+    __builtin_memset(name, 'a', sizeof(name) - 1);
     name[sizeof(name) - 1] = '\0';
 
     char manifest_buf[128];
@@ -2343,10 +2302,11 @@ TEST(simulate_engine, summary_overflow_traps_before_wrapping) {
             }
             _exit(0);
         }
-        int status = 0;
-        REQUIRE(waitpid(child, &status, 0) == child);
-        CHECK(WIFSIGNALED(status));
-        if (WIFSIGNALED(status)) CHECK(WTERMSIG(status) == SIGILL || WTERMSIG(status) == SIGTRAP);
+        siginfo_t status{};
+        REQUIRE_EQ(waitid(P_PID, child, &status, WEXITED), 0);
+        CHECK_EQ(status.si_pid, child);
+        CHECK(status.si_code == CLD_KILLED || status.si_code == CLD_DUMPED);
+        CHECK(status.si_status == SIGILL || status.si_status == SIGTRAP);
     }
 }
 

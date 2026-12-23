@@ -453,6 +453,8 @@ jobs:
             --strict-arithmetic-proofs-in testing/test_output.h \
             --strict-arithmetic-proofs-in tests/test_sim.cc \
             --strict-arithmetic-proofs-in tests/downstream_publication_gate.h \
+            --strict-arithmetic-proofs-in tests/nginx_downstream_gate_preload.c \
+            --strict-arithmetic-proofs-in tests/test_simulate_engine.cc \
             --arithmetic-inventory integer-arithmetic.txt --range-cast-inventory range-casts.txt \
             --nodiscard-inventory nodiscard.txt --strict-bench-casts --strict-prod-c-and-functional-casts --strict-prod-integer-static-casts --cast-inventory explicit-casts.txt \
             --explicit-i64-inventory explicit-i64-conversions.txt \
