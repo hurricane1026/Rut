@@ -1,3 +1,4 @@
+#include "rut/common/checked_index_range.h"
 #include "rut/compiler/ast.h"
 #include "rut/compiler/verifier.h"
 #include "rut/runtime/mapped_array.h"
@@ -18,7 +19,7 @@ u32 real_response_expected[129]{};
 u64 terminal_status(void* raw, jit::HandlerCtx*, const u8*, u32, void*) {
     const auto& conn = *static_cast<Connection*>(raw);
     if (real_response_calls < 129) real_response_order[real_response_calls] = conn.id;
-    ++real_response_calls;
+    test::add_test_count(real_response_calls);
     return jit::HandlerResult::make_status(204).pack();
 }
 
@@ -34,7 +35,7 @@ u64 trace_completion(void* raw, jit::HandlerCtx* ctx, const u8* data, u32 len, v
 u64 rewait(void* raw, jit::HandlerCtx* ctx, const u8*, u32, void*) {
     auto& conn = *static_cast<Connection*>(raw);
     if (calls < 512) order[calls] = conn.id;
-    ++calls;
+    test::add_test_count(calls);
     if (closing_owner) {
         Connection* victim = closing_owner;
         closing_owner = nullptr;
@@ -42,7 +43,8 @@ u64 rewait(void* raw, jit::HandlerCtx* ctx, const u8*, u32, void*) {
         if (replacing_owner) {
             auto* fresh = closing_loop->alloc_conn();
             fresh->fd = 43;
-            ++fresh->handler_gen;  // a newly accepted request, not the retired wait
+            test::add_test_count(
+                fresh->handler_gen);  // a newly accepted request, not the retired wait
             fresh->handler_state = 1;
             fresh->pending_yield_kind = jit::YieldKind::Send;
             fresh->pending_handler_fn = &rewait;
@@ -51,7 +53,9 @@ u64 rewait(void* raw, jit::HandlerCtx* ctx, const u8*, u32, void*) {
             replacing_owner = fresh;
         }
     }
-    return jit::HandlerResult::make_yield(ctx->state + 1, jit::YieldKind::Send).pack();
+    u16 next_state = 0;
+    if (add_overflow(ctx->state, 1u, &next_state)) test::test_arithmetic_failure();
+    return jit::HandlerResult::make_yield(next_state, jit::YieldKind::Send).pack();
 }
 
 void publish(SmallLoop& loop, Connection& c, u32 id) {
@@ -139,10 +143,17 @@ TEST(wait_scheduler, batch_limit_and_fifo_at_64_65_and_129_owners) {
         for (u32 turn = 0; turn < 3; ++turn) {
             const u32 before = calls;
             owners.loop.drain_ready_jit_handlers();
-            CHECK_EQ(calls - before, 64u);
+            u32 completed = 0;
+            REQUIRE(!sub_overflow(calls, before, &completed));
+            CHECK_EQ(completed, 64u);
             CHECK(owners.loop.has_ready_jit_handlers());
         }
-        for (u32 i = 0; i < calls; ++i) CHECK_EQ(order[i], i % count);
+        checked_index_range<512> observed;
+        REQUIRE(checked_index_range<512>::try_make(calls, &observed));
+        range_int<1> batch_size;
+        REQUIRE(batch_size.try_set(count));
+        for (auto i : observed)
+            CHECK_EQ(i.at(order), bounded_remainder(i.to_u64(), batch_size).value());
         for (u32 i = 0; i < count; ++i) {
             CHECK(owners.nodes[i].handler_state >= 2);
             CHECK(owners.nodes[i].jit_ready_queued);
@@ -253,22 +264,23 @@ TEST(wait_scheduler, epoll_ready_responses_survive_prefilled_completion_ring) {
             CHECK_EQ(count, 1u);
             if (event.type == IoEventType::Send) {
                 for (u32 i = 0; i < kOwners; ++i) {
-                    if (event.conn_id == real_response_expected[i]) ++send_completions[i];
+                    if (event.conn_id == real_response_expected[i])
+                        test::add_test_count(send_completions[i]);
                 }
             }
             if (event.type == IoEventType::Recv) {
-                ++kernel_events;
+                test::add_test_count(kernel_events);
                 Connection* owner = event.conn_id == kernel_owner->id          ? kernel_owner
                                     : event.conn_id == second_kernel_owner->id ? second_kernel_owner
                                                                                : nullptr;
                 REQUIRE(owner != nullptr);
                 if (owner == kernel_owner)
-                    ++kernel_owner_events;
+                    test::add_test_count(kernel_owner_events);
                 else
-                    ++second_kernel_owner_events;
+                    test::add_test_count(second_kernel_owner_events);
                 owner->recv_buf.reset();
             }
-            ++polls;
+            test::add_test_count(polls);
             CHECK_LE(loop->backend.pending_count, EpollBackend::kPendingCap);
         }
         CHECK(drained);
@@ -288,31 +300,21 @@ TEST(wait_scheduler, epoll_ready_responses_survive_prefilled_completion_ring) {
         }
         for (u32 i = 0; i < kOwners; ++i) {
             char response[1024];
-            ssize_t received = 0;
-            for (;;) {
-                const ssize_t n = recv(peers[i],
-                                       response + received,
-                                       sizeof(response) - static_cast<size_t>(received),
-                                       0);
+            size_t received = 0;
+            while (received < sizeof(response)) {
+                size_t available = 0;
+                if (sub_overflow(sizeof(response), received, &available))
+                    test::test_arithmetic_failure();
+                const ssize_t n = recv(peers[i], response + received, available, 0);
                 if (n <= 0) break;
-                received += n;
-                if (static_cast<size_t>(received) == sizeof(response)) break;
+                if (!try_add_to(&received, n)) test::test_arithmetic_failure();
             }
             CHECK_GT(received, 0);
             const u32 offset = i < prefill_count ? 1u : 0u;
-            bool found_status = false;
-            bool framed = false;
-            for (u32 j = offset; j < static_cast<u32>(received); ++j) {
-                if (j + 12u <= static_cast<u32>(received) &&
-                    __builtin_memcmp(response + j, "HTTP/1.1 204", 12) == 0) {
-                    found_status = true;
-                }
-                if (j + 4u <= static_cast<u32>(received) &&
-                    __builtin_memcmp(response + j, "\r\n\r\n", 4) == 0)
-                    framed = true;
-            }
-            CHECK(found_status);
-            CHECK(framed);
+            i64 message_size = 0;
+            CHECK(!sub_overflow(received, offset, &message_size));
+            CHECK(buf_contains(response + offset, message_size, "HTTP/1.1 204", 12));
+            CHECK_GT(find_test_http_header_end(response + offset, message_size), 0u);
         }
         loop->shutdown();
         close(kernel_sockets[1]);
@@ -377,9 +379,9 @@ TEST(wait_scheduler, generation_or_continuation_change_invalidates_queued_resume
     for (bool change_generation : {false, true}) {
         Owners owners(1);
         if (change_generation)
-            ++owners.nodes[0].handler_gen;
+            test::add_test_count(owners.nodes[0].handler_gen);
         else
-            ++owners.nodes[0].handler_state;
+            test::add_test_count(owners.nodes[0].handler_state);
         owners.loop.drain_ready_jit_handlers();
         CHECK_EQ(calls, 0u);
         CHECK(!owners.loop.has_ready_jit_handlers());

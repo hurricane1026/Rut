@@ -465,6 +465,9 @@ jobs:
             --strict-arithmetic-proofs-in tests/test_traffic_capture.cc \
             --strict-arithmetic-proofs-in tests/test_traffic_replay.cc \
             --strict-arithmetic-proofs-in tests/test_http_compress.cc \
+            --strict-arithmetic-proofs-in tests/test_http_parser_diff.cc \
+            --strict-arithmetic-proofs-in tests/test_route_art.cc \
+            --strict-arithmetic-proofs-in tests/test_wait_scheduler.cc \
             --arithmetic-inventory integer-arithmetic.txt --range-cast-inventory range-casts.txt \
             --nodiscard-inventory nodiscard.txt --strict-bench-casts --strict-prod-c-and-functional-casts --strict-prod-integer-static-casts --cast-inventory explicit-casts.txt \
             --explicit-i64-inventory explicit-i64-conversions.txt \
