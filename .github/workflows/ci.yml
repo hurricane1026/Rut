@@ -358,13 +358,19 @@ jobs:
         run: |
           clang++-23 $(llvm-config-23 --cxxflags) -std=c++17 -fPIC -shared libs/safecpp/clang/safecpp_plugin.cc \
             -lclang-cpp $(llvm-config-23 --ldflags --libs --system-libs) -o build/check_u64_to_i64.so
-          clang++-23 -isystem "$(llvm-config-23 --includedir)" -std=c++17 -Werror -fsyntax-only \
-            -Xclang -load -Xclang "$PWD/build/check_u64_to_i64.so" \
-            -Xclang -add-plugin -Xclang safecpp-integer-arithmetic \
+          audit_standalone_arithmetic() {
+            clang++-23 -Werror -fsyntax-only -fno-color-diagnostics \
+              -Xclang -load -Xclang "$PWD/build/check_u64_to_i64.so" \
+              -Xclang -add-plugin -Xclang safecpp-integer-arithmetic \
+              "$@" 2>&1 | tee build/standalone-arithmetic.log
+            if grep -Eq 'warning: (integer arithmetic needs a range proof|integer arithmetic result may not fit the destination|narrow a range_int with a range-checked conversion)' \
+                build/standalone-arithmetic.log; then
+              return 1
+            fi
+          }
+          audit_standalone_arithmetic -isystem "$(llvm-config-23 --includedir)" -std=c++17 \
             libs/safecpp/clang/safecpp_plugin.cc scripts/clang/check_ring_iterator.cc
-          clang++-23 -isystem libs/safecpp/include -std=c++23 -Werror -fsyntax-only \
-            -Xclang -load -Xclang "$PWD/build/check_u64_to_i64.so" \
-            -Xclang -add-plugin -Xclang safecpp-integer-arithmetic \
+          audit_standalone_arithmetic -isystem libs/safecpp/include -std=c++23 \
             examples/dual_backend.cc examples/fp_callback.cc
           python3 scripts/check_u64_to_i64.py build build/check_u64_to_i64.so --clang clang-23 \
             --jobs "$(nproc)" --audit-re2 re2-uaf-coverage.json
