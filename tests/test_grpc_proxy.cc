@@ -1,6 +1,8 @@
+#include "http2_test_frames.h"
 #include "posix.h"
 #include "receive_slice_fixture.h"
 #include "route_config_fixture.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/mapped_unique.h"
 #include "rut/common/types.h"
 #include "rut/runtime/callbacks_impl.h"
@@ -97,9 +99,10 @@ TEST(grpc_proxy, stream_slot_visits_all_positions) {
         i64 visits = 0;
         do {
             const auto slot = grpc_stream_slot(start, step);
-            CHECK_EQ(slot.value(), (cursor + visits) % GrpcProxyState::kStreamSlots);
+            CHECK_EQ(slot.value(),
+                     test::checked_test_sum<i64>(cursor, visits) % GrpcProxyState::kStreamSlots);
             step = grpc_stream_slot(step, GrpcProxyState::Slot::constant<1>());
-            ++visits;
+            test::add_test_count(visits);
         } while (step.value() != 0);
         CHECK_EQ(visits, GrpcProxyState::kStreamSlots);
     }
@@ -114,6 +117,11 @@ bool grpc_temp_template(char* path, size_t capacity, const char* name) {
     if (!directory || !directory[0]) directory = "/tmp";
     const int length = snprintf(path, capacity, "%s/%s", directory, name);
     return length >= 0 && static_cast<size_t>(length) < capacity;
+}
+
+u32 client_stream_id(u32 index) {
+    const auto id = range_int{index} * range_constant<2>() + range_constant<1>();
+    return test::checked_test_integer<u32>(id.value());
 }
 
 #if RUT_GRPC_JIT || RUT_GRPC_NATIVE
@@ -134,10 +142,10 @@ struct WebSocketWireProgram {
         if (kFile < 0) return false;
         u32 written = 0;
         while (written < length) {
-            const ssize_t kAmount = write(kFile, source + written, length - written);
+            const u32 remaining = test::checked_test_difference<u32>(length, written);
+            const ssize_t kAmount = write(kFile, source + written, remaining);
             if (kAmount < 0 && errno == EINTR) continue;
-            if (kAmount <= 0) break;
-            written += static_cast<u32>(kAmount);
+            if (kAmount <= 0 || kAmount > remaining || !try_add_to(&written, kAmount)) break;
         }
         close(kFile);
 #if RUT_GRPC_NATIVE
@@ -198,9 +206,9 @@ inline bool grpc_test_ssl_call(SSL* ssl,
             *result = -1;
             return false;
         }
-        const u64 remaining = deadline_us - now;
-        timeval timeout{static_cast<time_t>(remaining / 1000000),
-                        static_cast<suseconds_t>(remaining % 1000000)};
+        const u64 remaining = grpc_elapsed_us(deadline_us, now);
+        timeval timeout{test::checked_test_integer<time_t>(remaining / 1000000),
+                        test::checked_test_integer<suseconds_t>(remaining % 1000000)};
         if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) != 0 ||
             setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) != 0) {
             *error_number = errno;
@@ -226,7 +234,8 @@ inline bool grpc_test_ssl_call(SSL* ssl,
 
 volatile sig_atomic_t grpc_test_signal_count = 0;
 void grpc_test_signal_handler(int) {
-    grpc_test_signal_count = grpc_test_signal_count + 1;
+    sig_atomic_t next = 0;
+    if (!add_overflow(grpc_test_signal_count, 1, &next)) grpc_test_signal_count = next;
 }
 
 u64 grpc_jit_forward(void*, jit::HandlerCtx*, const u8*, u32, void*) {
@@ -273,9 +282,8 @@ bool write_all_fd(int fd, const u8* data, u32 n) {
     while (n) {
         const ssize_t sent = send(fd, data, n, MSG_NOSIGNAL);
         if (sent < 0 && errno == EINTR) continue;
-        if (sent <= 0) return false;
+        if (sent <= 0 || !try_subtract_from(&n, sent)) return false;
         data += sent;
-        n -= static_cast<u32>(sent);
     }
     return true;
 }
@@ -291,13 +299,15 @@ bool flush_session(nghttp2_session* session, int fd, SSL* ssl = nullptr) {
     ssize_t n;
     while ((n = nghttp2_session_mem_send(session, &data)) > 0) {
         if (!ssl) {
-            if (!write_all_fd(fd, data, static_cast<u32>(n))) return false;
+            u32 length = 0;
+            if (add_overflow(n, 0, &length) || !write_all_fd(fd, data, length)) return false;
         } else {
             ssize_t offset = 0;
             while (offset < n) {
-                const int sent = SSL_write(ssl, data + offset, static_cast<int>(n - offset));
-                if (sent <= 0) return false;
-                offset += sent;
+                int remaining = 0;
+                if (sub_overflow(n, offset, &remaining)) return false;
+                const int sent = SSL_write(ssl, data + offset, remaining);
+                if (sent <= 0 || sent > remaining || !try_add_to(&offset, sent)) return false;
             }
         }
     }
@@ -360,24 +370,30 @@ struct EchoServer {
         }
         auto send_bytes = [&](const u8* p, u32 n) {
             while (n) {
-                const int sent = ssl ? SSL_write(ssl, p, n) : send(peer.fd, p, n, MSG_NOSIGNAL);
-                if (sent <= 0) return false;
+                const int offered = test::checked_test_integer<int>(n);
+                const ssize_t sent =
+                    ssl ? SSL_write(ssl, p, offered) : send(peer.fd, p, n, MSG_NOSIGNAL);
+                if (sent <= 0 || !try_subtract_from(&n, sent)) return false;
                 p += sent;
-                n -= sent;
             }
             return true;
         };
         u8 bytes[16384];
+        const auto read_bytes = [&](u32& length) {
+            int remaining = 0;
+            if (sub_overflow(sizeof(bytes), length, &remaining) || remaining <= 0) return false;
+            const size_t capacity = test::checked_test_integer<size_t>(remaining);
+            const ssize_t received = ssl ? SSL_read(ssl, bytes + length, remaining)
+                                         : recv(peer.fd, bytes + length, capacity, 0);
+            return received > 0 && received <= remaining && try_add_to(&length, received);
+        };
         u32 used = 0;
         HttpParser parser{};
         ParsedRequest request{};
         bool ready = false;
         bool reset_peer = false;
         while (!server->stop.load() && used < sizeof(bytes)) {
-            const int n = ssl ? SSL_read(ssl, bytes + used, sizeof(bytes) - used)
-                              : recv(peer.fd, bytes + used, sizeof(bytes) - used, 0);
-            if (n <= 0) break;
-            used += n;
+            if (!read_bytes(used)) break;
             if (parser.parse(bytes, used, &request) == ParseStatus::Complete) {
                 ready = true;
                 break;
@@ -438,16 +454,13 @@ struct EchoServer {
                 if (ssl) SSL_shutdown(ssl);
                 shutdown(peer.fd, SHUT_WR);
             }
-            u32 held = used - parser.header_end;
+            u32 held = test::checked_test_difference<u32>(used, parser.header_end);
             memmove(bytes, bytes + parser.header_end, held);
             while (!server->stop.load() && mode != 3 && mode < 9) {
                 if (!held) {
                     pollfd poller{peer.fd, POLLIN, 0};
                     if ((!ssl || !SSL_pending(ssl)) && poll(&poller, 1, 20) <= 0) continue;
-                    const int n = ssl ? SSL_read(ssl, bytes, sizeof(bytes))
-                                      : recv(peer.fd, bytes, sizeof(bytes), 0);
-                    if (n <= 0) break;
-                    held = n;
+                    if (!read_bytes(held)) break;
                 }
                 if (mode == 6 || mode == 4) {
                     held = 0;
@@ -462,10 +475,7 @@ struct EchoServer {
                 if (mode == 5) {
                     static constexpr u8 wire[] = {0x82, 5, 'h', 'e', 'l', 'l', 'o'};
                     if (held < 11) {
-                        const int n = ssl ? SSL_read(ssl, bytes + held, sizeof(bytes) - held)
-                                          : recv(peer.fd, bytes + held, sizeof(bytes) - held, 0);
-                        if (n <= 0) break;
-                        held += n;
+                        if (!read_bytes(held)) break;
                         continue;
                     }
                     if (!send_bytes(wire, sizeof(wire))) break;
@@ -502,15 +512,19 @@ struct EchoServer {
         if (s->websocket_controls && s->len && (s->data[0] & 15u) == 8u) {
             WsFrameHeader header{};
             const auto parsed = ws_parse_header(s->data, s->len, true, &header);
-            if (parsed == ParseStatus::Incomplete ||
-                (parsed == ParseStatus::Complete &&
-                 s->len < header.header_len + static_cast<u64>(header.payload_len)))
-                return NGHTTP2_ERR_DEFERRED;
-            if (parsed != ParseStatus::Complete || header.opcode != WsOpcode::Close || len < 127)
+            if (parsed == ParseStatus::Incomplete) return NGHTTP2_ERR_DEFERRED;
+            if (parsed != ParseStatus::Complete) return NGHTTP2_ERR_CALLBACK_FAILURE;
+            u32 amount = 0;
+            if (add_overflow(header.header_len, header.payload_len, &amount))
                 return NGHTTP2_ERR_CALLBACK_FAILURE;
-            const u32 amount = header.header_len + static_cast<u32>(header.payload_len);
+            if (s->len < amount) return NGHTTP2_ERR_DEFERRED;
+            if (header.opcode != WsOpcode::Close || len < 127) return NGHTTP2_ERR_CALLBACK_FAILURE;
             const u32 out_header =
                 ws_write_header(buf, WsOpcode::Close, true, false, nullptr, header.payload_len);
+            ssize_t output_size = 0;
+            if (add_overflow(out_header, header.payload_len, &output_size) || output_size < 0 ||
+                test::checked_test_integer<size_t>(output_size) > len)
+                return NGHTTP2_ERR_CALLBACK_FAILURE;
             memcpy(buf + out_header, s->data + header.header_len, header.payload_len);
             ws_unmask(buf + out_header, header.payload_len, header.mask_key);
             s->len = 0;
@@ -518,16 +532,18 @@ struct EchoServer {
             if (nghttp2_session_consume(session, id, amount) != 0)
                 return NGHTTP2_ERR_CALLBACK_FAILURE;
             *flags |= NGHTTP2_DATA_FLAG_EOF;
-            return out_header + static_cast<ssize_t>(header.payload_len);
+            return output_size;
         }
         if (s->wire_message) {
             static constexpr u8 request[] = {0x82, 0x85, 1, 2, 3, 4, 0x69, 0x67, 0x6f, 0x68, 0x6e};
             static constexpr u8 response[] = {0x82, 5, 'h', 'e', 'l', 'l', 'o'};
             if (s->len < sizeof(request)) return NGHTTP2_ERR_DEFERRED;
             WsFrameHeader frame{};
+            u32 amount = 0;
             if (ws_parse_header(s->data, s->len, true, &frame) != ParseStatus::Complete ||
                 frame.opcode != WsOpcode::Binary || frame.payload_len != 5 ||
-                s->len != frame.header_len + 5 || len < sizeof(response))
+                add_overflow(frame.header_len, frame.payload_len, &amount) || s->len != amount ||
+                len < sizeof(response))
                 return NGHTTP2_ERR_CALLBACK_FAILURE;
             ws_unmask(s->data + frame.header_len, 5, frame.mask_key);
             if (memcmp(s->data + frame.header_len, "hello", 5) != 0)
@@ -541,8 +557,8 @@ struct EchoServer {
         }
         const u32 n = s->len < len ? s->len : static_cast<u32>(len);
         if (!n && !s->end) return NGHTTP2_ERR_DEFERRED;
+        if (!try_subtract_from(&s->len, n)) return NGHTTP2_ERR_CALLBACK_FAILURE;
         memcpy(buf, s->data, n);
-        s->len -= n;
         memmove(s->data, s->data + n, s->len);
         // Release upload credit only after response flow control lets us echo.
         if (n && nghttp2_session_consume(session, id, n) != 0) return NGHTTP2_ERR_CALLBACK_FAILURE;
@@ -605,8 +621,11 @@ struct EchoServer {
                 static char large_value[12000];
                 static bool initialized = false;
                 if (!initialized) {
-                    for (u32 i = 0; i < sizeof(large_value); i++)
-                        large_value[i] = static_cast<char>('!' + ((i * 37u) % 94u));
+                    for (const auto i : checked_index_range<sizeof(large_value)>::constant<sizeof(
+                             large_value)>()) {
+                        const auto scaled = i * range_constant<37>();
+                        i.at(large_value) = test::checked_test_sum<char>('!', scaled.value() % 94u);
+                    }
                     initialized = true;
                 }
                 nghttp2_nv large[] = {nv(":status", "200"),
@@ -676,7 +695,8 @@ struct EchoServer {
         if (s && s->discard)
             return nghttp2_session_consume(session, id, len) == 0 ? 0
                                                                   : NGHTTP2_ERR_CALLBACK_FAILURE;
-        if (!s || len > sizeof(s->data) - s->len) {
+        u32 end = 0;
+        if (!s || add_overflow(s->len, len, &end) || end > sizeof(s->data)) {
             fprintf(stderr,
                     "echo buffer exhausted: stream=%d buffered=%u incoming=%zu\n",
                     id,
@@ -685,7 +705,7 @@ struct EchoServer {
             return NGHTTP2_ERR_CALLBACK_FAILURE;
         }
         memcpy(s->data + s->len, data, len);
-        s->len += static_cast<u32>(len);
+        s->len = end;
         nghttp2_session_resume_data(session, id);
         return 0;
     }
@@ -741,11 +761,11 @@ struct EchoServer {
             if (self->fd < 0) continue;
             self->accepts++;
             if (self->http1) {
-                if (self->h1_count == 64) {
+                if (self->h1_count >= sizeof(self->h1_peers) / sizeof(self->h1_peers[0])) {
                     close(self->fd);
                     continue;
                 }
-                auto& peer = self->h1_peers[self->h1_count++];
+                auto& peer = test::append_test_byte(self->h1_peers, self->h1_count);
                 peer.server = self;
                 peer.fd = self->fd;
                 set_socket_timeouts(peer.fd, 3);
@@ -860,7 +880,28 @@ struct Client {
     nghttp2_session* session = nullptr;
     bool goaway = false;
     int fd = -1;
-    static u8 byte_at(u32 i) { return static_cast<u8>((i * 17 + i / 256) & 255); }
+    static u8 byte_at(u32 i) {
+        const auto scaled = range_int{i} * range_constant<17>();
+        return bounded_remainder<256>(test::checked_test_sum<u64>(scaled.to_u64(), i / 256u))
+            .to<u8>();
+    }
+    Rpc* stream_rpc(int32_t id) {
+        u32 index = 0;
+        if (id % 2 != 1 || sub_overflow(id, 1, &index)) return nullptr;
+        return index / 2 < sizeof(rpcs) / sizeof(rpcs[0]) ? &rpcs[index / 2] : nullptr;
+    }
+    static bool parse_status(const uint8_t* digits, size_t length, u32& result) {
+        u32 parsed = 0;
+        if (length == 0) return false;
+        for (size_t i = 0; i < length; ++i) {
+            u32 digit = 0;
+            if (sub_overflow(digits[i], '0', &digit) || digit > 9 ||
+                mul_overflow(parsed, 10u, &parsed) || !try_add_to(&parsed, digit))
+                return false;
+        }
+        result = parsed;
+        return true;
+    }
     static ssize_t data(nghttp2_session* session,
                         int32_t sid,
                         uint8_t* out,
@@ -869,13 +910,20 @@ struct Client {
                         nghttp2_data_source* source,
                         void*) {
         auto* rpc = static_cast<Rpc*>(source->ptr);
-        u32 n = rpc->size - rpc->sent;
-        if (n > cap) n = static_cast<u32>(cap);
+        u32 n = 0;
+        if (sub_overflow(rpc->size, rpc->sent, &n)) return NGHTTP2_ERR_CALLBACK_FAILURE;
+        if (n > cap && add_overflow(cap, 0, &n)) return NGHTTP2_ERR_CALLBACK_FAILURE;
         if (!n && !rpc->end) return NGHTTP2_ERR_DEFERRED;
         static constexpr u8 wire[] = {0x82, 0x85, 1, 2, 3, 4, 0x69, 0x67, 0x6f, 0x68, 0x6e};
-        for (u32 i = 0; i < n; i++)
-            out[i] = rpc->wire_message ? wire[rpc->sent + i] : byte_at(rpc->sent + i);
-        rpc->sent += n;
+        u32 end = 0;
+        if (add_overflow(rpc->sent, n, &end) || (rpc->wire_message && end > sizeof(wire)))
+            return NGHTTP2_ERR_CALLBACK_FAILURE;
+        u32 position = rpc->sent;
+        for (u32 i = 0; i < n; i++) {
+            out[i] = rpc->wire_message ? wire[position] : byte_at(position);
+            test::add_test_count(position);
+        }
+        rpc->sent = end;
         if (rpc->sent == rpc->size && rpc->end) {
             *flags |= NGHTTP2_DATA_FLAG_EOF;
             if (rpc->request_trailer) {
@@ -889,15 +937,19 @@ struct Client {
     }
     static int receive(
         nghttp2_session*, uint8_t, int32_t sid, const uint8_t* data, size_t len, void* ctx) {
-        auto& rpc = static_cast<Client*>(ctx)->rpcs[(sid - 1) / 2];
+        auto* rpc = reinterpret_cast<Client*>(ctx)->stream_rpc(sid);
         static constexpr u8 wire[] = {0x82, 5, 'h', 'e', 'l', 'l', 'o'};
-        for (u32 i = 0; i < len; i++) {
-            const u32 at = rpc.received + i;
-            if (rpc.wire_message && at >= sizeof(wire)) return NGHTTP2_ERR_CALLBACK_FAILURE;
-            if (data[i] != (rpc.wire_message ? wire[at] : byte_at(at)))
+        u32 end = 0;
+        if (!rpc || add_overflow(rpc->received, len, &end) ||
+            (rpc->wire_message && end > sizeof(wire)))
+            return NGHTTP2_ERR_CALLBACK_FAILURE;
+        u32 position = rpc->received;
+        for (size_t i = 0; i < len; i++) {
+            if (data[i] != (rpc->wire_message ? wire[position] : byte_at(position)))
                 return NGHTTP2_ERR_CALLBACK_FAILURE;
+            test::add_test_count(position);
         }
-        rpc.received += static_cast<u32>(len);
+        rpc->received = end;
         return 0;
     }
     static int header(nghttp2_session*,
@@ -908,15 +960,15 @@ struct Client {
                       size_t v,
                       uint8_t,
                       void* ctx) {
-        auto& rpc = static_cast<Client*>(ctx)->rpcs[(f->hd.stream_id - 1) / 2];
+        auto* stream = reinterpret_cast<Client*>(ctx)->stream_rpc(f->hd.stream_id);
+        if (!stream) return NGHTTP2_ERR_CALLBACK_FAILURE;
+        auto& rpc = *stream;
         if (n == 7 && memcmp(name, ":status", n) == 0) {
-            rpc.http_status = 0;
-            for (size_t i = 0; i < v; ++i) rpc.http_status = rpc.http_status * 10 + value[i] - '0';
+            if (!parse_status(value, v, rpc.http_status)) return NGHTTP2_ERR_CALLBACK_FAILURE;
         }
         if (n == 11 && memcmp(name, "grpc-status", n) == 0) {
             rpc.ok = v == 1 && *value == '0';
-            rpc.status = 0;
-            for (size_t i = 0; i < v; i++) rpc.status = rpc.status * 10 + value[i] - '0';
+            if (!parse_status(value, v, rpc.status)) return NGHTTP2_ERR_CALLBACK_FAILURE;
         }
         if (n == 10 && memcmp(name, "x-meta-bin", n) == 0)
             rpc.meta = v == 8 && memcmp(value, "AAEC/w==", 8) == 0;
@@ -925,15 +977,21 @@ struct Client {
         return 0;
     }
     static int frame(nghttp2_session*, const nghttp2_frame* f, void* ctx) {
-        if (f->hd.type == NGHTTP2_GOAWAY) static_cast<Client*>(ctx)->goaway = true;
+        auto* client = reinterpret_cast<Client*>(ctx);
+        if (f->hd.type == NGHTTP2_GOAWAY) client->goaway = true;
         if ((f->hd.type == NGHTTP2_HEADERS || f->hd.type == NGHTTP2_DATA) &&
-            (f->hd.flags & NGHTTP2_FLAG_END_STREAM))
-            static_cast<Client*>(ctx)->rpcs[(f->hd.stream_id - 1) / 2].response_end = true;
+            (f->hd.flags & NGHTTP2_FLAG_END_STREAM)) {
+            auto* rpc = client->stream_rpc(f->hd.stream_id);
+            if (!rpc) return NGHTTP2_ERR_CALLBACK_FAILURE;
+            rpc->response_end = true;
+        }
         return 0;
     }
     static int closed(nghttp2_session*, int32_t sid, uint32_t error, void* ctx) {
-        static_cast<Client*>(ctx)->rpcs[(sid - 1) / 2].closed = true;
-        static_cast<Client*>(ctx)->rpcs[(sid - 1) / 2].reset_error = error;
+        auto* rpc = reinterpret_cast<Client*>(ctx)->stream_rpc(sid);
+        if (!rpc) return NGHTTP2_ERR_CALLBACK_FAILURE;
+        rpc->closed = true;
+        rpc->reset_error = error;
         return 0;
     }
     bool init(u16 port, bool tls = false, const char* client_name = "client") {
@@ -970,7 +1028,7 @@ struct Client {
             if (!SSL_set_fd(ssl, fd)) return report_init_failure("SSL_set_fd", 0);
             const int alpn_rc = SSL_set_alpn_protos(ssl, alpn, sizeof(alpn));
             if (alpn_rc != 0) return report_init_failure("SSL_set_alpn_protos", alpn_rc);
-            const u64 tls_deadline = monotonic_us() + 5000000;
+            const u64 tls_deadline = test::checked_test_sum<u64>(monotonic_us(), 5000000);
             int connect_rc = 0, connect_errno = 0, tls_error = 0;
             unsigned long openssl_error = 0;
             tls_connecting.store(true, std::memory_order_release);
@@ -1053,7 +1111,7 @@ struct Client {
         return nghttp2_submit_request(session, nullptr, headers, 7, &provider, nullptr);
     }
     bool connect_settings() {
-        const u64 deadline = monotonic_us() + 2000000;
+        const u64 deadline = test::checked_test_sum<u64>(monotonic_us(), 2000000);
         while (monotonic_us() < deadline) {
             if (nghttp2_session_get_remote_settings(session,
                                                     NGHTTP2_SETTINGS_ENABLE_CONNECT_PROTOCOL))
@@ -1082,7 +1140,7 @@ struct Client {
         return n > 0 && processed == n;
     }
     bool until(u32 index, bool complete) {
-        const u64 deadline = monotonic_us() + 5000000;
+        const u64 deadline = test::checked_test_sum<u64>(monotonic_us(), 5000000);
         while (monotonic_us() < deadline) {
             const auto& rpc = rpcs[index];
             if (complete ? rpc.response_end : rpc.received == (rpc.wire_message ? 7 : rpc.size))
@@ -1152,7 +1210,8 @@ void websocket_h2_case(rut::test::TestCase* _tc,
     REQUIRE(cfg->add_jit_handler("/deny", 'C', &websocket_denied, false));
     REQUIRE(cfg->add_ws_terminate("/inspect", 'C', 0, &websocket_forward_message, 1024));
     REQUIRE(cfg->add_ws_terminate("/required", 'C', 0, &websocket_forward_message, 1024));
-    cfg->routes[cfg->route_count - 1].ws_subprotocol = lit_str("chat");
+    cfg->routes[test::checked_test_difference<u32>(cfg->route_count, 1u)].ws_subprotocol =
+        lit_str("chat");
     REQUIRE(cfg->add_static("/health", 'G', 204));
     shard->route_config = PinnedConfigSlot::borrowed(cfg.get());
     if (opening_timeout) shard->loop->upstream_timeout = 1;
@@ -1272,7 +1331,7 @@ void websocket_h2_case(rut::test::TestCase* _tc,
                     CHECK_EQ(client.websocket_request(6, 11, "/inspect"), 13);
                     CHECK(client.until(6, false));
                     CHECK_EQ(client.rpcs[6].http_status, 200u);
-                    CHECK_EQ(server->requests.load(), requests + 1);
+                    CHECK_EQ(server->requests.load(), test::checked_test_sum<u32>(requests, 1u));
                     CHECK_EQ(nghttp2_submit_rst_stream(client.session, 0, 13, NGHTTP2_CANCEL), 0);
                     CHECK(flush_session(client.session, client.fd, client.ssl));
                     // Server half-closes first; the client can still finish its
@@ -1285,7 +1344,7 @@ void websocket_h2_case(rut::test::TestCase* _tc,
                     client.rpcs[7].size = 32;
                     client.rpcs[7].end = true;
                     CHECK_EQ(nghttp2_session_resume_data(client.session, 15), 0);
-                    const u64 until_closed = monotonic_us() + 2000000;
+                    const u64 until_closed = test::checked_test_sum<u64>(monotonic_us(), 2000000);
                     while (!client.rpcs[7].closed && monotonic_us() < until_closed)
                         if (!client.step()) break;
                     CHECK(client.rpcs[7].closed);
@@ -1306,7 +1365,7 @@ void websocket_h2_case(rut::test::TestCase* _tc,
                     CHECK(flush_session(client.session, client.fd, client.ssl));
                     server->reply_mode = 8;
                     CHECK_EQ(client.websocket_request(10, 32), 21);
-                    const u64 reset_until = monotonic_us() + 2000000;
+                    const u64 reset_until = test::checked_test_sum<u64>(monotonic_us(), 2000000);
                     while (!client.rpcs[10].closed && monotonic_us() < reset_until)
                         if (!client.step()) break;
                     CHECK(client.rpcs[10].closed);
@@ -1319,10 +1378,10 @@ void websocket_h2_case(rut::test::TestCase* _tc,
                     CHECK_EQ(server->requests.load(), before_missing_offer);
                     if (http1) {
                         for (u32 mode = 9; mode <= 11; ++mode) {
-                            const u32 index = mode + 3;
+                            const u32 index = test::checked_test_sum<u32>(mode, 3u);
                             server->reply_mode = mode;
                             CHECK_EQ(client.websocket_request(index, 3),
-                                     static_cast<i32>(2 * index + 1));
+                                     test::checked_test_integer<i32>(client_stream_id(index)));
                             CHECK(client.until(index, true));
                             CHECK_EQ(client.rpcs[index].http_status, 403u);
                             CHECK_EQ(client.rpcs[index].received, 3u);
@@ -1343,7 +1402,8 @@ void websocket_h2_case(rut::test::TestCase* _tc,
                                      33);
                             CHECK(client.until(16, true));
                             CHECK_EQ(client.rpcs[16].http_status, 200u);
-                            CHECK_EQ(server->accepts.load(), accepted + 1);
+                            CHECK_EQ(server->accepts.load(),
+                                     test::checked_test_sum<u32>(accepted, 1u));
                         }
                     }
 #if RUT_GRPC_JIT || RUT_GRPC_NATIVE
@@ -1355,7 +1415,7 @@ void websocket_h2_case(rut::test::TestCase* _tc,
                         const u32 kObserver = http1 ? (tls ? 17u : 16u) : 12u;
                         CHECK_EQ(nghttp2_submit_request(
                                      client.session, nullptr, kClosed, 4, nullptr, nullptr),
-                                 static_cast<i32>(kObserver * 2 + 1));
+                                 test::checked_test_integer<i32>(client_stream_id(kObserver)));
                         CHECK(client.until(kObserver, true));
                         CHECK_EQ(client.rpcs[kObserver].http_status, 204u);
                     }
@@ -1517,7 +1577,7 @@ struct H1WebSocketClient {
         unsigned long openssl_error = 0;
         (void)grpc_test_ssl_call(ssl,
                                  fd,
-                                 monotonic_us() + 3000000,
+                                 test::checked_test_sum<u64>(monotonic_us(), 3000000),
                                  &result,
                                  &error_number,
                                  &last_ssl_error,
@@ -1548,29 +1608,30 @@ struct H1WebSocketClient {
     bool send_bytes(const u8* data, u32 length) {
         if (!ssl) return write_all_fd(fd, data, length);
         while (length) {
-            const int n = tls_io([&] { return SSL_write(ssl, data, length); });
-            if (n <= 0) return false;
+            const int offered = test::checked_test_integer<int>(length);
+            const int n = tls_io([&] { return SSL_write(ssl, data, offered); });
+            if (n <= 0 || !try_subtract_from(&length, n)) return false;
             data += n;
-            length -= n;
         }
         return true;
     }
     bool read_more() {
-        if (used == sizeof(bytes)) return false;
-        int n;
+        int available = 0;
+        if (sub_overflow(sizeof(bytes), used, &available) || available <= 0) return false;
+        const size_t capacity = test::checked_test_integer<size_t>(available);
+        ssize_t n;
         if (ssl)
-            n = tls_io([&] { return SSL_read(ssl, bytes + used, sizeof(bytes) - used); });
+            n = tls_io([&] { return SSL_read(ssl, bytes + used, available); });
         else {
             do {
-                n = recv(fd, bytes + used, sizeof(bytes) - used, 0);
+                n = recv(fd, bytes + used, capacity, 0);
             } while (n < 0 && errno == EINTR);
         }
         if (n <= 0) {
             eof = n == 0 && (!ssl || last_ssl_error == SSL_ERROR_ZERO_RETURN);
             return false;
         }
-        used += n;
-        return true;
+        return n <= available && try_add_to(&used, n);
     }
     bool header(ParsedResponse* out) {
         HttpResponseParser parser{};
@@ -1584,10 +1645,12 @@ struct H1WebSocketClient {
         }
     }
     bool body(const u8* expected, u32 length) {
-        while (used - offset < length)
+        u32 end = 0;
+        if (add_overflow(offset, length, &end) || end > sizeof(bytes)) return false;
+        while (used < end)
             if (!read_more()) return false;
         const bool matches = memcmp(bytes + offset, expected, length) == 0;
-        offset += length;
+        offset = end;
         return matches;
     }
     ~H1WebSocketClient() {
@@ -1780,7 +1843,8 @@ void h1_websocket_h2_case(rut::test::TestCase* _tc,
                         "GET /closed HTTP/1.1\r\nHost: ws.test\r\nConnection: close\r\n\r\n";
                     u32 observed_status = 0u;
                     bool closed_callback_observed = false;
-                    const u64 close_callback_deadline = monotonic_us() + 1000000u;
+                    const u64 close_callback_deadline =
+                        test::checked_test_sum<u64>(monotonic_us(), 1000000u);
                     do {
                         H1WebSocketClient observer;
                         const bool observer_connected = observer.init(get_port(lfd), tls);
@@ -1965,8 +2029,10 @@ void streaming_case(rut::test::TestCase* _tc,
         REQUIRE(loaded);
         CHECK(compiled->program.config.upstreams[0].http2);
         bool found_rewritten_route = false;
-        for (u32 i = 0; i < compiled->program.config.route_count; i++) {
-            const RouteEntry& route = compiled->program.config.routes[i];
+        checked_index_range<RouteConfig::kMaxRoutes> routes;
+        REQUIRE(decltype(routes)::try_make(compiled->program.config.route_count, &routes));
+        for (const auto i : routes) {
+            const RouteEntry& route = i.at(compiled->program.config.routes);
             if (Str{route.path, route.path_len}.eq(lit_str("/jit.Echo/Call"))) {
                 CHECK(route.h2_buffer_forward_body);
                 found_rewritten_route = true;
@@ -2019,7 +2085,7 @@ void streaming_case(rut::test::TestCase* _tc,
                 const u64 deadline_start = monotonic_us();
                 CHECK_EQ(a.request(3, 32, false, "100m"), 7);
                 CHECK(a.until(3, true));
-                CHECK(monotonic_us() - deadline_start < 900000u);
+                CHECK(grpc_elapsed_us(monotonic_us(), deadline_start) < 900000u);
                 CHECK_EQ(a.rpcs[3].status, 4u);
                 a.rpcs[4].request_trailer = true;
                 CHECK_EQ(a.request(4, 160000, true), 9);
@@ -2053,7 +2119,7 @@ void streaming_case(rut::test::TestCase* _tc,
                 nghttp2_settings_entry window{NGHTTP2_SETTINGS_INITIAL_WINDOW_SIZE, 0};
                 CHECK_EQ(nghttp2_submit_settings(a.session, 0, &window, 1), 0);
                 CHECK_EQ(a.request(10, 8192, true), 21);
-                const u64 stall_deadline = monotonic_us() + 1000000;
+                const u64 stall_deadline = test::checked_test_sum<u64>(monotonic_us(), 1000000);
                 while (!a.rpcs[10].meta && monotonic_us() < stall_deadline) {
                     if (!a.step()) break;
                 }
@@ -2073,11 +2139,13 @@ void streaming_case(rut::test::TestCase* _tc,
                 const u32 resets_before_early_response = server->resets.load();
                 CHECK_EQ(a.request(11, 1024, false), 23);
                 CHECK(a.until(11, true));
-                const u64 reset_deadline = monotonic_us() + 500000;
-                while (server->resets.load() < resets_before_early_response + 1 &&
+                const u64 reset_deadline = test::checked_test_sum<u64>(monotonic_us(), 500000);
+                while (server->resets.load() <
+                           test::checked_test_sum<u32>(resets_before_early_response, 1u) &&
                        monotonic_us() < reset_deadline)
                     CHECK(a.step());
-                CHECK_EQ(server->resets.load(), resets_before_early_response + 1);
+                CHECK_EQ(server->resets.load(),
+                         test::checked_test_sum<u32>(resets_before_early_response, 1u));
                 server->reply_mode = 3;
                 CHECK_EQ(a.request(12, 0, true), 25);
                 CHECK(a.until(12, true));
@@ -2108,7 +2176,7 @@ void streaming_case(rut::test::TestCase* _tc,
                 CHECK_EQ(a.request(16, 128, false), 33);
                 CHECK(a.until(16, false));
                 shard->loop->drain(5);
-                const u64 drain_deadline = monotonic_us() + 2500000;
+                const u64 drain_deadline = test::checked_test_sum<u64>(monotonic_us(), 2500000);
                 while (!a.goaway && monotonic_us() < drain_deadline) {
                     if (!a.step()) break;
                 }
@@ -2147,7 +2215,7 @@ void streaming_case(rut::test::TestCase* _tc,
     u32 statuses[17]{};
     bool large_call = false;
     while (shard->log_ring->pop(entry)) {
-        logs++;
+        test::add_test_count(logs);
         CHECK_EQ(entry.status, 200u);
         CHECK_EQ(entry.method, static_cast<u8>(LogHttpMethod::Post));
         CHECK_EQ(entry.target_state, AccessLogTargetState::Complete);
@@ -2157,12 +2225,14 @@ void streaming_case(rut::test::TestCase* _tc,
         CHECK(strcmp(entry.upstream, "grpc") == 0);
         CHECK(entry.grpc_status_plus_one >= 1 && entry.grpc_status_plus_one <= 17);
         if (entry.grpc_status_plus_one >= 1 && entry.grpc_status_plus_one <= 17)
-            statuses[entry.grpc_status_plus_one - 1]++;
+            test::add_test_count(
+                statuses[test::checked_test_difference<u32>(entry.grpc_status_plus_one, 1u)]);
         if (entry.req_size == 200000 && entry.resp_size == 200000) large_call = true;
     }
     CHECK_EQ(logs, 20u);
     CHECK(large_call);
-    for (u32 code = 0; code < 17; code++) CHECK_EQ(statuses[code], metrics.grpc_completed[code]);
+    for (const auto code : checked_index_range<17>::constant<17>())
+        CHECK_EQ(code.at(statuses), metrics.grpc_completed[code.index()]);
     if (shard->loop->listen_fd >= 0) {
         close(shard->loop->listen_fd);
         shard->loop->listen_fd = -1;
@@ -2276,7 +2346,7 @@ struct GrpcDriveFixture {
         for (i64 i = 0; i < kMaxTrackedH2; ++i) {
             if (!tracked_h2[i]) {
                 tracked_h2[i] = h2;
-                ++tracked_h2_gens[i];
+                test::add_test_count(tracked_h2_gens[i]);
                 conn.h2.slot_handle = H2Handle{i, tracked_h2_gens[i]};
                 return;
             }
@@ -2288,7 +2358,7 @@ struct GrpcDriveFixture {
         if (h.valid() && h.index >= 0 && h.index < kMaxTrackedH2 &&
             tracked_h2_gens[h.index] == h.gen) {
             tracked_h2[h.index] = nullptr;
-            ++tracked_h2_gens[h.index];
+            test::add_test_count(tracked_h2_gens[h.index]);
         }
         conn.h2.reset();
     }
@@ -2309,7 +2379,7 @@ struct GrpcDriveFixture {
         for (i64 i = 0; i < kMaxTrackedConns; ++i) {
             if (!tracked_conns[i]) {
                 tracked_conns[i] = const_cast<Connection*>(&conn);
-                ++tracked_gens[i];
+                test::add_test_count(tracked_gens[i]);
                 return ConnHandle{i, tracked_gens[i]};
             }
         }
@@ -2319,7 +2389,7 @@ struct GrpcDriveFixture {
         for (i64 i = 0; i < kMaxTrackedConns; ++i) {
             if (tracked_conns[i] == &conn) {
                 tracked_conns[i] = nullptr;
-                ++tracked_gens[i];
+                test::add_test_count(tracked_gens[i]);
             }
         }
     }
@@ -2351,23 +2421,18 @@ struct GrpcDriveFixture {
         if (pool_ready) pool.destroy();
     }
     bool submit_send(Connection& conn, const u8* data, u32 len) {
-        sends++;
+        test::add_test_count(sends);
         last_send_len = len;
         Http2Conn* h2 = resolve_h2(conn);
         if (h2 && !h2->grpc.upstream) {
-            downstream_sends++;
+            test::add_test_count(downstream_sends);
             downstream_last_send_len = len;
-            for (u32 off = 0; off + kFrameHeaderSize <= len;) {
-                const u32 frame_len = (static_cast<u32>(data[off]) << 16) |
-                                      (static_cast<u32>(data[off + 1]) << 8) | data[off + 2];
-                const u32 sid = (static_cast<u32>(data[off + 5]) << 24) |
-                                (static_cast<u32>(data[off + 6]) << 16) |
-                                (static_cast<u32>(data[off + 7]) << 8) | data[off + 8];
-                if ((sid & 0x7fffffffu) == 3u) saw_downstream_stream3 = true;
-                if (data[off + 3] == static_cast<u8>(Http2FrameType::WindowUpdate))
-                    saw_window_update = true;
-                if (off + kFrameHeaderSize + frame_len > len) break;
-                off += kFrameHeaderSize + frame_len;
+            test::Http2TestFrames frames(data, len);
+            Http2FrameHeader header{};
+            const u8* payload = nullptr;
+            while (frames.next(header, payload)) {
+                if (header.stream_id == 3u) saw_downstream_stream3 = true;
+                if (header.type == u8(Http2FrameType::WindowUpdate)) saw_window_update = true;
             }
         } else if (len >= kFrameHeaderSize &&
                    data[3] == static_cast<u8>(Http2FrameType::WindowUpdate)) {
@@ -2390,7 +2455,7 @@ struct GrpcDriveFixture {
     void epoch_leave() {}
     void close_conn(Connection&) { closed = true; }
     bool upstream_acquire(u16, u32) { return true; }
-    void upstream_release(u16) { released++; }
+    void upstream_release(u16) { test::add_test_count(released); }
 };
 
 TEST(grpc_proxy, released_exchange_handle_stays_invalid_after_slot_reuse) {
@@ -2423,7 +2488,7 @@ struct SyncCloseGrpcDriveFixture : GrpcDriveFixture {
         if (conn.on_close) conn.on_close(this, conn);
         conn.on_close = nullptr;
         unbind_h2(conn);
-        conn.handler_gen++;
+        test::add_test_count(conn.handler_gen);
         unregister_conn(conn);
         closed = true;
     }
@@ -2603,7 +2668,7 @@ TEST(http2_websocket, h1_closing_deadline_cancels_blocked_send_and_reclaims_sess
     x->websocket = x->ws_accepted = x->response_headers_sent = true;
     x->downstream = loop.conn_handle_of(*down);
     x->downstream_stream = 1;
-    x->deadline_us = monotonic_us() - 1;
+    x->deadline_us = test::checked_test_difference<u64>(monotonic_us(), 1u);
     REQUIRE(grpc_attach(*h2, x));
     grpc_deadline_fired(&loop, *down);
     CHECK(loop.closed);
@@ -2622,7 +2687,7 @@ TEST(http2_websocket, reset_releases_stream_slot_and_all_buffered_credit) {
     down.reset();
     loop.bind_h2(down, h2.get());
     for (u32 round = 0; round < Http2Conn::kMaxStreams * 3; ++round) {
-        const u32 sid = round * 2 + 1;
+        const u32 sid = client_stream_id(round);
         auto* stream = h2->open_stream(sid);
         REQUIRE(stream != nullptr);
         stream->manual_window = true;
@@ -2643,7 +2708,8 @@ TEST(http2_websocket, reset_releases_stream_slot_and_all_buffered_credit) {
         CHECK_EQ(frame.type, static_cast<u8>(Http2FrameType::RstStream));
         CHECK(stream->state == Http2StreamState::Closed);
         CHECK_EQ(h2->grpc.active, 0u);
-        CHECK_EQ(h2->conn_recv_credit, (round + 1) * 23u);
+        CHECK_EQ(h2->conn_recv_credit,
+                 test::checked_test_product<u32>(test::checked_test_sum<u32>(round, 1u), 23u));
         CHECK_EQ(h2->nstreams, 1u);
     }
 }
@@ -2677,7 +2743,7 @@ TEST(grpc_proxy, deadline_releases_upstream_while_downstream_send_is_pending) {
     x.downstream_stream = 1;
     x.upstream_stream = 1;
     x.request_headers_sent = true;
-    x.deadline_us = monotonic_us() - 1;
+    x.deadline_us = test::checked_test_difference<u64>(monotonic_us(), 1u);
     u32 active = 1;
     x.backend_active = &active;
     x.slot_held = true;
@@ -2743,7 +2809,7 @@ TEST(grpc_proxy, rst_failure_drains_other_exchange_when_deadline_arm_fails) {
     reset_exchange->upstream = pending_exchange->upstream = loop.conn_handle_of(upstream);
     reset_exchange->downstream_stream = reset_exchange->upstream_stream = 1;
     pending_exchange->downstream_stream = pending_exchange->upstream_stream = 3;
-    pending_exchange->deadline_us = monotonic_us() + 1000000;
+    pending_exchange->deadline_us = test::checked_test_sum<u64>(monotonic_us(), 1000000);
     pending_exchange->request_headers_sent = true;
     pending_exchange->slot_held = true;
     pending_exchange->upstream_id = 7;
@@ -2803,7 +2869,7 @@ TEST(grpc_proxy, client_reset_restores_keepalive_after_grpc_release) {
         h2.grpc.streams[0] = x->handle;
         h2.grpc.active = 1;
         if (precise) {
-            h2.grpc.timer_deadline_us = monotonic_us() + 1000000;
+            h2.grpc.timer_deadline_us = test::checked_test_sum<u64>(monotonic_us(), 1000000);
             downstream.yield_armed = true;
         } else {
             loop.timer.refresh(&downstream, 1);
@@ -3128,7 +3194,7 @@ struct FailConnectLoop : EpollEventLoop {
     u32 recv_submits = 0;
     bool submit_connect(Connection&, const void*, u32) { return false; }
     bool submit_recv(Connection& conn) {
-        recv_submits++;
+        test::add_test_count(recv_submits);
         return EpollEventLoop::submit_recv(conn);
     }
 };
@@ -3319,9 +3385,9 @@ TEST(grpc_proxy, upstream_session_close_releases_slots_with_blocked_downstream) 
         REQUIRE(exchanges[i] != nullptr);
         exchanges[i]->downstream = loop.conn_handle_of(downstream);
         exchanges[i]->upstream = loop.conn_handle_of(upstream);
-        exchanges[i]->downstream_stream = exchanges[i]->upstream_stream = 1 + i * 2;
+        exchanges[i]->downstream_stream = exchanges[i]->upstream_stream = client_stream_id(i);
         exchanges[i]->slot_held = true;
-        exchanges[i]->upstream_id = 7 + i;
+        exchanges[i]->upstream_id = test::checked_test_sum<u16>(7u, i);
         downstream_h2.grpc.streams[i] = exchanges[i]->handle;
         upstream_h2.grpc.streams[i] = exchanges[i]->handle;
     }
@@ -3440,10 +3506,12 @@ TEST(grpc_proxy, terminal_response_releases_slot_while_downstream_send_is_blocke
                                        &decoded_count));
     bool saw_trace = false;
     bool saw_old = false;
-    for (u32 i = 0; i < decoded_count; i++) {
-        if (decoded_headers[i].name.eq({"x-trace", 7}) && decoded_headers[i].value.eq({"jit", 3}))
-            saw_trace = true;
-        if (decoded_headers[i].name.eq({"x-old", 5})) saw_old = true;
+    checked_index_range<16> decoded;
+    REQUIRE(decltype(decoded)::try_make(decoded_count, &decoded));
+    for (const auto i : decoded) {
+        const auto& header = i.at(decoded_headers);
+        if (header.name.eq({"x-trace", 7}) && header.value.eq({"jit", 3})) saw_trace = true;
+        if (header.name.eq({"x-old", 5})) saw_old = true;
     }
     CHECK(saw_trace);
     CHECK_FALSE(saw_old);
@@ -3645,7 +3713,7 @@ TEST(grpc_proxy, timer_resume_expired_grpc_timeout_is_cancelled_before_forward) 
     down->request_config.set_borrowed(&cfg);
     auto* stream = down_h2->open_stream(1);
     REQUIRE(stream != nullptr);
-    stream->headers_received_us = monotonic_us() - 1000;
+    stream->headers_received_us = test::checked_test_difference<u64>(monotonic_us(), 1000u);
     constexpr char synth[] =
         "POST /svc HTTP/1.1\r\nhost: x\r\ncontent-type: application/grpc\r\n"
         "grpc-timeout: 1u\r\ncontent-length: 3\r\n\r\n";
@@ -3730,7 +3798,7 @@ TEST(grpc_proxy, failed_connect_ejects_selected_backend) {
             loop.get(), *conn, {conn->id, -ECONNREFUSED, 0, 0, IoEventType::UpstreamConnect, 0});
     }
     CHECK_EQ(health->fails, kBackendFailThreshold);
-    CHECK_EQ(select_backend(0, 2, now + 3), 1u);
+    CHECK_EQ(select_backend(0, 2, test::checked_test_sum<u64>(now, 3u)), 1u);
     loop->shutdown();
 }
 TEST(grpc_proxy, successful_rpc_clears_consecutive_failures) {
@@ -3986,8 +4054,8 @@ TEST(grpc_proxy, deadline_cascade_handles_upstream_sync_close_safely) {
         REQUIRE(grpc_attach(upstream_h2, x));
         REQUIRE(grpc_attach(down_h2[0], x));
     }
-    expired->deadline_us = monotonic_us() - 1;
-    active->deadline_us = monotonic_us() + 1000000;
+    expired->deadline_us = test::checked_test_difference<u64>(monotonic_us(), 1u);
+    active->deadline_us = test::checked_test_sum<u64>(monotonic_us(), 1000000);
     grpc_deadline_fired(&loop, downs[0]);
     CHECK(loop.closed);
     CHECK(downs[0].h2.empty());
@@ -4047,8 +4115,8 @@ TEST(grpc_proxy, timer_arm_failure_cascade_handles_upstream_sync_close_safely) {
         REQUIRE(grpc_attach(upstream_h2, x));
         REQUIRE(grpc_attach(down_h2[0], x));
     }
-    expired->deadline_us = monotonic_us() + 1000000;
-    active->deadline_us = monotonic_us() + 1000000;
+    expired->deadline_us = test::checked_test_sum<u64>(monotonic_us(), 1000000);
+    active->deadline_us = test::checked_test_sum<u64>(monotonic_us(), 1000000);
     grpc_refresh_timer(&loop, downs[0]);
     CHECK(loop.closed);
     CHECK(downs[0].h2.empty());
@@ -4066,8 +4134,10 @@ TEST(grpc_proxy, idle_since_refreshes_after_long_active_session) {
     grpc_detach(h, &x);
     CHECK_EQ(h.grpc.active, 0u);
     CHECK_GT(h.grpc.idle_since_us, 10u);
-    CHECK(!grpc_idle_upstream_should_close(h.grpc, false, false, h.grpc.idle_since_us + 999, 1000));
-    CHECK(grpc_idle_upstream_should_close(h.grpc, false, false, h.grpc.idle_since_us + 1000, 1000));
+    CHECK(!grpc_idle_upstream_should_close(
+        h.grpc, false, false, test::checked_test_sum<u64>(h.grpc.idle_since_us, 999u), 1000));
+    CHECK(grpc_idle_upstream_should_close(
+        h.grpc, false, false, test::checked_test_sum<u64>(h.grpc.idle_since_us, 1000u), 1000));
 }
 TEST(grpc_proxy, handshake_timestamp_is_immutable_when_joining) {
     GrpcProxyState g{};
@@ -4125,11 +4195,12 @@ TEST(grpc_proxy, upstream_send_failure_records_handshake_health_once) {
         grpc_on_upstream_sent<GrpcDriveFixture>(
             &loop, conn, {conn.id, -EPIPE, 0, 0, IoEventType::Send, 0});
         CHECK(loop.closed);
-        CHECK_EQ(health->fails, i + 1);
-        CHECK(backend_ejected(0, 0, monotonic_us()) == (i + 1 >= kBackendFailThreshold));
+        CHECK_EQ(health->fails, test::checked_test_sum<u32>(i, 1u));
+        CHECK(backend_ejected(0, 0, monotonic_us()) ==
+              (test::checked_test_sum<u32>(i, 1u) >= kBackendFailThreshold));
         grpc_on_upstream_sent<GrpcDriveFixture>(
             &loop, conn, {conn.id, -EPIPE, 0, 0, IoEventType::Send, 0});
-        CHECK_EQ(health->fails, i + 1);
+        CHECK_EQ(health->fails, test::checked_test_sum<u32>(i, 1u));
     }
     CHECK_EQ(health->fails, kBackendFailThreshold);
     CHECK(backend_ejected(0, 0, monotonic_us()));
@@ -4307,20 +4378,26 @@ TEST(grpc_proxy, response_header_staging_failure_detaches_exchange) {
     headers[0] = {{":status", 7}, {"200", 3}};
     headers[1] = {{"content-type", 12}, {"application/grpc", 16}};
     static constexpr char alphabet[] = "!#$%&'()*+,-./:;<=>?@[]^_`{|}~";
-    x.response_mutation_count = 16;
-    for (u32 i = 0; i < x.response_mutation_count; i++) {
-        const u32 offset = i * 1024;
-        for (u32 j = 0; j < 14; j++)
-            x.response_mutation_storage[offset + j] = static_cast<u8>('a' + ((j + i) % 26));
-        u32 state = i + 1;
-        for (u32 j = 0; j < 1010; j++) {
-            state = state * 1664525u + 1013904223u;
-            x.response_mutation_storage[offset + 14 + j] = alphabet[state % (sizeof(alphabet) - 1)];
+    constexpr u32 kMutationCount = 16;
+    x.response_mutation_count = kMutationCount;
+    for (const auto i : checked_index_range<kMutationCount>::constant<kMutationCount>()) {
+        const auto offset = i * range_constant<1024>();
+        const auto value_offset = offset + range_constant<14>();
+        for (const auto j : checked_index_range<14>::constant<14>())
+            (offset + j).at(x.response_mutation_storage) =
+                test::checked_test_sum<u8>('a', (i + j).value() % 26u);
+        u32 state = (i + range_constant<1>()).to<u32>();
+        for (const auto j : checked_index_range<1010>::constant<1010>()) {
+            const u64 next = test::checked_test_sum<u64>(
+                test::checked_test_product<u64>(state, 1664525u), 1013904223u);
+            state = bounded_remainder<(u64{1} << 32u)>(next).to<u32>();
+            (value_offset + j).at(x.response_mutation_storage) =
+                alphabet[state % (sizeof(alphabet) - 1)];
         }
-        auto& mutation = x.response_mutations[i];
-        REQUIRE(mutation.name_offset.try_set(offset));
+        auto& mutation = i.at(x.response_mutations);
+        REQUIRE(mutation.name_offset.try_set(offset.value()));
         mutation.name_len = range_constant<14>();
-        REQUIRE(mutation.value_offset.try_set(offset + 14));
+        REQUIRE(mutation.value_offset.try_set(value_offset.value()));
         mutation.value_len = range_constant<1010>();
         mutation.mode = u8(Connection::RespHeaderMutationMode::Add);
     }
@@ -4685,10 +4762,12 @@ TEST(grpc_proxy, upstream_settings_health_uses_actual_h2_processing_order) {
     Http2Settings settings;
     settings.set_defaults();
     u8 mixed[128]{};
-    i64 mixed_len = write_settings_frame(mixed, settings).value();
-    write_frame_header(mixed + mixed_len, invalid);
-    mixed[mixed_len + 9] = 0;
-    mixed_len += 10;
+    i64 mixed_len = 0;
+    test::append_test_http2_settings(mixed, mixed_len, settings);
+    u8 invalid_header[kFrameHeaderSize];
+    const auto invalid_size = write_frame_header(invalid_header, invalid);
+    test::append_test_bytes(mixed, mixed_len, invalid_header, invalid_size.to_u64());
+    test::append_test_byte(mixed, mixed_len) = 0;
     run(mixed, mixed_len, true, true);
     CHECK_EQ(health->fails, kBackendFailThreshold);
 
@@ -4740,7 +4819,7 @@ TEST(grpc_proxy, accepted_unfinished_rpc_eof_ejects_fresh_sessions) {
         grpc_on_upstream_data<GrpcDriveFixture>(
             &loop, conn, {conn.id, 0, 0, 0, IoEventType::Recv, 0});
         CHECK(loop.closed);
-        CHECK_EQ(health->fails, attempt + 1);
+        CHECK_EQ(health->fails, test::checked_test_sum<u32>(attempt, 1u));
     }
     CHECK_EQ(health->fails, kBackendFailThreshold);
     CHECK(backend_ejected(0, 0, monotonic_us()));
@@ -4982,7 +5061,7 @@ TEST(grpc_proxy, expired_headers_deadline_is_cancelled_before_upstream_headers) 
     down->request_config.set_borrowed(&cfg);
     auto* down_stream = down_h2->open_stream(1);
     REQUIRE(down_stream != nullptr);
-    down_stream->headers_received_us = monotonic_us() - 1000;
+    down_stream->headers_received_us = test::checked_test_difference<u64>(monotonic_us(), 1000u);
     ParsedRequest req;
     req.reset();
     req.method = HttpMethod::POST;
@@ -5016,7 +5095,7 @@ TEST(grpc_proxy, io_uring_tls_h2_bulk_input_is_bounded_and_released) {
     REQUIRE_GT(before, 0u);
     REQUIRE(loop.grow_h2_tls_input(*conn));
     CHECK(loop.pool.is_bulk(conn->tls_in_slice.data()));
-    CHECK_EQ(loop.pool.bulk_available(), before - 1);
+    CHECK_EQ(loop.pool.bulk_available(), test::checked_test_difference<u32>(before, 1u));
     CHECK_EQ(conn->tls_in_buf.len(), 64u);
     for (u32 i = 0; i < 64; i++) CHECK_EQ(conn->tls_in_buf.data()[i], static_cast<u8>(i ^ 0x5a));
     loop.free_tls_in_buf(*conn);
@@ -5033,7 +5112,7 @@ TEST(grpc_proxy, io_uring_tls_h2_bulk_input_is_bounded_and_released) {
     static u8* loans[65536];
     u32 loan_count = 0;
     while (loop.pool.bulk_available() != 0 && loan_count < 65536)
-        loans[loan_count++] = loop.pool.alloc_bulk();
+        test::append_test_byte(loans, loan_count) = loop.pool.alloc_bulk();
     CHECK_FALSE(loop.grow_h2_tls_input(exhausted));
     CHECK_EQ(exhausted.tls_in_slice.data(), original);
     CHECK_EQ(exhausted.tls_in_buf.capacity(), 17408u);
@@ -5135,7 +5214,7 @@ TEST(grpc_proxy, tls_client_init_retries_handshake_eintr) {
         return;
     }
 
-    const u64 ready_deadline = monotonic_us() + 3000000;
+    const u64 ready_deadline = test::checked_test_sum<u64>(monotonic_us(), 3000000);
     while ((!server.handshake_waiting.load(std::memory_order_acquire) ||
             !client.tls_connecting.load(std::memory_order_acquire)) &&
            monotonic_us() < ready_deadline)
@@ -5144,7 +5223,7 @@ TEST(grpc_proxy, tls_client_init_retries_handshake_eintr) {
                        client.tls_connecting.load(std::memory_order_acquire);
     CHECK(ready);
 
-    const u64 signal_deadline = monotonic_us() + 2000000;
+    const u64 signal_deadline = test::checked_test_sum<u64>(monotonic_us(), 2000000);
     while (ready && client.tls_connect_retries.load(std::memory_order_relaxed) == 0 &&
            monotonic_us() < signal_deadline) {
         CHECK_EQ(pthread_kill(client_thread, SIGUSR1), 0);
@@ -5172,14 +5251,14 @@ TEST(grpc_proxy, tls_client_init_rejects_non_eintr_without_retry) {
     u32 calls = 0;
     const bool connected = grpc_test_ssl_call(ssl,
                                               fd,
-                                              monotonic_us() + 1000000,
+                                              test::checked_test_sum<u64>(monotonic_us(), 1000000),
                                               &result,
                                               &error_number,
                                               &ssl_error,
                                               &openssl_error,
                                               &retries,
                                               [&] {
-                                                  calls++;
+                                                  test::add_test_count(calls);
                                                   errno = ECONNRESET;
                                                   return -1;
                                               });
@@ -5191,19 +5270,20 @@ TEST(grpc_proxy, tls_client_init_rejects_non_eintr_without_retry) {
     result = 0;
     error_number = 0;
     ssl_error = 0;
-    const bool would_block = grpc_test_ssl_call(ssl,
-                                                fd,
-                                                monotonic_us() + 1000000,
-                                                &result,
-                                                &error_number,
-                                                &ssl_error,
-                                                &openssl_error,
-                                                &retries,
-                                                [&] {
-                                                    calls++;
-                                                    errno = EAGAIN;
-                                                    return -1;
-                                                });
+    const bool would_block =
+        grpc_test_ssl_call(ssl,
+                           fd,
+                           test::checked_test_sum<u64>(monotonic_us(), 1000000),
+                           &result,
+                           &error_number,
+                           &ssl_error,
+                           &openssl_error,
+                           &retries,
+                           [&] {
+                               test::add_test_count(calls);
+                               errno = EAGAIN;
+                               return -1;
+                           });
     CHECK(!would_block);
     CHECK_EQ(calls, 1u);
     CHECK_EQ(retries.load(std::memory_order_relaxed), 0u);
@@ -5214,14 +5294,14 @@ TEST(grpc_proxy, tls_client_init_rejects_non_eintr_without_retry) {
     ssl_error = 0;
     const bool expired = grpc_test_ssl_call(ssl,
                                             fd,
-                                            monotonic_us() - 1,
+                                            test::checked_test_difference<u64>(monotonic_us(), 1u),
                                             &result,
                                             &error_number,
                                             &ssl_error,
                                             &openssl_error,
                                             &retries,
                                             [&] {
-                                                calls++;
+                                                test::add_test_count(calls);
                                                 return -1;
                                             });
     CHECK(!expired);
@@ -5645,7 +5725,7 @@ TEST(grpc_proxy, timer_arm_failure_during_websocket_upload_detaches_safely) {
     exchange->upstream = loop.conn_handle_of(upstream);
     exchange->downstream_stream = 1;
     exchange->upstream_stream = 1;
-    exchange->deadline_us = monotonic_us() + 1000000;
+    exchange->deadline_us = test::checked_test_sum<u64>(monotonic_us(), 1000000);
     REQUIRE(grpc_attach(down_h2, exchange));
     REQUIRE(grpc_attach(upstream_h2, exchange));
 
@@ -5699,7 +5779,7 @@ TEST(http2_websocket, h1_receive_returns_after_pending_send_timer_close) {
     exchange->upstream = loop.conn_handle_of(upstream);
     exchange->downstream_stream = 1;
     exchange->upstream_stream = 1;
-    exchange->deadline_us = monotonic_us() + 1000000;
+    exchange->deadline_us = test::checked_test_sum<u64>(monotonic_us(), 1000000);
     REQUIRE(grpc_attach(down_h2, exchange));
     REQUIRE(grpc_attach(upstream_h2, exchange));
 
@@ -5895,7 +5975,7 @@ TEST(load_balance, grpc_dispatch_balances_independent_rpcs_and_releases_on_close
         const u32 sid = 2u * i + 1u;
         REQUIRE(down_h2->open_stream(sid) != nullptr);
         down->forward_load_balance = {
-            static_cast<u16>(i + 1),
+            test::checked_test_sum<u16>(i, 1u),
             i == 2 ? LoadBalancePolicy::RoundRobin : LoadBalancePolicy::LeastRequests};
         REQUIRE(grpc_start_impl(&loop, *down, sid, cfg.get(), 0, hs, 5, req, false));
         auto* rpc = grpc_find(loop.pool, *down_h2, sid);
@@ -5982,7 +6062,7 @@ TEST(load_balance, consistent_hash_grpc_rpc_affinity_ignores_active_counts_and_r
         const u32 sid = 2u * i + 1u;
         REQUIRE(down_h2->open_stream(sid) != nullptr);
         down->forward_load_balance = hash;
-        down->forward_load_balance.site = i + 1;
+        down->forward_load_balance.site = test::checked_test_sum<u16>(i, 1u);
         REQUIRE(grpc_start_impl(&loop, *down, sid, cfg.get(), 0, hs, 5, req, false));
         auto* rpc = grpc_find(loop.pool, *down_h2, sid);
         REQUIRE(rpc != nullptr);
@@ -5991,7 +6071,8 @@ TEST(load_balance, consistent_hash_grpc_rpc_affinity_ignores_active_counts_and_r
         CHECK_EQ(resolved_up->upstream_backend_idx, selected);
     }
     CHECK_EQ(cfg->backend_selection[0].active[0][selected], 4u);
-    CHECK_EQ(cfg->backend_selection[0].active[0][1 - selected], 0u);
+    CHECK_EQ(cfg->backend_selection[0].active[0][test::checked_test_difference<u32>(1u, selected)],
+             0u);
     auto* first = grpc_find(loop.pool, *down_h2, 1);
     REQUIRE(first != nullptr);
     grpc_release_slot(&loop, *first);
@@ -6004,7 +6085,8 @@ TEST(load_balance, consistent_hash_grpc_rpc_affinity_ignores_active_counts_and_r
     CHECK_FALSE(grpc_start_impl(&loop, *down, 9, cfg.get(), 0, hs, 5, req, false));
     CHECK(grpc_find(loop.pool, *down_h2, 9) == nullptr);
     CHECK_EQ(cfg->backend_selection[0].active[0][selected], 3u);
-    CHECK_EQ(cfg->backend_selection[0].active[0][1 - selected], 0u);
+    CHECK_EQ(cfg->backend_selection[0].active[0][test::checked_test_difference<u32>(1u, selected)],
+             0u);
     loop.force_close_all();
     CHECK_EQ(cfg->backend_selection[0].active[0][0], 0u);
     CHECK_EQ(cfg->backend_selection[0].active[0][1], 0u);

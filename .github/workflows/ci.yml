@@ -469,6 +469,7 @@ jobs:
             --strict-arithmetic-proofs-in tests/test_route_art.cc \
             --strict-arithmetic-proofs-in tests/test_wait_scheduler.cc \
             --strict-arithmetic-proofs-in tests/test_expected.cc \
+            --strict-arithmetic-proofs-in tests/test_grpc_proxy.cc \
             --strict-arithmetic-proofs-in tests/test_health_probes.cc \
             --strict-arithmetic-proofs-in tests/test_json.cc \
             --strict-arithmetic-proofs-in tests/test_splice.cc \

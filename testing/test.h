@@ -151,6 +151,13 @@ template <typename Integer, typename Left, typename Right>
     return result;
 }
 
+template <typename Integer, typename Left, typename Right>
+[[nodiscard]] constexpr Integer checked_test_difference(Left a, Right b) {
+    Integer result{};
+    if (safecpp::sub_overflow(a, b, &result)) test_arithmetic_failure();
+    return result;
+}
+
 template <typename Counter, typename Increment = int>
 inline void add_test_count(Counter& counter, Increment increment = 1) {
     if (!safecpp::try_add_to(&counter, increment)) test_arithmetic_failure();
