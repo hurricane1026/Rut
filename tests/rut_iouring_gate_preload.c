@@ -140,14 +140,14 @@ typedef uint32_t rut_iouring_gate_enter_arg;  // RUT_32BIT: ABI io_uring_enter a
 static rut_iouring_gate_ring_word ring_advance(rut_iouring_gate_ring_word cursor,
                                                rut_iouring_gate_ring_word count) {
     rut_iouring_gate_ring_word next;
-    (void)SAFECPP_ADD_OVERFLOW(cursor, count, &next);
+    __attribute__((unused)) const _Bool wrapped = SAFECPP_ADD_OVERFLOW(cursor, count, &next);
     return next;
 }
 
 static rut_iouring_gate_ring_word ring_distance(rut_iouring_gate_ring_word last,
                                                 rut_iouring_gate_ring_word first) {
     rut_iouring_gate_ring_word distance;
-    (void)SAFECPP_SUB_OVERFLOW(last, first, &distance);
+    __attribute__((unused)) const _Bool wrapped = SAFECPP_SUB_OVERFLOW(last, first, &distance);
     return distance;
 }
 
