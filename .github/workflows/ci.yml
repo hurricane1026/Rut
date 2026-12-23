@@ -1486,6 +1486,11 @@ jobs:
             --strict-prod-c-and-functional-casts \
             --strict-mixed-sign-compare \
             --require-arithmetic-proofs \
+            --scan-all-arithmetic \
+            --strict-arithmetic-proofs-in src/runtime/kqueue_backend.cc \
+            --strict-arithmetic-proofs-in include/rut/runtime/kqueue_backend.h \
+            --strict-arithmetic-proofs-in include/rut/runtime/kqueue_event_loop.h \
+            --strict-arithmetic-proofs-in tests/test_kqueue.cc \
             --arithmetic-proof-base "$ARITHMETIC_PROOF_BASE" \
             --arithmetic-narrowing-base "$DIFF_BASE" \
             --overflow-base "$DIFF_BASE" \

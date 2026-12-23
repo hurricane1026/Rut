@@ -29,11 +29,6 @@ struct Pair {
             if (f >= 0) close(f);
     }
 };
-u64 now_ns() {
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    return static_cast<u64>(now.tv_sec) * 1'000'000'000ull + now.tv_nsec;
-}
 struct Backend {
     KqueueBackend* value = nullptr;
     bool init() {
@@ -100,7 +95,7 @@ TEST(kqueue, periodic_ticks_precise_yield_and_wakeup) {
     REQUIRE(backend.init());
     auto& b = *backend.value;
     IoEvent event;
-    b.arm_yield_timer(now_ns() + 20'000'000);
+    b.arm_yield_timer(test::checked_test_sum<u64>(monotonic_ns(), 20'000'000));
     REQUIRE(ready(b));
     // Model a busy event loop: Darwin can count multiple elapsed intervals
     // even for EV_ONESHOT, but a handler timer must report one expiration.
@@ -109,7 +104,7 @@ TEST(kqueue, periodic_ticks_precise_yield_and_wakeup) {
     REQUIRE_EQ(b.wait(&event, 1, nullptr, 0), 1u);
     CHECK_EQ(event.type, IoEventType::HandlerTimer);
     CHECK_EQ(event.result, 1);
-    b.arm_yield_timer(now_ns() + 20'000'000);
+    b.arm_yield_timer(test::checked_test_sum<u64>(monotonic_ns(), 20'000'000));
     b.arm_yield_timer(0);
     b.wake();
     REQUIRE(ready(b));
@@ -291,11 +286,11 @@ TEST(kqueue, send_backpressure_preserves_independent_read_filter) {
     REQUIRE_EQ(write(pair.fd[1], "abc", 3), 3);
     u32 received = 0;
     bool sent = false, read = false;
-    const u64 deadline = now_ns() + 2'000'000'000ull;
-    while ((!sent || !read) && now_ns() < deadline) {
+    const u64 deadline = test::checked_test_sum<u64>(monotonic_ns(), 2'000'000'000ull);
+    while ((!sent || !read) && monotonic_ns() < deadline) {
         u8 buf[16384];
         ssize_t n;
-        while ((n = ::read(pair.fd[1], buf, sizeof(buf))) > 0) received += static_cast<u32>(n);
+        while ((n = ::read(pair.fd[1], buf, sizeof(buf))) > 0) test::add_test_count(received, n);
         if (!ready(b, 10)) continue;
         IoEvent event;
         if (b.wait(&event, 1, &conn, 1) != 1) continue;
@@ -312,7 +307,7 @@ TEST(kqueue, send_backpressure_preserves_independent_read_filter) {
     CHECK_EQ(b.send_state[0].remaining, 0u);
     u8 buf[16384];
     ssize_t n;
-    while ((n = ::read(pair.fd[1], buf, sizeof(buf))) > 0) received += static_cast<u32>(n);
+    while ((n = ::read(pair.fd[1], buf, sizeof(buf))) > 0) test::add_test_count(received, n);
     CHECK_EQ(received, sizeof(bytes));
     b.cancel(pair.fd[0], 0);
     b.clear_send_state(0);
@@ -440,7 +435,7 @@ TEST(kqueue, failed_detach_and_close_quarantines_episode) {
     CHECK_EQ(conn.upstream_episode, episode);
     CHECK_EQ(b.active_upstream_episode[0], KqueueBackend::kUpstreamEpisodeExhausted);
     CHECK(!b.detach_upstream(conn));  // A second, fd-less cleanup cannot clear quarantine.
-    CHECK(!b.begin_upstream_episode(0, episode + 1));
+    CHECK(!b.begin_upstream_episode(0, test::checked_test_sum<u32>(episode, 1u)));
     REQUIRE(ready(b));
     IoEvent event;
     CHECK_EQ(b.wait(&event, 1, &conn, 1), 0u);  // Reject the surviving kernel event.
