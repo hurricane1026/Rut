@@ -2209,6 +2209,38 @@ struct BlockPlan {
 
         for (u32 li = 0; li < source_route.locals.len; li++) {
             if (source_route.locals[li].run_at_route_return) continue;
+            bool loop_owned = false;
+            for (range_int<0, HirRoute::kMaxForLoops> fi; fi < source_route.for_loops.len;) {
+                const auto& loop = source_route.for_loops[fi.index()];
+                loop_owned |= source_route.locals[li].ref_index == loop.loop_var_ref_index;
+                for (range_int<0, HirForLoopBody::kMaxLocals> bi; bi < loop.body.locals.len;) {
+                    loop_owned |=
+                        source_route.locals[li].ref_index == loop.body.locals[bi.index()].ref_index;
+                    if (!bi.try_increment()) break;
+                }
+                if (!fi.try_increment()) break;
+            }
+            if (loop_owned) continue;
+            bool guard_fail_owned = false;
+            for (range_int<0, HirRoute::kMaxGuards> gi; gi < source_route.guards.len;) {
+                const auto& guard = source_route.guards[gi.index()];
+                for (range_int<0, HirGuardBody::kMaxLocals> bi; bi < guard.fail_body.locals.len;) {
+                    guard_fail_owned |= source_route.locals[li].ref_index ==
+                                        guard.fail_body.locals[bi.index()].ref_index;
+                    if (!bi.try_increment()) break;
+                }
+                if (!gi.try_increment()) break;
+            }
+            if (guard_fail_owned) continue;
+            bool decision_subject_owned = false;
+            for (range_int<0, HirRoute::kMaxTerminalDecisions> di;
+                 di < source_route.terminal_decisions.len;) {
+                decision_subject_owned |=
+                    source_route.locals[li].ref_index ==
+                    source_route.terminal_decisions[di.index()].subject_ref_index;
+                if (!di.try_increment()) break;
+            }
+            if (decision_subject_owned) continue;
             // Pure named tuples are substituted at reads. Keep the runtime bindings for
             // destructuring, checked arithmetic, and initializers with ordered effects.
             if (source_route.locals[li].type == HirTypeKind::Tuple &&

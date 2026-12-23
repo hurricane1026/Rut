@@ -4567,6 +4567,94 @@ route GET "/x" {
     rir.destroy();
 }
 
+TEST(frontend, hash_guard_and_loop_effects_have_single_lexical_carriers) {
+    const auto src = R"rut(
+let h = Hash<i64, i64>(capacity: 16)
+route GET "/x" {
+    if let value = h.get(h.count) {
+        if value > 0 && h.count > 0 { return 200 } else { return 404 }
+    } else {
+        return 404
+    }
+}
+route GET "/guard" {
+    let seeded = h.set(0, 1)
+    guard let value = h.get(1) else {
+        let removed = h.remove(0)
+        if removed { return 404 } else { return 500 }
+    }
+    return 201
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    REQUIRE(rir::verify_module(rir.module).ok);
+    REQUIRE_EQ(rir.module.func_count, 2u);
+    auto count_op = [&](const rir::Function& fn, rir::Opcode op) {
+        u32 count = 0;
+        for (u32 bi = 0; bi < fn.block_count; ++bi)
+            for (u32 ii = 0; ii < fn.blocks[bi].inst_count; ++ii)
+                if (fn.blocks[bi].insts[ii].op == op) ++count;
+        return count;
+    };
+    CHECK_EQ(count_op(rir.module.functions[0], rir::Opcode::HashGet), 1u);
+    CHECK_EQ(count_op(rir.module.functions[1], rir::Opcode::HashGet), 1u);
+    CHECK_EQ(count_op(rir.module.functions[1], rir::Opcode::HashDelete), 1u);
+    rir.destroy();
+}
+
+TEST(frontend, range_loop_hash_mutations_are_owned_by_iterations) {
+    const auto src = R"rut(
+let h = Hash<i64, i64>(capacity: 16)
+route GET "/zero" {
+    for i in 0..<0 {
+        let ok = h.set(h.count, 7)
+    }
+    let count = h.count
+    if count == 0 { return 200 } else { return 201 }
+}
+route GET "/two" {
+    for i in 0..<2 {
+        let ok = h.set(h.count, 7)
+    }
+    let count = h.count
+    if count == 2 { return 200 } else { return 201 }
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    REQUIRE(rir::verify_module(rir.module).ok);
+    REQUIRE_EQ(rir.module.func_count, 2u);
+    auto count_op = [&](const rir::Function& fn, rir::Opcode op) {
+        u32 count = 0;
+        for (u32 bi = 0; bi < fn.block_count; ++bi)
+            for (u32 ii = 0; ii < fn.blocks[bi].inst_count; ++ii)
+                if (fn.blocks[bi].insts[ii].op == op) ++count;
+        return count;
+    };
+    CHECK_EQ(count_op(rir.module.functions[0], rir::Opcode::HashSet), 1u);
+    CHECK_EQ(count_op(rir.module.functions[0], rir::Opcode::HashCount), 2u);
+    CHECK_EQ(count_op(rir.module.functions[1], rir::Opcode::HashSet), 1u);
+    CHECK_EQ(count_op(rir.module.functions[1], rir::Opcode::HashCount), 2u);
+    rir.destroy();
+}
+
 TEST(frontend, hash_decl_and_ops_reject_invalid_forms) {
     const char* bad_sources[] = {
         R"rut(let h = Hash<bool, i64>(capacity: 16)
