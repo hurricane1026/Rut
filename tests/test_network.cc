@@ -94938,6 +94938,81 @@ TEST(outbound_framing_security, hop_by_hop_stripping_h2_downgrade_and_local_form
         CHECK_FALSE(buf_has(stripped, n, "Upgrade:"));
     }
 
+    // 1b. WebSocket Upgrade preservation when allow_upgrade=true, even when
+    // Connection explicitly lists Upgrade alongside keep-alive or custom hop-by-hop headers;
+    // still stripped when allow_upgrade=false.
+    {
+        auto check_upgrade_strip = [&](const char* raw,
+                                       i64 raw_len,
+                                       bool allow_upgrade,
+                                       bool expect_upgrade,
+                                       const char* expect_conn,
+                                       const char* expect_absent) {
+            const auto* raw_bytes = reinterpret_cast<const u8*>(raw);
+            CHECK(http_outbound_h1_block_needs_hop_by_hop_strip(raw_bytes, raw_len, allow_upgrade));
+            u8 stripped[512];
+            const i64 out_len = http_outbound_strip_h1_hop_by_hop(
+                raw_bytes, raw_len, stripped, sizeof(stripped), allow_upgrade);
+            REQUIRE_GT(out_len, 0);
+            auto admitted = OutboundH1HeaderLedger::try_admit_proxy_header_block(
+                stripped, out_len, allow_upgrade);
+            if (!admitted) {
+                REQUIRE(false);
+                return;
+            }
+            CHECK_EQ(admit_outbound_h1_headers(admitted.transfer()), out_len);
+
+            range_int<0, sizeof(stripped) + 1> slen;
+            REQUIRE(slen.try_set(out_len));
+            const auto n = slen.to<decltype(Connection::upstream_send_len)>();
+            CHECK(buf_has(stripped, n, "Host: ws.example\r\n"));
+            CHECK(buf_has(stripped, n, expect_conn));
+            if (expect_upgrade) {
+                CHECK(buf_has(stripped, n, "Upgrade: websocket\r\n"));
+            } else {
+                CHECK_FALSE(buf_has(stripped, n, "Upgrade:"));
+            }
+            if (expect_absent) CHECK_FALSE(buf_has(stripped, n, expect_absent));
+        };
+
+        // (a) allow_upgrade = true, Connection: keep-alive, Upgrade.
+        static constexpr char kWsKa[] =
+            "GET /ws HTTP/1.1\r\n"
+            "Host: ws.example\r\n"
+            "Connection: keep-alive, Upgrade\r\n"
+            "Upgrade: websocket\r\n"
+            "\r\n";
+        check_upgrade_strip(kWsKa,
+                            range_constant<sizeof(kWsKa) - 1>().value(),
+                            /*allow_upgrade=*/true,
+                            /*expect_upgrade=*/true,
+                            "Connection: Upgrade\r\n",
+                            nullptr);
+
+        // (b) allow_upgrade = true, Connection: keep-alive, Upgrade, X-Hop.
+        static constexpr char kWsHop[] =
+            "GET /ws HTTP/1.1\r\n"
+            "Host: ws.example\r\n"
+            "Connection: keep-alive, Upgrade, X-Hop\r\n"
+            "Upgrade: websocket\r\n"
+            "X-Hop: drop\r\n"
+            "\r\n";
+        check_upgrade_strip(kWsHop,
+                            range_constant<sizeof(kWsHop) - 1>().value(),
+                            /*allow_upgrade=*/true,
+                            /*expect_upgrade=*/true,
+                            "Connection: Upgrade\r\n",
+                            "X-Hop");
+
+        // (c) allow_upgrade = false, Connection: keep-alive, Upgrade.
+        check_upgrade_strip(kWsKa,
+                            range_constant<sizeof(kWsKa) - 1>().value(),
+                            /*allow_upgrade=*/false,
+                            /*expect_upgrade=*/false,
+                            "Connection: keep-alive\r\n",
+                            "Upgrade:");
+    }
+
     // 2. H2->H1 downgrade strips te: trailers, proxy-*, trailer and rejects invalid :path.
     {
         const hpack::Header hs[] = {

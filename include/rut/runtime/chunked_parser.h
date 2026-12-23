@@ -16,7 +16,7 @@ struct ChunkedParser {
     static constexpr i64 kMaxTrailerBytes = 16384;
     static constexpr i64 kMaxTrailerCount = 64;
     static constexpr i64 kMaxTrailerNameBytes = 256;
-    static constexpr i64 kTrailerNameCaptureCap = 24;
+    static constexpr i64 kTrailerNameCaptureCap = 20;
 
     enum class State : u8 {
         Size,           // Parsing hex chunk size
@@ -34,22 +34,22 @@ struct ChunkedParser {
     };
 
     State state;
+    bool has_digits;       // at least one hex digit seen in current size field
+    i8 trailer_count;      // number of trailer field lines parsed
+    i16 extension_bytes;   // bytes consumed in current chunk extension
+    i16 trailer_bytes;     // total bytes consumed across trailer field lines
     i64 chunk_remaining;   // bytes left in current chunk data
-    i64 extension_bytes;   // bytes consumed in current chunk extension
-    i64 trailer_bytes;     // total bytes consumed across trailer field lines
-    i64 trailer_count;     // number of trailer field lines parsed
-    i64 trailer_name_len;  // length of current trailer field-name
+    i16 trailer_name_len;  // length of current trailer field-name
     u8 trailer_name_buf[kTrailerNameCaptureCap];
-    bool has_digits;  // at least one hex digit seen in current size field
 
     void reset() {
         state = State::Size;
-        chunk_remaining = 0;
+        has_digits = false;
+        trailer_count = 0;
         extension_bytes = 0;
         trailer_bytes = 0;
-        trailer_count = 0;
+        chunk_remaining = 0;
         trailer_name_len = 0;
-        has_digits = false;
     }
 
     // Process input[0..in_len). Returns status.

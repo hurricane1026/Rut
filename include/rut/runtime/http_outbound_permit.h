@@ -164,11 +164,15 @@ struct OutboundH2HeaderLedger;
 }
 
 // Returns true iff a Connection-nominated token is allowed to be stripped
-// (never allow a peer's `Connection:` header to strip framing or Host headers).
-[[nodiscard]] inline bool http_outbound_may_strip_nominated_name(const char* name, i64 len) {
+// (never allow a peer's `Connection:` header to strip framing, Host, or an
+// allowed Upgrade header).
+[[nodiscard]] inline bool http_outbound_may_strip_nominated_name(const char* name,
+                                                                 i64 len,
+                                                                 bool allow_upgrade = false) {
     if (http_header_name_eq_ci(name, len, "content-length", 14) ||
         http_header_name_eq_ci(name, len, "transfer-encoding", 17) ||
-        http_header_name_eq_ci(name, len, "host", 4)) {
+        http_header_name_eq_ci(name, len, "host", 4) ||
+        (allow_upgrade && http_header_name_eq_ci(name, len, "upgrade", 7))) {
         return false;
     }
     return true;
@@ -419,7 +423,7 @@ struct OutboundH2HeaderLedger;
             (!allow_upgrade && http_header_name_eq_ci(name_ptr, name_len, "upgrade", 7))) {
             return true;
         }
-        if (http_outbound_may_strip_nominated_name(name_ptr, name_len)) {
+        if (http_outbound_may_strip_nominated_name(name_ptr, name_len, allow_upgrade)) {
             range_int<0, kMaxConnHdrs> ci;
             while (ci < conn_count.value()) {
                 const Str cv = ci.at(conn_vals);
@@ -474,7 +478,7 @@ public:
     RUT_RETURN_TYPESTATE(consumed)
     OutboundH2HeaderPermit() = default;
     OutboundH2HeaderPermit(const OutboundH2HeaderPermit&) = delete;
-    OutboundH2HeaderPermit& operator=(const OutboundH2HeaderPermit&) = delete;
+    [[nodiscard]] OutboundH2HeaderPermit& operator=(const OutboundH2HeaderPermit&) = delete;
 
     OutboundH2HeaderPermit(OutboundH2HeaderPermit&& o) noexcept
         : header_count_value(o.header_count_value), proven(o.proven) {
@@ -482,7 +486,7 @@ public:
         o.proven = false;
     }
 
-    OutboundH2HeaderPermit& operator=(OutboundH2HeaderPermit&&) = delete;
+    [[nodiscard]] OutboundH2HeaderPermit& operator=(OutboundH2HeaderPermit&&) = delete;
 
     RUT_CALLABLE_WHEN(consumed)
     ~OutboundH2HeaderPermit() {
@@ -693,7 +697,7 @@ public:
     RUT_RETURN_TYPESTATE(consumed)
     OutboundH1HeaderPermit() = default;
     OutboundH1HeaderPermit(const OutboundH1HeaderPermit&) = delete;
-    OutboundH1HeaderPermit& operator=(const OutboundH1HeaderPermit&) = delete;
+    [[nodiscard]] OutboundH1HeaderPermit& operator=(const OutboundH1HeaderPermit&) = delete;
 
     OutboundH1HeaderPermit(OutboundH1HeaderPermit&& o) noexcept
         : length_value(o.length_value), proven(o.proven) {
@@ -701,7 +705,7 @@ public:
         o.proven = false;
     }
 
-    OutboundH1HeaderPermit& operator=(OutboundH1HeaderPermit&&) = delete;
+    [[nodiscard]] OutboundH1HeaderPermit& operator=(OutboundH1HeaderPermit&&) = delete;
 
     RUT_CALLABLE_WHEN(consumed)
     ~OutboundH1HeaderPermit() {

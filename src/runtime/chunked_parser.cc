@@ -72,13 +72,12 @@ using HexDigit = range_int<0, 16>;
     }
 }
 
-template <i64 Limit>
-[[nodiscard]] bool increment_bounded(i64* counter) {
+template <i64 Limit, typename Counter>
+[[nodiscard]] bool increment_bounded(Counter* counter) {
     range_int<0, Limit> current;
     if (!current.try_set(*counter)) return false;
     const auto next = current + range_constant<1>();
-    *counter = next.value();
-    return true;
+    return next.to(counter);
 }
 }  // namespace
 
@@ -303,7 +302,10 @@ template <i64 Limit>
                     if (capture_pos.try_set(trailer_name_len)) {
                         capture_pos.at(trailer_name_buf) = ascii_lower(c);
                     }
-                    trailer_name_len = (name_pos + range_constant<1>()).value();
+                    if (!(name_pos + range_constant<1>()).to(&trailer_name_len)) {
+                        *consumed = pos.value();
+                        return ChunkStatus::Error;
+                    }
                 }
                 if (!advance()) {
                     *consumed = pos.value();
