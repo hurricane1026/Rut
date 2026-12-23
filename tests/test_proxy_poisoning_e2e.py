@@ -125,30 +125,104 @@ class RawAdversarialUpstream:
         self.accept_thread.join(timeout=2)
 
 
+def _chunked_body_complete(body):
+    pos = 0
+    while True:
+        line_end = body.find(b"\r\n", pos)
+        if line_end < 0:
+            return False
+        size_token = body[pos:line_end].split(b";", 1)[0].strip()
+        try:
+            size = int(size_token, 16)
+        except ValueError:
+            return False
+        pos = line_end + 2
+        if size == 0:
+            # Terminal chunk is followed by optional trailer lines and an empty CRLF line.
+            if body[pos : pos + 2] == b"\r\n":
+                return True
+            trailer_end = body.find(b"\r\n\r\n", pos)
+            return trailer_end >= 0
+        if len(body) < pos + size + 2:
+            return False
+        pos += size + 2
+
+
+def read_http_response(sock, read_timeout=1.5):
+    sock.settimeout(read_timeout)
+    out = bytearray()
+    eof = False
+    while True:
+        try:
+            chunk = sock.recv(4096)
+            if not chunk:
+                eof = True
+                break
+            out.extend(chunk)
+            if b"\r\n\r\n" in out:
+                sep = out.index(b"\r\n\r\n")
+                head = bytes(out[:sep]).decode("latin1")
+                cl = None
+                chunked = False
+                for line in head.split("\r\n")[1:]:
+                    lower = line.lower()
+                    if lower.startswith("content-length:"):
+                        cl = int(line.split(":", 1)[1].strip())
+                    elif lower.startswith("transfer-encoding:") and "chunked" in lower:
+                        chunked = True
+                if cl is not None and len(out) >= sep + 4 + cl:
+                    break
+                if chunked and _chunked_body_complete(out[sep + 4 :]):
+                    break
+        except socket.timeout:
+            break
+    return bytes(out), eof
+
+
 def raw_exchange(port, payload, read_timeout=1.5):
     with socket.create_connection(("127.0.0.1", port), timeout=3.0) as s:
-        s.settimeout(read_timeout)
         s.sendall(payload)
-        out = bytearray()
-        while True:
+        raw, _ = read_http_response(s, read_timeout=read_timeout)
+        return raw
+
+
+class KeepAliveClient:
+    """Persistent HTTP/1.1 client so sequential requests serialize on one socket."""
+
+    def __init__(self, port):
+        self.port = port
+        self.sock = None
+
+    def _connect(self):
+        self.sock = socket.create_connection(("127.0.0.1", self.port), timeout=3.0)
+
+    def close(self):
+        if self.sock is not None:
             try:
-                chunk = s.recv(4096)
-                if not chunk:
-                    break
-                out.extend(chunk)
-                # Stop once a full Content-Length response arrives on keep-alive.
-                if b"\r\n\r\n" in out:
-                    sep = out.index(b"\r\n\r\n")
-                    head = bytes(out[:sep]).decode("latin1")
-                    cl = None
-                    for line in head.split("\r\n")[1:]:
-                        if line.lower().startswith("content-length:"):
-                            cl = int(line.split(":", 1)[1].strip())
-                    if cl is not None and len(out) >= sep + 4 + cl:
-                        break
-            except socket.timeout:
-                break
-        return bytes(out)
+                self.sock.close()
+            except OSError:
+                pass
+            self.sock = None
+
+    def exchange(self, payload, read_timeout=1.5):
+        for attempt in range(2):
+            reused = self.sock is not None
+            if not reused:
+                self._connect()
+            try:
+                self.sock.sendall(payload)
+                raw, eof = read_http_response(self.sock, read_timeout=read_timeout)
+            except (BrokenPipeError, ConnectionResetError):
+                self.close()
+                if reused and attempt == 0:
+                    continue
+                raise
+            if eof:
+                self.close()
+            if not raw and reused and attempt == 0:
+                continue
+            return raw
+        raise RuntimeError("keep-alive exchange failed after reconnect")
 
 
 def parse_status_and_body(raw):
@@ -159,64 +233,72 @@ def parse_status_and_body(raw):
     return status, head, raw[sep + 4 :]
 
 
-def exercise(port, upstream):
-    # 1. Baseline keep-alive pool sanity: two clean requests should succeed and reuse the pool.
-    r1 = raw_exchange(port, b"GET /ok1 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-    s1, _, b1 = parse_status_and_body(r1)
-    assert s1 == 200 and b1.endswith(b":/ok1"), (s1, b1)
-    r2 = raw_exchange(port, b"GET /ok2 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-    s2, _, b2 = parse_status_and_body(r2)
-    assert s2 == 200 and b2.endswith(b":/ok2"), (s2, b2)
+def exercise(port, upstream, backend):
+    client = KeepAliveClient(port)
+    try:
+        # 1. Baseline keep-alive pool sanity: reuse-eligible HTTP/1.1 requests
+        # MUST actually share the same upstream connection ID.
+        r1 = client.exchange(b"GET /ok1 HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        s1, _, b1 = parse_status_and_body(r1)
+        assert s1 == 200 and b1.endswith(b":/ok1"), (s1, b1)
+        ok1_cid = int(b1.split(b":", 1)[0])
 
-    # 2. Upstream malformed bare-LF response must be rejected (502) and NEVER pooled.
-    before_bad = len(upstream.requests)
-    r_bad = raw_exchange(
-        port, b"GET /bad-lf HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
-    )
-    s_bad, h_bad, _ = parse_status_and_body(r_bad)
-    assert s_bad == 502, f"expected 502 on malformed upstream response, got {s_bad}: {r_bad!r}"
-    assert "evil=1" not in h_bad.lower(), f"leaked injected header: {h_bad!r}"
-    bad_cid = upstream.requests[before_bad][0]
+        r2 = client.exchange(b"GET /ok2 HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        s2, _, b2 = parse_status_and_body(r2)
+        assert s2 == 200 and b2.endswith(b":/ok2"), (s2, b2)
+        ok2_cid = int(b2.split(b":", 1)[0])
+        assert ok2_cid == ok1_cid, (
+            f"expected upstream keep-alive reuse on baseline, got {ok1_cid} then {ok2_cid}"
+        )
 
-    r_after_bad = raw_exchange(
-        port, b"GET /after-bad HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
-    )
-    s_ab, _, b_ab = parse_status_and_body(r_after_bad)
-    assert s_ab == 200 and b_ab.endswith(b":/after-bad"), (s_ab, b_ab)
-    after_bad_cid = int(b_ab.split(b":", 1)[0])
-    assert after_bad_cid > bad_cid, (
-        f"dirty upstream connection {bad_cid} was reused as {after_bad_cid}"
-    )
+        # 2. Upstream malformed bare-LF response must be rejected (502) and NEVER pooled.
+        before_bad = len(upstream.requests)
+        r_bad = client.exchange(b"GET /bad-lf HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        s_bad, h_bad, _ = parse_status_and_body(r_bad)
+        assert s_bad == 502, f"expected 502 on malformed upstream response, got {s_bad}: {r_bad!r}"
+        assert "evil=1" not in h_bad.lower(), f"leaked injected header: {h_bad!r}"
+        bad_cid = upstream.requests[before_bad][0]
 
-    # 3. Upstream split sticky Connection: close\r\nConnection: keep-alive must NOT be pooled.
-    r_sc = raw_exchange(
-        port, b"GET /split-close HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
-    )
-    s_sc, _, b_sc = parse_status_and_body(r_sc)
-    assert s_sc == 200 and b_sc == b"first", (s_sc, b_sc)
-    sc_cid = [cid for cid, p in upstream.requests if p == "/split-close"][-1]
+        r_after_bad = client.exchange(b"GET /after-bad HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        s_ab, _, b_ab = parse_status_and_body(r_after_bad)
+        assert s_ab == 200 and b_ab.endswith(b":/after-bad"), (s_ab, b_ab)
+        after_bad_cid = int(b_ab.split(b":", 1)[0])
+        assert after_bad_cid > bad_cid, (
+            f"dirty upstream connection {bad_cid} was reused as {after_bad_cid}"
+        )
 
-    r_after_sc = raw_exchange(
-        port, b"GET /after-split-close HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
-    )
-    s_asc, _, b_asc = parse_status_and_body(r_after_sc)
-    assert s_asc == 200 and b_asc.endswith(b":/after-split-close"), (s_asc, b_asc)
-    after_sc_cid = int(b_asc.split(b":", 1)[0])
-    assert after_sc_cid > sc_cid, (
-        f"sticky-close upstream connection {sc_cid} was erroneously pooled as {after_sc_cid}"
-    )
+        # 3. Upstream split sticky Connection: close\r\nConnection: keep-alive must NOT be pooled.
+        r_sc = client.exchange(b"GET /split-close HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        s_sc, _, b_sc = parse_status_and_body(r_sc)
+        assert s_sc == 200 and b_sc == b"first", (s_sc, b_sc)
+        sc_cid = [cid for cid, p in upstream.requests if p == "/split-close"][-1]
 
-    # 4. Upstream truncated chunked response must not poison subsequent requests.
-    raw_exchange(port, b"GET /trunc-chunk HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-    trunc_cid = [cid for cid, p in upstream.requests if p == "/trunc-chunk"][-1]
-    r_after_tr = raw_exchange(
-        port, b"GET /after-trunc HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
-    )
-    s_at, _, b_at = parse_status_and_body(r_after_tr)
-    assert s_at == 200 and b_at.endswith(b":/after-trunc"), (s_at, b_at)
-    after_tr_cid = int(b_at.split(b":", 1)[0])
-    assert after_tr_cid > trunc_cid, (
-        f"truncated-chunk upstream connection {trunc_cid} was reused as {after_tr_cid}"
+        r_after_sc = client.exchange(b"GET /after-split-close HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        s_asc, _, b_asc = parse_status_and_body(r_after_sc)
+        assert s_asc == 200 and b_asc.endswith(b":/after-split-close"), (s_asc, b_asc)
+        after_sc_cid = int(b_asc.split(b":", 1)[0])
+        assert after_sc_cid > sc_cid, (
+            f"sticky-close upstream connection {sc_cid} was erroneously pooled as {after_sc_cid}"
+        )
+
+        # 4. Upstream truncated chunked response must not poison subsequent requests.
+        client.exchange(b"GET /trunc-chunk HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        trunc_cid = [cid for cid, p in upstream.requests if p == "/trunc-chunk"][-1]
+        r_after_tr = client.exchange(b"GET /after-trunc HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        s_at, _, b_at = parse_status_and_body(r_after_tr)
+        assert s_at == 200 and b_at.endswith(b":/after-trunc"), (s_at, b_at)
+        after_tr_cid = int(b_at.split(b":", 1)[0])
+        assert after_tr_cid > trunc_cid, (
+            f"truncated-chunk upstream connection {trunc_cid} was reused as {after_tr_cid}"
+        )
+    finally:
+        client.close()
+
+    print(
+        f"{backend}: baseline reuse cid {ok1_cid}->{ok2_cid}; "
+        f"retired bad-lf {bad_cid}->{after_bad_cid}, "
+        f"split-close {sc_cid}->{after_sc_cid}, "
+        f"trunc-chunk {trunc_cid}->{after_tr_cid}"
     )
 
     # 5. Client HTTP/1.1 CL+TE smuggling must be rejected with 400 and NEVER reach upstream.
@@ -318,7 +400,7 @@ def main():
                             time.sleep(0.05)
                     else:
                         raise RuntimeError("gateway startup timed out")
-                    exercise(port, upstream)
+                    exercise(port, upstream, backend)
                 finally:
                     process.terminate()
                     try:

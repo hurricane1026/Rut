@@ -22,9 +22,10 @@ constexpr size_t kMaxOracleHeaders = range_int{kMaxHeaders}.to_u64();
 using DiffLen = range_int<0, __int128_t{kMaxDiffBuf} + 1>;
 using DiffIdx = range_int<0, kMaxDiffBuf>;
 
-[[nodiscard]] u8 diff_byte(i64 value) {
+template <i64 Begin, __int128_t End>
+[[nodiscard]] u8 diff_byte(range_int<Begin, End> value) {
     u8 out = 0;
-    if (!range_int{value}.to(&out)) RUT_TRAP("diff byte out of range");
+    if (!value.to(&out)) RUT_TRAP("diff byte out of range");
     return out;
 }
 
@@ -162,8 +163,8 @@ struct DiffBuf {
     for (const auto i : range) {
         u8 ca = a[i.index()];
         u8 cb = byte_value(lit[i.index()]);
-        if (ca >= 'A' && ca <= 'Z') ca = diff_byte(range_int{ca}.value() + 32);
-        if (cb >= 'A' && cb <= 'Z') cb = diff_byte(range_int{cb}.value() + 32);
+        if (ca >= 'A' && ca <= 'Z') ca = diff_byte(range_int{ca} + range_constant<32>());
+        if (cb >= 'A' && cb <= 'Z') cb = diff_byte(range_int{cb} + range_constant<32>());
         if (ca != cb) return false;
     }
     return true;
@@ -179,17 +180,26 @@ struct DiffBuf {
 
 [[nodiscard]] bool oracle_parse_u63_decimal(const u8* p, DiffLen len, i64* out) {
     if (len.value() <= 0) return false;
-    i64 acc = 0;
+    range_int<0> acc{};
     checked_index_range<kMaxDiffBuf> digits;
     if (!decltype(digits)::try_make(len.value(), &digits)) return false;
     for (const auto i : digits) {
-        const u8 ch = p[i.index()];
-        if (ch < '0' || ch > '9') return false;
-        const i64 d = range_int{ch}.value() - '0';
-        if (acc > (INT64_MAX - d) / 10) return false;
-        acc = acc * 10 + d;
+        range_int<'0', '9' + 1> digit_ch;
+        if (!digit_ch.try_set(p[i.index()])) return false;
+        const auto d = digit_ch - range_constant<'0'>();
+        constexpr auto kLastPrefix = range_constant<INT64_MAX / 10>();
+        range_int<0, INT64_MAX / 10> safe_prefix;
+        if (safe_prefix.try_set_at_most(acc, range_constant<INT64_MAX / 10 - 1>())) {
+            acc = safe_prefix.scaled_by<10>() + d;
+        } else {
+            range_int<0, INT64_MAX % 10 + 1> last_digit;
+            if (acc.value() != kLastPrefix.value() ||
+                !last_digit.try_set_at_most(d, range_constant<INT64_MAX % 10>()))
+                return false;
+            acc = kLastPrefix.scaled_by<10>() + last_digit;
+        }
     }
-    *out = acc;
+    *out = acc.value();
     return true;
 }
 
@@ -488,15 +498,17 @@ struct OracleResponse {
         return ParseStatus::Error;
     }
     if (byte_at(buf, range_constant<8>()) != ' ') return ParseStatus::Error;
-    const u8 d0 = byte_at(buf, range_constant<9>());
-    const u8 d1 = byte_at(buf, range_constant<10>());
-    const u8 d2 = byte_at(buf, range_constant<11>());
-    if (d0 < '0' || d0 > '9' || d1 < '0' || d1 > '9' || d2 < '0' || d2 > '9')
+    range_int<'0', '9' + 1> d0;
+    range_int<'0', '9' + 1> d1;
+    range_int<'0', '9' + 1> d2;
+    if (!d0.try_set(byte_at(buf, range_constant<9>())) ||
+        !d1.try_set(byte_at(buf, range_constant<10>())) ||
+        !d2.try_set(byte_at(buf, range_constant<11>())))
         return ParseStatus::Error;
-    const i64 code = (range_int{d0}.value() - '0') * 100 + (range_int{d1}.value() - '0') * 10 +
-                     (range_int{d2}.value() - '0');
-    if (code < 100 || code > 599) return ParseStatus::Error;
-    if (!range_int{code}.to(&out->status_code)) return ParseStatus::Error;
+    const auto code = (d0 - range_constant<'0'>()).scaled_by<100>() +
+                      (d1 - range_constant<'0'>()).scaled_by<10>() + (d2 - range_constant<'0'>());
+    if (code.value() < 100 || code.value() > 599) return ParseStatus::Error;
+    if (!code.to(&out->status_code)) return ParseStatus::Error;
     if (len.value() == 12) return ParseStatus::Incomplete;
     const u8 sep = byte_at(buf, range_constant<12>());
     if (sep != ' ' && sep != '\r') return ParseStatus::Error;
@@ -640,20 +652,27 @@ struct OracleResponse {
     DiffLen pos{};
     for (;;) {
         if (pos.value() >= len.value()) return ChunkStatus::NeedMore;
-        i64 sz = 0;
+        range_int<0> sz{};
         bool saw_digit = false;
         while (pos.value() < len.value()) {
             const u8 c = byte_at(buf, pos);
-            i64 d = -1;
-            if (c >= '0' && c <= '9')
-                d = range_int{c}.value() - '0';
-            else if (c >= 'a' && c <= 'f')
-                d = range_int{c}.value() - 'a' + 10;
-            else if (c >= 'A' && c <= 'F')
-                d = range_int{c}.value() - 'A' + 10;
-            if (d < 0) break;
-            if (sz > (INT64_MAX - d) / 16) return ChunkStatus::Error;
-            sz = sz * 16 + d;
+            range_int<0, 16> d;
+            range_int<'0', '9' + 1> dec_ch;
+            range_int<'a', 'f' + 1> low_ch;
+            range_int<'A', 'F' + 1> up_ch;
+            if (dec_ch.try_set(c)) {
+                d = dec_ch - range_constant<'0'>();
+            } else if (low_ch.try_set(c)) {
+                d = (low_ch - range_constant<'a'>()) + range_constant<10>();
+            } else if (up_ch.try_set(c)) {
+                d = (up_ch - range_constant<'A'>()) + range_constant<10>();
+            } else {
+                break;
+            }
+            range_int<0, INT64_MAX / 16 + 1> prefix;
+            if (!prefix.try_set_at_most(sz, range_constant<INT64_MAX / 16>()))
+                return ChunkStatus::Error;
+            sz = prefix.scaled_by<16>() + d;
             saw_digit = true;
             if (!advance_checked(&pos, range_constant<1>(), len)) return ChunkStatus::NeedMore;
         }
@@ -673,7 +692,7 @@ struct OracleResponse {
         if (byte_at(buf, pos) != '\n') return ChunkStatus::Error;
         if (!advance_checked(&pos, range_constant<1>(), len)) return ChunkStatus::NeedMore;
 
-        if (sz == 0) {
+        if (sz.value() == 0) {
             for (;;) {
                 if (pos.value() >= len.value()) return ChunkStatus::NeedMore;
                 if (byte_at(buf, pos) == '\r') {
@@ -708,7 +727,8 @@ struct OracleResponse {
             }
         }
         DiffLen chunk_sz;
-        if (!chunk_sz.try_set(sz) || sz > (len - pos).value()) return ChunkStatus::NeedMore;
+        if (!chunk_sz.try_set(sz.value()) || sz.value() > (len - pos).value())
+            return ChunkStatus::NeedMore;
         body_out->append_bytes(buf + pos.index(), chunk_sz.value());
         if (!advance_checked(&pos, chunk_sz, len)) return ChunkStatus::NeedMore;
         if (pos.value() >= len.value()) return ChunkStatus::NeedMore;
@@ -746,7 +766,7 @@ void mutate_buf(DiffBuf* s, Rng* rng, const i64* evil_bytes, i64 num_evil) {
         const i64 op = rng->range(4);
         range_int<0, 32> evil_idx;
         if (!evil_idx.try_set(rng->range(num_evil))) RUT_TRAP("mutation evil idx out of range");
-        const u8 ch = diff_byte(evil_bytes[evil_idx.index()]);
+        const u8 ch = diff_byte(range_int{evil_bytes[evil_idx.index()]});
         if (op == 0) {
             s->set_at(idx, ch);
         } else if (op == 1) {
