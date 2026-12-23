@@ -62,11 +62,13 @@
 // small fixed case table) and does not need that file's much larger
 // process-launch self-check infrastructure.
 
+#include "safecpp/checked_arithmetic.h"
 #include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <cerrno>
 #include <chrono>
+#include <climits>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -582,6 +584,24 @@ int64_t now_ms() {
                                     .count());
 }
 
+int64_t deadline_after_ms(int64_t timeout) {
+    const int64_t now = now_ms();
+    int64_t deadline = 0;
+    return safecpp::add_overflow(now, timeout, &deadline) ? now : deadline;
+}
+
+int64_t remaining_until_ms(int64_t deadline) {
+    int64_t remaining = 0;
+    if (safecpp::sub_overflow(deadline, now_ms(), &remaining)) return 0;
+    return remaining;
+}
+
+int poll_timeout_ms(int64_t remaining, int cap = INT_MAX) {
+    int timeout = 0;
+    const auto bounded = std::clamp<int64_t>(remaining, 0, cap);
+    return safecpp::add_overflow(bounded, 0, &timeout) ? cap : timeout;
+}
+
 // Case-insensitive search for a header named `name` inside the CRLF-joined
 // header block `headers` (no leading request/status line, no trailing blank
 // line). Returns the OWS-trimmed value of the first match, or empty+false.
@@ -760,16 +780,16 @@ ReadResult read_http_message(int fd,
                              int timeout_ms,
                              bool client_requested_close = false) {
     std::string buf;
-    const int64_t deadline = now_ms() + timeout_ms;
+    const int64_t deadline = deadline_after_ms(timeout_ms);
     char chunk[4096];
     size_t header_end = std::string::npos;
     for (;;) {
         header_end = buf.find("\r\n\r\n");
         if (header_end != std::string::npos) break;
-        const int64_t remaining = deadline - now_ms();
+        const int64_t remaining = remaining_until_ms(deadline);
         if (remaining <= 0) return {buf, false, {}};
         pollfd pfd{fd, POLLIN, 0};
-        if (poll(&pfd, 1, static_cast<int>(remaining)) <= 0) return {buf, false, {}};
+        if (poll(&pfd, 1, poll_timeout_ms(remaining)) <= 0) return {buf, false, {}};
         const ssize_t n = recv(fd, chunk, sizeof(chunk), 0);
         if (n <= 0) return {buf, false, {}};
         buf.append(chunk, static_cast<size_t>(n));
@@ -824,12 +844,12 @@ ReadResult read_http_message(int fd,
         // observed, rather than merely capturing it and still reporting
         // complete=true.
         if (buf.size() > header_end + 4) return {buf, false, {}};
-        const int64_t grace_deadline = now_ms() + kTrailingBytesGraceMs;
+        const int64_t grace_deadline = deadline_after_ms(kTrailingBytesGraceMs);
         for (;;) {
-            const int64_t remaining = grace_deadline - now_ms();
+            const int64_t remaining = remaining_until_ms(grace_deadline);
             if (remaining <= 0) break;
             pollfd pfd{fd, POLLIN, 0};
-            const int pr = poll(&pfd, 1, static_cast<int>(remaining));
+            const int pr = poll(&pfd, 1, poll_timeout_ms(remaining));
             if (pr < 0) {
                 if (errno == EINTR) continue;
                 break;
@@ -859,10 +879,10 @@ ReadResult read_http_message(int fd,
         const size_t body_start = header_end + 4;
         const size_t total = body_start + decision.content_length;
         while (buf.size() < total) {
-            const int64_t remaining = deadline - now_ms();
+            const int64_t remaining = remaining_until_ms(deadline);
             if (remaining <= 0) return {buf, false, {}};
             pollfd pfd{fd, POLLIN, 0};
-            if (poll(&pfd, 1, static_cast<int>(remaining)) <= 0) return {buf, false, {}};
+            if (poll(&pfd, 1, poll_timeout_ms(remaining)) <= 0) return {buf, false, {}};
             const ssize_t n = recv(fd, chunk, sizeof(chunk), 0);
             if (n <= 0) return {buf, false, {}};
             buf.append(chunk, static_cast<size_t>(n));
@@ -890,10 +910,10 @@ ReadResult read_http_message(int fd,
             // framing below, so a peer that advertises close but stays open
             // is reported as an incomplete/broken exchange, not silently
             // accepted as complete (round-4 review).
-            const int64_t remaining = deadline - now_ms();
+            const int64_t remaining = remaining_until_ms(deadline);
             if (remaining <= 0) return {buf, false, {}};
             pollfd pfd{fd, POLLIN, 0};
-            if (poll(&pfd, 1, static_cast<int>(remaining)) <= 0) return {buf, false, {}};
+            if (poll(&pfd, 1, poll_timeout_ms(remaining)) <= 0) return {buf, false, {}};
             const ssize_t n = recv(fd, chunk, sizeof(chunk), 0);
             if (n != 0) return {buf, false, {}};
             return {buf, true, {}};
@@ -928,12 +948,12 @@ ReadResult read_http_message(int fd,
         // resets during the persistent-response grace check"). A retryable
         // error (EINTR/EAGAIN/EWOULDBLOCK) just waits out the rest of the
         // grace window.
-        const int64_t grace_deadline = now_ms() + kTrailingBytesGraceMs;
+        const int64_t grace_deadline = deadline_after_ms(kTrailingBytesGraceMs);
         for (;;) {
-            const int64_t grace_remaining = grace_deadline - now_ms();
+            const int64_t grace_remaining = remaining_until_ms(grace_deadline);
             if (grace_remaining <= 0) return {buf, true, {}};
             pollfd pfd{fd, POLLIN, 0};
-            const int pr = poll(&pfd, 1, static_cast<int>(grace_remaining));
+            const int pr = poll(&pfd, 1, poll_timeout_ms(grace_remaining));
             if (pr < 0) {
                 if (errno == EINTR) continue;
                 return {buf, true, {}};
@@ -962,10 +982,10 @@ ReadResult read_http_message(int fd,
     // the deadline without ever observing EOF is incomplete, never a
     // success -- there is no other terminator for this framing.
     for (;;) {
-        const int64_t remaining = deadline - now_ms();
+        const int64_t remaining = remaining_until_ms(deadline);
         if (remaining <= 0) return {buf, false, {}};
         pollfd pfd{fd, POLLIN, 0};
-        const int pr = poll(&pfd, 1, static_cast<int>(remaining));
+        const int pr = poll(&pfd, 1, poll_timeout_ms(remaining));
         if (pr <= 0) return {buf, false, {}};
         const ssize_t n = recv(fd, chunk, sizeof(chunk), 0);
         // EOF (n == 0) is the expected terminator for close-delimited
@@ -1331,7 +1351,7 @@ public:
     //      accept_loop() resumes accepting for whatever phase comes next.
     bool wait_idle(int timeout_ms) {
         constexpr int kQuietWindowMs = 100;
-        const int64_t deadline = now_ms() + timeout_ms;
+        const int64_t deadline = deadline_after_ms(timeout_ms);
         {
             std::lock_guard<std::mutex> lock(conn_mu_);
             draining_ = true;
@@ -1379,11 +1399,10 @@ public:
                             conn_threads_.emplace_back(
                                 &RecordingUpstream::handle_connection, this, accepted_fd);
                         }
-                        const int64_t remaining_ms = deadline - now_ms();
+                        const int64_t remaining_ms = remaining_until_ms(deadline);
                         if (remaining_ms <= 0) break;  // overall deadline reached: no proof
                         const bool full_window_available = remaining_ms >= kQuietWindowMs;
-                        const int wait_ms =
-                            static_cast<int>(full_window_available ? kQuietWindowMs : remaining_ms);
+                        const int wait_ms = poll_timeout_ms(remaining_ms, kQuietWindowMs);
                         // Sweep-9 follow-up review, "Make the
                         // relentless-arrival idle self-test deterministic":
                         // test-only, always unset in production. Runs
@@ -1756,7 +1775,7 @@ int g_docker_rm_confirm_window_ms = 5000;
 // status so the FAIL message says what docker actually reported.
 bool docker_rm_force(const std::string& name, std::string* detail = nullptr) {
     g_docker_rm_invocations++;
-    const int64_t deadline = now_ms() + g_docker_rm_confirm_window_ms;
+    const int64_t deadline = deadline_after_ms(g_docker_rm_confirm_window_ms);
     for (;;) {
         std::string output;
         int exit_code = -1;
@@ -2109,7 +2128,7 @@ struct EnvoyInstance {
                 docker_cleanup_failed = true;
             }
         }
-        const int64_t deadline = now_ms() + 5000;
+        const int64_t deadline = deadline_after_ms(5000);
         bool escalated = false;
         // Sweep-13 review, "Reject teardown when no child status was
         // reaped": mirrors the identical fix in `RutInstance::stop()` (same
@@ -2406,7 +2425,7 @@ bool wait_ready_process(uint16_t port,
                         const char* exited_early_message,
                         const char* timed_out_message,
                         std::string* error) {
-    const int64_t deadline = now_ms() + timeout_ms;
+    const int64_t deadline = deadline_after_ms(timeout_ms);
     while (now_ms() < deadline) {
         if (proc.pid > 0) {
             int status = 0;
@@ -2462,7 +2481,7 @@ bool wait_ready_and_confirm_ownership(uint16_t port,
                                       int grace_ms,
                                       std::string* error,
                                       bool* reuseport_collision = nullptr) {
-    const int64_t deadline = now_ms() + timeout_ms;
+    const int64_t deadline = deadline_after_ms(timeout_ms);
     if (!wait_ready(port, envoy, timeout_ms, error)) return false;
 
     // Cheap first step: a child that already exited never owned `port`.
@@ -2541,7 +2560,7 @@ bool wait_ready_and_confirm_ownership(uint16_t port,
 // sequence, so the harness must see Envoy's listener actually go away before
 // starting `rut` on it.
 bool wait_port_closed(uint16_t port, int timeout_ms) {
-    const int64_t deadline = now_ms() + timeout_ms;
+    const int64_t deadline = deadline_after_ms(timeout_ms);
     do {
         if (!tcp_port_open(port)) return true;
         struct timespec ts{0, 50'000'000};
@@ -2718,7 +2737,7 @@ struct RutInstance {
         // signal for must not be trusted as an intentional teardown,
         // mirroring EnvoyInstance::stop()'s `term_sent`.
         const bool term_sent = kill(pid, SIGTERM) == 0;
-        const int64_t deadline = now_ms() + 5000;
+        const int64_t deadline = deadline_after_ms(5000);
         bool escalated = false;
         // Sweep-13 review, "Reject teardown when no child status was
         // reaped": tracks whether a waitpid() call in this loop actually
@@ -2854,7 +2873,7 @@ bool run_converter_to_file(const std::string& converter_binary,
         _exit(127);
     }
     int status = 0;
-    const int64_t deadline_ms = now_ms() + 10'000;
+    const int64_t deadline_ms = deadline_after_ms(10'000);
     for (;;) {
         const pid_t waited = waitpid(child, &status, WNOHANG);
         if (waited == child) break;
@@ -4511,7 +4530,7 @@ constexpr char kReadinessProbeRequest[] = "OPTIONS * HTTP/1.1\r\nHost: client.ex
 // the header block is captured (or the read fails) either way.
 bool read_response_head(int fd, int timeout_ms, std::string* out) {
     std::string buf;
-    const int64_t deadline = now_ms() + timeout_ms;
+    const int64_t deadline = deadline_after_ms(timeout_ms);
     char chunk[4096];
     for (;;) {
         const size_t header_end = buf.find("\r\n\r\n");
@@ -4519,10 +4538,10 @@ bool read_response_head(int fd, int timeout_ms, std::string* out) {
             *out = buf.substr(0, header_end);
             return true;
         }
-        const int64_t remaining = deadline - now_ms();
+        const int64_t remaining = remaining_until_ms(deadline);
         if (remaining <= 0) return false;
         pollfd pfd{fd, POLLIN, 0};
-        if (poll(&pfd, 1, static_cast<int>(remaining)) <= 0) return false;
+        if (poll(&pfd, 1, poll_timeout_ms(remaining)) <= 0) return false;
         const ssize_t n = recv(fd, chunk, sizeof(chunk), 0);
         if (n <= 0) return false;
         buf.append(chunk, static_cast<size_t>(n));
@@ -4591,7 +4610,7 @@ bool rut_probe_confirms_ownership(uint16_t port, RutInstance& rut, int64_t deadl
                 return false;
             }
         }
-        const int budget_ms = static_cast<int>(std::min<int64_t>(deadline_ms - now_ms(), 1000));
+        const int budget_ms = poll_timeout_ms(remaining_until_ms(deadline_ms), 1000);
         if (budget_ms > 0) {
             const int fd = connect_with_timeout(port, budget_ms);
             if (fd >= 0) {
@@ -4625,7 +4644,7 @@ bool rut_probe_confirms_ownership(uint16_t port, RutInstance& rut, int64_t deadl
 bool wait_ready_and_confirm_ownership(
     uint16_t port, RutInstance& rut, int timeout_ms, int confirm_ms, std::string* error) {
     if (!wait_ready(port, rut, timeout_ms, error)) return false;
-    if (!rut_probe_confirms_ownership(port, rut, now_ms() + confirm_ms)) {
+    if (!rut_probe_confirms_ownership(port, rut, deadline_after_ms(confirm_ms))) {
         *error =
             "did not observe rut's own HTTP local reply (404, server: envoy) on the listener "
             "port before the deadline; a different process likely won the bind race, or rut "
@@ -6357,7 +6376,8 @@ bool self_test_wait_idle_fails_on_relentless_arrivals() {
     constexpr int kWaitIdleTimeoutMs = 400;
     const int64_t start = now_ms();
     const bool went_idle = upstream.wait_idle(kWaitIdleTimeoutMs);
-    const int64_t elapsed = now_ms() - start;
+    int64_t elapsed = 0;
+    if (safecpp::sub_overflow(now_ms(), start, &elapsed)) return false;
 
     if (went_idle) {
         std::cerr << "FAIL [self-test wait_idle relentless arrivals]: wait_idle() reported idle "
@@ -7379,7 +7399,7 @@ bool self_test_fake_listener_unblocks_on_shutdown() {
     shutdown(listen_fd, SHUT_RDWR);
 
     bool ok = true;
-    const int64_t deadline = now_ms() + 2000;
+    const int64_t deadline = deadline_after_ms(2000);
     while (!accept_returned->load()) {
         if (now_ms() >= deadline) {
             std::cerr << "FAIL [self-test fake listener unblock]: accept() did not unblock "
