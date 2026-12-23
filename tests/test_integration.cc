@@ -14298,7 +14298,8 @@ static void requires_verified_client_certificate_with_h2_alpn_body(rut::test::Te
                     h.flags,
                     h.stream_id,
                     h.length.to<Http2WireFrameLength>());
-            test::add_test_count(pos, test::checked_test_sum<i64>(kFrameHeaderSize, h.length.value()));
+            test::add_test_count(pos,
+                                 test::checked_test_sum<i64>(kFrameHeaderSize, h.length.value()));
         }
     }
     CHECK_EQ(stream5_status, 403u);
@@ -17371,7 +17372,8 @@ TEST(shard, serves_http2_jit_handler_head_and_get_multiplexed) {
             head_data = true;
         if (frame.type == static_cast<u8>(Http2FrameType::Data) && frame.stream_id == 3)
             get_data = true;
-        test::add_test_count(pos, test::checked_test_sum<i64>(kFrameHeaderSize, frame.length.value()));
+        test::add_test_count(pos,
+                             test::checked_test_sum<i64>(kFrameHeaderSize, frame.length.value()));
     }
     CHECK(head_end_stream);
     CHECK_FALSE(head_data);
@@ -21684,7 +21686,8 @@ struct WsFrameEchoServer {
                     rut::ws_unmask(pl, h.payload_len, h.mask_key);
                     if (h.opcode == rut::WsOpcode::Close &&
                         static_cast<u64>(h.payload_len) <= sizeof(s->close_payload)) {
-                        for (u32 i = 0; i < h.payload_len; test::add_test_count(i)) s->close_payload[i] = pl[i];
+                        for (u32 i = 0; i < h.payload_len; test::add_test_count(i))
+                            s->close_payload[i] = pl[i];
                         s->close_length.store(static_cast<u32>(h.payload_len),
                                               std::memory_order_release);
                     }
@@ -22567,7 +22570,8 @@ static void check_ws_close_reason_round_trip(rut::test::TestCase* _tc, bool bran
         CHECK_EQ(output[h.header_len], expected_code >> 8);
         CHECK_EQ(output[h.header_len + 1], expected_code & 0xffu);
         CHECK(memcmp(output + h.header_len + 2, reason, sizeof(reason)) == 0);
-        for (u32 i = 0; i < 500 && backend.close_length.load(std::memory_order_acquire) == 0; test::add_test_count(i))
+        for (u32 i = 0; i < 500 && backend.close_length.load(std::memory_order_acquire) == 0;
+             test::add_test_count(i))
             usleep(1000);
         REQUIRE_EQ(backend.close_length.load(std::memory_order_acquire), 125u);
         CHECK_EQ(backend.close_payload[0], expected_code >> 8);
@@ -23294,7 +23298,8 @@ TEST(shard, serves_http2_head_with_deferred_request_body) {
             break;
         if (frame.type == static_cast<u8>(Http2FrameType::Headers) && frame.stream_id == 1)
             head_headers_end_stream = (frame.flags & http2_flag::kEndStream) != 0;
-        test::add_test_count(pos, test::checked_test_sum<i64>(kFrameHeaderSize, frame.length.value()));
+        test::add_test_count(pos,
+                             test::checked_test_sum<i64>(kFrameHeaderSize, frame.length.value()));
     }
     CHECK(head_headers_end_stream);
 
@@ -23990,7 +23995,8 @@ TEST(route, add_response_header_set_rejects_when_kv_array_full) {
                 test::append_test_byte(digits, d) = '0';
             } else {
                 while (code > 0) {
-                    test::append_test_byte(digits, d) = test::checked_test_sum<char>('0', (code % 10));
+                    test::append_test_byte(digits, d) =
+                        test::checked_test_sum<char>('0', (code % 10));
                     code /= 10;
                 }
             }
@@ -24684,7 +24690,8 @@ static void run_ordinary_head_pipelined_get(rut::test::TestCase* _tc, bool check
         initialized_slots = shard.loop->slots_initialized;
     else
         initialized_slots = shard.loop->connection_capacity;
-    for (u32 i = 0; i < initialized_slots; test::add_test_count(i)) CHECK_EQ(shard.loop->conns[i].fd, -1);
+    for (u32 i = 0; i < initialized_slots; test::add_test_count(i))
+        CHECK_EQ(shard.loop->conns[i].fd, -1);
 }
 
 TEST(route, ordinary_head_pipelined_get_epoll_exact_wire_and_eof) {
@@ -27552,15 +27559,21 @@ u32 put_str(u8* out, u32 at, const char* s) {
     return at;
 }
 
-u32 put_num(u8* out, u32 at, u32 v, u32 base) {
-    char tmp[12];
+template <u32 Base>
+u32 put_num(u8* out, u32 at, u32 v) {
+    static_assert(Base == 10 || Base == 16);
+    static constexpr u8 digits[] = "0123456789abcdef";
+    u8 tmp[12];
     u32 n = 0;
     do {
-        const u32 d = v % base;
-        test::append_test_byte(tmp, n) = static_cast<char>(d < 10 ? '0' + d : 'a' + (d - 10));
-        v /= base;
+        test::append_test_byte(tmp, n) = bounded_remainder<Base>(v).at(digits);
+        v /= Base;
     } while (v != 0);
-    while (n > 0) out[at++] = static_cast<u8>(tmp[--n]);
+    while (n > 0) {
+        test::subtract_test_count(n);
+        out[at] = tmp[n];
+        test::add_test_count(at);
+    }
     return at;
 }
 
@@ -27576,7 +27589,7 @@ WireRequest build_post(u8* out, const char* path, u32 body_len, bool chunked) {
         at = put_str(out, at, "Transfer-Encoding: chunked\r\n\r\n");
     } else {
         at = put_str(out, at, "Content-Length: ");
-        at = put_num(out, at, body_len, 10);
+        at = put_num<10>(out, at, body_len);
         at = put_str(out, at, "\r\n\r\n");
     }
     r.hdr_len = at;
@@ -27585,7 +27598,7 @@ WireRequest build_post(u8* out, const char* path, u32 body_len, bool chunked) {
         u32 pay = body_len - i;
         if (chunked) {
             if (pay > WireRequest::kChunkPayload) pay = WireRequest::kChunkPayload;
-            at = put_num(out, at, pay, 16);
+            at = put_num<16>(out, at, pay);
             at = put_str(out, at, "\r\n");
         }
         for (u32 k = 0; k < pay; k++) out[at + k] = req_body_byte(i + k);
@@ -28689,7 +28702,8 @@ struct RecordingUpstream {
                             buf[k + 3] == '\n') {
                             s->request_header_len = k + 4;
                             want = s->request_header_len;
-                            for (u32 a = 0; a + 15 < s->request_header_len; test::add_test_count(a)) {
+                            for (u32 a = 0; a + 15 < s->request_header_len;
+                                 test::add_test_count(a)) {
                                 bool match = true;
                                 static constexpr char kCl[] = "content-length:";
                                 for (u32 b = 0; b < 15; b++) {
@@ -28932,7 +28946,8 @@ struct RecordingUpstream {
                             second_header_len = find_test_http_header_end(s->request, second_len);
                             if (second_header_len != 0) {
                                 second_want = second_header_len;
-                                for (u32 k = 0; k + 15 < second_header_len; test::add_test_count(k)) {
+                                for (u32 k = 0; k + 15 < second_header_len;
+                                     test::add_test_count(k)) {
                                     static constexpr char kCl[] = "content-length:";
                                     bool match = true;
                                     for (u32 j = 0; j < 15; j++) {
@@ -45066,7 +45081,8 @@ TEST(route, ordinary_source_coalesced_exact_strict_get_successor_iouring) {
                                         loop->backend.sq_ring_mask != nullptr;
                         if (sq_valid) {
                             const u32 mask = *loop->backend.sq_ring_mask;
-                            for (u32 cursor = sq_head; cursor != sq_tail; test::add_test_count(cursor)) {
+                            for (u32 cursor = sq_head; cursor != sq_tail;
+                                 test::add_test_count(cursor)) {
                                 const u32 sqe_index = loop->backend.sq_array[cursor & mask];
                                 if (sqe_index >= loop->backend.sq_ring_entries) {
                                     sq_valid = false;

@@ -17061,7 +17061,7 @@ TEST(nginx_converter, issue357_wildcard_complete_clean_no_uri_prefix_class_is_ca
     REQUIRE_LE(ast_if.then_stmt->redirect_policy_id, ast->redirect_policies.len);
     CHECK(ast->redirect_policies[test::checked_test_difference<u32>(
                                      ast_if.then_stmt->redirect_policy_id, 1u)]
-              .target_path.eq({p63.data(), static_cast<u32>(p63.size())}));
+              .target_path.eq({p63.data(), test::checked_test_integer<u32>(p63.size())}));
     const AstStatement* ast_forward = ast_if.else_stmt;
     if (ast_forward->kind == AstStmtKind::Block) {
         REQUIRE_EQ(ast_forward->block_stmts.len, 1u);
