@@ -4389,7 +4389,7 @@ TEST(http_parser, request_body_override_bounds_intermediate_header_expansion) {
                                      lit_str("")));
     CHECK(strstr(buffer, "Content-Length: 0\r\n") != nullptr);
     CHECK_EQ(total, test::checked_test_difference<u32>(raw_len, 2u));
-    CHECK_EQ(buffer[test::checked_test_sum<u32>(raw_len, 1u)], static_cast<char>(0x5a));
+    CHECK_EQ(buffer[test::checked_test_sum<u32>(raw_len, 1u)], char{0x5a});
 }
 
 TEST(http_parser, request_body_override_preserves_64k_body_limit) {
