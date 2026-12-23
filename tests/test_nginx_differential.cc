@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cerrno>
 #include <chrono>
 #include <climits>
@@ -1047,9 +1048,9 @@ static bool parse_proc_socket_inode(const char* target, size_t size, u64& inode)
     for (size_t i = sizeof(kPrefix) - 1; i < digits_end; ++i) {
         const char c = target[i];
         if (c < '0' || c > '9') return false;
-        const u64 digit = static_cast<u64>(c - '0');
-        if (parsed > (UINT64_MAX - digit) / 10u) return false;
-        parsed = parsed * 10u + digit;
+        const int digit = rut::test::checked_test_difference<int>(c, '0');
+        if (rut::mul_overflow(parsed, 10u, &parsed) || !rut::try_add_to(&parsed, digit))
+            return false;
     }
     if (parsed == 0) return false;
     inode = parsed;
@@ -4228,22 +4229,27 @@ struct PinnedNginxContainerState {
 
 static bool is_json_string(const std::string& value) {
     if (value.size() < 2u || value.front() != '"' || value.back() != '"') return false;
-    for (size_t i = 1u; i + 1u < value.size(); i++) {
-        const unsigned char c = static_cast<unsigned char>(value[i]);
+    std::string_view inner(value);
+    inner.remove_prefix(1u);
+    inner.remove_suffix(1u);
+    while (!inner.empty()) {
+        const unsigned char c = std::bit_cast<unsigned char>(inner.front());
+        inner.remove_prefix(1u);
         if (c < 0x20u || c == '"') return false;
         if (c != '\\') continue;
-        if (++i + 1u >= value.size()) return false;
-        const char escaped = value[i];
+        if (inner.empty()) return false;
+        const char escaped = inner.front();
+        inner.remove_prefix(1u);
         if (escaped == '"' || escaped == '\\' || escaped == '/' || escaped == 'b' ||
             escaped == 'f' || escaped == 'n' || escaped == 'r' || escaped == 't')
             continue;
-        if (escaped != 'u' || i + 4u >= value.size()) return false;
-        for (size_t digit = 0u; digit < 4u; digit++) {
-            const char hex = value[++i];
+        if (escaped != 'u' || inner.size() < 4u) return false;
+        for (const char hex : inner.substr(0, 4u)) {
             if (!((hex >= '0' && hex <= '9') || (hex >= 'a' && hex <= 'f') ||
                   (hex >= 'A' && hex <= 'F')))
                 return false;
         }
+        inner.remove_prefix(4u);
     }
     return true;
 }
@@ -4836,75 +4842,76 @@ static size_t header_end(const std::vector<char>& bytes, size_t from = 0) {
     return end != std::string_view::npos && rut::try_add_to(&end, 4u) ? end : 0;
 }
 
+static bool ascii_case_matches(std::string_view text, std::string_view lower) {
+    if (text.size() != lower.size()) return false;
+    for (size_t i = 0; i < text.size(); rut::test::add_test_count(i)) {
+        const char c = text[i];
+        const int folded =
+            c >= 'A' && c <= 'Z' ? rut::test::checked_test_sum<int>(c, 'a' - 'A') : c;
+        if (folded != lower[i]) return false;
+    }
+    return true;
+}
+
 static bool parse_content_length(const std::vector<char>& bytes, size_t end, size_t& length) {
-    const char needle[] = "content-length:";
-    for (size_t i = 0; i + sizeof(needle) - 1 <= end; i++) {
-        bool match = true;
-        for (size_t j = 0; j < sizeof(needle) - 1; j++) {
-            char c = bytes[i + j];
-            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + ('a' - 'A'));
-            if (c != needle[j] && !(j == 14 && c == ':')) {
-                match = false;
-                break;
+    constexpr std::string_view kNeedle = "content-length:";
+    if (end < kNeedle.size() || end > bytes.size()) return false;
+    std::string_view remaining(bytes.data(), end);
+    while (remaining.size() >= kNeedle.size()) {
+        if (ascii_case_matches(remaining.substr(0, kNeedle.size()), kNeedle)) {
+            remaining.remove_prefix(kNeedle.size());
+            const size_t first_digit = remaining.find_first_not_of(" \t");
+            if (first_digit == std::string_view::npos) return false;
+            remaining.remove_prefix(first_digit);
+            size_t value = 0;
+            bool has_digit = false;
+            for (const char c : remaining) {
+                if (c < '0' || c > '9') break;
+                const int digit = rut::test::checked_test_difference<int>(c, '0');
+                if (rut::mul_overflow(value, 10u, &value) || !rut::try_add_to(&value, digit) ||
+                    value > (1u << 20))
+                    return false;
+                has_digit = true;
             }
+            if (!has_digit) return false;
+            length = value;
+            return true;
         }
-        if (!match || (i != 0 && bytes[i - 1] != '\n')) continue;
-        size_t p = i + sizeof(needle) - 1;
-        while (p < end && (bytes[p] == ' ' || bytes[p] == '\t')) p++;
-        if (p == end || bytes[p] < '0' || bytes[p] > '9') return false;
-        size_t value = 0;
-        while (p < end && bytes[p] >= '0' && bytes[p] <= '9') {
-            const size_t digit = static_cast<size_t>(bytes[p++] - '0');
-            if (value > (1u << 20) || value * 10 > (1u << 20) - digit) return false;
-            value = value * 10 + digit;
-        }
-        length = value;
-        return true;
+        const size_t line_end = remaining.find('\n');
+        if (line_end == std::string_view::npos) return false;
+        remaining.remove_prefix(rut::test::checked_test_sum<size_t>(line_end, 1u));
     }
     return false;
 }
 
 static bool has_exact_single_content_length_12(const std::vector<char>& bytes, size_t end) {
     if (end < 4 || end > bytes.size()) return false;
-    size_t line_start = 0;
-    while (line_start + 1 < end && !(bytes[line_start] == '\r' && bytes[line_start + 1] == '\n'))
-        rut::test::add_test_count(line_start);
-    if (line_start + 1 >= end) return false;
-    rut::test::add_test_count(line_start, 2);
+    constexpr std::string_view kName = "content-length";
+    constexpr std::string_view kNewline = "\r\n";
+    std::string_view remaining(bytes.data(), end);
+    const size_t status_end = remaining.find(kNewline);
+    if (status_end == std::string_view::npos) return false;
+    remaining.remove_prefix(rut::test::checked_test_sum<size_t>(status_end, kNewline.size()));
 
     u32 content_length_count = 0;
-    while (line_start + 1 < end) {
-        if (bytes[line_start] == '\r' && bytes[line_start + 1] == '\n') break;
-        size_t line_end = line_start;
-        while (line_end + 1 < end && !(bytes[line_end] == '\r' && bytes[line_end + 1] == '\n'))
-            rut::test::add_test_count(line_end);
-        if (line_end + 1 >= end) return false;
-        size_t colon = line_start;
-        while (colon < line_end && bytes[colon] != ':') colon++;
-        if (colon == line_end) return false;
-
-        static constexpr char kName[] = "content-length";
-        bool name_matches = colon - line_start == sizeof(kName) - 1;
-        for (size_t i = 0; name_matches && i < sizeof(kName) - 1; i++) {
-            char c = bytes[line_start + i];
-            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + ('a' - 'A'));
-            name_matches = c == kName[i];
-        }
-        if (name_matches) {
-            rut::test::add_test_count(content_length_count);
-            size_t value_begin = colon + 1;
-            while (value_begin < line_end &&
-                   (bytes[value_begin] == ' ' || bytes[value_begin] == '\t'))
-                value_begin++;
-            size_t value_end = line_end;
-            while (value_end > value_begin &&
-                   (bytes[value_end - 1] == ' ' || bytes[value_end - 1] == '\t'))
-                value_end--;
-            if (value_end - value_begin != 2 || bytes[value_begin] != '1' ||
-                bytes[value_begin + 1] != '2')
+    while (remaining.size() >= kNewline.size()) {
+        const size_t line_end = remaining.find(kNewline);
+        if (line_end == std::string_view::npos) return false;
+        if (line_end == 0) break;
+        const std::string_view line = remaining.substr(0, line_end);
+        const size_t colon = line.find(':');
+        if (colon == std::string_view::npos) return false;
+        if (ascii_case_matches(line.substr(0, colon), kName)) {
+            auto value = line.substr(rut::test::checked_test_sum<size_t>(colon, 1u));
+            const size_t first = value.find_first_not_of(" \t");
+            if (first == std::string_view::npos) return false;
+            value.remove_prefix(first);
+            const size_t last = value.find_last_not_of(" \t");
+            if (value.substr(0, rut::test::checked_test_sum<size_t>(last, 1u)) != "12")
                 return false;
+            rut::test::add_test_count(content_length_count);
         }
-        line_start = line_end + 2;
+        remaining.remove_prefix(rut::test::checked_test_sum<size_t>(line_end, kNewline.size()));
     }
     return content_length_count == 1;
 }
@@ -4953,9 +4960,14 @@ static bool read_response(int fd, std::vector<char>& bytes, std::string& error) 
                     error = "response has no valid Content-Length";
                     return false;
                 }
-                if (bytes.size() >= end + body_len) {
-                    if (bytes.size() != end + body_len) error = "response has trailing bytes";
-                    return bytes.size() == end + body_len;
+                size_t total = 0;
+                if (rut::add_overflow(end, body_len, &total)) {
+                    error = "response length overflow";
+                    return false;
+                }
+                if (bytes.size() >= total) {
+                    if (bytes.size() != total) error = "response has trailing bytes";
+                    return bytes.size() == total;
                 }
             }
             if (deadline_expired()) {
@@ -8631,25 +8643,25 @@ static bool normalize_date(std::vector<char>& bytes) {
     const size_t header_length = header_end(bytes);
     if (header_length == 0) return false;
 
-    size_t date_count = 0;
-    size_t date_start = 0;
-    for (size_t line_start = 0; line_start < header_length;) {
-        size_t line_end = line_start;
-        while (line_end + 1 < header_length &&
-               !(bytes[line_end] == '\r' && bytes[line_end + 1] == '\n'))
-            rut::test::add_test_count(line_end);
-        if (line_end + 1 >= header_length) return false;
-        if (line_end == line_start) break;
-        if (line_end - line_start >= 6 &&
-            memcmp(bytes.data() + line_start, "Date: ", sizeof("Date: ") - 1) == 0) {
-            rut::test::add_test_count(date_count);
-            if (date_count != 1) return false;
-            date_start = line_start + sizeof("Date: ") - 1;
-            if (line_end - date_start != 29) return false;
+    constexpr std::string_view kNewline = "\r\n";
+    constexpr std::string_view kPrefix = "Date: ";
+    std::string_view remaining(bytes.data(), header_length);
+    size_t date_start = std::string_view::npos;
+    while (!remaining.empty()) {
+        const size_t line_end = remaining.find(kNewline);
+        if (line_end == std::string_view::npos) return false;
+        if (line_end == 0) break;
+        const auto line = remaining.substr(0, line_end);
+        if (line.starts_with(kPrefix)) {
+            if (date_start != std::string_view::npos || line.size() != kPrefix.size() + 29u)
+                return false;
+            const size_t line_start =
+                rut::test::checked_test_difference<size_t>(header_length, remaining.size());
+            date_start = rut::test::checked_test_sum<size_t>(line_start, kPrefix.size());
         }
-        line_start = line_end + 2;
+        remaining.remove_prefix(rut::test::checked_test_sum<size_t>(line_end, kNewline.size()));
     }
-    if (date_count != 1) return false;
+    if (date_start == std::string_view::npos) return false;
 
     const char* date = bytes.data() + date_start;
     const auto is_digit = [](char c) { return c >= '0' && c <= '9'; };
@@ -8674,10 +8686,13 @@ static bool normalize_date(std::vector<char>& bytes) {
         "Dec",
     };
     const auto two_digits = [&](size_t offset) {
-        return is_digit(date[offset]) && is_digit(date[offset + 1])
-                   ? static_cast<unsigned>(date[offset] - '0') * 10u +
-                         static_cast<unsigned>(date[offset + 1] - '0')
-                   : 100u;
+        const char first = date[offset];
+        const char second = date[rut::test::checked_test_sum<size_t>(offset, 1u)];
+        if (!is_digit(first) || !is_digit(second)) return 100u;
+        const auto tens = rut::test::checked_test_difference<unsigned>(first, '0');
+        const auto ones = rut::test::checked_test_difference<unsigned>(second, '0');
+        return rut::test::checked_test_sum<unsigned>(
+            rut::test::checked_test_product<unsigned>(tens, 10u), ones);
     };
     if (!token_is_one_of(date, kWeekdays, sizeof(kWeekdays) / sizeof(kWeekdays[0])) ||
         date[3] != ',' || date[4] != ' ' || date[7] != ' ' ||
@@ -13225,9 +13240,8 @@ static bool parse_decimal_field(const std::string& field, size_t& value) {
     value = 0;
     for (const char byte : field) {
         if (byte < '0' || byte > '9') return false;
-        const size_t digit = static_cast<size_t>(byte - '0');
-        if (value > (SIZE_MAX - digit) / 10u) return false;
-        value = value * 10u + digit;
+        const int digit = rut::test::checked_test_difference<int>(byte, '0');
+        if (rut::mul_overflow(value, 10u, &value) || !rut::try_add_to(&value, digit)) return false;
     }
     return true;
 }
