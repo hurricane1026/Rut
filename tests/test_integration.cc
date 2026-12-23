@@ -18981,10 +18981,17 @@ TEST(proxy_reuse, deferred_idle_return_guards_iouring) {
         REQUIRE_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0);
         c.id = 3;
         c.upstream_fd = sv[0];
+        c.upstream_keep_alive = true;
+        c.request_config.set_borrowed(&cfg_a);
         c.upstream_recv_armed = true;
         c.resp_fully_buffered = false;
         c.upstream_recv_terminal_stale = false;
-        shard.loop->return_idle_upstream(c, 8, 0);
+        auto reuse_permit = UpstreamReuseLedger::try_prove_upstream_reuse(c, true, &cfg_a, false);
+        if (!reuse_permit) {
+            REQUIRE(false);
+        } else {
+            CHECK(shard.loop->return_idle_upstream(c, 8, 0, reuse_permit.transfer()));
+        }
         CHECK(c.upstream_recv_terminal_stale);
         if (c.idle_return_fd >= 0) {
             close(c.idle_return_fd);
@@ -19420,6 +19427,7 @@ TEST(proxy_reuse, idle_return_cancel_failure_keeps_boundary_parked_until_termina
     c.fd = cli[0];
     c.state = ConnState::Sending;
     c.upstream_fd = upstream[0];
+    c.upstream_keep_alive = true;
     c.upstream_recv_armed = true;
     c.pending_ops = 1;
     c.on_send = &on_response_body_sent<IoUringEventLoop>;
@@ -19432,7 +19440,16 @@ TEST(proxy_reuse, idle_return_cancel_failure_keeps_boundary_parked_until_termina
     shard.loop->backend.ring_fd = -1;
     __atomic_store_n(
         shard.loop->backend.sq_tail, head + shard.loop->backend.sq_ring_entries, __ATOMIC_RELEASE);
-    shard.loop->return_idle_upstream(c, 5, 0);
+    {
+        const RouteConfig* cur_cfg = pinned_config_ptr(shard.loop->config_ptr);
+        c.request_config.set_borrowed(cur_cfg);
+        auto reuse_permit = UpstreamReuseLedger::try_prove_upstream_reuse(c, true, cur_cfg, false);
+        if (!reuse_permit) {
+            REQUIRE(false);
+        } else {
+            CHECK(shard.loop->return_idle_upstream(c, 5, 0, reuse_permit.transfer()));
+        }
+    }
     shard.loop->backend.ring_fd = ring_fd;
     __atomic_store_n(shard.loop->backend.sq_tail, tail_before, __ATOMIC_RELEASE);
     shard.loop->backend.pending = pending_before;
@@ -19474,6 +19491,7 @@ TEST(proxy_reuse, idle_return_cancel_failure_keeps_boundary_parked_until_termina
     closed.fd = cli[0];
     closed.state = ConnState::Sending;
     closed.upstream_fd = upstream[0];
+    closed.upstream_keep_alive = true;
     closed.upstream_recv_armed = true;
     closed.pending_ops = 1;
     const u32 closed_id = closed.id;
@@ -19485,7 +19503,17 @@ TEST(proxy_reuse, idle_return_cancel_failure_keeps_boundary_parked_until_termina
     __atomic_store_n(shard.loop->backend.sq_tail,
                      closed_head + shard.loop->backend.sq_ring_entries,
                      __ATOMIC_RELEASE);
-    shard.loop->return_idle_upstream(closed, 6, 0);
+    {
+        const RouteConfig* cur_cfg = pinned_config_ptr(shard.loop->config_ptr);
+        closed.request_config.set_borrowed(cur_cfg);
+        auto reuse_permit =
+            UpstreamReuseLedger::try_prove_upstream_reuse(closed, true, cur_cfg, false);
+        if (!reuse_permit) {
+            REQUIRE(false);
+        } else {
+            CHECK(shard.loop->return_idle_upstream(closed, 6, 0, reuse_permit.transfer()));
+        }
+    }
     shard.loop->backend.ring_fd = closed_ring_fd;
     __atomic_store_n(shard.loop->backend.sq_tail, closed_tail, __ATOMIC_RELEASE);
     shard.loop->backend.pending = closed_pending;

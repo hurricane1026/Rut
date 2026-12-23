@@ -27,6 +27,7 @@
 #include "rut/runtime/tls.h"
 #include "rut/runtime/upstream_concurrency.h"
 #include "rut/runtime/upstream_pool.h"
+#include "rut/runtime/upstream_reuse_permit.h"
 #include "rut/runtime/yield_heap.h"
 #include <atomic>
 #include <utility>
@@ -602,7 +603,13 @@ public:
     // (EPOLL_CTL_DEL + clear send state + clear the fd↔conn map) so no stale event
     // can fire on it while it's parked. Closes the fd if the pool is full. The
     // caller has verified both sides are keep-alive and the response framed cleanly.
-    bool return_idle_upstream(Connection& c, u16 upstream_id, u8 backend_idx) {
+    [[nodiscard]] bool return_idle_upstream(Connection& c,
+                                            u16 upstream_id,
+                                            u8 backend_idx,
+                                            RUT_CONSUME_PARAM UpstreamReusePermit&& permit) {
+        const i64 kProvenConnId = permit.consume();
+        if (kProvenConnId != range_int{c.id}.value())
+            RUT_TRAP("UpstreamReusePermit conn_id mismatch");
         if (c.upstream_fd < 0 || !upstream) return false;
         i32 fd = -1;
         if (!detach_upstream_for_pool(c, fd)) return false;
