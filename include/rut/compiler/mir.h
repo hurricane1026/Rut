@@ -871,6 +871,7 @@ struct MirModule {
           caches(other.caches),
           hashes(other.hashes),
           gauges(other.gauges),
+          sets(other.sets),
           structs(other.structs),
           variants(other.variants),
           functions(other.functions),
@@ -895,6 +896,7 @@ struct MirModule {
         caches = other.caches;
         hashes = other.hashes;
         gauges = other.gauges;
+        sets = other.sets;
         structs = other.structs;
         variants = other.variants;
         functions = other.functions;
@@ -911,6 +913,7 @@ struct MirModule {
           caches(other.caches),
           hashes(other.hashes),
           gauges(other.gauges),
+          sets(other.sets),
           structs(other.structs),
           variants(other.variants),
           functions(other.functions),
@@ -935,6 +938,7 @@ struct MirModule {
         caches = other.caches;
         hashes = other.hashes;
         gauges = other.gauges;
+        sets = other.sets;
         structs = other.structs;
         variants = other.variants;
         functions = other.functions;

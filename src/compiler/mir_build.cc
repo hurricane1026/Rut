@@ -2041,12 +2041,17 @@ struct BlockPlan {
         gi.capacity = module.gauges[i.index()].capacity;
         if (!mir->gauges.push(gi)) return frontend_error(FrontendError::TooManyItems, {});
     }
-    for (i64 i = 0; i < range_int{module.sets.len}.value(); i++) {
+    range_int<0, HirModule::kMaxSets + 1> set_count;
+    if (!set_count.try_set(module.sets.len)) return frontend_error(FrontendError::TooManyItems, {});
+    for (range_int<0, HirModule::kMaxSets + 1> i; i < set_count.value(); ++i) {
+        range_int<0, HirModule::kMaxSets> slot;
+        if (!slot.try_set(i.value())) break;
+        const auto& src = module.sets[slot.index()];
         MirSetInstance si{};
-        si.span = module.sets[i].span;
-        si.name = module.sets[i].name;
-        si.kind = module.sets[i].kind;
-        si.capacity = module.sets[i].capacity;
+        si.span = src.span;
+        si.name = src.name;
+        si.kind = src.kind;
+        si.capacity = src.capacity;
         if (!mir->sets.push(si)) return frontend_error(FrontendError::TooManyItems, {});
     }
     for (u32 i = 0; i < module.upstreams.len; i++) {

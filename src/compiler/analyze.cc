@@ -7645,15 +7645,22 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
             out.type = HirTypeKind::Bool;
             return out;
         }
-        i64 set_index = -1;
-        for (i64 si = 0; si < range_int{mod.sets.len}.value(); si++) {
-            if (mod.sets[si].name.eq(expr.lhs->name)) {
-                set_index = si;
-                break;
+        range_int<0, HirModule::kMaxSets + 1> set_count;
+        range_int<0, HirModule::kMaxSets> set_slot;
+        bool found_set = false;
+        if (set_count.try_set(mod.sets.len)) {
+            for (range_int<0, HirModule::kMaxSets + 1> si; si < set_count.value(); ++si) {
+                range_int<0, HirModule::kMaxSets> slot;
+                if (!slot.try_set(si.value())) break;
+                if (mod.sets[slot.index()].name.eq(expr.lhs->name)) {
+                    set_slot = slot;
+                    found_set = true;
+                    break;
+                }
             }
         }
-        if (set_index >= 0) {
-            const auto& decl = mod.sets[set_index];
+        if (found_set) {
+            const auto& decl = mod.sets[set_slot.index()];
             const bool is_contains = expr.name.eq({"contains", 8});
             const bool is_add = expr.name.eq({"add", 3});
             const bool is_remove = expr.name.eq({"remove", 6});
@@ -7681,10 +7688,7 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
                     lit_str("Set argument type does not match Set<IP | CIDR> method signature"));
             HirExpr out{};
             out.span = expr.span;
-            out.cache_index = range_int{set_index}
-                                  .max(range_constant<0>())
-                                  .min(range_constant<HirModule::kMaxSets>())
-                                  .to<decltype(out.cache_index)>();
+            out.cache_index = set_slot.to<decltype(out.cache_index)>();
             if (!route->exprs.push(elem.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
             out.lhs = &route->exprs.back();
@@ -16154,22 +16158,24 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                     return cap_expr;
                 }
             }
-            for (i64 si = 0; si < range_int{mod.sets.len}.value(); si++) {
-                if (!mod.sets[si].name.eq(expr.lhs->name)) continue;
-                if (!expr.name.eq({"count", 5}))
-                    return frontend_error(
-                        FrontendError::UnsupportedSyntax,
-                        expr.span,
-                        lit_str("Set<IP | CIDR> supports only the .count property"));
-                HirExpr count_expr{};
-                count_expr.kind = HirExprKind::SetCount;
-                count_expr.type = HirTypeKind::I64;
-                count_expr.span = expr.span;
-                count_expr.cache_index = range_int{si}
-                                             .max(range_constant<0>())
-                                             .min(range_constant<HirModule::kMaxSets>())
-                                             .to<decltype(count_expr.cache_index)>();
-                return count_expr;
+            range_int<0, HirModule::kMaxSets + 1> set_count;
+            if (set_count.try_set(mod.sets.len)) {
+                for (range_int<0, HirModule::kMaxSets + 1> si; si < set_count.value(); ++si) {
+                    range_int<0, HirModule::kMaxSets> slot;
+                    if (!slot.try_set(si.value())) break;
+                    if (!mod.sets[slot.index()].name.eq(expr.lhs->name)) continue;
+                    if (!expr.name.eq({"count", 5}))
+                        return frontend_error(
+                            FrontendError::UnsupportedSyntax,
+                            expr.span,
+                            lit_str("Set<IP | CIDR> supports only the .count property"));
+                    HirExpr count_expr{};
+                    count_expr.kind = HirExprKind::SetCount;
+                    count_expr.type = HirTypeKind::I64;
+                    count_expr.span = expr.span;
+                    count_expr.cache_index = slot.to<decltype(count_expr.cache_index)>();
+                    return count_expr;
+                }
             }
         }
         if (expr.name.eq({"value", 5}) || expr.name.eq({"overflow", 8})) {
@@ -30122,10 +30128,15 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                         FrontendError::UnsupportedSyntax, item.state.span, kCacheDupNameDetail);
             }
         }
-        for (i64 j = 0; j < range_int{mod.sets.len}.value(); j++) {
-            if (mod.sets[j].name.eq(item.state.name))
-                return frontend_error(
-                    FrontendError::UnsupportedSyntax, item.state.span, kCacheDupNameDetail);
+        range_int<0, HirModule::kMaxSets + 1> set_count;
+        if (set_count.try_set(mod.sets.len)) {
+            for (range_int<0, HirModule::kMaxSets + 1> j; j < set_count.value(); ++j) {
+                range_int<0, HirModule::kMaxSets> slot;
+                if (!slot.try_set(j.value())) break;
+                if (mod.sets[slot.index()].name.eq(item.state.name))
+                    return frontend_error(
+                        FrontendError::UnsupportedSyntax, item.state.span, kCacheDupNameDetail);
+            }
         }
         if (init->name.eq({"Cache", 5})) {
             // This slice supports exactly Cache<IP, i64>.
@@ -33913,13 +33924,19 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                                       kCacheNameCollisionDetail);
         }
     }
-    for (i64 si = 0; si < range_int{mod.sets.len}.value(); si++) {
-        const Str name = mod.sets[si].name;
-        const bool reserved = name.eq({"bitwise", 7}) || name.eq({"time", 4}) ||
-                              name.eq({"req", 3}) || name.eq({"resp", 4});
-        if (reserved || user_bound_ident_name(mod, nullptr, 0, nullptr, name))
-            return frontend_error(
-                FrontendError::UnsupportedSyntax, mod.sets[si].span, kCacheNameCollisionDetail);
+    range_int<0, HirModule::kMaxSets + 1> set_count;
+    if (set_count.try_set(mod.sets.len)) {
+        for (range_int<0, HirModule::kMaxSets + 1> si; si < set_count.value(); ++si) {
+            range_int<0, HirModule::kMaxSets> slot;
+            if (!slot.try_set(si.value())) break;
+            const auto& set_decl = mod.sets[slot.index()];
+            const Str name = set_decl.name;
+            const bool reserved = name.eq({"bitwise", 7}) || name.eq({"time", 4}) ||
+                                  name.eq({"req", 3}) || name.eq({"resp", 4});
+            if (reserved || user_bound_ident_name(mod, nullptr, 0, nullptr, name))
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax, set_decl.span, kCacheNameCollisionDetail);
+        }
     }
 
     u32 timer_count = 0;

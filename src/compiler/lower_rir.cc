@@ -6299,23 +6299,32 @@ template <typename Predicate>
     }
     out.module.gauge_instance_count = gauge_count.value();
 
-    if (range_int{mir.sets.len}.value() > range_constant<rir::Module::kMaxSetInstances>().value()) {
+    range_int<0, rir::Module::kMaxSetInstances + 1> set_count;
+    if (!set_count.try_set(mir.sets.len)) {
         return frontend_error(FrontendError::TooManyItems,
                               mir.sets.len > 0 ? mir.sets[0].span : Span{});
     }
-    for (i64 i = 0; i < range_int{mir.sets.len}.value(); i++) {
-        const Str src_name = mir.sets[i].name;
+    for (range_int<0, rir::Module::kMaxSetInstances + 1> i; i < set_count.value(); ++i) {
+        range_int<0, rir::Module::kMaxSetInstances> slot;
+        if (!slot.try_set(i.value())) break;
+        const auto& src_set = mir.sets[slot.index()];
+        const Str src_name = src_set.name;
         char* name_buf = nullptr;
         if (src_name.len.value() > 0) {
             name_buf = alloc_string_bytes(*out.module.arena, src_name);
-            if (!name_buf) return frontend_error(FrontendError::OutOfMemory, mir.sets[i].span);
-            for (i64 k = 0; k < src_name.len.value(); k++) name_buf[k] = src_name.ptr[k];
+            if (!name_buf) return frontend_error(FrontendError::OutOfMemory, src_set.span);
+            range_int<0, kI64ExclusiveEnd> name_len;
+            if (!name_len.try_set(src_name.len.value()))
+                return frontend_error(FrontendError::TooManyItems, src_set.span);
+            for (range_int<0, kI64ExclusiveEnd> k; k < name_len.value(); ++k)
+                name_buf[k.index()] = src_name.ptr[k.index()];
         }
-        out.module.set_instances[i].name = {name_buf, src_name.len.value()};
-        out.module.set_instances[i].kind = mir.sets[i].kind;
-        out.module.set_instances[i].capacity = mir.sets[i].capacity;
+        auto& dst = slot.at(out.module.set_instances);
+        dst.name = {name_buf, src_name.len.value()};
+        dst.kind = src_set.kind;
+        dst.capacity = src_set.capacity;
     }
-    out.module.set_instance_count = mir.sets.len;
+    out.module.set_instance_count = set_count.to<decltype(out.module.set_instance_count)>();
 
     VariantLoweringInfo variant_infos[MirModule::kMaxVariants]{};
     TupleLoweringInfo tuple_infos[64]{};
