@@ -5222,7 +5222,7 @@ add_test(NAME test_string_split COMMAND test_string_split)
 set_tests_properties(test_string_split PROPERTIES LABELS "unit")
 
 # Strict decimal parser has no LLVM or external-library dependencies.
-add_executable(test_parse_integer test_parse_integer.cc)
+add_executable(test_parse_integer test_parse_integer.cc ${PROJECT_SOURCE_DIR}/src/placement_new.cc)
 target_link_libraries(test_parse_integer PRIVATE rut_integer_parser)
 target_include_directories(test_parse_integer PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/testing)
 add_test(NAME test_parse_integer COMMAND test_parse_integer)
