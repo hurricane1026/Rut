@@ -25263,30 +25263,31 @@ TEST(parser_callback_gate, h1_every_parse_error_rejected_before_routing_or_upstr
         conn->fd = 55;
         REQUIRE_EQ(conn->recv_buf.write(reinterpret_cast<const u8*>(tc.ptr), tc_len), tc_len);
         on_header_received<SmallLoop>(&loop, *conn, make_ev(conn->id, IoEventType::Recv, tc_len));
-        CHECK_EQ(conn->resp_status, 400);
+        CHECK_EQ(conn->resp_status, 400u);
         CHECK_FALSE(conn->keep_alive);
-        CHECK_EQ(loop.backend.count_ops(MockOp::Connect), 0);
+        CHECK_EQ(loop.backend.count_ops(MockOp::Connect), 0u);
         loop.close_conn(*conn);
     }
 
     // Positive control: a valid HTTP/1.1 request mints an admission permit and
     // reaches the proxy route.
     static constexpr char kValid[] = "GET /ok HTTP/1.1\r\nHost: x\r\n\r\n";
+    constexpr i64 kValidLen = range_constant<sizeof(kValid) - 1>().value();
     HttpParser ok_parser;
     ParsedRequest ok_req{};
     auto ok_permit = Http1AdmissionLedger::try_admit(
-        reinterpret_cast<const u8*>(kValid), sizeof(kValid) - 1, &ok_parser, &ok_req);
+        reinterpret_cast<const u8*>(kValid), kValidLen, &ok_parser, &ok_req);
     if (!ok_permit) {
         REQUIRE(false);
         return;
     }
-    CHECK_EQ(admit_http1_request_for_dispatch(ok_permit.transfer()), sizeof(kValid) - 1);
+    CHECK_EQ(admit_http1_request_for_dispatch(ok_permit.transfer()), kValidLen);
 
     loop.backend.clear_ops();
     Connection* ok_conn = dispatch_unmatched_request(loop, direct_proxy, kValid);
     REQUIRE(ok_conn != nullptr);
-    CHECK(ok_conn->resp_status != 400);
-    CHECK_EQ(loop.backend.count_ops(MockOp::Connect), 1);
+    CHECK(ok_conn->resp_status != 400u);
+    CHECK_EQ(loop.backend.count_ops(MockOp::Connect), 1u);
     loop.close_conn(*ok_conn);
 }
 
