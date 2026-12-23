@@ -5,6 +5,7 @@
 #include "fixture_exact_input_mount_owner.h"
 #include "fixture_private_directory_lease.h"
 #include "fixture_privileged_listener.h"
+#include "safecpp/checked_arithmetic.h"
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -179,6 +180,27 @@ static void require_group_gone(pid_t pgid, const char* reason) {
 // Translation-unit-private evidence used only to prove that terminal cleanup
 // replay does not issue another external command.
 static std::int64_t exact_read_monotonic_ns();
+constexpr std::int64_t kNanosecondsPerMillisecond = 1000000;
+
+static bool command_deadline_after_ms(std::int64_t now, int milliseconds, std::int64_t* deadline) {
+    std::int64_t duration = 0;
+    return now > 0 && milliseconds > 0 &&
+           !safecpp::mul_overflow(milliseconds, kNanosecondsPerMillisecond, &duration) &&
+           !safecpp::add_overflow(now, duration, deadline);
+}
+
+static int remaining_command_ms(std::int64_t deadline, int maximum = 30000) {
+    const std::int64_t now = exact_read_monotonic_ns();
+    std::int64_t remaining = 0;
+    if (now <= 0 || deadline <= now || safecpp::sub_overflow(deadline, now, &remaining)) return 0;
+    std::int64_t milliseconds = remaining / kNanosecondsPerMillisecond;
+    if (remaining % kNanosecondsPerMillisecond != 0 && !safecpp::try_add_to(&milliseconds, 1))
+        return maximum;
+    int timeout = 0;
+    return safecpp::add_overflow(std::min<std::int64_t>(milliseconds, maximum), 0, &timeout)
+               ? maximum
+               : timeout;
+}
 static u64 command_invocation_count = 0;
 static u64 observation_command_invocation_count = 0;
 thread_local std::int64_t command_deadline_cap_ns = 0;
@@ -208,15 +230,12 @@ static bool run_command_impl(const std::vector<std::string>& arguments,
                              size_t output_limit) {
     ++command_invocation_count;
     const std::int64_t invocation_now = exact_read_monotonic_ns();
-    if (invocation_now <= 0 || timeout_ms <= 0 ||
-        invocation_now > std::numeric_limits<std::int64_t>::max() -
-                             static_cast<std::int64_t>(timeout_ms) * 1000000LL) {
+    std::int64_t relative_deadline_ns = 0;
+    if (!command_deadline_after_ms(invocation_now, timeout_ms, &relative_deadline_ns)) {
         result = {};
         result.timed_out = true;
         return false;
     }
-    const std::int64_t relative_deadline_ns =
-        invocation_now + static_cast<std::int64_t>(timeout_ms) * 1000000LL;
     const std::int64_t deadline_ns = command_deadline_cap_ns > 0
                                          ? std::min(relative_deadline_ns, command_deadline_cap_ns)
                                          : relative_deadline_ns;
@@ -225,13 +244,6 @@ static bool run_command_impl(const std::vector<std::string>& arguments,
         result.timed_out = true;
         return false;
     }
-    const auto remaining_timeout_ms = [&]() {
-        const std::int64_t now = exact_read_monotonic_ns();
-        if (now <= 0 || now >= deadline_ns) return 0;
-        const std::int64_t remaining_ns = deadline_ns - now;
-        const std::int64_t remaining_ms = (remaining_ns + 999999LL) / 1000000LL;
-        return static_cast<int>(std::min<std::int64_t>(remaining_ms, INT_MAX));
-    };
     result = {};
     if (arguments.empty()) return false;
     int pipe_fds[2] = {-1, -1};
@@ -299,7 +311,7 @@ static bool run_command_impl(const std::vector<std::string>& arguments,
     (void)fcntl(pipe_fds[0], F_SETFL, flags | O_NONBLOCK);
     result.started = true;
     if (inject_descendant) {
-        const int marker_timeout_ms = remaining_timeout_ms();
+        const int marker_timeout_ms = remaining_command_ms(deadline_ns, INT_MAX);
         if (marker_timeout_ms <= 0) {
             close(marker_fds[0]);
             if (!terminate_group_bounded(child))
@@ -439,7 +451,7 @@ static bool run_command_impl(const std::vector<std::string>& arguments,
             result.timed_out = true;
             break;
         }
-        const int poll_timeout_ms = remaining_timeout_ms();
+        const int poll_timeout_ms = remaining_command_ms(deadline_ns, INT_MAX);
         if (poll_timeout_ms <= 0) continue;
         pollfd descriptor{pipe_fds[0], POLLIN, 0};
         (void)poll(&descriptor, 1, std::min(poll_timeout_ms, 25));
@@ -610,9 +622,12 @@ constexpr std::uint32_t kExactReadFlagControlEof = 1u << 7;
 static std::int64_t exact_read_monotonic_ns() {
     timespec now{};
     if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return -1;
-    constexpr std::int64_t kBillion = 1000000000LL;
-    if (now.tv_sec > std::numeric_limits<std::int64_t>::max() / kBillion) return -1;
-    return static_cast<std::int64_t>(now.tv_sec) * kBillion + now.tv_nsec;
+    std::int64_t nanoseconds = 0;
+    if (now.tv_sec < 0 || now.tv_nsec < 0 || now.tv_nsec >= 1000000000L ||
+        safecpp::mul_overflow(now.tv_sec, 1000000000LL, &nanoseconds) ||
+        !safecpp::try_add_to(&nanoseconds, now.tv_nsec))
+        return -1;
+    return nanoseconds;
 }
 
 static bool make_cloexec_pipe(int descriptors[2]) {
@@ -1157,9 +1172,13 @@ static bool exact_read_send_receipt(int fd, const ExactReadSupervisorReceipt& re
         terminal_flags |= kExactReadFlagLeaderExitedBeforeCleanup;
 
     (void)kill(-worker, SIGTERM);
-    const std::int64_t grace_end =
-        std::min<std::int64_t>(start.final_deadline_ns, exact_read_monotonic_ns() + 50000000LL);
-    while (exact_read_monotonic_ns() < grace_end) (void)poll(nullptr, 0, 2);
+    std::int64_t grace_end = 0;
+    if (command_deadline_after_ms(exact_read_monotonic_ns(), 50, &grace_end)) {
+        grace_end = std::min(start.final_deadline_ns, grace_end);
+        for (auto now = exact_read_monotonic_ns(); now > 0 && now < grace_end;
+             now = exact_read_monotonic_ns())
+            poll(nullptr, 0, 2);
+    }
     (void)kill(-worker, SIGKILL);
 
     std::uint32_t reap_count = 0;
@@ -1223,10 +1242,14 @@ static bool run_exact_read_command_until_impl(const std::vector<std::string>& ar
     const std::int64_t now_ns = exact_read_monotonic_ns();
     if (arguments.empty() || stdout_limit == 0u || now_ns <= 0 || final_deadline_ns <= now_ns)
         return false;
-    const std::int64_t remaining_ms = (final_deadline_ns - now_ns) / 1000000LL;
-    const std::int64_t cleanup_reserve_ns =
-        std::min<std::int64_t>(200, std::max<std::int64_t>(50, remaining_ms / 2)) * 1000000LL;
-    const std::int64_t begin_cleanup_ns = final_deadline_ns - cleanup_reserve_ns;
+    std::int64_t remaining_ns = 0;
+    if (safecpp::sub_overflow(final_deadline_ns, now_ns, &remaining_ns)) return false;
+    const auto reserve_ms = std::clamp<std::int64_t>(remaining_ns / 2000000LL, 50, 200);
+    std::int64_t cleanup_reserve_ns = 0;
+    std::int64_t begin_cleanup_ns = 0;
+    if (safecpp::mul_overflow(reserve_ms, kNanosecondsPerMillisecond, &cleanup_reserve_ns) ||
+        safecpp::sub_overflow(final_deadline_ns, cleanup_reserve_ns, &begin_cleanup_ns))
+        return false;
     result.final_deadline_recorded = true;
 
     const long raw_open_max = sysconf(_SC_OPEN_MAX);
@@ -1555,17 +1578,12 @@ static bool run_exact_read_command(const std::vector<std::string>& arguments,
                                    int timeout_ms,
                                    ExactReadCommandResult& result,
                                    ExactReadRunnerFault fault = ExactReadRunnerFault::None) {
-    const std::int64_t now_ns = exact_read_monotonic_ns();
-    if (now_ns <= 0 || timeout_ms <= 0 ||
-        timeout_ms > (std::numeric_limits<std::int64_t>::max() - now_ns) / 1000000LL) {
+    std::int64_t deadline = 0;
+    if (!command_deadline_after_ms(exact_read_monotonic_ns(), timeout_ms, &deadline)) {
         result = {};
         return false;
     }
-    return run_exact_read_command_until(arguments,
-                                        stdout_limit,
-                                        now_ns + static_cast<std::int64_t>(timeout_ms) * 1000000LL,
-                                        result,
-                                        fault);
+    return run_exact_read_command_until(arguments, stdout_limit, deadline, result, fault);
 }
 static ExactInputReadOutcome classify_exact_read(const ExactReadCommandResult& result,
                                                  const std::string& expected) {
@@ -6682,14 +6700,6 @@ struct NginxSiblingLease {
     bool operation_failed = false;
 };
 
-static int remaining_command_ms(std::int64_t limit_ns) {
-    const std::int64_t now = exact_read_monotonic_ns();
-    if (now <= 0 || now >= limit_ns) return 0;
-    const std::int64_t remaining = limit_ns - now;
-    const std::int64_t rounded = (remaining + 999999LL) / 1000000LL;
-    return static_cast<int>(std::min<std::int64_t>(rounded, 30000LL));
-}
-
 static bool run_command_before(const std::vector<std::string>& argv,
                                std::int64_t limit_ns,
                                CommandResult& result,
@@ -10838,10 +10848,10 @@ bool ExactInputMountRecoveryController::observe_input_write_refusal(
     current.attempted = true;
     current.expected_target_stderr =
         "dd: failed to open '/etc/nginx/nginx.conf': Read-only file system\n";
-    const std::int64_t now_ns = exact_read_monotonic_ns();
-    if (now_ns > 0 && now_ns <= std::numeric_limits<std::int64_t>::max() - 30000000000LL) {
+    std::int64_t deadline = 0;
+    if (command_deadline_after_ms(exact_read_monotonic_ns(), 30000, &deadline)) {
         current.caller_deadline_recorded = true;
-        current.final_deadline_nanoseconds = now_ns + 30000000000LL;
+        current.final_deadline_nanoseconds = deadline;
     }
     const auto freeze_failure = [&](ExactInputWriteRefusalOutcome outcome,
                                     const std::string& message,
