@@ -2511,9 +2511,16 @@ struct GaugeRegistrySnapshot {
     u64 births[rut::GaugeRegistry::kMaxInstances];
 
     [[nodiscard]] i64 resolve(u64 identity, i64 hint) const {
-        if (hint >= 0 && hint < count && identities[hint] == identity) return hint;
-        for (i64 i = 0; i < count; ++i) {
-            if (identities[i] == identity) return i;
+        if (hint >= 0 && hint < count && hint < rut::GaugeRegistry::kMaxInstances) {
+            range_int<0, rut::GaugeRegistry::kMaxInstances> slot;
+            if (slot.try_set(hint) && slot.at(identities) == identity) return slot.value();
+        }
+        for (range_int<0, rut::GaugeRegistry::kMaxInstances + 1> i;
+             i.value() < count && i.value() < rut::GaugeRegistry::kMaxInstances;
+             ++i) {
+            range_int<0, rut::GaugeRegistry::kMaxInstances> slot;
+            if (!slot.try_set(i.value())) break;
+            if (slot.at(identities) == identity) return slot.value();
         }
         return count;
     }
@@ -2521,21 +2528,29 @@ struct GaugeRegistrySnapshot {
 
 [[nodiscard]] bool read_gauge_registry(GaugeRegistrySnapshot& snapshot) {
     auto& reg = rut::gauge_registry();
-    for (i64 tries = 0; tries <= 8; ++tries) {
+    for (;;) {
         const u64 generation = reg.generation.load(std::memory_order_acquire);
         if (generation == 0) return false;
-        if ((generation & 1u) != 0) continue;
+        if ((generation & 1u) != 0) {
+            hash_registry_pause();
+            continue;
+        }
         snapshot.generation = generation;
         snapshot.count = reg.count.load(std::memory_order_relaxed);
-        for (i64 i = 0; i < rut::GaugeRegistry::kMaxInstances; ++i) {
-            snapshot.capacities[i] = reg.capacities[i].load(std::memory_order_relaxed);
-            snapshot.identities[i] = reg.identities[i].load(std::memory_order_relaxed);
-            snapshot.births[i] = reg.birth_generations[i].load(std::memory_order_relaxed);
+        for (range_int<0, rut::GaugeRegistry::kMaxInstances + 1> i;
+             i.value() < rut::GaugeRegistry::kMaxInstances;
+             ++i) {
+            range_int<0, rut::GaugeRegistry::kMaxInstances> slot;
+            if (!slot.try_set(i.value())) break;
+            slot.at(snapshot.capacities) = slot.at(reg.capacities).load(std::memory_order_relaxed);
+            slot.at(snapshot.identities) = slot.at(reg.identities).load(std::memory_order_relaxed);
+            slot.at(snapshot.births) =
+                slot.at(reg.birth_generations).load(std::memory_order_relaxed);
         }
         std::atomic_thread_fence(std::memory_order_acq_rel);
         if (reg.generation.load(std::memory_order_acquire) == generation) return true;
+        hash_registry_pause();
     }
-    return false;
 }
 
 [[nodiscard]] rut::GaugeTable* gauge_table_for(i64 instance,

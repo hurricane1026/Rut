@@ -11183,7 +11183,10 @@ void h2_proxy_teardown_upstream(Loop* loop, Connection& conn) {
 template <typename Loop>
 void h2_proxy_flush(Loop* loop, Connection& conn, const u8* src, u32 resp_len) {
     Http2Conn* h2 = resolve_h2(loop, conn);
-    if (h2) h2_clear_async(*h2);
+    if (h2) {
+        if (h2->async_stream != 0) conn.release_gauge_leases_for_stream(h2->async_stream);
+        h2_clear_async(*h2);
+    }
     h2_async_epoch_leave(loop, conn);  // proxy episode done — release the config epoch
     if (resp_len == 0) {
         loop->close_conn(conn);
@@ -11444,6 +11447,7 @@ void h2_proxy_finish(Loop* loop,
         }
         h2_commit_owned_hpack(d);
         h2_proxy_teardown_upstream(loop, conn);
+        if (h2->async_stream != 0) conn.release_gauge_leases_for_stream(h2->async_stream);
         h2_clear_async(*h2);
         loop->timer.refresh(&conn, loop->keepalive_timeout);
         conn.send_progress = 0;

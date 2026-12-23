@@ -1939,8 +1939,9 @@ already-started upstream response remains fail-closed.
 > **Revised 2026-07 (decisions in docs/state-types.md):** the taxonomy is
 > restructured around "algorithms in Rut, primitives in the runtime".
 > `Counter<K>` is deleted — token bucket / fixed window are `.rut`
-> library code over `Cache` (see `examples/ratelimit.rut`). Gauge-style
-> in-flight counting will get an exact Array-style table, not lossy slots.
+> library code over `Cache` (see `examples/ratelimit.rut`). `Gauge` provides
+> an exact Array-style per-shard table for in-flight counting rather than lossy
+> slots.
 
 All persistent state is declared as top-level typed containers with compile-time
 capacity bounds. Inspired by eBPF maps: typed, bounded, per-shard by default.
@@ -2000,6 +2001,26 @@ reload binds to a distinct identity rather than reusing an incompatible table.
 (The former `Hash<string, Session>` example remains retired: per-shard KV gives
 wrong answers for cross-connection sessions; that use case needs
 `consistent:`/`backend:` machinery.)
+
+**Gauge** — exact indexed per-shard in-flight concurrency counter (implemented;
+eBPF `BPF_MAP_TYPE_ARRAY` model, zero hashing, zero eviction).
+
+```swift
+let inflight = Gauge(capacity: 64)       // fixed capacity: 1..65536 slots
+
+inflight.acquire(slot, limit)  // bool — increments slot iff 0 <= slot < capacity
+                               //        and slots[slot] < limit; binds a lease
+                               //        to the owning request/connection/stream
+inflight.get(slot)             // i64? — current in-flight count (nil if out of range)
+inflight.capacity              // i64  — declared slot count
+```
+
+Each successful `acquire(slot, limit)` binds a value-only lease token (up to
+8 concurrent leases per connection) to the owning request/connection (HTTP/1)
+or stream (HTTP/2). Completion, early return, timeout, HTTP/2 stream
+completion/reset, or client disconnect releases the lease exactly once without
+`defer`. Out-of-range slots, non-positive limits, or reaching the per-connection
+lease cap fail visibly by returning `false`.
 
 **LRU<K, V>** — key-value with LRU eviction when full.
 
@@ -6692,7 +6713,7 @@ For the audited 140-item mapping against actual compiler/codegen/runtime evidenc
 | Async outbound HTTP / `fire` / dynamic `tcp` | Sequential `httpCall` (`#1395`) and bounded two-arm `wait any` races (`#1396`) exist in codegen/runtime; general multi-handle `submit`/fanout, non-blocking `fire`, and arbitrary runtime-address `tcp`/`udp` remain pending (`S2.1`–`S2.2`) |
 | Remaining scalar / crypto primitives | `aesGcm`, RSA-OAEP, and JWE remain pending (`S2.4`); `IpInCidr`, handler-local `var`, bounded loops, `time.nowUnix()`, `randomBytes(n)`, RS256 issuance, and configurable JSON/AST limits are merged |
 | Redirect boundary | H1 cleartext redirects can derive `authority: .requestHost`, `port: .actualListener` and preserve `query: .preserveRaw`; arbitrary expression targets, HTTPS upgrade policy and H2 redirect coverage remain pending (`S2.3`) |
-| Exact state & distributed limits | Lossy `Cache<IP, i64>`, strict non-evicting per-shard `Hash<IP | i64 | str, i64>`, and fixed `@rateLimit` are implemented; bounded Redis client/session/replay profiles exist, while `LRU`, `Set<CIDR>`, `Gauge`, and gateway-cache integration remain pending (`S3.1`) |
+| Exact state & distributed limits | Lossy `Cache<IP, i64>`, strict non-evicting per-shard `Hash<IP | i64 | str, i64>`, exact per-shard `Gauge(capacity:)` with auto-released leases, and fixed `@rateLimit` are implemented; bounded Redis client/session/replay profiles exist, while `LRU`, `Set<CIDR>`, and gateway-cache integration remain pending (`S3.1`) |
 | Upstream H1 TLS & full mTLS/SNI | Basic HTTP/1 upstream TLS and Host scopes are implemented; SNI multi-cert, SAN/Issuer mapping, connection-reuse gaps, and programmable `forward(backend: idx)` remain pending (`S3.2`) |
 | Enterprise auth & protocols | Bounded Forward Auth/OPA/OAuth/OIDC/LDAPS/Casbin/Wolf/CAS/JWT-session/replay profiles exist; dynamic OIDC discovery, LDAP search/directory profiles, SAML, JWE, Protobuf/GraphQL, AI/MCP, L4 TCP/UDP, and Admin/Control Plane remain pending (`S2.4`–`S4.2`) |
 

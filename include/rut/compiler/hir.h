@@ -722,7 +722,8 @@ struct HirExpr {
     // across short-circuit/conditional branches.
     if (value.kind == HirExprKind::CacheGet || value.kind == HirExprKind::HashGet ||
         value.kind == HirExprKind::HashSet || value.kind == HirExprKind::HashDelete ||
-        value.kind == HirExprKind::HashCount || value.kind == HirExprKind::GaugeGet)
+        value.kind == HirExprKind::HashCount || value.kind == HirExprKind::GaugeGet ||
+        value.kind == HirExprKind::GaugeAcquire || value.kind == HirExprKind::GaugeCapacity)
         return true;
     if (value.kind == HirExprKind::BoundValue) return false;
     if (value.lhs && hir_requires_ordered_evaluation(*value.lhs, depth + 1)) return true;

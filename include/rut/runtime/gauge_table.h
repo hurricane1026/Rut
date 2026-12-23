@@ -23,6 +23,7 @@ struct GaugeLeaseToken {
     u64 identity = 0;
     u64 birth_generation = 0;
     i64 slot = 0;
+    i64 stream_id = 0;
 };
 
 using GaugeLeaseReleaseFn = void (*)(i64 instance, u64 identity, u64 birth_generation, i64 slot);
@@ -154,13 +155,16 @@ inline void gauge_registry_publish_locked(GaugeRegistry& reg,
     const u64 prev_gen = reg.generation.fetch_add(1, std::memory_order_acq_rel);
     const u64 next_gen = (ModularBits<u64>{prev_gen} + ModularBits<u64>{2}).bits();
     const i64 old_count = reg.count.load(std::memory_order_relaxed);
-    for (i64 i = 0; i < count; i++) {
-        const bool same = i < old_count &&
-                          reg.identities[i].load(std::memory_order_relaxed) == identities[i] &&
-                          reg.capacities[i].load(std::memory_order_relaxed) == capacities[i];
-        if (!same) reg.birth_generations[i].store(next_gen, std::memory_order_relaxed);
-        reg.capacities[i].store(capacities[i], std::memory_order_relaxed);
-        reg.identities[i].store(identities[i], std::memory_order_relaxed);
+    for (range_int<0, GaugeRegistry::kMaxInstances + 1> i; i.value() < count; ++i) {
+        range_int<0, GaugeRegistry::kMaxInstances> slot;
+        if (!slot.try_set(i.value())) break;
+        const bool same =
+            slot.value() < old_count &&
+            slot.at(reg.identities).load(std::memory_order_relaxed) == identities[slot.index()] &&
+            slot.at(reg.capacities).load(std::memory_order_relaxed) == capacities[slot.index()];
+        if (!same) slot.at(reg.birth_generations).store(next_gen, std::memory_order_relaxed);
+        slot.at(reg.capacities).store(capacities[slot.index()], std::memory_order_relaxed);
+        slot.at(reg.identities).store(identities[slot.index()], std::memory_order_relaxed);
     }
     reg.count.store(count, std::memory_order_relaxed);
     reg.owner.store(reinterpret_cast<uintptr_t>(owner), std::memory_order_relaxed);

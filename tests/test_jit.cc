@@ -5586,6 +5586,72 @@ route GET "/val" {
     rir.destroy();
 }
 
+TEST(jit, frontend_gauge_tuple_binding_evaluates_once) {
+    const auto src = R"rut(
+let g = Gauge(capacity: 4)
+
+route GET "/tuple" {
+    let saved = (g.acquire(0, 1), true)
+    guard saved.0 else { return 503 }
+    guard saved.0 else { return 502 }
+    let snap = (g.get(0).or(0), g.capacity)
+    guard snap.0 == 1 else { return 501 }
+    guard snap.1 == 4 else { return 504 }
+    return 200
+}
+
+route GET "/check" {
+    guard let n = g.get(0) else { return 500 }
+    if n == 1 { return 201 } else { if n == 0 { return 200 } else { return 202 } }
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+
+    auto tuple_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+    auto check_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_1"));
+    REQUIRE(tuple_fn != nullptr);
+    REQUIRE(check_fn != nullptr);
+
+    const i64 caps[1] = {4};
+    const u64 idents[1] = {gauge_instance_identity("g", 1)};
+    const int owner = 1;
+    gauge_registry_publish(caps, idents, 1, &owner);
+
+    Connection c1;
+    c1.reset();
+    Connection c2;
+    c2.reset();
+
+    // If g.acquire(0, 1) were duplicated when saved.0 is read twice, the
+    // second evaluation would fail against limit 1 and return 503.
+    CHECK_EQ(HandlerResult::unpack(tuple_fn(&c1, nullptr, nullptr, 0, nullptr)).status_code, 200);
+    CHECK_EQ(c1.gauge_lease_count, 1);
+    CHECK_EQ(HandlerResult::unpack(check_fn(&c2, nullptr, nullptr, 0, nullptr)).status_code, 201);
+    CHECK_EQ(HandlerResult::unpack(tuple_fn(&c2, nullptr, nullptr, 0, nullptr)).status_code, 503);
+    CHECK_EQ(c2.gauge_lease_count, 0);
+
+    c1.reset();
+    CHECK_EQ(HandlerResult::unpack(check_fn(&c2, nullptr, nullptr, 0, nullptr)).status_code, 200);
+
+    CHECK(gauge_registry_unpublish_if_owner(&owner));
+    engine.shutdown();
+    rir.destroy();
+}
+
 TEST(jit, frontend_cache_counter_pattern_executes) {
     // The first real algorithm-in-Rut: a per-IP request counter. Three
     // invocations of the same handler → 200, 200, 429; a different IP

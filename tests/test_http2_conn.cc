@@ -6827,3 +6827,201 @@ TEST(parser_callback_gate, h2_every_invalid_header_block_rejected_before_routing
         admit_http2_request_for_dispatch(ok_permit.transfer());
     }
 }
+
+namespace {
+GaugeTable* g_h2_gauge_test_table = nullptr;
+void h2_test_release_gauge_hook(i64, u64, u64, i64 slot) {
+    if (g_h2_gauge_test_table != nullptr) g_h2_gauge_test_table->release(slot);
+}
+
+using NativeRequestLength = u32;  // RUT_32BIT: ABI jit::HandlerFn request-length parameter.
+u64 h2_gauge_acquire_status_handler(
+    void* conn_ptr, jit::HandlerCtx*, const u8*, NativeRequestLength, void*) {
+    auto* conn = static_cast<Connection*>(conn_ptr);
+    if (!g_h2_gauge_test_table || !g_h2_gauge_test_table->try_acquire(0, 1))
+        return jit::HandlerResult::make_status(503).pack();
+    if (!conn->record_gauge_lease(GaugeLeaseToken{0, 42, 1, 0})) {
+        g_h2_gauge_test_table->release(0);
+        return jit::HandlerResult::make_status(500).pack();
+    }
+    return jit::HandlerResult::make_status(200).pack();
+}
+
+u64 h2_gauge_acquire_wait_handler(
+    void* conn_ptr, jit::HandlerCtx*, const u8*, NativeRequestLength, void*) {
+    auto* conn = static_cast<Connection*>(conn_ptr);
+    if (!g_h2_gauge_test_table || !g_h2_gauge_test_table->try_acquire(0, 1))
+        return jit::HandlerResult::make_status(503).pack();
+    if (!conn->record_gauge_lease(GaugeLeaseToken{0, 42, 1, 0})) {
+        g_h2_gauge_test_table->release(0);
+        return jit::HandlerResult::make_status(500).pack();
+    }
+    return jit::HandlerResult::make_yield_payload(1, jit::YieldKind::Timer, 50).pack();
+}
+}  // namespace
+
+TEST(h2_serving, gauge_leases_release_on_stream_completion_and_reset) {
+    GaugeTable table{};
+    REQUIRE(table.init(2));
+    const GaugeLeaseReleaseFn prev_hook =
+        gauge_lease_release_hook().load(std::memory_order_acquire);
+    g_h2_gauge_test_table = &table;
+    register_gauge_lease_release_hook(&h2_test_release_gauge_hook);
+    struct HookRestore {
+        GaugeLeaseReleaseFn prev;
+        GaugeTable* tbl;
+        ~HookRestore() {
+            register_gauge_lease_release_hook(prev);
+            g_h2_gauge_test_table = nullptr;
+            tbl->destroy();
+        }
+    } restore{prev_hook, &table};
+
+    auto count_slot = [&](i64 slot) {
+        i64 v = -1;
+        CHECK(table.get(slot, &v));
+        return v;
+    };
+
+    const u8 synth[] = "GET /g HTTP/1.1\r\nhost: localhost\r\n\r\n";
+
+    // 1. Immediate ReturnStatus releases the lease on stream completion while
+    //    the H2 connection remains open and idle.
+    {
+        Http2Conn h2;
+        h2.init();
+        Connection conn;
+        conn.reset();
+        FakeH2Loop loop;
+        loop.bind_h2(conn, &h2);
+        u8 response[256]{};
+        H2Dispatch<FakeH2Loop> d{&loop, &conn, response, sizeof(response), 0, false};
+        RouteEntry route{};
+        route.fn = &h2_gauge_acquire_status_handler;
+        h2_invoke_emit(d, 1, &route, nullptr, 0, nullptr, synth, sizeof(synth) - 1, false, true);
+        CHECK_EQ(conn.gauge_lease_count, 0);
+        CHECK_EQ(count_slot(0), 0);
+        CHECK(d.resp_len != 0);
+    }
+
+    // 2. TimerYield retains the stream-tagged lease; mutation reset and reset
+    //    of an unrelated stream leave it intact; RST_STREAM for the owning
+    //    stream releases it immediately.
+    {
+        Http2Conn h2;
+        h2.init();
+        Connection conn;
+        conn.reset();
+        FakeH2Loop loop;
+        loop.bind_h2(conn, &h2);
+        u8 response[256]{};
+        H2Dispatch<FakeH2Loop> d{&loop, &conn, response, sizeof(response), 0, false};
+        RouteEntry route{};
+        route.fn = &h2_gauge_acquire_wait_handler;
+        h2_invoke_emit(d, 1, &route, nullptr, 0, nullptr, synth, sizeof(synth) - 1, false, true);
+        CHECK_EQ(h2.async_stream, 1u);
+        CHECK_EQ(conn.gauge_lease_count, 1);
+        CHECK_EQ(conn.gauge_leases[0].stream_id, 1);
+        CHECK_EQ(count_slot(0), 1);
+
+        // An untagged (stream 0) lease is released by h2_reset_request_mutations
+        // without touching stream 1's active lease.
+        REQUIRE(table.try_acquire(1, 1));
+        REQUIRE(conn.record_gauge_lease(GaugeLeaseToken{0, 42, 1, 1, 0}));
+        h2_reset_request_mutations(conn);
+        CHECK_EQ(conn.gauge_lease_count, 1);
+        CHECK_EQ(count_slot(1), 0);
+        CHECK_EQ(count_slot(0), 1);
+
+        // RST_STREAM for an unrelated stream must not release stream 1's lease.
+        h2_on_reset_dispatch_cb<FakeH2Loop>(&d, h2, 3, Http2Error::Cancel);
+        CHECK_EQ(conn.gauge_lease_count, 1);
+        CHECK_EQ(count_slot(0), 1);
+
+        // RST_STREAM for owning stream 1 releases its lease immediately.
+        h2_on_reset_dispatch_cb<FakeH2Loop>(&d, h2, 1, Http2Error::Cancel);
+        CHECK_EQ(h2.async_stream, 0u);
+        CHECK_EQ(conn.gauge_lease_count, 0);
+        CHECK_EQ(count_slot(0), 0);
+    }
+
+    // 3. Parked local gRPC outcome retains the lease until END_STREAM (both
+    //    valid completion and content-length mismatch release it).
+    for (i64 actual : {3, 1}) {
+        Http2Conn h2;
+        h2.init();
+        Connection conn;
+        conn.reset();
+        FakeH2Loop loop;
+        loop.bind_h2(conn, &h2);
+        u8 response[512]{};
+        H2Dispatch<FakeH2Loop> d{&loop, &conn, response, sizeof(response), 0, false};
+        RouteEntry route{};
+        route.fn = &h2_gauge_acquire_status_handler;
+        ParsedRequest req{};
+        req.method = HttpMethod::POST;
+        req.has_content_length = true;
+        req.content_length = 3;
+        req.headers[0] = {{"content-type", 12}, {"application/grpc", 16}, {}};
+        req.header_count = 1;
+        const u8 grpc_synth[] = "POST /svc HTTP/1.1\r\n\r\n";
+        h2_invoke_emit(d,
+                       5,
+                       &route,
+                       nullptr,
+                       0,
+                       nullptr,
+                       grpc_synth,
+                       sizeof(grpc_synth) - 1,
+                       true,
+                       true,
+                       false,
+                       &req);
+        CHECK(h2.pending_local_outcome);
+        CHECK_EQ(conn.gauge_lease_count, 1);
+        CHECK_EQ(count_slot(0), 1);
+        u8 body[4]{};
+        h2_on_data_cb<FakeH2Loop>(&d, h2, 5, body, actual, true);
+        CHECK_EQ(conn.gauge_lease_count, 0);
+        CHECK_EQ(count_slot(0), 0);
+    }
+
+    // 4. on_h2_sent final DATA completion releases only the finished outbound
+    //    stream's lease.
+    {
+        Http2Conn h2;
+        h2.init();
+        h2.nstreams = 1;
+        h2.streams[0] = {};
+        h2.streams[0].id = 1;
+        h2.streams[0].state = Http2StreamState::HalfClosedRemote;
+        h2.streams[0].send_window =
+            range_constant<kDefaultInitialWindowSize>().to<decltype(h2.streams[0].send_window)>();
+        h2.streams[0].recv_window =
+            range_constant<kDefaultInitialWindowSize>().to<decltype(h2.streams[0].recv_window)>();
+        h2.streams[0].got_headers = true;
+        Connection conn;
+        conn.reset();
+        FakeH2Loop loop;
+        loop.bind_h2(conn, &h2);
+        u8 send_storage[64]{};
+        conn.send_buf.bind(send_storage, sizeof(send_storage));
+        conn.send_buf.commit(1);
+        conn.send_progress = 0;
+        h2.outbound_stream = 1;
+        h2.outbound_final_staged = true;
+        REQUIRE(table.try_acquire(0, 1));
+        REQUIRE(table.try_acquire(1, 1));
+        REQUIRE(conn.record_gauge_lease(GaugeLeaseToken{0, 42, 1, 0, 1}));
+        REQUIRE(conn.record_gauge_lease(GaugeLeaseToken{0, 42, 1, 1, 3}));
+        on_h2_sent<FakeH2Loop>(&loop, conn, IoEvent{conn.id, 1, 0, 0, IoEventType::Send, 0});
+        CHECK_EQ(h2.outbound_stream, 0u);
+        CHECK_EQ(conn.gauge_lease_count, 1);
+        CHECK_EQ(conn.gauge_leases[0].stream_id, 3);
+        CHECK_EQ(count_slot(0), 0);
+        CHECK_EQ(count_slot(1), 1);
+        conn.release_gauge_leases_for_stream(3);
+        CHECK_EQ(conn.gauge_lease_count, 0);
+        CHECK_EQ(count_slot(1), 0);
+    }
+}

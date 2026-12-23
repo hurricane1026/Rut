@@ -2430,6 +2430,60 @@ struct RUT_POOLED_OBJECT ConnectionBase {
         return true;
     }
 
+    void tag_gauge_leases_since(i64 start_count, i64 stream_id) {
+        if (stream_id == 0) return;
+        const i64 n = gauge_lease_count;
+        if (start_count < 0) start_count = 0;
+        for (range_int<0, kMaxGaugeLeases + 1> i; i.value() < n && i.value() < kMaxGaugeLeases;
+             ++i) {
+            if (i.value() < start_count) continue;
+            range_int<0, kMaxGaugeLeases> slot;
+            if (!slot.try_set(i.value())) break;
+            slot.at(gauge_leases).stream_id = stream_id;
+        }
+    }
+
+    void release_gauge_leases_for_stream(i64 stream_id) {
+        const i64 n = gauge_lease_count;
+        GaugeLeaseToken to_release[kMaxGaugeLeases]{};
+        range_int<0, kMaxGaugeLeases + 1> release_count;
+        range_int<0, kMaxGaugeLeases + 1> keep_count;
+        for (range_int<0, kMaxGaugeLeases + 1> i; i.value() < n && i.value() < kMaxGaugeLeases;
+             ++i) {
+            range_int<0, kMaxGaugeLeases> src;
+            if (!src.try_set(i.value())) break;
+            const GaugeLeaseToken token = src.at(gauge_leases);
+            if (token.stream_id == stream_id) {
+                range_int<0, kMaxGaugeLeases> dst;
+                if (dst.try_set(release_count.value())) {
+                    dst.at(to_release) = token;
+                    release_count = dst + range_constant<1>();
+                }
+            } else {
+                range_int<0, kMaxGaugeLeases> dst;
+                if (dst.try_set(keep_count.value())) {
+                    dst.at(gauge_leases) = token;
+                    keep_count = dst + range_constant<1>();
+                }
+            }
+        }
+        gauge_lease_count = keep_count.value();
+        for (range_int<0, kMaxGaugeLeases + 1> i; i.value() < n && i.value() < kMaxGaugeLeases;
+             ++i) {
+            if (i.value() < keep_count.value()) continue;
+            range_int<0, kMaxGaugeLeases> slot;
+            if (!slot.try_set(i.value())) break;
+            slot.at(gauge_leases) = {};
+        }
+        for (range_int<0, kMaxGaugeLeases + 1> i;
+             i.value() < release_count.value() && i.value() < kMaxGaugeLeases;
+             ++i) {
+            range_int<0, kMaxGaugeLeases> slot;
+            if (!slot.try_set(i.value())) break;
+            release_gauge_lease_token(slot.at(to_release));
+        }
+    }
+
     void release_gauge_leases() {
         const i64 n = gauge_lease_count;
         gauge_lease_count = 0;
