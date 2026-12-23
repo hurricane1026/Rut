@@ -3792,6 +3792,75 @@ inline bool http1_raw_header_has_leading_line_break_prefix(const u8* data, u32 h
     return byte == '\r' || byte == '\n';
 }
 
+// Reject malformed requests carrying bare CR/LF line breaks, embedded NULs, or
+// conflicting/malformed Content-Length fields before any legacy fallback can
+// route or forward raw bytes upstream (RFC 9112 §2.2 / §6.3).
+[[nodiscard]] inline bool http1_raw_header_has_unsafe_framing(const u8* data, i64 header_end) {
+    Http1BufferExtent end;
+    if (data == nullptr || !end.try_set(header_end) || end.value() < 4) return false;
+
+    constexpr auto one = range_constant<1>();
+    for (Http1BufferExtent idx; idx < end.value(); idx = (idx + one).min(end)) {
+        const u8 b = detail::raw_header_byte(data, idx);
+        if (b == 0) return true;
+        if (b == '\r') {
+            const auto next = (idx + one).min(end);
+            if (next == end.value() || detail::raw_header_byte(data, next) != '\n') return true;
+        } else if (b == '\n') {
+            if (idx == 0) return true;
+            const auto prev = (idx - one).max(range_constant<0>());
+            if (detail::raw_header_byte(data, prev) != '\r') return true;
+        }
+    }
+
+    // Check every Content-Length header line for invalid syntax or conflicting values.
+    bool saw_cl = false;
+    i64 cl_val = 0;
+    Http1BufferExtent pos;
+    bool request_line = true;
+    while (pos < end.value()) {
+        const auto start = pos;
+        pos = detail::scan_header_prefix(
+            data, start, end, [](u8 byte) { return byte != '\r' && byte != '\n'; });
+        if (pos == end.value()) break;
+
+        if (!request_line) {
+            const auto name = detail::scan_header_prefix(data, start, pos, detail::header_ows);
+            const auto colon = detail::find_header_byte(data, name, pos, ':');
+            if (colon < pos.value() && detail::trim_header_end(data, name, colon) - name == 14 &&
+                http_header_name_eq_ci(
+                    reinterpret_cast<const char*>(
+                        data + name.min(range_constant<UINT32_MAX - 1>()).index()),
+                    14,
+                    "content-length",
+                    14)) {
+                const auto val_start = detail::scan_header_prefix(
+                    data, (colon + one).min(pos), pos, detail::header_ows);
+                const auto val_end = detail::trim_header_end(data, val_start, pos);
+                const auto val_len = (val_end - val_start).max(range_constant<0>());
+                i64 parsed = 0;
+                if (val_len == 0) return true;
+                const u8 first = detail::raw_header_byte(data, val_start);
+                if (first < '0' || first > '9' ||
+                    !parse_integer<true>(
+                        {reinterpret_cast<const char*>(
+                             data + val_start.min(range_constant<UINT32_MAX - 1>()).index()),
+                         val_len.value()},
+                        &parsed))
+                    return true;
+                if (saw_cl && cl_val != parsed) return true;
+                saw_cl = true;
+                cl_val = parsed;
+            }
+        }
+        request_line = false;
+        pos = (pos + one).min(end);
+        if (pos < end.value() && detail::raw_header_byte(data, pos) == '\n')
+            pos = (pos + one).min(end);
+    }
+    return false;
+}
+
 inline bool http1_raw_header_has_transfer_encoding(const u8* data, u32 header_end) {
     if (data == nullptr || header_end < 4u) return false;
 
@@ -3919,7 +3988,9 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
         pre_status == ParseStatus::Error
             ? http1_raw_header_has_leading_line_break_prefix(conn.recv_buf.data(),
                                                              raw_header_end) ||
-                  http1_raw_header_has_transfer_encoding(conn.recv_buf.data(), raw_header_end)
+                  http1_raw_header_has_transfer_encoding(conn.recv_buf.data(), raw_header_end) ||
+                  http1_raw_header_has_unsafe_framing(conn.recv_buf.data(),
+                                                      range_int{raw_header_end}.value())
             : raw_header_complete && pre_req.transfer_encoding != RequestTransferEncoding::None &&
                   pre_req.transfer_encoding != RequestTransferEncoding::Unparsed &&
                   (pre_req.transfer_encoding == RequestTransferEncoding::Unsupported ||

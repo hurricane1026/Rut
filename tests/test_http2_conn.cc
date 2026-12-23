@@ -5903,6 +5903,53 @@ TEST(h2_parser_security, dos_floods_and_rfc9113_idle_stream_compliance) {
         REQUIRE(h2_sec_find_goaway_error(out, out_len, &goaway_err));
         CHECK_EQ(goaway_err, tc.expected);
     }
+
+    // 6. PRIORITY flood (CVE-2019-9513) and unknown extension frame flood:
+    // bounded by kMaxNonProductiveFrames, reset by productive HEADERS.
+    for (const bool test_priority : {true, false}) {
+        Http2Conn c;
+        Capture cap;
+        setup(c, cap);
+        u8 init_wire[64];
+        const i64 init_len = with_preface(init_wire, nullptr, 0);
+        u8 out[512];
+        i64 out_len = 0;
+        REQUIRE_FALSE(c.process(init_wire, init_len, out, sizeof(out), &out_len, &cap).close);
+
+        const u8 prio_payload[5] = {0, 0, 0, 0, 16};
+        u8 frame[32];
+        const i64 flen = test_priority
+                             ? put_frame(frame, Http2FrameType::Priority, 0, 1, prio_payload, 5)
+                             : put_frame(frame, Http2FrameType{0xff}, 0, 0, nullptr, 0);
+
+        for (i64 i = 0; i < Http2Conn::kMaxNonProductiveFrames; i++) {
+            out_len = 0;
+            CHECK_FALSE(c.process(frame, flen, out, sizeof(out), &out_len, &cap).close);
+        }
+        // Productive HEADERS resets non_productive_frames.
+        const u8 req_hdrs[] = {0x82, 0x84, 0x86};
+        u8 hdr_frame[32];
+        const i64 hlen = put_frame(hdr_frame,
+                                   Http2FrameType::Headers,
+                                   http2_flag::kEndHeaders | http2_flag::kEndStream,
+                                   1,
+                                   req_hdrs,
+                                   sizeof(req_hdrs));
+        out_len = 0;
+        CHECK_FALSE(c.process(hdr_frame, hlen, out, sizeof(out), &out_len, &cap).close);
+
+        // Now exceed kMaxNonProductiveFrames -> GOAWAY(ENHANCE_YOUR_CALM).
+        for (i64 i = 0; i < Http2Conn::kMaxNonProductiveFrames; i++) {
+            out_len = 0;
+            CHECK_FALSE(c.process(frame, flen, out, sizeof(out), &out_len, &cap).close);
+        }
+        out_len = 0;
+        const auto res = c.process(frame, flen, out, sizeof(out), &out_len, &cap);
+        CHECK(res.close);
+        Http2Error goaway_err = Http2Error::NoError;
+        REQUIRE(h2_sec_find_goaway_error(out, out_len, &goaway_err));
+        CHECK_EQ(goaway_err, Http2Error::EnhanceYourCalm);
+    }
 }
 
 TEST(h2_parser_security, h2_to_h1_downgrade_seam_and_hop_by_hop_smuggling) {

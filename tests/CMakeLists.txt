@@ -1097,6 +1097,29 @@ target_include_directories(test_http2_diff PRIVATE
 add_test(NAME test_http2_diff COMMAND test_http2_diff)
 set_tests_properties(test_http2_diff PROPERTIES LABELS "unit")
 
+# Deterministic regression corpus replay for all 5 parser fuzz harnesses
+# (compiles fuzz/*.cc in normal CI without -fsanitize=fuzzer to prevent bit-rot).
+foreach(_fuzz_spec IN ITEMS
+    "http_request:http_request"
+    "http_response:http_response"
+    "chunked_parser:chunked"
+    "hpack_decode:hpack"
+    "http2_conn:http2_conn"
+)
+    string(REPLACE ":" ";" _fuzz_parts "${_fuzz_spec}")
+    list(GET _fuzz_parts 0 _fuzz_name)
+    list(GET _fuzz_parts 1 _fuzz_corpus)
+    add_executable(test_fuzz_${_fuzz_name}
+        ${PROJECT_SOURCE_DIR}/fuzz/fuzz_${_fuzz_name}.cc
+        ${PROJECT_SOURCE_DIR}/fuzz/fuzz_standalone_main.cc
+    )
+    target_link_libraries(test_fuzz_${_fuzz_name} rut_runtime)
+    target_include_directories(test_fuzz_${_fuzz_name} PRIVATE ${PROJECT_SOURCE_DIR}/include)
+    add_test(NAME test_fuzz_${_fuzz_name}
+        COMMAND test_fuzz_${_fuzz_name} ${PROJECT_SOURCE_DIR}/fuzz/corpus/${_fuzz_corpus})
+    set_tests_properties(test_fuzz_${_fuzz_name} PROPERTIES LABELS "unit")
+endforeach()
+
 add_executable(test_http2_conn test_http2_conn.cc)
 target_link_libraries(test_http2_conn rut_runtime)
 target_include_directories(test_http2_conn PRIVATE
@@ -5550,6 +5573,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT)
                     $<TARGET_FILE:rut> ${backend})
         set_tests_properties(test_cli_http_cache_${backend} PROPERTIES
             LABELS "cli;http-cache;network" RUN_SERIAL TRUE TIMEOUT 45 SKIP_RETURN_CODE 77)
+    endforeach()
+endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter_FOUND)
+    foreach(backend IN ITEMS epoll io_uring)
+        add_test(NAME test_proxy_poisoning_e2e_${backend}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_proxy_poisoning_e2e.py
+                    $<TARGET_FILE:rut> ${backend})
+        set_tests_properties(test_proxy_poisoning_e2e_${backend} PROPERTIES
+            LABELS "integration;network" RUN_SERIAL TRUE TIMEOUT 45 SKIP_RETURN_CODE 77)
     endforeach()
 endif()
 
