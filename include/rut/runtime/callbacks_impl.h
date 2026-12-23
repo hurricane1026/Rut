@@ -18,6 +18,7 @@
 #include "rut/runtime/connection_capacity.h"
 #include "rut/runtime/consistent_hash.h"
 #include "rut/runtime/format_integer.h"
+#include "rut/runtime/http_admission_permit.h"
 #include "rut/runtime/http_cache_connection.h"
 #include "rut/runtime/http_parser.h"
 #include "rut/runtime/io_event.h"
@@ -3792,79 +3793,10 @@ inline bool http1_raw_header_has_leading_line_break_prefix(const u8* data, u32 h
     return byte == '\r' || byte == '\n';
 }
 
-// Reject malformed requests carrying bare CR/LF line breaks, embedded NULs, or
-// conflicting/malformed Content-Length fields before any legacy fallback can
-// route or forward raw bytes upstream (RFC 9112 §2.2 / §6.3).
-[[nodiscard]] inline bool http1_raw_header_has_unsafe_framing(const u8* data, i64 header_end) {
+[[nodiscard]] inline bool http1_raw_header_has_transfer_encoding(const u8* data, i64 header_end) {
     Http1BufferExtent end;
-    if (data == nullptr || !end.try_set(header_end) || end.value() < 4) return false;
+    if (data == nullptr || header_end < 4 || !end.try_set(header_end)) return false;
 
-    constexpr auto one = range_constant<1>();
-    for (Http1BufferExtent idx; idx < end.value(); idx = (idx + one).min(end)) {
-        const u8 b = detail::raw_header_byte(data, idx);
-        if (b == 0) return true;
-        if (b == '\r') {
-            const auto next = (idx + one).min(end);
-            if (next == end.value() || detail::raw_header_byte(data, next) != '\n') return true;
-        } else if (b == '\n') {
-            if (idx == 0) return true;
-            const auto prev = (idx - one).max(range_constant<0>());
-            if (detail::raw_header_byte(data, prev) != '\r') return true;
-        }
-    }
-
-    // Check every Content-Length header line for invalid syntax or conflicting values.
-    bool saw_cl = false;
-    i64 cl_val = 0;
-    Http1BufferExtent pos;
-    bool request_line = true;
-    while (pos < end.value()) {
-        const auto start = pos;
-        pos = detail::scan_header_prefix(
-            data, start, end, [](u8 byte) { return byte != '\r' && byte != '\n'; });
-        if (pos == end.value()) break;
-
-        if (!request_line) {
-            const auto name = detail::scan_header_prefix(data, start, pos, detail::header_ows);
-            const auto colon = detail::find_header_byte(data, name, pos, ':');
-            if (colon < pos.value() && detail::trim_header_end(data, name, colon) - name == 14 &&
-                http_header_name_eq_ci(
-                    reinterpret_cast<const char*>(
-                        data + name.min(range_constant<UINT32_MAX - 1>()).index()),
-                    14,
-                    "content-length",
-                    14)) {
-                const auto val_start = detail::scan_header_prefix(
-                    data, (colon + one).min(pos), pos, detail::header_ows);
-                const auto val_end = detail::trim_header_end(data, val_start, pos);
-                const auto val_len = (val_end - val_start).max(range_constant<0>());
-                i64 parsed = 0;
-                if (val_len == 0) return true;
-                const u8 first = detail::raw_header_byte(data, val_start);
-                if (first < '0' || first > '9' ||
-                    !parse_integer<true>(
-                        {reinterpret_cast<const char*>(
-                             data + val_start.min(range_constant<UINT32_MAX - 1>()).index()),
-                         val_len.value()},
-                        &parsed))
-                    return true;
-                if (saw_cl && cl_val != parsed) return true;
-                saw_cl = true;
-                cl_val = parsed;
-            }
-        }
-        request_line = false;
-        pos = (pos + one).min(end);
-        if (pos < end.value() && detail::raw_header_byte(data, pos) == '\n')
-            pos = (pos + one).min(end);
-    }
-    return false;
-}
-
-inline bool http1_raw_header_has_transfer_encoding(const u8* data, u32 header_end) {
-    if (data == nullptr || header_end < 4u) return false;
-
-    const auto end = range_int{header_end};
     constexpr auto one = range_constant<1>();
     Http1BufferExtent pos;
     bool request_line = true;
@@ -3947,11 +3879,14 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
     // Admission is shared by initial and pipelined HTTP/1 requests. No request
     // metadata, accounting, generation, route, policy or handler effect may
     // occur until the accumulated receive buffer contains a complete header.
+    // Http1AdmissionLedger::try_admit is the single parser-to-callback gate:
+    // any ParseStatus::Error, unsupported Transfer-Encoding, or literal URI
+    // fragment fails closed with 400 and never mints a dispatch permit.
     HttpParser pre_parser;
     ParsedRequest pre_req;
-    pre_parser.reset();
-    const ParseStatus pre_status =
-        pre_parser.parse(conn.recv_buf.data(), conn.recv_buf.len(), &pre_req);
+    ParseStatus pre_status = ParseStatus::Incomplete;
+    auto h1_admission = Http1AdmissionLedger::try_admit(
+        conn.recv_buf.data(), conn.recv_buf.len(), &pre_parser, &pre_req, &pre_status);
     const i64 scanned_header_end =
         pre_parser.header_end != 0 ? pre_parser.header_end
         : pre_status == ParseStatus::Error
@@ -3960,6 +3895,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
             : 0;
     range_int<0, __int128_t{UINT32_MAX} + 1> bounded_header_end;
     if (!bounded_header_end.try_set(scanned_header_end)) {
+        if (h1_admission) h1_admission.dismiss();
         loop->close_conn(conn);
         return;
     }
@@ -3969,32 +3905,20 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
         (pre_status == ParseStatus::Error && !raw_header_complete)) {
         // Keep pipeline_depth unchanged so fragmented successors retain their
         // generation boundary. Initial requests likewise retain every byte.
-        // Parse errors also wait for the complete header before entering the
-        // legacy fallback. A full buffer cannot make progress and must not
-        // spin. This preserves the old no-TE malformed-request behavior once
-        // the delimiter arrives while preventing a partial framing field from
-        // reaching routing before its later TE field can be witnessed.
+        // Incomplete/malformed headers stay on the receive path until the first
+        // header terminator arrives; a full buffer closes without spinning.
+        if (h1_admission) h1_admission.dismiss();
         conn.continue_reading_header(&on_header_received<Loop>);
         if (conn.recv_buf.write_avail() == 0 || !loop->submit_recv(conn)) loop->close_conn(conn);
         return;
     }
     LiveHandlerGeneration next_generation;
     if (!try_next_handler_generation(range_int{conn.handler_gen}, next_generation)) {
+        if (h1_admission) h1_admission.dismiss();
         loop->close_conn(conn);
         return;
     }
     complete_pipeline_request = conn.pipeline_depth > 0 && pre_status == ParseStatus::Complete;
-    const bool reject_untrusted_request_framing =
-        pre_status == ParseStatus::Error
-            ? http1_raw_header_has_leading_line_break_prefix(conn.recv_buf.data(),
-                                                             raw_header_end) ||
-                  http1_raw_header_has_transfer_encoding(conn.recv_buf.data(), raw_header_end) ||
-                  http1_raw_header_has_unsafe_framing(conn.recv_buf.data(),
-                                                      range_int{raw_header_end}.value())
-            : raw_header_complete && pre_req.transfer_encoding != RequestTransferEncoding::None &&
-                  pre_req.transfer_encoding != RequestTransferEncoding::Unparsed &&
-                  (pre_req.transfer_encoding == RequestTransferEncoding::Unsupported ||
-                   pre_req.has_content_length || pre_req.version != HttpVersion::Http11);
 
     conn.clear_response_accounting();
     capture_request_metadata(conn);
@@ -4136,6 +4060,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
     if (has_strict_inventory) {
         const auto entry_view = config->strict_local_response_view();
         if (!entry_view.valid_for(config)) {
+            if (h1_admission) h1_admission.dismiss();
             conn.req_start_us = 0;
             loop->close_conn(conn);
             return;
@@ -4150,6 +4075,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
         // but this fence deliberately precedes epoch/metrics acquisition.
         // Clear it so close_conn does not publish a matching epoch leave or
         // active-request decrement for ownership that was never acquired.
+        if (h1_admission) h1_admission.dismiss();
         conn.req_start_us = 0;
         loop->close_conn(conn);
         return;
@@ -4157,6 +4083,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
     if (conn.req_target_form_reject_before_pre_route ||
         (config != nullptr && config->host_scope_count != 0 &&
          !conn.capture_routing_host(pre_req))) {
+        if (h1_admission) h1_admission.dismiss();
         loop->epoch_enter();
         if (loop->metrics) loop->metrics->on_request_start();
         conn.resp_status = 400;
@@ -4173,22 +4100,18 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
     }
     if (pre_route_policy_id != 0 &&
         !pre_route_strict_local_response_request_is_admitted(conn, request_method_key)) {
+        if (h1_admission) h1_admission.dismiss();
         conn.req_start_us = 0;
         loop->close_conn(conn);
         return;
     }
     loop->epoch_enter();
     if (loop->metrics) loop->metrics->on_request_start();
-    // Requests with transfer codings outside the HTTP/1.1 final-chunked subset
-    // have no safe HTTP/1 body boundary for proxying. Reject them before route
-    // handlers, upstream pool reuse/connect, or request mutations can observe
-    // or publish the request. This follows the existing strict inventory and
-    // pre-route fences, preserving their close-without-response contract.
-    // Parse errors use bounded raw-header witnesses for both TE fields and a
-    // leading line break after optional OWS. They do not scan body or pipeline.
-    // Incomplete/malformed headers stay on the receive path until the first
-    // header terminator arrives.
-    if (reject_untrusted_request_framing) {
+    // Strict 1-to-1 parser-to-callback admission gate: any HttpParser::parse
+    // error, unsupported Transfer-Encoding, or literal URI fragment fails to
+    // mint an Http1AdmissionPermit and is unconditionally rejected with 400
+    // before routing, JIT handlers, or upstream proxying.
+    if (!h1_admission) {
         conn.req_method = map_log_method(pre_req.method);
         conn.resp_status = 400;
         format_static_response(conn,
@@ -4202,12 +4125,8 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
             close_conn_if_live(loop, conn);
         return;
     }
-    // The raw target witness covers both path and query. A literal fragment
-    // delimiter is invalid before any route, handler or upstream effect;
-    // percent-encoded %23 remains ordinary request-target data.
-    // A literal fragment delimiter is invalid before any route, handler or
-    // upstream effect; percent-encoded %23 remains ordinary request-target data.
-    if (conn.req_target_has_fragment || conn.req_target_form_unsupported) {
+    if (conn.req_target_form_unsupported) {
+        h1_admission.dismiss();
         conn.resp_status = 400;
         format_static_response(conn,
                                400,
@@ -4221,6 +4140,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
         return;
     }
     if (config && !config->firewall_allows_peer(conn.peer_addr, conn.peer_port)) {
+        h1_admission.dismiss();
         conn.resp_status = 403;
         format_static_response(conn,
                                403,
@@ -4232,6 +4152,8 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
         send_terminal_response(loop, conn);
         return;
     }
+    [[maybe_unused]] const i64 admitted_header_end =
+        admit_http1_request_for_dispatch(h1_admission.transfer());
 
     // Built-in Prometheus endpoint. Opt-in: only when the loop carries the
     // cross-shard metrics registry (main wires it under --metrics). Served on

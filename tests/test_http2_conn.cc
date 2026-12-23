@@ -3598,6 +3598,7 @@ struct FakeH2Loop {
     bool closed = false;
     bool recv_submitted = false;
     bool send_submitted = false;
+    range_int<0, INT64_MAX> connect_calls{};
     TimerWheel timer;
     u32 keepalive_timeout = 60;
     PinnedConfigSlot* config_ptr = nullptr;
@@ -3668,7 +3669,10 @@ struct FakeH2Loop {
         send_submitted = true;
         return true;
     }
-    bool submit_connect(Connection&, const void*, u32) { return true; }
+    [[nodiscard]] bool submit_connect(Connection&, const void*, i64) {
+        if (!connect_calls.try_increment()) RUT_TRAP("FakeH2Loop connect_calls overflow");
+        return true;
+    }
     bool schedule_yield_timer(Connection&, u32) { return true; }
     void close_conn(Connection&) { closed = true; }
 };
@@ -6607,5 +6611,219 @@ TEST(h2_parser_security, h2_to_h1_downgrade_seam_and_hop_by_hop_smuggling) {
             {{"host", 4}, {"", 0}},
         };
         CHECK_FALSE(h2_proxy_request_forwardable(empty_host, 4));
+    }
+}
+
+TEST(parser_callback_gate, h2_every_invalid_header_block_rejected_before_routing_or_upstream) {
+    // Structural 1-to-1 equivalence gate (issue #1507):
+    // Every HTTP/2 header block that fails Http2AdmissionLedger::try_admit()
+    // MUST be rejected by h2_dispatch_request() with HTTP/2 :status 400 and
+    // ZERO upstream connects or prepared forwards.
+    auto cfg = rut::make_mapped<RouteConfig>();
+    REQUIRE(cfg->add_upstream("backend", 0x7f000001, 9000).has_value());
+    REQUIRE(cfg->add_proxy("/", kRouteMethodAny, 0));
+
+    auto verify_rejected = [&](const hpack::Header* headers, i64 nheaders) {
+        ParsedRequest req{};
+        Str protocol{};
+        auto permit = Http2AdmissionLedger::try_admit(headers, nheaders, &req, &protocol);
+        if (permit) {
+            CHECK(false);
+            permit.dismiss();
+        }
+
+        Http2Conn h2;
+        h2.init();
+        Connection conn;
+        conn.reset();
+        conn.request_config.set_borrowed(cfg.get());
+        FakeH2Loop loop;
+        loop.bind_h2(conn, &h2);
+        constexpr i64 kResponseCap = 512;
+        u8 response[kResponseCap]{};
+        H2Dispatch<FakeH2Loop> d{&loop, &conn, response, kResponseCap, 0, false};
+        h2_dispatch_request(d, 1, headers, nheaders, true);
+
+        CHECK_EQ(loop.connect_calls.value(), 0);
+        CHECK_FALSE(h2.pending_prepared_forward);
+        REQUIRE_GT(d.resp_len, kFrameHeaderSize);
+
+        Http2FrameHeader fh{};
+        REQUIRE_EQ(parse_frame_header(response, d.resp_len, &fh), ParseStatus::Complete);
+        CHECK_EQ(fh.type, 1);  // Http2FrameType::Headers
+        const auto frame_end = range_constant<kFrameHeaderSize>() + range_int{fh.length};
+        REQUIRE_LE(frame_end.value(), d.resp_len);
+        hpack::DynamicTable dyn{};
+        dyn.init(4096);
+        constexpr i64 kDecodedBufCap = 256;
+        constexpr i64 kDecodedCap = 16;
+        u8 decoded_buf[kDecodedBufCap]{};
+        hpack::Header decoded[kDecodedCap]{};
+        i64 decoded_count = 0;
+        REQUIRE(hpack::decode_header_block(dyn,
+                                           response + kFrameHeaderSize,
+                                           fh.length.value(),
+                                           decoded_buf,
+                                           kDecodedBufCap,
+                                           decoded,
+                                           kDecodedCap,
+                                           &decoded_count));
+        checked_index_range<kDecodedCap> decoded_range;
+        REQUIRE(decltype(decoded_range)::try_make(decoded_count, &decoded_range));
+        bool saw_400 = false;
+        for (const auto idx : decoded_range) {
+            const auto& h = idx.at(decoded);
+            if (h.name.eq(lit_str(":status")) && h.value.eq(lit_str("400"))) saw_400 = true;
+        }
+        CHECK(saw_400);
+    };
+
+    // Missing required pseudo-headers
+    {
+        const hpack::Header hs[] = {{{":method", 7}, {"GET", 3}}};
+        verify_rejected(hs, 1);
+    }
+    {
+        const hpack::Header hs[] = {
+            {{":scheme", 7}, {"https", 5}},
+            {{":authority", 10}, {"example.com", 11}},
+            {{":path", 5}, {"/", 1}},
+        };
+        verify_rejected(hs, 3);
+    }
+    // Duplicate :method
+    {
+        const hpack::Header hs[] = {
+            {{":method", 7}, {"GET", 3}},
+            {{":method", 7}, {"POST", 4}},
+            {{":scheme", 7}, {"https", 5}},
+            {{":path", 5}, {"/", 1}},
+        };
+        verify_rejected(hs, 4);
+    }
+    // Uppercase header name
+    {
+        const hpack::Header hs[] = {
+            {{":method", 7}, {"GET", 3}},
+            {{":scheme", 7}, {"https", 5}},
+            {{":authority", 10}, {"example.com", 11}},
+            {{":path", 5}, {"/", 1}},
+            {{"X-Upper", 7}, {"1", 1}},
+        };
+        verify_rejected(hs, 5);
+    }
+    // Pseudo-header after regular header
+    {
+        const hpack::Header hs[] = {
+            {{":method", 7}, {"GET", 3}},
+            {{"x-early", 7}, {"1", 1}},
+            {{":scheme", 7}, {"https", 5}},
+            {{":path", 5}, {"/", 1}},
+        };
+        verify_rejected(hs, 4);
+    }
+    // Forbidden hop-by-hop headers (RFC 9113 §8.2.2)
+    {
+        const hpack::Header hs[] = {
+            {{":method", 7}, {"GET", 3}},
+            {{":scheme", 7}, {"https", 5}},
+            {{":authority", 10}, {"example.com", 11}},
+            {{":path", 5}, {"/", 1}},
+            {{"transfer-encoding", 17}, {"chunked", 7}},
+        };
+        verify_rejected(hs, 5);
+    }
+    {
+        const hpack::Header hs[] = {
+            {{":method", 7}, {"GET", 3}},
+            {{":scheme", 7}, {"https", 5}},
+            {{":authority", 10}, {"example.com", 11}},
+            {{":path", 5}, {"/", 1}},
+            {{"connection", 10}, {"keep-alive", 10}},
+        };
+        verify_rejected(hs, 5);
+    }
+    {
+        const hpack::Header hs[] = {
+            {{":method", 7}, {"GET", 3}},
+            {{":scheme", 7}, {"https", 5}},
+            {{":authority", 10}, {"example.com", 11}},
+            {{":path", 5}, {"/", 1}},
+            {{"te", 2}, {"gzip", 4}},
+        };
+        verify_rejected(hs, 5);
+    }
+    // Mismatched :authority and host
+    {
+        const hpack::Header hs[] = {
+            {{":method", 7}, {"GET", 3}},
+            {{":scheme", 7}, {"https", 5}},
+            {{":authority", 10}, {"a.example.com", 13}},
+            {{":path", 5}, {"/", 1}},
+            {{"host", 4}, {"b.example.com", 13}},
+        };
+        verify_rejected(hs, 5);
+    }
+    // CRLF / NUL injection in header value
+    {
+        const hpack::Header hs[] = {
+            {{":method", 7}, {"GET", 3}},
+            {{":scheme", 7}, {"https", 5}},
+            {{":authority", 10}, {"example.com", 11}},
+            {{":path", 5}, {"/", 1}},
+            {{"x-inject", 8}, {"ok\r\nEvil: 1", 11}},
+        };
+        verify_rejected(hs, 5);
+    }
+    {
+        static constexpr char kNulVal[] = "a\0b";
+        const hpack::Header hs[] = {
+            {{":method", 7}, {"GET", 3}},
+            {{":scheme", 7}, {"https", 5}},
+            {{":authority", 10}, {"example.com", 11}},
+            {{":path", 5}, {"/", 1}},
+            {{"x-nul", 5}, {kNulVal, 3}},
+        };
+        verify_rejected(hs, 5);
+    }
+    // Literal URI fragment in :path
+    {
+        const hpack::Header hs[] = {
+            {{":method", 7}, {"GET", 3}},
+            {{":scheme", 7}, {"https", 5}},
+            {{":authority", 10}, {"example.com", 11}},
+            {{":path", 5}, {"/admin#frag", 11}},
+        };
+        verify_rejected(hs, 4);
+    }
+    // Conflicting content-length headers
+    {
+        const hpack::Header hs[] = {
+            {{":method", 7}, {"POST", 4}},
+            {{":scheme", 7}, {"https", 5}},
+            {{":authority", 10}, {"example.com", 11}},
+            {{":path", 5}, {"/upload", 7}},
+            {{"content-length", 14}, {"5", 1}},
+            {{"content-length", 14}, {"10", 2}},
+        };
+        verify_rejected(hs, 6);
+    }
+
+    // Positive control: a valid HTTP/2 request mints a permit cleanly.
+    {
+        const hpack::Header valid[] = {
+            {{":method", 7}, {"GET", 3}},
+            {{":scheme", 7}, {"https", 5}},
+            {{":authority", 10}, {"example.com", 11}},
+            {{":path", 5}, {"/ok", 3}},
+        };
+        ParsedRequest ok_req{};
+        Str ok_proto{};
+        auto ok_permit = Http2AdmissionLedger::try_admit(valid, 4, &ok_req, &ok_proto);
+        if (!ok_permit) {
+            REQUIRE(false);
+            return;
+        }
+        admit_http2_request_for_dispatch(ok_permit.transfer());
     }
 }

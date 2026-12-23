@@ -971,6 +971,15 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
             -DCRYPTO_INCLUDE_DIR=$<TARGET_PROPERTY:crypto,INTERFACE_INCLUDE_DIRECTORIES>
             -P ${CMAKE_CURRENT_SOURCE_DIR}/test_http_lifecycle_compile_fail.cmake)
     set_tests_properties(test_http_lifecycle_compile_fail PROPERTIES LABELS "unit" TIMEOUT 60)
+
+    add_test(NAME test_http_admission_compile_fail
+        COMMAND ${CMAKE_COMMAND}
+            -DCXX_COMPILER=${CMAKE_CXX_COMPILER}
+            -DINCLUDE_DIR=${PROJECT_SOURCE_DIR}/include
+            -DSAFECPP_INCLUDE_DIR=${PROJECT_SOURCE_DIR}/libs/safecpp/include
+            -DCRYPTO_INCLUDE_DIR=$<TARGET_PROPERTY:crypto,INTERFACE_INCLUDE_DIRECTORIES>
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/test_http_admission_compile_fail.cmake)
+    set_tests_properties(test_http_admission_compile_fail PROPERTIES LABELS "unit" TIMEOUT 60)
 endif()
 
 add_executable(test_keep_alive_permit test_keep_alive_permit.cc ${PROJECT_SOURCE_DIR}/src/placement_new.cc)

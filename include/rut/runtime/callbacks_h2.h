@@ -20,6 +20,7 @@
 #include "rut/runtime/format_integer.h"
 #include "rut/runtime/grpc_protocol.h"
 #include "rut/runtime/http2_conn.h"
+#include "rut/runtime/http_admission_permit.h"
 #include "rut/runtime/http_cache_connection.h"
 #include "rut/runtime/http_parser.h"  // http_method_str
 #include "rut/runtime/jit_dispatch.h"
@@ -2240,8 +2241,11 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
     if (h2_ptr->async_stream == 0) h2_reset_request_mutations(*conn);
     ParsedRequest req;
     Str protocol{};
-    if (!h2_headers_to_request(headers, nheaders, &req, &protocol)) {
-        if (has_exact_inventory && req.target_has_fragment) {
+    auto h2_admission = Http2AdmissionLedger::try_admit(headers, nheaders, &req, &protocol);
+    if (!h2_admission) {
+        const u8 kMethodKeyFail = route_method_key(req.method);
+        const u16 kPreRouteFail = strict_view.pre_route_policy_id(kMethodKeyFail);
+        if ((has_exact_inventory || kPreRouteFail != 0) && req.target_has_fragment) {
             d.close_after_process = true;
             d.resp_len = 0;
             d.overflow = false;
@@ -2254,12 +2258,14 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
     if (kWebsocket) {
         auto& h2 = *h2_ptr;
         if (!RUT_ENABLE_WEBSOCKET || !h2.our_settings.enable_connect_protocol || end_stream) {
+            h2_admission.dismiss();
             h2_emit_status(d, stream_id, 400);
             return;
         }
         i64 offers = 0;
         const auto kResult = ws_prepare_h2_handshake(req, nullptr, 0, &offers);
         if (kResult != WsHandshakeRequestResult::Ready) {
+            h2_admission.dismiss();
             if (kResult == WsHandshakeRequestResult::VersionRequired) {
                 const hpack::Header kVersion{{"sec-websocket-version", 21}, {"13", 2}};
                 h2_emit_response(d, stream_id, 426, &kVersion, 1, nullptr, 0);
@@ -2275,18 +2281,20 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
     const u16 pre_route_policy_id = strict_view.pre_route_policy_id(kMethodKey);
     const bool kOriginFormConnect = !kWebsocket && req.method == HttpMethod::CONNECT &&
                                     req.path.len.value() != 0 && req.path.ptr[0] == '/';
-    if ((has_exact_inventory || pre_route_policy_id != 0) &&
-        (req.target_has_fragment || kOriginFormConnect)) {
+    if ((has_exact_inventory || pre_route_policy_id != 0) && kOriginFormConnect) {
+        h2_admission.dismiss();
         d.close_after_process = true;
         d.resp_len = 0;
         d.overflow = false;
         return;
     }
-    if (req.target_has_fragment || kOriginFormConnect) {
+    if (kOriginFormConnect) {
+        h2_admission.dismiss();
         h2_emit_status(d, stream_id, 400);
         return;
     }
     if (end_stream && req.has_content_length && req.content_length != 0) {
+        h2_admission.dismiss();
         h2_emit_status(d, stream_id, 400);
         return;
     }
@@ -2296,9 +2304,11 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
     // client bypasses a deny/default-deny rule and can reach a protected upstream
     // via the proxy route; enforce it here for every h2 route, before dispatch.
     if (config && !config->firewall_allows_peer(conn->peer_addr, conn->peer_port)) {
+        h2_admission.dismiss();
         h2_emit_status(d, stream_id, 403);
         return;
     }
+    admit_http2_request_for_dispatch(h2_admission.transfer());
     if (!config) {
         if (!end_stream && req.has_content_length) {
             if (!h2_defer_until_data_end(d,

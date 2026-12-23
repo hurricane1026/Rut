@@ -25064,9 +25064,9 @@ TEST(request_admission, unsupported_transfer_framing_rejected_before_route_or_up
     CHECK_EQ(loop.backend.count_ops(MockOp::Send), 1u);
     loop.close_conn(*accepted);
 
-    // A malformed header may still take the legacy fallback when the only TE
-    // looking bytes are in the body or pipelined successor. The raw scan must
-    // stop at the first CRLFCRLF boundary.
+    // Strict 1-to-1 parser-to-callback admission gate: any malformed header
+    // (ParseStatus::Error) must be rejected with 400 + close before routing or
+    // upstream connection — no legacy parse-error fallback.
     static constexpr char kBodyTeText[] =
         "POST / HTTP/1.1\r\nHost: x\r\nInvalid Header: value\r\nContent-Length: 31\r\n\r\n"
         "Transfer-Encoding: gzip\r\n\r\n"
@@ -25074,9 +25074,23 @@ TEST(request_admission, unsupported_transfer_framing_rejected_before_route_or_up
     loop.backend.clear_ops();
     Connection* body_text = dispatch_unmatched_request(loop, direct_proxy, kBodyTeText);
     REQUIRE(body_text != nullptr);
-    CHECK(body_text->resp_status != 400u);
-    CHECK_EQ(loop.backend.count_ops(MockOp::Connect), 1u);
+    CHECK_EQ(body_text->resp_status, 400u);
+    CHECK_FALSE(body_text->keep_alive);
+    CHECK_EQ(loop.backend.count_ops(MockOp::Connect), 0u);
     loop.close_conn(*body_text);
+
+    // Valid headers whose body happens to contain Transfer-Encoding-looking
+    // text must still be admitted cleanly because header parsing stops at the
+    // first CRLFCRLF boundary.
+    static constexpr char kValidBodyTeText[] =
+        "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 27\r\n\r\n"
+        "Transfer-Encoding: gzip\r\n\r\n";
+    loop.backend.clear_ops();
+    Connection* valid_body_text = dispatch_unmatched_request(loop, direct_proxy, kValidBodyTeText);
+    REQUIRE(valid_body_text != nullptr);
+    CHECK(valid_body_text->resp_status != 400u);
+    CHECK_EQ(loop.backend.count_ops(MockOp::Connect), 1u);
+    loop.close_conn(*valid_body_text);
 }
 
 TEST(request_admission, malformed_te_successor_cannot_inherit_completed_forward_state) {
@@ -25184,6 +25198,97 @@ TEST(request_admission, fragmented_and_pipelined_fragment_targets_close) {
         &loop, *failed, make_ev(failed->id, IoEventType::Recv, sizeof(failed_request) - 1));
     CHECK_EQ(loop.free_top, SmallLoop::kMaxConns);
     loop.backend.fail_send = false;
+}
+
+TEST(parser_callback_gate, h1_every_parse_error_rejected_before_routing_or_upstream) {
+    // Structural 1-to-1 equivalence gate (issue #1507):
+    // Every raw HTTP/1.1 request that fails Http1AdmissionLedger::try_admit()
+    // (including every HttpParser::parse() == ParseStatus::Error, unsupported
+    // Transfer-Encoding framing, and literal URI fragment) MUST be rejected by
+    // on_header_received() with HTTP 400, keep_alive == false, and ZERO
+    // upstream connects or route dispatches.
+    SmallLoop loop;
+    loop.setup();
+    RouteConfig direct_proxy{};
+    REQUIRE(direct_proxy.add_upstream("backend", 0x7f000001, 9000).has_value());
+    REQUIRE(direct_proxy.add_proxy("/", kRouteMethodAny, 0));
+
+    static constexpr char kNulInHeader[] = "GET / HTTP/1.1\r\nHost: x\r\nX-Nul: a\0b\r\n\r\n";
+    static constexpr char kNulInTarget[] = "GET /\0admin HTTP/1.1\r\nHost: x\r\n\r\n";
+    const Str kCases[] = {
+        lit_str("GET / HTTP/1.1\r\nHost: x\r\nInvalid Header: value\r\n\r\n"),
+        lit_str("GET / HTTP/1.1\r\nHost: x\nX-Bare-LF: 1\r\n\r\n"),
+        lit_str("GET / HTTP/1.1\r\nHost: x\rX-Bare-CR: 1\r\n\r\n"),
+        lit_str("GET / HTTP/1.1\r\nHost: x\r\nObs-Fold: a\r\n b\r\n\r\n"),
+        lit_str("GET / HTTP/1.1\r\nHost: x\r\nSpace-Before-Colon : 1\r\n\r\n"),
+        lit_str("GET / HTTP/1.1\r\nHost: x\r\nBrokenHeaderWithoutColon\r\n\r\n"),
+        lit_str("GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nContent-Length: 10\r\n\r\n"),
+        lit_str("GET / HTTP/1.1\r\nHost: x\r\nContent-Length: +5\r\n\r\n"),
+        lit_str("GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 999999999999999999999999\r\n\r\n"),
+        lit_str("GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n"
+                "Transfer-Encoding: chunked\r\n\r\n"),
+        lit_str("POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: gzip\r\n\r\n"),
+        lit_str("POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked, chunked\r\n\r\n"),
+        lit_str("POST / HTTP/1.0\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n"),
+        lit_str("GET / HTTP/1.1\r\nHost: x\r\nX-Ctl: \x01\r\n\r\n"),
+        lit_str("GET / HTTP/1.1\r\nHost: x\r\nX-Del: \x7f\r\n\r\n"),
+        lit_str("GET / HTTP/2.0\r\nHost: x\r\n\r\n"),
+        lit_str("BAD METHOD / HTTP/1.1\r\nHost: x\r\n\r\n"),
+        lit_str("GET /bad target HTTP/1.1\r\nHost: x\r\n\r\n"),
+        lit_str("GET /admin#frag HTTP/1.1\r\nHost: x\r\n\r\n"),
+        lit_str("\r\nGET / HTTP/1.1\r\nHost: x\r\n\r\n"),
+        Str{kNulInHeader, 39},
+        Str{kNulInTarget, 33},
+    };
+    static_assert(sizeof(kNulInHeader) - 1 == 39);
+    static_assert(sizeof(kNulInTarget) - 1 == 33);
+
+    for (const auto& tc : kCases) {
+        const i64 tc_len = tc.len.value();
+        HttpParser parser;
+        ParsedRequest req{};
+        ParseStatus status = ParseStatus::Incomplete;
+        auto permit = Http1AdmissionLedger::try_admit(
+            reinterpret_cast<const u8*>(tc.ptr), tc_len, &parser, &req, &status);
+        if (permit) {
+            CHECK(false);
+            permit.dismiss();
+        }
+
+        loop.backend.clear_ops();
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&direct_proxy);
+        loop.config_ptr = &active;
+        Connection* conn = loop.alloc_conn();
+        REQUIRE(conn != nullptr);
+        conn->fd = 55;
+        REQUIRE_EQ(conn->recv_buf.write(reinterpret_cast<const u8*>(tc.ptr), tc_len), tc_len);
+        on_header_received<SmallLoop>(&loop, *conn, make_ev(conn->id, IoEventType::Recv, tc_len));
+        CHECK_EQ(conn->resp_status, 400u);
+        CHECK_FALSE(conn->keep_alive);
+        CHECK_EQ(loop.backend.count_ops(MockOp::Connect), 0u);
+        loop.close_conn(*conn);
+    }
+
+    // Positive control: a valid HTTP/1.1 request mints an admission permit and
+    // reaches the proxy route.
+    static constexpr char kValid[] = "GET /ok HTTP/1.1\r\nHost: x\r\n\r\n";
+    constexpr i64 kValidLen = range_constant<sizeof(kValid) - 1>().value();
+    HttpParser ok_parser;
+    ParsedRequest ok_req{};
+    auto ok_permit = Http1AdmissionLedger::try_admit(
+        reinterpret_cast<const u8*>(kValid), kValidLen, &ok_parser, &ok_req);
+    if (!ok_permit) {
+        REQUIRE(false);
+        return;
+    }
+    CHECK_EQ(admit_http1_request_for_dispatch(ok_permit.transfer()), kValidLen);
+
+    loop.backend.clear_ops();
+    Connection* ok_conn = dispatch_unmatched_request(loop, direct_proxy, kValid);
+    REQUIRE(ok_conn != nullptr);
+    CHECK(ok_conn->resp_status != 400u);
+    CHECK_EQ(loop.backend.count_ops(MockOp::Connect), 1u);
+    loop.close_conn(*ok_conn);
 }
 
 TEST(unmatched_local_response, exact_any_precedence_matched_wins_and_no_slot_legacy) {
@@ -27538,7 +27643,18 @@ TEST(unmatched_local_response, connect_exact_and_strict_gate_fail_closed_without
         CHECK_EQ(loop.backend.count_ops(MockOp::Send), 0u);
         CHECK_EQ(loop.backend.count_ops(MockOp::Connect), 0u);
     };
-    closes_zero("CONNECT example.test:443 HTTP/1.1\r\nBroken\r\n\r\n", config);
+    // Malformed HTTP/1.1 headers are now rejected at the parser admission gate
+    // with 400 + close before reaching unmatched-policy dispatch.
+    {
+        loop.backend.clear_ops();
+        Connection* malformed = dispatch_unmatched_request(
+            loop, config, "CONNECT example.test:443 HTTP/1.1\r\nBroken\r\n\r\n");
+        REQUIRE(malformed != nullptr);
+        CHECK_EQ(malformed->resp_status, 400u);
+        CHECK_FALSE(malformed->keep_alive);
+        CHECK_EQ(loop.backend.count_ops(MockOp::Connect), 0u);
+        loop.close_conn(*malformed);
+    }
     closes_zero("CONNECT example.test:443 HTTP/1.0\r\nHost: x\r\n\r\n", config);
 
     rut::test::RouteConfigFixture partial_owner;
