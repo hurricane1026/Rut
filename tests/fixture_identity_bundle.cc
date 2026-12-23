@@ -1,5 +1,8 @@
 #include "fixture_identity_bundle.h"
 
+#include "fixture_wire.h"
+#include "rut/common/checked_index_range.h"
+#include "rut/common/modular_int.h"
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -30,50 +33,13 @@ constexpr unsigned long kPidfdMagic = 0x50494446;
 static_assert(sizeof(pid_t) <= sizeof(u64));
 
 static u64 hash_bytes(const std::string& bytes) {
-    u64 hash = 1469598103934665603ULL;
+    ModularBits<u64> hash{1469598103934665603ULL};
     for (const char byte : bytes) {
-        hash ^= static_cast<u64>(static_cast<unsigned char>(byte));
-        hash *= 1099511628211ULL;
+        hash ^= ModularBits<u64>{
+            bounded_remainder<256>((range_int{byte} + range_constant<256>()).to_u64()).to_u64()};
+        hash *= ModularBits<u64>{1099511628211ULL};
     }
-    return hash;
-}
-
-static void put16(std::vector<unsigned char>& out, u16 value) {
-    out.push_back(static_cast<unsigned char>(value));
-    out.push_back(static_cast<unsigned char>(value >> 8));
-}
-
-static void put32(std::vector<unsigned char>& out, u32 value) {
-    for (unsigned shift = 0; shift != 32; shift += 8)
-        out.push_back(static_cast<unsigned char>(value >> shift));
-}
-
-static void put64(std::vector<unsigned char>& out, u64 value) {
-    for (unsigned shift = 0; shift != 64; shift += 8)
-        out.push_back(static_cast<unsigned char>(value >> shift));
-}
-
-static bool get16(const unsigned char* data, size_t size, size_t& at, u16& value) {
-    if (at > size || size - at < 2) return false;
-    value = static_cast<u16>(data[at]) | static_cast<u16>(data[at + 1] << 8);
-    at += 2;
-    return true;
-}
-
-static bool get32(const unsigned char* data, size_t size, size_t& at, u32& value) {
-    if (at > size || size - at < 4) return false;
-    value = static_cast<u32>(data[at]) | (static_cast<u32>(data[at + 1]) << 8) |
-            (static_cast<u32>(data[at + 2]) << 16) | (static_cast<u32>(data[at + 3]) << 24);
-    at += 4;
-    return true;
-}
-
-static bool get64(const unsigned char* data, size_t size, size_t& at, u64& value) {
-    if (at > size || size - at < 8) return false;
-    value = 0;
-    for (unsigned shift = 0; shift != 64; shift += 8)
-        value |= static_cast<u64>(data[at++]) << shift;
-    return true;
+    return hash.bits();
 }
 
 static bool wait_fd(int fd, short events, std::chrono::steady_clock::time_point deadline) {
@@ -83,7 +49,9 @@ static bool wait_fd(int fd, short events, std::chrono::steady_clock::time_point 
                               .count();
         if (left <= 0) return false;
         pollfd descriptor{fd, events, 0};
-        const int result = poll(&descriptor, 1, static_cast<int>(left));
+        int timeout = 0;
+        if (add_overflow(left, 0, &timeout)) return false;
+        const int result = poll(&descriptor, 1, timeout);
         if (result < 0 && errno == EINTR) continue;
         if (result <= 0) return false;
         return (descriptor.revents & (events | POLLERR | POLLHUP | POLLNVAL)) != 0;
@@ -97,7 +65,8 @@ static bool read_fd(int fd, std::string& output, size_t limit) {
     for (;;) {
         const ssize_t count = read(fd, buffer.data(), buffer.size());
         if (count > 0) {
-            if (output.size() > limit - static_cast<size_t>(count)) return false;
+            size_t end = 0;
+            if (add_overflow(output.size(), count, &end) || end > limit) return false;
             output.append(buffer.data(), static_cast<size_t>(count));
             continue;
         }
@@ -122,7 +91,9 @@ static bool parse_proc_stat(const std::string& text,
     manifest.pid = static_cast<pid_t>(parsed_pid);
     const size_t comm_end = text.rfind(") ");
     if (comm_end == std::string::npos) return false;
-    std::istringstream fields(text.substr(comm_end + 2));
+    size_t first_field = 0;
+    if (add_overflow(comm_end, 2u, &first_field)) return false;
+    std::istringstream fields(text.substr(first_field));
     char state = 0;
     long ppid = 0;
     long pgid = 0;
@@ -172,11 +143,10 @@ static bool parse_decimal(const std::string& text, u64 maximum, u64& value) {
     if (text.empty()) return false;
     u64 parsed = 0;
     for (const unsigned char byte : text) {
-        if (!std::isdigit(byte)) return false;
-        const u64 digit = static_cast<u64>(byte - static_cast<unsigned char>('0'));
-        if (digit > maximum) return false;
-        if (parsed > (maximum - digit) / 10) return false;
-        parsed = parsed * 10 + digit;
+        u64 digit = 0;
+        if (sub_overflow(byte, '0', &digit) || digit > 9 || mul_overflow(parsed, 10u, &parsed) ||
+            !try_add_to(&parsed, digit) || parsed > maximum)
+            return false;
     }
     value = parsed;
     return true;
@@ -195,15 +165,16 @@ static bool parse_capability(const std::vector<std::string>& tokens, u64& value,
     u64 parsed = 0;
     for (const unsigned char byte : tokens[0]) {
         unsigned digit = 0;
-        if (byte >= '0' && byte <= '9')
-            digit = static_cast<unsigned>(byte - '0');
-        else if (byte >= 'a' && byte <= 'f')
-            digit = static_cast<unsigned>(byte - 'a') + 10;
-        else if (byte >= 'A' && byte <= 'F')
-            digit = static_cast<unsigned>(byte - 'A') + 10;
-        else
+        if (byte >= '0' && byte <= '9') {
+            if (sub_overflow(byte, '0', &digit)) return false;
+        } else if (byte >= 'a' && byte <= 'f') {
+            if (sub_overflow(byte, 'a', &digit) || !try_add_to(&digit, 10u)) return false;
+        } else if (byte >= 'A' && byte <= 'F') {
+            if (sub_overflow(byte, 'A', &digit) || !try_add_to(&digit, 10u)) return false;
+        } else {
             return false;
-        parsed = (parsed << 4) | digit;
+        }
+        if (mul_overflow(parsed, 16u, &parsed) || !try_add_to(&parsed, digit)) return false;
     }
     value = parsed;
     clear = parsed == 0;
@@ -244,18 +215,18 @@ static bool parse_dropped_status(const std::string& text,
                 error = "dropped status ID field count was not exact";
                 return false;
             }
-            for (size_t index = 0; index != tokens.size(); ++index) {
+            for (const auto index : checked_index_range<4>::constant<4>()) {
                 u64 value = 0;
                 const u64 maximum = key == "Uid" ? std::numeric_limits<uid_t>::max()
                                                  : std::numeric_limits<gid_t>::max();
-                if (!parse_decimal(tokens[index], maximum, value)) {
+                if (!parse_decimal(tokens[index.index()], maximum, value)) {
                     error = "dropped status ID field was malformed or out of range";
                     return false;
                 }
                 if (key == "Uid")
-                    parsed.uid_values[index] = static_cast<uid_t>(value);
+                    parsed.uid_values[index.index()] = static_cast<uid_t>(value);
                 else
-                    parsed.gid_values[index] = static_cast<gid_t>(value);
+                    parsed.gid_values[index.index()] = static_cast<gid_t>(value);
             }
             present = true;
             continue;
@@ -421,17 +392,15 @@ static bool decode_manifest(const unsigned char* data,
                             RoleManifest& manifest) {
     u64 values[14]{};
     for (u64& value : values)
-        if (!get64(data, size, at, value)) return false;
+        if (!read_fixture_integer(data, size, at, value)) return false;
     if (values[0] != static_cast<u16>(Role::Launcher) && values[0] != static_cast<u16>(Role::Root))
         return false;
-    manifest.role = static_cast<Role>(values[0]);
-    manifest.pid = static_cast<pid_t>(values[1]);
+    manifest.role = values[0] == static_cast<u16>(Role::Launcher) ? Role::Launcher : Role::Root;
+    if (add_overflow(values[1], 0, &manifest.pid) || add_overflow(values[3], 0, &manifest.ppid) ||
+        add_overflow(values[4], 0, &manifest.pgid) || add_overflow(values[5], 0, &manifest.sid) ||
+        add_overflow(values[6], 0, &manifest.uid) || add_overflow(values[7], 0, &manifest.gid))
+        return false;
     manifest.start = values[2];
-    manifest.ppid = static_cast<pid_t>(values[3]);
-    manifest.pgid = static_cast<pid_t>(values[4]);
-    manifest.sid = static_cast<pid_t>(values[5]);
-    manifest.uid = static_cast<uid_t>(values[6]);
-    manifest.gid = static_cast<gid_t>(values[7]);
     manifest.netns = values[8];
     manifest.exe_dev = values[9];
     manifest.exe_ino = values[10];
@@ -440,21 +409,28 @@ static bool decode_manifest(const unsigned char* data,
     return values[13] == 0;
 }
 
+static u64 fixture_pid_bits(pid_t pid) {
+    const auto value = range_int{pid};
+    if (pid >= 0) return value.max(range_constant<0>()).to_u64();
+    const auto magnitude = (range_constant<0>() - value).max(range_constant<0>());
+    return (ModularBits<u64>{0} - ModularBits<u64>{magnitude.to_u64()}).bits();
+}
+
 static void encode_manifest(std::vector<unsigned char>& output, const RoleManifest& manifest) {
-    put64(output, static_cast<u64>(manifest.role));
-    put64(output, static_cast<u64>(manifest.pid));
-    put64(output, manifest.start);
-    put64(output, static_cast<u64>(manifest.ppid));
-    put64(output, static_cast<u64>(manifest.pgid));
-    put64(output, static_cast<u64>(manifest.sid));
-    put64(output, static_cast<u64>(manifest.uid));
-    put64(output, static_cast<u64>(manifest.gid));
-    put64(output, manifest.netns);
-    put64(output, manifest.exe_dev);
-    put64(output, manifest.exe_ino);
-    put64(output, manifest.argv_length);
-    put64(output, manifest.argv_hash);
-    put64(output, 0);
+    append_fixture_integer(output, static_cast<u64>(manifest.role));
+    append_fixture_integer(output, fixture_pid_bits(manifest.pid));
+    append_fixture_integer(output, manifest.start);
+    append_fixture_integer(output, fixture_pid_bits(manifest.ppid));
+    append_fixture_integer(output, fixture_pid_bits(manifest.pgid));
+    append_fixture_integer(output, fixture_pid_bits(manifest.sid));
+    append_fixture_integer(output, range_int{manifest.uid}.to_u64());
+    append_fixture_integer(output, range_int{manifest.gid}.to_u64());
+    append_fixture_integer(output, manifest.netns);
+    append_fixture_integer(output, manifest.exe_dev);
+    append_fixture_integer(output, manifest.exe_ino);
+    append_fixture_integer(output, manifest.argv_length);
+    append_fixture_integer(output, manifest.argv_hash);
+    append_fixture_integer(output, u64{0});
 }
 
 static bool parse_wire(const unsigned char* data, size_t size, IdentityBundle& bundle) {
@@ -466,11 +442,13 @@ static bool parse_wire(const unsigned char* data, size_t size, IdentityBundle& b
     u16 fds = 0;
     u16 reserved = 0;
     u32 payload = 0;
-    if (!get32(data, size, at, magic) || !get16(data, size, at, version) ||
-        !get16(data, size, at, roles) || !get16(data, size, at, fds) ||
-        !get16(data, size, at, reserved) || !get32(data, size, at, payload) || magic != kMagic ||
-        version != kVersion || roles != kRoleCount || fds != kBundleFdCount || reserved != 0 ||
-        payload != kPayloadBytes)
+    if (!read_fixture_integer(data, size, at, magic) ||
+        !read_fixture_integer(data, size, at, version) ||
+        !read_fixture_integer(data, size, at, roles) ||
+        !read_fixture_integer(data, size, at, fds) ||
+        !read_fixture_integer(data, size, at, reserved) ||
+        !read_fixture_integer(data, size, at, payload) || magic != kMagic || version != kVersion ||
+        roles != kRoleCount || fds != kBundleFdCount || reserved != 0 || payload != kPayloadBytes)
         return false;
     for (RoleBundle& role : bundle.roles)
         if (!decode_manifest(data, size, at, role.manifest)) return false;
@@ -488,16 +466,17 @@ static bool validate_role(const RoleBundle& role, std::string& error) {
         return invalid("manifest scalar invalid");
     for (int fd : role.fds)
         if (fd < 0 || !fd_cloexec(fd)) return invalid("fd cloexec invalid");
-    for (size_t i = 0; i != role.fds.size(); ++i)
-        for (size_t j = i + 1; j != role.fds.size(); ++j)
-            if (role.fds[i] == role.fds[j]) return invalid("duplicate fd");
+    const int* const last_fd = role.fds.data() + role.fds.size();
+    for (const int* left = role.fds.data(); left != last_fd; ++left)
+        for (const int* right = left + 1; right != last_fd; ++right)
+            if (*left == *right) return invalid("duplicate fd");
 
     const std::string prefix = "/proc/" + std::to_string(m.pid) + "/";
     const char* names[] = {"stat", "status", "cmdline"};
-    for (size_t i = 0; i != 3; ++i) {
+    for (const auto i : checked_index_range<3>::constant<3>()) {
         std::string link;
-        if (!fd_link(role.fds[i], link) || link != prefix + names[i] ||
-            !fd_fs_magic(role.fds[i], kProcMagic))
+        const int fd = role.fds[i.index()];
+        if (!fd_link(fd, link) || link != prefix + i.at(names) || !fd_fs_magic(fd, kProcMagic))
             return invalid("proc fd type/path invalid");
     }
     if (!fd_fs_readable(role.fds[static_cast<size_t>(FdSlot::Executable)]) ||
@@ -554,64 +533,31 @@ static bool send_bytes(int fd,
     size_t offset = 0;
     while (offset != size) {
         if (!wait_fd(fd, POLLOUT, deadline)) return false;
-        const ssize_t count = send(fd, data + offset, size - offset, MSG_NOSIGNAL);
-        if (count > 0)
-            offset += static_cast<size_t>(count);
-        else if (count < 0 && errno == EINTR)
-            continue;
-        else
-            return false;
+        size_t remaining = 0;
+        if (sub_overflow(size, offset, &remaining)) return false;
+        const ssize_t count = send(fd, data + offset, remaining, MSG_NOSIGNAL);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0 || !try_add_to(&offset, count) || offset > size) return false;
     }
     return true;
 }
 
-static bool parse_rights(struct msghdr& message, std::array<int, kBundleFdCount>& fds) {
-    size_t count = 0;
-    bool found = false;
-    for (cmsghdr* header = CMSG_FIRSTHDR(&message); header != nullptr;
-         header = CMSG_NXTHDR(&message, header)) {
-        if (header->cmsg_level != SOL_SOCKET || header->cmsg_type != SCM_RIGHTS || found ||
-            header->cmsg_len > message.msg_controllen ||
-            header->cmsg_len != CMSG_LEN(kBundleFdCount * sizeof(int)))
-            return false;
-        found = true;
-        const size_t bytes = header->cmsg_len - CMSG_LEN(0);
-        if (bytes != kBundleFdCount * sizeof(int)) return false;
-        const int* values = reinterpret_cast<const int*>(CMSG_DATA(header));
-        for (size_t i = 0; i != kBundleFdCount; ++i) {
-            if (values[i] < 0) return false;
-            fds[count++] = values[i];
-        }
+template <size_t Count>
+static bool parse_rights(struct msghdr& message, std::array<int, Count>& fds) {
+    cmsghdr* header = CMSG_FIRSTHDR(&message);
+    if (header == nullptr || header->cmsg_level != SOL_SOCKET || header->cmsg_type != SCM_RIGHTS ||
+        header->cmsg_len > message.msg_controllen ||
+        header->cmsg_len != CMSG_LEN(Count * sizeof(int)) ||
+        CMSG_NXTHDR(&message, header) != nullptr)
+        return false;
+    const int* const values = reinterpret_cast<const int*>(CMSG_DATA(header));
+    const int* const end = values + Count;
+    for (const int* left = values; left != end; ++left) {
+        if (*left < 0) return false;
+        for (const int* right = left + 1; right != end; ++right)
+            if (*left == *right) return false;
     }
-    if (!found || count != kBundleFdCount) return false;
-    for (size_t i = 0; i != count; ++i)
-        for (size_t j = i + 1; j != count; ++j)
-            if (fds[i] == fds[j]) return false;
-    return true;
-}
-
-static bool parse_dropped_rights(struct msghdr& message, std::array<int, kDroppedFdCount>& fds) {
-    size_t count = 0;
-    bool found = false;
-    std::array<int, kDroppedFdCount> parsed{};
-    parsed.fill(-1);
-    for (cmsghdr* header = CMSG_FIRSTHDR(&message); header != nullptr;
-         header = CMSG_NXTHDR(&message, header)) {
-        if (header->cmsg_level != SOL_SOCKET || header->cmsg_type != SCM_RIGHTS || found ||
-            header->cmsg_len > message.msg_controllen ||
-            header->cmsg_len != CMSG_LEN(kDroppedFdCount * sizeof(int)))
-            return false;
-        found = true;
-        const size_t bytes = header->cmsg_len - CMSG_LEN(0);
-        if (bytes != kDroppedFdCount * sizeof(int)) return false;
-        const int* values = reinterpret_cast<const int*>(CMSG_DATA(header));
-        for (size_t i = 0; i != kDroppedFdCount; ++i) {
-            if (values[i] < 0) return false;
-            parsed[count++] = values[i];
-        }
-    }
-    if (!found || count != kDroppedFdCount) return false;
-    fds = parsed;
+    __builtin_memcpy(fds.data(), values, Count * sizeof(int));
     return true;
 }
 
@@ -621,11 +567,13 @@ static void close_rights_in_message(const struct msghdr& message) {
         if (header->cmsg_level != SOL_SOCKET || header->cmsg_type != SCM_RIGHTS ||
             header->cmsg_len < CMSG_LEN(0) || header->cmsg_len > message.msg_controllen)
             continue;
-        const size_t bytes = header->cmsg_len - CMSG_LEN(0);
-        if (bytes > (kBundleFdCount + 1) * sizeof(int)) continue;
+        size_t bytes = 0;
+        if (sub_overflow(header->cmsg_len, CMSG_LEN(0), &bytes) ||
+            bytes > (kBundleFdCount + 1) * sizeof(int))
+            continue;
         const int* values = reinterpret_cast<const int*>(CMSG_DATA(header));
-        for (size_t i = 0; i != bytes / sizeof(int); ++i)
-            if (values[i] >= 0) close(values[i]);
+        for (const int* end = values + bytes / sizeof(int); values != end; ++values)
+            if (*values >= 0) close(*values);
     }
 }
 
@@ -838,12 +786,12 @@ bool adopt_role(Role role,
 std::vector<unsigned char> encode_bundle(const IdentityBundle& bundle) {
     std::vector<unsigned char> output;
     output.reserve(kWireBytes);
-    put32(output, kMagic);
-    put16(output, kVersion);
-    put16(output, kRoleCount);
-    put16(output, kBundleFdCount);
-    put16(output, 0);
-    put32(output, kPayloadBytes);
+    append_fixture_integer(output, kMagic);
+    append_fixture_integer(output, kVersion);
+    append_fixture_integer(output, range_constant<kRoleCount>().to<u16>());
+    append_fixture_integer(output, range_constant<kBundleFdCount>().to<u16>());
+    append_fixture_integer(output, u16{0});
+    append_fixture_integer(output, range_constant<kPayloadBytes>().to<u32>());
     for (const RoleBundle& role : bundle.roles) encode_manifest(output, role.manifest);
     return output;
 }
@@ -979,12 +927,12 @@ bool extract_process_identity_evidence(const RoleBundle& role,
 static std::vector<unsigned char> encode_dropped_header() {
     std::vector<unsigned char> output;
     output.reserve(kDroppedHeaderBytes);
-    put32(output, kDroppedMagic);
-    put16(output, kDroppedVersion);
-    put16(output, static_cast<u16>(Role::Dropped));
-    put16(output, static_cast<u16>(kDroppedFdCount));
-    put16(output, 0);
-    put32(output, 0);
+    append_fixture_integer(output, kDroppedMagic);
+    append_fixture_integer(output, kDroppedVersion);
+    append_fixture_integer(output, static_cast<u16>(Role::Dropped));
+    append_fixture_integer(output, range_constant<kDroppedFdCount>().to<u16>());
+    append_fixture_integer(output, u16{0});
+    append_fixture_integer(output, u32{0});
     return output;
 }
 
@@ -996,11 +944,12 @@ static bool parse_dropped_header(const std::array<unsigned char, kDroppedHeaderB
     u16 fds = 0;
     u16 reserved = 0;
     u32 payload = 0;
-    return get32(wire.data(), wire.size(), at, magic) &&
-           get16(wire.data(), wire.size(), at, version) &&
-           get16(wire.data(), wire.size(), at, role) && get16(wire.data(), wire.size(), at, fds) &&
-           get16(wire.data(), wire.size(), at, reserved) &&
-           get32(wire.data(), wire.size(), at, payload) && magic == kDroppedMagic &&
+    return read_fixture_integer(wire.data(), wire.size(), at, magic) &&
+           read_fixture_integer(wire.data(), wire.size(), at, version) &&
+           read_fixture_integer(wire.data(), wire.size(), at, role) &&
+           read_fixture_integer(wire.data(), wire.size(), at, fds) &&
+           read_fixture_integer(wire.data(), wire.size(), at, reserved) &&
+           read_fixture_integer(wire.data(), wire.size(), at, payload) && magic == kDroppedMagic &&
            version == kDroppedVersion && role == static_cast<u16>(Role::Dropped) &&
            fds == kDroppedFdCount && reserved == 0 && payload == 0 && at == wire.size();
 }
@@ -1018,9 +967,9 @@ bool send_bundle(int fd,
     if (fd < 0 || !validate_bundle(bundle, error)) return false;
     const std::vector<unsigned char> wire = encode_bundle(bundle);
     std::array<int, kBundleFdCount> fds{};
-    size_t at = 0;
+    int* fd_slot = fds.data();
     for (const RoleBundle& role : bundle.roles)
-        for (int value : role.fds) fds[at++] = value;
+        for (int value : role.fds) *fd_slot++ = value;
     alignas(cmsghdr) std::array<unsigned char, CMSG_SPACE(kBundleFdCount * sizeof(int))> control{};
     iovec vector{const_cast<unsigned char*>(wire.data()), wire.size()};
     msghdr message{};
@@ -1038,9 +987,9 @@ bool send_bundle(int fd,
     do {
         sent = sendmsg(fd, &message, MSG_NOSIGNAL);
     } while (sent < 0 && errno == EINTR);
-    if (sent <= 0) return false;
-    return static_cast<size_t>(sent) == wire.size() ||
-           send_bytes(fd, wire.data() + sent, wire.size() - static_cast<size_t>(sent), deadline);
+    size_t remaining = 0;
+    if (sent <= 0 || sub_overflow(wire.size(), sent, &remaining)) return false;
+    return remaining == 0 || send_bytes(fd, wire.data() + sent, remaining, deadline);
 }
 
 bool receive_bundle(int fd,
@@ -1085,7 +1034,13 @@ bool receive_bundle(int fd,
             return false;
         }
         alignas(cmsghdr) std::array<unsigned char, CMSG_SPACE(sizeof(int))> extra_control{};
-        iovec rest{wire.data() + done, wire.size() - done};
+        size_t remaining = 0;
+        if (sub_overflow(wire.size(), done, &remaining)) {
+            close_fds(fds);
+            error = "identity wire offset exceeded the record";
+            return false;
+        }
+        iovec rest{wire.data() + done, remaining};
         msghdr rest_message{};
         rest_message.msg_iov = &rest;
         rest_message.msg_iovlen = 1;
@@ -1101,7 +1056,11 @@ bool receive_bundle(int fd,
             error = "identity bundle payload read had EOF/truncation/ancillary data";
             return false;
         }
-        done += static_cast<size_t>(count);
+        if (!try_add_to(&done, count)) {
+            close_fds(fds);
+            error = "identity wire length overflow";
+            return false;
+        }
     }
     // A bundle is one complete transport record.  A queued byte or ancillary
     // record after it is never silently ignored (the caller may still use the
@@ -1147,9 +1106,9 @@ bool receive_bundle(int fd,
         error = "identity bundle manifest header/payload was invalid";
         return false;
     }
-    size_t at = 0;
+    const int* fd_slot = fds.data();
     for (RoleBundle& role : decoded.roles)
-        for (int& value : role.fds) value = fds[at++];
+        for (int& value : role.fds) value = *fd_slot++;
     if (!validate_bundle(decoded, error)) {
         decoded.close();
         return false;
@@ -1180,9 +1139,9 @@ bool send_dropped_role(int fd,
     do {
         sent = sendmsg(fd, &message, MSG_NOSIGNAL);
     } while (sent < 0 && errno == EINTR);
-    if (sent <= 0) return false;
-    return static_cast<size_t>(sent) == wire.size() ||
-           send_bytes(fd, wire.data() + sent, wire.size() - static_cast<size_t>(sent), deadline);
+    size_t remaining = 0;
+    if (sent <= 0 || sub_overflow(wire.size(), sent, &remaining)) return false;
+    return remaining == 0 || send_bytes(fd, wire.data() + sent, remaining, deadline);
 }
 
 bool receive_dropped_role(int fd,
@@ -1207,7 +1166,13 @@ bool receive_dropped_role(int fd,
         }
         alignas(cmsghdr) std::array<unsigned char, CMSG_SPACE(kDroppedFdCount * sizeof(int))>
             control{};
-        iovec vector{wire.data() + done, wire.size() - done};
+        size_t remaining = 0;
+        if (sub_overflow(wire.size(), done, &remaining)) {
+            close_dropped_fds(fds);
+            error = "identity wire offset exceeded the record";
+            return false;
+        }
+        iovec vector{wire.data() + done, remaining};
         msghdr message{};
         message.msg_iov = &vector;
         message.msg_iovlen = 1;
@@ -1224,7 +1189,7 @@ bool receive_dropped_role(int fd,
             return false;
         }
         if (first) {
-            if (!parse_dropped_rights(message, fds)) {
+            if (!parse_rights(message, fds)) {
                 close_rights_in_message(message);
                 error = "dropped identity ancillary rights were not exactly six SCM_RIGHTS";
                 return false;
@@ -1236,7 +1201,11 @@ bool receive_dropped_role(int fd,
             error = "dropped identity header had ancillary data after its first fragment";
             return false;
         }
-        done += static_cast<size_t>(count);
+        if (!try_add_to(&done, count)) {
+            close_dropped_fds(fds);
+            error = "identity wire length overflow";
+            return false;
+        }
     }
     if (!parse_dropped_header(wire)) {
         close_dropped_fds(fds);
