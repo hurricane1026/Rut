@@ -358,6 +358,10 @@ jobs:
         run: |
           clang++-23 $(llvm-config-23 --cxxflags) -std=c++17 -fPIC -shared libs/safecpp/clang/safecpp_plugin.cc \
             -lclang-cpp $(llvm-config-23 --ldflags --libs --system-libs) -o build/check_u64_to_i64.so
+          clang++-23 -isystem "$(llvm-config-23 --includedir)" -std=c++17 -Werror -fsyntax-only \
+            -Xclang -load -Xclang "$PWD/build/check_u64_to_i64.so" \
+            -Xclang -add-plugin -Xclang safecpp-integer-arithmetic \
+            libs/safecpp/clang/safecpp_plugin.cc scripts/clang/check_ring_iterator.cc
           python3 scripts/check_u64_to_i64.py build build/check_u64_to_i64.so --clang clang-23 \
             --jobs "$(nproc)" --audit-re2 re2-uaf-coverage.json
           python3 scripts/test_str_bound_gate.py build/check_u64_to_i64.so --clang clang-23
