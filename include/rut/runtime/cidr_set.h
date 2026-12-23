@@ -98,26 +98,25 @@ struct CidrSetTable {
         range_int<0, 19> slen;
         if (!slen.try_set(len)) return false;
 
-        u64 ip = 0;
+        ModularBits<u64> ip{0};
         range_int<0, 19> pos;
         for (range_int<0, 5> oct; oct < 4; ++oct) {
             if (pos >= slen.value()) return false;
-            i64 val = 0;
-            i64 digits = 0;
+            range_int<0, 256> val;
+            range_int<0, 4> digits;
             while (pos < slen.value()) {
                 const char ch = ptr[pos.index()];
                 if (ch < '0' || ch > '9') break;
                 if (digits > 0 && val == 0) return false;  // reject leading zero
-                val = val * 10 + (range_int{byte_value(ch)}.value() - '0');
-                if (val > 255) return false;
-                digits = digits + 1;
-                if (digits > 3) return false;
+                range_int<0, 10> digit;
+                if (!digit.try_set((range_int{byte_value(ch)} - range_constant<'0'>()).value()))
+                    return false;
+                if (!val.try_set((val.scaled_by<10>() + digit).value())) return false;
+                if (!digits.try_set((digits + range_constant<1>()).value())) return false;
                 ++pos;
             }
             if (digits == 0) return false;
-            range_int<0, 256> oct_val;
-            if (!oct_val.try_set(val)) return false;
-            ip = (ip << 8u) | oct_val.to_u64();
+            ip = ip.shift_left<8>() | ModularBits<u64>{val.to_u64()};
             if (oct < 3) {
                 if (pos >= slen.value() || ptr[pos.index()] != '.') return false;
                 ++pos;
@@ -129,22 +128,23 @@ struct CidrSetTable {
             if (ptr[pos.index()] != '/') return false;
             ++pos;
             if (pos >= slen.value()) return false;
-            i64 pval = 0;
-            i64 pdigits = 0;
+            range_int<0, 33> pval;
+            range_int<0, 3> pdigits;
             while (pos < slen.value()) {
                 const char ch = ptr[pos.index()];
                 if (ch < '0' || ch > '9') return false;
                 if (pdigits > 0 && pval == 0) return false;
-                pval = pval * 10 + (range_int{byte_value(ch)}.value() - '0');
-                if (pval > 32) return false;
-                pdigits = pdigits + 1;
-                if (pdigits > 2) return false;
+                range_int<0, 10> digit;
+                if (!digit.try_set((range_int{byte_value(ch)} - range_constant<'0'>()).value()))
+                    return false;
+                if (!pval.try_set((pval.scaled_by<10>() + digit).value())) return false;
+                if (!pdigits.try_set((pdigits + range_constant<1>()).value())) return false;
                 ++pos;
             }
             if (pdigits == 0) return false;
-            plen = pval;
+            plen = pval.value();
         }
-        *out_prefix = ip & prefix_mask(plen);
+        *out_prefix = ip.bits() & prefix_mask(plen);
         *out_prefix_len = plen;
         return true;
     }
