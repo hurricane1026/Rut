@@ -1575,16 +1575,17 @@ struct H1WebSocketClient {
     int tls_io(Call&& call) {
         int result = -1, error_number = 0;
         unsigned long openssl_error = 0;
-        (void)grpc_test_ssl_call(ssl,
-                                 fd,
-                                 test::checked_test_sum<u64>(monotonic_us(), 3000000),
-                                 &result,
-                                 &error_number,
-                                 &last_ssl_error,
-                                 &openssl_error,
-                                 nullptr,
-                                 call);
-        errno = error_number;
+        const bool completed =
+            grpc_test_ssl_call(ssl,
+                               fd,
+                               test::checked_test_sum<u64>(monotonic_us(), 3000000),
+                               &result,
+                               &error_number,
+                               &last_ssl_error,
+                               &openssl_error,
+                               nullptr,
+                               call);
+        errno = completed ? 0 : error_number;
         return result;
     }
     SSL_CTX* context = nullptr;
