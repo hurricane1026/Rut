@@ -73,8 +73,8 @@ static size_t paired_port_index(size_t side, size_t slot = 0) {
     return index;
 }
 
-static size_t fixture_position(size_t index) {
-    if (!rut::try_add_to(&index, 1u)) RUT_TRAP("test fixture position overflow");
+static size_t fixture_position(size_t index, size_t offset = 1) {
+    if (!rut::try_add_to(&index, offset)) RUT_TRAP("test fixture position overflow");
     return index;
 }
 
@@ -100,6 +100,24 @@ static bool has_later_fixture_match(std::string_view value, std::string_view mat
     size_t next = 0;
     return rut::add_overflow(offset, match.size(), &next) ||
            value.find(match, next) != std::string_view::npos;
+}
+
+static size_t count_fixture_matches(std::string_view source, std::string_view literal) {
+    if (literal.empty()) return 0;
+    size_t count = 0;
+    for (size_t offset = source.find(literal); offset != std::string_view::npos;
+         offset = source.find(literal, offset)) {
+        if (!rut::try_add_to(&count, 1u) || !rut::try_add_to(&offset, literal.size()))
+            RUT_TRAP("fixture match count overflow");
+    }
+    return count;
+}
+
+template <typename Item, size_t Capacity>
+static void append_fixture_resource(Item (&resources)[Capacity], size_t& count, Item resource) {
+    if (count >= Capacity) RUT_TRAP("fixture resource array overflow");
+    resources[count] = resource;
+    count = fixture_position(count);
 }
 
 static u64 elapsed_distance(u64 first, u64 second) {
@@ -11853,7 +11871,7 @@ static bool validate_wildcard_service_no_uri_pair(
         resources[side][4] = &observations[side].process_identity;
         resources[side][5] = &observations[side].access_scope;
         for (size_t i = 0u; i < 6u; i++)
-            for (size_t j = i + 1u; j < 6u; j++) {
+            for (size_t j = fixture_position(i); j < 6u; j++) {
                 if (i == 2u && j == 3u) continue;
                 if (*resources[side][i] == *resources[side][j]) {
                     error = "#357 pinned side aliased unrelated resource identities";
@@ -12726,14 +12744,15 @@ static bool parse_bounded_no_content_path_access_log(const std::string& contents
         size_t cursor = 0;
         const auto take = [&](const std::string& literal) {
             if (record.compare(cursor, literal.size(), literal) != 0) return false;
-            cursor += literal.size();
-            return true;
+            return rut::try_add_to(&cursor, literal.size());
         };
         const auto take_token = [&](const char* literal, std::string& token) {
             if (!take(literal)) return false;
             const size_t end = record.find(' ', cursor);
             if (end == std::string::npos || end == cursor) return false;
-            token = record.substr(cursor, end - cursor);
+            size_t length = 0;
+            if (rut::sub_overflow(end, cursor, &length)) return false;
+            token = record.substr(cursor, length);
             cursor = end;
             return true;
         };
@@ -12823,16 +12842,15 @@ static bool run_bounded_no_content_path_access_log_self_checks(std::string& erro
     const std::string wrong_size = replace_once(valid, "bytes=118", "bytes=119");
     const std::string wrong_status = replace_once(valid, "status=200", "status=204");
     const std::string wrong_port = replace_once(valid, "127.0.0.1:54321", "127.0.0.1:65536");
-    std::string swapped = valid;
-    const size_t first_end = swapped.find('\n');
-    const size_t second_end = swapped.find('\n', first_end + 1u);
-    swapped.replace(
-        0,
-        second_end + 1u,
-        valid.substr(first_end + 1u, second_end - first_end) + valid.substr(0, first_end + 1u));
+    size_t first_end = 0;
+    std::string swapped;
+    if (!swap_first_log_records(valid, swapped, first_end)) {
+        error = "fixture lacked two complete access log records";
+        return false;
+    }
     if (!parse_bounded_no_content_path_access_log(valid, prefix, 54321, error)) return false;
     const std::pair<const char*, bool> mutations[] = {
-        {"extra", rejects(valid + valid.substr(0, first_end + 1u))},
+        {"extra", rejects(valid + valid.substr(0, first_end))},
         {"truncated", rejects(valid.substr(0, valid.size() - 1u))},
         {"order", rejects(swapped)},
         {"raw-target", rejects(wrong_target)},
@@ -13410,8 +13428,7 @@ static bool generated_exact_return204_source_has_normalized_static_selector(
     const std::string& source) {
     const std::string normalized = "route exact slash_normalized GET \"/static\"";
     const size_t offset = source.find(normalized);
-    return offset != std::string::npos &&
-           source.find(normalized, offset + normalized.size()) == std::string::npos &&
+    return offset != std::string::npos && !has_later_fixture_match(source, normalized, offset) &&
            source.find("route exact GET \"/static\"") == std::string::npos;
 }
 
@@ -13937,14 +13954,15 @@ static bool parse_exact_return204_query_access_log(const std::string& contents,
         size_t cursor = prefix.size();
         const auto take = [&](const std::string& literal) {
             if (record.compare(cursor, literal.size(), literal) != 0) return false;
-            cursor += literal.size();
-            return true;
+            return rut::try_add_to(&cursor, literal.size());
         };
         const auto take_token = [&](const char* label, std::string& token) {
             if (!take(label)) return false;
             const size_t end = record.find(' ', cursor);
             if (end == std::string::npos) return false;
-            token = record.substr(cursor, end - cursor);
+            size_t length = 0;
+            if (rut::sub_overflow(end, cursor, &length)) return false;
+            token = record.substr(cursor, length);
             cursor = end;
             return !token.empty();
         };
@@ -14279,13 +14297,7 @@ static bool capture_generated_exact_local_return204_order(
     const rut::Str generated = lowered.value().view();
     generated_source.assign(generated.ptr, generated.len.value());
     const auto count_literal = [&](const std::string& literal) {
-        size_t count = 0;
-        for (size_t offset = 0;;) {
-            offset = generated_source.find(literal, offset);
-            if (offset == std::string::npos) return count;
-            count++;
-            offset += literal.size();
-        }
+        return count_fixture_matches(generated_source, literal);
     };
     const std::string exact_tuple =
         "route exact slash_normalized GET \"/static\" { return local_response({\n"
@@ -14746,8 +14758,7 @@ static bool run_converter_exact_local_return204_differential(const std::string& 
     const auto replace_once =
         [](std::string& text, const std::string& needle, const char* replacement) {
             const size_t first = text.find(needle);
-            if (first == std::string::npos ||
-                text.find(needle, first + needle.size()) != std::string::npos)
+            if (first == std::string::npos || has_later_fixture_match(text, needle, first))
                 return false;
             text.replace(first, needle.size(), replacement);
             return true;
@@ -14931,8 +14942,7 @@ static bool canonicalize_unique_port(std::string& source,
                                      const std::string& needle,
                                      const char* replacement) {
     const size_t offset = source.find(needle);
-    if (offset == std::string::npos ||
-        source.find(needle, offset + needle.size()) != std::string::npos)
+    if (offset == std::string::npos || has_later_fixture_match(source, needle, offset))
         return false;
     source.replace(offset, needle.size(), replacement);
     return true;
@@ -15484,7 +15494,7 @@ static bool validate_bounded_no_content_four_way(
             std::vector<char> candidate = observations[side].wires[vector];
             if (!normalize_date(candidate) || candidate != baseline) {
                 error = "#328 four-side Date-normalized wire mismatch at vector " +
-                        std::to_string(vector + 1u);
+                        std::to_string(fixture_position(vector));
                 return false;
             }
         }
@@ -16307,14 +16317,15 @@ static bool parse_trailing_no_content_access_log(const std::string& contents,
         size_t cursor = 0u;
         const auto take = [&](const std::string& literal) {
             if (record.compare(cursor, literal.size(), literal) != 0) return false;
-            cursor += literal.size();
-            return true;
+            return rut::try_add_to(&cursor, literal.size());
         };
         const auto take_token = [&](const char* literal, std::string& token) {
             if (!take(literal)) return false;
             const size_t end = record.find(' ', cursor);
             if (end == std::string::npos || end == cursor) return false;
-            token = record.substr(cursor, end - cursor);
+            size_t length = 0;
+            if (rut::sub_overflow(end, cursor, &length)) return false;
+            token = record.substr(cursor, length);
             cursor = end;
             return true;
         };
@@ -16399,16 +16410,15 @@ static bool run_trailing_no_content_access_log_self_checks(std::string& error) {
         std::string detail;
         return !parse_trailing_no_content_access_log(value, prefix, 54321u, detail);
     };
-    const size_t first_end = valid.find('\n');
-    const size_t second_end = valid.find('\n', first_end + 1u);
-    std::string swapped = valid;
-    swapped.replace(
-        0u,
-        second_end + 1u,
-        valid.substr(first_end + 1u, second_end - first_end) + valid.substr(0u, first_end + 1u));
+    size_t first_end = 0;
+    std::string swapped;
+    if (!swap_first_log_records(valid, swapped, first_end)) {
+        error = "fixture lacked two complete access log records";
+        return false;
+    }
     if (!parse_trailing_no_content_access_log(valid, prefix, 54321u, error)) return false;
     const std::pair<const char*, bool> mutations[] = {
-        {"extra-record", rejects(valid + valid.substr(0u, first_end + 1u))},
+        {"extra-record", rejects(valid + valid.substr(0u, first_end))},
         {"truncated-record", rejects(valid.substr(0u, valid.size() - 1u))},
         {"order", rejects(swapped)},
         {"raw-target", rejects(replace_once(valid, "/healthz//", "/healthz/"))},
@@ -16548,7 +16558,7 @@ static bool validate_trailing_no_content_pair(
             error = "#329 declaration-order resource identity was empty or aliased";
             return false;
         }
-        for (size_t j = i + 1u; j < 10u; j++) {
+        for (size_t j = fixture_position(i); j < 10u; j++) {
             if (*resources[i] == *resources[j]) {
                 error = "#329 declaration-order resource identity was empty or aliased";
                 return false;
@@ -16806,14 +16816,15 @@ static bool parse_max_boundary_access_log(const std::string& contents,
         size_t cursor = 0u;
         const auto take = [&](const std::string& literal) {
             if (record.compare(cursor, literal.size(), literal) != 0) return false;
-            cursor += literal.size();
-            return true;
+            return rut::try_add_to(&cursor, literal.size());
         };
         const auto take_token = [&](const char* literal, std::string& token) {
             if (!take(literal)) return false;
             const size_t end = record.find(' ', cursor);
             if (end == std::string::npos || end == cursor) return false;
-            token = record.substr(cursor, end - cursor);
+            size_t length = 0;
+            if (rut::sub_overflow(end, cursor, &length)) return false;
+            token = record.substr(cursor, length);
             cursor = end;
             return true;
         };
@@ -16980,7 +16991,7 @@ static bool validate_max_boundary_pair(const MaxBoundaryNoContentObservation obs
             error = "#330 one resource identity was empty";
             return false;
         }
-        for (size_t j = i + 1u; j < 10u; j++) {
+        for (size_t j = fixture_position(i); j < 10u; j++) {
             if (*resources[i] == *resources[j]) {
                 error = "#330 pinned semantic sides shared a resource identity";
                 return false;
@@ -17652,7 +17663,7 @@ static bool validate_bodyful_normalized_exact_pair(
             error = "#331 declaration-order resource identity was empty";
             return false;
         }
-        for (size_t j = i + 1u; j < 10u; j++) {
+        for (size_t j = fixture_position(i); j < 10u; j++) {
             if (*resources[i] == *resources[j]) {
                 error = "#331 declaration-order resource identities were aliased";
                 return false;
@@ -18057,13 +18068,12 @@ static bool run_bodyful_normalized_exact_self_checks(std::string& error) {
     }
     if (!parse_bodyful_normalized_exact_access_log(access, prefix, exact, kPorts[1], error))
         return false;
-    const size_t first_end = access.find('\n');
-    const size_t second_end = access.find('\n', first_end + 1u);
-    std::string reordered = access;
-    reordered.replace(
-        0u,
-        second_end + 1u,
-        access.substr(first_end + 1u, second_end - first_end) + access.substr(0u, first_end + 1u));
+    size_t first_end = 0;
+    std::string reordered;
+    if (!swap_first_log_records(access, reordered, first_end)) {
+        error = "fixture lacked two complete access log records";
+        return false;
+    }
     const auto access_rejects = [&](const std::string& value) {
         std::string detail;
         return !parse_bodyful_normalized_exact_access_log(value, prefix, exact, kPorts[1], detail);
@@ -18103,7 +18113,7 @@ static bool run_bodyful_normalized_exact_self_checks(std::string& error) {
     }
     combined_collapsed.erase(combined_collapsed_at + strlen(" /a/"), 1u);
     if (!access_rejects(access.substr(0u, access.size() - 1u)) ||
-        !access_rejects(access + access.substr(0u, first_end + 1u)) || !access_rejects(reordered) ||
+        !access_rejects(access + access.substr(0u, first_end)) || !access_rejects(reordered) ||
         !access_rejects(missing_double) || !access_rejects(missing_combined) ||
         !access_rejects(duplicate_combined) || !access_rejects(combined_lost_query) ||
         !access_rejects(combined_collapsed)) {
@@ -18803,7 +18813,7 @@ static bool validate_trailing_slash_no_content_four_way(
                                     observation.process_identity});
     }
     for (size_t i = 0u; i < resource_identities.size(); i++) {
-        for (size_t j = i + 1u; j < resource_identities.size(); j++) {
+        for (size_t j = fixture_position(i); j < resource_identities.size(); j++) {
             if (resource_identities[i] == resource_identities[j]) {
                 error = "#329 Stage 2 resource/process identities were not globally isolated";
                 return false;
@@ -18852,7 +18862,7 @@ static bool validate_trailing_slash_no_content_four_way(
             std::vector<char> candidate = observations[side].wires[vector];
             if (!normalize_date(candidate) || candidate != baseline) {
                 error = "#329 Stage 2 four-side Date-normalized wire mismatch at vector " +
-                        std::to_string(vector + 1u);
+                        std::to_string(fixture_position(vector));
                 return false;
             }
         }
@@ -19744,7 +19754,7 @@ static bool validate_max_boundary_four_way(const MaxBoundaryNoContentObservation
             error = "#330 Stage 4 one resource identity was empty";
             return false;
         }
-        for (size_t j = i + 1u; j < resources.size(); j++) {
+        for (size_t j = fixture_position(i); j < resources.size(); j++) {
             if (resources[i] == resources[j]) {
                 error = "#330 Stage 4 resource/process identities were not globally isolated";
                 return false;
@@ -19780,7 +19790,8 @@ static bool validate_max_boundary_four_way(const MaxBoundaryNoContentObservation
             std::vector<char> generated = observations[profile + 1u].wires[vector];
             if (!normalize_date(pinned) || !normalize_date(generated) || generated != pinned) {
                 error = "#330 Stage 4 pinned/generated Date-normalized wire mismatch at profile " +
-                        std::to_string(profile / 2u) + " vector " + std::to_string(vector + 1u);
+                        std::to_string(profile / 2u) + " vector " +
+                        std::to_string(fixture_position(vector));
                 return false;
             }
         }
@@ -20580,21 +20591,11 @@ static constexpr char kCanonicalGeneratedNginxRootGetForward[] =
     "    )\n"
     "}\n";
 
-static size_t count_source_literal(const std::string& source, const std::string& literal) {
-    size_t count = 0;
-    for (size_t offset = 0;;) {
-        offset = source.find(literal, offset);
-        if (offset == std::string::npos) return count;
-        count++;
-        offset += literal.size();
-    }
-}
-
 static bool validate_converter_coalesced_source(const std::string& source) {
     const std::string exact_route =
         canonical_generated_bodyful_exact_route("/static", "successor-static");
-    return count_source_literal(source, exact_route) == 1u &&
-           count_source_literal(source, "route exact ") == 1u &&
+    return count_fixture_matches(source, exact_route) == 1u &&
+           count_fixture_matches(source, "route exact ") == 1u &&
            source.find("route exact \"/static\"") == std::string::npos &&
            source.find("route exact GET \"/static\"") == std::string::npos &&
            source.find("route exact slash_normalized GET \"/static\"") == std::string::npos &&
@@ -20665,18 +20666,18 @@ static bool validate_bodyful_normalized_generated_source(const std::string& sour
     static constexpr char kDeadlineBuffering[] =
         "        response_read_timeout: 60s,\n"
         "        response_buffering: .completeContentLength\n";
-    if (count_source_literal(source, exact_route) != 1u ||
-        count_source_literal(source, kCanonicalGeneratedNginxRootGetForward) != 1u ||
-        count_source_literal(source, kDeadlineBuffering) != 1u ||
-        count_source_literal(source, "route exact ") != 1u ||
-        count_source_literal(source, "route exact slash_normalized \"/a/b\"") != 1u ||
-        count_source_literal(source, "route HEAD \"/\" {") != 1u ||
-        count_source_literal(source, "route GET \"/\" {") != 1u ||
-        count_source_literal(source, "route \"/\" {") != 1u ||
-        count_source_literal(source, "return forward(nginx_upstream, load_balance: .roundRobin") !=
+    if (count_fixture_matches(source, exact_route) != 1u ||
+        count_fixture_matches(source, kCanonicalGeneratedNginxRootGetForward) != 1u ||
+        count_fixture_matches(source, kDeadlineBuffering) != 1u ||
+        count_fixture_matches(source, "route exact ") != 1u ||
+        count_fixture_matches(source, "route exact slash_normalized \"/a/b\"") != 1u ||
+        count_fixture_matches(source, "route HEAD \"/\" {") != 1u ||
+        count_fixture_matches(source, "route GET \"/\" {") != 1u ||
+        count_fixture_matches(source, "route \"/\" {") != 1u ||
+        count_fixture_matches(source, "return forward(nginx_upstream, load_balance: .roundRobin") !=
             3u ||
-        count_source_literal(source, listener) != 1u ||
-        count_source_literal(source, backend) != 1u ||
+        count_fixture_matches(source, listener) != 1u ||
+        count_fixture_matches(source, backend) != 1u ||
         source.find("route exact \"/a/b\"") != std::string::npos ||
         source.find("route exact GET \"/a/b\"") != std::string::npos ||
         source.find("route exact slash_normalized GET \"/a/b\"") != std::string::npos ||
@@ -21460,7 +21461,7 @@ static bool validate_bodyful_normalized_four_way(
             error = "#331 Stage 3 one resource identity was empty";
             return false;
         }
-        for (size_t j = i + 1u; j < resources.size(); j++) {
+        for (size_t j = fixture_position(i); j < resources.size(); j++) {
             if (resources[i] == resources[j]) {
                 error = "#331 Stage 3 resource/process identities were globally aliased";
                 return false;
@@ -21507,8 +21508,8 @@ static bool validate_bodyful_normalized_four_way(
         for (size_t side = 1u; side < 4u; side++) {
             std::vector<char> candidate = observations[side].wires[vector];
             if (!normalize_date(candidate) || candidate != baseline) {
-                error =
-                    "#331 Stage 3 four-side wire mismatch at vector " + std::to_string(vector + 1u);
+                error = "#331 Stage 3 four-side wire mismatch at vector " +
+                        std::to_string(fixture_position(vector));
                 return false;
             }
         }
@@ -21775,13 +21776,7 @@ static bool capture_generated_exact_local_body_space_order(
     const rut::Str generated = lowered.value().view();
     generated_source.assign(generated.ptr, generated.len.value());
     const auto count_literal = [&](const std::string& literal) {
-        size_t count = 0;
-        for (size_t offset = 0;;) {
-            offset = generated_source.find(literal, offset);
-            if (offset == std::string::npos) return count;
-            count++;
-            offset += literal.size();
-        }
+        return count_fixture_matches(generated_source, literal);
     };
     const std::string exact_route =
         canonical_generated_bodyful_exact_route("/static", "hello world");
@@ -22055,8 +22050,7 @@ static bool run_converter_exact_local_body_space_differential(
     const auto replace_once =
         [](std::string& source, const std::string& needle, const char* replacement) {
             const size_t first = source.find(needle);
-            if (first == std::string::npos ||
-                source.find(needle, first + needle.size()) != std::string::npos)
+            if (first == std::string::npos || has_later_fixture_match(source, needle, first))
                 return false;
             source.replace(first, needle.size(), replacement);
             return true;
@@ -22180,13 +22174,7 @@ static bool capture_generated_exact_local_body_multiple_space_order(
     const rut::Str generated = lowered.value().view();
     generated_source.assign(generated.ptr, generated.len.value());
     const auto count_literal = [&](const std::string& literal) {
-        size_t count = 0;
-        for (size_t offset = 0;;) {
-            offset = generated_source.find(literal, offset);
-            if (offset == std::string::npos) return count;
-            count++;
-            offset += literal.size();
-        }
+        return count_fixture_matches(generated_source, literal);
     };
     const std::string expected_literal = "body: b\"" + std::string(spec.body) + "\"";
     const std::string exact_route = canonical_generated_bodyful_exact_route("/static", spec.body);
@@ -22409,7 +22397,7 @@ static bool run_converter_exact_local_body_multiple_space_differential(
         for (u16& port : ports) allocated = allocate_port(port) && allocated;
         ports_unique = allocated;
         for (size_t i = 0; i < 16 && ports_unique; i++) {
-            for (size_t j = i + 1u; j < 16; j++) {
+            for (size_t j = fixture_position(i); j < 16; j++) {
                 if (ports[i] == ports[j]) ports_unique = false;
             }
         }
@@ -22503,8 +22491,7 @@ static bool run_converter_exact_local_body_multiple_space_differential(
     const auto replace_once =
         [](std::string& source, const std::string& needle, const std::string& replacement) {
             const size_t first = source.find(needle);
-            if (first == std::string::npos ||
-                source.find(needle, first + needle.size()) != std::string::npos)
+            if (first == std::string::npos || has_later_fixture_match(source, needle, first))
                 return false;
             source.replace(first, needle.size(), replacement);
             return true;
@@ -22630,13 +22617,7 @@ static bool capture_generated_bounded_exact_local_path_order(
     const rut::Str generated = lowered.value().view();
     generated_source.assign(generated.ptr, generated.len.value());
     const auto count_literal = [&](const std::string& literal) {
-        size_t count = 0;
-        for (size_t offset = 0;;) {
-            offset = generated_source.find(literal, offset);
-            if (offset == std::string::npos) return count;
-            count++;
-            offset += literal.size();
-        }
+        return count_fixture_matches(generated_source, literal);
     };
     const std::string exact_route =
         canonical_generated_bodyful_exact_route("/healthz", "successor-static");
@@ -23380,13 +23361,7 @@ static bool run_converter_api_non_root_proxy_uri_differential(
     const rut::Str generated = lowered.value().view();
     const std::string rut_source(generated.ptr, generated.len.value());
     const auto count_literal = [&](const char* literal) {
-        size_t count = 0;
-        for (size_t offset = 0;;) {
-            offset = rut_source.find(literal, offset);
-            if (offset == std::string::npos) return count;
-            count++;
-            offset += strlen(literal);
-        }
+        return count_fixture_matches(rut_source, literal);
     };
     static constexpr char kTransform[] =
         "            strip_prefix: \"/api/\",\n"
@@ -23486,13 +23461,7 @@ static bool run_converter_service_root_proxy_uri_differential(
     const rut::Str generated = lowered.value().view();
     const std::string rut_source(generated.ptr, generated.len.value());
     const auto count_literal = [&](const char* literal) {
-        size_t count = 0;
-        for (size_t offset = 0;;) {
-            offset = rut_source.find(literal, offset);
-            if (offset == std::string::npos) return count;
-            count++;
-            offset += strlen(literal);
-        }
+        return count_fixture_matches(rut_source, literal);
     };
     static constexpr char kTransform[] =
         "            strip_prefix: \"/service/\",\n"
@@ -24051,8 +24020,7 @@ static std::string canonicalize_wildcard_service_no_uri_wire(
     if (vector >= 3u) {
         const std::string dynamic = ":" + std::to_string(observation.frontend_port) + "/service/";
         const size_t offset = result.find(dynamic);
-        if (offset == std::string::npos ||
-            result.find(dynamic, offset + dynamic.size()) != std::string::npos)
+        if (offset == std::string::npos || has_later_fixture_match(result, dynamic, offset))
             return {};
         result.replace(offset, dynamic.size(), ":PORT/service/");
     }
@@ -24067,8 +24035,7 @@ static std::string canonicalize_wildcard_service_no_uri_history(
     for (const auto& wire : observation.forward_history) {
         std::string record(wire.begin(), wire.end());
         const size_t offset = record.find(dynamic);
-        if (offset == std::string::npos ||
-            record.find(dynamic, offset + dynamic.size()) != std::string::npos)
+        if (offset == std::string::npos || has_later_fixture_match(record, dynamic, offset))
             return {};
         record.replace(offset, dynamic.size(), "Host: 127.0.0.1:PORT");
         result += record;
@@ -24133,7 +24100,7 @@ static bool validate_wildcard_service_no_uri_four_way(
                 error = "#357 four-way observation omitted a resource identity";
                 return false;
             }
-            for (size_t j = i + 1u; j < 6u; j++) {
+            for (size_t j = fixture_position(i); j < 6u; j++) {
                 if (side < 2u && i == 2u && j == 3u) continue;
                 if (*resources[side][i] == *resources[side][j]) {
                     error = "#357 four-way side aliased unrelated resource identities";
@@ -24150,7 +24117,7 @@ static bool validate_wildcard_service_no_uri_four_way(
                         return false;
                     }
     for (size_t side = 0u; side < 2u; side++) {
-        const auto& observation = observations[side + 2u];
+        const auto& observation = observations[fixture_position(side, 2u)];
         std::string canonical = generated_sources[side];
         if (!validate_wildcard_service_no_uri_generated_source(generated_sources[side],
                                                                observation.frontend_port,
@@ -24793,7 +24760,7 @@ static bool run_converter_wildcard_service_no_uri_differential(
             return false;
         }
     for (size_t i = 0u; i < std::size(temps); i++)
-        for (size_t j = i + 1u; j < std::size(temps); j++)
+        for (size_t j = fixture_position(i); j < std::size(temps); j++)
             if (strcmp(temps[i].path, temps[j].path) == 0 ||
                 temps[i].nginx_config == temps[j].nginx_config ||
                 temps[i].source == temps[j].source || temps[i].nginx_log == temps[j].nginx_log ||
@@ -24838,22 +24805,23 @@ static bool run_converter_wildcard_service_no_uri_differential(
         std::string borrowed_fragment;
         std::string fragment_identity;
         PublicPolicyOwnershipEvidence ownership_evidence;
-        if (!prepare_wildcard_service_no_uri_generated_side(ports[endpoint],
-                                                            ports[endpoint + 1u],
-                                                            temps[side + 2u],
-                                                            side == 0u,
-                                                            borrowed_fragment,
-                                                            fragment_identity,
-                                                            generated_sources[side],
-                                                            ownership_evidence,
-                                                            error) ||
+        if (!prepare_wildcard_service_no_uri_generated_side(
+                ports[endpoint],
+                ports[endpoint + 1u],
+                temps[fixture_position(side, 2u)],
+                side == 0u,
+                borrowed_fragment,
+                fragment_identity,
+                generated_sources[side],
+                ownership_evidence,
+                error) ||
             !run_generated_clean_proxy_uri_side(
                 ports[endpoint],
                 ports[endpoint + 1u],
-                temps[side + 2u],
+                temps[fixture_position(side, 2u)],
                 rut_path,
                 kWildcardServiceNoUriProxyOracleProfile,
-                observations[side + 2u],
+                observations[fixture_position(side, 2u)],
                 error,
                 side == 0u ? "listen-before-location" : "location-before-listen",
                 &fragment_identity,
@@ -24969,8 +24937,7 @@ static std::string make_exact_max_proxy_prefix_fragment(
     const std::string wildcard = "  listen " + std::to_string(frontend_port) + ";\n";
     const std::string exact = "  listen 127.0.0.1:" + std::to_string(frontend_port) + ";\n";
     const size_t offset = fragment.find(wildcard);
-    if (offset == std::string::npos ||
-        fragment.find(wildcard, offset + wildcard.size()) != std::string::npos)
+    if (offset == std::string::npos || has_later_fixture_match(fragment, wildcard, offset))
         return {};
     fragment.replace(offset, wildcard.size(), exact);
     return fragment;
@@ -25105,8 +25072,7 @@ static bool parse_max_proxy_prefix_nginx_access(
         size_t cursor = 0u;
         const auto take = [&](const std::string& expected) {
             if (records[i].compare(cursor, expected.size(), expected) != 0) return false;
-            cursor += expected.size();
-            return true;
+            return rut::try_add_to(&cursor, expected.size());
         };
         const std::string expected =
             scope + " raw=\"GET " + observation.targets[i] +
@@ -26083,7 +26049,7 @@ static bool validate_max_proxy_prefix_pair(
             error = "#335 resource identity was empty";
             return false;
         }
-        for (size_t j = i + 1u; j < 10u; j++) {
+        for (size_t j = fixture_position(i); j < 10u; j++) {
             if (*resources[i] == *resources[j]) {
                 error = "#335 pinned/generated resources were aliased";
                 return false;
@@ -26632,8 +26598,7 @@ static bool parse_max_proxy_replacement_nginx_access(
         size_t cursor = 0u;
         const auto take = [&](const std::string& expected) {
             if (records[i].compare(cursor, expected.size(), expected) != 0) return false;
-            cursor += expected.size();
-            return true;
+            return rut::try_add_to(&cursor, expected.size());
         };
         const std::string expected =
             scope + " raw=\"GET " + observation.targets[i] +
@@ -27142,7 +27107,7 @@ static bool validate_max_proxy_replacement_pair(
             error = "#336 resource identity was empty";
             return false;
         }
-        for (size_t j = i + 1u; j < 10u; j++) {
+        for (size_t j = fixture_position(i); j < 10u; j++) {
             if (*resources[i] == *resources[j]) {
                 error = "#336 pinned/generated resources were aliased";
                 return false;
@@ -32649,13 +32614,7 @@ static bool run_converter_root_proxy_trace_differential(u16 frontend_port,
     const rut::Str generated = lowered.value().view();
     const std::string rut_source(generated.ptr, generated.len.value());
     const auto count_literal = [&](const char* literal) {
-        size_t count = 0;
-        for (size_t offset = 0;;) {
-            offset = rut_source.find(literal, offset);
-            if (offset == std::string::npos) return count;
-            count++;
-            offset += strlen(literal);
-        }
+        return count_fixture_matches(rut_source, literal);
     };
     const auto find_line_prefix = [&](const char* prefix) {
         const size_t prefix_len = strlen(prefix);
@@ -32964,13 +32923,7 @@ static bool run_converter_api_proxy_trace_differential(u16 frontend_port,
     const rut::Str generated = lowered.value().view();
     const std::string rut_source(generated.ptr, generated.len.value());
     const auto count_literal = [&](const char* literal) {
-        size_t count = 0;
-        for (size_t offset = 0;;) {
-            offset = rut_source.find(literal, offset);
-            if (offset == std::string::npos) return count;
-            count++;
-            offset += strlen(literal);
-        }
+        return count_fixture_matches(rut_source, literal);
     };
     const auto find_line_prefix = [&](const char* prefix) {
         const size_t prefix_len = strlen(prefix);
@@ -33532,13 +33485,7 @@ static bool run_converter_exact_local_differential(
     const rut::Str generated = lowered.value().view();
     const std::string rut_source(generated.ptr, generated.len.value());
     const auto count_source_literal = [&](const char* literal) {
-        size_t count = 0;
-        for (size_t offset = 0;;) {
-            offset = rut_source.find(literal, offset);
-            if (offset == std::string::npos) return count;
-            count++;
-            offset += strlen(literal);
-        }
+        return count_fixture_matches(rut_source, literal);
     };
     if (count_source_literal("pre_route TRACE { return local_response({") != 1 ||
         rut_source.find("unmatched TRACE") != std::string::npos ||
@@ -33656,13 +33603,7 @@ static bool run_converter_exact_local_differential(
     const std::string cl0_post_request(kExactLocalPostCl0CloseRequest,
                                        sizeof(kExactLocalPostCl0CloseRequest) - 1u);
     const auto count_literal = [](const std::string& value, const char* literal) {
-        size_t count = 0;
-        for (size_t offset = 0;;) {
-            offset = value.find(literal, offset);
-            if (offset == std::string::npos) return count;
-            count++;
-            offset += strlen(literal);
-        }
+        return count_fixture_matches(value, literal);
     };
     const size_t header_end = cl0_post_request.find("\r\n\r\n");
     if (cl0_post_request !=
@@ -35604,13 +35545,7 @@ static bool capture_generated_normalized_exact_trailing_slash_order(
     const rut::Str generated = lowered.value().view();
     generated_source.assign(generated.ptr, generated.len.value());
     const auto count_literal = [&](const char* literal) {
-        size_t count = 0;
-        for (size_t offset = 0;;) {
-            offset = generated_source.find(literal, offset);
-            if (offset == std::string::npos) return count;
-            count++;
-            offset += strlen(literal);
-        }
+        return count_fixture_matches(generated_source, literal);
     };
     const std::string exact_route =
         canonical_generated_bodyful_exact_route("/health/check/", "successor-static");
@@ -35703,8 +35638,7 @@ static bool run_converter_normalized_exact_trailing_slash_differential(
     const auto replace_once =
         [&](std::string& source, const std::string& needle, const char* replacement) {
             const size_t first = source.find(needle);
-            if (first == std::string::npos ||
-                source.find(needle, first + needle.size()) != std::string::npos)
+            if (first == std::string::npos || has_later_fixture_match(source, needle, first))
                 return false;
             source.replace(first, needle.size(), replacement);
             return true;
@@ -36497,7 +36431,7 @@ static bool validate_static_query_proxy_pair(
             error = std::string(profile.issue) + " nginx-only oracle resource identity was empty";
             return false;
         }
-        for (size_t j = i + 1u; j < sizeof(resources) / sizeof(resources[0]); j++) {
+        for (size_t j = fixture_position(i); j < sizeof(resources) / sizeof(resources[0]); j++) {
             if (*resources[i] == *resources[j]) {
                 error = std::string(profile.issue) +
                         " nginx-only oracle sides shared a resource identity";
@@ -36750,7 +36684,7 @@ static bool run_static_query_proxy_oracle_self_checks(std::string& error) {
                                                 const char* name) {
         const size_t first = access.find(needle);
         if (needle.empty() || first == std::string::npos ||
-            access.find(needle, first + needle.size()) != std::string::npos) {
+            has_later_fixture_match(access, needle, first)) {
             error = std::string("#339 nginx-only oracle access mutation needle was not unique: ") +
                     name;
             return false;
@@ -36831,8 +36765,7 @@ static bool run_zero_suffix_static_query_proxy_oracle_self_checks(std::string& e
                            mutated[1].forward_history[0].end());
     const std::string canonical_host = "Host: 127.0.0.1:" + std::to_string(kPorts[3]);
     const size_t host = wrong_host.find(canonical_host);
-    if (host == std::string::npos ||
-        wrong_host.find(canonical_host, host + canonical_host.size()) != std::string::npos) {
+    if (host == std::string::npos || has_later_fixture_match(wrong_host, canonical_host, host)) {
         error = "#341 nginx-only oracle Host self-check fixture was not unique";
         return false;
     }
@@ -37166,8 +37099,7 @@ static bool run_root_empty_query_proxy_oracle_self_checks(std::string& error) {
         std::string mutated = fragments[0];
         const std::string needle = "/?;";
         const size_t offset = mutated.find(needle);
-        if (offset == std::string::npos ||
-            mutated.find(needle, offset + needle.size()) != std::string::npos) {
+        if (offset == std::string::npos || has_later_fixture_match(mutated, needle, offset)) {
             error = "#372 nginx-only oracle config mutation fixture was not unique";
             return false;
         }
@@ -37527,8 +37459,7 @@ static bool run_proxy_hide_header_name_self_checks(std::string& error) {
         [&](const std::string& needle, const std::string& replacement, const char* name) {
             std::string changed = fragments[0];
             const size_t at = changed.find(needle);
-            if (at == std::string::npos ||
-                changed.find(needle, at + needle.size()) != std::string::npos) {
+            if (at == std::string::npos || has_later_fixture_match(changed, needle, at)) {
                 error = std::string("#600 config mutation target was absent or ambiguous: ") + name;
                 return false;
             }
@@ -38791,14 +38722,14 @@ static bool validate_static_query_proxy_four_way(
                                             &observation.log_path,
                                             &observation.access_path,
                                             &observation.process_identity})
-            resources[resource_count++] = resource;
+            append_fixture_resource(resources, resource_count, resource);
     }
     for (size_t i = 0u; i < resource_count; i++) {
         if (resources[i]->empty()) {
             error = std::string(profile.issue) + " four-side resource identity was empty";
             return false;
         }
-        for (size_t j = i + 1u; j < resource_count; j++) {
+        for (size_t j = fixture_position(i); j < resource_count; j++) {
             if (*resources[i] == *resources[j]) {
                 error = std::string(profile.issue) +
                         " nginx/generated sides shared a resource identity";
@@ -38845,7 +38776,7 @@ static bool validate_static_query_proxy_four_way(
             if (!normalize_date(canonical_wires[side])) {
                 error = std::string(profile.issue) +
                         " four-side wire lacked one strict Date at vector " +
-                        std::to_string(vector + 1u);
+                        std::to_string(fixture_position(vector));
                 return false;
             }
             if (vector >= profile.forward_count) {
@@ -38865,7 +38796,7 @@ static bool validate_static_query_proxy_four_way(
             if (canonical_wires[0] != canonical_wires[side]) {
                 error = std::string(profile.issue) +
                         " four-side Date-normalized downstream mismatch at vector " +
-                        std::to_string(vector + 1u);
+                        std::to_string(fixture_position(vector));
                 return false;
             }
         }
@@ -38939,7 +38870,7 @@ static bool run_static_query_proxy_differential_self_checks(std::string& error) 
                                     const char* name) {
         const size_t first = canonical.find(from);
         if (from.empty() || from == to || first == std::string::npos ||
-            canonical.find(from, first + from.size()) != std::string::npos) {
+            has_later_fixture_match(canonical, from, first)) {
             error = std::string("#339 unique mutation precondition failed: ") + name;
             return false;
         }
@@ -39216,7 +39147,7 @@ static bool run_zero_suffix_static_query_proxy_differential_self_checks(std::str
                                     const char* name) {
         const size_t first = canonical.find(from);
         if (from.empty() || from == to || first == std::string::npos ||
-            canonical.find(from, first + from.size()) != std::string::npos) {
+            has_later_fixture_match(canonical, from, first)) {
             error = std::string("#341 unique mutation precondition failed: ") + name;
             return false;
         }
@@ -39764,18 +39695,19 @@ static bool run_converter_static_query_proxy_uri_differential(
         const size_t port = paired_port_index(side);
         const std::string identity = std::string(rut_path) + " " + temps[side].source +
                                      " listen:" + std::to_string(generated_ports[port]);
-        if (!capture_generated_static_query_proxy_side(generated_ports[port],
-                                                       generated_ports[port + 1u],
-                                                       temps[side],
-                                                       identity,
-                                                       side == 0u,
-                                                       rut_path,
-                                                       observations[side + 2u],
-                                                       generated_sources[side],
-                                                       error,
-                                                       &reservations.fds[port],
-                                                       &reservations.fds[port + 1u],
-                                                       profile))
+        if (!capture_generated_static_query_proxy_side(
+                generated_ports[port],
+                generated_ports[fixture_position(port)],
+                temps[side],
+                identity,
+                side == 0u,
+                rut_path,
+                observations[fixture_position(side, 2u)],
+                generated_sources[side],
+                error,
+                &reservations.fds[port],
+                &reservations.fds[port + 1u],
+                profile))
             return false;
     }
     return validate_static_query_proxy_four_way(observations, generated_sources, error, profile);
@@ -40097,7 +40029,7 @@ static bool validate_wildcard_listen_pair(const WildcardListenOracleObservation 
             error = std::string(issue) + " declaration orders omitted a resource identity";
             return false;
         }
-        for (size_t j = i + 1u; j < sizeof(resources) / sizeof(resources[0]); j++) {
+        for (size_t j = fixture_position(i); j < sizeof(resources) / sizeof(resources[0]); j++) {
             if (*resources[i] == *resources[j]) {
                 error = std::string(issue) + " declaration orders shared a resource identity";
                 return false;
@@ -40127,8 +40059,7 @@ static bool validate_wildcard_listen_pair(const WildcardListenOracleObservation 
                             observation.forward_history[0].end());
         const std::string port = std::to_string(observation.backend_port);
         const size_t offset = request.find(port);
-        if (offset == std::string::npos ||
-            request.find(port, offset + port.size()) != std::string::npos)
+        if (offset == std::string::npos || has_later_fixture_match(request, port, offset))
             return std::string{};
         request.replace(offset, port.size(), "BACKEND");
         return request;
@@ -40153,8 +40084,7 @@ static bool run_wildcard_listen_oracle_self_checks(std::string& error) {
             return std::string{};
         }
         const size_t first = value.find(from);
-        if (first == std::string::npos ||
-            value.find(from, first + from.size()) != std::string::npos) {
+        if (first == std::string::npos || has_later_fixture_match(value, from, first)) {
             error = std::string("#342 self-check replacement was not unique: ") + label;
             return std::string{};
         }
@@ -40357,8 +40287,7 @@ static bool run_asterisk_wildcard_listen_oracle_self_checks(std::string& error) 
             return std::string{};
         }
         const size_t first = value.find(from);
-        if (first == std::string::npos ||
-            value.find(from, first + from.size()) != std::string::npos) {
+        if (first == std::string::npos || has_later_fixture_match(value, from, first)) {
             error = std::string("#343 self-check replacement was not unique: ") + label;
             return std::string{};
         }
@@ -40710,7 +40639,7 @@ static bool validate_exact_loopback_listen_pair(
             error = "#344 pair omitted a resource identity";
             return false;
         }
-        for (size_t j = i + 1u; j < sizeof(resources) / sizeof(resources[0]); j++) {
+        for (size_t j = fixture_position(i); j < sizeof(resources) / sizeof(resources[0]); j++) {
             if (*resources[i] == *resources[j]) {
                 error = "#344 declaration orders shared a resource identity";
                 return false;
@@ -40740,8 +40669,7 @@ static bool validate_exact_loopback_listen_pair(
                             observation.forward_history[0].end());
         const std::string port = std::to_string(observation.backend_port);
         const size_t offset = request.find(port);
-        if (offset == std::string::npos ||
-            request.find(port, offset + port.size()) != std::string::npos)
+        if (offset == std::string::npos || has_later_fixture_match(request, port, offset))
             return std::string{};
         request.replace(offset, port.size(), "BACKEND");
         return request;
@@ -40765,8 +40693,7 @@ static bool run_exact_loopback_listen_oracle_self_checks(std::string& error) {
                 return std::string{};
             }
             const size_t first = value.find(from);
-            if (first == std::string::npos ||
-                value.find(from, first + from.size()) != std::string::npos) {
+            if (first == std::string::npos || has_later_fixture_match(value, from, first)) {
                 error = std::string("#344 self-check replacement was not unique: ") + label;
                 return std::string{};
             }
@@ -41833,7 +41760,7 @@ static bool validate_exact_loopback_return204_pair(
             error = "#348 pair omitted a resource identity";
             return false;
         }
-        for (size_t j = i + 1u; j < std::size(resources); j++) {
+        for (size_t j = fixture_position(i); j < std::size(resources); j++) {
             if (*resources[i] == *resources[j]) {
                 error = "#348 declaration orders shared a resource identity";
                 return false;
@@ -41867,8 +41794,7 @@ static bool validate_exact_loopback_return204_pair(
                             observation.forward_history[0].end());
         const std::string port = std::to_string(observation.backend_port);
         const size_t offset = request.find(port);
-        if (offset == std::string::npos ||
-            request.find(port, offset + port.size()) != std::string::npos)
+        if (offset == std::string::npos || has_later_fixture_match(request, port, offset))
             return std::string{};
         request.replace(offset, port.size(), "BACKEND");
         return request;
@@ -42635,7 +42561,7 @@ static bool validate_exact_loopback_bodyful_pair(
             error = "#349 pair omitted a resource identity";
             return false;
         }
-        for (size_t j = i + 1u; j < std::size(resources); j++) {
+        for (size_t j = fixture_position(i); j < std::size(resources); j++) {
             if (*resources[i] == *resources[j]) {
                 error = "#349 declaration orders shared a resource identity";
                 return false;
@@ -42669,8 +42595,7 @@ static bool validate_exact_loopback_bodyful_pair(
                             observation.forward_history[0].end());
         const std::string port = std::to_string(observation.backend_port);
         const size_t offset = request.find(port);
-        if (offset == std::string::npos ||
-            request.find(port, offset + port.size()) != std::string::npos)
+        if (offset == std::string::npos || has_later_fixture_match(request, port, offset))
             return std::string{};
         request.replace(offset, port.size(), "BACKEND");
         return request;
@@ -43369,7 +43294,7 @@ static bool validate_exact_loopback_fixed_redirect_pair(
             error = "#350 pair omitted a resource identity";
             return false;
         }
-        for (size_t j = i + 1u; j < std::size(resources); j++) {
+        for (size_t j = fixture_position(i); j < std::size(resources); j++) {
             if (*resources[i] == *resources[j]) {
                 error = "#350 declaration-order sides shared a resource identity";
                 return false;
@@ -43392,8 +43317,8 @@ static bool validate_exact_loopback_fixed_redirect_pair(
         std::vector<char> left = observations[0].wires[vector];
         std::vector<char> right = observations[1].wires[vector];
         if (!normalize_date(left) || !normalize_date(right) || left != right) {
-            error =
-                "#350 declaration order changed normalized vector " + std::to_string(vector + 1u);
+            error = "#350 declaration order changed normalized vector " +
+                    std::to_string(fixture_position(vector));
             return false;
         }
     }
@@ -43403,8 +43328,7 @@ static bool validate_exact_loopback_fixed_redirect_pair(
         for (const auto& wire : observation.forward_history) {
             std::string text(wire.begin(), wire.end());
             const size_t offset = text.find(port);
-            if (offset == std::string::npos ||
-                text.find(port, offset + port.size()) != std::string::npos)
+            if (offset == std::string::npos || has_later_fixture_match(text, port, offset))
                 return std::string{};
             text.replace(offset, port.size(), "BACKEND");
             result += text;
@@ -44278,8 +44202,7 @@ static bool validate_exact_loopback_fixed_redirect_generated_source(const std::s
     const auto canonicalize_endpoint = [&](const std::string& dynamic,
                                            const std::string& representative) {
         const size_t offset = dynamic.empty() ? std::string::npos : canonical.find(dynamic);
-        if (offset == std::string::npos ||
-            canonical.find(dynamic, offset + dynamic.size()) != std::string::npos)
+        if (offset == std::string::npos || has_later_fixture_match(canonical, dynamic, offset))
             return false;
         if (dynamic != representative) {
             const std::string before = canonical;
@@ -44478,14 +44401,14 @@ static bool validate_exact_loopback_fixed_redirect_four_way(
                                             &observation.access_path,
                                             &observation.process_identity,
                                             &observation.access_scope})
-            resources[resource_count++] = resource;
+            append_fixture_resource(resources, resource_count, resource);
     }
     for (size_t i = 0u; i < resource_count; i++) {
         if (resources[i]->empty()) {
             error = "#350 four-way observation omitted a resource identity";
             return false;
         }
-        for (size_t j = i + 1u; j < resource_count; j++) {
+        for (size_t j = fixture_position(i); j < resource_count; j++) {
             if (*resources[i] == *resources[j]) {
                 error = "#350 four-way sides shared a resource identity";
                 return false;
@@ -44507,7 +44430,7 @@ static bool validate_exact_loopback_fixed_redirect_four_way(
     }
     std::string canonical_sources[2] = {generated_sources[0], generated_sources[1]};
     for (size_t side = 0u; side < 2u; side++) {
-        const auto& observation = observations[side + 2u];
+        const auto& observation = observations[fixture_position(side, 2u)];
         if (!validate_exact_loopback_fixed_redirect_generated_source(generated_sources[side],
                                                                      observation.frontend_port,
                                                                      observation.backend_port,
@@ -44533,7 +44456,8 @@ static bool validate_exact_loopback_fixed_redirect_four_way(
         for (size_t side = 1u; side < 4u; side++) {
             std::vector<char> candidate = observations[side].wires[vector];
             if (!normalize_date(candidate) || candidate != reference) {
-                error = "#350 four sides changed normalized vector " + std::to_string(vector + 1u);
+                error = "#350 four sides changed normalized vector " +
+                        std::to_string(fixture_position(vector));
                 return false;
             }
         }
@@ -44544,8 +44468,7 @@ static bool validate_exact_loopback_fixed_redirect_four_way(
         for (const auto& wire : observation.forward_history) {
             std::string text(wire.begin(), wire.end());
             const size_t offset = text.find(port);
-            if (offset == std::string::npos ||
-                text.find(port, offset + port.size()) != std::string::npos)
+            if (offset == std::string::npos || has_later_fixture_match(text, port, offset))
                 return std::string{};
             text.replace(offset, port.size(), "BACKEND");
             result += text;
@@ -45522,7 +45445,7 @@ static bool run_converter_exact_loopback_fixed_redirect_differential(
         return false;
     }
     for (size_t i = 0u; i < std::size(generated_ports); i++) {
-        for (size_t j = i + 1u; j < std::size(generated_ports); j++) {
+        for (size_t j = fixture_position(i); j < std::size(generated_ports); j++) {
             if (generated_ports[i] == generated_ports[j]) {
                 error = "#350 generated sides reserved duplicate port numbers";
                 return false;
@@ -45547,19 +45470,20 @@ static bool run_converter_exact_loopback_fixed_redirect_differential(
         const size_t port = paired_port_index(side);
         const std::string identity = std::string(rut_path) + " " + temps[side].source +
                                      " listen:" + std::to_string(generated_ports[port]);
-        if (!capture_generated_exact_loopback_fixed_redirect_side(generated_ports[port],
-                                                                  generated_ports[port + 1u],
-                                                                  temps[side],
-                                                                  identity,
-                                                                  side == 0u,
-                                                                  rut_path,
-                                                                  observations[side + 2u],
-                                                                  generated_sources[side],
-                                                                  error,
-                                                                  &reservations.fds[base],
-                                                                  &reservations.fds[base + 1u],
-                                                                  &reservations.fds[base + 2u],
-                                                                  redirect_status))
+        if (!capture_generated_exact_loopback_fixed_redirect_side(
+                generated_ports[port],
+                generated_ports[fixture_position(port)],
+                temps[side],
+                identity,
+                side == 0u,
+                rut_path,
+                observations[fixture_position(side, 2u)],
+                generated_sources[side],
+                error,
+                &reservations.fds[base],
+                &reservations.fds[base + 1u],
+                &reservations.fds[base + 2u],
+                redirect_status))
             return false;
     }
     if (reservations.fds[0] >= 0 || reservations.fds[2] >= 0 || reservations.fds[3] >= 0 ||
@@ -45909,8 +45833,7 @@ static std::string canonicalize_exact_loopback_prefix_root_wire(
             "http://client.example:" + std::to_string(observation.frontend_port) +
             profile.semantics->location;
         const size_t offset = result.find(endpoint);
-        if (offset == std::string::npos ||
-            result.find(endpoint, offset + endpoint.size()) != std::string::npos)
+        if (offset == std::string::npos || has_later_fixture_match(result, endpoint, offset))
             return {};
         result.replace(offset,
                        endpoint.size(),
@@ -45926,8 +45849,7 @@ static std::string canonicalize_exact_loopback_prefix_root_history(
     for (const auto& wire : observation.forward_history) {
         std::string request(wire.begin(), wire.end());
         const size_t offset = request.find(endpoint);
-        if (offset == std::string::npos ||
-            request.find(endpoint, offset + endpoint.size()) != std::string::npos)
+        if (offset == std::string::npos || has_later_fixture_match(request, endpoint, offset))
             return {};
         request.replace(offset, endpoint.size(), "BACKEND");
         result += request;
@@ -45966,7 +45888,7 @@ static bool validate_exact_loopback_prefix_root_pair(
             error = std::string(profile.issue) + " pair omitted a resource identity";
             return false;
         }
-        for (size_t j = i + 1u; j < std::size(resources); j++) {
+        for (size_t j = fixture_position(i); j < std::size(resources); j++) {
             if (*resources[i] == *resources[j]) {
                 error = std::string(profile.issue) +
                         " declaration-order sides shared a resource identity";
@@ -45999,7 +45921,7 @@ static bool validate_exact_loopback_prefix_root_pair(
         if (left.empty() || left != right) {
             error = std::string(profile.issue) +
                     " declaration order changed canonical downstream vector " +
-                    std::to_string(vector + 1u);
+                    std::to_string(fixture_position(vector));
             return false;
         }
     }
@@ -48009,7 +47931,7 @@ static bool validate_exact_loopback_prefix_root_four_way(
                                             &observation.access_path,
                                             &observation.process_identity,
                                             &observation.access_scope})
-            resources[resource_count++] = resource;
+            append_fixture_resource(resources, resource_count, resource);
     }
     for (size_t i = 0u; i < resource_count; i++) {
         if (resources[i]->empty()) {
@@ -48017,7 +47939,7 @@ static bool validate_exact_loopback_prefix_root_four_way(
                 std::string(profile.issue) + " four-way observation omitted a resource identity";
             return false;
         }
-        for (size_t j = i + 1u; j < resource_count; j++) {
+        for (size_t j = fixture_position(i); j < resource_count; j++) {
             if (*resources[i] == *resources[j]) {
                 error = std::string(profile.issue) +
                         " four-way observations shared a resource identity";
@@ -48041,7 +47963,7 @@ static bool validate_exact_loopback_prefix_root_four_way(
     }
     std::string canonical[2] = {generated_sources[0], generated_sources[1]};
     for (size_t side = 0u; side < 2u; side++) {
-        const auto& observation = observations[side + 2u];
+        const auto& observation = observations[fixture_position(side, 2u)];
         if (!validate_exact_loopback_prefix_root_generated_source(generated_sources[side],
                                                                   observation.frontend_port,
                                                                   observation.backend_port,
@@ -49322,19 +49244,20 @@ static bool run_converter_exact_loopback_prefix_root_differential(
         const size_t port = paired_port_index(side);
         const std::string identity = std::string(rut_path) + " " + temps[side].source +
                                      " listen:" + std::to_string(ports[port]);
-        if (!capture_generated_exact_loopback_prefix_root_side(ports[port],
-                                                               ports[port + 1u],
-                                                               temps[side],
-                                                               identity,
-                                                               side == 0u,
-                                                               rut_path,
-                                                               observations[side + 2u],
-                                                               generated_sources[side],
-                                                               error,
-                                                               &reservations.fds[base],
-                                                               &reservations.fds[base + 1u],
-                                                               &reservations.fds[base + 2u],
-                                                               profile))
+        if (!capture_generated_exact_loopback_prefix_root_side(
+                ports[port],
+                ports[port + 1u],
+                temps[side],
+                identity,
+                side == 0u,
+                rut_path,
+                observations[fixture_position(side, 2u)],
+                generated_sources[side],
+                error,
+                &reservations.fds[base],
+                &reservations.fds[base + 1u],
+                &reservations.fds[base + 2u],
+                profile))
             return false;
     }
     if (reservations.fds[0] >= 0 || reservations.fds[2] >= 0 || reservations.fds[3] >= 0 ||
@@ -49396,7 +49319,7 @@ static bool run_exact_max_proxy_prefix_self_checks(
                                     const char* label) {
         const size_t offset = before.empty() ? std::string::npos : value.find(before);
         if (before.empty() || before == after || offset == std::string::npos ||
-            value.find(before, offset + before.size()) != std::string::npos) {
+            has_later_fixture_match(value, before, offset)) {
             error = std::string(profile.issue) + " P63 mutation was not unique/non-no-op: " + label;
             return std::string{};
         }
@@ -50016,7 +49939,7 @@ static bool run_wildcard_max_no_uri_prefix_self_checks(std::string& error) {
         [](std::string value, const std::string& before, const std::string& after) {
             const size_t offset = value.find(before);
             if (before.empty() || before == after || offset == std::string::npos ||
-                value.find(before, offset + before.size()) != std::string::npos)
+                has_later_fixture_match(value, before, offset))
                 return std::string{};
             value.replace(offset, before.size(), after);
             return value;
@@ -51747,14 +51670,14 @@ static bool validate_wildcard_listen_four_way(
                                             &observation.access_path,
                                             &observation.process_identity,
                                             &observation.access_scope})
-            resources[resource_count++] = resource;
+            append_fixture_resource(resources, resource_count, resource);
     }
     for (size_t i = 0u; i < resource_count; i++) {
         if (resources[i]->empty()) {
             error = std::string(profile.issue) + " four-side resource or label identity was empty";
             return false;
         }
-        for (size_t j = i + 1u; j < resource_count; j++) {
+        for (size_t j = fixture_position(i); j < resource_count; j++) {
             if (*resources[i] == *resources[j]) {
                 error = std::string(profile.issue) +
                         " nginx/generated sides shared a resource or label identity";
@@ -51922,7 +51845,7 @@ static bool run_wildcard_listen_differential_self_checks(
                                     const char* label) {
         const size_t first = canonical.find(from);
         if (from.empty() || from == to || first == std::string::npos ||
-            canonical.find(from, first + from.size()) != std::string::npos) {
+            has_later_fixture_match(canonical, from, first)) {
             error = std::string("#342 differential mutation precondition failed: ") + label;
             return false;
         }
@@ -52080,7 +52003,7 @@ static bool run_wildcard_listen_differential_self_checks(
             error = "#342 shared-port mutation emptied an unrelated resource identity";
             return false;
         }
-        for (size_t j = i + 1u; j < shared_port_resource_count; j++) {
+        for (size_t j = fixture_position(i); j < shared_port_resource_count; j++) {
             if (*shared_port_resources[i] == *shared_port_resources[j]) {
                 error = "#342 shared-port mutation duplicated an unrelated resource identity";
                 return false;
@@ -52429,12 +52352,12 @@ static bool run_converter_wildcard_listen_differential(
                                      " listen:" + std::to_string(generated_ports[port]);
         if (!capture_generated_wildcard_listen_side(
                 generated_ports[port],
-                generated_ports[port + 1u],
+                generated_ports[fixture_position(port)],
                 temps[side],
                 identity,
                 side == 0u,
                 rut_path,
-                observations[side + 2u],
+                observations[fixture_position(side, 2u)],
                 generated_sources[side],
                 error,
                 &reservations.fds[reservation_base],
@@ -52487,7 +52410,7 @@ static bool validate_exact_loopback_return204_four_way(
                                             &observations[side].access_path,
                                             &observations[side].process_identity,
                                             &observations[side].access_scope})
-            resources[resource_count++] = resource;
+            append_fixture_resource(resources, resource_count, resource);
     }
     for (size_t i = 0u; i < std::size(ports); i++) {
         if (ports[i] == 0u) {
@@ -52506,7 +52429,7 @@ static bool validate_exact_loopback_return204_four_way(
             error = "#348 four-side resource identity was empty";
             return false;
         }
-        for (size_t j = i + 1u; j < resource_count; j++) {
+        for (size_t j = fixture_position(i); j < resource_count; j++) {
             if (*resources[i] == *resources[j]) {
                 error = "#348 nginx/generated sides shared a resource identity";
                 return false;
@@ -52545,8 +52468,7 @@ static bool validate_exact_loopback_return204_four_way(
                             observation.forward_history[0].end());
         const std::string port = std::to_string(observation.backend_port);
         const size_t offset = request.find(port);
-        if (offset == std::string::npos ||
-            request.find(port, offset + port.size()) != std::string::npos)
+        if (offset == std::string::npos || has_later_fixture_match(request, port, offset))
             return std::string{};
         request.replace(offset, port.size(), "BACKEND");
         return request;
@@ -52591,7 +52513,7 @@ static bool validate_exact_loopback_bodyful_four_way(
                                             &observations[side].access_path,
                                             &observations[side].process_identity,
                                             &observations[side].access_scope})
-            resources[resource_count++] = resource;
+            append_fixture_resource(resources, resource_count, resource);
     }
     for (size_t i = 0u; i < std::size(ports); i++) {
         if (ports[i] == 0u) {
@@ -52610,7 +52532,7 @@ static bool validate_exact_loopback_bodyful_four_way(
             error = "#349 four-side resource identity was empty";
             return false;
         }
-        for (size_t j = i + 1u; j < resource_count; j++) {
+        for (size_t j = fixture_position(i); j < resource_count; j++) {
             if (*resources[i] == *resources[j]) {
                 error = "#349 nginx/generated sides shared a resource identity";
                 return false;
@@ -52649,8 +52571,7 @@ static bool validate_exact_loopback_bodyful_four_way(
                             observation.forward_history[0].end());
         const std::string port = std::to_string(observation.backend_port);
         const size_t offset = request.find(port);
-        if (offset == std::string::npos ||
-            request.find(port, offset + port.size()) != std::string::npos)
+        if (offset == std::string::npos || has_later_fixture_match(request, port, offset))
             return std::string{};
         request.replace(offset, port.size(), "BACKEND");
         return request;
@@ -53298,7 +53219,7 @@ static bool run_converter_exact_loopback_return204_differential(
         return false;
     }
     for (size_t i = 0u; i < std::size(generated_ports); i++) {
-        for (size_t j = i + 1u; j < std::size(generated_ports); j++) {
+        for (size_t j = fixture_position(i); j < std::size(generated_ports); j++) {
             if (generated_ports[i] == generated_ports[j]) {
                 error = "#348 generated sides reserved duplicate port numbers";
                 return false;
@@ -53321,18 +53242,19 @@ static bool run_converter_exact_loopback_return204_differential(
         const size_t port = paired_port_index(side);
         const std::string identity = std::string(rut_path) + " " + temps[side].source +
                                      " listen:" + std::to_string(generated_ports[port]);
-        if (!capture_generated_exact_loopback_return204_side(generated_ports[port],
-                                                             generated_ports[port + 1u],
-                                                             temps[side],
-                                                             identity,
-                                                             side == 0u,
-                                                             rut_path,
-                                                             observations[side + 2u],
-                                                             generated_sources[side],
-                                                             error,
-                                                             &reservations.fds[base],
-                                                             &reservations.fds[base + 1u],
-                                                             &reservations.fds[base + 2u]))
+        if (!capture_generated_exact_loopback_return204_side(
+                generated_ports[port],
+                generated_ports[fixture_position(port)],
+                temps[side],
+                identity,
+                side == 0u,
+                rut_path,
+                observations[fixture_position(side, 2u)],
+                generated_sources[side],
+                error,
+                &reservations.fds[base],
+                &reservations.fds[base + 1u],
+                &reservations.fds[base + 2u]))
             return false;
     }
     if (reservations.fds[0] >= 0 || reservations.fds[2] >= 0 || reservations.fds[3] >= 0 ||
@@ -53363,7 +53285,7 @@ static bool run_converter_exact_loopback_bodyful_differential(
         return false;
     }
     for (size_t i = 0u; i < std::size(generated_ports); i++) {
-        for (size_t j = i + 1u; j < std::size(generated_ports); j++) {
+        for (size_t j = fixture_position(i); j < std::size(generated_ports); j++) {
             if (generated_ports[i] == generated_ports[j]) {
                 error = "#349 generated sides reserved duplicate port numbers";
                 return false;
@@ -53386,19 +53308,21 @@ static bool run_converter_exact_loopback_bodyful_differential(
         const size_t port = paired_port_index(side);
         const std::string identity = std::string(rut_path) + " " + temps[side].source +
                                      " listen:" + std::to_string(generated_ports[port]);
-        if (!capture_generated_exact_loopback_bodyful_side(generated_ports[port],
-                                                           generated_ports[port + 1u],
-                                                           temps[side],
-                                                           identity,
-                                                           side == 0u,
-                                                           rut_path,
-                                                           observations[side + 2u],
-                                                           generated_sources[side],
-                                                           error,
-                                                           &reservations.fds[base],
-                                                           &reservations.fds[base + 1u],
-                                                           &reservations.fds[base + 2u]) ||
-            !validate_exact_loopback_bodyful_generated_observation(observations[side + 2u], error))
+        if (!capture_generated_exact_loopback_bodyful_side(
+                generated_ports[port],
+                generated_ports[fixture_position(port)],
+                temps[side],
+                identity,
+                side == 0u,
+                rut_path,
+                observations[fixture_position(side, 2u)],
+                generated_sources[side],
+                error,
+                &reservations.fds[base],
+                &reservations.fds[base + 1u],
+                &reservations.fds[base + 2u]) ||
+            !validate_exact_loopback_bodyful_generated_observation(
+                observations[fixture_position(side, 2u)], error))
             return false;
     }
     if (reservations.fds[0] >= 0 || reservations.fds[2] >= 0 || reservations.fds[3] >= 0 ||
@@ -55515,7 +55439,7 @@ static bool run_request_length_fixed_body_self_checks(std::string& error) {
     const auto replace_once = [&](const std::string& from, const std::string& to) {
         std::string changed = valid;
         const size_t at = changed.find(from);
-        if (at == std::string::npos || changed.find(from, at + from.size()) != std::string::npos)
+        if (at == std::string::npos || has_later_fixture_match(changed, from, at))
             return std::string{};
         changed.replace(at, from.size(), to);
         return changed;
@@ -56120,7 +56044,7 @@ static bool run_converter_request_length_self_checks(std::string& error) {
     const auto replace_once = [&](const std::string& from, const std::string& to) {
         std::string changed = source;
         const size_t at = changed.find(from);
-        if (at == std::string::npos || changed.find(from, at + from.size()) != std::string::npos)
+        if (at == std::string::npos || has_later_fixture_match(changed, from, at))
             return std::string{};
         changed.replace(at, from.size(), to);
         return changed;
@@ -56206,7 +56130,7 @@ static bool run_converter_retained_off_source_self_checks(const std::string& sou
     const auto replace_once = [&](const std::string& from, const std::string& to) {
         std::string changed = source;
         const size_t at = changed.find(from);
-        if (at == std::string::npos || changed.find(from, at + from.size()) != std::string::npos)
+        if (at == std::string::npos || has_later_fixture_match(changed, from, at))
             return std::string{};
         changed.replace(at, from.size(), to);
         return changed;
@@ -58062,7 +57986,7 @@ static bool run_converter_request_length_fixed_body_self_checks(std::string& err
     const auto replace_once = [&](const std::string& from, const std::string& to) {
         std::string changed = source;
         const size_t at = changed.find(from);
-        if (at == std::string::npos || changed.find(from, at + from.size()) != std::string::npos)
+        if (at == std::string::npos || has_later_fixture_match(changed, from, at))
             return std::string{};
         changed.replace(at, from.size(), to);
         return changed;
@@ -59958,8 +59882,8 @@ static bool canonicalize_generated_upstream_host(const std::vector<char>& wire,
     const std::string value(wire.begin(), wire.end());
     const std::string endpoint = "127.0.0.1:" + std::to_string(backend_port);
     const size_t at = value.find(endpoint);
-    if (at == std::string::npos ||
-        value.find(endpoint, at + endpoint.size()) != std::string::npos || at < strlen("Host: ") ||
+    if (at == std::string::npos || has_later_fixture_match(value, endpoint, at) ||
+        at < strlen("Host: ") ||
         value.compare(at - strlen("Host: "), strlen("Host: "), "Host: ") != 0 ||
         value.compare(at + endpoint.size(), 2u, "\r\n") != 0) {
         error = "#373 generated pair upstream Host endpoint was not one complete validated token";
@@ -59998,7 +59922,7 @@ static bool validate_proxy_hide_header_generated_pair(const ProxyHideHeaderGener
                                           &first.process_identity,
                                           &second.process_identity};
     for (size_t i = 0u; i < std::size(strings); i++)
-        for (size_t j = i + 1u; j < std::size(strings); j++)
+        for (size_t j = fixture_position(i); j < std::size(strings); j++)
             if (*strings[i] == *strings[j]) {
                 error = "#373 generated pair resource/process identities were reused";
                 return false;
@@ -60450,7 +60374,7 @@ static bool validate_proxy_hide_header_final(const ProxyHideHeaderFinalDifferent
         }
     }
     for (size_t i = 0u; i < std::size(identities); i++)
-        for (size_t j = i + 1u; j < std::size(identities); j++)
+        for (size_t j = fixture_position(i); j < std::size(identities); j++)
             if (*identities[i] == *identities[j]) {
                 error = "#373 final differential crossed a resource/process identity";
                 return false;
