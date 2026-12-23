@@ -472,6 +472,7 @@ jobs:
             --strict-arithmetic-proofs-in tests/test_expected.cc \
             --strict-arithmetic-proofs-in tests/test_grpc_proxy.cc \
             --strict-arithmetic-proofs-in tests/test_health_probes.cc \
+            --strict-arithmetic-proofs-in tests/test_iouring_idle_trim.cc \
             --strict-arithmetic-proofs-in tests/test_json.cc \
             --strict-arithmetic-proofs-in tests/test_splice.cc \
             --strict-arithmetic-proofs-in tests/test_target_transform.cc \
