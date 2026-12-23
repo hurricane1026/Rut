@@ -384,7 +384,8 @@ int ng_srv_on_frame_recv(nghttp2_session* /*session*/,
                          void* user_data) {
     auto* a = reinterpret_cast<NgServerAudit*>(user_data);
     if (frame->hd.type == NGHTTP2_HEADERS && (frame->hd.flags & NGHTTP2_FLAG_END_HEADERS)) {
-        [[maybe_unused]] const bool ok = a->headers_delivered.try_increment();
+        if (!a->headers_delivered.try_increment())
+            RUT_TRAP("ng server audit headers_delivered overflow");
     }
     return 0;
 }

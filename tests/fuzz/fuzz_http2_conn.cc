@@ -95,7 +95,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     Http2Conn conn;
     if (client_mode) {
         conn.init_client();
-        [[maybe_unused]] Http2Stream* s = conn.open_stream(1);
+        if (!conn.open_stream(1)) RUT_TRAP("fuzz H2 open_stream failed");
     } else {
         conn.init();
     }
