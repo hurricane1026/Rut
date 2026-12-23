@@ -11523,24 +11523,30 @@ void h2_on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
     }
     HttpResponseParser parser;
     ParsedResponse resp;
-    resp.reset();
-    parser.reset();
-    ParseStatus ps =
-        parser.parse(conn.upstream_recv_buf.data(), conn.upstream_recv_buf.len(), &resp);
-    if (ps == ParseStatus::Error) {
+    ParseStatus ps = ParseStatus::Incomplete;
+    auto resp_admission = HttpResponseAdmissionLedger::try_admit(
+        conn.upstream_recv_buf.data(), conn.upstream_recv_buf.len(), &parser, &resp, &ps);
+    if (!resp_admission) {
+        if (ps == ParseStatus::Incomplete) {
+            // Headers not complete yet: need more bytes, unless the peer closed or the
+            // buffer is full (header block larger than we will buffer).
+            if (ev.result <= 0 || conn.upstream_recv_buf.write_avail() == 0) {
+                h2_proxy_fail(loop, conn, 502);
+                return;
+            }
+            if (!loop->submit_recv_upstream(conn)) h2_proxy_fail(loop, conn, 502);
+            return;
+        }
         h2_proxy_fail(loop, conn, 502);
         return;
     }
-    if (ps == ParseStatus::Incomplete) {
-        // Headers not complete yet: need more bytes, unless the peer closed or the
-        // buffer is full (header block larger than we will buffer).
-        if (ev.result <= 0 || conn.upstream_recv_buf.write_avail() == 0) {
-            h2_proxy_fail(loop, conn, 502);
-            return;
-        }
-        if (!loop->submit_recv_upstream(conn)) h2_proxy_fail(loop, conn, 502);
+    const i64 admitted_hdr_end = admit_http1_response_for_dispatch(resp_admission.transfer());
+    range_int<0, __int128_t{UINT32_MAX} + 1> header;
+    if (!header.try_set(admitted_hdr_end)) {
+        h2_proxy_fail(loop, conn, 502);
         return;
     }
+    const auto kHdrEnd = header.to<decltype(parser.header_end)>();
     const Http2Conn* passive_h2 = resolve_h2(loop, conn);
     record_passive_response_status(
         loop,
@@ -11549,8 +11555,6 @@ void h2_on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
         resp.status_code);
     http_cache_observe_status(conn, resp.status_code);
     // Headers complete.
-    const u32 kHdrEnd = parser.header_end;
-    const auto header = range_int{kHdrEnd};
     const auto received = range_int{conn.upstream_recv_buf.len()};
 
     // 101 Switching Protocols means the backend upgraded — no final HTTP response
@@ -17397,89 +17401,90 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
 
     HttpResponseParser resp_parser;
     ParsedResponse resp;
-    resp.reset();
-    resp_parser.reset();
-    ParseStatus ps =
-        resp_parser.parse(conn.upstream_recv_buf.data(), conn.upstream_recv_buf.len(), &resp);
+    ParseStatus ps = ParseStatus::Incomplete;
+    auto resp_admission = HttpResponseAdmissionLedger::try_admit(
+        conn.upstream_recv_buf.data(), conn.upstream_recv_buf.len(), &resp_parser, &resp, &ps);
     if constexpr (requires { loop->proxy_header_size_allowed(conn, ps, resp_parser.header_end); }) {
         if (!loop->proxy_header_size_allowed(conn, ps, resp_parser.header_end)) {
+            if (resp_admission) resp_admission.dismiss();
             loop->close_conn(conn);
             return;
         }
     }
-    if (ps == ParseStatus::Incomplete) {
-        if (ev.result <= 0)
-            ps = ParseStatus::Error;
-        else {
-            // This exact ID2 profile retains a proven incomplete prefix without
-            // moving the original timer origin. A terminal CQE first acquires a
-            // replacement Recv; F_MORE retains its live owner. Whole-batch
-            // settlement publishes the copy ledger only after that succeeds.
-            if (precise_fixed_upload_head_candidate) {
-                if constexpr (requires(Loop* candidate, Connection& c, const IoEvent& event) {
-                                  candidate->continue_response_read_deadline_after_incomplete(
-                                      c, event);
-                              }) {
-                    conn.response_read_deadline_first_batch = false;
-                    if (!loop->continue_response_read_deadline_after_incomplete(conn, ev))
-                        loop->close_conn(conn);
-                } else {
-                    loop->close_conn(conn);
-                }
-                return;
-            }
-            // Every other terminal incomplete response has consumed its only
-            // proven Recv owner and remains fail-closed.
-            if (exact_terminal_response_recv) {
-                disarm_explicit_deadline();
-                loop->close_conn(conn);
-                return;
-            }
-            if (!configured_head_candidate) record_reused_response_health();
-            if (explicit_progress_batch) {
-                if constexpr (requires(Loop* candidate, Connection& c, const IoEvent& event) {
-                                  candidate->continue_response_read_deadline_after_incomplete(
-                                      c, event);
-                              }) {
-                    if (!loop->continue_response_read_deadline_after_incomplete(conn, ev))
-                        loop->close_conn(conn);
-                } else {
-                    loop->close_conn(conn);
-                }
-                return;
-            } else if (explicit_first_batch) {
-                // The narrow precise HeaderOnlyHead owner stays armed while
-                // incomplete header fragments arrive. The timer CQE is
-                // arbitrated with the complete batch, so preserve the owner
-                // and continue the one-shot receive without per-fragment
-                // cancel/rearm.
-                if constexpr (requires(Loop* candidate, const Connection& c) {
-                                  candidate->response_read_deadline_uses_precise_timer(c);
-                              }) {
-                    if (loop->response_read_deadline_uses_precise_timer(conn) && ev.result > 0) {
+    if (!resp_admission) {
+        if (ps == ParseStatus::Incomplete) {
+            if (ev.result <= 0)
+                ps = ParseStatus::Error;
+            else {
+                // This exact ID2 profile retains a proven incomplete prefix without
+                // moving the original timer origin. A terminal CQE first acquires a
+                // replacement Recv; F_MORE retains its live owner. Whole-batch
+                // settlement publishes the copy ledger only after that succeeds.
+                if (precise_fixed_upload_head_candidate) {
+                    if constexpr (requires(Loop* candidate, Connection& c, const IoEvent& event) {
+                                      candidate->continue_response_read_deadline_after_incomplete(
+                                          c, event);
+                                  }) {
                         conn.response_read_deadline_first_batch = false;
-                        conn.response_read_deadline_state =
-                            ResponseReadDeadlineState::RefreshPending;
-                        if (!ev.more && !loop->submit_recv_upstream(conn)) loop->close_conn(conn);
-                        return;
+                        if (!loop->continue_response_read_deadline_after_incomplete(conn, ev))
+                            loop->close_conn(conn);
+                    } else {
+                        loop->close_conn(conn);
                     }
+                    return;
                 }
-                disarm_explicit_deadline();
-                loop->close_conn(conn);
-                return;
-            } else {
-                if (!loop->submit_recv_upstream(conn)) loop->close_conn(conn);
-                return;
+                // Every other terminal incomplete response has consumed its only
+                // proven Recv owner and remains fail-closed.
+                if (exact_terminal_response_recv) {
+                    disarm_explicit_deadline();
+                    loop->close_conn(conn);
+                    return;
+                }
+                if (!configured_head_candidate) record_reused_response_health();
+                if (explicit_progress_batch) {
+                    if constexpr (requires(Loop* candidate, Connection& c, const IoEvent& event) {
+                                      candidate->continue_response_read_deadline_after_incomplete(
+                                          c, event);
+                                  }) {
+                        if (!loop->continue_response_read_deadline_after_incomplete(conn, ev))
+                            loop->close_conn(conn);
+                    } else {
+                        loop->close_conn(conn);
+                    }
+                    return;
+                } else if (explicit_first_batch) {
+                    // The narrow precise HeaderOnlyHead owner stays armed while
+                    // incomplete header fragments arrive. The timer CQE is
+                    // arbitrated with the complete batch, so preserve the owner
+                    // and continue the one-shot receive without per-fragment
+                    // cancel/rearm.
+                    if constexpr (requires(Loop* candidate, const Connection& c) {
+                                      candidate->response_read_deadline_uses_precise_timer(c);
+                                  }) {
+                        if (loop->response_read_deadline_uses_precise_timer(conn) &&
+                            ev.result > 0) {
+                            conn.response_read_deadline_first_batch = false;
+                            conn.response_read_deadline_state =
+                                ResponseReadDeadlineState::RefreshPending;
+                            if (!ev.more && !loop->submit_recv_upstream(conn))
+                                loop->close_conn(conn);
+                            return;
+                        }
+                    }
+                    disarm_explicit_deadline();
+                    loop->close_conn(conn);
+                    return;
+                } else {
+                    if (!loop->submit_recv_upstream(conn)) loop->close_conn(conn);
+                    return;
+                }
             }
         }
-    }
-    if (conn.response_header_timeout_armed &&
-        (ps == ParseStatus::Error || resp.status_code >= 200 || resp.status_code == 101)) {
-        conn.response_header_timeout_armed = false;
-        if constexpr (requires { loop->timer.refresh(&conn, loop->upstream_timeout); })
-            loop->timer.refresh(&conn, loop->upstream_timeout);
-    }
-    if (ps == ParseStatus::Error) {
+        if (conn.response_header_timeout_armed) {
+            conn.response_header_timeout_armed = false;
+            if constexpr (requires { loop->timer.refresh(&conn, loop->upstream_timeout); })
+                loop->timer.refresh(&conn, loop->upstream_timeout);
+        }
         if (try_configured_head_failure(
                 ConfiguredForwardFailureDomain::ValidStatusLineHeaderFailure))
             return;
@@ -17518,6 +17523,18 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
         conn.transition_to_sending(&on_response_sent<Loop>);
         send_terminal_response(loop, conn);
         return;
+    }
+    const i64 admitted_resp_header_end =
+        admit_http1_response_for_dispatch(resp_admission.transfer());
+    if (admitted_resp_header_end <= 0) {
+        loop->close_conn(conn);
+        return;
+    }
+    if (conn.response_header_timeout_armed &&
+        (resp.status_code >= 200 || resp.status_code == 101)) {
+        conn.response_header_timeout_armed = false;
+        if constexpr (requires { loop->timer.refresh(&conn, loop->upstream_timeout); })
+            loop->timer.refresh(&conn, loop->upstream_timeout);
     }
 
     const Http2Conn* passive_h2 = resolve_h2(loop, conn);

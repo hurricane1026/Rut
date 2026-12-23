@@ -11,6 +11,7 @@ namespace rut {
 
 struct Http1AdmissionLedger;
 struct Http2AdmissionLedger;
+struct HttpResponseAdmissionLedger;
 
 // Compile-time unforgeable linear proof that raw HTTP/1.1 request bytes passed
 // strict HttpParser::parse() admission (ParseStatus::Complete, admissible
@@ -103,6 +104,7 @@ struct Http1AdmissionLedger {
         const i64 end = range_int{parser->header_end}.value();
         if (end <= 0) return Http1AdmissionPermit{};
         if (req->target_has_fragment) return Http1AdmissionPermit{};
+        if (req->host_count > 1 || req->host_invalid) return Http1AdmissionPermit{};
         if (req->transfer_encoding != RequestTransferEncoding::None &&
             req->transfer_encoding != RequestTransferEncoding::Unparsed) {
             if (req->transfer_encoding != RequestTransferEncoding::FinalChunked ||
@@ -180,6 +182,112 @@ struct Http2AdmissionLedger {
 // Single HTTP/2 admission sink gating routing, JIT handler, and proxy dispatch.
 inline void admit_http2_request_for_dispatch(RUT_CONSUME_PARAM Http2AdmissionPermit&& permit) {
     permit.consume();
+}
+
+// Compile-time unforgeable linear proof that raw upstream HTTP/1.x response
+// bytes passed strict HttpResponseParser::parse() admission (ParseStatus::Complete,
+// valid status code, admissible Transfer-Encoding framing with no TE+CL conflict
+// and no HTTP/1.0 or 1xx/204 Transfer-Encoding).
+class RUT_CONSUMABLE(unknown) HttpResponseAdmissionPermit {
+    struct ProvenTag {};
+
+    i64 header_end_value = 0;
+    bool proven = false;
+
+    HttpResponseAdmissionPermit(i64 header_end, bool is_proven)
+        : header_end_value(header_end), proven(is_proven) {
+        if (is_proven && header_end <= 0)
+            RUT_TRAP("HttpResponseAdmissionPermit created with non-positive header_end");
+    }
+
+    RUT_RETURN_TYPESTATE(unconsumed)
+    HttpResponseAdmissionPermit(ProvenTag, i64 header_end)
+        : header_end_value(header_end), proven(true) {
+        if (header_end <= 0)
+            RUT_TRAP("HttpResponseAdmissionPermit created with non-positive header_end");
+    }
+
+    friend struct HttpResponseAdmissionLedger;
+
+public:
+    RUT_RETURN_TYPESTATE(consumed) HttpResponseAdmissionPermit() = default;
+    HttpResponseAdmissionPermit(const HttpResponseAdmissionPermit&) = delete;
+    [[nodiscard]] HttpResponseAdmissionPermit& operator=(const HttpResponseAdmissionPermit&) =
+        delete;
+    HttpResponseAdmissionPermit(HttpResponseAdmissionPermit&&) = delete;
+    [[nodiscard]] HttpResponseAdmissionPermit& operator=(HttpResponseAdmissionPermit&&) = delete;
+
+    RUT_CALLABLE_WHEN(consumed)
+    ~HttpResponseAdmissionPermit() {
+        if (proven) RUT_TRAP("HttpResponseAdmissionPermit destroyed while unconsumed");
+    }
+
+    RUT_TEST_TYPESTATE(unconsumed)
+    [[nodiscard]] explicit operator bool() const { return proven; }
+
+    RUT_CALLABLE_WHEN(unconsumed)
+    [[nodiscard]] i64 header_end() const { return header_end_value; }
+
+    RUT_CALLABLE_WHEN(unconsumed)
+    RUT_SET_TYPESTATE(consumed)
+    RUT_RETURN_TYPESTATE(unconsumed)
+    [[nodiscard]] HttpResponseAdmissionPermit transfer() {
+        const i64 kEnd = header_end_value;
+        header_end_value = 0;
+        proven = false;
+        return HttpResponseAdmissionPermit{ProvenTag{}, kEnd};
+    }
+
+    RUT_CALLABLE_WHEN(unconsumed)
+    RUT_SET_TYPESTATE(consumed)
+    [[nodiscard]] i64 consume() {
+        const i64 kEnd = header_end_value;
+        header_end_value = 0;
+        proven = false;
+        return kEnd;
+    }
+
+    RUT_CALLABLE_WHEN(unconsumed)
+    RUT_SET_TYPESTATE(consumed)
+    void dismiss() {
+        header_end_value = 0;
+        proven = false;
+    }
+};
+
+struct HttpResponseAdmissionLedger {
+    [[nodiscard]] static HttpResponseAdmissionPermit try_admit(const u8* buf,
+                                                               i64 len,
+                                                               HttpResponseParser* parser,
+                                                               ParsedResponse* resp,
+                                                               ParseStatus* status_out = nullptr) {
+        if (!parser || !resp) {
+            if (status_out) *status_out = ParseStatus::Error;
+            return HttpResponseAdmissionPermit{};
+        }
+        parser->reset();
+        const ParseStatus status = parser->parse(buf, len, resp);
+        if (status_out) *status_out = status;
+        if (status != ParseStatus::Complete) return HttpResponseAdmissionPermit{};
+        const i64 end = range_int{parser->header_end}.value();
+        if (end <= 0) return HttpResponseAdmissionPermit{};
+        if (resp->status_code < 100 || resp->status_code > 599)
+            return HttpResponseAdmissionPermit{};
+        if (resp->transfer_encoding != RequestTransferEncoding::None &&
+            resp->transfer_encoding != RequestTransferEncoding::Unparsed) {
+            if (resp->transfer_encoding != RequestTransferEncoding::FinalChunked ||
+                resp->has_content_length || resp->version != HttpVersion::Http11 ||
+                resp->status_code < 200 || resp->status_code == 204)
+                return HttpResponseAdmissionPermit{};
+        }
+        return HttpResponseAdmissionPermit{end, true};
+    }
+};
+
+// Single HTTP/1.x upstream response admission sink gating framing & forwarding.
+[[nodiscard]] inline i64 admit_http1_response_for_dispatch(
+    RUT_CONSUME_PARAM HttpResponseAdmissionPermit&& permit) {
+    return permit.consume();
 }
 
 }  // namespace rut
