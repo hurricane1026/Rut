@@ -17,6 +17,7 @@
 #include <openssl/rand.h>  // OpenSSL: RAND_bytes (RNG path)
 #include <openssl/sha.h>   // OpenSSL
 #include <openssl/ssl.h>   // OpenSSL TLS
+#include "safecpp/checked_arithmetic.h"
 
 static int on_match(unsigned int id, unsigned long long from, unsigned long long to,
                     unsigned int flags, void* ctx) {
@@ -24,8 +25,7 @@ static int on_match(unsigned int id, unsigned long long from, unsigned long long
     (void)from;
     (void)to;
     (void)flags;
-    *(int*)ctx += 1;
-    return 0;
+    return safecpp::try_add_to(static_cast<int*>(ctx), 1) ? 0 : 1;
 }
 
 int main(int argc, char** argv) {
@@ -90,15 +90,15 @@ int main(int argc, char** argv) {
         fprintf(stderr, "FAIL: open %s\n", argv[1]);
         return 1;
     }
-    fseek(f, 0, SEEK_END);
-    long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (sz <= 0) {
-        fprintf(stderr, "FAIL: empty DB %s\n", argv[1]);
+    size_t size = 0;
+    if (fseek(f, 0, SEEK_END) != 0 || safecpp::add_overflow(ftell(f), 0, &size) ||
+        size == 0 || fseek(f, 0, SEEK_SET) != 0) {
+        fprintf(stderr, "FAIL: invalid DB size for %s\n", argv[1]);
+        fclose(f);
         return 1;
     }
-    char* buf = (char*)malloc((size_t)sz);
-    if (!buf || fread(buf, 1, (size_t)sz, f) != (size_t)sz) {
+    char* buf = (char*)malloc(size);
+    if (!buf || fread(buf, 1, size, f) != size) {
         fprintf(stderr, "FAIL: read DB\n");
         return 1;
     }
@@ -106,7 +106,7 @@ int main(int argc, char** argv) {
 
     // --- rut-node 真实路径:反序列化 -> 分配 scratch -> 扫描 ---
     hs_database_t* db = NULL;
-    if (hs_deserialize_database(buf, (size_t)sz, &db) != HS_SUCCESS) {
+    if (hs_deserialize_database(buf, size, &db) != HS_SUCCESS) {
         fprintf(stderr, "FAIL: hs_deserialize_database\n");
         return 1;
     }
@@ -116,8 +116,8 @@ int main(int argc, char** argv) {
         return 1;
     }
     int hits = 0;
-    const char* data = "xx foo yy";  // 含模式 "foo"
-    if (hs_scan(db, data, (unsigned int)strlen(data), 0, scratch, on_match, &hits) != HS_SUCCESS) {
+    const char data[] = "xx foo yy";  // 含模式 "foo"
+    if (hs_scan(db, data, sizeof(data) - 1u, 0, scratch, on_match, &hits) != HS_SUCCESS) {
         fprintf(stderr, "FAIL: hs_scan\n");
         return 1;
     }
