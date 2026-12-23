@@ -17356,13 +17356,25 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 return folded;
             }
             if (lhs_state == KnownValueState::Unknown && (lhs->may_nil || lhs->may_error)) {
-                if (!route->exprs.push(lhs.value()))
+                // ValueOf, HasValue and MissingOf all inspect the same pipe
+                // receiver. Capture effectful receivers once before building
+                // those projections (and keep stage arguments inside the
+                // successful branch so missing receivers skip their effects).
+                LexicalCallArguments pipe_binding{route, {}};
+                HirExpr receiver = lhs.value();
+                if (receiver.kind != HirExprKind::LocalRef &&
+                    receiver.kind != HirExprKind::BoundValue &&
+                    hir_requires_ordered_evaluation(receiver)) {
+                    auto bound = pipe_binding.bind(receiver);
+                    if (!bound) return core::make_unexpected(bound.error());
+                }
+                if (!route->exprs.push(receiver))
                     return frontend_error(FrontendError::OutOfMemory, expr.span);
                 HirExpr* lhs_ptr = &route->exprs.back();
 
                 HirExpr unwrapped{};
                 unwrapped.kind = HirExprKind::ValueOf;
-                copy_result_shape(&unwrapped, lhs.value());
+                copy_result_shape(&unwrapped, receiver);
                 unwrapped.span = expr.span;
                 unwrapped.may_nil = false;
                 unwrapped.may_error = false;
@@ -17422,7 +17434,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 out.rhs = then_ptr;
                 if (!out.args.push(else_ptr))
                     return frontend_error(FrontendError::TooManyItems, expr.span);
-                return out;
+                return pipe_binding.finish(out);
             }
             if (magic_req_receiver(*expr.lhs, mod, locals, local_count, binding)) {
                 method_stage.lhs = expr.lhs;

@@ -22855,6 +22855,98 @@ route GET "/users" {
     rir.destroy();
 }
 
+TEST(jit, frontend_pipe_method_stage_binds_effectful_hash_receiver_once) {
+    const auto src = R"rut(
+let h = Hash<i64, i64>(capacity: 4)
+let missing = Hash<i64, i64>(capacity: 4)
+let stage_effects = Hash<i64, i64>(capacity: 4)
+
+func next_key() -> i64 {
+    let key = h.count
+    let inserted = h.set(key, 7)
+    key
+}
+
+func missing_key() -> i64 {
+    let key = missing.count
+    let inserted = missing.set(key, 9)
+    1
+}
+
+func stage_value() -> i64 {
+    let before = stage_effects.count
+    let wrote = stage_effects.set(before, 1)
+    7
+}
+
+route GET "/present" {
+    guard let matched = h.get(next_key()) | _.eq(stage_value()) else { return 404 }
+    if matched { return 200 } else { return 510 }
+}
+
+route GET "/missing" {
+    guard let matched = missing.get(missing_key()) | _.eq(stage_value()) else {
+        if missing.count == 1 { return 404 } else { return 501 }
+    }
+    if matched { return 500 } else { return 501 }
+}
+
+route GET "/counts" {
+    if h.count == 1 && missing.count == 1 && stage_effects.count == 1 { return 200 } else { return 500 }
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    auto present = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+    auto absent = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_1"));
+    auto counts_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_2"));
+    REQUIRE(present != nullptr);
+    REQUIRE(absent != nullptr);
+    REQUIRE(counts_fn != nullptr);
+
+    hash_registry_set_seed(0x9A5Bu);
+    const i64 caps[3] = {4, 4, 4};
+    const u64 idents[3] = {hash_instance_identity("h", 1, HashKeyKind::I64),
+                           hash_instance_identity("missing", 7, HashKeyKind::I64),
+                           hash_instance_identity("stage_effects", 13, HashKeyKind::I64)};
+    const HashKeyKind kinds[3] = {HashKeyKind::I64, HashKeyKind::I64, HashKeyKind::I64};
+    const i64 max_kbs[3] = {0, 0, 0};
+    const int owner = 1;
+    hash_registry_publish(caps, idents, kinds, max_kbs, 3, &owner);
+
+    auto invoke = [](HandlerFn fn, const char* path) -> i64 {
+        char request[96];
+        const int length = ::snprintf(request, sizeof(request), "GET %s HTTP/1.1\r\n\r\n", path);
+        Connection connection;
+        connection.reset();
+        return HandlerResult::unpack(
+                   fn(&connection, nullptr, reinterpret_cast<const u8*>(request), length, nullptr))
+            .status_code;
+    };
+    const i64 present_status = invoke(present, "/present");
+    const i64 missing_status = invoke(absent, "/missing");
+    const i64 counts_status = invoke(counts_fn, "/counts");
+    CHECK_EQ(present_status, 200);
+    CHECK_EQ(missing_status, 404);
+    CHECK_EQ(counts_status, 200);
+    CHECK(hash_registry_unpublish_if_owner(&owner));
+    engine.shutdown();
+    rir.destroy();
+}
+
 TEST(jit, frontend_pipe_method_stage_runtime_optional_lhs_dispatches_protocol_method) {
     const auto src = R"(
 protocol MaybeCode { func code() -> i32 }
