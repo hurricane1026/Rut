@@ -2226,7 +2226,7 @@ struct BlockPlan {
             for (range_int<0, HirRoute::kMaxTerminalDecisions> di;
                  di < source_route.terminal_decisions.len;) {
                 decision_subject_owned |=
-                    source_route.locals[li].ref_index ==
+                    range_int{source_route.locals[li].ref_index}.value() ==
                     source_route.terminal_decisions[di.index()].subject_ref_index;
                 if (!di.try_increment()) break;
             }
