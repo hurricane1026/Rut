@@ -80,6 +80,7 @@ void Http2Conn::init() {
     peer_rst_count = 0;
     empty_data_frames = 0;
     inbound_control_frames = 0;
+    non_productive_frames = 0;
     hdr_block_len = 0;
     nstreams = 0;
     pending_stream = 0;
@@ -894,6 +895,7 @@ struct OutWriter {
     c.cont_discard = false;
     c.cont_refuse = false;
     c.cont_frame_count = 0;
+    c.non_productive_frames = 0;
     if (refuse) {
         if (Http2Stream* s = c.find_stream(stream_id)) s->state = Http2StreamState::Closed;
         if (!w.emit<kShortControlFrame>(write_rst_stream, stream_id, Http2Error::RefusedStream))
@@ -1340,6 +1342,7 @@ struct FrameResult {
                     return Http2Error::EnhanceYourCalm;
             } else {
                 c.empty_data_frames = 0;
+                if (n > 0) c.non_productive_frames = 0;
             }
             if (s->manual_window &&
                 !(range_int(s->recv_unconsumed) + range_int(n)).to(&s->recv_unconsumed))
@@ -1459,14 +1462,23 @@ struct FrameResult {
 
         case Http2FrameType::Priority:
             // RFC 9113 §6.3 / §5.3.1: PRIORITY requires a non-zero stream ID,
-            // exact 5-byte payload, and cannot depend on itself.
+            // exact 5-byte payload, and cannot depend on itself. Bound consecutive
+            // PRIORITY frames to mitigate CVE-2019-9513 resource loops.
             if (h.stream_id == 0) return Http2Error::ProtocolError;
             if (h.length != 5) return Http2Error::FrameSizeError;
             if ((read_u32(payload) & 0x7fffffffu) == h.stream_id) return Http2Error::ProtocolError;
+            if (!increment_bounded_counter<Http2Conn::kMaxNonProductiveFrames>(
+                    &c.non_productive_frames))
+                return Http2Error::EnhanceYourCalm;
             return Http2Error::NoError;
 
         default:
-            return Http2Error::NoError;  // unknown frame types are ignored
+            // Bound consecutive unknown extension frames so peers cannot spin
+            // the frame loop indefinitely with 0-byte unknown frames.
+            if (!increment_bounded_counter<Http2Conn::kMaxNonProductiveFrames>(
+                    &c.non_productive_frames))
+                return Http2Error::EnhanceYourCalm;
+            return Http2Error::NoError;
     }
 }
 

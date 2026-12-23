@@ -1,0 +1,6 @@
+GET /ws HTTP/1.1
+Host: x
+Connection: close
+Connection: keep-alive, Upgrade
+Upgrade: websocket
+

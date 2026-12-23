@@ -95,7 +95,7 @@ void rut_on_headers(void* ctx,
                     const hpack::Header* hs,
                     i64 n,
                     bool end_stream) {
-    auto* cap = static_cast<RutServerCapture*>(ctx);
+    auto* cap = reinterpret_cast<RutServerCapture*>(ctx);
     auto& s = cap->get_or_add(sid);
     for (i64 i = 0; i < n; i++) {
         s.headers.emplace_back(std::string(hs[i].name.ptr, hs[i].name.len.to_u64()),
@@ -106,14 +106,14 @@ void rut_on_headers(void* ctx,
 
 void rut_on_data(
     void* ctx, Http2Conn& /*c*/, Http2WireStreamId sid, const u8* data, i64 len, bool end_stream) {
-    auto* cap = static_cast<RutServerCapture*>(ctx);
+    auto* cap = reinterpret_cast<RutServerCapture*>(ctx);
     auto& s = cap->get_or_add(sid);
     if (data && len > 0) s.body.append(reinterpret_cast<const char*>(data), h2d_u64(len));
     if (end_stream) s.end_stream = true;
 }
 
 void rut_on_reset(void* ctx, Http2Conn& /*c*/, Http2WireStreamId sid, Http2Error /*err*/) {
-    auto* cap = static_cast<RutServerCapture*>(ctx);
+    auto* cap = reinterpret_cast<RutServerCapture*>(ctx);
     cap->get_or_add(sid).reset = true;
 }
 
@@ -145,29 +145,32 @@ int ng_client_on_header(nghttp2_session* /*session*/,
                         uint8_t /*flags*/,
                         void* user_data) {
     if (frame->hd.type != NGHTTP2_HEADERS) return 0;
-    auto* cap = static_cast<NgClientCapture*>(user_data);
+    auto* cap = reinterpret_cast<NgClientCapture*>(user_data);
     cap->get_or_add(frame->hd.stream_id)
         .headers.emplace_back(std::string(reinterpret_cast<const char*>(name), namelen),
                               std::string(reinterpret_cast<const char*>(value), valuelen));
     return 0;
 }
 
+using Nghttp2StreamId = decltype(nghttp2_frame_hd::stream_id);
+using Nghttp2ErrorCode = decltype(nghttp2_goaway::error_code);
+
 int ng_client_on_data(nghttp2_session* /*session*/,
                       uint8_t /*flags*/,
-                      int32_t stream_id,
+                      Nghttp2StreamId stream_id,
                       const uint8_t* data,
                       size_t len,
                       void* user_data) {
-    auto* cap = static_cast<NgClientCapture*>(user_data);
+    auto* cap = reinterpret_cast<NgClientCapture*>(user_data);
     cap->get_or_add(stream_id).body.append(reinterpret_cast<const char*>(data), len);
     return 0;
 }
 
 int ng_client_on_close(nghttp2_session* /*session*/,
-                       int32_t stream_id,
-                       uint32_t /*error_code*/,
+                       Nghttp2StreamId stream_id,
+                       Nghttp2ErrorCode /*error_code*/,
                        void* user_data) {
-    auto* cap = static_cast<NgClientCapture*>(user_data);
+    auto* cap = reinterpret_cast<NgClientCapture*>(user_data);
     cap->get_or_add(stream_id).closed = true;
     return 0;
 }
@@ -179,13 +182,13 @@ struct BodySource {
 };
 
 ssize_t ng_body_read(nghttp2_session* /*session*/,
-                     int32_t /*stream_id*/,
+                     Nghttp2StreamId /*stream_id*/,
                      uint8_t* buf,
                      size_t length,
-                     uint32_t* data_flags,
+                     Nghttp2ErrorCode* data_flags,
                      nghttp2_data_source* source,
                      void* /*user_data*/) {
-    auto* src = static_cast<BodySource*>(source->ptr);
+    auto* src = reinterpret_cast<BodySource*>(source->ptr);
     const i64 rem = src->len - src->off;
     const i64 cap = h2d_len(length);
     const i64 take = rem < cap ? rem : cap;
@@ -225,7 +228,7 @@ struct NgServerAudit {
 int ng_srv_on_frame_recv(nghttp2_session* /*session*/,
                          const nghttp2_frame* frame,
                          void* user_data) {
-    auto* a = static_cast<NgServerAudit*>(user_data);
+    auto* a = reinterpret_cast<NgServerAudit*>(user_data);
     if (frame->hd.type == NGHTTP2_HEADERS && (frame->hd.flags & NGHTTP2_FLAG_END_HEADERS))
         a->headers_delivered++;
     return 0;
@@ -235,7 +238,7 @@ int ng_srv_on_invalid_frame(nghttp2_session* /*session*/,
                             const nghttp2_frame* /*frame*/,
                             int /*lib_error_code*/,
                             void* user_data) {
-    static_cast<NgServerAudit*>(user_data)->rejected = true;
+    reinterpret_cast<NgServerAudit*>(user_data)->rejected = true;
     return 0;
 }
 
@@ -243,7 +246,7 @@ int ng_srv_on_frame_send(nghttp2_session* /*session*/,
                          const nghttp2_frame* frame,
                          void* user_data) {
     if (frame->hd.type == NGHTTP2_GOAWAY || frame->hd.type == NGHTTP2_RST_STREAM)
-        static_cast<NgServerAudit*>(user_data)->got_goaway_or_rst = true;
+        reinterpret_cast<NgServerAudit*>(user_data)->got_goaway_or_rst = true;
     return 0;
 }
 
@@ -299,7 +302,7 @@ TEST(http2_diff, bidirectional_nghttp2_client_rut_server_under_arbitrary_splits)
             make_nv("cookie", "b=2"),
             make_nv("x-trace", "diff-stream-1"),
         };
-        const int32_t sid1 = nghttp2_submit_request(cli, nullptr, req1, 7, nullptr, nullptr);
+        const auto sid1 = nghttp2_submit_request(cli, nullptr, req1, 7, nullptr, nullptr);
         REQUIRE_EQ(sid1, 1);
 
         // Stream 3: POST with body.
@@ -316,7 +319,7 @@ TEST(http2_diff, bidirectional_nghttp2_client_rut_server_under_arbitrary_splits)
         nghttp2_data_provider dp{};
         dp.source.ptr = &bsrc;
         dp.read_callback = ng_body_read;
-        const int32_t sid3 = nghttp2_submit_request(cli, nullptr, req3, 6, &dp, nullptr);
+        const auto sid3 = nghttp2_submit_request(cli, nullptr, req3, 6, &dp, nullptr);
         REQUIRE_EQ(sid3, 3);
 
         // Also submit a PING from nghttp2 client.
