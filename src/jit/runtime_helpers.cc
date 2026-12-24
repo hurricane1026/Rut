@@ -2989,9 +2989,9 @@ void rut_helper_lru_get(void* conn,
         align_up<8>(bytes).to_u64() > (range_constant<262144>() - used).to_u64())
         return;
     if (!arena->current && !arena->init(arena->backend.pool)) return;
-    void* storage = arena->alloc_bulk(bytes.to<u32>());
+    void* storage = arena->alloc_bulk(bytes.value());
     if (!storage) return;
-    auto* copy = ::new (storage) char[bytes.to<u32>()];
+    auto* copy = ::new (storage) char[bytes.to_u64()];
     i64 copied = 0;
     if (!table->get(key, key_len, now, copy, size, &copied)) return;
     *out_has = 1;

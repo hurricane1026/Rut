@@ -115,7 +115,7 @@ TEST(native_program, lru_helpers_copy_expire_and_isolate_shards_and_reload) {
     REQUIRE(arena.init(&pool));
     u64 clock = 10;
     const u64* previous_clock = rut_helper_time_set_virtual_clock(&clock);
-    const u32 previous_shard = rut_helper_cache_select_local_shard(0);
+    const auto previous_shard = rut_helper_cache_select_local_shard(0);
     auto set = [&](const char* key, i64 key_len, const char* value, i64 value_len) {
         return rut_helper_lru_set(
             conn.get(), 0, "cache", 5, 1, 10, 8, 8, key, key_len, value, value_len);
@@ -239,7 +239,7 @@ TEST(native_program, lru_reclaims_retired_shards_when_adopted) {
     auto* state = rut_helper_cache_create_local_state();
     REQUIRE(state);
     auto* previous_state = rut_helper_cache_select_local_state(state);
-    const u32 previous_shard = rut_helper_cache_select_local_shard(0);
+    const auto previous_shard = rut_helper_cache_select_local_shard(0);
     int owner = 0, next_owner = 0;
     lru_registry_publish_config(*config, &owner);
     REQUIRE(rut_helper_lru_set(conn.get(), 0, "cache", 5, 1, 100, 8, 8, "a", 1, "v", 1));

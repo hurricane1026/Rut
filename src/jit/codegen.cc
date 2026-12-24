@@ -5506,7 +5506,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                                        c.i64_ty,
                                        c.ptr_ty,
                                        c.i64_ty};
-                const u32 count = set ? 12 : 10;
+                const auto count = set ? 12u : 10u;
                 auto ft = LLVMFunctionType(c.i8_ty, types, count, 0);
                 const char* helper_name = set ? "rut_helper_lru_set" : "rut_helper_lru_remove";
                 auto fn = LLVMGetNamedFunction(c.llvm_mod, helper_name);
