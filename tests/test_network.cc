@@ -90396,7 +90396,9 @@ TEST(response_headers, removing_last_header_preserves_headers_only_body_mode) {
     format_response_with_body_and_headers(conn, 200, nullptr, 0, out, count, true);
     const char* response = reinterpret_cast<const char*>(conn.send_buf.data());
     CHECK(buf_contains(response, conn.send_buf.len(), "Content-Length: 0\r\n", 19));
-    CHECK_FALSE(buf_contains(response, conn.send_buf.len(), "\r\n\r\nOK", 8));
+    constexpr char kUnexpectedBody[] = "\r\n\r\nOK";
+    CHECK_FALSE(
+        buf_contains(response, conn.send_buf.len(), kUnexpectedBody, sizeof(kUnexpectedBody) - 1));
 }
 
 TEST(response_headers, committed_mutations_rewrite_forwarded_h1_headers) {
