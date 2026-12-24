@@ -3,6 +3,7 @@
 #include "fixtures/integer_literals.h"
 #include "fixtures/ip_parse.h"
 #include "fixtures/jwt_lifetime.h"
+#include "fixtures/lru_short_circuit.h"
 #include "fixtures/password_loop.h"
 #include "fixtures/query_all.h"
 #include "fixtures/signed_request.h"
@@ -361,6 +362,64 @@ bool load(Source& source, NativeProgram& p, u8 opt = 2) {
     return ok;
 }
 }  // namespace
+
+TEST(native_program, lru_round_trips_through_native_codegen_and_reload) {
+    constexpr const char* source_text = R"rut(
+let c = LRU<str, str>(capacity: 2, ttl: 1s, maxKeyBytes: 8, maxValueBytes: 8)
+route GET "/set" { guard c.set("a", "b") else { return 500 } return 201 }
+route GET "/get" { if let value = c.get("a") { if value == "b" { return 200 } else { return 500 } } else { return 404 } }
+)rut";
+    Source source;
+    REQUIRE(source.append(source_text));
+    Program first;
+    REQUIRE(first.p);
+    REQUIRE(load(source, *first.p));
+    CHECK_EQ(first.p->config.lru_instance_count, 1u);
+    activate_native_program(*first.p);
+    auto conn = rut::make_mapped<ConnectionBase>();
+    REQUIRE(conn);
+    conn->request_config.set_borrowed(&first.p->config);
+    SlicePool pool;
+    REQUIRE(pool.init(8, 0, 0, 2));
+    SliceArena arena;
+    REQUIRE(arena.init(&pool));
+    jit::HandlerCtx ctx{};
+    const char request[] = "GET / HTTP/1.1\r\nHost: test\r\n\r\n";
+    auto invoke_route = [&](const RouteEntry& route) {
+        return jit::HandlerResult::unpack(route.fn(conn.get(),
+                                                   &ctx,
+                                                   reinterpret_cast<const u8*>(request),
+                                                   sizeof(request) - 1,
+                                                   &arena))
+            .status_code;
+    };
+    REQUIRE_EQ(first.p->config.route_count, 2u);
+    CHECK_EQ(invoke_route(first.p->config.routes[1]), 404u);
+    CHECK_EQ(invoke_route(first.p->config.routes[0]), 201u);
+    CHECK_EQ(invoke_route(first.p->config.routes[1]), 200u);
+    activate_native_program(*first.p);
+    CHECK_EQ(invoke_route(first.p->config.routes[1]), 200u);
+    Program second;
+    REQUIRE(second.p);
+    REQUIRE(load(source, *second.p));
+    CHECK_EQ(invoke_route(first.p->config.routes[1]), 200u);
+    activate_native_program(*second.p);
+    CHECK_EQ(invoke_route(first.p->config.routes[1]), 404u);
+    conn->request_config.set_borrowed(&second.p->config);
+    CHECK_EQ(invoke_route(second.p->config.routes[1]), 404u);
+    arena.destroy();
+    pool.destroy();
+}
+
+TEST(native_program, lru_short_circuit_does_not_promote) {
+    Source source;
+    REQUIRE(source.append(test::lru_short_circuit::kSource));
+    Program owner;
+    REQUIRE(owner.p);
+    REQUIRE(load(source, *owner.p));
+    activate_native_program(*owner.p);
+    test::lru_short_circuit::check(_tc, owner.p->config);
+}
 
 TEST(native_program, rate_limit_wide_fields_round_trip_through_native_config) {
     Source source;
