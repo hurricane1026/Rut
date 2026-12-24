@@ -5321,35 +5321,10 @@ static void checked_arith_value_range(const HirModule* mod,
 [[nodiscard]] static IntegerRange integer_type_range(HirTypeKind type,
                                                      bool has_int_range = false,
                                                      IntRange int_range = {}) {
-    const i64 bits = integer_bits(type);
-    if (!bits) return {};
+    if (integer_bits(type) == 0) return {};
     if (has_int_range) return {int_range.min.value(), int_range.max.value(), true};
-    IntegerRange result{};
-    if (bits == 128 && !unsigned_integer(type)) {
-        const __uint128_t half_bits = __uint128_t{1} << 126u;
-        __int128 half{};
-        __builtin_memcpy(&half, &half_bits, sizeof(half));
-        const __int128 max_value = (half - 1) + half;
-        result.lo = -max_value - 1;
-        result.hi = max_value;
-        result.known = true;
-        return result;
-    }
-    range_int<1, 65> width;
-    if (!width.try_set(bits)) return {};
-    if (unsigned_integer(type)) {
-        const __uint128_t hi_bits = (__uint128_t{1} << width.to_u64()) - 1u;
-        __int128 hi{};
-        __builtin_memcpy(&hi, &hi_bits, sizeof(hi));
-        result.lo = 0;
-        result.hi = hi;
-    } else {
-        const IntStorage storage = int_storage_from_kind(type);
-        result.lo = canonical_int_min(storage);
-        result.hi = canonical_int_max(storage);
-    }
-    result.known = true;
-    return result;
+    const IntStorage storage = int_storage_from_kind(type);
+    return {canonical_int_min(storage), canonical_int_max(storage), true};
 }
 
 [[nodiscard]] static bool hir_arith_to_interval_op(HirExprKind kind, IntervalArithOp* out) {

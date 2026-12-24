@@ -179,7 +179,7 @@ TEST(exact_path_view, rejects_output_length_overlapping_raw_transactionally) {
     alignas(u32) char storage[16];
     for (u32 i = 0; i < sizeof(storage); i++) storage[i] = static_cast<char>(0x33);
     constexpr char kRaw[] = "/a//b///";
-    for (u32 i = 0; i < sizeof(kRaw) - 1u; i++) storage[i + 2u] = kRaw[i];
+    __builtin_memcpy(storage + 2, kRaw, sizeof(kRaw) - 1);
     char storage_before[sizeof(storage)];
     for (u32 i = 0; i < sizeof(storage); i++) storage_before[i] = storage[i];
     char output[kMaxExactPathViewLen];

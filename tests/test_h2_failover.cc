@@ -35,7 +35,9 @@ struct RetryRig {
         auto& cfg = *owner.config;
         if (!cfg.add_upstream("api", 0x7f000001, 9000)) return false;
         for (u32 i = 1; i < count; ++i)
-            if (!cfg.add_upstream_backend(0, 0x7f000001, static_cast<u16>(9000 + i))) return false;
+            if (!cfg.add_upstream_backend(
+                    0, 0x7f000001, rut::test::checked_test_sum<rut::u16>(9000, i)))
+                return false;
         for (u32 i = 0; i < count; ++i) *backend_health(0, i) = {};
         active = PinnedConfigSlot::borrowed(&cfg);
         loop.config_ptr = &active;
@@ -131,7 +133,8 @@ TEST(h2_failover, configured_budget_releases_each_backend) {
         REQUIRE(rig.init(4));
         rig.owner.config->upstreams[0].connect_attempts = static_cast<u8>(budget);
         for (u32 attempt = 0; attempt < budget; ++attempt) rig.fail();
-        CHECK_EQ(rig.loop.backend.count_ops(MockOp::Connect), budget - 1);
+        CHECK_EQ(rig.loop.backend.count_ops(MockOp::Connect),
+                 rut::test::checked_test_difference(budget, 1));
         CHECK_EQ(rig.conn->upstream_fd, -1);
         CHECK_EQ(rig.h2.async_stream, 0u);
         CHECK_FALSE(rig.conn->epoch_held);

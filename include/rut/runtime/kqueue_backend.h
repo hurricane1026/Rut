@@ -96,7 +96,12 @@ private:
     bool valid_owner(u32 conn_id, u32 episode) const;
     bool register_read(u32 conn_id, bool upstream);
     bool arm_send(u32 conn_id, SendState& state);
-    bool queue(u32 conn_id, IoEventType type, i32 result, u32 episode = 0, u8 aux = 0);
+    [[nodiscard]] bool queue(const IoEvent& event);
+    [[nodiscard]] bool queue(decltype(IoEvent::conn_id) conn_id,
+                             IoEventType type,
+                             IoEvent::Result result,
+                             decltype(IoEvent::upstream_episode) episode = 0,
+                             u8 aux = 0);
     [[nodiscard]] i64 pop_pending(IoEvent* event, Connection* conns, i64 max_conns);
     [[nodiscard]] bool start_send(decltype(Connection::fd) fd,
                                   i64 conn_id,

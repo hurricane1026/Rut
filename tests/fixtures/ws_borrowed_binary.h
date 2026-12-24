@@ -44,14 +44,14 @@ route GET "/guard" { return websocket(ws) { msg in
 template <typename Config>
 void check(TestCase* _tc, const Config& config) {
     REQUIRE_EQ(config.route_count, 5u);
-    for (u32 i = 0; i < 4; ++i)
+    for (size_t i = 0; i < 4; add_test_count(i))
         CHECK(config.routes[i].ws_forward_text.source == WsTextSource::MessageBytes);
     REQUIRE_EQ(config.routes[3].ws_forward_text_count, 1u);
     CHECK(config.routes[3].ws_forward_texts[0].source == WsTextSource::LiteralBinary);
     REQUIRE_EQ(config.routes[4].ws_forward_text_count, 1u);
     CHECK(config.routes[4].ws_forward_texts[0].source == WsTextSource::MessageBytes);
     const Str payloads[] = {{}, {"A\0B", 3}, {"\xc3\xa9", 2}, {"\0\xff", 2}};
-    for (u32 i = 0; i < config.route_count; ++i) {
+    for (size_t i = 0; i < config.route_count; add_test_count(i)) {
         const auto& route = config.routes[i];
         REQUIRE(route.ws_frame_handler);
         for (bool client : {false, true}) {
@@ -74,7 +74,7 @@ void check(TestCase* _tc, const Config& config) {
                     i64 used = 0, produced = 0;
                     REQUIRE(ws_inspect(st,
                                        in,
-                                       2 + bytes.len.value(),
+                                       checked_test_sum<i64>(2u, bytes.len.value()),
                                        out,
                                        sizeof(out),
                                        msg,
@@ -85,7 +85,7 @@ void check(TestCase* _tc, const Config& config) {
                                        &produced,
                                        route.ws_forward_texts,
                                        route.ws_forward_text_count) == WsInspectStatus::Ok);
-                    CHECK_EQ(used, 2u + bytes.len.value());
+                    CHECK_EQ(used, checked_test_sum<i64>(2u, bytes.len.value()));
                     if (!client && (i == 2 || (i == 3 && op == WsOpcode::Binary))) {
                         CHECK_EQ(produced, 0u);
                         continue;
@@ -93,7 +93,7 @@ void check(TestCase* _tc, const Config& config) {
                     const Str expected = !client && i == 3   ? Str{"\0\xff", 2}
                                          : !client && i == 4 ? lit_str("server")
                                                              : bytes;
-                    REQUIRE_EQ(produced, 2u + expected.len.value());
+                    REQUIRE_EQ(produced, checked_test_sum<i64>(2u, expected.len.value()));
                     CHECK_EQ(out[0], !client && i == 4 ? 0x81u : 0x82u);
                     CHECK_EQ(out[1], expected.len.value());
                     // The output must remain valid after the borrowed input is overwritten.

@@ -5,7 +5,7 @@
 #include "rut/compiler/mir_build.h"
 #include "rut/compiler/parser.h"
 #include "rut/compiler/verifier.h"
-#include "test.h"
+#include "test_buffer.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -98,7 +98,7 @@ struct Fixture {
             const u32 resume =
                 fn.has_explicit_resume_blocks ? fn.resume_blocks[1] : fn.resume_terminal_block;
             auto& block = fn.blocks[resume];
-            auto& terminator = block.insts[block.inst_count - 1];
+            auto& terminator = block.insts[test::checked_test_difference(block.inst_count, 1)];
             terminator = {};
             terminator.op = Opcode::Jmp;
             terminator.imm.block_targets[0] = BlockId{root};
@@ -116,7 +116,7 @@ struct Fixture {
                 const auto& node = automaton.nodes[i];
                 if (node.kind != VerifyHandlerNodeKind::Yield) continue;
                 if (environment.binding_count == 3) return false;
-                auto& binding = bindings[environment.binding_count++];
+                auto& binding = test::append_test_byte(bindings, environment.binding_count);
                 binding.block_index = i;
                 if (exchange) {
                     if (node.wait_arm_mask == kWaitEventArmUpstreamSend)

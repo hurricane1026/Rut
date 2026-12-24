@@ -1,3 +1,4 @@
+#include "../testing/test_buffer.h"
 #include "fixture_anonymous_log_capture.h"
 #include "fixture_wildcard_paused_child_lease.h"
 #include "fixture_wildcard_source_lease.h"
@@ -171,7 +172,7 @@ struct ParentCloseHookState {
 int fail_second_parent_close_after_real_close(int fd, void* opaque) {
     auto& state = *static_cast<ParentCloseHookState*>(opaque);
     const int result = close(fd);
-    if (result == 0) ++state.calls;
+    if (result == 0) rut::test::add_test_count(state.calls);
     if (result == 0 && state.calls == 2 && !state.fired) {
         state.fired = true;
         errno = EINTR;

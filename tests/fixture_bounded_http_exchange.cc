@@ -1,6 +1,7 @@
 #include "fixture_bounded_http_exchange.h"
 
 #include "../include/rut/platform/socket.h"
+#include "rut/common/checked_arithmetic.h"
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -46,9 +47,14 @@ struct WaitResult {
 
 WaitResult wait_for(int fd, short events, std::int64_t deadline) {
     for (;;) {
-        const std::int64_t left = deadline - now_ns();
-        if (left <= 0) return {};
-        const int ms = static_cast<int>(std::min<std::int64_t>((left + 999999) / 1000000, 30000));
+        const auto now = now_ns();
+        if (deadline <= now) return {};
+        std::int64_t left = 0;
+        int ms = 30000;
+        if (!sub_overflow(deadline, now, &left) && left <= 30'000'000'000LL) {
+            if (!try_add_to(&left, 999999) || add_overflow(left / 1000000, 0, &ms))
+                return {-1, EOVERFLOW};
+        }
         pollfd p{fd, events, 0};
         const int result = poll(&p, 1, ms);
         if (result < 0 && errno == EINTR) continue;
@@ -68,12 +74,15 @@ bool token(std::string_view value, bool name) {
     return true;
 }
 
-bool decimal(std::string_view value, unsigned max, unsigned& out) {
+template <typename Integer>
+bool decimal(std::string_view value, Integer maximum, Integer& out) {
     if (value.empty()) return false;
-    unsigned n = 0;
+    Integer n = 0;
     for (unsigned char c : value) {
-        if (c < '0' || c > '9' || n > (max - (c - '0')) / 10) return false;
-        n = n * 10 + (c - '0');
+        Integer digit = 0;
+        if (c < '0' || c > '9' || sub_overflow(c, '0', &digit) || mul_overflow(n, 10u, &n) ||
+            !try_add_to(&n, digit) || n > maximum)
+            return false;
     }
     out = n;
     return true;
@@ -112,58 +121,68 @@ bool parse_response(const std::string& raw,
         return false;
     }
     parsed.version = status_line.substr(5, 3);
-    unsigned status = 0;
-    if (!decimal(std::string_view(status_line).substr(9, 3), 999, status) || status < 100 ||
-        status_line[12] != ' ') {
+    std::uint16_t status = 0;
+    if (!decimal(std::string_view(status_line).substr(9, 3), std::uint16_t{999}, status) ||
+        status < 100 || status_line[12] != ' ') {
         error = "response status code is malformed";
         return false;
     }
-    parsed.status = static_cast<std::uint16_t>(status);
+    parsed.status = status;
     parsed.reason = status_line.substr(13);
-    std::size_t cursor = line_end + 2;
+    std::size_t cursor = 0;
+    if (add_overflow(line_end, 2u, &cursor)) {
+        error = "response header line is malformed";
+        return false;
+    }
     std::size_t content_length_count = 0;
     std::size_t content_length = 0;
     while (cursor < head_end) {
         const std::size_t end = raw.find("\r\n", cursor);
-        if (end == std::string::npos || end == cursor) {
+        std::size_t length = 0;
+        if (end == std::string::npos || sub_overflow(end, cursor, &length) || length == 0) {
             error = "response header line is malformed";
             return false;
         }
-        const std::string line = raw.substr(cursor, end - cursor);
+        const std::string line = raw.substr(cursor, length);
         const std::size_t colon = line.find(':');
+        std::size_t space = 0, value_start = 0;
         if (colon == std::string::npos || !token(line.substr(0, colon), true) ||
-            colon + 1 >= line.size() || line[colon + 1] != ' ') {
+            add_overflow(colon, 1u, &space) || space >= line.size() || line[space] != ' ' ||
+            add_overflow(space, 1u, &value_start)) {
             error = "response header line is malformed";
             return false;
         }
         const std::string name = line.substr(0, colon);
-        const std::string value = line.substr(colon + 2);
+        const std::string value = line.substr(value_start);
         if (!token(value, false)) {
             error = "response header value is malformed";
             return false;
         }
         if (name == "Content-Length") {
-            ++content_length_count;
-            unsigned parsed_length = 0;
-            if (!decimal(value, static_cast<unsigned>(limit), parsed_length)) {
+            std::size_t parsed_length = 0;
+            if (!try_add_to(&content_length_count, 1u) || !decimal(value, limit, parsed_length)) {
                 error = "content length is malformed";
                 return false;
             }
             content_length = parsed_length;
         }
         parsed.headers.push_back({name, value});
-        cursor = end + 2;
+        if (add_overflow(end, 2u, &cursor)) {
+            error = "response header line is malformed";
+            return false;
+        }
     }
     if (content_length_count != 1) {
         error = "response must contain exactly one Content-Length";
         return false;
     }
-    const std::size_t body_start = head_end + 4;
-    if (content_length > raw.size() - body_start) {
+    std::size_t body_start = 0, available = 0;
+    if (add_overflow(head_end, 4u, &body_start) ||
+        sub_overflow(raw.size(), body_start, &available) || content_length > available) {
         error = "response body is truncated";
         return false;
     }
-    if (raw.size() - body_start != content_length) {
+    if (available != content_length) {
         error = "response contains trailing bytes";
         return false;
     }
@@ -234,9 +253,13 @@ bool exchange(const std::string& ipv4,
     while (sent < request.size()) {
         if (now_ns() >= deadline_ns)
             return fail(Outcome::DeadlineExceeded, "send deadline exceeded");
-        const ssize_t count = send(fd, request.data() + sent, request.size() - sent, MSG_NOSIGNAL);
+        std::size_t remaining = 0;
+        if (sub_overflow(request.size(), sent, &remaining))
+            return fail(Outcome::SendFailed, "send length exceeded request", EOVERFLOW);
+        const ssize_t count = send(fd, request.data() + sent, remaining, MSG_NOSIGNAL);
         if (count > 0) {
-            sent += static_cast<std::size_t>(count);
+            if (!try_add_to(&sent, count) || sent > request.size())
+                return fail(Outcome::SendFailed, "send length exceeded request", EOVERFLOW);
             continue;
         }
         if (count < 0 && errno == EINTR) continue;
@@ -246,10 +269,10 @@ bool exchange(const std::string& ipv4,
                 return fail(Outcome::SendFailed, "send poll failed", wait.error_number);
             if (wait.revents == 0) return fail(Outcome::DeadlineExceeded, "send deadline exceeded");
             if (wait.revents & (POLLERR | POLLHUP | POLLNVAL)) {
-                const ssize_t settled =
-                    send(fd, request.data() + sent, request.size() - sent, MSG_NOSIGNAL);
+                const ssize_t settled = send(fd, request.data() + sent, remaining, MSG_NOSIGNAL);
                 if (settled > 0) {
-                    sent += static_cast<std::size_t>(settled);
+                    if (!try_add_to(&sent, settled) || sent > request.size())
+                        return fail(Outcome::SendFailed, "send length exceeded request", EOVERFLOW);
                     continue;
                 }
                 return fail(Outcome::SendFailed, "send readiness error", settled < 0 ? errno : 0);
@@ -281,7 +304,9 @@ bool exchange(const std::string& ipv4,
             return fail(Outcome::DeadlineExceeded, "read deadline exceeded");
         const ssize_t count = recv(fd, buffer.data(), buffer.size(), 0);
         if (count > 0) {
-            if (observation.raw_response.size() + static_cast<std::size_t>(count) > limit)
+            std::size_t received_size = 0;
+            if (add_overflow(observation.raw_response.size(), count, &received_size) ||
+                received_size > limit)
                 return fail(Outcome::ResponseLimitExceeded, "response exceeds bounded byte limit");
             observation.raw_response.append(buffer.data(), static_cast<std::size_t>(count));
             continue;
@@ -303,7 +328,9 @@ bool exchange(const std::string& ipv4,
                     break;
                 }
                 if (settled > 0) {
-                    if (observation.raw_response.size() + static_cast<std::size_t>(settled) > limit)
+                    std::size_t received_size = 0;
+                    if (add_overflow(observation.raw_response.size(), settled, &received_size) ||
+                        received_size > limit)
                         return fail(Outcome::ResponseLimitExceeded,
                                     "response exceeds bounded byte limit");
                     observation.raw_response.append(buffer.data(),

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "safecpp/checked_arithmetic.h"
 #include <string>
 
 #include <openssl/evp.h>
@@ -18,10 +19,20 @@ struct Headers {
 };
 
 inline std::string base64(const unsigned char* bytes, unsigned int length) {
-    std::string result(4 * ((length + 2) / 3), '\0');
-    const int encoded = EVP_EncodeBlock(
-        reinterpret_cast<unsigned char*>(result.data()), bytes, static_cast<int>(length));
-    result.resize(encoded > 0 ? static_cast<size_t>(encoded) : 0);
+    int input_bytes = 0, encoded_bytes = 0;
+    std::size_t rounded = 0, capacity = 0;
+    if (safecpp::add_overflow(length, 0, &input_bytes) ||
+        safecpp::add_overflow(length, 2u, &rounded) ||
+        safecpp::mul_overflow(rounded / 3u, 4u, &encoded_bytes) ||
+        safecpp::add_overflow(encoded_bytes, 1u, &capacity))
+        return {};
+    std::string result(capacity, '\0');
+    const int encoded =
+        EVP_EncodeBlock(reinterpret_cast<unsigned char*>(result.data()), bytes, input_bytes);
+    std::size_t used = 0;
+    if (encoded <= 0 || encoded != encoded_bytes || safecpp::add_overflow(encoded, 0, &used))
+        return {};
+    result.resize(used);
     return result;
 }
 
@@ -33,6 +44,8 @@ inline std::string format_date(long long unix_seconds) {
     static constexpr const char* kMonths[] = {
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
     if (utc.tm_wday < 0 || utc.tm_wday >= 7 || utc.tm_mon < 0 || utc.tm_mon >= 12) return {};
+    int year = 0;
+    if (safecpp::add_overflow(utc.tm_year, 1900, &year)) return {};
     char value[30]{};
     const int length = __builtin_snprintf(value,
                                           sizeof(value),
@@ -40,7 +53,7 @@ inline std::string format_date(long long unix_seconds) {
                                           kWeekdays[utc.tm_wday],
                                           utc.tm_mday,
                                           kMonths[utc.tm_mon],
-                                          utc.tm_year + 1900,
+                                          year,
                                           utc.tm_hour,
                                           utc.tm_min,
                                           utc.tm_sec);

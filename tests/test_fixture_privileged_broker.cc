@@ -3,6 +3,7 @@
 // own the non-listening AF_INET guard, exact public-RUT child, and bounded HTTP/
 // refusal clients. The host parent retains read-only identity evidence only.
 
+#include "../testing/test.h"
 #include "fixture_ancestry_bundle.h"
 #include "fixture_collision_release_evidence_protocol.h"
 #include "fixture_collision_release_evidence_transport.h"
@@ -17,7 +18,10 @@
 #include "fixture_privileged_listener.h"
 #include "fixture_public_rut_session_attempt.h"
 #include "fixture_wildcard_source_lease.h"
+#include "fixture_wire.h"
 #include "fixture_worker_protocol.h"
+#include "rut/common/checked_index_range.h"
+#include "rut/common/modular_int.h"
 #include "rut/nginx/converter.h"
 #include "rut/nginx/parser.h"
 #include <algorithm>
@@ -60,6 +64,33 @@
 namespace {
 
 using namespace rut::test::fixture_worker_protocol;
+
+static bool fixture_signaled(int status) {
+    const int signal = WTERMSIG(status);
+    return signal != 0 && signal != 0x7f;
+}
+
+template <typename Integer>
+static Integer distinct_fixture_value(Integer value) {
+    return value == std::numeric_limits<Integer>::max()
+               ? rut::test::checked_test_difference<Integer>(value, 1u)
+               : rut::test::checked_test_sum<Integer>(value, 1u);
+}
+
+static bool decode_fixture_wait_status(const std::vector<unsigned char>& bytes, int& status) {
+    if (bytes.size() != sizeof(rut::test::FixtureWireWord)) return false;
+    rut::test::FixtureWireWord encoded = 0;
+    size_t offset = 0;
+    return rut::test::read_fixture_integer(bytes.data(), bytes.size(), offset, encoded) &&
+           !rut::add_overflow(encoded, 0, &status);
+}
+
+static pid_t fixture_group_target(pid_t pgid) {
+    pid_t target = 0;
+    if (pgid <= 1 || rut::sub_overflow(0, pgid, &target)) rut::test::test_arithmetic_failure();
+    return target;
+}
+
 namespace identity_bundle = rut::test::fixture_identity_bundle;
 namespace ancestry_bundle = rut::test::fixture_ancestry_bundle;
 namespace privileged_ancestry = rut::test::fixture_privileged_ancestry;
@@ -247,7 +278,7 @@ static u64 wildcard_live_mode(const char* scenario) {
                                                "listener-wildcard-wrong-inode",
                                                "listener-wildcard-false-success"};
     for (std::size_t i = 0; i < names.size(); ++i)
-        if (strcmp(scenario, names[i]) == 0) return i + 1u;
+        if (strcmp(scenario, names[i]) == 0) return rut::test::checked_test_sum<size_t>(i, 1u);
     return 0u;
 }
 
@@ -442,13 +473,13 @@ static MutationDiagnostic dropped_identity_mutation_checks(
     gid_t caller_gid);
 
 static void close_launcher_bundle_handoff() {
-    for (size_t i = 0; i != identity_bundle::kFdsPerRole; ++i)
-        close(kLauncherBundleFdBase + static_cast<int>(i));
+    for (size_t i = 0; i < identity_bundle::kFdsPerRole; rut::test::add_test_count(i))
+        close(rut::test::checked_test_sum<int>(kLauncherBundleFdBase, i));
 }
 
 static bool install_launcher_bundle_handoff(const identity_bundle::RoleBundle& launcher_role) {
-    for (size_t i = 0; i != identity_bundle::kFdsPerRole; ++i) {
-        const int destination = kLauncherBundleFdBase + static_cast<int>(i);
+    for (size_t i = 0; i < identity_bundle::kFdsPerRole; rut::test::add_test_count(i)) {
+        const int destination = rut::test::checked_test_sum<int>(kLauncherBundleFdBase, i);
         errno = 0;
         const int flags = fcntl(destination, F_GETFD);
         if (flags >= 0) {
@@ -461,7 +492,7 @@ static bool install_launcher_bundle_handoff(const identity_bundle::RoleBundle& l
     }
     std::array<int, identity_bundle::kFdsPerRole> temporary{};
     temporary.fill(-1);
-    for (size_t i = 0; i != temporary.size(); ++i) {
+    for (size_t i = 0; i < temporary.size(); rut::test::add_test_count(i)) {
         temporary[i] =
             fcntl(launcher_role.fds[i],
                   F_DUPFD_CLOEXEC,
@@ -473,8 +504,8 @@ static bool install_launcher_bundle_handoff(const identity_bundle::RoleBundle& l
         }
     }
     bool installed = true;
-    for (size_t i = 0; i != temporary.size(); ++i) {
-        const int destination = kLauncherBundleFdBase + static_cast<int>(i);
+    for (size_t i = 0; i < temporary.size(); rut::test::add_test_count(i)) {
+        const int destination = rut::test::checked_test_sum<int>(kLauncherBundleFdBase, i);
         if (dup3(temporary[i], destination, 0) != destination) installed = false;
     }
     for (int fd : temporary) close(fd);
@@ -486,14 +517,14 @@ static bool take_launcher_bundle_handoff(identity_bundle::RoleBundle& launcher_r
                                          std::string& error) {
     std::array<int, identity_bundle::kFdsPerRole> inherited{};
     inherited.fill(-1);
-    for (size_t i = 0; i != inherited.size(); ++i) {
-        const int fd = kLauncherBundleFdBase + static_cast<int>(i);
+    for (size_t i = 0; i < inherited.size(); rut::test::add_test_count(i)) {
+        const int fd = rut::test::checked_test_sum<int>(kLauncherBundleFdBase, i);
         const int flags = fcntl(fd, F_GETFD);
         if (flags < 0 || fcntl(fd, F_SETFD, flags | FD_CLOEXEC) != 0) {
             for (int owned : inherited)
                 if (owned >= 0) close(owned);
-            for (size_t rest = i; rest != inherited.size(); ++rest)
-                close(kLauncherBundleFdBase + static_cast<int>(rest));
+            for (size_t rest = i; rest < inherited.size(); rut::test::add_test_count(rest))
+                close(rut::test::checked_test_sum<int>(kLauncherBundleFdBase, rest));
             error = "launcher identity handoff slot was missing or not restorable CLOEXEC";
             return false;
         }
@@ -552,7 +583,8 @@ static bool parse_exact_proc_stat(const std::string& text, ExactProcStat& result
     const size_t first_space = text.find(' ');
     const size_t close_comm = text.rfind(')');
     if (first_space == std::string::npos || close_comm == std::string::npos ||
-        close_comm + 2 >= text.size() || first_space >= close_comm)
+        rut::test::checked_test_sum<size_t>(close_comm, 2u) >= text.size() ||
+        first_space >= close_comm)
         return false;
     std::istringstream pid_text(text.substr(0, first_space));
     long long pid_value = 0;
@@ -560,7 +592,7 @@ static bool parse_exact_proc_stat(const std::string& text, ExactProcStat& result
         pid_value > std::numeric_limits<pid_t>::max() ||
         pid_text.peek() != std::char_traits<char>::eof())
         return false;
-    std::istringstream fields(text.substr(close_comm + 2));
+    std::istringstream fields(text.substr(rut::test::checked_test_sum<size_t>(close_comm, 2u)));
     char state = '\0';
     long long ignored = 0;
     if (!(fields >> state >> ignored >> ignored >> ignored)) return false;
@@ -710,7 +742,7 @@ static bool exact_liveness_self_check(std::string& error) {
         read_proc(child, expected, false) && expected.pid == child && expected.start != 0;
     const bool live = identity_ok && observe_exact_liveness(expected) == ExactLiveness::Live;
     ProcIdentity wrong_start = expected;
-    ++wrong_start.start;
+    rut::test::add_test_count(wrong_start.start);
     const bool wrong_start_gone =
         identity_ok && observe_exact_liveness(wrong_start) == ExactLiveness::ExitedOrReused;
     const bool killed = kill(child, SIGKILL) == 0;
@@ -792,18 +824,18 @@ struct ProcFailureProbe {
 };
 
 static std::uint64_t probe_hash(const std::string& value) {
-    std::uint64_t hash = 1469598103934665603ULL;
-    for (const unsigned char byte : value) {
-        hash ^= byte;
-        hash *= 1099511628211ULL;
+    rut::ModularBits<u64> hash{1469598103934665603ULL};
+    for (const char byte : value) {
+        hash ^= rut::ModularBits<u64>{rut::byte_value(byte)};
+        hash *= rut::ModularBits<u64>{1099511628211ULL};
     }
-    return hash;
+    return hash.bits();
 }
 
 static bool parse_probe_stat(const std::string& text, pid_t& sid, std::uint64_t& start) {
     const size_t comm_end = text.rfind(") ");
     if (comm_end == std::string::npos) return false;
-    std::istringstream fields(text.substr(comm_end + 2));
+    std::istringstream fields(text.substr(rut::test::checked_test_sum<size_t>(comm_end, 2u)));
     char state = 0;
     long ppid = 0;
     long pgid = 0;
@@ -834,7 +866,7 @@ static bool probe_file(const std::string& path, std::string& output, int& error_
     for (;;) {
         const ssize_t count = read(fd, buffer.data(), buffer.size());
         if (count > 0) {
-            if (output.size() > 128 * 1024 - static_cast<size_t>(count)) {
+            if (rut::test::checked_test_sum<size_t>(output.size(), count) > 128u * 1024u) {
                 error_number = EOVERFLOW;
                 close(fd);
                 return false;
@@ -976,13 +1008,14 @@ struct GroupLease {
         ProcIdentity current;
         return pid > 1 && pgid == pid && sid > 1 && start != 0 &&
                stable_proc_identity(pid, current) && current.pid == pid && current.start == start &&
-               current.pgid == pgid && current.sid == sid && kill(-pgid, 0) == 0;
+               current.pgid == pgid && current.sid == sid &&
+               kill(fixture_group_target(pgid), 0) == 0;
     }
 
     bool gone() const {
         if (pgid <= 1) return false;
         errno = 0;
-        if (kill(-pgid, 0) < 0 && errno == ESRCH) return true;
+        if (kill(fixture_group_target(pgid), 0) < 0 && errno == ESRCH) return true;
         // A direct child remains a zombie until its owning parent waitpid()s it;
         // Linux keeps that zombie's process group addressable.  WNOWAIT plus a
         // /proc group scan is the safe pre-reap equivalent of ESRCH here.
@@ -1002,7 +1035,7 @@ struct GroupLease {
         pid_t sole_member = -1;
         std::uint64_t sole_start = 0;
         errno = 0;
-        const bool esrch = kill(-pgid, 0) < 0 && errno == ESRCH;
+        const bool esrch = kill(fixture_group_target(pgid), 0) < 0 && errno == ESRCH;
         return pgid > 1 && esrch &&
                scan_group_stat(pgid, count, live, -1, sole_member, sole_start) ==
                    GroupScanResult::Exact &&
@@ -1075,8 +1108,14 @@ static bool parse_u64(const char* text, u64& value) {
 
 static std::string token_text(const Token& token) {
     std::array<char, 2 * kTokenBytes + 1> text{};
-    for (size_t i = 0; i != kTokenBytes; ++i)
-        snprintf(text.data() + 2 * i, 3, "%02x", token.bytes[i]);
+    static constexpr char digits[] = "0123456789abcdef";
+    for (const auto i : rut::checked_index_range<kTokenBytes>::constant<kTokenBytes>()) {
+        const auto start = i.scaled_by<2>();
+        const auto byte = token.bytes[i.index()];
+        text[start.index()] = rut::bounded_remainder<16>(byte >> 4).at(digits);
+        text[(start + rut::range_constant<1>()).index()] =
+            rut::bounded_remainder<16>(byte).at(digits);
+    }
     return text.data();
 }
 
@@ -1084,9 +1123,11 @@ static bool new_token(Token& token) {
     size_t offset = 0;
     while (offset != token.bytes.size()) {
         const ssize_t count =
-            getrandom(token.bytes.data() + offset, token.bytes.size() - offset, 0);
+            getrandom(token.bytes.data() + offset,
+                      rut::test::checked_test_difference<size_t>(token.bytes.size(), offset),
+                      0);
         if (count > 0)
-            offset += static_cast<size_t>(count);
+            rut::test::add_test_count(offset, count);
         else if (count < 0 && errno == EINTR)
             continue;
         else
@@ -1097,7 +1138,10 @@ static bool new_token(Token& token) {
 
 static std::string exact_argv(const std::vector<std::string>& values) {
     std::string result;
-    for (const std::string& value : values) result.append(value.data(), value.size() + 1);
+    for (const std::string& value : values) {
+        result.append(value);
+        result.push_back('\0');
+    }
     return result;
 }
 
@@ -1198,25 +1242,26 @@ static bool fill_report(const char* mode, u64 wrapper_pid, Report& report, bool 
 }
 
 static std::vector<unsigned char> credentials_payload(uid_t uid, gid_t gid) {
-    std::vector<unsigned char> result(16, 0);
-    const u64 values[] = {static_cast<u64>(uid), static_cast<u64>(gid)};
-    for (size_t field = 0; field != 2; ++field)
-        for (unsigned shift = 0; shift != 64; shift += 8)
-            result[field * 8 + shift / 8] = static_cast<unsigned char>(values[field] >> shift);
+    std::vector<unsigned char> result;
+    result.reserve(2u * sizeof(u64));
+    rut::test::append_fixture_integer(result, rut::range_int{uid}.to_u64());
+    rut::test::append_fixture_integer(result, rut::range_int{gid}.to_u64());
     return result;
 }
 
 static bool parse_credentials(const std::vector<unsigned char>& payload, uid_t& uid, gid_t& gid) {
     if (payload.size() != 16) return false;
-    u64 values[2]{};
-    for (size_t field = 0; field != 2; ++field)
-        for (unsigned shift = 0; shift != 64; shift += 8)
-            values[field] |= static_cast<u64>(payload[field * 8 + shift / 8]) << shift;
-    if (values[0] == 0 || values[0] > std::numeric_limits<uid_t>::max() ||
-        values[1] > std::numeric_limits<gid_t>::max())
+    u64 raw_uid = 0, raw_gid = 0;
+    uid_t parsed_uid = 0;
+    gid_t parsed_gid = 0;
+    size_t offset = 0;
+    if (!rut::test::read_fixture_integer(payload.data(), payload.size(), offset, raw_uid) ||
+        !rut::test::read_fixture_integer(payload.data(), payload.size(), offset, raw_gid) ||
+        raw_uid == 0 || rut::add_overflow(raw_uid, 0, &parsed_uid) ||
+        rut::add_overflow(raw_gid, 0, &parsed_gid))
         return false;
-    uid = static_cast<uid_t>(values[0]);
-    gid = static_cast<gid_t>(values[1]);
+    uid = parsed_uid;
+    gid = parsed_gid;
     return true;
 }
 
@@ -1466,15 +1511,23 @@ struct ExactSettledRecord {
 static bool executable_lease_unchanged(const ExecutableLease& lease);
 
 static void append_u64(std::vector<unsigned char>& payload, u64 value) {
-    for (unsigned shift = 0u; shift != 64u; shift += 8u)
-        payload.push_back(static_cast<unsigned char>(value >> shift));
+    rut::test::append_fixture_integer(payload, value);
 }
 
-static u64 read_u64(const unsigned char* value) {
-    u64 result = 0u;
-    for (unsigned shift = 0u; shift != 64u; shift += 8u)
-        result |= static_cast<u64>(value[shift / 8u]) << shift;
-    return result;
+static u64 read_u64(const unsigned char* data) {
+    u64 wire{};
+    __builtin_memcpy(&wire, data, sizeof(wire));
+    return rut::test::fixture_little_endian(wire);
+}
+
+template <size_t Count>
+static bool read_wire_fields(const std::vector<unsigned char>& bytes,
+                             size_t offset,
+                             std::array<u64, Count>& fields) {
+    for (u64& field : fields)
+        if (!rut::test::read_fixture_integer(bytes.data(), bytes.size(), offset, field))
+            return false;
+    return true;
 }
 
 constexpr u64 kWildcardAttemptVersion = 1u;
@@ -1671,8 +1724,7 @@ template <std::size_t Size>
 static bool decode_wildcard_fields(const std::vector<unsigned char>& payload,
                                    std::array<u64, Size>& fields) {
     if (payload.size() != Size * sizeof(u64)) return false;
-    for (std::size_t i = 0u; i != fields.size(); ++i)
-        fields[i] = read_u64(payload.data() + i * sizeof(u64));
+    if (!read_wire_fields(payload, 0u, fields)) return false;
     return true;
 }
 
@@ -2086,7 +2138,7 @@ private:
 
 static std::vector<unsigned char> executable_lease_payload(const ExecutableLease& lease) {
     std::vector<unsigned char> payload;
-    payload.reserve(7u * sizeof(u64) + lease.path.size());
+    payload.reserve(rut::test::checked_test_sum<size_t>(7u * sizeof(u64), lease.path.size()));
     append_u64(payload, 1u);
     append_u64(payload, static_cast<u64>(lease.status.st_dev));
     append_u64(payload, static_cast<u64>(lease.status.st_ino));
@@ -2112,9 +2164,10 @@ static bool parse_executable_lease(const std::vector<unsigned char>& payload,
     const u64 gid = read_u64(payload.data() + 5u * sizeof(u64));
     const u64 length = read_u64(payload.data() + 6u * sizeof(u64));
     if (version != 1u || length == 0u || length > PATH_MAX ||
-        length != payload.size() - 7u * sizeof(u64) || dev > std::numeric_limits<dev_t>::max() ||
-        ino > std::numeric_limits<ino_t>::max() || mode > std::numeric_limits<mode_t>::max() ||
-        uid > std::numeric_limits<uid_t>::max() || gid > std::numeric_limits<gid_t>::max())
+        length != rut::test::checked_test_difference<size_t>(payload.size(), 7u * sizeof(u64)) ||
+        dev > std::numeric_limits<dev_t>::max() || ino > std::numeric_limits<ino_t>::max() ||
+        mode > std::numeric_limits<mode_t>::max() || uid > std::numeric_limits<uid_t>::max() ||
+        gid > std::numeric_limits<gid_t>::max())
         return false;
     path.assign(reinterpret_cast<const char*>(payload.data() + 7u * sizeof(u64)),
                 static_cast<std::size_t>(length));
@@ -2164,8 +2217,11 @@ static std::vector<unsigned char> encode_exact_report(const ExactRutReport& repo
         report.guard_before_connect_error,
     };
     std::vector<unsigned char> payload;
-    payload.reserve(fields.size() * sizeof(u64) + 2u * sizeof(u64) + report.request_wire.size() +
-                    report.response_wire.size());
+    std::size_t reserve = (kExactReportFields + 2u) * sizeof(u64);
+    if (!rut::try_add_to(&reserve, report.request_wire.size()) ||
+        !rut::try_add_to(&reserve, report.response_wire.size()))
+        return {};
+    payload.reserve(reserve);
     for (u64 field : fields) append_u64(payload, field);
     append_u64(payload, report.request_wire.size());
     payload.insert(payload.end(), report.request_wire.begin(), report.request_wire.end());
@@ -2181,8 +2237,7 @@ static bool decode_exact_report(const std::vector<unsigned char>& payload, Exact
                              kExactMaxRequestBytes + kExactMaxResponseBytes)
         return false;
     std::array<u64, kExactReportFields> fields{};
-    for (std::size_t i = 0u; i < kExactReportFields; ++i)
-        fields[i] = read_u64(payload.data() + i * sizeof(u64));
+    if (!read_wire_fields(payload, 0u, fields)) return false;
     if (fields[0] != kExactProtocolVersion) return false;
     report = {fields[0],  fields[1],  fields[2],  fields[3],  fields[4],  fields[5],  fields[6],
               fields[7],  fields[8],  fields[9],  fields[10], fields[11], fields[12], fields[13],
@@ -2190,18 +2245,23 @@ static bool decode_exact_report(const std::vector<unsigned char>& payload, Exact
               fields[21], fields[22], fields[23], fields[24], fields[25], fields[26], fields[27],
               fields[28], fields[29], fields[30], fields[31]};
     std::size_t offset = kExactReportFields * sizeof(u64);
-    const u64 request_size = read_u64(payload.data() + offset);
-    offset += sizeof(u64);
-    if (request_size > kExactMaxRequestBytes || request_size > payload.size() - offset)
+    u64 request_size = 0;
+    u64 response_size = 0;
+    size_t response_field = 0;
+    if (!rut::test::read_fixture_integer(payload.data(), payload.size(), offset, request_size) ||
+        request_size > kExactMaxRequestBytes ||
+        rut::add_overflow(offset, request_size, &response_field))
+        return false;
+    size_t response_start = response_field;
+    size_t available = 0;
+    if (!rut::test::read_fixture_integer(
+            payload.data(), payload.size(), response_start, response_size) ||
+        response_size > kExactMaxResponseBytes ||
+        rut::sub_overflow(payload.size(), response_start, &available) || response_size != available)
         return false;
     report.request_wire.assign(reinterpret_cast<const char*>(payload.data() + offset),
                                request_size);
-    offset += request_size;
-    if (offset + sizeof(u64) > payload.size()) return false;
-    const u64 response_size = read_u64(payload.data() + offset);
-    offset += sizeof(u64);
-    if (response_size > kExactMaxResponseBytes || response_size != payload.size() - offset)
-        return false;
+    offset = response_start;
     report.response_wire.assign(reinterpret_cast<const char*>(payload.data() + offset),
                                 response_size);
     return report.version == kExactProtocolVersion;
@@ -2232,8 +2292,7 @@ static bool decode_exact_cleaned(const std::vector<unsigned char>& payload,
     report = {};
     if (payload.size() != kExactCleanedFields * sizeof(u64)) return false;
     std::array<u64, kExactCleanedFields> fields{};
-    for (std::size_t i = 0u; i < kExactCleanedFields; ++i)
-        fields[i] = read_u64(payload.data() + i * sizeof(u64));
+    if (!read_wire_fields(payload, 0u, fields)) return false;
     if (fields[0] != kExactProtocolVersion) return false;
     report = {fields[0],
               fields[1],
@@ -2302,8 +2361,7 @@ static bool decode_wildcard_handoff(const std::vector<unsigned char>& payload,
     report = {};
     if (payload.size() != kWildcardHandoffFields * sizeof(u64)) return false;
     std::array<u64, kWildcardHandoffFields> fields{};
-    for (std::size_t i = 0u; i < fields.size(); ++i)
-        fields[i] = read_u64(payload.data() + i * sizeof(u64));
+    if (!read_wire_fields(payload, 0u, fields)) return false;
     if (fields[0] != kWildcardHandoffVersion) return false;
     report = {fields[0],  fields[1],  fields[2],  fields[3],  fields[4],  fields[5],  fields[6],
               fields[7],  fields[8],  fields[9],  fields[10], fields[11], fields[12], fields[13],
@@ -2453,8 +2511,7 @@ static bool decode_exact_custody(const std::vector<unsigned char>& wire,
         !std::equal(token.bytes.begin(), token.bytes.end(), wire.begin()))
         return false;
     std::array<u64, kExactCustodyFields> fields{};
-    for (std::size_t i = 0; i != fields.size(); ++i)
-        fields[i] = read_u64(wire.data() + kTokenBytes + i * sizeof(u64));
+    if (!read_wire_fields(wire, kTokenBytes, fields)) return false;
     if (fields[0] != kExactCustodyVersion || fields[1] <= 1u || fields[2] == 0u ||
         fields[6] > std::numeric_limits<u32>::max() ||
         fields[7] > std::numeric_limits<u32>::max() || fields[8] == 0u ||
@@ -2492,8 +2549,7 @@ static bool decode_exact_settled(const std::vector<unsigned char>& payload,
     settled = {};
     if (payload.size() != kExactSettledFields * sizeof(u64)) return false;
     std::array<u64, kExactSettledFields> fields{};
-    for (std::size_t i = 0; i != fields.size(); ++i)
-        fields[i] = read_u64(payload.data() + i * sizeof(u64));
+    if (!read_wire_fields(payload, 0u, fields)) return false;
     if (fields[0] != kExactSettledVersion || fields[1] <= 1u || fields[2] <= 1u ||
         fields[3] == 0u || fields[4] == 0u || fields[5] > 1u || fields[6] > 1u || fields[7] > 1u ||
         fields[8] > 1u || fields[9] > static_cast<u64>(std::numeric_limits<int>::max()) ||
@@ -2590,11 +2646,13 @@ static bool receive_failed_target_lifecycle(
         error += "; missing failed Target exit evidence";
         return false;
     }
-    const int status =
-        static_cast<int>(record.payload[0]) | (static_cast<int>(record.payload[1]) << 8) |
-        (static_cast<int>(record.payload[2]) << 16) | (static_cast<int>(record.payload[3]) << 24);
+    int status = 0;
+    if (!decode_fixture_wait_status(record.payload, status)) {
+        error += "; invalid failed Target exit status";
+        return false;
+    }
     Frame released;
-    if ((!WIFEXITED(status) || WEXITSTATUS(status) == 0) && !WIFSIGNALED(status)) {
+    if ((!WIFEXITED(status) || WEXITSTATUS(status) == 0) && !fixture_signaled(status)) {
         error += "; failed Target reported success";
         return false;
     }
@@ -2613,10 +2671,11 @@ static void close_rights_in_message(msghdr& message) {
         if (header->cmsg_level != SOL_SOCKET || header->cmsg_type != SCM_RIGHTS ||
             header->cmsg_len < CMSG_LEN(0) || header->cmsg_len > message.msg_controllen)
             continue;
-        const std::size_t bytes = header->cmsg_len - CMSG_LEN(0);
+        std::size_t bytes = 0;
+        if (rut::sub_overflow(header->cmsg_len, CMSG_LEN(0), &bytes)) continue;
         const int* fds = reinterpret_cast<const int*>(CMSG_DATA(header));
-        for (std::size_t i = 0; i != bytes / sizeof(int); ++i)
-            if (fds[i] >= 0) close(fds[i]);
+        for (const int* end = fds + bytes / sizeof(int); fds != end; ++fds)
+            if (*fds >= 0) close(*fds);
     }
 }
 
@@ -2721,7 +2780,7 @@ static bool receive_exact_custody(int fd,
     std::size_t header_count = 0u;
     for (cmsghdr* header = CMSG_FIRSTHDR(&message); header != nullptr;
          header = CMSG_NXTHDR(&message, header)) {
-        ++header_count;
+        rut::test::add_test_count(header_count);
         if (header->cmsg_level != SOL_SOCKET) continue;
         if (header->cmsg_type == SCM_RIGHTS && rights_header == nullptr)
             rights_header = header;
@@ -2850,7 +2909,8 @@ static bool parse_canonical_request(const std::vector<unsigned char>& payload,
     std::vector<unsigned char> guard_payload(payload.begin(), payload.begin() + 2u * sizeof(u64));
     if (!parse_guard_request(guard_payload, positive_ipv4, guard_ipv4)) return false;
     const u64 length = read_u64(payload.data() + 2u * sizeof(u64));
-    if (length == 0u || length > PATH_MAX || length != payload.size() - 3u * sizeof(u64) ||
+    if (length == 0u || length > PATH_MAX ||
+        length != rut::test::checked_test_difference<size_t>(payload.size(), 3u * sizeof(u64)) ||
         length > collision_evidence::kMaxSourcePath)
         return false;
     executable.assign(reinterpret_cast<const char*>(payload.data() + 3u * sizeof(u64)),
@@ -3069,8 +3129,7 @@ static collision_evidence::Envelope canonical_envelope_from_frame(
         frame.payload.size() < collision_evidence::kEnvelopeBytes)
         return value;
     std::array<u64, 11u> fields{};
-    for (std::size_t index = 0u; index != fields.size(); ++index)
-        fields[index] = read_u64(frame.payload.data() + index * sizeof(u64));
+    if (!read_wire_fields(frame.payload, 0u, fields)) return value;
     value.version = fields[0];
     value.transaction = fields[1];
     value.domain = fields[2];
@@ -3080,7 +3139,8 @@ static collision_evidence::Envelope canonical_envelope_from_frame(
     value.sequence = fields[6];
     value.target = {fields[7], fields[8], fields[9]};
     if (value.kind != expected_kind ||
-        fields[10] != frame.payload.size() - collision_evidence::kEnvelopeBytes)
+        fields[10] != rut::test::checked_test_difference<size_t>(
+                          frame.payload.size(), collision_evidence::kEnvelopeBytes))
         return {};
     return value;
 }
@@ -3419,7 +3479,10 @@ struct CanonicalCleanupOnce {
 
 static void canonical_record_cleanup_step(CanonicalCleanupResult& result,
                                           CanonicalCleanupPhase phase) {
-    if (result.order_size < result.order.size()) result.order[result.order_size++] = phase;
+    if (result.order_size < result.order.size()) {
+        result.order[result.order_size] = phase;
+        rut::test::add_test_count(result.order_size);
+    }
 }
 
 static int canonical_nonzero_error(int error_number) {
@@ -3606,7 +3669,7 @@ static const CanonicalCleanupResult& canonical_target_cleanup_once(
     std::chrono::steady_clock::time_point cleanup_deadline) {
     if (once.done) return once.result;
     once.done = true;
-    ++once.coordinator_calls;
+    rut::test::add_test_count(once.coordinator_calls);
     once.result = canonical_target_cleanup(retry_attempt,
                                            collision_attempt,
                                            reservation,
@@ -4537,9 +4600,13 @@ static bool canonical_parent_validate_source(const collision_evidence::Envelope&
         source.path_len > collision_evidence::kMaxSourcePath ||
         source.bytes_len > collision_evidence::kMaxSourceBytes ||
         source.source_path.rfind(prefix, 0u) != 0u ||
-        source.source_path.size() != prefix.size() + 32u + suffix.size() ||
+        source.source_path.size() !=
+            rut::test::checked_test_sum<size_t>(
+                prefix.size(), rut::test::checked_test_sum<size_t>(32u, suffix.size())) ||
         source.source_path.compare(
-            source.source_path.size() - suffix.size(), suffix.size(), suffix) != 0 ||
+            rut::test::checked_test_difference<size_t>(source.source_path.size(), suffix.size()),
+            suffix.size(),
+            suffix) != 0 ||
         source.source_path.find('\0') != std::string::npos || executable.empty() ||
         !canonical_parent_g_evidence(source, target, positive_ipv4, guard_ipv4)) {
         error = "reservation/source bootstrap projection was not exact";
@@ -4553,7 +4620,9 @@ static bool canonical_parent_validate_source(const collision_evidence::Envelope&
         return false;
     }
     const std::string directory_path = source.source_path.substr(
-        0u, source.source_path.size() - std::string("/canonical-listener.rut").size());
+        0u,
+        rut::test::checked_test_difference<size_t>(source.source_path.size(),
+                                                   sizeof("/canonical-listener.rut") - 1));
     struct stat directory_status{}, source_status{};
     if (lstat(directory_path.c_str(), &directory_status) != 0 ||
         !S_ISDIR(directory_status.st_mode) ||
@@ -4654,7 +4723,9 @@ static bool canonical_parent_cleanup_residue(const collision_evidence::Reservati
                                              const std::string& executable,
                                              std::string& error) {
     const std::string directory_path = source.source_path.substr(
-        0u, source.source_path.size() - std::string("/canonical-listener.rut").size());
+        0u,
+        rut::test::checked_test_difference<size_t>(source.source_path.size(),
+                                                   sizeof("/canonical-listener.rut") - 1));
     struct stat ignored{};
     errno = 0;
     if (lstat(source.source_path.c_str(), &ignored) == 0 || errno != ENOENT) {
@@ -4672,7 +4743,7 @@ static bool canonical_parent_cleanup_residue(const collision_evidence::Reservati
         error = "Target cleanup residue could not be independently observed";
         return false;
     }
-    for (std::size_t index = 0u; index != table.count; ++index)
+    for (std::size_t index = 0u; index < table.count; rut::test::add_test_count(index))
         if (table.rows[index].local_port == source.port) {
             error = "selected B:P remained after canonical cleanup";
             return false;
@@ -5007,8 +5078,7 @@ static bool decode_guard_report(const std::vector<unsigned char>& payload, Guard
     report = {};
     if (payload.size() != kGuardReportFields * sizeof(u64)) return false;
     std::array<u64, kGuardReportFields> fields{};
-    for (std::size_t i = 0u; i < fields.size(); ++i)
-        fields[i] = read_u64(payload.data() + i * sizeof(u64));
+    if (!read_wire_fields(payload, 0u, fields)) return false;
     if (fields[18] != 1u) return false;
     report.plan = {static_cast<u32>(fields[0]), static_cast<u32>(fields[1]), fields[2]};
     if (fields[0] != report.plan.positive_ipv4 || fields[1] != report.plan.guard_ipv4) return false;
@@ -5049,7 +5119,7 @@ static bool count_open_fds(u64& count) {
             ok = false;
             break;
         }
-        if (value != directory_fd) count++;
+        if (value != directory_fd) rut::test::add_test_count(count);
         if (count > 1024u) {
             ok = false;
             break;
@@ -5164,7 +5234,8 @@ static bool validate_guard_report(const GuardReport& report,
     return common && (released ? report.fd_invalidated == 1u &&
                                      report.current_fd_count == report.baseline_fd_count
                                : report.fd_invalidated == 0u &&
-                                     report.current_fd_count == report.baseline_fd_count + 1u);
+                                     report.current_fd_count == rut::test::checked_test_sum<u64>(
+                                                                    report.baseline_fd_count, 1u));
 }
 
 static bool secure_as(uid_t uid, gid_t gid) {
@@ -5565,10 +5636,13 @@ static bool validate_exact_custody_endpoint(int fd, pid_t expected_dropped) {
 static bool write_all_fd(int fd, const std::string& contents) {
     std::size_t offset = 0u;
     while (offset < contents.size()) {
-        const ssize_t count = write(fd, contents.data() + offset, contents.size() - offset);
+        const ssize_t count =
+            write(fd,
+                  contents.data() + offset,
+                  rut::test::checked_test_difference<size_t>(contents.size(), offset));
         if (count < 0 && errno == EINTR) continue;
         if (count <= 0) return false;
-        offset += static_cast<std::size_t>(count);
+        rut::test::add_test_count(offset, count);
     }
     return true;
 }
@@ -5612,7 +5686,8 @@ static bool process_socket_inodes(pid_t pid, std::vector<u64>& inodes) {
         const std::string value(link.data(), static_cast<std::size_t>(length));
         if (value.rfind("socket:[", 0u) != 0u || value.back() != ']') continue;
         u64 inode = 0u;
-        const std::string inode_text = value.substr(8u, value.size() - 9u);
+        const std::string inode_text =
+            value.substr(8u, rut::test::checked_test_difference<size_t>(value.size(), 9u));
         if (!parse_u64(inode_text.c_str(), inode) || inode == 0u ||
             inodes.size() >= privileged_listener::kMaxOwnedSocketInodes) {
             ok = false;
@@ -5668,15 +5743,15 @@ static bool exact_log_ready(const std::string& log,
     const auto occurrences = [&](const std::string& needle) {
         std::size_t count = 0u, offset = 0u;
         while ((offset = log.find(needle, offset)) != std::string::npos) {
-            count++;
-            offset += needle.size();
+            rut::test::add_test_count(count);
+            rut::test::add_test_count(offset, needle.size());
         }
         return count;
     };
     const std::size_t epoll = occurrences("Backend: epoll\n");
     const std::size_t io_uring = occurrences("Backend: io_uring\n");
-    if (epoll + io_uring != 1u || occurrences(loaded) != 1u || occurrences(listening) != 1u ||
-        log.find("Backend: io_uring TLS") != std::string::npos ||
+    if (rut::test::checked_test_sum(epoll, io_uring) != 1u || occurrences(loaded) != 1u ||
+        occurrences(listening) != 1u || log.find("Backend: io_uring TLS") != std::string::npos ||
         log.find("Failed") != std::string::npos)
         return false;
     const std::size_t loaded_at = log.find(loaded);
@@ -5715,7 +5790,7 @@ static bool build_generated_differential_nginx_config(
     plan.port = request.port;
     const std::string fragment = assigned_proxy_server_fragment(plan);
     context->expected_bytes = "events {}\nhttp { " + fragment + " }\n";
-    ++context->calls;
+    rut::test::add_test_count(context->calls);
     return sink.append(context->expected_bytes.data(), context->expected_bytes.size());
 }
 
@@ -5782,10 +5857,13 @@ static bool valid_http_date(const std::string& value) {
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
     const char* date = value.data();
     const auto two_digits = [&](std::size_t offset) {
-        return is_digit(date[offset]) && is_digit(date[offset + 1u])
-                   ? static_cast<unsigned>(date[offset] - '0') * 10u +
-                         static_cast<unsigned>(date[offset + 1u] - '0')
-                   : 100u;
+        const char* pair = date + offset;
+        unsigned tens = 0, ones = 0, result = 0;
+        if (!is_digit(pair[0]) || !is_digit(pair[1]) || rut::sub_overflow(pair[0], '0', &tens) ||
+            rut::sub_overflow(pair[1], '0', &ones) || rut::mul_overflow(tens, 10u, &result) ||
+            !rut::try_add_to(&result, ones))
+            return 100u;
+        return result;
     };
     if (!token_is_one_of(date, weekdays, 7u) || date[3] != ',' || date[4] != ' ' ||
         date[7] != ' ' || !token_is_one_of(date + 8u, months, 12u) || date[11] != ' ' ||
@@ -5809,8 +5887,12 @@ static bool generated_response_wire_valid(const std::string& response) {
     const std::size_t date_start = sizeof(prefix) - 1u;
     const std::size_t date_end = response.find("\r\n", date_start);
     return date_end != std::string::npos &&
-           valid_http_date(response.substr(date_start, date_end - date_start)) &&
-           response == std::string(prefix) + response.substr(date_start, date_end - date_start) +
+           valid_http_date(response.substr(
+               date_start, rut::test::checked_test_difference<size_t>(date_end, date_start))) &&
+           response == std::string(prefix) +
+                           response.substr(
+                               date_start,
+                               rut::test::checked_test_difference<size_t>(date_end, date_start)) +
                            std::string(suffix) + std::string(body);
 }
 
@@ -5826,7 +5908,7 @@ static bool normalize_http_date_wire(const std::string& wire,
     std::size_t date_header_count = 0u;
     for (const auto& header : parsed.headers) {
         if (header.name == "Date") {
-            ++date_header_count;
+            rut::test::add_test_count(date_header_count);
             if (!valid_http_date(header.value)) {
                 error = "HTTP Date header was not a valid 29-byte RFC1123 value";
                 return false;
@@ -5844,9 +5926,10 @@ static bool normalize_http_date_wire(const std::string& wire,
         error = "HTTP Date wire framing was not unique";
         return false;
     }
-    const std::size_t value_start = date_start + marker.size();
+    const std::size_t value_start = rut::test::checked_test_sum<size_t>(date_start, marker.size());
     const std::size_t value_end = wire.find("\r\n", value_start);
-    if (value_end == std::string::npos || value_end - value_start != 29u) {
+    if (value_end == std::string::npos ||
+        rut::test::checked_test_difference<size_t>(value_end, value_start) != 29u) {
         error = "HTTP Date wire value was not exactly 29 bytes";
         return false;
     }
@@ -6031,7 +6114,9 @@ static bool generated_differential_comparator_self_check(std::string& error) {
     if (!rejects(generated, "request")) return false;
     generated = canonical;
     generated.response_wire.replace(
-        generated.response_wire.find("Date: ") + 6u, 29u, "Xxx, 99 Xxx 9999 99:99:99 GMT");
+        rut::test::checked_test_sum<size_t>(generated.response_wire.find("Date: "), 6u),
+        29u,
+        "Xxx, 99 Xxx 9999 99:99:99 GMT");
     if (!rejects(generated, "Date")) return false;
     generated = canonical;
     generated.cleanup_complete = 0u;
@@ -6040,16 +6125,16 @@ static bool generated_differential_comparator_self_check(std::string& error) {
     generated.child_start = 0u;
     if (!rejects(generated, "identity")) return false;
     generated = canonical;
-    generated.port++;
+    rut::test::add_test_count(generated.port);
     if (!rejects(generated, "endpoint")) return false;
     generated = canonical;
-    generated.positive_ipv4++;
+    rut::test::add_test_count(generated.positive_ipv4);
     if (!rejects(generated, "positive-listener")) return false;
     generated = canonical;
     generated.guard_ipv4 = generated.positive_ipv4;
     if (!rejects(generated, "guard-listener")) return false;
     generated = canonical;
-    generated.upstream_port++;
+    rut::test::add_test_count(generated.upstream_port);
     if (!rejects(generated, "upstream-endpoint")) return false;
     generated = canonical;
     const std::size_t server_start = generated.response_wire.find("Server: ");
@@ -6061,11 +6146,18 @@ static bool generated_differential_comparator_self_check(std::string& error) {
         return false;
     }
     const std::string server_line = generated.response_wire.substr(
-        server_start, generated.response_wire.find("\r\n", server_start) + 2u - server_start);
-    const std::string date_line =
-        generated.response_wire.substr(date_start, date_end + 2u - date_start);
-    generated.response_wire = generated.response_wire.substr(0u, server_start) + date_line +
-                              server_line + generated.response_wire.substr(date_end + 2u);
+        server_start,
+        rut::test::checked_test_difference<size_t>(
+            rut::test::checked_test_sum<size_t>(generated.response_wire.find("\r\n", server_start),
+                                                2u),
+            server_start));
+    const std::string date_line = generated.response_wire.substr(
+        date_start,
+        rut::test::checked_test_difference<size_t>(
+            rut::test::checked_test_sum<size_t>(date_end, 2u), date_start));
+    generated.response_wire =
+        generated.response_wire.substr(0u, server_start) + date_line + server_line +
+        generated.response_wire.substr(rut::test::checked_test_sum<size_t>(date_end, 2u));
     if (!rejects(generated, "ordered-header")) return false;
     generated = canonical;
     generated.response_wire.replace(
@@ -6122,13 +6214,16 @@ static bool exact_http_exchange(u32 ipv4,
             close(client);
             return false;
         }
-        const ssize_t count = send(client, request + sent, request_size - sent, MSG_NOSIGNAL);
+        const ssize_t count = send(client,
+                                   request + sent,
+                                   rut::test::checked_test_difference<size_t>(request_size, sent),
+                                   MSG_NOSIGNAL);
         if (count < 0 && (errno == EINTR || errno == EAGAIN)) continue;
         if (count <= 0) {
             close(client);
             return false;
         }
-        sent += static_cast<std::size_t>(count);
+        rut::test::add_test_count(sent, count);
     }
     report.request_bytes = request_size;
     report.completed_send = 1u;
@@ -6140,8 +6235,10 @@ static bool exact_http_exchange(u32 ipv4,
     while (response.size() <= 4096u) {
         if (!wait_fd(client, POLLIN | POLLHUP, deadline)) break;
         std::array<char, 128> bytes{};
-        const std::size_t remaining = kExactMaxResponseBytes - response.size();
-        const std::size_t read_size = std::min(bytes.size(), remaining + 1u);
+        const std::size_t remaining =
+            rut::test::checked_test_difference<size_t>(kExactMaxResponseBytes, response.size());
+        const std::size_t read_size =
+            std::min(bytes.size(), rut::test::checked_test_sum<size_t>(remaining, 1u));
         const ssize_t count = recv(client, bytes.data(), read_size, 0);
         if (count < 0 && (errno == EINTR || errno == EAGAIN)) continue;
         if (count < 0) break;
@@ -6174,11 +6271,15 @@ static bool exact_http_exchange(u32 ipv4,
             "\r\nContent-Type: text/html\r\nContent-Length: 157\r\nConnection: close\r\n\r\n";
         const std::size_t date_start = prefix.size();
         const std::size_t date_end = response.find("\r\n", date_start);
-        const bool date_ok = date_end != std::string::npos &&
-                             valid_http_date(response.substr(date_start, date_end - date_start));
-        const std::string date = date_end == std::string::npos
-                                     ? std::string()
-                                     : response.substr(date_start, date_end - date_start);
+        const bool date_ok =
+            date_end != std::string::npos &&
+            valid_http_date(response.substr(
+                date_start, rut::test::checked_test_difference<size_t>(date_end, date_start)));
+        const std::string date =
+            date_end == std::string::npos
+                ? std::string()
+                : response.substr(date_start,
+                                  rut::test::checked_test_difference<size_t>(date_end, date_start));
         const std::string expected_response = prefix + date + suffix + body;
         const bool headers_ok =
             date_ok && date_end != std::string::npos && response == expected_response;
@@ -6390,7 +6491,7 @@ static bool exact_guard_release_gate(const ExactChildState& child,
 }
 
 static bool exact_live_fd_count(u64 observed, const GuardReport& held) {
-    return observed == held.current_fd_count + 1u;
+    return observed == rut::test::checked_test_sum<u64>(held.current_fd_count, 1u);
 }
 
 static std::chrono::steady_clock::time_point new_exact_cleanup_deadline() {
@@ -6413,7 +6514,7 @@ static bool observe_exact_listener_absence(const ExactChildState& child,
                                            ExactCleanupObservation& observation) {
     observation = {};
     while (held.plan.port != 0u && std::chrono::steady_clock::now() < deadline) {
-        if (observation.attempts < 1024u) ++observation.attempts;
+        if (observation.attempts < 1024u) rut::test::add_test_count(observation.attempts);
         privileged_listener::ProcTcpTable table;
         const bool observed =
             fault == ExactCleanupFault::ListenerPresent ||
@@ -6768,7 +6869,9 @@ static bool exact_custody_ancillary_self_check(std::string& error) {
         token.bytes[0] = 0xa5u;
         ExactCustodyRecord record;
         ExactEscrowRights rights;
-        const pid_t expected = mutation == ExactCustodyMutation::WrongCreds ? sender + 1 : sender;
+        const pid_t expected = mutation == ExactCustodyMutation::WrongCreds
+                                   ? rut::test::checked_test_sum<pid_t>(sender, 1)
+                                   : sender;
         const bool received = receive_exact_custody(sockets[0],
                                                     token,
                                                     expected,
@@ -6798,7 +6901,8 @@ static bool exact_custody_ancillary_self_check(std::string& error) {
         }
         u64 after = 0u;
         if (received != canonical || !acked || wrong_types || !reaped || !WIFEXITED(status) ||
-            WEXITSTATUS(status) != 0 || !count_open_fds(after) || after + 2u != baseline) {
+            WEXITSTATUS(status) != 0 || !count_open_fds(after) ||
+            rut::test::checked_test_sum<size_t>(after, 2u) != baseline) {
             error = "exact custody ancillary inventory/credential mutation self-check failed";
             return false;
         }
@@ -6990,9 +7094,12 @@ static bool start_exact_child(const Frame& command,
         if (null_fd < 0 || dup2(null_fd, STDIN_FILENO) < 0) _exit(125);
 #ifdef SYS_close_range
         if ((executable_fd > 3 &&
-             syscall(SYS_close_range, 3u, static_cast<unsigned>(executable_fd - 1), 0u) != 0) ||
+             syscall(SYS_close_range,
+                     3u,
+                     rut::test::checked_test_difference<unsigned>(executable_fd, 1u),
+                     0u) != 0) ||
             syscall(SYS_close_range,
-                    static_cast<unsigned>(executable_fd + 1),
+                    rut::test::checked_test_sum<unsigned>(executable_fd, 1u),
                     std::numeric_limits<unsigned>::max(),
                     0u) != 0)
             _exit(125);
@@ -7338,9 +7445,12 @@ static bool prepare_wildcard_attempt(const ExactChildState& exact_owner,
         if (null_fd < 0 || dup2(null_fd, STDIN_FILENO) < 0) _exit(125);
 #ifdef SYS_close_range
         if ((executable_fd > 3 &&
-             syscall(SYS_close_range, 3u, static_cast<unsigned>(executable_fd - 1), 0u) != 0) ||
+             syscall(SYS_close_range,
+                     3u,
+                     rut::test::checked_test_difference<unsigned>(executable_fd, 1u),
+                     0u) != 0) ||
             syscall(SYS_close_range,
-                    static_cast<unsigned>(executable_fd + 1),
+                    rut::test::checked_test_sum<unsigned>(executable_fd, 1u),
                     std::numeric_limits<unsigned>::max(),
                     0u) != 0)
             _exit(125);
@@ -7432,7 +7542,7 @@ static bool wildcard_observe_ready(ExactChildState& child, const GuardReport& he
                 if (row.local_port == held.plan.port && row.state == 0x0au &&
                     std::find(inodes.begin(), inodes.end(), row.inode) != inodes.end()) {
                     inode = row.inode;
-                    ++count;
+                    rut::test::add_test_count(count);
                 }
             }
             if (count == 1 && inode != 0) {
@@ -8694,7 +8804,7 @@ static bool exact_adoption_fault_self_check(std::string& error) {
     }
     ExactCustodyRecord wrong;
     wrong.child_pid = static_cast<u64>(child);
-    wrong.child_start = identity.start + 1u;
+    wrong.child_start = rut::test::checked_test_sum<u64>(identity.start, 1u);
     wrong.child_exe_dev = identity.exe_dev;
     wrong.child_exe_ino = identity.exe_ino;
     ExactEscrowRights rights;
@@ -8709,9 +8819,9 @@ static bool exact_adoption_fault_self_check(std::string& error) {
     ExactCustodyRecord correct = wrong;
     correct.child_start = identity.start;
     ProcIdentity transitioned = identity;
-    transitioned.ppid = getpid() + 1;
+    transitioned.ppid = rut::test::checked_test_sum<pid_t>(getpid(), 1);
     ProcIdentity wrong_identity = identity;
-    ++wrong_identity.start;
+    rut::test::add_test_count(wrong_identity.start);
     if (classify_exact_child_observation(false,
                                          identity,
                                          correct,
@@ -8744,8 +8854,12 @@ static bool exact_adoption_fault_self_check(std::string& error) {
     }
     if (!exact_custody_child_identity_matches(
             identity, correct, getpid(), identity.netns, identity.uid, identity.gid) ||
-        exact_custody_child_identity_matches(
-            identity, correct, getpid() + 1, identity.netns, identity.uid, identity.gid)) {
+        exact_custody_child_identity_matches(identity,
+                                             correct,
+                                             rut::test::checked_test_sum<pid_t>(getpid(), 1),
+                                             identity.netns,
+                                             identity.uid,
+                                             identity.gid)) {
         (void)kill(child, SIGKILL);
         error = "exact Target-exit/adopted-child identity branch failed";
         return false;
@@ -9160,9 +9274,10 @@ static int root_broker_main(const char* executable,
         !bundle_ack.payload.empty())
         return 24;
     bundle.close();
-    for (size_t i = 0; i != identity_bundle::kFdsPerRole; ++i) {
+    for (size_t i = 0; i < identity_bundle::kFdsPerRole; rut::test::add_test_count(i)) {
         errno = 0;
-        if (fcntl(kLauncherBundleFdBase + static_cast<int>(i), F_GETFD) >= 0 || errno != EBADF)
+        if (fcntl(rut::test::checked_test_sum<int>(kLauncherBundleFdBase, i), F_GETFD) >= 0 ||
+            errno != EBADF)
             return 24;
     }
     Peer parent_peer;
@@ -9270,7 +9385,7 @@ static int root_broker_main(const char* executable,
     close(root_control);
     if (credential_pair[0] >= 0) close(credential_pair[0]);
     if (WIFEXITED(status)) return WEXITSTATUS(status);
-    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+    if (fixture_signaled(status)) return rut::test::checked_test_sum<int>(128, WTERMSIG(status));
     return 30;
 }
 
@@ -9366,13 +9481,13 @@ static int launcher_main(const char* executable,
     broker_cleanup.disarm();
     // Reap any target adopted after an intentionally early broker death.
     const bool broker_abnormal =
-        WIFSIGNALED(status) || (WIFEXITED(status) && WEXITSTATUS(status) != 0);
+        fixture_signaled(status) || (WIFEXITED(status) && WEXITSTATUS(status) != 0);
     const bool adopted_drained =
         !broker_abnormal || drain_adopted_children_until(std::chrono::steady_clock::now() +
                                                          std::chrono::milliseconds(kCleanupMs * 2));
     if (!adopted_drained) return 15;
     if (WIFEXITED(status)) return WEXITSTATUS(status);
-    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+    if (fixture_signaled(status)) return rut::test::checked_test_sum<int>(128, WTERMSIG(status));
     return 14;
 }
 
@@ -9581,7 +9696,7 @@ static bool safe_signal_direct_child(DirectLaunch& child, int signal_number) {
         return false;
     }
     if (!observe_direct(child, current, reason)) return false;
-    if (geteuid() == 0) return kill(-child.anchor.pgid, signal_number) == 0;
+    if (geteuid() == 0) return kill(fixture_group_target(child.anchor.pgid), signal_number) == 0;
     if (current.uid != getuid() || current.gid != getgid()) {
         child.reason = "ordinary parent lacked exact direct-child credentials";
         return false;
@@ -9658,11 +9773,13 @@ static bool bounded_wait_and_signal_self_check(std::string& error) {
     self_anchor.exe_ino = observed.exe_ino;
     self_anchor.exe = observed.exe;
     self_anchor.cmdline = observed.cmdline;
-    DirectLaunch direct(self_anchor, {self_stage, self_stage, self_stage, parent.netns + 1});
+    DirectLaunch direct(
+        self_anchor,
+        {self_stage, self_stage, self_stage, rut::test::checked_test_sum<ino_t>(parent.netns, 1u)});
     std::string launch_reason;
     const bool observed_exact = identity_exact && observe_direct(direct, observed, launch_reason);
     DirectLaunch stale = direct;
-    stale.current_identity.start++;
+    rut::test::add_test_count(stale.current_identity.start);
     DirectLaunch unsafe = direct;
     unsafe.current_identity.pgid = 1;
     const bool mutations = observed_exact && safe_signal_direct_child(direct, 0) &&
@@ -9679,7 +9796,7 @@ static bool bounded_wait_and_signal_self_check(std::string& error) {
                                                  false,
                                                  50,
                                                  status) == OwnedWaitResult::Exited;
-    if (!identity_exact || !mutations || !reaped || !WIFSIGNALED(status) ||
+    if (!identity_exact || !mutations || !reaped || !fixture_signaled(status) ||
         WTERMSIG(status) != SIGKILL) {
         error = "bounded child wait/stale identity/TERM-ignore self-check failed";
         return false;
@@ -9742,7 +9859,7 @@ static bool retained_anchor_self_check(std::string& error) {
     ProcIdentity direct_identity;
     GroupLease lease;
     ok = ok && stable_proc_identity(child, direct_identity) && lease.establish(direct_identity);
-    const ino_t holder_netns = direct_identity.netns + 1;
+    const ino_t holder_netns = rut::test::checked_test_sum<ino_t>(direct_identity.netns, 1u);
     const std::string launcher_argv("retained-launcher\0", 18);
     AllowedStages allowed{
         {direct_identity.exe_dev, direct_identity.exe_ino, direct_identity.cmdline},
@@ -9765,9 +9882,9 @@ static bool retained_anchor_self_check(std::string& error) {
     ok = ok && privileged_ancestry::capture_retained_anchor_evidence(
                    DirectLaunch(anchor, allowed, true), retained_lease(lease), retained, reason);
     ProcIdentity launcher;
-    launcher.pid = child + 100000;
+    launcher.pid = rut::test::checked_test_sum<pid_t>(child, 100000);
     launcher.ppid = child;
-    launcher.start = direct_identity.start + 1;
+    launcher.start = rut::test::checked_test_sum<u64>(direct_identity.start, 1u);
     launcher.pgid = child;
     launcher.sid = direct_identity.sid;
     launcher.uid = 0;
@@ -9835,17 +9952,17 @@ static bool retained_anchor_self_check(std::string& error) {
         mutation(changed);
         return !accepted(retained, changed);
     };
-    ok = ok && rejects_retained([](auto& value) { ++value.start; }) &&
-         rejects_retained([](auto& value) { ++value.pid; }) &&
-         rejects_retained([](auto& value) { ++value.ppid; }) &&
-         rejects_retained([](auto& value) { ++value.pgid; }) &&
-         rejects_retained([](auto& value) { ++value.sid; }) &&
+    ok = ok && rejects_retained([](auto& value) { rut::test::add_test_count(value.start); }) &&
+         rejects_retained([](auto& value) { rut::test::add_test_count(value.pid); }) &&
+         rejects_retained([](auto& value) { rut::test::add_test_count(value.ppid); }) &&
+         rejects_retained([](auto& value) { rut::test::add_test_count(value.pgid); }) &&
+         rejects_retained([](auto& value) { rut::test::add_test_count(value.sid); }) &&
          rejects_retained([](auto& value) { value.pidfd_live = false; }) &&
          rejects_retained([](auto& value) { value.state = 'Z'; }) &&
          rejects_launcher([](auto& value) { value.ppid = 1; }) &&
-         rejects_launcher([](auto& value) { ++value.pgid; }) &&
-         rejects_launcher([](auto& value) { ++value.sid; }) &&
-         rejects_launcher([](auto& value) { ++value.exe_ino; }) &&
+         rejects_launcher([](auto& value) { rut::test::add_test_count(value.pgid); }) &&
+         rejects_launcher([](auto& value) { rut::test::add_test_count(value.sid); }) &&
+         rejects_launcher([](auto& value) { rut::test::add_test_count(value.exe_ino); }) &&
          rejects_launcher([](auto& value) { value.cmdline.push_back('x'); });
 
     if (kill(child, SIGKILL) != 0 && errno != ESRCH) ok = false;
@@ -9856,7 +9973,7 @@ static bool retained_anchor_self_check(std::string& error) {
     } while (waited < 0 && errno == EINTR);
     RetainedAnchorEvidence dead;
     DirectLaunch dead_launch(anchor, allowed, true);
-    ok = ok && waited == child && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL &&
+    ok = ok && waited == child && fixture_signaled(status) && WTERMSIG(status) == SIGKILL &&
          !privileged_ancestry::capture_retained_anchor_evidence(
              dead_launch, retained_lease(lease), dead, reason);
     if (!ok) {
@@ -9890,9 +10007,10 @@ static bool write_pipe_exact(int fd, const unsigned char* data, size_t size, int
             complete = false;
             break;
         }
-        const ssize_t written = write(fd, data + offset, size - offset);
+        const ssize_t written =
+            write(fd, data + offset, rut::test::checked_test_difference<size_t>(size, offset));
         if (written > 0)
-            offset += static_cast<size_t>(written);
+            rut::test::add_test_count(offset, written);
         else if (written < 0 && errno == EINTR)
             continue;
         else {
@@ -9995,7 +10113,8 @@ static GroupScanResult scan_group_stat(pid_t pgid,
             result = GroupScanResult::Unreadable;
             break;
         }
-        std::istringstream fields(stat_text.substr(comm_end + 2));
+        std::istringstream fields(
+            stat_text.substr(rut::test::checked_test_sum<size_t>(comm_end, 2u)));
         char state = 0;
         long ppid = 0;
         long process_group = 0;
@@ -10022,7 +10141,7 @@ static GroupScanResult scan_group_stat(pid_t pgid,
         }
         if (result == GroupScanResult::Unreadable) break;
         if (process_group == pgid) {
-            ++count;
+            rut::test::add_test_count(count);
             sole_member = pid;
             sole_start = start;
         }
@@ -10127,7 +10246,7 @@ static bool group_lease_self_check(std::string& error) {
     GroupLease lease;
     const bool lease_exact = ready_exact && lease.establish(identity) && lease.revalidate();
     const auto saved_start = lease.start;
-    lease.start++;
+    rut::test::add_test_count(lease.start);
     const bool stale_pidfd_rejected = !lease.revalidate();
     lease.start = saved_start;
     const pid_t saved_pgid = lease.pgid;
@@ -10162,7 +10281,7 @@ static bool group_lease_self_check(std::string& error) {
     const bool group_disappeared = reaped && wait_group_gone(lease, kCleanupMs);
     if (!ready_exact || !lease_exact || !stale_pidfd_rejected || !unsafe_pgid_rejected ||
         !live_wnowait || !signaled || !exited_wnowait || !group_disappeared || !reaped ||
-        !WIFSIGNALED(status) || WTERMSIG(status) != SIGKILL) {
+        !fixture_signaled(status) || WTERMSIG(status) != SIGKILL) {
         error = "GroupLease WNOWAIT/PGID disappearance harness failed";
         if (!reaped && lease_exact && lease.signal_single(SIGKILL)) {
             // The exact-PID fallback above is the only signal available to an
@@ -10250,9 +10369,11 @@ static bool begin_launch(const std::string& sudo_path,
             _exit(125);
         while (offset != kLaunchMarker.size()) {
             const ssize_t count =
-                write(marker_pipe[1], kLaunchMarker.data() + offset, kLaunchMarker.size() - offset);
+                write(marker_pipe[1],
+                      kLaunchMarker.data() + offset,
+                      rut::test::checked_test_difference<size_t>(kLaunchMarker.size(), offset));
             if (count > 0)
-                offset += static_cast<size_t>(count);
+                rut::test::add_test_count(offset, count);
             else if (count < 0 && errno == EINTR)
                 continue;
             else
@@ -10471,7 +10592,7 @@ static bool validate_root_broker(const Report& report,
         report.no_new_privs != static_cast<u64>(proc.no_new_privs) ||
         report.capabilities_clear != static_cast<u64>(proc.capabilities_clear) ||
         report.groups_clear > 1 || report.groups_unchanged > 1 ||
-        report.groups_clear + report.groups_unchanged != 1 ||
+        report.groups_clear == report.groups_unchanged ||
         (report.groups_clear == 1 && proc.supplementary_groups != 0)) {
         sudo_launch.reason = "root broker report/peer/current /proc fields were not exact";
         return false;
@@ -10530,7 +10651,7 @@ static bool read_bundle_status_evidence(const identity_bundle::RoleBundle& role,
     for (;;) {
         const ssize_t count = read(fd, buffer.data(), buffer.size());
         if (count > 0) {
-            if (status.size() > 16384 - static_cast<size_t>(count)) return false;
+            if (rut::test::checked_test_sum<size_t>(status.size(), count) > 16384u) return false;
             status.append(buffer.data(), static_cast<size_t>(count));
             continue;
         }
@@ -10597,7 +10718,7 @@ static bool groups_evidence_matches(const Report& report,
                                     const BundleStatusEvidence& launcher,
                                     const BundleStatusEvidence& root) {
     if (report.groups_clear > 1 || report.groups_unchanged > 1 ||
-        report.groups_clear + report.groups_unchanged != 1)
+        report.groups_clear == report.groups_unchanged)
         return false;
     if (report.groups_clear == 1) return root.supplementary_groups.empty();
     return root.supplementary_groups == launcher.supplementary_groups;
@@ -10740,14 +10861,8 @@ static MutationDiagnostic dropped_identity_mutation_checks(
         return rejected ? MutationDiagnostic{}
                         : MutationDiagnostic{false, label, "mutation accepted unexpectedly"};
     };
-    const auto distinct_uid = [caller_uid]() {
-        return caller_uid == std::numeric_limits<uid_t>::max() ? static_cast<uid_t>(caller_uid - 1)
-                                                               : static_cast<uid_t>(caller_uid + 1);
-    };
-    const auto distinct_gid = [caller_gid]() {
-        return caller_gid == std::numeric_limits<gid_t>::max() ? static_cast<gid_t>(caller_gid - 1)
-                                                               : static_cast<gid_t>(caller_gid + 1);
-    };
+    const auto distinct_uid = [caller_uid]() { return distinct_fixture_value(caller_uid); };
+    const auto distinct_gid = [caller_gid]() { return distinct_fixture_value(caller_gid); };
     std::string baseline_error;
     if (!validate_dropped_identity_binding(evidence,
                                            report,
@@ -10765,7 +10880,7 @@ static MutationDiagnostic dropped_identity_mutation_checks(
         return {false, "baseline.extracted", baseline_error};
     auto candidate = evidence;
     Peer changed_peer = peer;
-    changed_peer.pid = peer.pid == std::numeric_limits<pid_t>::max() ? peer.pid - 1 : peer.pid + 1;
+    changed_peer.pid = distinct_fixture_value(peer.pid);
     MutationDiagnostic result =
         check("peer.pid", !accepted(candidate, report, changed_peer, root_peer));
     if (!result.success) return result;
@@ -10783,25 +10898,32 @@ static MutationDiagnostic dropped_identity_mutation_checks(
         mutate(changed);
         return check(label, !accepted(candidate, changed, peer, root_peer));
     };
-    result = report_mutation("report.target_pid", [](Report& value) { ++value.target_pid; });
+    result = report_mutation("report.target_pid",
+                             [](Report& value) { rut::test::add_test_count(value.target_pid); });
     if (!result.success) return result;
-    result = report_mutation("report.wrapper_pid", [](Report& value) { ++value.wrapper_pid; });
+    result = report_mutation("report.wrapper_pid",
+                             [](Report& value) { rut::test::add_test_count(value.wrapper_pid); });
     if (!result.success) return result;
-    result = report_mutation("report.start", [](Report& value) { ++value.start; });
+    result = report_mutation("report.start",
+                             [](Report& value) { rut::test::add_test_count(value.start); });
     if (!result.success) return result;
-    result = report_mutation("report.pgid", [](Report& value) { ++value.pgid; });
+    result = report_mutation("report.pgid",
+                             [](Report& value) { rut::test::add_test_count(value.pgid); });
     if (!result.success) return result;
     result = report_mutation("report.uid", [&](Report& value) { value.uid = distinct_uid(); });
     if (!result.success) return result;
     result = report_mutation("report.gid", [&](Report& value) { value.gid = distinct_gid(); });
     if (!result.success) return result;
-    result = report_mutation("report.netns", [](Report& value) { ++value.netns; });
+    result = report_mutation("report.netns",
+                             [](Report& value) { rut::test::add_test_count(value.netns); });
     if (!result.success) return result;
     result = report_mutation("report.exe", [](Report& value) { value.exe.push_back('x'); });
     if (!result.success) return result;
-    result = report_mutation("report.exe_dev", [](Report& value) { ++value.exe_dev; });
+    result = report_mutation("report.exe_dev",
+                             [](Report& value) { rut::test::add_test_count(value.exe_dev); });
     if (!result.success) return result;
-    result = report_mutation("report.exe_ino", [](Report& value) { ++value.exe_ino; });
+    result = report_mutation("report.exe_ino",
+                             [](Report& value) { rut::test::add_test_count(value.exe_ino); });
     if (!result.success) return result;
     result = report_mutation("report.argv", [](Report& value) { value.argv.push_back('\0'); });
     if (!result.success) return result;
@@ -10823,29 +10945,38 @@ static MutationDiagnostic dropped_identity_mutation_checks(
         mutate(changed.identity);
         return check(label, !accepted(changed, report, peer, root_peer));
     };
-    result = identity_mutation("identity.pid", [&](auto& value) { value.pid = peer.pid + 1; });
+    result = identity_mutation("identity.pid",
+                               [&](auto& value) { value.pid = distinct_fixture_value(peer.pid); });
     if (!result.success) return result;
     result = identity_mutation("identity.start", [](auto& value) { value.start = 0; });
     if (!result.success) return result;
-    result = identity_mutation("identity.ppid", [](auto& value) { ++value.ppid; });
+    result = identity_mutation("identity.ppid",
+                               [](auto& value) { rut::test::add_test_count(value.ppid); });
     if (!result.success) return result;
-    result = identity_mutation("identity.pgid", [](auto& value) { ++value.pgid; });
+    result = identity_mutation("identity.pgid",
+                               [](auto& value) { rut::test::add_test_count(value.pgid); });
     if (!result.success) return result;
-    result = identity_mutation("identity.sid", [](auto& value) { ++value.sid; });
+    result = identity_mutation("identity.sid",
+                               [](auto& value) { rut::test::add_test_count(value.sid); });
     if (!result.success) return result;
     result = identity_mutation("identity.uid", [&](auto& value) { value.uid = distinct_uid(); });
     if (!result.success) return result;
     result = identity_mutation("identity.gid", [&](auto& value) { value.gid = distinct_gid(); });
     if (!result.success) return result;
-    result = identity_mutation("identity.netns", [](auto& value) { ++value.netns; });
+    result = identity_mutation("identity.netns",
+                               [](auto& value) { rut::test::add_test_count(value.netns); });
     if (!result.success) return result;
-    result = identity_mutation("identity.exe_dev", [](auto& value) { ++value.exe_dev; });
+    result = identity_mutation("identity.exe_dev",
+                               [](auto& value) { rut::test::add_test_count(value.exe_dev); });
     if (!result.success) return result;
-    result = identity_mutation("identity.exe_ino", [](auto& value) { ++value.exe_ino; });
+    result = identity_mutation("identity.exe_ino",
+                               [](auto& value) { rut::test::add_test_count(value.exe_ino); });
     if (!result.success) return result;
-    result = identity_mutation("identity.argv_length", [](auto& value) { ++value.argv_length; });
+    result = identity_mutation("identity.argv_length",
+                               [](auto& value) { rut::test::add_test_count(value.argv_length); });
     if (!result.success) return result;
-    result = identity_mutation("identity.argv_hash", [](auto& value) { ++value.argv_hash; });
+    result = identity_mutation("identity.argv_hash",
+                               [](auto& value) { rut::test::add_test_count(value.argv_hash); });
     if (!result.success) return result;
     auto changed = evidence;
     auto changed_cmdline = evidence;
@@ -10862,13 +10993,15 @@ static MutationDiagnostic dropped_identity_mutation_checks(
     if (!result.success) return result;
     changed = evidence;
 
-    for (size_t slot = 0; slot != evidence.status.uid_values.size(); ++slot) {
+    for (size_t slot = 0; slot < evidence.status.uid_values.size();
+         rut::test::add_test_count(slot)) {
         auto changed = evidence;
         changed.status.uid_values[slot] = distinct_uid();
         result = check("status.uid.slot", !accepted(changed, report, peer, root_peer));
         if (!result.success) return result;
     }
-    for (size_t slot = 0; slot != evidence.status.gid_values.size(); ++slot) {
+    for (size_t slot = 0; slot < evidence.status.gid_values.size();
+         rut::test::add_test_count(slot)) {
         auto changed = evidence;
         changed.status.gid_values[slot] = distinct_gid();
         result = check("status.gid.slot", !accepted(changed, report, peer, root_peer));
@@ -10893,7 +11026,7 @@ static MutationDiagnostic dropped_identity_mutation_checks(
         if (!result.success) return result;
     }
     Peer changed_root = root_peer;
-    changed_root.pid++;
+    rut::test::add_test_count(changed_root.pid);
     result = check("root.peer.pid", !accepted(candidate, report, peer, changed_root));
     if (!result.success) return result;
     changed_root = root_peer;
@@ -11074,9 +11207,9 @@ static bool identity_bundle_integration_self_check(std::string& error) {
     const std::array<const char*, 3> first_labels{
         "mutation.first", "mutation.second", "mutation.third"};
     bool every_first_label = true;
-    for (size_t first = 0; first != first_labels.size(); ++first) {
+    for (size_t first = 0; first < first_labels.size(); rut::test::add_test_count(first)) {
         std::vector<std::pair<const char*, bool>> checks;
-        for (size_t index = 0; index != first_labels.size(); ++index)
+        for (size_t index = 0; index < first_labels.size(); rut::test::add_test_count(index))
             checks.emplace_back(first_labels[index], index != first);
         const MutationDiagnostic selected = first_failed_mutation(checks);
         every_first_label =
@@ -11149,9 +11282,10 @@ static bool identity_bundle_integration_self_check(std::string& error) {
              adopted_handoff.manifest.argv_length == source.roles[0].manifest.argv_length &&
              adopted_handoff.manifest.argv_hash == source.roles[0].manifest.argv_hash;
         adopted_handoff.close();
-        for (size_t i = 0; i != identity_bundle::kFdsPerRole; ++i) {
+        for (size_t i = 0; i < identity_bundle::kFdsPerRole; rut::test::add_test_count(i)) {
             errno = 0;
-            ok = ok && fcntl(kLauncherBundleFdBase + static_cast<int>(i), F_GETFD) < 0 &&
+            ok = ok &&
+                 fcntl(rut::test::checked_test_sum<int>(kLauncherBundleFdBase, i), F_GETFD) < 0 &&
                  errno == EBADF;
         }
     }
@@ -11245,9 +11379,9 @@ static MutationDiagnostic live_identity_bundle_mutation_checks(
         return !accepted(changed, report, peer);
     };
     Peer changed_peer = peer;
-    ++changed_peer.pid;
+    rut::test::add_test_count(changed_peer.pid);
     Report changed_report = report;
-    ++changed_report.target_pid;
+    rut::test::add_test_count(changed_report.target_pid);
     Report changed_nnp_report = report;
     changed_nnp_report.no_new_privs ^= 1;
     Report changed_caps_report = report;
@@ -11263,14 +11397,14 @@ static MutationDiagnostic live_identity_bundle_mutation_checks(
     changed_root_groups.supplementary_groups.push_back(
         changed_root_groups.supplementary_groups.empty()
             ? 1
-            : static_cast<gid_t>(changed_root_groups.supplementary_groups.back() + 1));
+            : distinct_fixture_value(changed_root_groups.supplementary_groups.back()));
     BundleStatusEvidence changed_launcher_groups = launcher_status;
     changed_launcher_groups.supplementary_groups.push_back(
         changed_launcher_groups.supplementary_groups.empty()
             ? 1
-            : static_cast<gid_t>(changed_launcher_groups.supplementary_groups.back() + 1));
+            : distinct_fixture_value(changed_launcher_groups.supplementary_groups.back()));
     auto detached = manifests;
-    detached[0].pid += 100000;
+    rut::test::add_test_count(detached[0].pid, 100000);
     detached[0].ppid = 1;
     detached[1].ppid = detached[0].pid;
     Report detached_report = report;
@@ -11313,53 +11447,68 @@ static MutationDiagnostic live_identity_bundle_mutation_checks(
         !accepted_with_evidence(manifests, report, peer, changed_launcher_groups, root_status),
         group_mutation_detail(report, changed_launcher_groups, root_status));
     if (!diagnostic.success) return diagnostic;
-    diagnostic = check("manifest.root.pid", rejects([](auto& value) { ++value[1].pid; }));
+    diagnostic = check("manifest.root.pid",
+                       rejects([](auto& value) { rut::test::add_test_count(value[1].pid); }));
     if (!diagnostic.success) return diagnostic;
-    diagnostic = check("manifest.launcher.pid", rejects([](auto& value) { ++value[0].pid; }));
+    diagnostic = check("manifest.launcher.pid",
+                       rejects([](auto& value) { rut::test::add_test_count(value[0].pid); }));
     if (!diagnostic.success) return diagnostic;
-    diagnostic = check("manifest.root.ppid", rejects([](auto& value) { ++value[1].ppid; }));
+    diagnostic = check("manifest.root.ppid",
+                       rejects([](auto& value) { rut::test::add_test_count(value[1].ppid); }));
     if (!diagnostic.success) return diagnostic;
-    diagnostic = check("manifest.launcher.ppid", rejects([](auto& value) { ++value[0].ppid; }));
+    diagnostic = check("manifest.launcher.ppid",
+                       rejects([](auto& value) { rut::test::add_test_count(value[0].ppid); }));
     if (!diagnostic.success) return diagnostic;
-    diagnostic = check("manifest.root.start", rejects([](auto& value) { ++value[1].start; }));
+    diagnostic = check("manifest.root.start",
+                       rejects([](auto& value) { rut::test::add_test_count(value[1].start); }));
     if (!diagnostic.success) return diagnostic;
     // Semantic validation has no independent Launcher start source after the
     // bundle has been received; exercise its explicit nonzero guard here.
     diagnostic = check("manifest.launcher.start", rejects([](auto& value) { value[0].start = 0; }));
     if (!diagnostic.success) return diagnostic;
-    diagnostic = check("manifest.root.netns", rejects([](auto& value) { ++value[1].netns; }));
+    diagnostic = check("manifest.root.netns",
+                       rejects([](auto& value) { rut::test::add_test_count(value[1].netns); }));
     if (!diagnostic.success) return diagnostic;
-    diagnostic = check("manifest.launcher.netns", rejects([](auto& value) { ++value[0].netns; }));
+    diagnostic = check("manifest.launcher.netns",
+                       rejects([](auto& value) { rut::test::add_test_count(value[0].netns); }));
     if (!diagnostic.success) return diagnostic;
-    diagnostic = check("manifest.root.exe_dev", rejects([](auto& value) { ++value[1].exe_dev; }));
+    diagnostic = check("manifest.root.exe_dev",
+                       rejects([](auto& value) { rut::test::add_test_count(value[1].exe_dev); }));
     if (!diagnostic.success) return diagnostic;
-    diagnostic = check("manifest.root.exe_ino", rejects([](auto& value) { ++value[1].exe_ino; }));
+    diagnostic = check("manifest.root.exe_ino",
+                       rejects([](auto& value) { rut::test::add_test_count(value[1].exe_ino); }));
     if (!diagnostic.success) return diagnostic;
-    diagnostic =
-        check("manifest.launcher.exe_dev", rejects([](auto& value) { ++value[0].exe_dev; }));
+    diagnostic = check("manifest.launcher.exe_dev",
+                       rejects([](auto& value) { rut::test::add_test_count(value[0].exe_dev); }));
     if (!diagnostic.success) return diagnostic;
-    diagnostic =
-        check("manifest.launcher.exe_ino", rejects([](auto& value) { ++value[0].exe_ino; }));
-    if (!diagnostic.success) return diagnostic;
-    diagnostic =
-        check("manifest.root.argv_length", rejects([](auto& value) { ++value[1].argv_length; }));
-    if (!diagnostic.success) return diagnostic;
-    diagnostic =
-        check("manifest.root.argv_hash", rejects([](auto& value) { ++value[1].argv_hash; }));
-    if (!diagnostic.success) return diagnostic;
-    diagnostic = check("manifest.launcher.argv_length",
-                       rejects([](auto& value) { ++value[0].argv_length; }));
+    diagnostic = check("manifest.launcher.exe_ino",
+                       rejects([](auto& value) { rut::test::add_test_count(value[0].exe_ino); }));
     if (!diagnostic.success) return diagnostic;
     diagnostic =
-        check("manifest.launcher.argv_hash", rejects([](auto& value) { ++value[0].argv_hash; }));
+        check("manifest.root.argv_length",
+              rejects([](auto& value) { rut::test::add_test_count(value[1].argv_length); }));
     if (!diagnostic.success) return diagnostic;
-    diagnostic = check("manifest.root.uid", rejects([](auto& value) { ++value[1].uid; }));
+    diagnostic = check("manifest.root.argv_hash",
+                       rejects([](auto& value) { rut::test::add_test_count(value[1].argv_hash); }));
     if (!diagnostic.success) return diagnostic;
-    diagnostic = check("manifest.root.gid", rejects([](auto& value) { ++value[1].gid; }));
+    diagnostic =
+        check("manifest.launcher.argv_length",
+              rejects([](auto& value) { rut::test::add_test_count(value[0].argv_length); }));
     if (!diagnostic.success) return diagnostic;
-    diagnostic = check("manifest.launcher.uid", rejects([](auto& value) { ++value[0].uid; }));
+    diagnostic = check("manifest.launcher.argv_hash",
+                       rejects([](auto& value) { rut::test::add_test_count(value[0].argv_hash); }));
     if (!diagnostic.success) return diagnostic;
-    diagnostic = check("manifest.launcher.gid", rejects([](auto& value) { ++value[0].gid; }));
+    diagnostic = check("manifest.root.uid",
+                       rejects([](auto& value) { rut::test::add_test_count(value[1].uid); }));
+    if (!diagnostic.success) return diagnostic;
+    diagnostic = check("manifest.root.gid",
+                       rejects([](auto& value) { rut::test::add_test_count(value[1].gid); }));
+    if (!diagnostic.success) return diagnostic;
+    diagnostic = check("manifest.launcher.uid",
+                       rejects([](auto& value) { rut::test::add_test_count(value[0].uid); }));
+    if (!diagnostic.success) return diagnostic;
+    diagnostic = check("manifest.launcher.gid",
+                       rejects([](auto& value) { rut::test::add_test_count(value[0].gid); }));
     if (!diagnostic.success) return diagnostic;
     diagnostic =
         check("manifest.role_swap", rejects([](auto& value) { std::swap(value[0], value[1]); }));
@@ -11445,13 +11594,13 @@ static MutationDiagnostic causal_mutation_self_checks(const Report& root_report,
                                                     retained_anchor,
                                                     baseline_launch);
     Report changed_root = root_report;
-    changed_root.netns++;
+    rut::test::add_test_count(changed_root.netns);
     Peer changed_root_peer = root_peer;
-    changed_root_peer.pid++;
+    rut::test::add_test_count(changed_root_peer.pid);
     ProcIdentity changed_root_proc = root_proc;
-    changed_root_proc.start++;
+    rut::test::add_test_count(changed_root_proc.start);
     DirectLaunchAnchor stale_anchor = sudo_child.anchor;
-    stale_anchor.start++;
+    rut::test::add_test_count(stale_anchor.start);
     DirectLaunch changed_sudo = copy_launch_with_anchor(sudo_child, stale_anchor);
     DirectLaunch changed_report_launch = sudo_child;
     DirectLaunch changed_peer_launch = sudo_child;
@@ -11511,11 +11660,11 @@ static MutationDiagnostic causal_mutation_self_checks(const Report& root_report,
                                  broker_proc.ppid == root_peer.pid &&
                                  broker_peer.pid != root_peer.pid;
     Report changed_broker = broker_report;
-    changed_broker.wrapper_pid++;
+    rut::test::add_test_count(changed_broker.wrapper_pid);
     Peer changed_broker_peer = broker_peer;
-    changed_broker_peer.pid++;
+    rut::test::add_test_count(changed_broker_peer.pid);
     ProcIdentity changed_broker_proc = broker_proc;
-    changed_broker_proc.start++;
+    rut::test::add_test_count(changed_broker_proc.start);
     const bool broker_mutations =
         changed_broker.wrapper_pid != broker_report.wrapper_pid &&
         changed_broker_peer.pid != broker_peer.pid &&
@@ -11568,9 +11717,9 @@ static MutationDiagnostic causal_mutation_self_checks(const Report& root_report,
     Report changed_target = target_report;
     changed_target.pgid = 1;
     Peer changed_target_peer = target_peer;
-    changed_target_peer.uid++;
+    rut::test::add_test_count(changed_target_peer.uid);
     ProcIdentity changed_target_proc = target_proc;
-    changed_target_proc.start++;
+    rut::test::add_test_count(changed_target_proc.start);
     const bool target_mutations = !identity_matches_report(changed_target,
                                                            target_peer,
                                                            target_proc,
@@ -11613,7 +11762,7 @@ static MutationDiagnostic causal_mutation_self_checks(const Report& root_report,
         process_alive(target_peer.pid);
     DirectLaunch baseline_sudo = sudo_child;
     DirectLaunch stale_sudo = sudo_child;
-    stale_sudo.current_identity.start++;
+    rut::test::add_test_count(stale_sudo.current_identity.start);
     DirectLaunch unsafe_sudo = sudo_child;
     unsafe_sudo.current_identity.pgid = 1;
     // The retained sudo wrapper has transitioned away from the ordinary
@@ -11630,7 +11779,7 @@ static MutationDiagnostic causal_mutation_self_checks(const Report& root_report,
         sudo_signal_baseline && !safe_signal_direct_child(stale_sudo, 0) &&
         !safe_signal_direct_child(unsafe_sudo, 0) && process_alive(sudo_child.anchor.pid);
     EndpointIdentity changed_endpoint = endpoint.identity;
-    changed_endpoint.socket_ino++;
+    rut::test::add_test_count(changed_endpoint.socket_ino);
     const std::vector<unsigned char> trace{'G', 'D', 'U', 'N', 'C', 'P', 'X'};
     std::vector<unsigned char> swapped_trace = trace;
     std::swap(swapped_trace[1], swapped_trace[2]);
@@ -11798,27 +11947,27 @@ static bool ancestry_probe_validation_self_check(std::string& error) {
     changed.nodes.push_back(changed.nodes.front());
     rejected.push_back(changed);
     changed = direct;
-    changed.anchor_start++;
+    rut::test::add_test_count(changed.anchor_start);
     rejected.push_back(changed);
     changed.nodes[0].stage = ProbeNodeStage::Nsenter;
     rejected.push_back(changed);
     changed = direct;
-    changed.peer_pid++;
+    rut::test::add_test_count(changed.peer_pid);
     rejected.push_back(changed);
     changed = direct;
-    changed.root_ppid++;
+    rut::test::add_test_count(changed.root_ppid);
     rejected.push_back(changed);
     changed = direct;
-    changed.anchor_pid++;
+    rut::test::add_test_count(changed.anchor_pid);
     rejected.push_back(changed);
     changed = direct;
-    changed.lease_start++;
+    rut::test::add_test_count(changed.lease_start);
     rejected.push_back(changed);
     changed = direct;
     changed.lease_pidfd_live = false;
     rejected.push_back(changed);
     changed = direct;
-    changed.ordinary_parent++;
+    rut::test::add_test_count(changed.ordinary_parent);
     rejected.push_back(changed);
     changed = direct;
     changed.nodes[0].live = false;
@@ -12129,8 +12278,8 @@ static bool formal_authorization_policy_self_check(std::string& error) {
                          pid_t pid) {
         evidence.identity.role = role;
         evidence.identity.pid = pid;
-        evidence.identity.start = static_cast<u64>(pid + 1000);
-        evidence.identity.ppid = pid - 1;
+        evidence.identity.start = rut::test::checked_test_sum<u64>(pid, 1000u);
+        evidence.identity.ppid = rut::test::checked_test_difference<pid_t>(pid, 1);
         evidence.identity.pgid = 101;
         evidence.identity.sid = 10;
         evidence.identity.uid = 0;
@@ -12162,15 +12311,16 @@ static bool formal_authorization_policy_self_check(std::string& error) {
         mutate(candidate);
         return !same_authorization_snapshot(baseline, candidate);
     };
-    if (!rejected([](auto& value) { ++value.anchor.identity.pid; }) ||
-        !rejected([](auto& value) { ++value.anchor.identity.start; }) ||
-        !rejected([](auto& value) { ++value.anchor.identity.ppid; }) ||
-        !rejected([](auto& value) { ++value.anchor.identity.pgid; }) ||
-        !rejected([](auto& value) { ++value.anchor.identity.sid; }) ||
-        !rejected([](auto& value) { ++value.anchor.identity.netns; }) ||
-        !rejected([](auto& value) { ++value.anchor.identity.exe_dev; }) ||
-        !rejected([](auto& value) { ++value.anchor.identity.exe_ino; }) ||
-        !rejected([](auto& value) { ++value.anchor.identity.argv_hash; }) ||
+    if (!rejected([](auto& value) { rut::test::add_test_count(value.anchor.identity.pid); }) ||
+        !rejected([](auto& value) { rut::test::add_test_count(value.anchor.identity.start); }) ||
+        !rejected([](auto& value) { rut::test::add_test_count(value.anchor.identity.ppid); }) ||
+        !rejected([](auto& value) { rut::test::add_test_count(value.anchor.identity.pgid); }) ||
+        !rejected([](auto& value) { rut::test::add_test_count(value.anchor.identity.sid); }) ||
+        !rejected([](auto& value) { rut::test::add_test_count(value.anchor.identity.netns); }) ||
+        !rejected([](auto& value) { rut::test::add_test_count(value.anchor.identity.exe_dev); }) ||
+        !rejected([](auto& value) { rut::test::add_test_count(value.anchor.identity.exe_ino); }) ||
+        !rejected(
+            [](auto& value) { rut::test::add_test_count(value.anchor.identity.argv_hash); }) ||
         !rejected([](auto& value) { value.anchor.status.uid_values[1] = 1; }) ||
         !rejected([](auto& value) { value.anchor.status.gid_values[1] = 1; }) ||
         !rejected([](auto& value) { value.anchor.status.supplementary_groups.push_back(1); }) ||
@@ -12179,8 +12329,8 @@ static bool formal_authorization_policy_self_check(std::string& error) {
         !rejected([](auto& value) { value.anchor.cmdline.push_back('x'); }) ||
         !rejected([](auto& value) { value.anchor.state = 'Z'; }) ||
         !rejected([](auto& value) { value.anchor.pidfd_live = false; }) ||
-        !rejected([](auto& value) { ++value.root.identity.pid; }) ||
-        !rejected([](auto& value) { ++value.launcher.status.cap_bnd; })) {
+        !rejected([](auto& value) { rut::test::add_test_count(value.root.identity.pid); }) ||
+        !rejected([](auto& value) { rut::test::add_test_count(value.launcher.status.cap_bnd); })) {
         error = "formal authorization identity/security drift mutation was accepted";
         return false;
     }
@@ -12191,7 +12341,7 @@ static bool formal_authorization_policy_self_check(std::string& error) {
         return false;
     }
     AuthorizationSnapshot rejected_snapshot = baseline;
-    ++rejected_snapshot.anchor.identity.pid;
+    rut::test::add_test_count(rejected_snapshot.anchor.identity.pid);
     const bool rejected_authorization = same_authorization_snapshot(baseline, rejected_snapshot);
     const AuthorizationEmission emission =
         emit_authorization_frames(sockets[0],
@@ -12411,7 +12561,8 @@ static bool target_socket_inode(pid_t target, int fd, u64 expected_inode) {
     link[static_cast<std::size_t>(length)] = '\0';
     const std::string value(link.data(), static_cast<std::size_t>(length));
     if (value.rfind("socket:[", 0u) != 0u || value.back() != ']') return false;
-    const std::string inode_text = value.substr(8u, value.size() - 9u);
+    const std::string inode_text =
+        value.substr(8u, rut::test::checked_test_difference<size_t>(value.size(), 9u));
     u64 inode = 0u;
     return parse_u64(inode_text.c_str(), inode) && inode == expected_inode;
 }
@@ -12441,7 +12592,8 @@ static bool count_target_fds(pid_t target, u64& count) {
         errno = 0;
         const long value = strtol(entry->d_name, &end, 10);
         if (end == entry->d_name || *end != '\0') continue;
-        if (errno != 0 || value < 0 || value > std::numeric_limits<int>::max() || ++count > 1024u) {
+        if (errno != 0 || value < 0 || value > std::numeric_limits<int>::max() ||
+            !rut::try_add_to(&count, 1u) || count > 1024u) {
             ok = false;
             break;
         }
@@ -12574,7 +12726,7 @@ static bool validate_exact_witness(const ExactRutReport& report,
         report.child_exe_ino != lease.status.st_ino ||
         report.pidfd > static_cast<u64>(std::numeric_limits<int>::max()) ||
         report.pidfd_cloexec != 1u || report.listener_inode == 0u ||
-        report.target_fd_count != held.current_fd_count + 1u ||
+        report.target_fd_count != rut::test::checked_test_sum<u64>(held.current_fd_count, 1u) ||
         (!generated_proxy && (report.response_bytes != 65u || report.response_exact != 1u ||
                               report.prompt_eof != 1u)) ||
         report.guard_connect_error != ECONNREFUSED || report.stable != 1u ||
@@ -13007,7 +13159,7 @@ static bool run_wildcard_live_parent(int control,
                    exact_request(finished, kWildcardHandoffFinished, token);
         }
         rejected = rejected || expected_rejection;
-        next_phase = rejected ? 6u : phase + 1u;
+        next_phase = rejected ? 6u : rut::test::checked_test_sum<u64>(phase, 1u);
     }
 }
 
@@ -13030,34 +13182,35 @@ static bool exact_witness_mutation_self_check(const ExactRutReport& canonical,
                                        generated_proxy);
     };
     ExactRutReport mutation = canonical;
-    mutation.version++;
+    rut::test::add_test_count(mutation.version);
     if (!rejects(mutation)) return false;
     mutation = canonical;
-    mutation.child_start++;
+    rut::test::add_test_count(mutation.child_start);
     if (!rejects(mutation)) return false;
     mutation = canonical;
-    mutation.child_ppid++;
+    rut::test::add_test_count(mutation.child_ppid);
     if (!rejects(mutation)) return false;
     mutation = canonical;
-    mutation.child_pgid++;
+    rut::test::add_test_count(mutation.child_pgid);
     if (!rejects(mutation)) return false;
     mutation = canonical;
-    mutation.child_exe_ino++;
+    rut::test::add_test_count(mutation.child_exe_ino);
     if (!rejects(mutation)) return false;
     mutation = canonical;
-    mutation.pidfd++;
+    rut::test::add_test_count(mutation.pidfd);
     if (!rejects(mutation)) return false;
     mutation = canonical;
-    mutation.listener_inode++;
+    rut::test::add_test_count(mutation.listener_inode);
     if (!rejects(mutation)) return false;
     mutation = canonical;
-    mutation.source_ino++;
+    rut::test::add_test_count(mutation.source_ino);
     if (!rejects(mutation)) return false;
     mutation = canonical;
-    mutation.log_ino++;
+    rut::test::add_test_count(mutation.log_ino);
     if (!rejects(mutation)) return false;
     mutation = canonical;
-    mutation.response_bytes = generated_proxy ? 0u : mutation.response_bytes - 1u;
+    mutation.response_bytes =
+        generated_proxy ? 0u : rut::test::checked_test_difference<u64>(mutation.response_bytes, 1u);
     if (!rejects(mutation)) return false;
     mutation = canonical;
     mutation.response_exact = 0u;
@@ -13076,25 +13229,25 @@ static bool exact_witness_mutation_self_check(const ExactRutReport& canonical,
     if (!rejects(mutation)) return false;
     if (generated_proxy) {
         mutation = canonical;
-        mutation.request_bytes++;
+        rut::test::add_test_count(mutation.request_bytes);
         if (!rejects(mutation)) return false;
         mutation = canonical;
-        mutation.request_bytes--;
+        rut::test::subtract_test_count(mutation.request_bytes);
         if (!rejects(mutation)) return false;
         mutation = canonical;
-        mutation.completed_send++;
+        rut::test::add_test_count(mutation.completed_send);
         if (!rejects(mutation)) return false;
         mutation = canonical;
         mutation.upstream_absence_probe_refused = 0u;
         if (!rejects(mutation)) return false;
         mutation = canonical;
-        mutation.response_body_bytes++;
+        rut::test::add_test_count(mutation.response_body_bytes);
         if (!rejects(mutation)) return false;
         mutation = canonical;
-        mutation.response_bytes++;
+        rut::test::add_test_count(mutation.response_bytes);
         if (!rejects(mutation)) return false;
         mutation = canonical;
-        mutation.response_bytes--;
+        rut::test::subtract_test_count(mutation.response_bytes);
         if (!rejects(mutation)) return false;
         mutation = canonical;
         mutation.response_status = 503u;
@@ -13104,10 +13257,10 @@ static bool exact_witness_mutation_self_check(const ExactRutReport& canonical,
         if (!rejects(mutation)) return false;
     } else {
         mutation = canonical;
-        mutation.request_bytes++;
+        rut::test::add_test_count(mutation.request_bytes);
         if (!rejects(mutation)) return false;
         mutation = canonical;
-        mutation.request_bytes--;
+        rut::test::subtract_test_count(mutation.request_bytes);
         if (!rejects(mutation)) return false;
         mutation = canonical;
         mutation.response_status = 502u;
@@ -13140,7 +13293,7 @@ static bool exact_cleaned_mutation_self_check(const ExactRutCleanedReport& canon
             mutation, live, child, endpoint, target, held, ignored_error);
     };
     ExactRutCleanedReport mutation = canonical;
-    mutation.version++;
+    rut::test::add_test_count(mutation.version);
     if (!rejects(mutation)) return false;
     mutation = canonical;
     mutation.clean_exit = 0u;
@@ -13158,7 +13311,7 @@ static bool exact_cleaned_mutation_self_check(const ExactRutCleanedReport& canon
     mutation.temps_absent = 0u;
     if (!rejects(mutation)) return false;
     mutation = canonical;
-    mutation.target_fd_count++;
+    rut::test::add_test_count(mutation.target_fd_count);
     if (!rejects(mutation)) return false;
     mutation = canonical;
     mutation.guard_connect_error = 0u;
@@ -13299,7 +13452,7 @@ static bool wildcard_decoder_atomic_failure_self_check(std::string& error) {
 
     const std::array<u64, 4u> command_fields{
         kWildcardAttemptVersion, 0x377u, static_cast<u64>(WildcardAttemptMode::Canonical), 0u};
-    for (std::size_t field = 0u; field != command_fields.size(); ++field) {
+    for (std::size_t field = 0u; field < command_fields.size(); rut::test::add_test_count(field)) {
         std::array<u64, 4u> invalid = command_fields;
         invalid[field] = field == 0u ? 2u : (field == 1u ? 0u : (field == 2u ? 8u : 1u));
         if (!rejects_without_mutating(encode_wildcard_fields(invalid),
@@ -13316,7 +13469,7 @@ static bool wildcard_decoder_atomic_failure_self_check(std::string& error) {
                                            static_cast<u64>(WildcardAttemptMode::Canonical),
                                            static_cast<u64>(WildcardAttemptPhase::GuardHeld),
                                            1u};
-    for (std::size_t field = 0u; field != phase_fields.size(); ++field) {
+    for (std::size_t field = 0u; field < phase_fields.size(); rut::test::add_test_count(field)) {
         std::array<u64, 5u> invalid = phase_fields;
         invalid[field] =
             field == 0u ? 2u : (field == 1u ? 0u : (field == 2u ? 8u : (field == 3u ? 8u : 0u)));
@@ -13336,7 +13489,7 @@ static bool wildcard_decoder_atomic_failure_self_check(std::string& error) {
         static_cast<u64>(WildcardAttemptDecisionKind::AuthorizeCollisionExec),
         static_cast<u64>(WildcardAttemptPhase::CollisionPrepared),
         4u};
-    for (std::size_t field = 0u; field != decision_fields.size(); ++field) {
+    for (std::size_t field = 0u; field < decision_fields.size(); rut::test::add_test_count(field)) {
         std::array<u64, 6u> invalid = decision_fields;
         invalid[field] =
             field == 0u
@@ -13359,7 +13512,8 @@ static bool wildcard_decoder_atomic_failure_self_check(std::string& error) {
         static_cast<u64>(WildcardAttemptSettlementKind::AttemptSettled),
         static_cast<u64>(WildcardAttemptPhase::WildcardLive),
         13u};
-    for (std::size_t field = 0u; field != settlement_fields.size(); ++field) {
+    for (std::size_t field = 0u; field < settlement_fields.size();
+         rut::test::add_test_count(field)) {
         std::array<u64, 6u> invalid = settlement_fields;
         invalid[field] =
             field == 0u
@@ -13509,10 +13663,10 @@ static bool wildcard_attempt_codec_self_check(std::string& error) {
         error = "trailing wildcard command bytes were accepted or mutated decoder output";
         return false;
     }
-    for (unsigned mutation = 0u; mutation != 4u; ++mutation) {
+    for (unsigned mutation = 0u; mutation < 4u; rut::test::add_test_count(mutation)) {
         WildcardAttemptCommandV1 invalid = command;
         if (mutation == 0u)
-            invalid.version++;
+            rut::test::add_test_count(invalid.version);
         else if (mutation == 1u)
             invalid.transaction_id = 0u;
         else if (mutation == 2u)
@@ -13544,10 +13698,10 @@ static bool wildcard_attempt_codec_self_check(std::string& error) {
         error = "trailing wildcard phase bytes were accepted or mutated decoder output";
         return false;
     }
-    for (unsigned mutation = 0u; mutation != 5u; ++mutation) {
+    for (unsigned mutation = 0u; mutation < 5u; rut::test::add_test_count(mutation)) {
         WildcardAttemptPhaseV1 invalid = witness;
         if (mutation == 0u)
-            invalid.version++;
+            rut::test::add_test_count(invalid.version);
         else if (mutation == 1u)
             invalid.transaction_id = 0u;
         else if (mutation == 2u)
@@ -13555,7 +13709,7 @@ static bool wildcard_attempt_codec_self_check(std::string& error) {
         else if (mutation == 3u)
             invalid.phase = static_cast<WildcardAttemptPhase>(8u);
         else
-            invalid.sequence++;
+            rut::test::add_test_count(invalid.sequence);
         if (!rejects_without_mutating(encode_wildcard_phase(invalid),
                                       kWildcardPhaseDecodeSentinel,
                                       decode_wildcard_phase,
@@ -13584,10 +13738,10 @@ static bool wildcard_attempt_codec_self_check(std::string& error) {
         error = "trailing wildcard decision bytes were accepted or mutated decoder output";
         return false;
     }
-    for (unsigned mutation = 0u; mutation != 7u; ++mutation) {
+    for (unsigned mutation = 0u; mutation < 7u; rut::test::add_test_count(mutation)) {
         WildcardAttemptDecisionV1 invalid = decision;
         if (mutation == 0u)
-            invalid.version++;
+            rut::test::add_test_count(invalid.version);
         else if (mutation == 1u)
             invalid.transaction_id = 0u;
         else if (mutation == 2u)
@@ -13599,7 +13753,7 @@ static bool wildcard_attempt_codec_self_check(std::string& error) {
         else if (mutation == 5u)
             invalid.for_phase = WildcardAttemptPhase::GuardHeld;
         else
-            invalid.sequence++;
+            rut::test::add_test_count(invalid.sequence);
         if (!rejects_without_mutating(encode_wildcard_decision(invalid),
                                       kWildcardDecisionDecodeSentinel,
                                       decode_wildcard_decision,
@@ -13627,10 +13781,10 @@ static bool wildcard_attempt_codec_self_check(std::string& error) {
         error = "trailing wildcard settlement bytes were accepted or mutated decoder output";
         return false;
     }
-    for (unsigned mutation = 0u; mutation != 7u; ++mutation) {
+    for (unsigned mutation = 0u; mutation < 7u; rut::test::add_test_count(mutation)) {
         WildcardAttemptSettlementV1 invalid = canonical_settlement;
         if (mutation == 0u)
-            invalid.version++;
+            rut::test::add_test_count(invalid.version);
         else if (mutation == 1u)
             invalid.transaction_id = 0u;
         else if (mutation == 2u)
@@ -13642,7 +13796,7 @@ static bool wildcard_attempt_codec_self_check(std::string& error) {
         else if (mutation == 5u)
             invalid.terminal_phase = WildcardAttemptPhase::GuardReleased;
         else
-            invalid.sequence++;
+            rut::test::add_test_count(invalid.sequence);
         if (!rejects_without_mutating(encode_wildcard_settlement(invalid),
                                       kWildcardSettlementDecodeSentinel,
                                       decode_wildcard_settlement,
@@ -13860,19 +14014,19 @@ static bool wildcard_attempt_state_self_check(std::string& error) {
         error = "skipped/out-of-order wildcard phase did not fail closed";
         return false;
     }
-    for (unsigned mutation = 0u; mutation != 4u; ++mutation) {
+    for (unsigned mutation = 0u; mutation < 4u; rut::test::add_test_count(mutation)) {
         WildcardAttemptStateMachine bound;
         const WildcardAttemptMode mode = WildcardAttemptMode::Canonical;
         if (!bound.begin({kWildcardAttemptVersion, 0x377u, mode, 0u})) return false;
         WildcardAttemptPhaseV1 witness = wildcard_phase(mode, WildcardAttemptPhase::GuardHeld);
         if (mutation == 0u)
-            witness.version++;
+            rut::test::add_test_count(witness.version);
         else if (mutation == 1u)
-            witness.transaction_id++;
+            rut::test::add_test_count(witness.transaction_id);
         else if (mutation == 2u)
             witness.mode = WildcardAttemptMode::WrongListenerInode;
         else
-            witness.sequence++;
+            rut::test::add_test_count(witness.sequence);
         if (bound.observe(witness) || !bound.failed()) {
             error = "unbound wildcard version/transaction/mode/sequence was accepted";
             return false;
@@ -13991,7 +14145,7 @@ static bool guard_protocol_self_check(std::string& error) {
         return false;
     }
     mutation = held;
-    mutation.owner_pid++;
+    rut::test::add_test_count(mutation.owner_pid);
     if (!rejects(mutation)) {
         error = "guard owner mutation was accepted";
         return false;
@@ -14265,7 +14419,8 @@ static bool guard_protocol_self_check(std::string& error) {
         error = "canonical injected cleanup failure binding was rejected";
         return false;
     }
-    for (unsigned mutation_index = 0u; mutation_index != 5u; ++mutation_index) {
+    for (unsigned mutation_index = 0u; mutation_index < 5u;
+         rut::test::add_test_count(mutation_index)) {
         ExactFailureReport mutation = injected_failure;
         if (mutation_index == 0u)
             mutation.phase = ExactFailurePhase::ListenerLog;
@@ -14274,9 +14429,9 @@ static bool guard_protocol_self_check(std::string& error) {
         else if (mutation_index == 2u)
             mutation.count = 0u;
         else if (mutation_index == 3u)
-            mutation.child_pid++;
+            rut::test::add_test_count(mutation.child_pid);
         else
-            mutation.child_start++;
+            rut::test::add_test_count(mutation.child_start);
         if (exact_injected_cleanup_failure(mutation, injected_witness)) {
             error = "mutated injected cleanup failure binding was accepted";
             return false;
@@ -14401,24 +14556,25 @@ static bool guard_protocol_self_check(std::string& error) {
         error = "matching exact failure settlement was rejected";
         return false;
     }
-    ++settled.child_start;
+    rut::test::add_test_count(settled.child_start);
     if (exact_settlement_matches_failure(settled, settled_failure)) {
         error = "mismatched exact failure settlement PID-start was accepted";
         return false;
     }
-    --settled.child_start;
+    rut::test::subtract_test_count(settled.child_start);
     if (!exact_settlement_complete(settled, 114, 106u)) {
         error = "complete exact failure settlement was rejected";
         return false;
     }
-    for (unsigned mutation_index = 0u; mutation_index != 7u; ++mutation_index) {
+    for (unsigned mutation_index = 0u; mutation_index < 7u;
+         rut::test::add_test_count(mutation_index)) {
         ExactSettledRecord mutation = settled;
         switch (mutation_index) {
             case 0u:
-                mutation.target_pid++;
+                rut::test::add_test_count(mutation.target_pid);
                 break;
             case 1u:
-                mutation.guard_inode++;
+                rut::test::add_test_count(mutation.guard_inode);
                 break;
             case 2u:
                 mutation.adopted = 0u;
@@ -15213,14 +15369,15 @@ static bool run_session(const std::string& sudo_path,
                 error = "broker target-exit/release lifecycle failed";
                 break;
             }
-            const int target_status = static_cast<int>(exited.payload[0]) |
-                                      (static_cast<int>(exited.payload[1]) << 8) |
-                                      (static_cast<int>(exited.payload[2]) << 16) |
-                                      (static_cast<int>(exited.payload[3]) << 24);
+            int target_status = 0;
+            if (!decode_fixture_wait_status(exited.payload, target_status)) {
+                error = "broker sent an invalid target status";
+                break;
+            }
             const bool expected_status =
                 (strcmp(scenario, "term-ignore") == 0 ||
                  strcmp(scenario, "owned-wait-term-ignore") == 0)
-                    ? WIFSIGNALED(target_status) && WTERMSIG(target_status) == SIGKILL
+                    ? fixture_signaled(target_status) && WTERMSIG(target_status) == SIGKILL
                     : WIFEXITED(target_status) && WEXITSTATUS(target_status) == 0;
             if (!expected_status) {
                 error = "broker reported an unexpected exact target status";

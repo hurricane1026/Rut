@@ -1,5 +1,6 @@
 #include "fixture_collision_release_evidence_transport.h"
 
+#include "fixture_wire.h"
 #include <array>
 #include <cerrno>
 #include <climits>
@@ -64,13 +65,13 @@ bool fail(Diagnostic& diagnostic,
 }
 
 int poll_timeout(Clock::time_point deadline, Clock::time_point now) {
-    const auto remaining = deadline - now;
+    Clock::duration::rep ticks = 0;
+    if (sub_overflow(deadline.time_since_epoch().count(), now.time_since_epoch().count(), &ticks))
+        return deadline > now ? INT_MAX : 1;
+    const auto remaining = Clock::duration{ticks};
     if (remaining > std::chrono::milliseconds(INT_MAX)) return INT_MAX;
-    const auto whole_milliseconds =
-        std::chrono::duration_cast<std::chrono::milliseconds>(remaining);
-    auto milliseconds = whole_milliseconds.count();
-    if (remaining > whole_milliseconds) ++milliseconds;
-    return milliseconds <= 0 ? 1 : static_cast<int>(milliseconds);
+    if (remaining <= Clock::duration::zero()) return 1;
+    return std::chrono::ceil<std::chrono::duration<int, std::milli>>(remaining).count();
 }
 
 bool wait_ready(int fd,
@@ -120,13 +121,17 @@ bool read_exact(int fd,
     std::size_t done = 0;
     while (done != size) {
         if (!wait_ready(fd, POLLIN, stage, deadline, total, hooks, diagnostic)) return false;
+        std::size_t remaining = 0;
+        if (sub_overflow(size, done, &remaining))
+            return fail(diagnostic, DiagnosticCode::SyscallError, stage, EIO, total);
         errno = 0;
-        const ssize_t count = recv_hook(hooks)(fd, data + done, size - done, 0, hooks.context);
+        const ssize_t count = recv_hook(hooks)(fd, data + done, remaining, 0, hooks.context);
         if (count > 0) {
-            if (static_cast<std::size_t>(count) > size - done)
+            std::size_t advanced = 0;
+            if (add_overflow(done, count, &advanced) || advanced > size ||
+                !try_add_to(&total, count))
                 return fail(diagnostic, DiagnosticCode::SyscallError, stage, EIO, total);
-            done += static_cast<std::size_t>(count);
-            total += static_cast<std::size_t>(count);
+            done = advanced;
             continue;
         }
         if (count == 0) {
@@ -155,14 +160,18 @@ bool write_exact(int fd,
     std::size_t done = 0;
     while (done != size) {
         if (!wait_ready(fd, POLLOUT, stage, deadline, total, hooks, diagnostic)) return false;
+        std::size_t remaining = 0;
+        if (sub_overflow(size, done, &remaining))
+            return fail(diagnostic, DiagnosticCode::SyscallError, stage, EIO, total);
         errno = 0;
         const ssize_t count =
-            send_hook(hooks)(fd, data + done, size - done, MSG_NOSIGNAL, hooks.context);
+            send_hook(hooks)(fd, data + done, remaining, MSG_NOSIGNAL, hooks.context);
         if (count > 0) {
-            if (static_cast<std::size_t>(count) > size - done)
+            std::size_t advanced = 0;
+            if (add_overflow(done, count, &advanced) || advanced > size ||
+                !try_add_to(&total, count))
                 return fail(diagnostic, DiagnosticCode::SyscallError, stage, EIO, total);
-            done += static_cast<std::size_t>(count);
-            total += static_cast<std::size_t>(count);
+            done = advanced;
             continue;
         }
         if (count == 0) return fail(diagnostic, DiagnosticCode::SyscallError, stage, EPIPE, total);
@@ -174,33 +183,24 @@ bool write_exact(int fd,
     return true;
 }
 
-void put16(unsigned char* destination, worker::u16 value) {
-    destination[0] = static_cast<unsigned char>(value);
-    destination[1] = static_cast<unsigned char>(value >> 8u);
+template <typename Integer>
+void put(unsigned char* destination, Integer value) {
+    const Integer encoded = fixture_little_endian(value);
+    std::memcpy(destination, &encoded, sizeof(encoded));
 }
 
-void put32(unsigned char* destination, worker::u32 value) {
-    for (unsigned shift = 0u; shift != 32u; shift += 8u)
-        destination[shift / 8u] = static_cast<unsigned char>(value >> shift);
+template <typename Integer>
+Integer get(const unsigned char* source) {
+    Integer encoded{};
+    std::memcpy(&encoded, source, sizeof(encoded));
+    return fixture_little_endian(encoded);
 }
 
-worker::u16 get16(const unsigned char* source) {
-    return static_cast<worker::u16>(source[0]) |
-           static_cast<worker::u16>(static_cast<worker::u16>(source[1]) << 8u);
-}
-
-worker::u32 get32(const unsigned char* source) {
-    worker::u32 value = 0u;
-    for (unsigned shift = 0u; shift != 32u; shift += 8u)
-        value |= static_cast<worker::u32>(source[shift / 8u]) << shift;
-    return value;
-}
-
-void make_header(const worker::Frame& frame, Header& header) {
-    put32(header.data(), worker::kMagic);
-    put16(header.data() + 4u, worker::kVersion);
-    put16(header.data() + 6u, frame.type);
-    put32(header.data() + 8u, static_cast<worker::u32>(frame.payload.size()));
+void make_header(const worker::Frame& frame, worker::PayloadLength length, Header& header) {
+    put(header.data(), worker::kMagic);
+    put(header.data() + 4u, worker::kVersion);
+    put(header.data() + 6u, frame.type);
+    put(header.data() + 8u, length);
     std::memcpy(header.data() + 12u, frame.token.bytes.data(), worker::kTokenBytes);
 }
 
@@ -230,16 +230,16 @@ bool receive_frame(int fd,
                     diagnostic))
         return false;
 
-    if (get32(header.data()) != worker::kMagic)
+    if (get<FixtureWireWord>(header.data()) != worker::kMagic)
         return fail(diagnostic, DiagnosticCode::BadMagic, Stage::ReadHeader, 0, total);
-    if (get16(header.data() + 4u) != worker::kVersion)
+    if (get<worker::u16>(header.data() + 4u) != worker::kVersion)
         return fail(diagnostic, DiagnosticCode::BadVersion, Stage::ReadHeader, 0, total);
-    if (get16(header.data() + 6u) != kEvidenceFrameType)
+    if (get<worker::u16>(header.data() + 6u) != kEvidenceFrameType)
         return fail(diagnostic, DiagnosticCode::BadType, Stage::ReadHeader, 0, total);
     if (std::memcmp(header.data() + 12u, expected_token.bytes.data(), worker::kTokenBytes) != 0)
         return fail(diagnostic, DiagnosticCode::BadToken, Stage::ReadHeader, 0, total);
 
-    const worker::u32 length = get32(header.data() + 8u);
+    const worker::PayloadLength length = get<worker::PayloadLength>(header.data() + 8u);
     if (length < kEnvelopeBytes)
         return fail(diagnostic, DiagnosticCode::PayloadTooSmall, Stage::ReadHeader, 0, total);
     if (length > maximum_payload || length > worker::kMaxPayload)
@@ -284,8 +284,11 @@ bool send_frame(int fd,
     if (frame.payload.size() > maximum_payload || frame.payload.size() > worker::kMaxPayload)
         return fail(diagnostic, DiagnosticCode::PayloadTooLarge, Stage::None, 0, 0u);
 
+    worker::PayloadLength length = 0;
+    if (add_overflow(frame.payload.size(), 0u, &length))
+        return fail(diagnostic, DiagnosticCode::PayloadTooLarge, Stage::None, 0, 0u);
     Header header{};
-    make_header(frame, header);
+    make_header(frame, length, header);
     std::size_t total = 0u;
     if (!write_exact(fd,
                      header.data(),

@@ -32,15 +32,27 @@ func redisPipelineAdd(_ pipeline: RedisPipeline, _ request: Bytes) {
         (pipeline.count != 0 || pipeline.request.count == 0) else { nil }
     guard redisRequestValid(request) else { nil }
     guard let packet = concatBytes(pipeline.request, request, 8192) else { nil }
-    RedisPipeline(request: packet, count: pipeline.count + 1)
+    let count = pipeline.count + 1
+    guard !count.overflow else { nil }
+    RedisPipeline(request: packet, count: count.value)
+}
+func redisPipelineReplyIndex(_ reply: i32, _ root: bool) -> i32 {
+    let next = reply + resp2Select(root, 1, 0)
+    guard !next.overflow else { nil }
+    next.value
+}
+func redisPipelinePending(_ pending: i32, _ children: i32, _ root: bool) -> i32 {
+    let next = resp2Select(root, 1, pending) - 1 + children
+    guard !next.overflow else { nil }
+    next.value
 }
 // Each completed root starts a new reply index. Selected byte spans survive
 // later roots, so accessors validate the whole batch before returning a slice.
 func redisPipelineStep(_ bytes: Bytes, _ state: RedisPipelineState) -> (RedisPipelineState, RedisPipelineToken, bool) {
     guard let value = resp2Token(bytes, state.offset) else { nil }
     let root = state.pending == 0
-    let reply = state.reply + resp2Select(root, 1, 0)
-    let pending = resp2Select(root, 1, state.pending) - 1 + value.children
+    guard let reply = redisPipelineReplyIndex(state.reply, root) else { nil }
+    guard let pending = redisPipelinePending(state.pending, value.children, root) else { nil }
     let start = resp2Select(root && reply == state.index, state.offset, state.start)
     let end = resp2Select(pending == 0 && reply == state.index, value.next, state.end)
     guard reply < 8 && pending > -1 && !(pending > 64) &&

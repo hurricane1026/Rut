@@ -44,6 +44,7 @@ docker run --rm -v "$PWD":/repo alpine:3.20 sh -c '
   # 1) vendored Vectorscan:full(给 gen_db 编译用)+ runtime(给 derisk 节点用)
   cmake -B /tmp/vs -G Ninja /repo/third_party/vectorscan \
     -DCMAKE_BUILD_TYPE=Release -DFAT_RUNTIME=OFF \
+    -DVECTORSCAN_SAFECPP_DIR=/repo/libs/safecpp \
     -DCMAKE_C_FLAGS="$VS_FLAGS" -DCMAKE_CXX_FLAGS="$VS_FLAGS" \
     -DBUILD_STATIC_LIBS=ON -DBUILD_SHARED_LIBS=OFF \
     -DBUILD_UNIT=OFF -DBUILD_TOOLS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_BENCHMARKS=OFF
@@ -69,7 +70,7 @@ docker run --rm -v "$PWD":/repo alpine:3.20 sh -c '
   /tmp/gen_db /tmp/db.bin
 
   # node 二进制:只链 hs_runtime + OpenSSL;-static 真静态。
-  g++ -static -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections \
+  g++ -I /repo/libs/safecpp/include -static -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections \
     $VS_INC -I /tmp/openssl-install/include \
     derisk.c -o /tmp/derisk_musl "$VS_RT" /tmp/openssl-install/lib/libssl.a /tmp/openssl-install/lib/libcrypto.a -lpthread
 

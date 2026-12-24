@@ -32,6 +32,9 @@
 //   ./test_foo --shard-index=0 --shard-count=2
 //   ./test_foo --help                # show usage
 
+#include "safecpp/checked_arithmetic.h"
+#include "safecpp/modular_int.h"
+#include "safecpp/range_int.h"
 #include "test_output.h"
 
 #include <stdint.h>
@@ -41,15 +44,19 @@ namespace rut::test {
 // --- Output ---
 
 inline void out(const char* s) {
-    size_t len = 0;
-    while (s[len]) len++;
-    testing::write_stdout(s, len);
+    testing::write_stdout(s, __builtin_strlen(s));
+}
+
+[[noreturn]] inline void test_arithmetic_failure() {
+    out("test runner integer overflow\n");
+    ::_exit(1);
 }
 
 inline void out_int(int v) {
-    // Unsigned subtraction preserves the magnitude of the minimum signed int.
-    const unsigned bits = v;
-    unsigned magnitude = v < 0 ? 0u - bits : bits;
+    unsigned magnitude = 0;
+    const bool overflow =
+        v < 0 ? safecpp::sub_overflow(0, v, &magnitude) : safecpp::add_overflow(v, 0, &magnitude);
+    if (overflow) test_arithmetic_failure();
     constexpr char kDigits[] = "0123456789";
     char buffer[sizeof(int) * 3 + 1];
     char* const end = buffer + sizeof(buffer);
@@ -59,7 +66,9 @@ inline void out_int(int v) {
         magnitude /= 10;
     } while (magnitude != 0);
     if (v < 0) *--cursor = '-';
-    testing::write_stdout(cursor, end - cursor);
+    size_t length = 0;
+    if (safecpp::add_overflow(end - cursor, 0, &length)) test_arithmetic_failure();
+    testing::write_stdout(cursor, length);
 }
 
 inline bool str_starts_with(const char* s, const char* prefix) {
@@ -87,16 +96,15 @@ inline bool str_eq_safe(const char* a, const char* b) {
 }
 
 inline bool str_contains(const char* haystack, const char* needle) {
-    if (!needle[0]) return true;
-    for (int i = 0; haystack[i]; i++) {
-        bool match = true;
-        for (int j = 0; needle[j]; j++) {
-            if (haystack[i + j] == '\0' || haystack[i + j] != needle[j]) {
-                match = false;
-                break;
-            }
+    if (!*needle) return true;
+    for (; *haystack; ++haystack) {
+        const char* value = haystack;
+        const char* match = needle;
+        while (*match && *value == *match) {
+            ++value;
+            ++match;
         }
-        if (match) return true;
+        if (!*match) return true;
     }
     return false;
 }
@@ -122,18 +130,66 @@ inline TestCase* g_head = nullptr;
 inline TestCase** g_tail = &g_head;
 inline thread_local TestCase* g_current_test_case = nullptr;
 
+template <typename Integer, typename Value>
+[[nodiscard]] inline Integer checked_test_integer(Value value) {
+    Integer result{};
+    if (safecpp::add_overflow(value, 0, &result)) test_arithmetic_failure();
+    return result;
+}
+
+template <typename Integer = void, typename Left, typename Right>
+[[nodiscard]] constexpr auto checked_test_sum(Left a, Right b) {
+    if constexpr (__is_same(Integer, void)) {
+        return checked_test_sum<Left>(a, b);
+    } else {
+        Integer result{};
+        if (safecpp::add_overflow(a, b, &result)) test_arithmetic_failure();
+        return result;
+    }
+}
+
+template <typename Integer = void, typename Left, typename Right>
+[[nodiscard]] constexpr auto checked_test_product(Left a, Right b) {
+    if constexpr (__is_same(Integer, void)) {
+        return checked_test_product<Left>(a, b);
+    } else {
+        Integer result{};
+        if (safecpp::mul_overflow(a, b, &result)) test_arithmetic_failure();
+        return result;
+    }
+}
+
+template <typename Integer = void, typename Left, typename Right>
+[[nodiscard]] constexpr auto checked_test_difference(Left a, Right b) {
+    if constexpr (__is_same(Integer, void)) {
+        return checked_test_difference<Left>(a, b);
+    } else {
+        Integer result{};
+        if (safecpp::sub_overflow(a, b, &result)) test_arithmetic_failure();
+        return result;
+    }
+}
+
+template <typename Counter, typename Increment = int>
+constexpr void add_test_count(Counter& counter, Increment increment = 1) {
+    if (!safecpp::try_add_to(&counter, increment)) test_arithmetic_failure();
+}
+
+template <typename Counter, typename Decrement = int>
+constexpr void subtract_test_count(Counter& counter, Decrement decrement = 1) {
+    if (!safecpp::try_subtract_from(&counter, decrement)) test_arithmetic_failure();
+}
+
 inline void report_external_failure(const char* file, int line, const char* expr) {
     TestCase* tc = g_current_test_case;
     if (tc == nullptr) return;
-    tc->checks_failed++;
+    add_test_count(tc->checks_failed);
     tc->fail_file = file;
     tc->fail_line = line;
-    unsigned length = 0;
-    while (expr[length] != '\0' && length + 1 < sizeof(tc->external_failure)) {
-        tc->external_failure[length] = expr[length];
-        length++;
-    }
-    tc->external_failure[length] = '\0';
+    char* target = tc->external_failure;
+    const char* const last = target + sizeof(tc->external_failure) - 1;
+    for (const char* input = expr; target != last && *input;) *target++ = *input++;
+    *target = '\0';
     tc->fail_expr = tc->external_failure;
     out("    check: ");
     out(file);
@@ -152,30 +208,30 @@ inline void register_test(TestCase* tc) {
 
 // --- Check macros ---
 
-#define RUT_TEST_REPORT_FAILURE(kind, expr_str) \
-    do {                                        \
-        _tc->checks_failed++;                   \
-        _tc->fail_file = __FILE__;              \
-        _tc->fail_line = __LINE__;              \
-        _tc->fail_expr = expr_str;              \
-        ::rut::test::out("    ");               \
-        ::rut::test::out(kind);                 \
-        ::rut::test::out(": ");                 \
-        ::rut::test::out(__FILE__);             \
-        ::rut::test::out(":");                  \
-        ::rut::test::out_int(__LINE__);         \
-        ::rut::test::out(" -> ");               \
-        ::rut::test::out(expr_str);             \
-        ::rut::test::out("\n");                 \
+#define RUT_TEST_REPORT_FAILURE(kind, expr_str)          \
+    do {                                                 \
+        ::rut::test::add_test_count(_tc->checks_failed); \
+        _tc->fail_file = __FILE__;                       \
+        _tc->fail_line = __LINE__;                       \
+        _tc->fail_expr = expr_str;                       \
+        ::rut::test::out("    ");                        \
+        ::rut::test::out(kind);                          \
+        ::rut::test::out(": ");                          \
+        ::rut::test::out(__FILE__);                      \
+        ::rut::test::out(":");                           \
+        ::rut::test::out_int(__LINE__);                  \
+        ::rut::test::out(" -> ");                        \
+        ::rut::test::out(expr_str);                      \
+        ::rut::test::out("\n");                          \
     } while (0)
 
-#define CHECK(expr)                                  \
-    do {                                             \
-        if (expr) {                                  \
-            _tc->checks_passed++;                    \
-        } else {                                     \
-            RUT_TEST_REPORT_FAILURE("check", #expr); \
-        }                                            \
+#define CHECK(expr)                                          \
+    do {                                                     \
+        if (expr) {                                          \
+            ::rut::test::add_test_count(_tc->checks_passed); \
+        } else {                                             \
+            RUT_TEST_REPORT_FAILURE("check", #expr);         \
+        }                                                    \
     } while (0)
 
 #define CHECK_EQ(a, b) CHECK((a) == (b))
@@ -187,23 +243,23 @@ inline void register_test(TestCase* tc) {
 #define CHECK_TRUE(v) CHECK((v))
 #define CHECK_FALSE(v) CHECK(!(v))
 #define CHECK_STREQ(a, b) CHECK(::rut::test::str_eq_safe((a), (b)))
-#define CHECK_MSG(expr, msg)                       \
-    do {                                           \
-        if (expr) {                                \
-            _tc->checks_passed++;                  \
-        } else {                                   \
-            RUT_TEST_REPORT_FAILURE("check", msg); \
-        }                                          \
+#define CHECK_MSG(expr, msg)                                 \
+    do {                                                     \
+        if (expr) {                                          \
+            ::rut::test::add_test_count(_tc->checks_passed); \
+        } else {                                             \
+            RUT_TEST_REPORT_FAILURE("check", msg);           \
+        }                                                    \
     } while (0)
 
-#define REQUIRE(expr)                                  \
-    do {                                               \
-        if (expr) {                                    \
-            _tc->checks_passed++;                      \
-        } else {                                       \
-            RUT_TEST_REPORT_FAILURE("require", #expr); \
-            return;                                    \
-        }                                              \
+#define REQUIRE(expr)                                        \
+    do {                                                     \
+        if (expr) {                                          \
+            ::rut::test::add_test_count(_tc->checks_passed); \
+        } else {                                             \
+            RUT_TEST_REPORT_FAILURE("require", #expr);       \
+            return;                                          \
+        }                                                    \
     } while (0)
 
 #define REQUIRE_EQ(a, b) REQUIRE((a) == (b))
@@ -215,14 +271,14 @@ inline void register_test(TestCase* tc) {
 #define REQUIRE_TRUE(v) REQUIRE((v))
 #define REQUIRE_FALSE(v) REQUIRE(!(v))
 #define REQUIRE_STREQ(a, b) REQUIRE(::rut::test::str_eq_safe((a), (b)))
-#define REQUIRE_MSG(expr, msg)                       \
-    do {                                             \
-        if (expr) {                                  \
-            _tc->checks_passed++;                    \
-        } else {                                     \
-            RUT_TEST_REPORT_FAILURE("require", msg); \
-            return;                                  \
-        }                                            \
+#define REQUIRE_MSG(expr, msg)                               \
+    do {                                                     \
+        if (expr) {                                          \
+            ::rut::test::add_test_count(_tc->checks_passed); \
+        } else {                                             \
+            RUT_TEST_REPORT_FAILURE("require", msg);         \
+            return;                                          \
+        }                                                    \
     } while (0)
 
 #define EXPECT(expr) CHECK(expr)
@@ -324,29 +380,23 @@ struct Filter {
         }
     }
 
-    void set_filter(int idx, const char* suite, int suite_len, const char* name, int name_len) {
+    void set_filter(
+        int idx, const char* suite, size_t suite_len, const char* name, size_t name_len) {
         if (idx < 0 || idx >= kMaxFilters) return;
+        suite_filter[idx] = store_token(suite_storage[idx], suite, suite_len);
+        name_filter[idx] = store_token(name_storage[idx], name, name_len);
+    }
 
-        suite_filter[idx] = nullptr;
-        name_filter[idx] = nullptr;
-
-        if (suite) {
-            int copy_len = suite_len < (kMaxTokenLen - 1) ? suite_len : (kMaxTokenLen - 1);
-            for (int i = 0; i < copy_len; i++) suite_storage[idx][i] = suite[i];
-            suite_storage[idx][copy_len] = '\0';
-            suite_filter[idx] = suite_storage[idx];
-        } else {
-            suite_storage[idx][0] = '\0';
+    static const char* store_token(char (&dest)[kMaxTokenLen], const char* token, size_t length) {
+        if (!token) {
+            dest[0] = '\0';
+            return nullptr;
         }
-
-        if (name) {
-            int copy_len = name_len < (kMaxTokenLen - 1) ? name_len : (kMaxTokenLen - 1);
-            for (int i = 0; i < copy_len; i++) name_storage[idx][i] = name[i];
-            name_storage[idx][copy_len] = '\0';
-            name_filter[idx] = name_storage[idx];
-        } else {
-            name_storage[idx][0] = '\0';
-        }
+        constexpr size_t kMaxCopy = kMaxTokenLen - 1;
+        const size_t copy_len = length < kMaxCopy ? length : kMaxCopy;
+        if (copy_len != 0) __builtin_memcpy(dest, token, copy_len);
+        dest[copy_len] = '\0';
+        return dest;
     }
 
     void copy_from(const Filter& other) {
@@ -364,61 +414,46 @@ struct Filter {
     bool token_match(const char* value, const char* token) const {
         if (!value || !token) return false;
 
-        int first_star = -1;
-        int last_star = -1;
-        int star_count = 0;
-        int len = 0;
-        for (int i = 0; token[i]; i++) {
-            if (token[i] == '*') {
-                if (first_star < 0) first_star = i;
-                last_star = i;
-                star_count++;
-            }
-            len++;
+        const char* end = token;
+        const char* first_star = nullptr;
+        const char* last_star = nullptr;
+        safecpp::range_int<0, 3> star_count;
+        for (; *end; ++end) {
+            if (*end != '*') continue;
+            if (!first_star) first_star = end;
+            last_star = end;
+            if (!star_count.try_set((star_count + safecpp::range_constant<1>()).value()))
+                return false;
         }
-        if (first_star < 0) return str_contains(value, token);
+        if (!first_star) return str_contains(value, token);
+        if (token + 1 == end) return true;
 
-        if (len == 1) return true;
-
-        const bool kPrefixStar = first_star == 0;
-        const bool kSuffixStar = last_star == len - 1;
-        const bool kWrappedStar = kPrefixStar && kSuffixStar;
+        const bool kPrefixStar = first_star == token;
+        const bool kSuffixStar = last_star + 1 == end;
         if (!kPrefixStar && !kSuffixStar) return false;
-        if (kWrappedStar) {
-            if (star_count != 2) return false;
-        } else if (star_count != 1) {
-            return false;
-        }
+        if (star_count != (kPrefixStar && kSuffixStar ? 2 : 1)) return false;
 
-        if (token[0] == '*' && token[len - 1] == '*') {
-            char core[128];
-            int n = 0;
-            for (int i = 1; i + 1 < len && n < 127; i++) core[n++] = token[i];
-            core[n] = '\0';
+        if (kPrefixStar && kSuffixStar) {
+            char core[kMaxTokenLen];
+            size_t interior = 0;
+            if (safecpp::add_overflow(last_star - (token + 1), 0, &interior))
+                test_arithmetic_failure();
+            store_token(core, token + 1, interior);
             return str_contains(value, core);
         }
 
-        if (token[0] == '*') {
-            int suffix_len = 0;
-            while (token[1 + suffix_len]) suffix_len++;
-            int vlen = 0;
-            while (value[vlen]) vlen++;
-            if (suffix_len > vlen) return false;
-            for (int i = 0; i < suffix_len; i++) {
-                if (token[1 + i] != value[vlen - suffix_len + i]) return false;
-            }
-            return true;
+        if (kPrefixStar) {
+            const char* suffix = token + 1;
+            const size_t suffix_len = __builtin_strlen(suffix);
+            size_t prefix_len = 0;
+            if (safecpp::sub_overflow(__builtin_strlen(value), suffix_len, &prefix_len))
+                return false;
+            return str_eq(suffix, value + prefix_len);
         }
 
-        if (token[len - 1] == '*') {
-            for (int i = 0; i < len - 1; i++) {
-                if (token[i] != value[i]) return false;
-                if (value[i] == '\0') return false;
-            }
-            return true;
-        }
-
-        return str_contains(value, token);
+        for (; token != last_star; ++token, ++value)
+            if (*token != *value) return false;
+        return true;
     }
 
     bool matches(const TestCase* tc) const {
@@ -439,58 +474,50 @@ struct Filter {
 
 inline Filter parse_filter(const char* arg) {
     Filter filter;
-    filter.clear();
-    if (!arg || !arg[0]) return filter;
+    if (!arg) return filter;
 
-    int token_count = 0;
-    int start = 0;
-    for (int i = 0;; i++) {
-        if (arg[i] == ',' || arg[i] == '\0') {
-            if (token_count >= Filter::kMaxFilters) break;
+    const char* start = arg;
+    const char* split = nullptr;
+    for (const char* cursor = arg; filter.filter_count < Filter::kMaxFilters; ++cursor) {
+        if (*cursor == '.' && !split) split = cursor;
+        if (*cursor != ',' && *cursor != '\0') continue;
 
-            const int len = i - start;
-            if (len > 0) {
-                int split = -1;
-                for (int k = 0; k < len; k++) {
-                    if (arg[start + k] == '.') {
-                        split = k;
-                        break;
-                    }
-                }
-
-                if (split >= 0) {
-                    filter.set_filter(
-                        token_count, arg + start, split, arg + start + split + 1, len - split - 1);
-                } else {
-                    filter.set_filter(token_count, nullptr, 0, arg + start, len);
-                }
-
-                filter.filter_count++;
-                token_count++;
+        if (cursor != start) {
+            size_t left_length = 0;
+            if (split) {
+                size_t right_length = 0;
+                if (safecpp::add_overflow(split - start, 0, &left_length) ||
+                    safecpp::add_overflow(cursor - (split + 1), 0, &right_length))
+                    test_arithmetic_failure();
+                filter.set_filter(filter.filter_count, start, left_length, split + 1, right_length);
+            } else {
+                if (safecpp::add_overflow(cursor - start, 0, &left_length))
+                    test_arithmetic_failure();
+                filter.set_filter(filter.filter_count, nullptr, 0, start, left_length);
             }
-
-            if (arg[i] == '\0') break;
-            start = i + 1;
+            add_test_count(filter.filter_count);
         }
+        if (*cursor == '\0') break;
+        start = cursor + 1;
+        split = nullptr;
     }
     return filter;
 }
 
 inline Filter merge_filter(const Filter& a, const Filter& b) {
     Filter merged;
-    merged.clear();
-
-    for (int src = 0; src < 2; src++) {
-        const Filter& cur = src == 0 ? a : b;
-        for (int i = 0; i < cur.filter_count && merged.filter_count < Filter::kMaxFilters; i++) {
-            const char* sf = cur.suite_filter[i];
-            const char* nf = cur.name_filter[i];
-            int slen = 0;
-            int nlen = 0;
-            while (sf && sf[slen]) slen++;
-            while (nf && nf[nlen]) nlen++;
-            merged.set_filter(merged.filter_count, sf, slen, nf, nlen);
-            merged.filter_count++;
+    const Filter* sources[] = {&a, &b};
+    for (const Filter* source : sources) {
+        for (int i = 0; i < source->filter_count && merged.filter_count < Filter::kMaxFilters;
+             i++) {
+            const char* sf = source->suite_filter[i];
+            const char* nf = source->name_filter[i];
+            merged.set_filter(merged.filter_count,
+                              sf,
+                              sf ? __builtin_strlen(sf) : 0,
+                              nf,
+                              nf ? __builtin_strlen(nf) : 0);
+            add_test_count(merged.filter_count);
         }
     }
     return merged;
@@ -501,16 +528,18 @@ inline Filter merge_filter(const Filter& a, const Filter& b) {
 // Hash the exact bytes of "suite.name" using 32-bit FNV-1a.  Each char is
 // treated as an unsigned byte and multiplication wraps modulo 2^32.
 
-inline uint32_t test_name_hash(const char* suite, const char* name) {
-    uint32_t hash = UINT32_C(2166136261);
+using ShardHash = uint32_t;  // RUT_32BIT: PROTOCOL FNV-1a digests must match CI shard selection.
+inline ShardHash test_name_hash(const char* suite, const char* name) {
+    safecpp::ModularBits<ShardHash> hash{UINT32_C(2166136261)};
+    constexpr safecpp::ModularBits<ShardHash> kPrime{UINT32_C(16777619)};
     const char* parts[] = {suite, ".", name};
     for (const char* part : parts) {
-        for (int i = 0; part[i]; i++) {
-            hash ^= static_cast<unsigned char>(part[i]);
-            hash *= UINT32_C(16777619);
+        for (const char* cursor = part; *cursor; ++cursor) {
+            const unsigned char value = *cursor;
+            hash = (hash ^ safecpp::ModularBits<ShardHash>{value}) * kPrime;
         }
     }
-    return hash;
+    return hash.bits();
 }
 
 struct Shard {
@@ -522,18 +551,23 @@ struct Shard {
     bool enabled() const { return has_index && has_count; }
 
     bool matches(const TestCase* tc) const {
-        return !enabled() || test_name_hash(tc->suite, tc->name) % count == index;
+        if (!enabled()) return true;
+        decltype(count) partition = 0;
+        return safecpp::try_unsigned_remainder(
+                   test_name_hash(tc->suite, tc->name), count, &partition) &&
+               partition == index;
     }
 };
 
 inline bool parse_uint32(const char* value, uint32_t* result) {
-    if (!value || !value[0]) return false;
+    if (!value || !*value) return false;
     uint32_t parsed = 0;
-    for (int i = 0; value[i]; i++) {
-        if (value[i] < '0' || value[i] > '9') return false;
-        const uint32_t digit = static_cast<uint32_t>(value[i] - '0');
-        if (parsed > (UINT32_MAX - digit) / 10) return false;
-        parsed = parsed * 10 + digit;
+    for (const char* cursor = value; *cursor; ++cursor) {
+        if (*cursor < '0' || *cursor > '9') return false;
+        unsigned digit = 0;
+        if (safecpp::sub_overflow(*cursor, '0', &digit) ||
+            safecpp::mul_overflow(parsed, 10u, &parsed) || !safecpp::try_add_to(&parsed, digit))
+            return false;
     }
     *result = parsed;
     return true;
@@ -622,7 +656,7 @@ inline int run_all(int argc = 0, char** argv = nullptr) {
 
     for (TestCase* tc = g_head; tc; tc = tc->next) {
         if (!selected(tc, filter, shard)) {
-            total_skip++;
+            add_test_count(total_skip);
             continue;
         }
 
@@ -660,9 +694,9 @@ inline int run_all(int argc = 0, char** argv = nullptr) {
             tc->fn(tc);
             g_current_test_case = nullptr;
         }
-        total_checks += tc->checks_passed;
-        total_check_fail += tc->checks_failed;
-        total_checks += tc->checks_failed;
+        add_test_count(total_checks, tc->checks_passed);
+        add_test_count(total_check_fail, tc->checks_failed);
+        add_test_count(total_checks, tc->checks_failed);
 
         if (tc->skipped) {
             out("  SKIP: ");
@@ -673,12 +707,12 @@ inline int run_all(int argc = 0, char** argv = nullptr) {
                 out(")");
             }
             out("\n");
-            total_skip++;
+            add_test_count(total_skip);
         } else if (tc->checks_failed == 0) {
             out("  PASS: ");
             out(tc->name);
             out("\n");
-            total_pass++;
+            add_test_count(total_pass);
         } else {
             out("  FAIL: ");
             out(tc->name);
@@ -692,7 +726,7 @@ inline int run_all(int argc = 0, char** argv = nullptr) {
                 out(")");
             }
             out("\n");
-            total_fail++;
+            add_test_count(total_fail);
         }
     }
 

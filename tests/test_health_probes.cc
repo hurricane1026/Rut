@@ -1,9 +1,11 @@
 #include "receive_slice_fixture.h"
 #include "route_config_fixture.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/runtime/callbacks_impl.h"
 #include "rut/runtime/epoll_event_loop.h"
 #include "rut/runtime/iouring_event_loop.h"
 #include "test.h"
+#include "test_helpers.h"
 #include <new>
 
 #include <arpa/inet.h>
@@ -81,8 +83,8 @@ struct ProbeRig {
         u32 kept = 0;
         for (u32 i = 0; i < kCount; ++i) {
             if (events[i].type == IoEventType::UpstreamRecv && events[i].result > 0)
-                upstream_recv_bytes += static_cast<u32>(events[i].result);
-            if (events[i].type != IoEventType::Timeout) events[kept++] = events[i];
+                test::add_test_count(upstream_recv_bytes, events[i].result);
+            if (events[i].type != IoEventType::Timeout) append_mock_entry(events, kept) = events[i];
         }
         loop->dispatch_batch(events, kept);
         if constexpr (requires { loop->reclaim_pending(); }) loop->reclaim_pending();
@@ -99,7 +101,8 @@ struct ProbeRig {
     }
 
     Connection* probe() {
-        for (u32 i = 0; i < initialized_slots(); ++i) {
+        const auto slots = initialized_slots();
+        for (size_t i = 0; i < slots; test::add_test_count(i)) {
             auto& c = loop->conns[i];
             if (c.is_health_probe && c.upstream_fd >= 0) return &c;
         }
@@ -108,16 +111,19 @@ struct ProbeRig {
 
     bool receive_request(Socket& peer, char* request, u32 capacity) {
         u32 used = 0;
+        if (capacity == 0) return false;
+        const auto limit = capacity - 1;
+        request[0] = '\0';
         return until([&] {
             if (peer.fd < 0)
                 peer.fd = accept4(listener.fd, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
-            if (peer.fd >= 0 && used + 1 < capacity) {
-                const ssize_t kRead =
-                    recv(peer.fd, request + used, capacity - used - 1, MSG_DONTWAIT);
-                if (kRead > 0) used += static_cast<u32>(kRead);
+            size_t remaining = 0;
+            if (peer.fd >= 0 && !sub_overflow(limit, used, &remaining) && remaining != 0) {
+                const ssize_t n = recv(peer.fd, request + used, remaining, MSG_DONTWAIT);
+                if (n > 0) test::add_test_count(used, n);
                 request[used] = '\0';
             }
-            return strstr(request, "\r\n\r\n") != nullptr;
+            return find_test_http_header_end(request, used) != 0;
         });
     }
 
@@ -279,8 +285,11 @@ void unhealthy_statuses(rut::test::TestCase* _tc) {
     REQUIRE_EQ(send(split.fd, interim, sizeof(interim) - 1, MSG_NOSIGNAL),
                static_cast<ssize_t>(sizeof(interim) - 1));
     const u64 before_interim = rig.upstream_recv_bytes;
-    REQUIRE(
-        rig.until([&] { return rig.upstream_recv_bytes - before_interim >= sizeof(interim) - 1; }));
+    REQUIRE(rig.until([&] {
+        u64 elapsed = 0;
+        return !sub_overflow(rig.upstream_recv_bytes, before_interim, &elapsed) &&
+               elapsed >= sizeof(interim) - 1;
+    }));
     CHECK(probe_in_flight(0, 0));
     REQUIRE(rig.probe());
     CHECK_EQ(rig.probe()->upstream_recv_buf.len(), 0u);
@@ -363,11 +372,12 @@ void connect_timeout_wheel_ownership(rut::test::TestCase* _tc) {
     arm_connect_timeout(rig.loop, *c, target);
     CHECK_EQ(c->connect_timeout_episode, episode);
     u32 expired = 0;
-    for (u32 i = 0; i < 2; ++i) rig.loop->timer.advance([&](Connection*) { ++expired; });
+    for (size_t i = 0; i < 2; ++i)
+        rig.loop->timer.advance([&](Connection*) { test::add_test_count(expired); });
     CHECK_EQ(expired, 0u);
     rig.loop->timer.advance([&](Connection* value) {
         CHECK(value == c);
-        ++expired;
+        test::add_test_count(expired);
     });
     CHECK_EQ(expired, 1u);
     c->connect_timeout_episode = 0;
@@ -614,8 +624,10 @@ void connect_timeout_retries_pending_socket(rut::test::TestCase* _tc,
             }
             if (!handshake) handshake = SSL_accept(server) == 1;
             if (handshake && used < sizeof(wire)) {
-                const int n = SSL_read(server, wire + used, static_cast<int>(sizeof(wire) - used));
-                if (n > 0) used += static_cast<u32>(n);
+                int remaining = 0;
+                if (sub_overflow(sizeof(wire), used, &remaining)) test::test_arithmetic_failure();
+                const int n = SSL_read(server, wire + used, remaining);
+                if (n > 0) test::add_test_count(used, n);
             }
             return used >= sizeof(request) - 1;
         }));
@@ -650,9 +662,10 @@ void connect_timeout_retries_pending_socket(rut::test::TestCase* _tc,
     const bool received = rig.until([&] {
         if (origin.fd < 0)
             origin.fd = accept4(alternate.fd, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
-        if (origin.fd >= 0) {
-            const auto n = recv(origin.fd, wire + used, sizeof(wire) - used, 0);
-            if (n > 0) used += static_cast<u32>(n);
+        size_t remaining = 0;
+        if (origin.fd >= 0 && !sub_overflow(sizeof(wire), used, &remaining) && remaining != 0) {
+            const auto n = recv(origin.fd, wire + used, remaining, 0);
+            if (n > 0) test::add_test_count(used, n);
         }
         return used >= sizeof(request) - 1;
     });
@@ -1075,7 +1088,9 @@ TEST(health_probe, iouring_submit_failure_and_queue_budget) {
     CHECK_EQ(rig.loop->free_conn_slots(), kFreeSlots);
     auto& backend = rig.loop->backend;
     const u32 kTail = *backend.sq_tail;
-    *backend.sq_tail = *backend.sq_head + backend.sq_ring_entries - 8;
+    decltype(backend.sq_ring_entries) filled = 0;
+    REQUIRE(!sub_overflow(backend.sq_ring_entries, 8u, &filled));
+    *backend.sq_tail = wrap_seq<RingSeqTag>(*backend.sq_head).next(filled).raw();
     const u32 kBudget = rig.loop->health_probe_issue_budget();
     *backend.sq_tail = kTail;
     CHECK_EQ(kBudget, 0u);
@@ -1096,7 +1111,7 @@ TEST(health_probe, iouring_cancel_retries_after_sq_pressure) {
     auto& backend = rig.loop->backend;
     REQUIRE(backend.pending == 0);
     const u32 kOriginalTail = *backend.sq_tail;
-    *backend.sq_tail = *backend.sq_head + backend.sq_ring_entries;
+    *backend.sq_tail = wrap_seq<RingSeqTag>(*backend.sq_head).next(backend.sq_ring_entries).raw();
     backend.disable_full_sq_flush = true;
     rig.loop->free_health_probe(*probe);
     backend.disable_full_sq_flush = false;
@@ -1437,8 +1452,10 @@ void tls_reload_during_handshake(rut::test::TestCase* _tc) {
     tls.enabled = true;
     static constexpr char kCa[] = RUT_TLS_FIXTURES "/localhost_cert.pem";
     static constexpr char kName[] = "localhost";
-    for (u32 i = 0; i < sizeof(kCa); ++i) tls.ca[i] = kCa[i];
-    for (u32 i = 0; i < sizeof(kName); ++i) tls.server_name[i] = kName[i];
+    static_assert(sizeof(kCa) <= sizeof(tls.ca));
+    __builtin_memcpy(tls.ca, kCa, sizeof(kCa));
+    static_assert(sizeof(kName) <= sizeof(tls.server_name));
+    __builtin_memcpy(tls.server_name, kName, sizeof(kName));
     REQUIRE(start_health_probe(rig.loop, 0, 0));
     Socket peer;
     REQUIRE(rig.until([&] {
@@ -1484,8 +1501,10 @@ void tls_probe_slot_reserve(rut::test::TestCase* _tc) {
     tls.enabled = true;
     static constexpr char kCa[] = RUT_TLS_FIXTURES "/localhost_cert.pem";
     static constexpr char kName[] = "localhost";
-    for (u32 i = 0; i < sizeof(kCa); ++i) tls.ca[i] = kCa[i];
-    for (u32 i = 0; i < sizeof(kName); ++i) tls.server_name[i] = kName[i];
+    static_assert(sizeof(kCa) <= sizeof(tls.ca));
+    __builtin_memcpy(tls.ca, kCa, sizeof(kCa));
+    static_assert(sizeof(kName) <= sizeof(tls.server_name));
+    __builtin_memcpy(tls.server_name, kName, sizeof(kName));
     Connection* held[63]{};
     for (Connection*& c : held) {
         c = rig.loop->alloc_conn();
@@ -1643,7 +1662,7 @@ void unhealthy_cadence(rut::test::TestCase* _tc) {
     healthy->passive_down = true;
     CHECK(probe_backend_latched_down(0, 0));
     healthy->passive_down = false;
-    const u64 old = monotonic_ns() - 2'000'000'000ull;
+    const u64 old = test_monotonic_ns_ago(2'000'000'000ull);
     rig.loop->health_probe_last_issue_ns[0][0] = old;
     rig.loop->health_probe_last_issue_ns[0][1] = old;
     // Even a latched-down target's first issue uses the ordinary interval.
@@ -1690,7 +1709,7 @@ void recovery_only_cadence(rut::test::TestCase* _tc) {
     REQUIRE(rig.receive_request(failed, request, sizeof(request)));
     REQUIRE(rig.respond(failed, "HTTP/1.1 500 Failed\r\nContent-Length: 0\r\n\r\n"));
     CHECK(health->passive_down);
-    rig.loop->health_probe_last_issue_ns[0][0] = monotonic_ns() - 2'000'000'000ull;
+    rig.loop->health_probe_last_issue_ns[0][0] = test_monotonic_ns_ago(2'000'000'000ull);
     rig.loop->sweep_health_probes();
     REQUIRE(probe_in_flight(0, 0));
     Socket first;
@@ -1700,7 +1719,7 @@ void recovery_only_cadence(rut::test::TestCase* _tc) {
     CHECK(health->passive_down);
     rig.loop->sweep_health_probes();
     CHECK_FALSE(probe_in_flight(0, 0));
-    rig.loop->health_probe_last_issue_ns[0][0] = monotonic_ns() - 2'000'000'000ull;
+    rig.loop->health_probe_last_issue_ns[0][0] = test_monotonic_ns_ago(2'000'000'000ull);
     rig.loop->sweep_health_probes();
     REQUIRE(probe_in_flight(0, 0));
     Socket second;
@@ -1846,11 +1865,12 @@ void write_idle_stalled_body(rut::test::TestCase* _tc,
     char response[256]{};
     u32 used = 0;
     REQUIRE(rig.until([&] {
-        const ssize_t n =
-            recv(client.fd, response + used, sizeof(response) - used - 1, MSG_DONTWAIT);
-        if (n > 0) used += static_cast<u32>(n);
-        response[used] = '\0';
-        return strstr(response, "504 Gateway Timeout") != nullptr;
+        size_t remaining = 0;
+        if (!sub_overflow(sizeof(response), used, &remaining) && remaining != 0) {
+            const ssize_t n = recv(client.fd, response + used, remaining, MSG_DONTWAIT);
+            if (n > 0) test::add_test_count(used, n);
+        }
+        return buf_contains(response, used, "504 Gateway Timeout", 19);
     }));
 }
 
@@ -1992,7 +2012,8 @@ TEST(health_probe, epoll_unhealthy_cadence_rotates_under_small_budget) {
         rig.loop->health_probe_last_issue_ns[0][b] = 0;
     }
     for (u32 expected = 0; expected < up.addr_count; ++expected) {
-        rig.loop->backend.pending_count = rig.loop->backend.kPendingCap - 17;
+        REQUIRE(
+            !sub_overflow(rig.loop->backend.kPendingCap, 17u, &rig.loop->backend.pending_count));
         rig.loop->sweep_health_probes();
         CHECK(probe_in_flight(0, expected));
         Connection* c = rig.probe();
@@ -2115,7 +2136,8 @@ TEST(health_probe, epoll_unhealthy_cadence_rotates_upstreams_under_small_budget)
         rig.loop->health_probe_last_issue_ns[u][0] = 0;
     }
     for (u32 expected = 0; expected < 2; ++expected) {
-        rig.loop->backend.pending_count = rig.loop->backend.kPendingCap - 17;
+        REQUIRE(
+            !sub_overflow(rig.loop->backend.kPendingCap, 17u, &rig.loop->backend.pending_count));
         rig.loop->sweep_health_probes();
         CHECK(probe_in_flight(static_cast<u16>(expected), 0));
         Connection* c = rig.probe();
@@ -2275,9 +2297,12 @@ TEST(backend_ranges, rotation_wraps_after_pool_resize) {
     CHECK_FALSE(rotation.start(9, 0));
     for (i64 size = 1; size <= 8; ++size) {
         REQUIRE(rotation.start(size, UINT16_MAX));
-        for (i64 step = 0; step < 16; ++step) {
+        range_int<1, 9> divisor;
+        REQUIRE(divisor.try_set(size));
+        for (auto step : checked_index_range<16>::constant<16>()) {
             const auto slot = rotation.take();
-            CHECK_EQ(slot.value(), (65535 + step) % size);
+            const auto position = range_constant<65535>() + step;
+            CHECK_EQ(slot.value(), bounded_remainder(position.to_u64(), divisor).value());
             CHECK_EQ(detail::backend_bit(slot), 1u << slot.value());
         }
     }

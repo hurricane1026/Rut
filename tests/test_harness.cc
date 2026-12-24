@@ -233,15 +233,15 @@ struct TempSource {
         const int fd = ::mkstemp(path);
         if (fd < 0) return false;
         u32 len = 0;
-        while (source[len]) len++;
+        while (source[len]) test::add_test_count(len);
         u32 pos = 0;
         while (pos < len) {
-            const ssize_t n = ::write(fd, source + pos, len - pos);
+            const ssize_t n = ::write(fd, source + pos, test::checked_test_difference(len, pos));
             if (n <= 0) {
                 ::close(fd);
                 return false;
             }
-            pos += static_cast<u32>(n);
+            test::add_test_count(pos, n);
         }
         return ::close(fd) == 0;
     }
@@ -1294,7 +1294,7 @@ TEST(harness_scenario, handler_clock_and_timer_deadline_start_at_scenario_time) 
     CHECK_EQ(limit_result.harness.reached_limit, harness::LimitKind::VirtualDuration);
     CHECK_EQ(limit_result.harness.virtual_time_us, u64{INT64_MAX});
 
-    ++scenario.now_us;
+    test::add_test_count(scenario.now_us);
     const auto invalid_clock = harness::drive_scenario(scenario, spec);
     CHECK_EQ(invalid_clock.harness.outcome, harness::Outcome::Invalid);
     CHECK_EQ(target.destroy(), harness::CleanupOutcome::Clean);
@@ -1456,11 +1456,11 @@ TEST(harness_scenario, run_cache_isolation_preserves_process_state) {
     const auto process_first = harness::drive_scenario(scenario, spec);
     scenario.state_isolation = harness::StateIsolation::Run;
     scenario.state = nullptr;
-    scenario.peer_addr++;
+    test::add_test_count(scenario.peer_addr);
     const auto unrelated_run = harness::drive_scenario(scenario, spec);
     scenario.state_isolation = harness::StateIsolation::Process;
     scenario.state = &process_state;
-    scenario.peer_addr--;
+    test::subtract_test_count(scenario.peer_addr);
     const auto process_second = harness::drive_scenario(scenario, spec);
 
     REQUIRE(process_first.has_terminal);

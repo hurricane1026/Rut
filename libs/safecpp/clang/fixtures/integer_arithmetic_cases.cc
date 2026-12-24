@@ -1556,3 +1556,30 @@ u64 signed_ordinal_pack(SignedOrdinal ordinal) {
     return static_cast<u64>(ordinal)
            << 56;  // expected-warning {{integer arithmetic needs a range proof}}
 }
+
+u32 checked_fixture_scale(u32 bytes) {
+    if (bytes > 0xffffffffu / 4) return 0;
+    return bytes * 4;
+}
+
+int checked_fixture_bipolar_product(int a, int b) {
+    if (a < -500 || a > 500 || b < -2000 || b > 2000) return 0;
+    return a * b;
+}
+
+int checked_fixture_wider_product(int a, int b) {
+    if (a < -50'000 || a > 50'000 || b < -50'000 || b > 50'000) return 0;
+    return a * b;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+
+u32 checked_fixture_one_sided_product(u32 bounded, u32 unknown) {
+    if (bounded > 100) return 0;
+    return bounded * unknown;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+
+void replace_fixture_scale(u32&);
+u32 checked_fixture_aliased_product(u32 bytes) {
+    if (bytes > 0xffffffffu / 4) return 0;
+    replace_fixture_scale(bytes);
+    return bytes * 4;  // expected-warning {{integer arithmetic needs a range proof}}
+}

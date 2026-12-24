@@ -44,7 +44,7 @@ def exercise(args, peer, http2):
         shutil.copytree(args.source.parent / "middleware", root / "middleware")
         source = root / "browser-session-write.rut"
         shutil.copyfile(args.source, source)
-        with registry_gateway(args, source, env, "server-tls") as port:
+        with registry_gateway(args, source, env, "server-tls", startup_timeout=60) as port:
             def check(headers, expected):
                 if http2:
                     status, body = h2_request(port, "/private/write", headers, method="POST",

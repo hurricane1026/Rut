@@ -2414,7 +2414,8 @@ private:
                         deferred_accepts[deferred_accept_count] = fd;
                         deferred_accept_addrs[deferred_accept_count] = peer_addr;
                         deferred_accept_ports[deferred_accept_count] = peer_port;
-                        deferred_accept_count++;
+                        if (!try_add_to(&deferred_accept_count, 1u))
+                            RUT_TRAP("deferred accept count exceeds its storage");
                     } else {
                         ::close(fd);
                     }

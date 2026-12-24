@@ -56,7 +56,9 @@ func memcacheInfoStepLine(_ bytes: Bytes, _ state: MemcacheInfoState, _ line: By
                 memcacheInfoTuple(next, 0, 1, true, true)
             } else {
                 guard state.count < 128 && memcacheInfoStatValid(line) else { nil }
-                memcacheInfoTuple(next, state.count + 1, 0, false,
+                let count = state.count + 1
+                guard !count.overflow else { nil }
+                memcacheInfoTuple(next, count.value, 0, false,
                     next == bytes.count || state.count == 63 || state.count == 127)
             }
         }
@@ -66,7 +68,9 @@ func memcacheInfoStepLine(_ bytes: Bytes, _ state: MemcacheInfoState, _ line: By
 func memcacheInfoStep(_ bytes: Bytes, _ state: MemcacheInfoState) -> (MemcacheInfoState, MemcacheInfoState, bool) {
     guard let end = bytes.find(b"\r\n", state.offset) else { (state, state, true) }
     guard let line = bytes.slice(state.offset, end) else { nil }
-    memcacheInfoStepLine(bytes, state, line, end + 2)
+    let next = end + 2
+    guard !next.overflow else { nil }
+    memcacheInfoStepLine(bytes, state, line, next.value)
 }
 func memcacheInfoTerminate(_ bytes: Bytes, _ state: MemcacheInfoState) -> MemcacheInfoState {
     if state.status != 0 || state.count != 128 { state } else {
@@ -104,7 +108,9 @@ func memcacheLookupValue(_ line: Bytes, _ prefix: Bytes, _ old: Bytes) -> Bytes 
 func memcacheLookupAdvance(_ bytes: Bytes, _ state: MemcacheLookup) -> MemcacheLookup {
     guard let end = bytes.find(b"\r\n", state.offset) else { nil }
     guard let line = bytes.slice(state.offset, end) else { nil }
-    MemcacheLookup(offset: end + 2, prefix: state.prefix,
+    let next = end + 2
+    guard !next.overflow else { nil }
+    MemcacheLookup(offset: next.value, prefix: state.prefix,
         found: state.found || line.slice(0, state.prefix.count) == state.prefix,
         value: memcacheLookupValue(line, state.prefix, state.value))
 }

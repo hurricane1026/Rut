@@ -1,4 +1,5 @@
 #include "../testing/posix.h"
+#include "../testing/test_buffer.h"
 #include "fixture_collision_release_evidence_transport.h"
 #include <algorithm>
 #include <array>
@@ -15,6 +16,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+namespace arithmetic = rut::test;
 namespace transport = rut::test::fixture_collision_release_evidence_transport;
 namespace evidence = rut::test::fixture_collision_release_evidence_protocol;
 namespace worker = rut::test::fixture_worker_protocol;
@@ -31,8 +33,10 @@ bool check(bool condition, const char* message) {
 
 worker::Token token(unsigned char seed = 0x20u) {
     worker::Token value{};
-    for (std::size_t index = 0u; index != value.bytes.size(); ++index)
-        value.bytes[index] = static_cast<unsigned char>(seed + index);
+    for (auto& byte : value.bytes) {
+        byte = seed;
+        arithmetic::add_test_count(seed);
+    }
     return value;
 }
 
@@ -42,8 +46,11 @@ worker::Frame frame(const worker::Token& frame_token,
     value.type = transport::kEvidenceFrameType;
     value.token = frame_token;
     value.payload.resize(payload_size);
-    for (std::size_t index = 0u; index != value.payload.size(); ++index)
-        value.payload[index] = static_cast<unsigned char>(index * 3u + 1u);
+    size_t index = 0;
+    for (auto& byte : value.payload) {
+        byte = arithmetic::test_pattern_byte(index, 3u, 1u);
+        arithmetic::add_test_count(index);
+    }
     return value;
 }
 
@@ -55,9 +62,12 @@ bool same_frame(const worker::Frame& left, const worker::Frame& right) {
 bool write_all(int fd, const unsigned char* data, std::size_t size) {
     std::size_t offset = 0u;
     while (offset != size) {
-        const ssize_t count = ::send(fd, data + offset, size - offset, MSG_NOSIGNAL);
+        const ssize_t count = ::send(fd,
+                                     data + offset,
+                                     arithmetic::checked_test_difference<std::size_t>(size, offset),
+                                     MSG_NOSIGNAL);
         if (count > 0) {
-            offset += static_cast<std::size_t>(count);
+            if (!safecpp::try_add_to(&offset, count) || offset > size) return false;
         } else if (count < 0 && errno == EINTR) {
             continue;
         } else {
@@ -67,19 +77,11 @@ bool write_all(int fd, const unsigned char* data, std::size_t size) {
     return true;
 }
 
-void put16(Bytes& bytes, worker::u16 value) {
-    bytes.push_back(static_cast<unsigned char>(value));
-    bytes.push_back(static_cast<unsigned char>(value >> 8u));
-}
-
-void put32(Bytes& bytes, worker::u32 value) {
-    for (unsigned shift = 0u; shift != 32u; shift += 8u)
-        bytes.push_back(static_cast<unsigned char>(value >> shift));
-}
-
-void put64(Bytes& bytes, worker::u64 value) {
-    for (unsigned shift = 0u; shift != 64u; shift += 8u)
-        bytes.push_back(static_cast<unsigned char>(value >> shift));
+template <typename Integer>
+void put(Bytes& bytes, Integer value) {
+    unsigned char octets[sizeof(value)];
+    arithmetic::write_test_little_endian(value, octets);
+    bytes.insert(bytes.end(), octets, octets + sizeof(octets));
 }
 
 Bytes wire_header(worker::u16 type,
@@ -89,10 +91,10 @@ Bytes wire_header(worker::u16 type,
                   worker::u16 version = worker::kVersion) {
     Bytes bytes;
     bytes.reserve(worker::kHeaderBytes);
-    put32(bytes, magic);
-    put16(bytes, version);
-    put16(bytes, type);
-    put32(bytes, payload_size);
+    put(bytes, magic);
+    put(bytes, version);
+    put(bytes, type);
+    put(bytes, payload_size);
     bytes.insert(bytes.end(), frame_token.bytes.begin(), frame_token.bytes.end());
     return bytes;
 }
@@ -141,13 +143,13 @@ struct HookState {
 
 int ready_poll(pollfd* descriptors, nfds_t count, int timeout, void* opaque) {
     auto& state = *static_cast<HookState*>(opaque);
-    ++state.poll_calls;
+    arithmetic::add_test_count(state.poll_calls);
     if (state.poll_calls == 1u)
         state.first_poll_timeout = timeout;
     else if (state.poll_calls == 2u)
         state.second_poll_timeout = timeout;
     if (state.poll_eintr != 0u) {
-        --state.poll_eintr;
+        arithmetic::subtract_test_count(state.poll_eintr);
         errno = EINTR;
         return -1;
     }
@@ -160,7 +162,7 @@ int ready_poll(pollfd* descriptors, nfds_t count, int timeout, void* opaque) {
         descriptors[0].revents = 0;
         return 0;
     }
-    for (nfds_t index = 0u; index != count; ++index)
+    for (nfds_t index = 0u; index < count; arithmetic::add_test_count(index))
         descriptors[index].revents = descriptors[index].events;
     if (state.poll_calls > state.poll_hup_after) descriptors[0].revents |= POLLHUP;
     if (state.poll_calls > state.poll_error_after) descriptors[0].revents |= POLLERR;
@@ -169,9 +171,9 @@ int ready_poll(pollfd* descriptors, nfds_t count, int timeout, void* opaque) {
 
 ssize_t fragmented_recv(int fd, void* data, std::size_t size, int flags, void* opaque) {
     auto& state = *static_cast<HookState*>(opaque);
-    ++state.recv_calls;
+    arithmetic::add_test_count(state.recv_calls);
     if (state.recv_eintr != 0u) {
-        --state.recv_eintr;
+        arithmetic::subtract_test_count(state.recv_eintr);
         errno = EINTR;
         return -1;
     }
@@ -190,9 +192,9 @@ ssize_t fragmented_recv(int fd, void* data, std::size_t size, int flags, void* o
 
 ssize_t fragmented_send(int fd, const void* data, std::size_t size, int flags, void* opaque) {
     auto& state = *static_cast<HookState*>(opaque);
-    ++state.send_calls;
+    arithmetic::add_test_count(state.send_calls);
     if (state.send_eintr != 0u) {
-        --state.send_eintr;
+        arithmetic::subtract_test_count(state.send_eintr);
         errno = EINTR;
         return -1;
     }
@@ -1150,7 +1152,7 @@ bool test_peer_close_and_decoder_rejection() {
             991u,
             55u,
             14u * sizeof(worker::u64)};
-        for (const worker::u64 field : fields) put64(payload, field);
+        for (const worker::u64 field : fields) put(payload, field);
         payload.resize(evidence::kEnvelopeBytes + 14u * sizeof(worker::u64), 0u);
         const worker::Frame malformed{transport::kEvidenceFrameType, expected, payload};
         transport::Diagnostic diagnostic;

@@ -110,7 +110,7 @@ struct Source {
             if (n < 0 && errno == EINTR) continue;
             if (n <= 0) return false;
             bytes += n;
-            len -= static_cast<u32>(n);
+            test::subtract_test_count(len, n);
         }
         return true;
     }
@@ -222,9 +222,11 @@ TEST(native_program, mtls_pin_and_request_property_execute_after_source_removal)
     REQUIRE(source_fd >= 0);
     u32 written = 0;
     while (written < source_len) {
-        const ssize_t amount = write(source_fd, source_bytes + written, source_len - written);
+        const ssize_t amount = write(source_fd,
+                                     source_bytes + written,
+                                     test::checked_test_difference<size_t>(source_len, written));
         REQUIRE_GT(amount, 0);
-        written += static_cast<u32>(amount);
+        test::add_test_count(written, amount);
     }
     static constexpr char kNegativeRoutes[] =
         "\nroute GET \"/wrong-pin\" {\n"
@@ -527,7 +529,7 @@ TEST(native_program, password_header_suspends_after_compiler_exit_and_source_rem
     conn.transition_to_exec_handler_wait();
     jit::HandlerCtx ctx{};
     const char request[] = "GET /login HTTP/1.1\r\nHost: test\r\nX-Password: password\r\n\r\n";
-    const u64 deadline = monotonic_us() + 10000000;
+    const u64 deadline = test::checked_test_sum<size_t>(monotonic_us(), 10000000);
     bool suspended = false;
     for (;;) {
         PasswordHandlerScope binding(&gateway, password_loop, conn);
@@ -543,7 +545,7 @@ TEST(native_program, password_header_suspends_after_compiler_exit_and_source_rem
         CHECK_EQ(result.next_state, 0u);
         REQUIRE(result.yield_payload_u32() > 0 && result.yield_payload_u32() <= 10);
         REQUIRE(monotonic_us() < deadline);
-        usleep(result.yield_payload_u32() * 1000);
+        usleep(test::checked_test_product(result.yield_payload_u32(), 1000));
     }
     CHECK(suspended);
     CHECK_EQ(conn.req_header_override_count, 1u);
@@ -773,7 +775,9 @@ TEST(native_program, jwt_lifetime_policy_survives_native_artifact_source_removal
     timespec now{};
     REQUIRE(clock_gettime(CLOCK_REALTIME, &now) == 0);
     REQUIRE(now.tv_sec > 1000);
-    const auto claims = ::rut::test::jwt_lifetime::claims(now.tv_sec - 30, now.tv_sec + 1800);
+    const auto claims =
+        ::rut::test::jwt_lifetime::claims(test::checked_test_difference<i64>(now.tv_sec, 30),
+                                          test::checked_test_sum<i64>(now.tv_sec, 1800));
     const auto token = ::rut::test::jwt_lifetime::make_token(claims);
     REQUIRE(!token.empty());
     SlicePool pool;
@@ -793,7 +797,9 @@ TEST(native_program, jwt_lifetime_policy_survives_native_artifact_source_removal
                                          &arena));
     };
     CHECK_EQ(invoke_token(token).status_code, 204u);
-    const auto old_claims = ::rut::test::jwt_lifetime::claims(now.tv_sec - 400, now.tv_sec + 1800);
+    const auto old_claims =
+        ::rut::test::jwt_lifetime::claims(test::checked_test_difference<i64>(now.tv_sec, 400),
+                                          test::checked_test_sum<i64>(now.tv_sec, 1800));
     const auto old_token = ::rut::test::jwt_lifetime::make_token(old_claims);
     REQUIRE(!old_token.empty());
     CHECK_EQ(invoke_token(old_token).status_code, 401u);
@@ -854,7 +860,7 @@ TEST(native_program, large_body_file_is_owned_by_server) {
     auto& b = owner.p->config.response_bodies[0];
     CHECK_EQ(b.len, 1048576u);
     CHECK_EQ(b.data[0], 'x');
-    CHECK_EQ(b.data[b.len - 1], 'x');
+    CHECK_EQ(b.data[test::checked_test_difference(b.len, 1)], 'x');
 #ifdef __linux__
     REQUIRE(b.file_ref);
     int fd = b.file_fd();
@@ -1055,7 +1061,7 @@ route GET "/root" { return websocket(backend) { message in
                        route.ws_forward_texts,
                        route.ws_forward_text_count) == WsInspectStatus::Ok);
     const Str expected{"<x\0\xe2\x82\xac>", 7};
-    REQUIRE_EQ(produced, expected.len.value() + 2);
+    REQUIRE_EQ(produced, test::checked_test_sum<i64>(expected.len.value(), 2));
     CHECK_EQ(output[0], 0x81u);
     CHECK_EQ(output[1], expected.len.value());
     CHECK(memcmp(output + 2, expected.ptr, expected.len.value()) == 0);
@@ -1084,7 +1090,7 @@ route GET "/root" { return websocket(backend) { message in
                        &used,
                        &produced) == WsInspectStatus::Ok);
     const Str root_expected{"(\xf0\x9f\x98\x80)", 6};
-    REQUIRE_EQ(produced, root_expected.len.value() + 2);
+    REQUIRE_EQ(produced, test::checked_test_sum<i64>(root_expected.len.value(), 2));
     CHECK(memcmp(output + 2, root_expected.ptr, root_expected.len.value()) == 0);
 }
 
@@ -1398,7 +1404,7 @@ route GET "/nested-string" { return websocket(backend) { message in
         i64 used = 0, produced = 0;
         REQUIRE(ws_inspect(inspector,
                            input,
-                           payload_len + 2,
+                           test::checked_test_sum(payload_len, 2),
                            output,
                            sizeof(output),
                            message,
@@ -1409,7 +1415,7 @@ route GET "/nested-string" { return websocket(backend) { message in
                            &produced,
                            route.ws_forward_texts,
                            route.ws_forward_text_count) == WsInspectStatus::Ok);
-        CHECK_EQ(used, payload_len + 2);
+        CHECK_EQ(used, test::checked_test_sum(payload_len, 2));
         CHECK_EQ(output[0], 0x81u);
         CHECK_EQ(output[1], strlen(expected));
         CHECK(memcmp(output + 2, expected, strlen(expected)) == 0);
@@ -1668,7 +1674,7 @@ route GET "/ws" { return websocket(backend) { message in
         WsInspector st;
         st.forward_text = route.ws_forward_text;
         st.max_message_size = route.ws_max_message_size;
-        const u8 input[] = {0x82, 1, static_cast<u8>('a' + i)};
+        const u8 input[] = {0x82, 1, test::checked_test_sum<u8>('a', i)};
         u8 out[32], msg[32];
         i64 used = 0, produced = 0;
         REQUIRE(ws_inspect(st,
@@ -1685,7 +1691,7 @@ route GET "/ws" { return websocket(backend) { message in
                            route.ws_forward_texts,
                            route.ws_forward_text_count) == WsInspectStatus::Ok);
         CHECK_EQ(used, sizeof(input));
-        REQUIRE_EQ(produced, 2u + expected[i].len.value());
+        REQUIRE_EQ(produced, test::checked_test_sum<i64>(2u, expected[i].len.value()));
         CHECK_EQ(out[0], i == 1 ? 0x81u : 0x82u);
         if (expected[i].len.value())
             CHECK(memcmp(out + 2, expected[i].ptr, expected[i].len.value()) == 0);
@@ -1718,7 +1724,7 @@ TEST(native_program, websocket_affix_rewrites_survive_source_removal) {
         WsInspector st;
         st.forward_text = route.ws_forward_text;
         st.max_message_size = route.ws_max_message_size;
-        const u8 input[] = {0x81, 1, static_cast<u8>('a' + i)};
+        const u8 input[] = {0x81, 1, test::checked_test_sum<u8>('a', i)};
         u8 out[128], msg[32];
         i64 used = 0, produced = 0;
         REQUIRE(ws_inspect(st,
@@ -1734,7 +1740,7 @@ TEST(native_program, websocket_affix_rewrites_survive_source_removal) {
                            &produced,
                            route.ws_forward_texts,
                            route.ws_forward_text_count) == WsInspectStatus::Ok);
-        REQUIRE_EQ(produced, 2u + expected[i].len.value());
+        REQUIRE_EQ(produced, test::checked_test_sum<i64>(2u, expected[i].len.value()));
         CHECK_EQ(out[0], 0x81u);
         CHECK(memcmp(out + 2, expected[i].ptr, expected[i].len.value()) == 0);
     }
@@ -1820,7 +1826,7 @@ TEST(native_program, websocket_close_reason_survives_source_removal) {
                        nullptr,
                        &used,
                        &produced) == WsInspectStatus::Close);
-    CHECK_EQ(produced, 4u + route.ws_close_reason.len.value());
+    CHECK_EQ(produced, test::checked_test_sum<i64>(4u, route.ws_close_reason.len.value()));
     CHECK(memcmp(out + 4, expected, sizeof(expected) - 1) == 0);
 }
 
@@ -1846,7 +1852,7 @@ TEST(native_program, websocket_guard_close_policies_survive_source_removal) {
         WsInspector st;
         st.close_code = route.ws_close_code;
         st.close_reason = route.ws_close_reason;
-        const u8 input[] = {0x81, 1, static_cast<u8>('a' + i)};
+        const u8 input[] = {0x81, 1, test::checked_test_sum<u8>('a', i)};
         u8 out[128], msg[32];
         i64 used = 0, produced = 0;
         REQUIRE(ws_inspect(st,
@@ -1866,7 +1872,7 @@ TEST(native_program, websocket_guard_close_policies_survive_source_removal) {
                            route.ws_close_policy_count) == WsInspectStatus::Close);
         CHECK_EQ(st.echo_close_code, codes[i]);
         CHECK(st.echo_close_reason().eq(reasons[i]));
-        CHECK_EQ(produced, 4u + reasons[i].len.value());
+        CHECK_EQ(produced, test::checked_test_sum<i64>(4u, reasons[i].len.value()));
         if (!reasons[i].empty())
             CHECK(memcmp(out + 4, reasons[i].ptr, reasons[i].len.value()) == 0);
     }
@@ -3250,7 +3256,7 @@ TEST(native_program, forward_load_balance_survives_relocation_without_live_gauge
         const auto result =
             jit::HandlerResult::unpack(cfg.routes[i].fn(&conn, &ctx, nullptr, 0, nullptr));
         CHECK_EQ(result.action, jit::HandlerAction::Forward);
-        CHECK_EQ(conn.forward_load_balance.site, i + 1);
+        CHECK_EQ(conn.forward_load_balance.site, test::checked_test_sum(i, 1));
         CHECK_EQ(conn.forward_load_balance.policy,
                  i == 0 ? LoadBalancePolicy::RoundRobin : LoadBalancePolicy::LeastRequests);
         CHECK_EQ(cfg.backend_selection[0].active[0][0], 0u);
@@ -3409,7 +3415,7 @@ TEST(native_program, websocket_guard_text_policies_survive_source_removal) {
         WsInspector st;
         st.forward_text = route.ws_forward_text;
         st.max_message_size = route.ws_max_message_size;
-        const u8 input[] = {0x82, 1, static_cast<u8>('a' + i)};
+        const u8 input[] = {0x82, 1, test::checked_test_sum<u8>('a', i)};
         u8 out[128], msg[32];
         i64 used = 0, produced = 0;
         REQUIRE(ws_inspect(st,
@@ -3426,7 +3432,7 @@ TEST(native_program, websocket_guard_text_policies_survive_source_removal) {
                            route.ws_forward_texts,
                            route.ws_forward_text_count) == WsInspectStatus::Ok);
         CHECK_EQ(used, sizeof(input));
-        REQUIRE_EQ(produced, 2u + texts[i].len.value());
+        REQUIRE_EQ(produced, test::checked_test_sum<i64>(2u, texts[i].len.value()));
         CHECK_EQ(out[0], 0x81u);
         if (texts[i].len.value()) CHECK(memcmp(out + 2, texts[i].ptr, texts[i].len.value()) == 0);
     }
@@ -4299,12 +4305,14 @@ TEST(native_program, string_find_returns_absolute_optional_offsets_without_arena
         REQUIRE(handler);
         auto connection = rut::make_mapped<ConnectionBase>();
         for (const auto& item : test::string_find::kCases) {
-            std::string request =
-                "POST / HTTP/1.1\r\nHost: local\r\nX-Width: " +
-                std::to_string(item.delimiter.len.value()) +
-                "\r\nX-Start: " + std::to_string(item.start) +
-                "\r\nX-Expected: " + std::to_string(item.expected) + "\r\nContent-Length: " +
-                std::to_string(item.delimiter.len.value() + item.input.len.value()) + "\r\n\r\n";
+            std::string request = "POST / HTTP/1.1\r\nHost: local\r\nX-Width: " +
+                                  std::to_string(item.delimiter.len.value()) +
+                                  "\r\nX-Start: " + std::to_string(item.start) +
+                                  "\r\nX-Expected: " + std::to_string(item.expected) +
+                                  "\r\nContent-Length: " +
+                                  std::to_string(test::checked_test_sum<i64>(
+                                      item.delimiter.len.value(), item.input.len.value())) +
+                                  "\r\n\r\n";
             request.append(item.delimiter.ptr, item.delimiter.len.value());
             const auto text_offset = request.size();
             request.append(item.input.ptr, item.input.len.value());
@@ -4403,7 +4411,8 @@ TEST(native_program, string_split_executes_owned_dynamic_fields_at_both_optimiza
             if (item.status == 204) {
                 const u64 minimum = sizeof(CollectedValues) + item.count * sizeof(Str);
                 CHECK(arena.space_used() >= minimum);
-                CHECK(arena.space_used() <= minimum + item.input.len.value() + 7u * item.count);
+                CHECK(arena.space_used() <= minimum + item.input.len.value() +
+                                                test::checked_test_product(7u, item.count));
             } else {
                 CHECK_EQ(arena.space_used(), 0u);
             }
@@ -4637,7 +4646,7 @@ TEST(native_program, raw_string_slots_reject_negative_before_copy) {
                 CHECK_EQ(slot.len.value(), before.len);
             }
             __builtin_memset(source + offset, 0, sizeof(RawStr));
-            ++count;
+            test::add_test_count(count);
             return true;
         }));
         CHECK_EQ(count, expected);

@@ -1,6 +1,6 @@
 #include "rut/runtime/hash.h"
 #include "rut/runtime/webhook.h"
-#include "test.h"
+#include "test_buffer.h"
 
 #include <openssl/crypto.h>
 #include <stdlib.h>
@@ -21,11 +21,11 @@ constexpr Str kSignature = lit_str("v1,hw6D+jquXiPwVQiZTwb2ek9FSrOofldv7tv4JVMsF
 bool tracking = false;
 u32 allocations = 0;
 void* counted_malloc(size_t n, const char*, int) {
-    if (tracking) ++allocations;
+    if (tracking) test::add_test_count(allocations);
     return malloc(n);
 }
 void* counted_realloc(void* p, size_t n, const char*, int) {
-    if (tracking) ++allocations;
+    if (tracking) test::add_test_count(allocations);
     return realloc(p, n);
 }
 void counted_free(void* p, const char*, int) {
@@ -125,18 +125,20 @@ TEST(webhook, rotation_unknown_versions_and_entire_list_validation) {
     for (u32 count : counts) {
         u32 length = 0;
         for (u32 i = 0; i < count; ++i) {
-            if (i) list[length++] = ' ';
-            for (u32 j = 0; j < kSignature.len.value(); ++j) list[length++] = kSignature.ptr[j];
+            if (i) test::append_test_byte(list, length) = ' ';
+            for (i64 j = 0; j < kSignature.len.value(); test::add_test_count(j))
+                test::append_test_byte(list, length) = kSignature.ptr[j];
         }
         CHECK_EQ(valid({list, length}), count == 16);
     }
     char maximum[4097];
-    for (u32 i = 0; i < kSignature.len.value(); ++i) maximum[i] = kSignature.ptr[i];
+    for (i64 i = 0; i < kSignature.len.value(); test::add_test_count(i))
+        maximum[i] = kSignature.ptr[i];
     u32 offset = kSignature.len.value();
-    maximum[offset++] = ' ';
-    maximum[offset++] = 'v';
-    maximum[offset++] = '2';
-    maximum[offset++] = ',';
+    test::append_test_byte(maximum, offset) = ' ';
+    test::append_test_byte(maximum, offset) = 'v';
+    test::append_test_byte(maximum, offset) = '2';
+    test::append_test_byte(maximum, offset) = ',';
     for (u32 i = offset; i < sizeof(maximum); ++i) maximum[i] = 'x';
     CHECK(valid({maximum, 4096}));
     CHECK(!valid({maximum, 4097}));

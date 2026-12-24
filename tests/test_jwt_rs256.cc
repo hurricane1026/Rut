@@ -6,7 +6,7 @@
 #include "rut/runtime/jwt_rs256.h"
 #include "rut/runtime/public_key.h"
 #include "rut/runtime/rs256_policy.h"
-#include "test.h"
+#include "test_buffer.h"
 
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
@@ -18,15 +18,15 @@ static bool tracking = false;
 static u32 allocations = 0;
 static i64 allocation_budget = -1;
 static void* counted_malloc(size_t n, const char*, int) {
-    if (tracking) ++allocations;
+    if (tracking) test::add_test_count(allocations);
     if (allocation_budget == 0) return nullptr;
-    if (allocation_budget > 0) --allocation_budget;
+    if (allocation_budget > 0) test::subtract_test_count(allocation_budget);
     return malloc(n);
 }
 static void* counted_realloc(void* p, size_t n, const char*, int) {
-    if (tracking) ++allocations;
+    if (tracking) test::add_test_count(allocations);
     if (allocation_budget == 0) return nullptr;
-    if (allocation_budget > 0) --allocation_budget;
+    if (allocation_budget > 0) test::subtract_test_count(allocation_budget);
     return realloc(p, n);
 }
 static void counted_free(void* p, const char*, int) {
@@ -36,22 +36,36 @@ static void counted_free(void* p, const char*, int) {
 static u32 encode(Str input, char* out) {
     static constexpr char alphabet[] =
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    u32 accumulator = 0, bits = 0, length = 0;
-    for (u32 i = 0; i < input.len.value(); ++i) {
-        accumulator = (accumulator << 8) | static_cast<u8>(input.ptr[i]);
-        bits += 8;
+    const auto* bytes = reinterpret_cast<const u8*>(input.ptr);
+    auto accumulator = safecpp::ModularBits{0u};
+    size_t bits = 0, length = 0;
+    const auto append_symbol = [&](decltype(accumulator.bits()) symbol) {
+        out[length] = alphabet[symbol & 63u];
+        test::add_test_count(length);
+    };
+    for (i64 i = 0; i < input.len.value(); test::add_test_count(i)) {
+        accumulator = accumulator.shift_left<8>() | decltype(accumulator){bytes[i]};
+        test::add_test_count(bits, 8);
         while (bits >= 6) {
-            bits -= 6;
-            out[length++] = alphabet[(accumulator >> bits) & 63];
+            test::subtract_test_count(bits, 6u);
+            range_int<0, 8> shift;
+            if (!shift.try_set(bits)) test::test_arithmetic_failure();
+            append_symbol(accumulator.bits() >> shift.index());
         }
     }
-    if (bits) out[length++] = alphabet[(accumulator << (6 - bits)) & 63];
+    if (bits) {
+        range_int<1, 6> padding;
+        if (!padding.try_set(test::checked_test_difference(6u, bits)))
+            test::test_arithmetic_failure();
+        append_symbol(accumulator.shift_left(padding).bits());
+    }
     return length;
 }
 static Str token_for(RSA* rsa, Str header, Str claims, char* output) {
     u32 length = encode(header, output);
-    output[length++] = '.';
-    length += encode(claims, output + length);
+    output[length] = '.';
+    test::add_test_count(length);
+    test::add_test_count(length, encode(claims, output + length));
     u8 digest[32];
     u32 digest_length = 0;
     if (!hash_digest(HashAlgorithm::Sha256, {output, length}, {}, false, digest, 32, digest_length))
@@ -59,8 +73,11 @@ static Str token_for(RSA* rsa, Str header, Str claims, char* output) {
     unsigned char signature[512];
     unsigned int signature_length = 0;
     if (!RSA_sign(NID_sha256, digest, 32, signature, &signature_length, rsa)) return {};
-    output[length++] = '.';
-    length += encode({reinterpret_cast<const char*>(signature), signature_length}, output + length);
+    output[length] = '.';
+    test::add_test_count(length);
+    test::add_test_count(
+        length,
+        encode({reinterpret_cast<const char*>(signature), signature_length}, output + length));
     return {output, length};
 }
 TEST(jwt_rs256, rfc_vector_and_failure_publication) {
@@ -73,9 +90,10 @@ TEST(jwt_rs256, rfc_vector_and_failure_publication) {
     char token[1024];
     u32 length = sizeof(kMessage) - 1;
     for (u32 i = 0; i < length; ++i) token[i] = kMessage[i];
-    token[length++] = '.';
-    length +=
-        encode({reinterpret_cast<const char*>(kSignature), sizeof(kSignature)}, token + length);
+    test::append_test_byte(token, length) = '.';
+    test::add_test_count(
+        length,
+        encode({reinterpret_cast<const char*>(kSignature), sizeof(kSignature)}, token + length));
     char output[8192];
     i64 out_length = 42;
     allocations = 0;
@@ -180,7 +198,7 @@ TEST(jwt_rs256, authenticated_profile_rejections_and_bounds) {
     REQUIRE(jwt_rs256_decode(verifier, doc, valid, output, 2, &length));
     CHECK_EQ(length, 2u);
     token[valid.len.index()] = '=';
-    REQUIRE(valid.try_set_len(valid.len.value() + 1));
+    REQUIRE(valid.try_set_len(test::checked_test_sum<i64>(valid.len.value(), 1)));
     CHECK(!jwt_rs256_decode(verifier, doc, valid, output, sizeof(output), &length));
     token[valid.len.value() - 1] = '.';
     CHECK(!jwt_rs256_decode(verifier, doc, valid, output, sizeof(output), &length));
@@ -372,7 +390,7 @@ TEST(jwt_rs256, validates_signed_claims_before_publication) {
         REQUIRE(invalid.len.value() > 0);
         rejected(invalid, issuer, audience, 100);
     }
-    for (u32 index = 0; index < signed_token.len.value(); ++index)
+    for (i64 index = 0; index < signed_token.len.value(); test::add_test_count(index))
         invalid_token[index] = token[index];
     invalid_token[signed_token.len.value() - 1] =
         token[signed_token.len.value() - 1] == 'A' ? 'B' : 'A';
@@ -1155,7 +1173,7 @@ TEST(jwt_rs256, revocation_configuration_rejects_malformed_duplicate_and_oversiz
         for (u32 i = 0; i < count; ++i) {
             if (i) writer.put(',');
             writer.put('"');
-            writer.put(static_cast<char>('A' + i / 26));
+            writer.put(test::checked_test_sum<char>('A', i / 26));
             writer.put(static_cast<char>('a' + i % 26));
             writer.put('"');
         }

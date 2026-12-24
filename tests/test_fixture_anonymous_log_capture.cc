@@ -1,3 +1,4 @@
+#include "../testing/test_buffer.h"
 #include "fixture_anonymous_log_capture.h"
 #include <array>
 #include <cerrno>
@@ -26,10 +27,11 @@ bool write_all(int fd, const void* data, std::size_t size) {
     const auto* bytes = static_cast<const unsigned char*>(data);
     std::size_t offset = 0u;
     while (offset < size) {
-        const ssize_t result = write(fd, bytes + offset, size - offset);
+        const ssize_t result = write(
+            fd, bytes + offset, rut::test::checked_test_difference<std::size_t>(size, offset));
         if (result < 0 && errno == EINTR) continue;
         if (result <= 0) return false;
-        offset += static_cast<std::size_t>(result);
+        if (!safecpp::try_add_to(&offset, result) || offset > size) return false;
     }
     return true;
 }
@@ -130,7 +132,7 @@ PreadInjection* active_pread_injection = nullptr;
 
 ssize_t eintr_once_pread(int fd, void* buffer, std::size_t count, off_t offset) {
     if (active_pread_injection != nullptr && active_pread_injection->interruptions == 0u) {
-        ++active_pread_injection->interruptions;
+        rut::test::add_test_count(active_pread_injection->interruptions);
         errno = EINTR;
         return -1;
     }
@@ -138,7 +140,7 @@ ssize_t eintr_once_pread(int fd, void* buffer, std::size_t count, off_t offset) 
 }
 
 ssize_t oversized_read(int, void*, std::size_t count, off_t) {
-    return static_cast<ssize_t>(count + 1u);
+    return rut::test::checked_test_sum<ssize_t>(count, 1u);
 }
 
 ssize_t eof_read(int, void*, std::size_t, off_t) {
@@ -149,7 +151,7 @@ PreadInjection* active_partial_injection = nullptr;
 
 ssize_t partial_read(int fd, void* buffer, std::size_t count, off_t offset) {
     if (active_partial_injection != nullptr && count > 1u) {
-        ++active_partial_injection->partial_reads;
+        rut::test::add_test_count(active_partial_injection->partial_reads);
         return pread(fd, buffer, 1u, offset);
     }
     return pread(fd, buffer, count, offset);
@@ -173,7 +175,7 @@ int uncertain_close(int fd) {
 int recording_close(int fd) {
     if (active_close_injection != nullptr) {
         active_close_injection->called = true;
-        ++active_close_injection->calls;
+        rut::test::add_test_count(active_close_injection->calls);
         active_close_injection->fd = fd;
     }
     return close(fd);

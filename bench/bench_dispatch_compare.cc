@@ -23,6 +23,8 @@
 // SIMD backend: selected at compile time via -DSIMD_ARCH. The CI
 // matrix runs scalar/sse2/avx2 + (avx512 when runner has it) + neon.
 
+#include "rut/common/checked_arithmetic.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/jit/art_jit_codegen.h"
 #include "rut/jit/jit_engine.h"
 #include "rut/runtime/route_art.h"
@@ -180,6 +182,7 @@ struct LinearTable {
     static_assert(kMaxRoutes <= UINT16_MAX);
 
     void build(u32 n) {
+        if (n > kMaxRoutes) RUT_TRAP("benchmark route count exceeds table capacity");
         count = n;
         for (u32 i = 0; i < n; i++) {
             routes[i] = kSaasRoutes[i].ptr;
@@ -188,10 +191,12 @@ struct LinearTable {
     }
 
     u16 match(const char* p, u32 plen) const {
-        for (u16 i = 0; i < count; i++) {
-            if (lens[i] == plen && std::memcmp(routes[i], p, plen) == 0) {
-                return i;
-            }
+        checked_index_range<kMaxRoutes> slots;
+        if (!decltype(slots)::try_make(count, &slots))
+            RUT_TRAP("benchmark route count exceeds table capacity");
+        for (const auto slot : slots) {
+            if (slot.at(lens) != plen || std::memcmp(slot.at(routes), p, plen) != 0) continue;
+            return slot.to<u16>();
         }
         return 0xFFFF;
     }
@@ -199,10 +204,10 @@ struct LinearTable {
 
 ArtTrie build_art(u32 n) {
     ArtTrie t;
-    for (u16 i = 0; i < n; i++) {
-        const Str p = kSaasRoutes[i];
-        t.insert(p, 0, i);
-    }
+    checked_index_range<kMaxRoutes> slots;
+    if (!decltype(slots)::try_make(n, &slots))
+        RUT_TRAP("benchmark route count exceeds table capacity");
+    for (const auto slot : slots) t.insert(kSaasRoutes[slot.index()], 0, slot.to<u16>());
     return t;
 }
 
@@ -218,28 +223,18 @@ struct CanonProbes {
     }
 };
 
-// Per-strategy bench template — picks `select` index from the route set
-// per iteration. Used to vary hit position (first/middle/last/miss).
+// Measure a strategy at the probe selected by the caller.
 template <typename Match>
-double run_bench(Match match, u32 nprobes, u32 select_kind, u32 iters) {
-    // select_kind: 0=first, 1=middle, 2=last, 3=miss
+double run_bench(Match match, i64 iters) {
+    if (iters <= 0) RUT_TRAP("benchmark needs a positive iteration count");
     volatile u32 sink = 0;
-    auto pick = [&](u32) -> u32 {
-        switch (select_kind) {
-            case 0:
-                return 0;
-            case 1:
-                return nprobes / 2;
-            case 2:
-                return nprobes - 1;
-            default:
-                return nprobes;  // out-of-range → miss
-        }
-    };
     // Warmup
-    for (u32 i = 0; i < 50000; i++) sink ^= match(pick(i));
+    for (i64 i = 0; i < 50000; i++) sink ^= match();
     auto start = std::chrono::high_resolution_clock::now();
-    for (u32 i = 0; i < iters; i++) sink ^= match(pick(i));
+    for (auto remaining = iters; remaining > 0;) {
+        sink ^= match();
+        if (!try_subtract_from(&remaining, 1)) RUT_TRAP("benchmark iteration count underflow");
+    }
     auto end = std::chrono::high_resolution_clock::now();
     [[maybe_unused]] const auto result = sink;
     return std::chrono::duration<double, std::nano>(end - start).count() / iters;
@@ -289,10 +284,13 @@ int main() {
                     "JIT vs linear");
         std::printf("--------+--------------+--------------+--------------+--------------\n");
 
-        for (u32 sk = 0; sk < 4; sk++) {
+        if (n == 0) return 1;
+        const auto last = range_int{n}.max(range_constant<1>()) - range_constant<1>();
+        for (auto sk : checked_index_range<4>::constant<4>()) {
+            const auto idx =
+                sk == 1 ? range_int{n}.divided_by<2>().value() : (sk == 2 ? last.value() : 0);
             // Linear: feeds raw probe (with leading '/').
-            auto m_lin = [&](u32) -> u16 {
-                const u32 idx = (sk == 3) ? 0 : (sk == 0 ? 0 : (sk == 1 ? n / 2 : n - 1));
+            auto m_lin = [&]() -> u16 {
                 if (sk == 3) {
                     constexpr Str miss = lit_str("/notregistered");
                     return lin.match(miss.ptr, miss.len.value());
@@ -301,8 +299,7 @@ int main() {
                 return lin.match(p.ptr, p.len.value());
             };
             // Scalar ART: feeds raw probe (canonicalized inside).
-            auto m_art = [&](u32) -> u16 {
-                const u32 idx = (sk == 3) ? 0 : (sk == 0 ? 0 : (sk == 1 ? n / 2 : n - 1));
+            auto m_art = [&]() -> u16 {
                 if (sk == 3) {
                     constexpr Str miss = lit_str("/notregistered");
                     return art.match(miss, 0);
@@ -311,8 +308,7 @@ int main() {
                 return art.match(p, 0);
             };
             // JIT: feeds canonical probe (pre-canonicalized).
-            auto m_jit = [&](u32) -> u16 {
-                const u32 idx = (sk == 3) ? 0 : (sk == 0 ? 0 : (sk == 1 ? n / 2 : n - 1));
+            auto m_jit = [&]() -> u16 {
                 if (sk == 3) {
                     constexpr Str miss_canon = lit_str("notregistered");
                     return jit_fn(miss_canon.ptr, miss_canon.len.value(), 0);
@@ -321,12 +317,12 @@ int main() {
                 return jit_fn(c.ptr, c.len.value(), 0);
             };
 
-            const double t_lin = run_bench(m_lin, n, sk, kIters);
-            const double t_art = run_bench(m_art, n, sk, kIters);
-            const double t_jit = run_bench(m_jit, n, sk, kIters);
+            const double t_lin = run_bench(m_lin, kIters);
+            const double t_art = run_bench(m_art, kIters);
+            const double t_jit = run_bench(m_jit, kIters);
 
             std::printf("%-7s | %9.2f ns | %9.2f ns | %9.2f ns | %8.2fx\n",
-                        kSelectName[sk],
+                        sk.at(kSelectName),
                         t_lin,
                         t_art,
                         t_jit,

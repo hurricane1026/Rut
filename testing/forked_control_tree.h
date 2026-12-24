@@ -1,5 +1,7 @@
 #pragma once
 
+#include "safecpp/checked_arithmetic.h"
+
 #include <ctype.h>
 #include <errno.h>
 #include <limits.h>
@@ -32,12 +34,15 @@ inline ControlProcfsCapability control_procfs_capability_from_errno(int error) {
     return error == ENOENT ? ControlProcfsCapability::Unsupported : ControlProcfsCapability::Error;
 }
 
+inline bool consume_control_failure(volatile sig_atomic_t* remaining) {
+    sig_atomic_t count = *remaining;
+    if (count <= 0 || !safecpp::try_subtract_from(&count, 1)) return false;
+    *remaining = count;
+    return true;
+}
+
 inline bool control_rewind(FILE* file) {
-    if (control_seek_failures > 0) {
-        control_seek_failures = control_seek_failures - 1;
-        return false;
-    }
-    return fseek(file, 0, SEEK_SET) == 0;
+    return !consume_control_failure(&control_seek_failures) && fseek(file, 0, SEEK_SET) == 0;
 }
 
 inline ControlProcfsCapability probe_control_procfs_capability() {
@@ -112,13 +117,14 @@ public:
 };
 
 inline long long control_now_ms() {
-    if (control_clock_failures > 0) {
-        control_clock_failures = control_clock_failures - 1;
-        return -1;
-    }
+    if (consume_control_failure(&control_clock_failures)) return -1;
     timespec now{};
     if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return -1;
-    return static_cast<long long>(now.tv_sec) * 1000 + now.tv_nsec / 1000000;
+    long long millis = 0;
+    if (safecpp::mul_overflow(now.tv_sec, 1000, &millis) ||
+        !safecpp::try_add_to(&millis, now.tv_nsec / 1000000))
+        return -1;
+    return millis;
 }
 
 inline bool control_parse_child_pid(const char* token, pid_t self, pid_t& child_pid) {
@@ -126,18 +132,19 @@ inline bool control_parse_child_pid(const char* token, pid_t self, pid_t& child_
     unsigned long value = 0;
     for (const char* cursor = token; *cursor != '\0'; ++cursor) {
         if (*cursor < '0' || *cursor > '9') return false;
-        const unsigned digit = static_cast<unsigned>(*cursor - '0');
-        if (value > (static_cast<unsigned long>(INT_MAX) - digit) / 10) return false;
-        value = value * 10 + digit;
+        unsigned digit = 0;
+        if (safecpp::sub_overflow(*cursor, '0', &digit) ||
+            safecpp::mul_overflow(value, 10u, &value) || !safecpp::try_add_to(&value, digit))
+            return false;
     }
-    child_pid = static_cast<pid_t>(value);
-    if (child_pid <= 0 || child_pid == self) return false;
+    pid_t parsed = 0;
+    if (safecpp::add_overflow(value, 0, &parsed) || parsed <= 0 || parsed == self) return false;
+    child_pid = parsed;
     return true;
 }
 
 inline bool control_next_child_token(FILE* children, char (&token)[32], bool& has_token) {
-    if (control_read_failures > 0) {
-        control_read_failures = control_read_failures - 1;
+    if (consume_control_failure(&control_read_failures)) {
         // Test seam: model a persistent retained-stream read error; this is not stdio I/O.
         errno = EIO;
         has_token = false;
@@ -149,14 +156,17 @@ inline bool control_next_child_token(FILE* children, char (&token)[32], bool& ha
         character = fgetc(children);
     if (character == EOF) return !ferror(children);
     has_token = true;
-    unsigned length = 0;
+    char* cursor = token;
+    const char* const last = token + sizeof(token) - 1;
     while (character != EOF && !isspace(static_cast<unsigned char>(character))) {
-        if (length + 1 >= sizeof(token)) return false;
-        token[length++] = static_cast<char>(character);
+        unsigned char byte = 0;
+        if (cursor == last || safecpp::add_overflow(character, 0, &byte)) return false;
+        __builtin_memcpy(cursor, &byte, sizeof(byte));
+        ++cursor;
         character = fgetc(children);
     }
     if (character == EOF && ferror(children)) return false;
-    token[length] = '\0';
+    *cursor = '\0';
     return true;
 }
 
@@ -171,7 +181,7 @@ inline bool control_validate_children(FILE* children, pid_t self, unsigned& coun
         if (!has_token) return true;
         pid_t child = -1;
         if (!control_parse_child_pid(token, self, child)) return false;
-        ++count;
+        if (!safecpp::try_add_to(&count, 1u)) return false;
     }
 }
 
@@ -197,9 +207,10 @@ inline void fallback_control_cleanup(FILE* children,
                                      pid_t worker,
                                      bool worker_reaped,
                                      bool worker_group_owned) {
-    if (!worker_reaped) {
+    if (!worker_reaped && worker > 1) {
         (void)kill(worker, SIGKILL);
-        if (worker_group_owned) (void)kill(-worker, SIGKILL);
+        pid_t group = 0;
+        if (worker_group_owned && !safecpp::sub_overflow(0, worker, &group)) kill(group, SIGKILL);
     }
     // Keep retrying enumeration for a fixed number of passes. A broken clock
     // must not turn cleanup into an unbounded wait, and a broken procfs must
@@ -212,8 +223,7 @@ inline void fallback_control_cleanup(FILE* children,
             if (result <= 0) break;
         }
         if (children != nullptr) {
-            const bool scan_failed = control_scan_failures > 0;
-            if (scan_failed) control_scan_failures = control_scan_failures - 1;
+            const bool scan_failed = consume_control_failure(&control_scan_failures);
             unsigned count = 0;
             bool ignored_leftovers = false;
             // A permanent read/parse failure means unknown descendants remain undiscovered;
@@ -243,10 +253,9 @@ inline int supervise_forked_control(int (*run)(void*), void* context, int expect
              sizeof(children_path),
              "/proc/self/task/%ld/children",
              static_cast<long>(supervisor));
-    ScopedControlFile children_owner(control_proc_open_failures > 0 ? nullptr
-                                                                    : fopen(children_path, "r"));
+    ScopedControlFile children_owner(
+        consume_control_failure(&control_proc_open_failures) ? nullptr : fopen(children_path, "r"));
     FILE* children = children_owner.get();
-    if (control_proc_open_failures > 0) control_proc_open_failures = control_proc_open_failures - 1;
     if (children == nullptr) return 125;
     unsigned preflight_count = 0;
     if (!control_validate_children(children, supervisor, preflight_count)) {
@@ -282,11 +291,11 @@ inline int supervise_forked_control(int (*run)(void*), void* context, int expect
     const bool stopped = control_stop_requested != 0;
     bool leftovers = false;
     const long long started = control_now_ms();
-    if (started < 0) {
+    long long deadline = 0;
+    if (started < 0 || safecpp::add_overflow(started, kControlCleanupDeadlineMs, &deadline)) {
         fallback_control_cleanup(children, worker, reaped, worker_group_owned);
         return 125;
     }
-    const long long deadline = started + kControlCleanupDeadlineMs;
     for (;;) {
         int descendant_status = 0;
         const pid_t result = waitpid(-1, &descendant_status, WNOHANG);
@@ -303,8 +312,10 @@ inline int supervise_forked_control(int (*run)(void*), void* context, int expect
                 }
                 return WEXITSTATUS(status);
             }
-            if (WIFSIGNALED(status)) {
-                const int signal = WTERMSIG(status);
+            // The wait status is no longer a normal exit at this point.
+            // A stopped or continued child must not be reported as a signal exit.
+            const int signal = WTERMSIG(status);
+            if (signal != 0 && !WIFSTOPPED(status) && !WIFCONTINUED(status)) {
                 action.sa_handler = SIG_DFL;
                 (void)sigaction(signal, &action, nullptr);
                 children_owner.close();
@@ -334,8 +345,7 @@ inline int supervise_forked_control(int (*run)(void*), void* context, int expect
         // Do not reap during this scan: each PID remains reserved by a child
         // until the next wait, so signals cannot hit an unrelated reused PID.
         bool ok = true;
-        const bool scan_failed = control_scan_failures > 0;
-        if (scan_failed) control_scan_failures = control_scan_failures - 1;
+        const bool scan_failed = consume_control_failure(&control_scan_failures);
         unsigned count = 0;
         if (scan_failed || !control_validate_children(children, supervisor, count) ||
             !control_signal_children(children, supervisor, worker, reaped, leftovers))

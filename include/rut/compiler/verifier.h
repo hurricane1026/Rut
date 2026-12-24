@@ -680,7 +680,7 @@ struct VerifyHandlerAutomatonNode {
 };
 
 struct VerifyHandlerAutomaton {
-    static constexpr u32 kMaxNodes = 4096;
+    static constexpr i64 kMaxNodes = Function::kMaxVerifiedBlocks;
     VerifyHandlerAutomatonNode nodes[kMaxNodes]{};
     u32 node_count = 0;
     u32 edge_count = 0;
@@ -1587,7 +1587,18 @@ inline bool valid_collected_instruction(const Function& fn, const Instruction& i
            verify_phi_types_equal(result->inner, array->inner);
 }
 
-inline bool verify_phi(const Function& fn, u32 block_index, u32 inst_index) {
+namespace verifier_detail {
+struct PhiPredecessors {
+    BlockId first = kNoBlock;
+    BlockId second = kNoBlock;
+    bool excess = false;
+};
+}  // namespace verifier_detail
+
+[[nodiscard]] inline bool verify_phi(const Function& fn,
+                                     decltype(BlockId::id) block_index,
+                                     decltype(Value::def_inst) inst_index,
+                                     const verifier_detail::PhiPredecessors& predecessors) {
     const Block& block = fn.blocks[block_index];
     const Instruction& inst = block.insts[inst_index];
     // Resume entries have additional runtime predecessors. They require a
@@ -1604,22 +1615,9 @@ inline bool verify_phi(const Function& fn, u32 block_index, u32 inst_index) {
     if (kFirst == kSecond || kFirst.id >= fn.block_count || kSecond.id >= fn.block_count ||
         kFirst.id == block_index || kSecond.id == block_index)
         return false;
-    range_int<0, 3> predecessors;
-    bool more_blocks = true;
-    for (range_int<0, UINT32_MAX> bi; more_blocks && bi < fn.block_count;
-         more_blocks = bi.try_set((bi + range_constant<1>()).value())) {
-        const Block& source = fn.blocks[bi.index()];
-        if (source.inst_count == 0 || source.insts == nullptr) return false;
-        const Instruction* term = source.terminator();
-        if (term == nullptr) return false;
-        const u32 kTargets = term->op == Opcode::Br ? 2u : term->op == Opcode::Jmp ? 1u : 0u;
-        bool reaches = false;
-        for (u32 i = 0; i < kTargets; ++i) reaches |= term->imm.block_targets[i].id == block_index;
-        if (!reaches) continue;
-        if (bi != kFirst.id && bi != kSecond.id) return false;
-        if (!predecessors.try_set((predecessors + range_constant<1>()).value())) return false;
-    }
-    if (predecessors != 2) return false;
+    if (predecessors.excess || !((predecessors.first == kFirst && predecessors.second == kSecond) ||
+                                 (predecessors.first == kSecond && predecessors.second == kFirst)))
+        return false;
     for (u32 i = 0; i < 2; ++i) {
         const ValueId kId = inst.operands[i];
         if (kId == kNoValue || kId == inst.result || kId.id >= fn.value_count) return false;

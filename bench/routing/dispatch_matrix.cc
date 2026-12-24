@@ -6,6 +6,7 @@
 #include "rut/runtime/route_select.h"
 #include "rut/runtime/route_trie.h"
 
+#include <ctype.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
@@ -42,10 +43,17 @@ bool pattern(const Entry& r, const Entry& p) {
         u32 ae = a, be = b;
         while (ae < r.len && r.path[ae] != '/') ++ae;
         while (be < p.len && p.path[be] != '/') ++be;
-        if (r.path[a] != ':' && (ae - a != be - b || memcmp(r.path + a, p.path + b, ae - a)))
+        if (r.path[a] != ':') {
+            size_t route_length = 0;
+            size_t probe_length = 0;
+            if (sub_overflow(ae, a, &route_length) || sub_overflow(be, b, &probe_length) ||
+                route_length != probe_length || memcmp(r.path + a, p.path + b, route_length))
+                return false;
+        }
+        a = ae;
+        b = be;
+        if ((ae < r.len && !try_add_to(&a, 1u)) || (be < p.len && !try_add_to(&b, 1u)))
             return false;
-        a = ae < r.len ? ae + 1 : ae;
-        b = be < p.len ? be + 1 : be;
     }
     return true;
 }
@@ -67,23 +75,55 @@ __attribute__((noinline)) u16 jit_match(const Entry& p) {
     return compiled(p.path, p.len, p.method);
 }
 using Fn = u16 (*)(const Entry&);
-void read_entry(Entry& e) {
-    scanf("%u %u %511s", &e.method, &e.expected, e.path);
+bool read_unsigned(unsigned* out) {
+    int digit;
+    do {
+        digit = getchar();
+    } while (digit != EOF && isspace(digit));
+    if (digit < '0' || digit > '9') return false;
+    unsigned value = 0;
+    do {
+        unsigned part = 0;
+        if (sub_overflow(digit, '0', &part) || mul_overflow(value, 10u, &value) ||
+            !try_add_to(&value, part))
+            return false;
+        digit = getchar();
+    } while (digit >= '0' && digit <= '9');
+    if (digit != EOF && !isspace(digit)) return false;
+    *out = value;
+    return true;
+}
+bool read_entry(Entry& e) {
+    if (!read_unsigned(&e.method) || e.method > UINT8_MAX || !read_unsigned(&e.expected) ||
+        e.expected > UINT16_MAX || scanf("%511s", e.path) != 1)
+        return false;
     if (!strcmp(e.path, "~")) e.path[0] = 0;
-    e.len = strlen(e.path);
+    return !add_overflow(strlen(e.path), 0, &e.len);
+}
+
+template <typename Phase>
+bool sample(Fn fn, Phase phase, unsigned iterations, u64* checksum) {
+    for (unsigned i = 0; i < iterations; ++i) {
+        const auto sample = bounded_remainder<1024>(i) + phase;
+        const unsigned index = bounded_remainder<1024>(sample.to_u64()).at(trace);
+        if (!try_add_to(checksum, fn(probes[index]))) return false;
+    }
+    return true;
 }
 }  // namespace
 int main(int argc, char**) {
     char profile[80], name[80];
     unsigned np, nt, params, serial = 0;
     puts("profile,routes,trace,candidate,repeat,ns_per_lookup,checksum");
-    while (scanf("%79s %u %u %u %u", profile, &count, &np, &nt, &params) == 5) {
-        if (count > 128 || np > 2048) return 2;
+    while (scanf("%79s", profile) == 1) {
+        if (!read_unsigned(&count) || !read_unsigned(&np) || !read_unsigned(&nt) ||
+            !read_unsigned(&params) || count > 128 || np > 2048)
+            return 2;
         art.clear();
         trie.clear();
         dynamic_paths = params;
         for (unsigned i = 0; i < count; ++i) {
-            read_entry(routes[i]);
+            if (!read_entry(routes[i])) return 2;
             if (!trie.insert({routes[i].path, routes[i].len}, routes[i].method, i)) return 3;
             if (!params && !art.insert({routes[i].path, routes[i].len}, routes[i].method, i))
                 return 4;
@@ -95,12 +135,15 @@ int main(int argc, char**) {
                 profile,
                 count,
                 needs_segment_aware(paths, count) ? "segment_trie" : "jit_art");
-        for (unsigned i = 0; i < count; ++i) scanf("%u", order + i);
-        for (unsigned i = 0; i < np; ++i) read_entry(probes[i]);
+        for (unsigned i = 0; i < count; ++i)
+            if (!read_unsigned(order + i) || order[i] >= count) return 2;
+        for (unsigned i = 0; i < np; ++i)
+            if (!read_entry(probes[i])) return 2;
         jit::JitEngine engine;
         if (!params) {
             if (!engine.init()) return 5;
-            snprintf(name, sizeof(name), "matrix_%u", serial++);
+            snprintf(name, sizeof(name), "matrix_%u", serial);
+            if (!try_add_to(&serial, 1u)) return 6;
             compiled = jit::art_jit_specialize(engine, art, name);
             if (!compiled) return 6;
         }
@@ -125,27 +168,28 @@ int main(int argc, char**) {
                 }
             }
         for (unsigned t = 0; t < nt; ++t) {
-            scanf("%79s", name);
-            for (auto& index : trace) scanf("%u", &index);
-            for (unsigned rep = 0; rep < (argc > 1 ? 0u : 8u); ++rep)
+            if (scanf("%79s", name) != 1) return 2;
+            for (auto& index : trace)
+                if (!read_unsigned(&index) || index >= np) return 2;
+            for (unsigned rep = 0; rep < (argc > 1 ? 0u : 8u); ++rep) {
+                range_int<0, 8> phase_index;
+                if (!phase_index.try_set(rep)) return 8;
+                const auto phase = phase_index.scaled_by<128>();
                 for (unsigned offset = 0; offset < nf; ++offset) {
-                    unsigned f = (offset + rep) % nf;
+                    const auto rotated = range_int{offset} + phase_index;
+                    unsigned f = 0;
+                    if (!safecpp::try_unsigned_remainder(rotated.to_u64(), nf, &f)) return 8;
                     u64 checksum = 0;
-                    for (unsigned i = 0; i < (f == 1 ? 1024u : 8192u); ++i)
-                        checksum += fns[f](probes[trace[(i + rep * 128) % 1024]]);
                     u64 start = 0;
-                    if (!monotonic_now_ns(&start)) {
-                        if (!params) engine.shutdown();
-                        return 8;
-                    }
-                    for (unsigned i = 0; i < (f == 1 ? 8192u : 131072u); ++i)
-                        checksum += fns[f](probes[trace[(i + rep * 128) % 1024]]);
                     u64 end = 0;
-                    if (!monotonic_now_ns(&end) || end < start) {
+                    u64 elapsed = 0;
+                    if (!sample(fns[f], phase, f == 1 ? 1024u : 8192u, &checksum) ||
+                        !monotonic_now_ns(&start) ||
+                        !sample(fns[f], phase, f == 1 ? 8192u : 131072u, &checksum) ||
+                        !monotonic_now_ns(&end) || sub_overflow(end, start, &elapsed)) {
                         if (!params) engine.shutdown();
                         return 8;
                     }
-                    const u64 elapsed = end - start;
                     const double elapsed_ns = elapsed;
                     const double ns = elapsed_ns / (f == 1 ? 8192.0 : 131072.0);
                     printf("%s,%u,%s,%s,%u,%.4f,%" PRIu64 "\n",
@@ -157,6 +201,7 @@ int main(int argc, char**) {
                            ns,
                            checksum);
                 }
+            }
         }
         if (!params) engine.shutdown();
         fflush(stdout);

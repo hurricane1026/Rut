@@ -3,9 +3,14 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 namespace rut::test {
+
+[[nodiscard]] inline bool is_signaled_wait_status(int status) {
+    return !WIFEXITED(status) && !WIFSTOPPED(status) && !WIFCONTINUED(status);
+}
 
 inline int cloexec_socket(int domain, int type, int protocol) {
 #ifdef __linux__

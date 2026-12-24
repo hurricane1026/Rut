@@ -1,3 +1,4 @@
+#include "../testing/posix.h"
 #include "completion_dispatch_fixture.h"
 #include "rut/runtime/event_loop.h"
 #include "rut/runtime/flight_ledger.h"
@@ -595,7 +596,7 @@ TEST(flight_ledger, event_loop_reclaim_slot_refuses_nonzero_pending_ops_and_quar
     loop.conns[cid].flight_accounting_quarantined = false;
     loop.reclaim_slot(cid);
     CHECK_EQ(range_int{loop.pending_free_count}.value(), kZero);
-    CHECK_EQ(range_int{loop.free_top}.value(), free_before + 1);
+    CHECK_EQ(range_int{loop.free_top}.value(), test::checked_test_sum<i64>(free_before, 1));
     CHECK(loop.conns[cid].recv_slice.data() == nullptr);
     CHECK(loop.conns[cid].send_slice.data() == nullptr);
 
@@ -635,7 +636,7 @@ static void check_storage_trap(rut::test::TestCase* _tc,
     REQUIRE(child > 0);
     int status = 0;
     REQUIRE_EQ(waitpid(child, &status, 0), child);
-    REQUIRE(WIFSIGNALED(status));
+    REQUIRE(rut::test::is_signaled_wait_status(status));
     CHECK(WTERMSIG(status) == SIGILL || WTERMSIG(status) == SIGTRAP);
 }
 
@@ -1167,7 +1168,8 @@ TEST(flight_ledger, handler_timer_close_and_target_drain_in_either_order_across_
         IoEvent events[2]{};
         i64 count = 0;
         const auto started = monotonic_ns();
-        while (count < 2 && monotonic_ns() - started < 1'000'000'000ull) {
+        while (count < 2 &&
+               test::checked_test_difference<size_t>(monotonic_ns(), started) < 1'000'000'000ull) {
             if (FlightLedgerFixture::harvest(*loop, &events[count], 1) &&
                 events[count].type == IoEventType::HandlerTimer)
                 ++count;
@@ -2461,7 +2463,7 @@ TEST(flight_ledger, iouring_reclaim_blocks_while_deadline_send_close_owned) {
     loop->conns[cid].response_read_deadline_send_close_generation = 0;
     loop->reclaim_slot(cid);
     CHECK_EQ(range_int{loop->pending_free_count}.value(), kZero);
-    CHECK_EQ(range_int{loop->free_top}.value(), free_before + 1);
+    CHECK_EQ(range_int{loop->free_top}.value(), test::checked_test_sum<i64>(free_before, 1));
     CHECK(loop->conns[cid].recv_slice.data() == nullptr);
     CHECK(loop->conns[cid].send_slice.data() == nullptr);
 }
@@ -2570,7 +2572,7 @@ TEST(flight_ledger, state_encoding_is_bounded_unique_and_rejects_invalid_lanes) 
                     REQUIRE(id.try_set(model.encode_valid_state().value()));
                     CHECK_FALSE(id.at(seen));
                     id.at(seen) = true;
-                    ++count;
+                    test::add_test_count(count);
                 }
     CHECK_EQ(count, 1000);
     for (const auto present : seen) CHECK(present);

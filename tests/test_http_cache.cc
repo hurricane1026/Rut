@@ -179,8 +179,11 @@ TEST(http_cache, incomplete_cancelled_evicted_and_invalidated_fills_cannot_publi
     REQUIRE(cache->begin(request, 60, 1, true, out, sizeof(out), &written, token) ==
             HttpCache::Result::Miss);
     const auto wire = response();
-    CHECK(
-        !cache->commit(token, reinterpret_cast<const u8*>(wire.data()), wire.size() - 1, 1, kWall));
+    CHECK(!cache->commit(token,
+                         reinterpret_cast<const u8*>(wire.data()),
+                         test::checked_test_difference<i64>(wire.size(), 1),
+                         1,
+                         kWall));
     REQUIRE(cache->begin(request, 60, 1, true, out, sizeof(out), &written, token) ==
             HttpCache::Result::Miss);
     cache->invalidate_host(request.config, request.host);
@@ -193,7 +196,7 @@ TEST(http_cache, incomplete_cancelled_evicted_and_invalidated_fills_cannot_publi
             HttpCache::Result::Miss);
     for (u32 i = 0; i < MemoryHttpCacheStore::kCapacity + 1; ++i) {
         auto another = request;
-        another.bytes[0] = static_cast<char>(i + 1);
+        another.bytes[0] = test::checked_test_sum<char>(i, 1);
         HttpCache::Token ignored;
         [[maybe_unused]] const auto result =
             cache->begin(another, 60, 1, true, out, sizeof(out), &written, ignored);
@@ -275,8 +278,13 @@ TEST(http_cache, alternative_storage_uses_the_same_http_freshness_and_serializat
         request, record, 3000000, true, output, sizeof(output), &written));
     const i64 exact = written;
     REQUIRE(exact > 0);
-    CHECK_FALSE(HttpCachePolicy::read_response(
-        request, record, 3000000, true, output, exact - 1, &written));
+    CHECK_FALSE(HttpCachePolicy::read_response(request,
+                                               record,
+                                               3000000,
+                                               true,
+                                               output,
+                                               test::checked_test_difference<i64>(exact, 1),
+                                               &written));
     CHECK_EQ(written, 0);
     REQUIRE(
         HttpCachePolicy::read_response(request, record, 3000000, true, output, exact, &written));
@@ -318,12 +326,17 @@ TEST(http_cache, max_age_age_text_and_exact_output_capacity) {
 
     std::memset(output.bytes, 0xa5, sizeof(output.bytes));
     written = -1;
-    CHECK_FALSE(HttpCachePolicy::read_response(
-        request, record, record.stored_us, true, output.bytes, exact - 1, &written));
+    CHECK_FALSE(HttpCachePolicy::read_response(request,
+                                               record,
+                                               record.stored_us,
+                                               true,
+                                               output.bytes,
+                                               test::checked_test_difference<i64>(exact, 1),
+                                               &written));
     CHECK_EQ(written, 0);
     CHECK_EQ(output.before, 'L');
     CHECK_EQ(output.after, 'R');
-    CHECK_EQ(output.bytes[exact - 1], 0xa5u);
+    CHECK_EQ(output.bytes[test::checked_test_difference<i64>(exact, 1)], 0xa5u);
     CHECK_EQ(output.bytes[exact], 0xa5u);
 }
 TEST(http_cache, header_range_reaches_last_slot_and_rejects_truncation) {
@@ -458,7 +471,7 @@ TEST(http_cache, buffered_length_checks_exact_limit_before_publication) {
     REQUIRE(std::snprintf(wire,
                           sizeof(wire),
                           "HTTP/1.1 200 OK\r\nContent-Length: %05u\r\n\r\n",
-                          body_len + 1) == header_len);
+                          test::checked_test_sum(body_len, 1)) == header_len);
     total = 99;
     CHECK(!HttpCachePolicy::response_can_buffer(
         reinterpret_cast<const u8*>(wire), header_len, &total));

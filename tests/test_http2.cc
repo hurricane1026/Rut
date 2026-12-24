@@ -2,7 +2,7 @@
 // header parse/serialize, the client connection preface, and SETTINGS.
 
 #include "rut/runtime/http2_frame.h"
-#include "test.h"
+#include "test_buffer.h"
 
 using namespace rut;
 
@@ -123,8 +123,9 @@ TEST(http2_settings, extended_connect_is_opt_in_and_sticky) {
     const i64 n = write_settings_frame(bytes, s).value();
     Http2Settings peer;
     peer.set_defaults();
-    CHECK(parse_settings(bytes + kFrameHeaderSize, n - kFrameHeaderSize, &peer) ==
-          Http2Error::NoError);
+    CHECK(parse_settings(bytes + kFrameHeaderSize,
+                         test::checked_test_difference<i64>(n, kFrameHeaderSize),
+                         &peer) == Http2Error::NoError);
     CHECK_EQ(peer.enable_connect_protocol, 1u);
 }
 
@@ -225,8 +226,10 @@ TEST(http2_settings, every_append_combination_preserves_length_and_canaries) {
         const auto size = write_settings_frame(output, settings);
         i64 entries = 0;
         for (i64 bit = 0; bit < 6; ++bit)
-            if (mask & (1u << bit)) ++entries;
-        CHECK_EQ(size.value(), kFrameHeaderSize + 6 * entries);
+            if (mask & (test::test_bit<u64>(bit))) test::add_test_count(entries);
+        CHECK_EQ(size.value(),
+                 test::checked_test_sum<i64>(kFrameHeaderSize,
+                                             test::checked_test_product<i64>(6, entries)));
         Http2Settings parsed;
         parsed.set_defaults();
         REQUIRE(parse_settings(output + kFrameHeaderSize,
@@ -239,7 +242,8 @@ TEST(http2_settings, every_append_combination_preserves_length_and_canaries) {
         CHECK_EQ(parsed.max_concurrent_streams, settings.max_concurrent_streams);
         CHECK_EQ(parsed.initial_window_size, settings.initial_window_size);
         CHECK_EQ(parsed.max_frame_size, settings.max_frame_size);
-        for (i64 at = size.value(); at < sizeof(output); ++at) CHECK_EQ(output[at], 0xa5u);
+        for (i64 at = size.value(); at < sizeof(output); test::add_test_count(at))
+            CHECK_EQ(output[at], 0xa5u);
     }
 }
 

@@ -96,4 +96,27 @@ class ModularAccess {
 };
 }  // namespace detail
 
+// Reject a zero divisor or an unrepresentable result without changing *out.
+template <detail::WrappingInteger Dividend, detail::WrappingInteger Divisor, typename Result>
+[[nodiscard, gnu::always_inline]] constexpr bool try_unsigned_divide(Dividend dividend,
+                                                                     Divisor divisor,
+                                                                     Result* out) {
+    if (divisor == 0) return false;
+    Result quotient;
+    if (add_overflow(dividend / divisor, 0, &quotient)) return false;
+    *out = quotient;
+    return true;
+}
+
+template <detail::WrappingInteger Dividend, detail::WrappingInteger Divisor, typename Result>
+[[nodiscard, gnu::always_inline]] constexpr bool try_unsigned_remainder(Dividend dividend,
+                                                                        Divisor divisor,
+                                                                        Result* out) {
+    if (divisor == 0) return false;
+    Result remainder;
+    if (add_overflow(dividend % divisor, 0, &remainder)) return false;
+    *out = remainder;
+    return true;
+}
+
 }  // namespace safecpp

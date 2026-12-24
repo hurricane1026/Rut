@@ -1,3 +1,4 @@
+#include "../testing/test_buffer.h"
 #include "fixture_executable_lease.h"
 #include <algorithm>
 #include <array>
@@ -59,10 +60,11 @@ bool same_snapshot(const std::vector<int>& expected, const char* message) {
 bool write_all(int fd, const unsigned char* data, std::size_t size) {
     std::size_t offset = 0u;
     while (offset < size) {
-        const ssize_t count = write(fd, data + offset, size - offset);
+        const ssize_t count =
+            write(fd, data + offset, rut::test::checked_test_difference<size_t>(size, offset));
         if (count < 0 && errno == EINTR) continue;
         if (count <= 0) return false;
-        offset += static_cast<std::size_t>(count);
+        if (!safecpp::try_add_to(&offset, count) || offset > size) return false;
     }
     return true;
 }
@@ -143,7 +145,7 @@ struct PrivateDirectory {
 unsigned rmdir_calls = 0u;
 
 int recording_rmdir(const char* path) {
-    ++rmdir_calls;
+    rut::test::add_test_count(rmdir_calls);
     return rmdir(path);
 }
 
@@ -188,7 +190,10 @@ bool new_owned_fds(const std::vector<int>& baseline,
         return false;
     std::size_t at = 0u;
     for (const int descriptor : added)
-        if (descriptor != observation) authorities[at++] = descriptor;
+        if (descriptor != observation) {
+            authorities[at] = descriptor;
+            rut::test::add_test_count(at);
+        }
     return at == authorities.size();
 }
 
@@ -516,7 +521,7 @@ int real_close_then_error(int descriptor, void* context) {
     auto* injection = static_cast<CloseInjection*>(context);
     const int result = close(descriptor);
     if (injection != nullptr) {
-        ++injection->calls;
+        rut::test::add_test_count(injection->calls);
         if (result == 0 && injection->calls == injection->fail_call) {
             errno = injection->failure;
             return -1;
@@ -733,7 +738,7 @@ bool uncertain_close_case(unsigned fail_call, int failure) {
     for (std::size_t index = 0; index < outcomes.size(); ++index)
         outcomes_exact =
             outcomes_exact && outcomes[index]->attempts == 1u &&
-            (index + 1u == fail_call
+            (rut::test::checked_test_sum<size_t>(index, 1u) == fail_call
                  ? (!outcomes[index]->succeeded && outcomes[index]->error_number == failure)
                  : (outcomes[index]->succeeded && outcomes[index]->error_number == 0));
     return check(!closed && !lease.active() &&
@@ -832,7 +837,9 @@ bool slot_mutation_test(std::size_t slot_index, SlotMutation mutation) {
     const std::string replacement_path =
         mutation == SlotMutation::DifferentInode
             ? directory.child("other")
-            : "/proc/self/fd/" + std::to_string(slots[(slot_index + 1u) % slots.size()]);
+            : "/proc/self/fd/" +
+                  std::to_string(
+                      slots[rut::test::checked_test_sum<size_t>(slot_index, 1u) % slots.size()]);
     const int replacement = open(replacement_path.c_str(), O_PATH | O_CLOEXEC);
     const int foreign_saved = replacement >= 0 ? fcntl(replacement, F_DUPFD_CLOEXEC, 0) : -1;
     if (!check(saved >= 0 && replacement >= 0 && foreign_saved >= 0 &&
@@ -908,7 +915,9 @@ bool destructor_single_replacement_test(std::size_t slot_index) {
         const std::array<int, 3> slots = {lease.observation_fd(), authorities[0], authorities[1]};
         foreign_slot = slots[slot_index];
         const std::string path =
-            "/proc/self/fd/" + std::to_string(slots[(slot_index + 1u) % slots.size()]);
+            "/proc/self/fd/" +
+            std::to_string(
+                slots[rut::test::checked_test_sum<size_t>(slot_index, 1u) % slots.size()]);
         const int replacement = open(path.c_str(), O_PATH | O_CLOEXEC);
         foreign_saved = replacement >= 0 ? fcntl(replacement, F_DUPFD_CLOEXEC, 0) : -1;
         if (!check(replacement >= 0 && foreign_saved >= 0 &&

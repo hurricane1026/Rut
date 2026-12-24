@@ -82,14 +82,14 @@ bool read_exact(i32 fd, u64 length) {
     char bytes[4096];
     u64 read_count = 0u;
     while (read_count < length) {
-        const u64 remaining = length - read_count;
+        const u64 remaining = test::checked_test_difference<size_t>(length, read_count);
         const size_t wanted = remaining < sizeof(bytes) ? size_t{remaining} : sizeof(bytes);
         const ssize_t result = read(fd, bytes, wanted);
         if (result > 0) {
             for (ssize_t i = 0; i < result; i++) {
                 if (bytes[i] != 'x') return false;
             }
-            read_count += static_cast<u64>(result);
+            test::add_test_count(read_count, test::checked_test_integer<size_t>(result));
             continue;
         }
         if (result < 0 && errno == EINTR) continue;
@@ -109,7 +109,7 @@ u64 fill_pipe(i32 fd) {
     for (;;) {
         const ssize_t result = write(fd, bytes, sizeof(bytes));
         if (result > 0) {
-            total += static_cast<u64>(result);
+            test::add_test_count(total, test::checked_test_integer<size_t>(result));
             continue;
         }
         if (result < 0 && errno == EINTR) continue;
@@ -130,7 +130,7 @@ i32 open_fd_count() {
         if (entry->d_name[0] == '.' &&
             (entry->d_name[1] == '\0' || (entry->d_name[1] == '.' && entry->d_name[2] == '\0')))
             continue;
-        count++;
+        test::add_test_count(count);
     }
     closedir(dir);
     return count;
@@ -143,7 +143,8 @@ std::vector<u32> parse_lines(const std::string& bytes) {
     for (char byte : bytes) {
         if (byte >= '0' && byte <= '9') {
             have_digit = true;
-            value = value * 10u + static_cast<u32>(byte - '0');
+            value = test::checked_test_sum(test::checked_test_product(value, 10u),
+                                           test::checked_test_difference<u8>(byte, '0'));
             continue;
         }
         if (byte != '\n' || !have_digit) return {};
@@ -156,7 +157,7 @@ std::vector<u32> parse_lines(const std::string& bytes) {
 }
 
 u32 index_of(const std::vector<u32>& values, u32 needle) {
-    for (u32 i = 0; i < values.size(); i++) {
+    for (size_t i = 0; i < values.size(); test::add_test_count(i)) {
         if (values[i] == needle) return i;
     }
     return static_cast<u32>(values.size());
@@ -165,7 +166,7 @@ u32 index_of(const std::vector<u32>& values, u32 needle) {
 u32 count_of(const std::vector<u32>& values, u32 needle) {
     u32 count = 0u;
     for (u32 value : values) {
-        if (value == needle) count++;
+        if (value == needle) test::add_test_count(count);
     }
     return count;
 }
@@ -628,7 +629,7 @@ TEST(access_log_live_writer, stop_notify_failure_uses_data_fallback_and_preserve
     CHECK_EQ(read_to_eagain_or_eof(output.read_fd), "102\n");
     char after_eof = '\0';
     CHECK_EQ(read(output.read_fd, &after_eof, 1u), 0);
-    CHECK_EQ(open_fd_count(), descriptors_before_start - 1);
+    CHECK_EQ(open_fd_count(), test::checked_test_difference<int>(descriptors_before_start, 1));
     CHECK(session.finish().status == SourceLiveAccessLogFinishStatus::InvalidLifecycle);
 }
 

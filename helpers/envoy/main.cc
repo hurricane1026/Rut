@@ -1,3 +1,4 @@
+#include "rut/common/checked_arithmetic.h"
 #include "rut/envoy/converter.h"
 #include "rut/envoy/parser.h"
 
@@ -15,11 +16,11 @@ namespace {
 constexpr size_t kMaxInputBytes = size_t{1024u} * size_t{1024u};
 
 bool write_all(int fd, const char* data, size_t length) {
-    size_t offset = 0u;
-    while (offset < length) {
-        const ssize_t written = write(fd, data + offset, length - offset);
+    while (length != 0u) {
+        const ssize_t written = write(fd, data, length);
         if (written > 0) {
-            offset += static_cast<size_t>(written);
+            if (!rut::try_subtract_from(&length, written)) return false;
+            data += written;
             continue;
         }
         if (written < 0 && errno == EINTR) continue;
@@ -106,10 +107,15 @@ static char g_verify_buffer[kMaxInputBytes + 1u];
 bool read_whole_file(int fd, char* buffer, size_t capacity, size_t* out_used, const char** error) {
     size_t used = 0u;
     for (;;) {
-        const ssize_t count = pread(fd, buffer + used, capacity - used, static_cast<off_t>(used));
+        size_t available = 0;
+        off_t offset = 0;
+        if (rut::sub_overflow(capacity, used, &available) || rut::add_overflow(used, 0, &offset)) {
+            *error = "input offset exceeds the read buffer";
+            return false;
+        }
+        const ssize_t count = pread(fd, buffer + used, available, offset);
         if (count > 0) {
-            used += static_cast<size_t>(count);
-            if (used > kMaxInputBytes) {
+            if (!rut::try_add_to(&used, count) || used > kMaxInputBytes || used > capacity) {
                 *error = "input exceeds the 1 MiB limit";
                 return false;
             }

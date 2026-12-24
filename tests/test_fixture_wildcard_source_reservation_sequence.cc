@@ -1,3 +1,4 @@
+#include "../testing/test_buffer.h"
 #include "fixture_exact_tcp_reservation_lease.h"
 #include "fixture_private_directory_lease.h"
 #include "fixture_wildcard_source_lease.h"
@@ -271,7 +272,7 @@ void observe_writer_offset(int, const char*, int writer, int, void* opaque) {
 
 int fault_truncate(int fd, off_t length, void* opaque) {
     auto& context = *static_cast<OperationContext*>(opaque);
-    ++context.truncate_calls;
+    rut::test::add_test_count(context.truncate_calls);
     if ((context.fault == Fault::InitialTruncate && context.truncate_calls == 1u) ||
         (context.fault == Fault::FinalTruncate && context.truncate_calls == 2u)) {
         errno = EIO;
@@ -282,7 +283,7 @@ int fault_truncate(int fd, off_t length, void* opaque) {
 
 ssize_t fault_pwrite(int fd, const void* buffer, std::size_t count, off_t offset, void* opaque) {
     auto& context = *static_cast<OperationContext*>(opaque);
-    ++context.write_calls;
+    rut::test::add_test_count(context.write_calls);
     if (context.fault == Fault::EintrExhaustion) {
         errno = EINTR;
         return -1;
@@ -554,13 +555,14 @@ bool active_mutation_and_destructors() {
                  source_lease,
                  diagnostic) &&
              source_lease.finalize_exact_bytes(bytes, diagnostic) && capture.descriptor >= 0 &&
-             ftruncate(capture.descriptor, static_cast<off_t>(bytes.size() - 1u)) == 0 &&
+             ftruncate(capture.descriptor,
+                       rut::test::checked_test_difference<off_t>(bytes.size(), 1u)) == 0 &&
              !source_lease.revalidate(diagnostic) &&
              source_failed(diagnostic, source::FailurePhase::Lease, ESTALE) &&
              pwrite(capture.descriptor,
                     bytes.data() + bytes.size() - 1u,
                     1u,
-                    static_cast<off_t>(bytes.size() - 1u)) == 1 &&
+                    rut::test::checked_test_difference<off_t>(bytes.size(), 1u)) == 1 &&
              ftruncate(capture.descriptor, static_cast<off_t>(bytes.size())) == 0 &&
              fsync(capture.descriptor) == 0 && source_lease.revalidate(diagnostic) &&
              clean_source_and_directory(source_lease, directory_lease);
@@ -682,7 +684,8 @@ bool cleanup_and_legacy() {
                                                                     "listen :1\n",
                                                                     source_lease,
                                                                     diagnostic) &&
-             snapshot(staged) && staged.size() == before.size() + 2u &&
+             snapshot(staged) &&
+             staged.size() == rut::test::checked_test_sum<size_t>(before.size(), 2u) &&
              (fcntl(source_lease.descriptor(), F_GETFL) & O_ACCMODE) == O_RDONLY &&
              source_lease.remove(diagnostic) && directory_lease.settle(directory_diagnostic);
     }

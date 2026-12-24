@@ -137,17 +137,6 @@ template <typename Dest, typename Src>
     }
 }
 
-template <typename Kind>
-[[nodiscard]] constexpr bool integer_fits(Kind kind, __int128 value) {
-    const auto bits = integer_bits(kind);
-    if (bits == 128) return true;
-    range_int<1, 65> width;
-    if (!width.try_set(bits)) return false;
-    if (unsigned_integer(kind)) return value >= 0 && value < WideIntegerBits::pow2(width.to_u64());
-    const __int128 limit = WideIntegerBits::pow2((width - range_constant<1>()).to_u64());
-    return value >= -limit && value < limit;
-}
-
 [[nodiscard]] constexpr unsigned int_storage_bits(IntStorage storage) {
     return integer_bits(storage);
 }
@@ -250,6 +239,13 @@ template <typename Kind>
 template <typename Kind>
 [[nodiscard]] constexpr IntStorage int_storage_from_kind(Kind kind) {
     return integer_kind<IntStorage>(kind);
+}
+
+template <typename Kind>
+[[nodiscard]] constexpr bool integer_fits(Kind kind, __int128 value) {
+    if (integer_bits(kind) == 0) return false;
+    const IntStorage storage = int_storage_from_kind(kind);
+    return canonical_int_min(storage) <= value && value <= canonical_int_max(storage);
 }
 
 [[nodiscard]] constexpr bool ranges_equal(const IntRange& a, const IntRange& b) {

@@ -1,4 +1,5 @@
 #include "posix.h"
+#include "rut/common/modular_int.h"
 #include "rut/runtime/epoll_event_loop.h"
 #include "rut/runtime/iouring_event_loop.h"
 #include "rut/runtime/upstream_pool.h"
@@ -78,27 +79,30 @@ Connection* make_eligible(IoUringEventLoop& loop,
 }
 
 u8 pattern(u32 i) {
-    return static_cast<u8>(i * 37u + 11u);
+    const auto input = ModularBits<u8>{bounded_remainder<256>(i).to<u8>()};
+    return (input * ModularBits<u8>{37} + ModularBits<u8>{11}).bits();
 }
 
-bool send_all(i32 fd, const u8* data, u32 len) {
-    u32 off = 0;
+bool send_all(int fd, const u8* data, size_t len) {
+    size_t off = 0;
     while (off < len) {
-        const ssize_t n = ::send(fd, data + off, len - off, MSG_NOSIGNAL);
+        size_t remaining = 0;
+        if (sub_overflow(len, off, &remaining)) return false;
+        const ssize_t n = ::send(fd, data + off, remaining, MSG_NOSIGNAL);
         if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) return false;
-        off += static_cast<u32>(n);
+        if (n <= 0 || n > remaining || !try_add_to(&off, n)) return false;
     }
     return true;
 }
 
-bool read_exact(i32 fd, u8* data, u32 len) {
-    u32 off = 0;
+bool read_exact(int fd, u8* data, size_t len) {
+    size_t off = 0;
     while (off < len) {
-        const ssize_t n = ::recv(fd, data + off, len - off, 0);
+        size_t remaining = 0;
+        if (sub_overflow(len, off, &remaining)) return false;
+        const ssize_t n = ::recv(fd, data + off, remaining, 0);
         if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) return false;
-        off += static_cast<u32>(n);
+        if (n <= 0 || n > remaining || !try_add_to(&off, n)) return false;
     }
     return true;
 }
@@ -244,11 +248,11 @@ TEST(iouring_splice, positive_progress_refreshes_relay_timer_but_eagain_does_not
         u32 expired = 0;
         loop.timer.advance([&](Connection* expired_conn) {
             CHECK_EQ(expired_conn, c);
-            ++expired;
+            test::add_test_count(expired);
         });
         loop.timer.advance([&](Connection* expired_conn) {
             CHECK_EQ(expired_conn, c);
-            ++expired;
+            test::add_test_count(expired);
         });
         CHECK_EQ(expired, 0u);
         close(upstream[1]);
@@ -275,11 +279,11 @@ TEST(iouring_splice, positive_progress_refreshes_relay_timer_but_eagain_does_not
         u32 expired = 0;
         loop.timer.advance([&](Connection* expired_conn) {
             CHECK_EQ(expired_conn, c);
-            ++expired;
+            test::add_test_count(expired);
         });
         loop.timer.advance([&](Connection* expired_conn) {
             CHECK_EQ(expired_conn, c);
-            ++expired;
+            test::add_test_count(expired);
         });
         CHECK_EQ(expired, 1u);
         close(upstream[1]);
@@ -593,7 +597,7 @@ TEST(iouring_splice, slow_downstream_arms_real_pollout_and_completes) {
     for (;;) {
         const ssize_t n = ::send(downstream[0], filler, sizeof(filler), MSG_NOSIGNAL);
         if (n > 0) {
-            filler_len += static_cast<u32>(n);
+            test::add_test_count(filler_len, n);
             continue;
         }
         REQUIRE(n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK));
@@ -613,7 +617,7 @@ TEST(iouring_splice, slow_downstream_arms_real_pollout_and_completes) {
     for (;;) {
         const ssize_t n = ::recv(downstream[1], filler, sizeof(filler), 0);
         if (n > 0) {
-            discarded += static_cast<u32>(n);
+            test::add_test_count(discarded, n);
             continue;
         }
         REQUIRE(n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK));
@@ -624,15 +628,20 @@ TEST(iouring_splice, slow_downstream_arms_real_pollout_and_completes) {
     for (u32 i = 0; i < 16 && loop.relay_written_bytes < kBody; ++i) {
         REQUIRE(pump_once(loop));
         if (body_read < kBody) {
-            const ssize_t n = ::recv(downstream[1], received + body_read, kBody - body_read, 0);
+            size_t remaining = 0;
+            REQUIRE(!sub_overflow(kBody, body_read, &remaining));
+            const ssize_t n = ::recv(downstream[1], received + body_read, remaining, 0);
             if (n > 0)
-                body_read += static_cast<u32>(n);
+                test::add_test_count(body_read, n);
             else
                 REQUIRE(n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK));
         }
     }
-    if (body_read < kBody)
-        REQUIRE(read_exact(downstream[1], received + body_read, kBody - body_read));
+    if (body_read < kBody) {
+        size_t remaining = 0;
+        REQUIRE(!sub_overflow(kBody, body_read, &remaining));
+        REQUIRE(read_exact(downstream[1], received + body_read, remaining));
+    }
     body_read = kBody;
     REQUIRE_EQ(body_read, kBody);
     CHECK_EQ(loop.relay_written_bytes, kBody);
@@ -882,8 +891,10 @@ TEST(iouring_splice, stale_episode_and_cancel_target_orders_preserve_owner) {
         owner.read_cancel_owned = true;
         c->upstream_episode = owner.upstream_episode;
         c->pending_ops = 2;
-        loop.pending_free[loop.pending_free_count++] =
-            checked_connection_slot(c->id, loop.connection_capacity);
+        const auto pending_slot = loop.pending_free_count;
+        REQUIRE_LT(pending_slot, loop.connection_capacity);
+        loop.pending_free[pending_slot] = checked_connection_slot(c->id, loop.connection_capacity);
+        test::add_test_count(loop.pending_free_count);
 
         const IoEvent foreign{c->id, POLLIN, 0, 0, IoEventType::RelayRead, 0, 0, 42};
         loop.dispatch_batch(&foreign, 1);
@@ -892,7 +903,7 @@ TEST(iouring_splice, stale_episode_and_cancel_target_orders_preserve_owner) {
         CHECK(owner.read_cancel_owned);
         CHECK_EQ(owner.upstream_episode, 41u);
         CHECK_EQ(loop.pending_free_count, 1u);
-        CHECK_EQ(loop.free_top, free_before - 1);
+        CHECK_EQ(loop.free_top, (range_int{free_before} - range_constant<1>()).value());
 
         const IoEvent target{c->id, POLLIN, 0, 0, IoEventType::RelayRead, 0, 0, 41};
         const IoEvent cancel{

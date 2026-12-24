@@ -115,7 +115,8 @@ def helper_program(group):
     operations = ('cas', 'touch') if group == 'mutations' else ('gat', 'gats', 'multi-gat', 'multi-gats')
     if group == 'retrievals':
         source += '''func firstData(_ reply: MemcacheManyReply) -> Bytes {
- guard let item = memcacheManyItem(reply, 0) else { b"" }
+ let pending = memcacheManyItem(reply, 0)
+ guard let item = pending else { b"" }
  item.data
 }
 '''

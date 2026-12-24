@@ -14,7 +14,7 @@ Str view(const char* value) {
 }
 bool contains(Str haystack, Str needle) {
     if (!haystack.ptr || !needle.ptr || needle.len.value() > haystack.len.value()) return false;
-    for (u32 i = 0; i <= haystack.len.value() - needle.len.value(); ++i)
+    for (i64 i = 0; i <= haystack.len.value() - needle.len.value(); test::add_test_count(i))
         if (memcmp(haystack.ptr + i, needle.ptr, needle.len.value()) == 0) return true;
     return false;
 }
@@ -78,13 +78,18 @@ TEST(consumer_registry, snapshot_capacity_and_ambiguous_secrets) {
         u32 length =
             static_cast<u32>(snprintf(bytes, sizeof(bytes), "{\"version\":1,\"consumers\":["));
         for (u32 i = 0; i < count; ++i)
-            length += static_cast<u32>(snprintf(bytes + length,
-                                                sizeof(bytes) - length,
-                                                "%s{\"id\":\"c%u\",\"enabled\":true,\"groups\":[]}",
-                                                i ? "," : "",
-                                                i));
-        length += static_cast<u32>(
-            snprintf(bytes + length, sizeof(bytes) - length, "],\"credentials\":[]}"));
+            test::add_test_count(length,
+                                 test::checked_test_integer<size_t>(snprintf(
+                                     bytes + length,
+                                     test::checked_test_difference<size_t>(sizeof(bytes), length),
+                                     "%s{\"id\":\"c%u\",\"enabled\":true,\"groups\":[]}",
+                                     i ? "," : "",
+                                     i)));
+        test::add_test_count(length,
+                             test::checked_test_integer<size_t>(snprintf(
+                                 bytes + length,
+                                 test::checked_test_difference<size_t>(sizeof(bytes), length),
+                                 "],\"credentials\":[]}")));
         CHECK(consumer_registry_valid(document, {bytes, length}) == (count == 32));
     }
     CHECK(!consumer_registry_valid(
@@ -101,15 +106,20 @@ TEST(consumer_registry, schema_counter_and_label_boundaries) {
             bytes,
             sizeof(bytes),
             R"({"version":1,"consumers":[{"id":"a","enabled":true,"groups":[]}],"credentials":[)");
-        for (int i = 0; i < count; ++i)
-            length += snprintf(
-                bytes + length,
-                sizeof(bytes) - length,
-                R"(%s{"id":"k%d","consumerId":"a","method":"header","secret":"k%d","enabled":true,"groups":[],"notBefore":0,"expiresAt":0})",
-                i ? "," : "",
-                i,
-                i);
-        length += snprintf(bytes + length, sizeof(bytes) - length, "]}");
+        for (int i = 0; i < count; test::add_test_count(i))
+            test::add_test_count(
+                length,
+                snprintf(
+                    bytes + length,
+                    test::checked_test_difference<size_t>(sizeof(bytes), length),
+                    R"(%s{"id":"k%d","consumerId":"a","method":"header","secret":"k%d","enabled":true,"groups":[],"notBefore":0,"expiresAt":0})",
+                    i ? "," : "",
+                    i,
+                    i));
+        test::add_test_count(length,
+                             snprintf(bytes + length,
+                                      test::checked_test_difference<size_t>(sizeof(bytes), length),
+                                      "]}"));
         CHECK(consumer_registry_valid(document, {bytes, length}) == (count == 64));
     }
 
@@ -207,34 +217,57 @@ TEST(consumer_registry, valid_custom_document_exceeds_default_node_budget) {
     document.configure({32768, 4096, 64}, nodes, scratch, other);
     i64 length = snprintf(bytes, sizeof(bytes), R"({"version":1,"consumers":[)");
     for (int consumer = 0; consumer < 32; ++consumer) {
-        length += snprintf(bytes + length,
-                           sizeof(bytes) - length,
-                           "%s{\"id\":\"c%d\",\"enabled\":true,\"groups\":[",
-                           consumer ? "," : "",
-                           consumer);
+        test::add_test_count(length,
+                             snprintf(bytes + length,
+                                      test::checked_test_difference<size_t>(sizeof(bytes), length),
+                                      "%s{\"id\":\"c%d\",\"enabled\":true,\"groups\":[",
+                                      consumer ? "," : "",
+                                      consumer));
         for (int group = 0; group < 16; ++group)
-            length += snprintf(
-                bytes + length, sizeof(bytes) - length, "%s\"g%d\"", group ? "," : "", group);
-        length += snprintf(bytes + length, sizeof(bytes) - length, "]}");
+            test::add_test_count(
+                length,
+                snprintf(bytes + length,
+                         test::checked_test_difference<size_t>(sizeof(bytes), length),
+                         "%s\"g%d\"",
+                         group ? "," : "",
+                         group));
+        test::add_test_count(length,
+                             snprintf(bytes + length,
+                                      test::checked_test_difference<size_t>(sizeof(bytes), length),
+                                      "]}"));
     }
-    length += snprintf(bytes + length, sizeof(bytes) - length, "],\"credentials\":[");
+    test::add_test_count(length,
+                         snprintf(bytes + length,
+                                  test::checked_test_difference<size_t>(sizeof(bytes), length),
+                                  "],\"credentials\":["));
     for (int credential = 0; credential < 64; ++credential) {
-        length +=
+        test::add_test_count(
+            length,
             snprintf(bytes + length,
-                     sizeof(bytes) - length,
+                     test::checked_test_difference<size_t>(sizeof(bytes), length),
                      "%s{\"id\":\"k%d\",\"consumerId\":\"c%d\",\"method\":\"header\",\"secret\":"
                      "\"key%d\",\"enabled\":true,\"groups\":[",
                      credential ? "," : "",
                      credential,
                      credential % 32,
-                     credential);
+                     credential));
         for (int group = 0; group < 16; ++group)
-            length += snprintf(
-                bytes + length, sizeof(bytes) - length, "%s\"g%d\"", group ? "," : "", group);
-        length +=
-            snprintf(bytes + length, sizeof(bytes) - length, "],\"notBefore\":0,\"expiresAt\":0}");
+            test::add_test_count(
+                length,
+                snprintf(bytes + length,
+                         test::checked_test_difference<size_t>(sizeof(bytes), length),
+                         "%s\"g%d\"",
+                         group ? "," : "",
+                         group));
+        test::add_test_count(length,
+                             snprintf(bytes + length,
+                                      test::checked_test_difference<size_t>(sizeof(bytes), length),
+                                      "],\"notBefore\":0,\"expiresAt\":0}"));
     }
-    length += snprintf(bytes + length, sizeof(bytes) - length, "]}");
+    test::add_test_count(
+        length,
+        snprintf(
+            bytes + length, test::checked_test_difference<size_t>(sizeof(bytes), length), "]}"));
     REQUIRE(length > 0 && length < range_constant<sizeof(bytes)>().value());
     REQUIRE(document.parse({bytes, length}));
     CHECK(document.count > json::kMaxNodes);
@@ -518,8 +551,12 @@ TEST(consumer_registry, encoded_source_capacity_and_output_fail_closed) {
     char input[8192], bytes[8192];
     u32 length = 0;
     for (u32 i = 0; i < 65; ++i) {
-        length += static_cast<u32>(snprintf(
-            input + length, sizeof(input) - length, i == 0 ? "api_key=key" : "&f%u=value", i));
+        test::add_test_count(length,
+                             test::checked_test_integer<size_t>(snprintf(
+                                 input + length,
+                                 test::checked_test_difference<size_t>(sizeof(input), length),
+                                 i == 0 ? "api_key=key" : "&f%u=value",
+                                 i)));
         json::Writer output{bytes};
         CHECK(consumer_registry_authenticate_fields(
                   document, registry, lit_str("api_key"), {input, length}, false, output) ==

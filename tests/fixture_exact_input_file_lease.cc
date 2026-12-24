@@ -1,11 +1,13 @@
 #include "fixture_exact_input_file_lease.h"
 
+#include "rut/common/checked_arithmetic.h"
 #include <algorithm>
 #include <array>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <utility>
 
 #include <fcntl.h>
 #include <linux/fs.h>
@@ -20,6 +22,25 @@ namespace {
 
 constexpr unsigned kNameAttempts = 32u;
 constexpr unsigned kInterruptedAttempts = 64u;
+
+constexpr std::size_t kCustodySlots = 3;
+constexpr struct DescriptorPair {
+    std::size_t first;
+    std::size_t second;
+} kDescriptorPairs[] = {{0, 1}, {0, 2}, {1, 2}};
+
+ssize_t pread_retry(int fd, void* buffer, std::size_t size, std::size_t offset) {
+    off_t position = 0;
+    if (add_overflow(offset, 0, &position)) {
+        errno = EOVERFLOW;
+        return -1;
+    }
+    for (unsigned attempt = 0; attempt <= kInterruptedAttempts; ++attempt) {
+        const ssize_t count = pread(fd, buffer, size, position);
+        if (count >= 0 || errno != EINTR) return count;
+    }
+    return -1;
+}
 
 Identity make_identity(const struct stat& value) {
     return {static_cast<std::uint64_t>(value.st_dev),
@@ -83,19 +104,23 @@ bool valid_seed(const std::string& value) {
 bool random_hex(std::array<char, 33>& output) {
     std::array<unsigned char, 16> random{};
     std::size_t offset = 0u;
-    unsigned attempts = 0u;
-    while (offset != random.size() && attempts++ != kInterruptedAttempts) {
-        const ssize_t count =
-            getrandom(random.data() + offset, random.size() - offset, GRND_NONBLOCK);
+    for (unsigned attempt = 0; attempt < kInterruptedAttempts && offset != random.size();
+         ++attempt) {
+        std::size_t remaining = 0;
+        if (sub_overflow(random.size(), offset, &remaining)) return false;
+        const ssize_t count = getrandom(random.data() + offset, remaining, GRND_NONBLOCK);
         if (count < 0 && errno == EINTR) continue;
-        if (count <= 0 || static_cast<std::size_t>(count) > random.size() - offset) return false;
-        offset += static_cast<std::size_t>(count);
+        if (count <= 0 || !try_add_to(&offset, count) || offset > random.size()) return false;
     }
-    if (offset != random.size()) return errno = EAGAIN, false;
+    if (offset != random.size()) {
+        errno = EAGAIN;
+        return false;
+    }
     constexpr char digits[] = "0123456789abcdef";
-    for (std::size_t index = 0u; index != random.size(); ++index) {
-        output[index * 2u] = digits[random[index] >> 4u];
-        output[index * 2u + 1u] = digits[random[index] & 15u];
+    char* next = output.data();
+    for (const unsigned char byte : random) {
+        *next++ = digits[byte >> 4u];
+        *next++ = digits[byte & 15u];
     }
     return true;
 }
@@ -266,25 +291,25 @@ bool ExactInputFileLease::validate_bytes(Diagnostic& diagnostic) const {
     std::array<char, 512> buffer{};
     std::size_t offset = 0u;
     while (offset != expected_bytes_.size()) {
-        const std::size_t amount = std::min(buffer.size(), expected_bytes_.size() - offset);
-        ssize_t count = -1;
-        unsigned attempts = 0u;
-        do {
-            count = pread(reader_fd_, buffer.data(), amount, static_cast<off_t>(offset));
-        } while (count < 0 && errno == EINTR && attempts++ != kInterruptedAttempts);
-        if (count <= 0 || static_cast<std::size_t>(count) != amount ||
+        std::size_t remaining = 0;
+        if (sub_overflow(expected_bytes_.size(), offset, &remaining)) {
+            diagnostic = {FailurePhase::Bytes, EOVERFLOW};
+            return false;
+        }
+        const std::size_t amount = std::min(buffer.size(), remaining);
+        const ssize_t count = pread_retry(reader_fd_, buffer.data(), amount, offset);
+        if (count <= 0 || std::cmp_not_equal(count, amount) ||
             std::memcmp(buffer.data(), expected_bytes_.data() + offset, amount) != 0) {
             diagnostic = {FailurePhase::Bytes, count < 0 ? errno : EINVAL};
             return false;
         }
-        offset += amount;
+        if (!try_add_to(&offset, amount)) {
+            diagnostic = {FailurePhase::Bytes, EOVERFLOW};
+            return false;
+        }
     }
     char trailing = '\0';
-    ssize_t count = -1;
-    unsigned attempts = 0u;
-    do {
-        count = pread(reader_fd_, &trailing, 1u, static_cast<off_t>(expected_bytes_.size()));
-    } while (count < 0 && errno == EINTR && attempts++ != kInterruptedAttempts);
+    const ssize_t count = pread_retry(reader_fd_, &trailing, 1u, expected_bytes_.size());
     if (count != 0) {
         diagnostic = {FailurePhase::Bytes, count < 0 ? errno : EOVERFLOW};
         return false;
@@ -317,7 +342,10 @@ bool ExactInputFileLease::create_impl(
     directory_path_ = directory.path();
     directory_identity_ = directory.identity();
     expected_bytes_.assign(static_cast<const char*>(bytes), size);
-    receipt_->path.reserve(directory_path_.size() + 80u);
+    std::size_t path_capacity = 0;
+    if (add_overflow(directory_path_.size(), 80u, &path_capacity))
+        return reject(diagnostic, FailurePhase::Name, EOVERFLOW);
+    receipt_->path.reserve(path_capacity);
     receipt_->original_basename.reserve(64u);
     receipt_->quarantine_basename.reserve(64u);
 
@@ -330,7 +358,7 @@ bool ExactInputFileLease::create_impl(
         return creation_failed({FailurePhase::Hook, ECANCELED}, diagnostic);
 
     bool opened = false;
-    for (unsigned attempt = 0u; attempt != kNameAttempts; ++attempt) {
+    for (unsigned attempt = 0u; attempt < kNameAttempts; ++attempt) {
         if (!make_name(".rut358-input-", hooks_.creation_seed, receipt_->original_basename))
             return creation_failed({FailurePhase::Name, errno}, diagnostic);
         receipt_->path = directory_path_ + "/" + receipt_->original_basename;
@@ -376,16 +404,21 @@ bool ExactInputFileLease::create_impl(
         if (hooks_.creation_fault == CreationFaultForTesting::WriteError ||
             (hooks_.creation_fault == CreationFaultForTesting::WritePartial && partial_injected))
             return creation_failed({FailurePhase::Write, EIO}, diagnostic);
-        std::size_t amount = size - offset;
+        std::size_t amount = 0;
+        if (sub_overflow(size, offset, &amount))
+            return creation_failed({FailurePhase::Write, EOVERFLOW}, diagnostic);
         if (hooks_.creation_fault == CreationFaultForTesting::WritePartial && !partial_injected) {
             amount = std::max<std::size_t>(1u, amount / 2u);
             partial_injected = true;
         }
         const ssize_t count = write(writer_fd_, static_cast<const char*>(bytes) + offset, amount);
-        if (count < 0 && errno == EINTR && interrupted++ != kInterruptedAttempts) continue;
-        if (count <= 0 || static_cast<std::size_t>(count) > amount)
+        if (count < 0 && errno == EINTR && interrupted < kInterruptedAttempts) {
+            if (!try_add_to(&interrupted, 1u))
+                return creation_failed({FailurePhase::Write, EOVERFLOW}, diagnostic);
+            continue;
+        }
+        if (count <= 0 || std::cmp_greater(count, amount) || !try_add_to(&offset, count))
             return creation_failed({FailurePhase::Write, count < 0 ? errno : EIO}, diagnostic);
-        offset += static_cast<std::size_t>(count);
     }
     if (hooks_.creation_fault == CreationFaultForTesting::Sync)
         return creation_failed({FailurePhase::Sync, EIO}, diagnostic);
@@ -507,7 +540,7 @@ bool ExactInputFileLease::quarantine(Diagnostic& diagnostic) {
     }
 
     int rename_error = EEXIST;
-    for (unsigned attempt = 0u; attempt != kNameAttempts; ++attempt) {
+    for (unsigned attempt = 0u; attempt < kNameAttempts; ++attempt) {
         if (!make_name(
                 ".rut358-input-quarantine-", hooks_.quarantine_seed, receipt_->quarantine_basename))
             return reject(diagnostic, FailurePhase::Name, errno);
@@ -560,19 +593,18 @@ bool ExactInputFileLease::resolve_descriptor_custody(Diagnostic& diagnostic) {
     enum class Relation : std::uint8_t { Different, Same };
     std::array<std::array<Relation, 3>, 3> relations{};
     unsigned same_edges = 0u;
-    for (std::size_t first = 0u; first != descriptors.size(); ++first) {
-        for (std::size_t second = first + 1u; second != descriptors.size(); ++second) {
-            Diagnostic relation;
-            if (same_open_file_description(descriptors[first], descriptors[second], relation)) {
-                relations[first][second] = Relation::Same;
-                ++same_edges;
-            } else if (relation.error_number == EXDEV) {
-                relations[first][second] = Relation::Different;
-            } else {
-                return reject(diagnostic,
-                              FailurePhase::DescriptorClose,
-                              relation.error_number == 0 ? EIO : relation.error_number);
-            }
+    for (const auto [first, second] : kDescriptorPairs) {
+        Diagnostic relation;
+        if (same_open_file_description(descriptors[first], descriptors[second], relation)) {
+            relations[first][second] = Relation::Same;
+            if (!try_add_to(&same_edges, 1u))
+                return reject(diagnostic, FailurePhase::DescriptorClose, EOVERFLOW);
+        } else if (relation.error_number == EXDEV) {
+            relations[first][second] = Relation::Different;
+        } else {
+            return reject(diagnostic,
+                          FailurePhase::DescriptorClose,
+                          relation.error_number == 0 ? EIO : relation.error_number);
         }
     }
 
@@ -580,12 +612,12 @@ bool ExactInputFileLease::resolve_descriptor_custody(Diagnostic& diagnostic) {
     if (same_edges == 3u) {
         original_members_.fill(true);
     } else if (same_edges == 1u) {
-        for (std::size_t first = 0u; first != descriptors.size(); ++first)
-            for (std::size_t second = first + 1u; second != descriptors.size(); ++second)
-                if (relations[first][second] == Relation::Same) {
-                    original_members_[first] = true;
-                    original_members_[second] = true;
-                }
+        for (const auto [first, second] : kDescriptorPairs) {
+            if (relations[first][second] == Relation::Same) {
+                original_members_[first] = true;
+                original_members_[second] = true;
+            }
+        }
     } else {
         // Zero same edges has no original majority. Two same edges violates
         // equivalence transitivity. Both are outside the one-replacement
@@ -594,7 +626,7 @@ bool ExactInputFileLease::resolve_descriptor_custody(Diagnostic& diagnostic) {
         return reject(diagnostic, FailurePhase::DescriptorClose, ESTALE);
     }
 
-    for (std::size_t index = 0u; index != descriptors.size(); ++index) {
+    for (std::size_t index = 0u; index < kCustodySlots; ++index) {
         if (!original_members_[index]) continue;
         struct stat held{};
         if (fstat(descriptors[index], &held) != 0 || !same_linked_file(held, identity_, true) ||
@@ -608,7 +640,7 @@ bool ExactInputFileLease::resolve_descriptor_custody(Diagnostic& diagnostic) {
     std::array<bool*, 3> preserved = {&receipt_->foreign_reader_preserved,
                                       &receipt_->foreign_authority_one_preserved,
                                       &receipt_->foreign_authority_two_preserved};
-    for (std::size_t index = 0u; index != slots.size(); ++index) {
+    for (std::size_t index = 0u; index < kCustodySlots; ++index) {
         if (original_members_[index]) continue;
         // The two-member exact-OFD majority proves this sole nonmember foreign.
         // Relinquish the numeric slot without inspecting or closing it again.
@@ -621,7 +653,7 @@ bool ExactInputFileLease::resolve_descriptor_custody(Diagnostic& diagnostic) {
 
 int ExactInputFileLease::proven_original_descriptor() const {
     const std::array<int, 3> descriptors = {reader_fd_, authority_one_fd_, authority_two_fd_};
-    for (std::size_t index = 0u; index != descriptors.size(); ++index)
+    for (std::size_t index = 0u; index < kCustodySlots; ++index)
         if (original_members_[index] && descriptors[index] >= 0) return descriptors[index];
     return -1;
 }
@@ -723,9 +755,8 @@ bool ExactInputFileLease::close_reader(Diagnostic& diagnostic) {
     std::array<int*, 3> slots = {&reader_fd_, &authority_one_fd_, &authority_two_fd_};
     const std::array<int, 3> descriptors = {reader_fd_, authority_one_fd_, authority_two_fd_};
     std::array<bool, 3> original_members = original_members_;
-    unsigned live = 0u;
-    for (const int descriptor : descriptors)
-        if (descriptor >= 0) ++live;
+    const bool live = std::any_of(
+        descriptors.begin(), descriptors.end(), [](int descriptor) { return descriptor >= 0; });
 
     int comparison_error = 0;
     unsigned same_edges = 0u;
@@ -736,21 +767,19 @@ bool ExactInputFileLease::close_reader(Diagnostic& diagnostic) {
         // Creation has never published a borrowed descriptor. Every live
         // reader/authority slot is still exclusively internal and owned even
         // after namespace state advances to Detached during rollback.
-        for (std::size_t index = 0u; index != descriptors.size(); ++index)
+        for (std::size_t index = 0u; index < kCustodySlots; ++index)
             original_members[index] = descriptors[index] >= 0;
-    } else if (live != 0u) {
-        for (std::size_t first = 0u; first != descriptors.size(); ++first) {
-            if (descriptors[first] < 0) continue;
-            for (std::size_t second = first + 1u; second != descriptors.size(); ++second) {
-                if (descriptors[second] < 0) continue;
-                Diagnostic relation;
-                if (same_open_file_description(descriptors[first], descriptors[second], relation)) {
-                    original_members[first] = true;
-                    original_members[second] = true;
-                    ++same_edges;
-                } else if (relation.error_number != EXDEV && comparison_error == 0) {
-                    comparison_error = relation.error_number;
-                }
+    } else if (live) {
+        for (const auto [first, second] : kDescriptorPairs) {
+            if (descriptors[first] < 0 || descriptors[second] < 0) continue;
+            Diagnostic relation;
+            if (same_open_file_description(descriptors[first], descriptors[second], relation)) {
+                original_members[first] = true;
+                original_members[second] = true;
+                if (!try_add_to(&same_edges, 1u))
+                    return reject(diagnostic, FailurePhase::DescriptorClose, EOVERFLOW);
+            } else if (relation.error_number != EXDEV && comparison_error == 0) {
+                comparison_error = relation.error_number;
             }
         }
         if (same_edges == 0u)
@@ -759,7 +788,7 @@ bool ExactInputFileLease::close_reader(Diagnostic& diagnostic) {
                           comparison_error == 0 ? ESTALE : comparison_error);
     }
 
-    for (std::size_t index = 0u; !custody_resolved_ && index != slots.size(); ++index) {
+    for (std::size_t index = 0u; !custody_resolved_ && index < kCustodySlots; ++index) {
         if (*slots[index] < 0 || original_members[index]) continue;
         // Under the documented at-most-one replacement boundary, the exact
         // two-member OFD majority proves every nonmember foreign. Consume its

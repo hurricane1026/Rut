@@ -358,6 +358,20 @@ jobs:
         run: |
           clang++-23 $(llvm-config-23 --cxxflags) -std=c++17 -fPIC -shared libs/safecpp/clang/safecpp_plugin.cc \
             -lclang-cpp $(llvm-config-23 --ldflags --libs --system-libs) -o build/check_u64_to_i64.so
+          audit_standalone_arithmetic() {
+            clang++-23 -Werror -fsyntax-only -fno-color-diagnostics \
+              -Xclang -load -Xclang "$PWD/build/check_u64_to_i64.so" \
+              -Xclang -add-plugin -Xclang safecpp-integer-arithmetic \
+              "$@" 2>&1 | tee build/standalone-arithmetic.log
+            if grep -Eq 'warning: (integer arithmetic needs a range proof|integer arithmetic result may not fit the destination|narrow a range_int with a range-checked conversion)' \
+                build/standalone-arithmetic.log; then
+              return 1
+            fi
+          }
+          audit_standalone_arithmetic -isystem "$(llvm-config-23 --includedir)" -std=c++17 \
+            libs/safecpp/clang/safecpp_plugin.cc scripts/clang/check_ring_iterator.cc
+          audit_standalone_arithmetic -isystem libs/safecpp/include -std=c++23 \
+            examples/dual_backend.cc examples/fp_callback.cc
           python3 scripts/check_u64_to_i64.py build build/check_u64_to_i64.so --clang clang-23 \
             --jobs "$(nproc)" --audit-re2 re2-uaf-coverage.json
           python3 scripts/test_str_bound_gate.py build/check_u64_to_i64.so --clang clang-23
@@ -433,6 +447,14 @@ jobs:
           python3 scripts/check_u64_to_i64.py build build/check_u64_to_i64.so --clang clang-23 \
             --jobs "$(nproc)" \
             --require-arithmetic-proofs --arithmetic-proof-base "$ARITHMETIC_PROOF_MIGRATION_BASE" \
+            --scan-all-arithmetic \
+            --strict-arithmetic-proofs-in src \
+            --strict-arithmetic-proofs-in include \
+            --strict-arithmetic-proofs-in libs/safecpp/include \
+            --strict-arithmetic-proofs-in bench \
+            --strict-arithmetic-proofs-in helpers \
+            --strict-arithmetic-proofs-in testing \
+            --strict-arithmetic-proofs-in tests \
             --arithmetic-inventory integer-arithmetic.txt --range-cast-inventory range-casts.txt \
             --nodiscard-inventory nodiscard.txt --strict-bench-casts --strict-prod-c-and-functional-casts --strict-prod-integer-static-casts --cast-inventory explicit-casts.txt \
             --explicit-i64-inventory explicit-i64-conversions.txt \
@@ -1439,6 +1461,11 @@ jobs:
             --strict-prod-c-and-functional-casts \
             --strict-mixed-sign-compare \
             --require-arithmetic-proofs \
+            --scan-all-arithmetic \
+            --strict-arithmetic-proofs-in src/runtime/kqueue_backend.cc \
+            --strict-arithmetic-proofs-in include/rut/runtime/kqueue_backend.h \
+            --strict-arithmetic-proofs-in include/rut/runtime/kqueue_event_loop.h \
+            --strict-arithmetic-proofs-in tests/test_kqueue.cc \
             --arithmetic-proof-base "$ARITHMETIC_PROOF_BASE" \
             --arithmetic-narrowing-base "$DIFF_BASE" \
             --overflow-base "$DIFF_BASE" \

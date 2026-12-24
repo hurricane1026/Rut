@@ -1,4 +1,6 @@
 #include "fixture_ancestry_bundle.h"
+#include "fixture_wire.h"
+#include "rut/common/range_int.h"
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -32,7 +34,12 @@ size_t fd_count() {
     DIR* directory = opendir("/proc/self/fd");
     if (directory == nullptr) return 0;
     size_t count = 0;
-    while (readdir(directory) != nullptr) ++count;
+    while (readdir(directory) != nullptr) {
+        if (!rut::try_add_to(&count, 1u)) {
+            closedir(directory);
+            return 0;
+        }
+    }
     closedir(directory);
     return count;
 }
@@ -55,7 +62,8 @@ struct Children {
 
 bool spawn_children(size_t count, Children& children) {
     const pid_t parent = getpid();
-    for (size_t index = 0; index != count; ++index) {
+    for (size_t remaining = count; remaining != 0;) {
+        if (!rut::try_subtract_from(&remaining, 1u)) return false;
         const pid_t child = fork();
         if (child < 0) return false;
         if (child == 0) {
@@ -88,13 +96,11 @@ std::vector<int> flatten(const ancestry::AncestryBundle& bundle) {
 bool send_plain(int fd, const unsigned char* data, size_t size) {
     size_t offset = 0;
     while (offset != size) {
-        const ssize_t count = send(fd, data + offset, size - offset, MSG_NOSIGNAL);
-        if (count > 0)
-            offset += static_cast<size_t>(count);
-        else if (count < 0 && errno == EINTR)
-            continue;
-        else
-            return false;
+        size_t remaining = 0;
+        if (rut::sub_overflow(size, offset, &remaining)) return false;
+        const ssize_t count = send(fd, data + offset, remaining, MSG_NOSIGNAL);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0 || !rut::try_add_to(&offset, count) || offset > size) return false;
     }
     return true;
 }
@@ -109,8 +115,11 @@ bool send_raw(int fd,
               bool rights_on_rest = false) {
     if (first_bytes > wire.size() || source.empty()) return false;
     size_t rights_count = source.size();
-    if (shape == CmsgShape::Short) --rights_count;
-    if (shape == CmsgShape::Long) ++rights_count;
+    if (shape == CmsgShape::Short && !rut::try_subtract_from(&rights_count, 1u)) return false;
+    if (shape == CmsgShape::Long && !rut::try_add_to(&rights_count, 1u)) return false;
+    rut::range_int<0, ancestry::kMaxFdCount + 2> bounded_count;
+    if (!bounded_count.try_set(rights_count)) return false;
+    const auto rights_bytes = bounded_count.scaled_by<sizeof(int)>();
     std::vector<int> rights = source;
     rights.push_back(source.front());
     alignas(cmsghdr) std::array<unsigned char,
@@ -123,13 +132,15 @@ bool send_raw(int fd,
     message.msg_iovlen = 1;
     if (shape != CmsgShape::Missing) {
         message.msg_control = control.data();
-        message.msg_controllen = CMSG_SPACE(rights_count * sizeof(int));
-        if (shape == CmsgShape::Credentials) message.msg_controllen += CMSG_SPACE(sizeof(ucred));
+        message.msg_controllen = CMSG_SPACE(rights_bytes.to_u64());
+        if (shape == CmsgShape::Credentials &&
+            !rut::try_add_to(&message.msg_controllen, CMSG_SPACE(sizeof(ucred))))
+            return false;
         cmsghdr* header = CMSG_FIRSTHDR(&message);
         header->cmsg_level = SOL_SOCKET;
         header->cmsg_type = SCM_RIGHTS;
-        header->cmsg_len = CMSG_LEN(rights_count * sizeof(int));
-        memcpy(CMSG_DATA(header), rights.data(), rights_count * sizeof(int));
+        header->cmsg_len = CMSG_LEN(rights_bytes.to_u64());
+        memcpy(CMSG_DATA(header), rights.data(), rights_bytes.to_u64());
         if (shape == CmsgShape::Credentials) {
             cmsghdr* credentials = CMSG_NXTHDR(&message, header);
             if (credentials == nullptr) return false;
@@ -144,12 +155,12 @@ bool send_raw(int fd,
     do {
         sent = sendmsg(fd, &message, MSG_NOSIGNAL);
     } while (sent < 0 && errno == EINTR);
-    if (sent < 0 || static_cast<size_t>(sent) > first_bytes) return false;
-    if (static_cast<size_t>(sent) != first_bytes &&
-        !send_plain(fd, wire.data() + sent, first_bytes - static_cast<size_t>(sent)))
-        return false;
+    size_t first_remaining = 0;
+    if (sent < 0 || rut::sub_overflow(first_bytes, sent, &first_remaining)) return false;
+    if (first_remaining != 0 && !send_plain(fd, wire.data() + sent, first_remaining)) return false;
     if (complete && first_bytes != wire.size()) {
-        const size_t rest = wire.size() - first_bytes;
+        size_t rest = 0;
+        if (rut::sub_overflow(wire.size(), first_bytes, &rest)) return false;
         if (rights_on_rest) {
             alignas(cmsghdr) std::array<unsigned char, CMSG_SPACE(sizeof(int))> rest_control{};
             iovec rest_vector{const_cast<unsigned char*>(wire.data() + first_bytes), rest};
@@ -166,9 +177,9 @@ bool send_raw(int fd,
             do {
                 sent = sendmsg(fd, &rest_message, MSG_NOSIGNAL);
             } while (sent < 0 && errno == EINTR);
-            if (sent < 0 || static_cast<size_t>(sent) > rest) return false;
-            if (static_cast<size_t>(sent) != rest &&
-                !send_plain(fd, wire.data() + first_bytes + sent, rest - static_cast<size_t>(sent)))
+            size_t remaining = 0;
+            if (sent < 0 || rut::sub_overflow(rest, sent, &remaining)) return false;
+            if (remaining != 0 && !send_plain(fd, wire.data() + first_bytes + sent, remaining))
                 return false;
         } else if (!send_plain(fd, wire.data() + first_bytes, rest)) {
             return false;
@@ -233,8 +244,11 @@ bool round_trip(ancestry::AncestryBundle& source,
 }
 
 void mutate16(std::vector<unsigned char>& wire, size_t at, std::uint16_t value) {
-    wire[at] = static_cast<unsigned char>(value);
-    wire[at + 1] = static_cast<unsigned char>(value >> 8);
+    size_t end = 0;
+    if (rut::add_overflow(at, sizeof(value), &end) || end > wire.size())
+        RUT_TRAP("ancestry fixture field exceeds the test buffer");
+    const auto encoded = rut::test::fixture_little_endian(value);
+    memcpy(wire.data() + at, &encoded, sizeof(encoded));
 }
 
 }  // namespace

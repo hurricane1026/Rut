@@ -8,7 +8,7 @@
 #include "rut/compiler/rir_printer.h"
 #include "rut/runtime/compile_to_config.h"
 #include "rut/runtime/route_table.h"
-#include "test.h"
+#include "test_buffer.h"
 
 using namespace rut;
 
@@ -53,7 +53,7 @@ bool equal_bytes(const char* actual, u32 actual_len, const char* expected, u32 e
 
 Str source_lit(const char* value) {
     u32 len = 0;
-    while (value[len]) len++;
+    while (value[len]) test::add_test_count(len);
     return {value, len};
 }
 
@@ -313,8 +313,9 @@ TEST(redirect_policy, static_authority_foundation_accepts_only_bounded_dns_ipv4_
     u32 at = 0;
     const u32 max_total_labels[] = {63, 63, 63, 61};
     for (u32 label = 0; label < 4; label++) {
-        if (label != 0) max_total[at++] = '.';
-        for (u32 i = 0; i < max_total_labels[label]; i++) max_total[at++] = 'a';
+        if (label != 0) test::append_test_byte(max_total, at) = '.';
+        for (size_t i = 0; i < max_total_labels[label]; i++)
+            test::append_test_byte(max_total, at) = 'a';
     }
     REQUIRE_EQ(at, kMaxRedirectStaticAuthorityLen);
     CHECK(redirect_policy_safe_static_authority({max_total, at}));
@@ -323,8 +324,9 @@ TEST(redirect_policy, static_authority_foundation_accepts_only_bounded_dns_ipv4_
     at = 0;
     const u32 too_long_labels[] = {63, 63, 63, 62};
     for (u32 label = 0; label < 4; label++) {
-        if (label != 0) too_long_total[at++] = '.';
-        for (u32 i = 0; i < too_long_labels[label]; i++) too_long_total[at++] = 'a';
+        if (label != 0) test::append_test_byte(too_long_total, at) = '.';
+        for (size_t i = 0; i < too_long_labels[label]; i++)
+            test::append_test_byte(too_long_total, at) = 'a';
     }
     REQUIRE_EQ(at, kMaxRedirectStaticAuthorityLen + 1);
     CHECK_FALSE(redirect_policy_safe_static_authority({too_long_total, at}));
@@ -399,7 +401,7 @@ TEST(redirect_policy, exact_field_count_and_aggregate_boundaries_are_bounded) {
     for (u32 i = 0; i < 4; i++) {
         for (u32 j = 0; j < kMaxRedirectBodyLen; j++) bodies[i][j] = 'x';
         exact[i] = policy({bodies[i], kMaxRedirectBodyLen});
-        exact[i].status_code = static_cast<u16>(300 + i);
+        exact[i].status_code = test::checked_test_sum<u16>(300, i);
         exact[i].target_path =
             i == 0 ? lit_str("/a/")
                    : (i == 1 ? lit_str("/b/") : (i == 2 ? lit_str("/c/") : lit_str("/d/")));
@@ -437,8 +439,8 @@ TEST(redirect_policy, exact_field_count_and_aggregate_boundaries_are_bounded) {
     RouteConfig& count_cfg = *count_cfg_owner.config;
     for (u32 i = 0; i < kMaxRedirectPolicies; i++) {
         auto count_spec = policy({count_body, 0});
-        count_spec.status_code = static_cast<u16>(300 + i);
-        REQUIRE_EQ(count_cfg.add_redirect_policy(count_spec), i + 1);
+        count_spec.status_code = test::checked_test_sum<u16>(300, i);
+        REQUIRE_EQ(count_cfg.add_redirect_policy(count_spec), test::checked_test_sum(i, 1));
     }
     CHECK_EQ(count_cfg.redirect_policy_count, kMaxRedirectPolicies);
     CHECK(count_cfg.redirect_policy_id_is_valid(kMaxRedirectPolicies));

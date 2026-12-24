@@ -1,5 +1,6 @@
 // See docs/parse-integers.md for standalone per-ISA builds.
 // CSV: corpus, implementation, best ns/call (five trials), consumed checksum.
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/integer_conversion.h"
 #include "rut/runtime/parse_integer.h"
 
@@ -16,9 +17,11 @@ struct Entry {
 static Entry entries[4096];
 static uint64_t random_state = 0x123456789abcdef;
 static uint64_t rng() {
-    random_state ^= random_state << 13;
-    random_state ^= random_state >> 7;
-    random_state ^= random_state << 17;
+    rut::ModularBits<uint64_t> state{random_state};
+    state = state ^ state.shift_left<13>();
+    state = state ^ rut::ModularBits<uint64_t>{state.bits() >> 7u};
+    state = state ^ state.shift_left<17>();
+    random_state = state.bits();
     return random_state;
 }
 template <bool Wide>
@@ -32,15 +35,16 @@ __attribute__((noinline)) static bool scalar(const char* p, uint32_t len, int64_
     if (!len) return false;
     bool negative = *p == '-';
     if (negative || *p == '+') {
+        if (!rut::try_subtract_from(&len, 1u) || len == 0) return false;
         ++p;
-        if (!--len) return false;
     }
     uint64_t n = 0;
     const uint64_t limit = (Wide ? 9223372036854775807ULL : 2147483647ULL) + negative;
     for (uint32_t i = 0; i < len; ++i) {
-        const uint32_t digit = rut::byte_value(p[i]) - uint32_t{'0'};
-        if (digit > 9 || n > (limit - digit) / 10) return false;
-        n = n * 10 + digit;
+        unsigned digit = 0;
+        if (rut::sub_overflow(rut::byte_value(p[i]), '0', &digit) || digit > 9 ||
+            rut::mul_overflow(n, 10u, &n) || !rut::try_add_to(&n, digit) || n > limit)
+            return false;
     }
     return finish<Wide>(n, negative, result);
 }
@@ -78,10 +82,12 @@ int main() {
                 if (set == 1) value = 10000000 + value % 2137483648ULL;
                 if (set == 2) value = 1000000000000000ULL + value % 9222372036854775808ULL;
                 if (set == 3) {
-                    unsigned digits = 1 + rng() % 19;
+                    const auto digits =
+                        rut::bounded_remainder<19>(rng()) + rut::range_constant<1>();
                     uint64_t scale = 1;
-                    for (unsigned i = 0; i < digits; ++i) scale *= 10;
-                    value %= scale;
+                    for (unsigned i = 0; i < digits; ++i)
+                        if (rut::mul_overflow(scale, 10u, &scale)) return 1;
+                    if (!safecpp::try_unsigned_remainder(value, scale, &value)) return 1;
                 }
                 bool neg = (rng() % 4) == 0;
                 int count =
@@ -109,9 +115,10 @@ int main() {
                     memcpy(e.text, text, e.len);
                 }
                 if (set == 5) {
-                    e.len = 8 + rng() % 120;
+                    const auto len = rut::range_constant<8>() + rut::bounded_remainder<120>(rng());
+                    e.len = len.to<decltype(e.len)>();
                     memset(e.text, '0', e.len);
-                    e.text[e.len - 1] =
+                    (len - rut::range_constant<1>()).at(e.text) =
                         (rut::range_int<'1', '2'>{} + rut::bounded_remainder<9>(rng()))
                             .to<rut::i8>();
                 }

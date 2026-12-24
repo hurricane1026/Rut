@@ -465,7 +465,7 @@ bool load_rut_program(const char* path,
     }
 
     err.stage = LoadStage::JitCompile;
-    if (!out.engine.init()) {
+    if (!out.engine.init(retain_native_module || opt == jit::OptLevel::O0)) {
         jit::dispose_module(cg.mod, cg.ctx);
         return false;
     }

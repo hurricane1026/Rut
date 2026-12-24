@@ -1,3 +1,4 @@
+#include "../testing/test.h"
 #include "fixture_privileged_listener.h"
 #include <cerrno>
 #include <cstdio>
@@ -138,7 +139,8 @@ bool proc_parser_tests() {
     };
     rejects("bad header\n" + row("0302010A:1F90", "0A", "111"),
             "malformed proc header was accepted");
-    rejects(valid.substr(0u, valid.size() - 1u), "truncated proc input was accepted");
+    rejects(valid.substr(0u, rut::test::checked_test_difference<size_t>(valid.size(), 1u)),
+            "truncated proc input was accepted");
     std::string embedded_nul = valid;
     embedded_nul[embedded_nul.find("111")] = '\0';
     rejects(embedded_nul, "embedded NUL proc input was accepted");
@@ -172,7 +174,10 @@ bool proc_parser_tests() {
             "same socket inode reused by another proc record was accepted");
     std::string over_rows = kHeader;
     for (std::size_t i = 0u; i <= listener::kMaxProcRows; ++i)
-        over_rows += row("0302010A:1F90", "07", std::to_string(1000u + i), i);
+        over_rows += row("0302010A:1F90",
+                         "07",
+                         std::to_string(rut::test::checked_test_sum<size_t>(1000u, i)),
+                         i);
     rejects(over_rows, "over-bound proc row count was accepted");
     return ok;
 }
@@ -362,15 +367,17 @@ bool evidence_tests() {
             "guard LISTEN record was accepted as complete port absence");
 
     listener::ProcTcpTable ambiguous = exact;
-    ambiguous.rows[ambiguous.count++] = {
+    ambiguous.rows[ambiguous.count] = {
         .local_ipv4 = 0u, .local_port = kPlan.port, .state = 0x0au, .inode = 888u};
+    rut::test::add_test_count(ambiguous.count);
     rejects(ambiguous,
             {111u},
             listener::ListenerEvidenceKind::ExactPositive,
             listener::DiagnosticPhase::Evidence,
             "conflicting exact and wildcard listeners were accepted");
     ambiguous = exact;
-    ambiguous.rows[ambiguous.count++] = exact.rows[0];
+    ambiguous.rows[ambiguous.count] = exact.rows[0];
+    rut::test::add_test_count(ambiguous.count);
     rejects(ambiguous,
             {111u},
             listener::ListenerEvidenceKind::ExactPositive,
@@ -437,7 +444,10 @@ bool collision_log_tests() {
             kSource,
             2u,
             "listening-success record was accepted");
-    rejects(epoll.substr(0u, epoll.size() - 1u), kSource, 2u, "truncated log was accepted");
+    rejects(epoll.substr(0u, rut::test::checked_test_difference<size_t>(epoll.size(), 1u)),
+            kSource,
+            2u,
+            "truncated log was accepted");
     rejects(std::string(listener::kMaxCollisionLogBytes + 1u, 'x') + "\n",
             kSource,
             2u,

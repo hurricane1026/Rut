@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/checked_index_range.h"
 #include "rut/compiler/concurrency_verifier.h"
 
 #include <stdio.h>
@@ -9,9 +10,9 @@ namespace rut::test {
 inline void emit_reference_set(u64 bits) {
     printf("{");
     bool first = true;
-    for (u32 bit = 0; bit < 64; ++bit) {
-        if (!(bits & (u64{1} << bit))) continue;
-        printf("%s%u", first ? "" : ", ", bit);
+    for (auto bit : checked_index_range<64>::constant<64>()) {
+        if (!(bits & (u64{1} << bit.to_u64()))) continue;
+        printf("%s%u", first ? "" : ", ", bit.to<unsigned>());
         first = false;
     }
     printf("}");

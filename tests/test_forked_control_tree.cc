@@ -1,3 +1,4 @@
+#include "../testing/posix.h"
 #include "forked_control_tree.h"
 #include "test.h"
 
@@ -123,7 +124,8 @@ bool cleanup_case(ControlExit mode,
     }
     // A success-shaped worker result with leftover children is rejected too.
     if (mode == ControlExit::Signal)
-        ok = ok && WIFSIGNALED(control_status) && WTERMSIG(control_status) == SIGKILL;
+        ok = ok && rut::test::is_signaled_wait_status(control_status) &&
+             WTERMSIG(control_status) == SIGKILL;
     else {
         const int expected_status =
             expected_status_override >= 0
@@ -474,7 +476,7 @@ TEST(forked_control, deadline_fallback_reaps_escaped_group_without_hardkill) {
         CHECK_EQ(kill(sentinel, SIGKILL), 0);
         CHECK(wait_terminal(sentinel, sentinel_status));
     } else if (observed == sentinel) {
-        CHECK(WIFSIGNALED(sentinel_status));
+        CHECK(rut::test::is_signaled_wait_status(sentinel_status));
     } else {
         CHECK(observed < 0 && errno == ECHILD);
         errno = 0;

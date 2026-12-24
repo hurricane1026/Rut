@@ -1,3 +1,4 @@
+#include "../testing/test.h"
 #include "fixture_private_directory_lease.h"
 #include <algorithm>
 #include <array>
@@ -19,7 +20,11 @@ bool check(bool value, const char* message) {
 }
 std::string seed(unsigned tag) {
     std::array<char, 33> bytes{};
-    std::snprintf(bytes.data(), bytes.size(), "%032x", getpid() * 16u + tag);
+    std::snprintf(bytes.data(),
+                  bytes.size(),
+                  "%032x",
+                  rut::test::checked_test_sum<unsigned>(
+                      rut::test::checked_test_product<unsigned>(getpid(), 16u), tag));
     return bytes.data();
 }
 bool identity_at(int parent, const std::string& name, directory::Identity& identity) {

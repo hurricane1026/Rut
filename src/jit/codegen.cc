@@ -2902,7 +2902,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             LLVMValueRef args[] = {
                 c.param_conn,
                 ip ? LLVMConstNull(c.ptr_ty) : LLVMBuildExtractValue(c.builder, key, 0, "hash.key"),
-                ip ? LLVMConstInt(c.i32_ty, 4, 0)
+                ip ? LLVMConstInt(c.i64_ty, 4, 0)
                    : LLVMBuildExtractValue(c.builder, key, 1, "hash.len"),
                 LLVMBuildExtractValue(c.builder, seed, 0, "hash.seed"),
                 LLVMBuildExtractValue(c.builder, seed, 1, "hash.seed.len"),

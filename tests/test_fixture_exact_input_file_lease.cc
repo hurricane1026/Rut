@@ -1,3 +1,4 @@
+#include "../testing/test.h"
 #include "fixture_exact_input_file_lease.h"
 #include <algorithm>
 #include <array>
@@ -16,6 +17,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+namespace arithmetic = rut::test;
 namespace input = rut::test::fixture_exact_input_file_lease;
 namespace directory = rut::test::fixture_private_directory_lease;
 namespace {
@@ -27,14 +29,17 @@ bool check(bool value, const char* message) {
 }
 std::string seed(unsigned tag) {
     std::array<char, 33> value{};
-    std::snprintf(value.data(), value.size(), "%032x", getpid() * 128u + tag);
+    const auto pid = arithmetic::checked_test_product<unsigned>(getpid(), 128u);
+    std::snprintf(
+        value.data(), value.size(), "%032x", arithmetic::checked_test_sum<unsigned>(pid, tag));
     return value.data();
 }
 directory::HooksForTesting directory_hooks(unsigned tag) {
     return {.creation_seed = seed(tag)};
 }
 input::HooksForTesting input_hooks(unsigned tag) {
-    return {.creation_seed = seed(tag), .quarantine_seed = seed(tag + 1u)};
+    return {.creation_seed = seed(tag),
+            .quarantine_seed = seed(arithmetic::checked_test_sum<unsigned>(tag, 1u))};
 }
 bool make_directory(unsigned tag,
                     directory::PrivateDirectoryLease& lease,
@@ -64,10 +69,13 @@ bool write_file(int parent, const std::string& name, const std::string& bytes) {
     if (fd < 0) return false;
     std::size_t offset = 0u;
     while (offset != bytes.size()) {
-        const ssize_t count = write(fd, bytes.data() + offset, bytes.size() - offset);
+        const ssize_t count =
+            write(fd,
+                  bytes.data() + offset,
+                  arithmetic::checked_test_difference<std::size_t>(bytes.size(), offset));
         if (count < 0 && errno == EINTR) continue;
-        if (count <= 0) return close(fd), false;
-        offset += static_cast<std::size_t>(count);
+        if (count <= 0 || !safecpp::try_add_to(&offset, count) || offset > bytes.size())
+            return close(fd), false;
     }
     return fsync(fd) == 0 && close(fd) == 0;
 }
@@ -77,12 +85,16 @@ bool rewrite(int parent, const std::string& name, const std::string& bytes) {
     std::size_t offset = 0u;
     while (offset != bytes.size()) {
         const ssize_t count =
-            pwrite(fd, bytes.data() + offset, bytes.size() - offset, static_cast<off_t>(offset));
+            pwrite(fd,
+                   bytes.data() + offset,
+                   arithmetic::checked_test_difference<std::size_t>(bytes.size(), offset),
+                   arithmetic::checked_test_integer<off_t>(offset));
         if (count < 0 && errno == EINTR) continue;
-        if (count <= 0) return close(fd), false;
-        offset += static_cast<std::size_t>(count);
+        if (count <= 0 || !safecpp::try_add_to(&offset, count) || offset > bytes.size())
+            return close(fd), false;
     }
-    return ftruncate(fd, static_cast<off_t>(bytes.size())) == 0 && fsync(fd) == 0 && close(fd) == 0;
+    return ftruncate(fd, arithmetic::checked_test_integer<off_t>(bytes.size())) == 0 &&
+           fsync(fd) == 0 && close(fd) == 0;
 }
 bool directory_empty(int fd) {
     const int duplicate = fcntl(fd, F_DUPFD_CLOEXEC, 3);
@@ -236,9 +248,10 @@ bool creation_failure_tests() {
         directory::Diagnostic directory_diagnostic;
         input::ExactInputFileLease lease;
         input::Diagnostic diagnostic;
-        if (!make_directory(tag++, owner, directory_diagnostic)) return false;
+        if (!make_directory(tag, owner, directory_diagnostic)) return false;
+        arithmetic::add_test_count(tag);
         auto hooks = input_hooks(tag);
-        tag += 2u;
+        arithmetic::add_test_count(tag, 2u);
         hooks.creation_fault = fault;
         const bool refused = !input::ExactInputFileLease::create_with_hooks_for_testing(
                                  owner, kBytes, sizeof(kBytes) - 1u, hooks, lease, diagnostic) &&
@@ -294,7 +307,8 @@ bool byte_metadata_mutation_tests() {
               failed(diagnostic, input::FailurePhase::Bytes) && rewrite(parent, name, original) &&
               lease.revalidate(diagnostic);
     const int writer = openat(parent, name.c_str(), O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
-    ok = ok && writer >= 0 && ftruncate(writer, static_cast<off_t>(original.size() + 1u)) == 0 &&
+    ok = ok && writer >= 0 &&
+         ftruncate(writer, arithmetic::checked_test_sum<off_t>(original.size(), 1u)) == 0 &&
          close(writer) == 0 && !lease.revalidate(diagnostic) &&
          failed(diagnostic, input::FailurePhase::Revalidate) && rewrite(parent, name, original) &&
          lease.revalidate(diagnostic);
@@ -314,7 +328,7 @@ bool replacement_test(ReplacementKind kind, unsigned tag) {
     input::ExactInputFileLease lease;
     input::Diagnostic diagnostic;
     if (!make_directory(tag, owner, directory_diagnostic) ||
-        !create(tag + 1u, owner, lease, diagnostic))
+        !create(arithmetic::checked_test_sum<unsigned>(tag, 1u), owner, lease, diagnostic))
         return false;
     const int parent = owner.descriptor();
     const std::string name = lease.basename();
@@ -501,7 +515,7 @@ bool symmetric_custody_replacement_case(input::DescriptorRole role, unsigned tag
     input::Diagnostic diagnostic;
     CustodyReplacementState state{.role = role};
     if (!make_directory(tag, owner, directory_diagnostic)) return false;
-    auto hooks = input_hooks(tag + 1u);
+    auto hooks = input_hooks(arithmetic::checked_test_sum<unsigned>(tag, 1u));
     hooks.before_cleanup_custody = replace_custody_slot;
     hooks.context = &state;
     if (!input::ExactInputFileLease::create_with_hooks_for_testing(
@@ -553,7 +567,7 @@ struct CloseReuseState {
 int close_and_reuse(int descriptor, input::DescriptorRole role, void* opaque) {
     auto& state = *static_cast<CloseReuseState*>(opaque);
     if (role != state.target) return close(descriptor);
-    ++state.target_calls;
+    arithmetic::add_test_count(state.target_calls);
     if (close(descriptor) != 0) return -1;
     const int replacement = open("/dev/null", O_RDONLY | O_CLOEXEC);
     if (replacement < 0) return -1;
@@ -600,7 +614,7 @@ bool close_reuse_case(input::DescriptorRole role, unsigned tag) {
     {
         input::ExactInputFileLease lease;
         if (!make_directory(tag, owner, directory_diagnostic)) return false;
-        auto hooks = input_hooks(tag + 1u);
+        auto hooks = input_hooks(arithmetic::checked_test_sum<unsigned>(tag, 1u));
         hooks.close = close_and_reuse;
         hooks.context = &state;
         const bool created = input::ExactInputFileLease::create_with_hooks_for_testing(
@@ -667,9 +681,10 @@ bool cleanup_fault_tests() {
         directory::Diagnostic directory_diagnostic;
         input::ExactInputFileLease lease;
         input::Diagnostic diagnostic;
-        if (!make_directory(tag++, owner, directory_diagnostic)) return false;
+        if (!make_directory(tag, owner, directory_diagnostic)) return false;
+        arithmetic::add_test_count(tag);
         auto hooks = input_hooks(tag);
-        tag += 2u;
+        arithmetic::add_test_count(tag, 2u);
         hooks.cleanup_fault = fault;
         if (!input::ExactInputFileLease::create_with_hooks_for_testing(
                 owner, kBytes, sizeof(kBytes) - 1u, hooks, lease, diagnostic))

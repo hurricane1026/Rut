@@ -10,7 +10,9 @@ variant MemcacheInfoResult {
 func memcacheInfoReceive(_ connection: TcpConnection, _ stream: MemcacheInfoStream) {
     if stream.kind == 0 {
         guard stream.bytes.count < 8192 else { nil }
-        let pending = connection.receive(8192 - stream.bytes.count, 1000)
+        let remaining = 8192 - stream.bytes.count
+        guard !remaining.overflow else { nil }
+        let pending = connection.receive(remaining.value, 1000)
         guard let chunk = pending else { nil }
         guard chunk.count > 0 else { nil }
         memcacheInfoFeed(stream, chunk)

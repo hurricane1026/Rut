@@ -58,7 +58,7 @@ TEST(rate_limit_table, wide_rule_id_is_domain_separated_from_truncated_values) {
     small.window_sec = 11;
     small.burst = 13;
     small.emit_interval_us = rate_limit_emit_interval_us(7, 11);
-    small.tau_us = 12 * small.emit_interval_us;
+    small.tau_us = test::checked_test_product<size_t>(12, small.emit_interval_us);
     RateLimitRule wide = small;
     constexpr i64 kWide = 4294967296;
     wide.max = kWide;
@@ -66,8 +66,9 @@ TEST(rate_limit_table, wide_rule_id_is_domain_separated_from_truncated_values) {
     wide.burst = kWide;
     wide.emit_interval_us = rate_limit_emit_interval_us(wide.max, wide.window_sec);
     range_int<0, __int128_t{INT64_MAX} + 1> wide_intervals;
-    REQUIRE(wide_intervals.try_set(wide.burst - 1));
-    wide.tau_us = wide_intervals.to_u64() * wide.emit_interval_us;
+    REQUIRE(wide_intervals.try_set(test::checked_test_difference<i64>(wide.burst, 1)));
+    wide.tau_us =
+        test::checked_test_product<size_t>(wide_intervals.to_u64(), wide.emit_interval_us);
     CHECK_EQ(rate_limit_rule_id(route_id, small, 0), 16933613909111333229ull);
     CHECK(rate_limit_rule_id(route_id, small, 0) != rate_limit_rule_id(route_id, wide, 0));
     RateLimitRule low = wide;
@@ -90,7 +91,8 @@ TEST(rate_limit_table, header_name_identity_folds_only_ascii_uppercase) {
     for (i64 value = 0; value < 256; ++value) {
         range_int<0, 256> byte;
         REQUIRE(byte.try_set(value));
-        const i64 expected = value >= 'A' && value <= 'Z' ? value + ('a' - 'A') : value;
+        const i64 expected =
+            value >= 'A' && value <= 'Z' ? test::checked_test_sum<i64>(value, ('a' - 'A')) : value;
         CHECK_EQ(rate_limit_header_name_lower(byte.to<u8>()), expected);
     }
 

@@ -1,3 +1,4 @@
+#include "safecpp/checked_arithmetic.h"
 // Test-only certificates and CRLs generated with the project's pinned OpenSSL.
 #include "rut/runtime/tls.h"
 
@@ -222,10 +223,14 @@ int main(int argc, char** argv) {
     if (in) fclose(in);
     bool ok = issuer && key;
     if (argc == 4) {
-        const time_t kDeadline = time(nullptr) + 30;
-        ok = ok && strcmp(argv[3], "--short") == 0 &&
+        const time_t now = time(nullptr);
+        time_t deadline = 0;
+        ok = ok && now != time_t{-1} && !safecpp::add_overflow(now, 30, &deadline) &&
+             strcmp(argv[3], "--short") == 0 &&
              crl(issuer, key, argv[2], "short.pem", false, -60, 30);
-        if (ok) printf("%lld\n", static_cast<long long>(kDeadline));
+        long long printed_deadline = 0;
+        ok = ok && !safecpp::add_overflow(deadline, 0, &printed_deadline);
+        if (ok) printf("%lld\n", printed_deadline);
     } else if (ok) {
         EVP_PKEY* other = nullptr;
         {

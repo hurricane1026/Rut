@@ -1,3 +1,4 @@
+#include "../testing/test_buffer.h"
 #include "fixture_executable_exec_handoff.h"
 #include <algorithm>
 #include <chrono>
@@ -53,7 +54,8 @@ int open_fd_count() {
     while (const dirent* entry = readdir(directory)) {
         char* end = nullptr;
         const long value = std::strtol(entry->d_name, &end, 10);
-        if (end != entry->d_name && *end == '\0' && value >= 0 && value != own_fd) ++count;
+        if (end != entry->d_name && *end == '\0' && value >= 0 && value != own_fd)
+            rut::test::add_test_count(count);
     }
     if (closedir(directory) != 0) return -1;
     return count;
@@ -97,7 +99,8 @@ bool plan_arguments_equal(const child_fixture::ChildDescriptorPlan& plan,
     std::size_t offset = 0;
     for (std::size_t index = 0; index < arguments.size(); ++index) {
         if (packed.offsets[index] != offset) return false;
-        offset += arguments[index].size() + 1;
+        rut::test::add_test_count(offset, arguments[index].size());
+        rut::test::add_test_count(offset);
     }
     return packed.offsets[arguments.size()] == offset;
 }
@@ -390,7 +393,7 @@ struct FailSecondCloseContext {
 
 int close_second_uncertain(int fd, void* opaque) {
     auto& context = *static_cast<FailSecondCloseContext*>(opaque);
-    ++context.calls;
+    rut::test::add_test_count(context.calls);
     const int result = close(fd);
     if (context.calls == 2) {
         errno = EINTR;
@@ -680,13 +683,15 @@ bool run_fast_death_case() {
         std::size_t offset = 0;
         while (offset < static_cast<std::size_t>(count)) {
             const ssize_t written =
-                write(destination, buffer + offset, static_cast<std::size_t>(count) - offset);
+                write(destination,
+                      buffer + offset,
+                      rut::test::checked_test_difference<std::size_t>(count, offset));
             if (written < 0 && errno == EINTR) continue;
             if (written <= 0) {
                 copied = false;
                 break;
             }
-            offset += static_cast<std::size_t>(written);
+            rut::test::add_test_count(offset, written);
         }
     }
     copied = copied && fchmod(destination, 0700) == 0;
@@ -1251,7 +1256,7 @@ bool argument_pack_limits_case() {
         diagnostic.error_number != E2BIG || fd_snapshot() != baseline)
         return false;
 
-    const std::size_t argv0_encoded = self.size() + 1;
+    const std::size_t argv0_encoded = rut::test::checked_test_sum<std::size_t>(self.size(), 1u);
     if (argv0_encoded >= 4096) return false;
     const std::string first(4095, 'a');
     const std::size_t exact_tail_encoded = 8192 - argv0_encoded - 4096;
@@ -1314,7 +1319,7 @@ void mutate_argc(child_fixture::ChildContinuation& continuation) {
     continuation.arguments.argc = 0;
 }
 void mutate_encoded(child_fixture::ChildContinuation& continuation) {
-    --continuation.arguments.encoded_bytes;
+    rut::test::subtract_test_count(continuation.arguments.encoded_bytes);
 }
 void mutate_offset_zero(child_fixture::ChildContinuation& continuation) {
     continuation.arguments.offsets[0] = 1;
@@ -1323,10 +1328,11 @@ void mutate_boundary(child_fixture::ChildContinuation& continuation) {
     continuation.arguments.offsets[1] = 0;
 }
 void mutate_terminal_offset(child_fixture::ChildContinuation& continuation) {
-    --continuation.arguments.offsets[continuation.arguments.argc];
+    rut::test::subtract_test_count(continuation.arguments.offsets[continuation.arguments.argc]);
 }
 void mutate_terminal_nul(child_fixture::ChildContinuation& continuation) {
-    continuation.arguments.arena[continuation.arguments.encoded_bytes - 1] = 'x';
+    continuation.arguments.arena[rut::test::checked_test_difference<size_t>(
+        continuation.arguments.encoded_bytes, 1u)] = 'x';
 }
 void mutate_early_nul(child_fixture::ChildContinuation& continuation) {
     continuation.arguments.arena[continuation.arguments.offsets[1]] = '\0';

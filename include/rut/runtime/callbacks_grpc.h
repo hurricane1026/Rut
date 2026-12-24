@@ -1225,7 +1225,11 @@ void grpc_on_upstream_sent(void* lp, Connection& conn, IoEvent ev) {
         return;
     }
     if (next < length) {
-        if (!loop->submit_send(conn, conn.send_buf.data() + next, length - next))
+        const auto remaining =
+            (range_int{length}.max(range_constant<0>()) - range_int{next}.max(range_constant<0>()))
+                .value();
+        if (remaining > range_constant<UINT32_MAX>().value() ||
+            !loop->submit_send(conn, conn.send_buf.data() + next, remaining))
             loop->close_conn(conn);
         return;
     }

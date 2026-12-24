@@ -84,7 +84,7 @@ struct JitEngine {
     // defaults to O2. See OptLevel.
     OptLevel opt_level = OptLevel::O2;
 
-    bool init();
+    [[nodiscard]] bool init(bool unoptimized_codegen = false);
 
     // Compile an LLVM IR module to native code.
     // Always takes ownership of both mod and ctx regardless of return value.

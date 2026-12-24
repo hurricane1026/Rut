@@ -77,7 +77,10 @@ TEST(ws_frame_rfc, masked_payload_can_be_decoded_in_arbitrary_chunks) {
         u8 decoded[sizeof(masked)];
         memcpy(decoded, masked, sizeof(decoded));
         ws_unmask_chunk(decoded, split, key, 0);
-        ws_unmask_chunk(decoded + split, sizeof(decoded) - split, key, split);
+        ws_unmask_chunk(decoded + split,
+                        test::checked_test_difference<size_t>(sizeof(decoded), split),
+                        key,
+                        split);
         CHECK_EQ(memcmp(decoded, expected, sizeof(decoded)), 0);
     }
     u8 byte = 0;
@@ -432,7 +435,7 @@ TEST(ws_frame, negotiated_compression_never_permits_reserved_bits_or_compressed_
         WsFrameHeader header{};
         CHECK(ws_parse_header(wire, 2, false, &header, true) == ParseStatus::Error);
     }
-    for (u32 bit = 0x10; bit <= 0x20; bit <<= 1) {
+    for (const auto bit : {0x10u, 0x20u}) {
         const u8 wire[] = {static_cast<u8>(0x81 | bit), 0};
         WsFrameHeader header{};
         CHECK(ws_parse_header(wire, sizeof(wire), false, &header, true) == ParseStatus::Error);

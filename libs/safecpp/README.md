@@ -119,6 +119,14 @@ Zero C++ standard library runtime dependencies, no exceptions, no RTTI, no heap 
 - Drivers & verification scripts (`scripts/`):
   - `check_ast_gates.py`, `check_32bit_types.py`, `check_runtime_arithmetic.py`, `check_uaf_inventory.py`, `check_range_int_codegen.py`, `bench_range_int_loop.py`, plus full gate self-test suites (`test_*_gate.py`).
 
+For Rut, the integer-proof driver is `scripts/check_u64_to_i64.py`. Pass
+`--scan-all-arithmetic --arithmetic-inventory PATH` to include the test,
+benchmark, and helper translation units in the build database. Each reported
+file, line, column, and diagnostic is deduplicated across compile commands.
+Add `--require-arithmetic-proofs` without a migration baseline to enforce the
+entire scanned scope, or repeat `--strict-arithmetic-proofs-in PATH` to enforce
+specific first-party files and directories during migration.
+
 ### 3. TLA+ Formal Verification Tooling (`tla/`)
 - `acquire_tla2tools.py`: Pinned, SHA-256 verified, atomic downloader for `tla2tools.jar`.
 - `tlc_runner.py`: Reusable TLC model-checking runner and verdict classifier (`success`, `safety`, `liveness`, `error`).

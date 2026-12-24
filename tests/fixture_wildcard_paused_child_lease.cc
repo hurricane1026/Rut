@@ -1,5 +1,6 @@
 #include "fixture_wildcard_paused_child_lease.h"
 
+#include "rut/common/checked_arithmetic.h"
 #include <algorithm>
 #include <cerrno>
 #include <charconv>
@@ -36,19 +37,23 @@ bool validate_bounded_exec_arguments(const BoundedExecArguments& arguments,
         encoded > kMaxExecArgumentsEncodedBytes || arguments.offsets[0] != 0 ||
         arguments.offsets[argc] != encoded)
         return false;
-    for (std::size_t index = 0; index < argc; ++index) {
-        const std::size_t begin = arguments.offsets[index];
-        const std::size_t end = arguments.offsets[index + 1];
-        if (begin >= end || end > encoded) return false;
-        const std::size_t length = end - begin;
-        if (length > kMaxExecArgumentEncodedBytes || arguments.arena[end - 1] != '\0' ||
-            (length > 1 &&
-             std::memchr(arguments.arena.data() + begin, '\0', length - 1) != nullptr))
+    const auto* offset = arguments.offsets.data();
+    const auto* const last = offset + argc;
+    for (; offset != last; ++offset) {
+        const std::size_t begin = *offset;
+        const std::size_t end = *(offset + 1);
+        std::size_t length = 0, terminator = 0;
+        if (begin >= end || end > encoded || sub_overflow(end, begin, &length) ||
+            length > kMaxExecArgumentEncodedBytes || sub_overflow(end, 1u, &terminator) ||
+            arguments.arena[terminator] != '\0' || !try_subtract_from(&length, 1u) ||
+            std::memchr(arguments.arena.data() + begin, '\0', length) != nullptr)
             return false;
     }
     const std::size_t argv0_encoded = arguments.offsets[1];
+    std::size_t canonical_size = 0;
     if (canonical_argv0.size() >= kMaxExecArgumentEncodedBytes ||
-        argv0_encoded != canonical_argv0.size() + 1)
+        add_overflow(canonical_argv0.size(), 1u, &canonical_size) ||
+        argv0_encoded != canonical_size)
         return false;
     return canonical_argv0.empty() ||
            std::memcmp(arguments.arena.data(), canonical_argv0.data(), canonical_argv0.size()) == 0;
@@ -435,9 +440,12 @@ void child_main(int ready_fd,
                 continue;
             if (fd == injected_close_failure_fd) {
                 const int close_result = close(fd);  // Exactly one real attempt.
-                if (prepared && close_attempt_evidence != nullptr)
+                if (prepared && close_attempt_evidence != nullptr) {
+                    const int count = *close_attempt_evidence;
+                    int next = 0;
                     *close_attempt_evidence =
-                        close_result == 0 ? static_cast<int>(*close_attempt_evidence + 1) : -1;
+                        close_result == 0 && !add_overflow(count, 1, &next) ? next : -1;
+                }
                 errno = EINTR;
                 _exit(126);
             }
@@ -636,7 +644,9 @@ PausedChildLease::~PausedChildLease() {
                     authority_pidfd_, child_pid_, true, authority_dev_, authority_ino_) &&
                 read_proc(child_pid_, current) && matches_current_owned_identity(current);
             if (authority_valid) {
-                if (settlement_) ++settlement_->sigkill_attempts;
+                if (settlement_ && !try_add_to(&settlement_->sigkill_attempts, 1u))
+                    settlement_->sigkill_attempts =
+                        std::numeric_limits<decltype(settlement_->sigkill_attempts)>::max();
                 const bool sent = pidfd_signal(authority_pidfd_, SIGKILL);
                 if (sent) {
                     owned_sigkill_sent_ = true;
@@ -921,9 +931,11 @@ bool PausedChildLease::create_impl(std::chrono::steady_clock::time_point deadlin
             hooks->pre_fork_continuation_mutation(continuation,
                                                   hooks->pre_fork_continuation_context);
         const auto& expected = plan->child_use_receipt_->expected_arguments_;
-        const std::size_t expected_argv0_size = expected.offsets[1] - 1;
+        std::size_t expected_argv0_size = 0;
+        const bool bounded_argv0 = !sub_overflow(expected.offsets[1], 1u, &expected_argv0_size);
         const std::string_view canonical_argv0(expected.arena.data(), expected_argv0_size);
-        if (!validate_bounded_exec_arguments(continuation.arguments, canonical_argv0) ||
+        if (!bounded_argv0 ||
+            !validate_bounded_exec_arguments(continuation.arguments, canonical_argv0) ||
             !same_bounded_exec_arguments(continuation.arguments, expected)) {
             fail(diagnostic, FailurePhase::Argument, EINVAL);
             close_ignoring(ready[0]);
@@ -1195,7 +1207,8 @@ bool PausedChildLease::matches_owned_post_exec_identity(const ProcIdentity& curr
     if (continuation_.arguments.argc == 0 || continuation_.arguments.offsets[1] == 0) return false;
     struct stat executable_status{};
     if (fstat(child_executable_fd_, &executable_status) != 0) return false;
-    const std::size_t argv0_size = continuation_.arguments.offsets[1] - 1;
+    std::size_t argv0_size = 0;
+    if (sub_overflow(continuation_.arguments.offsets[1], 1u, &argv0_size)) return false;
     const std::string_view argv0(continuation_.arguments.arena.data(), argv0_size);
     return same_stable_process_fields(identity_, current) && current.ppid == parent_pid_ &&
            current.exe_dev == executable_status.st_dev &&
@@ -1607,7 +1620,9 @@ bool PausedChildLease::cleanup(std::chrono::steady_clock::time_point deadline,
             return false;
         }
         observation_valid = true;
-        if (settlement_) ++settlement_->sigkill_attempts;
+        if (settlement_ && !try_add_to(&settlement_->sigkill_attempts, 1u))
+            settlement_->sigkill_attempts =
+                std::numeric_limits<decltype(settlement_->sigkill_attempts)>::max();
         if (!pidfd_signal(authority_pidfd_, SIGKILL)) {
             fail(diagnostic, FailurePhase::Cleanup, errno == 0 ? EIO : errno);
             record_cleanup(false, diagnostic);

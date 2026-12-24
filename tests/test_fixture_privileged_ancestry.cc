@@ -1,3 +1,5 @@
+#include "../testing/posix.h"
+#include "../testing/test_buffer.h"
 #include "fixture_privileged_ancestry.h"
 #include <array>
 #include <cerrno>
@@ -59,7 +61,7 @@ size_t fd_count() {
     DIR* directory = opendir("/proc/self/fd");
     if (directory == nullptr) return 0;
     size_t count = 0;
-    while (readdir(directory) != nullptr) ++count;
+    while (readdir(directory) != nullptr) rut::test::add_test_count(count);
     closedir(directory);
     return count;
 }
@@ -109,7 +111,8 @@ int main() {
                "collector did not retain six descriptors") &&
          ok;
     const size_t collected_fds = fd_count();
-    ok = check(collected_fds >= baseline_fds + identity::kFdsPerRole,
+    ok = check(collected_fds >=
+                   rut::test::checked_test_sum<size_t>(baseline_fds, identity::kFdsPerRole),
                "collector did not transfer owned descriptors") &&
          ok;
     ok = check(
@@ -174,6 +177,8 @@ int main() {
     do {
         waited = waitpid(child, &status, 0);
     } while (waited < 0 && errno == EINTR);
-    ok = check(waited == child && WIFSIGNALED(status), "child cleanup failed") && ok;
+    ok = check(waited == child && rut::test::is_signaled_wait_status(status),
+               "child cleanup failed") &&
+         ok;
     return ok ? 0 : 1;
 }

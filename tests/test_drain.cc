@@ -10,22 +10,11 @@
 
 // Search for a substring in a Buffer's data.
 static bool buf_contains(const SliceBuffer& buf, const char* needle) {
-    const char* data = reinterpret_cast<const char*>(buf.data());
-    rut::u32 len = buf.len();
-    rut::u32 nlen = 0;
-    while (needle[nlen]) nlen++;
-    if (nlen == 0 || nlen > len) return false;
-    for (rut::u32 i = 0; i + nlen <= len; i++) {
-        bool match = true;
-        for (rut::u32 j = 0; j < nlen; j++) {
-            if (data[i + j] != needle[j]) {
-                match = false;
-                break;
-            }
-        }
-        if (match) return true;
-    }
-    return false;
+    if (!needle || !*needle) return false;
+    return ::buf_contains(reinterpret_cast<const char*>(buf.data()),
+                          buf.len(),
+                          needle,
+                          rut::test::checked_test_integer<rut::i64>(__builtin_strlen(needle)));
 }
 
 // Write an HTTP response string into conn's upstream_recv_buf and dispatch
@@ -35,7 +24,7 @@ static bool buf_contains(const SliceBuffer& buf, const char* needle) {
 static bool inject_custom_upstream_resp(SmallLoop& loop, Connection& c, const char* resp) {
     c.upstream_recv_buf.reset();
     rut::u32 resp_len = 0;
-    while (resp[resp_len]) resp_len++;
+    while (resp[resp_len]) rut::test::add_test_count(resp_len);
     if (resp_len > c.upstream_recv_buf.write_avail()) return false;
     rut::u8* dst = c.upstream_recv_buf.write_ptr();
     for (rut::u32 i = 0; i < resp_len; i++) dst[i] = static_cast<rut::u8>(resp[i]);
@@ -129,7 +118,7 @@ TEST(drain_prob, none_at_start) {
     // At elapsed == 0, threshold < 0 is never true → no closes.
     rut::u32 closed = 0;
     for (rut::u32 id = 0; id < 1000; id++) {
-        if (rut::should_drain_close(id, 1000, 1000, 30)) closed++;
+        if (rut::should_drain_close(id, 1000, 1000, 30)) rut::test::add_test_count(closed);
     }
     CHECK_EQ(closed, 0u);
 }
@@ -140,7 +129,7 @@ TEST(drain_prob, increases_over_time) {
     auto count_closes = [](rut::u64 elapsed, rut::u32 period) {
         rut::u32 closed = 0;
         for (rut::u32 id = 0; id < 10000; id++) {
-            if (rut::should_drain_close(id, 0, elapsed, period)) closed++;
+            if (rut::should_drain_close(id, 0, elapsed, period)) rut::test::add_test_count(closed);
         }
         return closed;
     };
@@ -343,8 +332,9 @@ TEST(drain_pool, all_slices_returned_after_drain) {
     // Accept 5 connections, complete their request cycles
     rut::u32 cids[5];
     for (rut::u32 i = 0; i < 5; i++) {
-        loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, static_cast<rut::i32>(100 + i)));
-        auto* c = loop.find_fd(static_cast<rut::i32>(100 + i));
+        loop.inject_and_dispatch(
+            make_ev(0, IoEventType::Accept, rut::test::checked_test_sum<int>(100, i)));
+        auto* c = loop.find_fd(rut::test::checked_test_sum<int>(100, i));
         REQUIRE(c != nullptr);
         cids[i] = c->id;
         REQUIRE(dispatch_complete_test_request(loop, *c));

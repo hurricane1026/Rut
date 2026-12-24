@@ -2104,9 +2104,9 @@ struct HirModule {
     static constexpr u32 kMaxImports = 64;
     static constexpr u32 kMaxAliases = 64;
     static constexpr u32 kMaxTypeAliases = 64;
-    // Imports merge their Rut helpers into one HIR module. Redis pipeline plus
-    // online-session helpers exceed 128 functions; leave headroom for helpers.
-    static constexpr u32 kMaxFunctions = 256;
+    // Namespace imports merge each module's helper closure. Composing the
+    // Redis read and expiry clients uses 287 HIR functions.
+    static constexpr i64 kMaxFunctions = 320;
     static constexpr u32 kMaxStructs = 64;
     static constexpr u32 kMaxVariants = 64;
     static constexpr u32 kMaxProtocols = 32;

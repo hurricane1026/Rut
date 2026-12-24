@@ -1,3 +1,4 @@
+#include "test_buffer.h"
 // Tests for traffic capture: CaptureEntry, CaptureRing, file I/O, and
 // integration with the mock event loop (capture through callback pipeline).
 #include "fault_injection.h"
@@ -22,6 +23,18 @@ using rut::test_fault::IoFaultConfig;
 using rut::test_fault::ScopedIoFault;
 using rut::test_fault::single_read_eintr;
 using rut::test_fault::single_write_eintr;
+
+static bool captured_headers_contain(const CaptureEntry& entry, const char* text) {
+    return entry.raw_header_len <= sizeof(entry.raw_headers) &&
+           buf_contains(reinterpret_cast<const char*>(entry.raw_headers),
+                        entry.raw_header_len,
+                        text,
+                        test_cstr_length(text));
+}
+
+static u8 capture_pattern_byte(size_t sequence, size_t offset) {
+    return test::test_pattern_byte(sequence, 1u, offset);
+}
 
 // Compile-time interface checks: every EventLoop type that callbacks.h
 // templates instantiate for MUST have capture_ring and set_capture().
@@ -84,10 +97,7 @@ TEST(capture_entry, size) {
 
 TEST(capture_entry, metadata_offset) {
     // raw_headers starts at offset 64
-    CaptureEntry entry{};
-    auto* base = reinterpret_cast<u8*>(&entry);
-    auto* headers = reinterpret_cast<u8*>(&entry.raw_headers);
-    CHECK_EQ(static_cast<u32>(headers - base), 64u);
+    CHECK_EQ(__builtin_offsetof(CaptureEntry, raw_headers), 64u);
 }
 
 // === capture_stage_headers edge cases (direct unit tests) ===
@@ -168,10 +178,10 @@ TEST(capture_ring, push_pop_single) {
     entry.resp_status = 200;
     entry.method = static_cast<u8>(LogHttpMethod::Get);
     const char* path = "GET / HTTP/1.1\r\nHost: test\r\n\r\n";
-    u32 path_len = 0;
-    while (path[path_len]) path_len++;
+    const auto path_len = test_cstr_length(path);
+    REQUIRE_LE(path_len, sizeof(entry.raw_headers));
     __builtin_memcpy(entry.raw_headers, path, path_len);
-    entry.raw_header_len = static_cast<u16>(path_len);
+    entry.raw_header_len = test::checked_test_integer<u16>(path_len);
 
     CHECK(ring.push(entry));
     CHECK_EQ(ring.available(), 1u);
@@ -260,14 +270,16 @@ TEST(capture_ring, fifo_order) {
 
     CaptureEntry entry{};
     for (u32 i = 0; i < 10; i++) {
-        entry.resp_status = static_cast<u16>(100 + i);
+        entry.resp_status =
+            test::checked_test_integer<u16>((range_constant<100>() + range_int{i}).value());
         ring.push(entry);
     }
 
     CaptureEntry out{};
     for (u32 i = 0; i < 10; i++) {
         CHECK(ring.pop(out));
-        CHECK_EQ(out.resp_status, static_cast<u16>(100 + i));
+        CHECK_EQ(out.resp_status,
+                 test::checked_test_integer<u16>((range_constant<100>() + range_int{i}).value()));
     }
 }
 
@@ -322,7 +334,8 @@ TEST(capture_file, write_read_roundtrip) {
     // Write 3 entries
     for (u32 i = 0; i < 3; i++) {
         CaptureEntry entry{};
-        entry.resp_status = static_cast<u16>(200 + i);
+        entry.resp_status =
+            test::checked_test_integer<u16>((range_constant<200>() + range_int{i}).value());
         entry.method = static_cast<u8>(LogHttpMethod::Get);
         entry.raw_header_len = 5;
         entry.raw_headers[0] = 'G';
@@ -346,7 +359,8 @@ TEST(capture_file, write_read_roundtrip) {
     for (u32 i = 0; i < 3; i++) {
         CaptureEntry out{};
         CHECK_EQ(capture_read_entry(fd, out), 0);
-        CHECK_EQ(out.resp_status, static_cast<u16>(200 + i));
+        CHECK_EQ(out.resp_status,
+                 test::checked_test_integer<u16>((range_constant<200>() + range_int{i}).value()));
         CHECK_EQ(out.raw_header_len, 5);
         CHECK_EQ(out.raw_headers[0], static_cast<u8>('G'));
     }
@@ -799,14 +813,7 @@ TEST(capture_control, existing_connection_resolves_slice_on_enable) {
     CHECK(ring->pop(cap));
     CHECK_EQ(cap.resp_status, 200);
     // Verify raw headers contain "/backfill"
-    bool found = false;
-    for (u32 i = 0; i + 8 < cap.raw_header_len; i++) {
-        if (cap.raw_headers[i] == '/' && cap.raw_headers[i + 1] == 'b') {
-            found = true;
-            break;
-        }
-    }
-    CHECK(found);
+    CHECK(captured_headers_contain(cap, "/backfill"));
 
     munmap(ring, sizeof(CaptureRing));
 }
@@ -817,13 +824,13 @@ TEST(capture_control, existing_connection_resolves_slice_on_enable) {
 // Helper: send a request on an existing connection, bypassing inject_and_dispatch
 // (which overwrites recv_buf with mock bytes). Returns send_buf length for send completion.
 static u32 send_request(SmallLoop& loop, Connection& conn, const char* req_str) {
-    u32 req_len = 0;
-    while (req_str[req_len]) req_len++;
+    const auto req_len = test_cstr_length(req_str);
 
     conn.recv_buf.reset();
     conn.recv_buf.write(reinterpret_cast<const u8*>(req_str), req_len);
 
-    IoEvent recv_ev = make_ev(conn.id, IoEventType::Recv, static_cast<i32>(req_len));
+    IoEvent recv_ev =
+        make_ev(conn.id, IoEventType::Recv, test::checked_test_integer<IoEvent::Result>(req_len));
     loop.backend.inject(recv_ev);
     IoEvent events[8];
     u32 n = loop.backend.wait(events, 8);
@@ -881,11 +888,14 @@ static void check_capture_mapping_slots(rut::test::TestCase* _tc, Loop& loop) {
     CHECK(loop.set_capture(&ring));
     CHECK_EQ(loop.capture_region_.data(), base);
 
-    const auto page_size = sysconf(_SC_PAGESIZE);
-    REQUIRE_GT(page_size, 0);
+    range_int<1> page_size;
+    REQUIRE(page_size.try_set(sysconf(_SC_PAGESIZE)));
     constexpr auto kLastByte =
         range_constant<CaptureSlice::kSize>().scaled_by<3>() - range_constant<1>();
-    const auto last_page_offset = kLastByte.value() / page_size * page_size;
+    u64 page_index = 0;
+    REQUIRE(safecpp::try_unsigned_divide(kLastByte.to_u64(), page_size.to_u64(), &page_index));
+    i64 last_page_offset = 0;
+    REQUIRE(!mul_overflow(page_index, page_size.value(), &last_page_offset));
     range_int<0, 3> last_slice;
     range_int<0, CaptureSlice::kSize> byte_in_slice;
     REQUIRE(last_slice.try_set(last_page_offset / CaptureSlice::kSize));
@@ -1187,16 +1197,7 @@ TEST(capture_transition, keepalive_off_then_on_no_stale) {
     ring->pop(cap3);  // req3
 
     // req3 headers should contain "/req3", not "/req1"
-    bool found_req3 = false;
-    for (u32 i = 0; i + 4 < cap3.raw_header_len; i++) {
-        if (cap3.raw_headers[i] == '/' && cap3.raw_headers[i + 1] == 'r' &&
-            cap3.raw_headers[i + 2] == 'e' && cap3.raw_headers[i + 3] == 'q' &&
-            cap3.raw_headers[i + 4] == '3') {
-            found_req3 = true;
-            break;
-        }
-    }
-    CHECK(found_req3);
+    CHECK(captured_headers_contain(cap3, "/req3"));
 
     munmap(ring, sizeof(CaptureRing));
 }
@@ -1272,7 +1273,8 @@ TEST(capture_ring, overflow_pressure) {
 
     // Overflow: next 100 pushes should all fail
     for (u32 i = 0; i < 100; i++) {
-        entry.resp_status = static_cast<u16>(9000 + i);
+        entry.resp_status =
+            test::checked_test_integer<u16>((range_constant<9000>() + range_int{i}).value());
         CHECK(!ring.push(entry));
     }
     CHECK_EQ(ring.available(), CaptureRing::kCapacity);
@@ -1287,7 +1289,8 @@ TEST(capture_ring, overflow_pressure) {
 
     // Push again — should succeed
     for (u32 i = 0; i < CaptureRing::kCapacity / 2; i++) {
-        entry.resp_status = static_cast<u16>(5000 + i);
+        entry.resp_status =
+            test::checked_test_integer<u16>((range_constant<5000>() + range_int{i}).value());
         CHECK(ring.push(entry));
     }
     CHECK_EQ(ring.available(), CaptureRing::kCapacity);
@@ -1341,14 +1344,7 @@ TEST(capture_cross, keepalive_off_off_on) {
     ring->pop(cap);
     CHECK_EQ(cap.resp_status, 200);
     // Verify it's req3's headers, not stale from req1/req2
-    bool found = false;
-    for (u32 i = 0; i + 2 < cap.raw_header_len; i++) {
-        if (cap.raw_headers[i] == 'r' && cap.raw_headers[i + 1] == '3') {
-            found = true;
-            break;
-        }
-    }
-    CHECK(found);
+    CHECK(captured_headers_contain(cap, "/r3"));
 
     munmap(ring, sizeof(CaptureRing));
 }
@@ -1479,13 +1475,8 @@ TEST(capture_cross, keepalive_double_toggle) {
     ring->pop(cap_a);
     ring->pop(cap_c);
 
-    bool found_a = false, found_c = false;
-    for (u32 i = 0; i + 1 < cap_a.raw_header_len; i++)
-        if (cap_a.raw_headers[i] == '/' && cap_a.raw_headers[i + 1] == 'a') found_a = true;
-    for (u32 i = 0; i + 1 < cap_c.raw_header_len; i++)
-        if (cap_c.raw_headers[i] == '/' && cap_c.raw_headers[i + 1] == 'c') found_c = true;
-    CHECK(found_a);
-    CHECK(found_c);
+    CHECK(captured_headers_contain(cap_a, "/a"));
+    CHECK(captured_headers_contain(cap_c, "/c"));
 
     munmap(ring, sizeof(CaptureRing));
 }
@@ -1706,15 +1697,7 @@ TEST(capture_cross, proxy_cycle_captured) {
     ring->pop(cap);
     CHECK_EQ(cap.resp_status, 200);
     // Verify raw headers contain "/proxy"
-    bool found = false;
-    for (u32 i = 0; i + 5 < cap.raw_header_len; i++) {
-        if (cap.raw_headers[i] == '/' && cap.raw_headers[i + 1] == 'p' &&
-            cap.raw_headers[i + 2] == 'r') {
-            found = true;
-            break;
-        }
-    }
-    CHECK(found);
+    CHECK(captured_headers_contain(cap, "/proxy"));
 
     munmap(ring, sizeof(CaptureRing));
 }
@@ -1870,24 +1853,7 @@ TEST(capture_e2e, pipeline_to_file) {
         CHECK_EQ(cap.method, expected_methods[i]);
         CHECK_GT(cap.raw_header_len, 0);
 
-        // Find expected path in raw headers
-        u32 plen = 0;
-        while (expected_paths[i][plen]) plen++;
-        bool found = false;
-        for (u32 j = 0; j + plen <= cap.raw_header_len; j++) {
-            bool match = true;
-            for (u32 k = 0; k < plen; k++) {
-                if (cap.raw_headers[j + k] != static_cast<u8>(expected_paths[i][k])) {
-                    match = false;
-                    break;
-                }
-            }
-            if (match) {
-                found = true;
-                break;
-            }
-        }
-        CHECK(found);
+        CHECK(captured_headers_contain(cap, expected_paths[i]));
     }
 
     // EOF — no more entries
@@ -2084,11 +2050,11 @@ static void* capture_producer(void* arg) {
         entry.req_content_length = i;  // use as sequence number
         entry.raw_header_len = 10;
         // Write a recognizable pattern into raw_headers
-        for (u32 j = 0; j < 10; j++) entry.raw_headers[j] = static_cast<u8>((i + j) & 0xFF);
+        for (size_t j = 0; j < 10; j++) entry.raw_headers[j] = capture_pattern_byte(i, j);
         if (ctx->ring->push(entry))
-            ctx->pushed++;
+            test::add_test_count(ctx->pushed);
         else
-            ctx->dropped++;
+            test::add_test_count(ctx->dropped);
     }
     return nullptr;
 }
@@ -2117,9 +2083,9 @@ static void* capture_consumer(void* arg) {
             ctx->last_seq = seq;
             // Verify data integrity
             for (u32 j = 0; j < 10; j++) {
-                if (entry.raw_headers[j] != static_cast<u8>((seq + j) & 0xFF)) ctx->data_ok = false;
+                if (entry.raw_headers[j] != capture_pattern_byte(seq, j)) ctx->data_ok = false;
             }
-            ctx->consumed++;
+            test::add_test_count(ctx->consumed);
         }
     }
     return nullptr;
@@ -2145,8 +2111,8 @@ TEST(capture_stress, spsc_concurrent) {
     pthread_join(cons_thread, nullptr);
 
     u32 remaining = ring->available();
-    CHECK_EQ(prod.pushed, cons.consumed + remaining);
-    CHECK_EQ(prod.pushed + prod.dropped, prod.count);
+    CHECK_EQ(prod.pushed, (range_int{cons.consumed} + range_int{remaining}).value());
+    CHECK_EQ((range_int{prod.pushed} + range_int{prod.dropped}).value(), prod.count);
     CHECK(cons.order_ok);
     CHECK(cons.data_ok);
 
@@ -2181,9 +2147,9 @@ TEST(capture_stress, spsc_backpressure) {
                 if (seq < last_seq) order_ok = false;
                 last_seq = seq;
                 for (u32 k = 0; k < 10; k++) {
-                    if (entry.raw_headers[k] != static_cast<u8>((seq + k) & 0xFF)) data_ok = false;
+                    if (entry.raw_headers[k] != capture_pattern_byte(seq, k)) data_ok = false;
                 }
-                consumed++;
+                test::add_test_count(consumed);
             }
         }
     }
@@ -2193,12 +2159,12 @@ TEST(capture_stress, spsc_backpressure) {
         u32 seq = entry.req_content_length;
         if (seq < last_seq) order_ok = false;
         last_seq = seq;
-        consumed++;
+        test::add_test_count(consumed);
     }
 
     CHECK(order_ok);
     CHECK(data_ok);
-    CHECK_EQ(prod.pushed + prod.dropped, prod.count);
+    CHECK_EQ((range_int{prod.pushed} + range_int{prod.dropped}).value(), prod.count);
     CHECK_EQ(prod.pushed, consumed);
     CHECK_GT(prod.dropped, 0u);
 
@@ -2230,7 +2196,7 @@ TEST(capture_stress, rapid_toggle) {
 
         bool was_on = (loop.capture_ring != nullptr);
         send_request(loop, *conn, "GET / HTTP/1.1\r\nHost: x\r\n\r\n");
-        if (was_on) total_captured++;
+        if (was_on) test::add_test_count(total_captured);
     }
 
     // Ring entries should match expected count (capped at capacity)
