@@ -1,0 +1,32 @@
+// A one-slot delay bucket for the service on each shard, shared by all clients.
+// Wait 250 ms before completing an accepted request, and reject arrivals while
+// the slot is busy. This is not a multi-request FIFO.
+//
+// Sample monotonic time on the shard. If a disconnected waiter never resumes,
+// the next arrival may reclaim its slot once the sampled clock reaches the
+// two-second lease deadline. No per-client key is needed to recover the slot.
+let ticks = Hash<i64, i64>(capacity: 1)
+let pending = Hash<i64, i64>(capacity: 1)
+
+timer sample, every: 25ms {
+    guard ticks.set(0, time.nowMicros()) else { return 503 }
+    return 204
+}
+
+route GET "/search" {
+    let now = ticks.get(0).or(-1)
+    guard now >= 0 else { return 503 }
+    let previous = pending.get(0).or(0)
+    guard now >= previous else { return 429 }
+    let lease = now + 2000000
+    guard !lease.overflow else { return 503 }
+    let deadline = lease.value
+    guard pending.set(0, deadline) else { return 503 }
+
+    wait(250ms)
+
+    // A late continuation cannot release a replacement lease.
+    guard pending.get(0).or(0) == deadline else { return 503 }
+    guard pending.remove(0) else { return 503 }
+    return 200
+}
