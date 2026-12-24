@@ -829,7 +829,7 @@ static u32 send_request(SmallLoop& loop, Connection& conn, const char* req_str) 
     conn.recv_buf.reset();
     conn.recv_buf.write(reinterpret_cast<const u8*>(req_str), req_len);
 
-    IoEvent recv_ev = make_ev(conn.id, IoEventType::Recv, test::checked_test_integer<i32>(req_len));
+    IoEvent recv_ev = make_ev(conn.id, IoEventType::Recv, test::checked_test_integer<IoEvent::Result>(req_len));
     loop.backend.inject(recv_ev);
     IoEvent events[8];
     u32 n = loop.backend.wait(events, 8);

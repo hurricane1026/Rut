@@ -23,7 +23,7 @@ using rut::test_fault::ScopedSyscallFault;
 using rut::test_fault::SyscallFaultConfig;
 
 template <typename Offset>
-static i32 replay_test_descriptor(i32 base, Offset offset) {
+static int replay_test_descriptor(int base, Offset offset) {
     auto fd = 0;
     if (add_overflow(base, offset, &fd)) test::test_arithmetic_failure();
     return fd;
@@ -871,7 +871,7 @@ TEST(replay_e2e, capture_then_replay) {
         const auto len = test_cstr_length(reqs[i]);
         REQUIRE_EQ(conn->recv_buf.write(reinterpret_cast<const u8*>(reqs[i]), len), len);
         IoEvent recv_ev =
-            make_ev(conn->id, IoEventType::Recv, test::checked_test_integer<i32>(len));
+            make_ev(conn->id, IoEventType::Recv, test::checked_test_integer<IoEvent::Result>(len));
         capture_loop.backend.inject(recv_ev);
         IoEvent events[8];
         u32 n = capture_loop.backend.wait(events, 8);

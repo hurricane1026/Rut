@@ -1381,7 +1381,7 @@ void websocket_h2_case(rut::test::TestCase* _tc,
                             const auto index = test::checked_test_sum(mode, 3u);
                             server->reply_mode = mode;
                             CHECK_EQ(client.websocket_request(index, 3),
-                                     test::checked_test_integer<i32>(client_stream_id(index)));
+                                     test::checked_test_integer<decltype(nghttp2_frame_hd::stream_id)>(client_stream_id(index)));
                             CHECK(client.until(index, true));
                             CHECK_EQ(client.rpcs[index].http_status, 403u);
                             CHECK_EQ(client.rpcs[index].received, 3u);
@@ -1414,7 +1414,7 @@ void websocket_h2_case(rut::test::TestCase* _tc,
                         const u32 kObserver = http1 ? (tls ? 17u : 16u) : 12u;
                         CHECK_EQ(nghttp2_submit_request(
                                      client.session, nullptr, kClosed, 4, nullptr, nullptr),
-                                 test::checked_test_integer<i32>(client_stream_id(kObserver)));
+                                 test::checked_test_integer<decltype(nghttp2_frame_hd::stream_id)>(client_stream_id(kObserver)));
                         CHECK(client.until(kObserver, true));
                         CHECK_EQ(client.rpcs[kObserver].http_status, 204u);
                     }

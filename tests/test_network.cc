@@ -1616,7 +1616,7 @@ TEST(jit_response, h1_json_failure_preserves_method_version_and_terminal_send) {
                 REQUIRE_NE(loop.conns[id].fd, -1);
                 CHECK_EQ(loop.conns[id].send_progress, 1u);
                 loop.inject_and_dispatch(
-                    make_ev(id, IoEventType::Send, test::checked_test_difference<i32>(length, 1u)));
+                    make_ev(id, IoEventType::Send, test::checked_test_difference<IoEvent::Result>(length, 1u)));
                 CHECK_EQ(loop.conns[id].fd, -1);
             }
         }
@@ -7757,7 +7757,7 @@ TEST(redirect, h1_fixed_302_wire_dispatch_errors_and_h2_rejection_are_bounded) {
         REQUIRE(remainder != nullptr);
         CHECK_EQ(remainder->send_len, 342u - kPartial);
         loop.inject_and_dispatch(make_ev(
-            completed_id, IoEventType::Send, test::checked_test_difference<i32>(342u, kPartial)));
+            completed_id, IoEventType::Send, test::checked_test_difference<IoEvent::Result>(342u, kPartial)));
         CHECK_EQ(loop.free_top, SmallLoop::kMaxConns);
 
         auto* failed = loop.alloc_conn();
@@ -14466,7 +14466,7 @@ TEST(iouring_send, pipelined_burst_sync_completion_accounts_once_and_serves_next
         &loop,
         *conn,
         {conn->id,
-         test::checked_test_difference<i32>(kSendLen, kPartialHeader),
+         test::checked_test_difference<IoEvent::Result>(kSendLen, kPartialHeader),
          0,
          0,
          IoEventType::Send,
@@ -22523,7 +22523,7 @@ TEST(streaming, large_content_length) {
 
     // Dispatch: upstream response with headers + initial body.
     IoEvent ev = make_ev(
-        conn->id, IoEventType::UpstreamRecv, test::checked_test_sum<i32>(hdr_len, initial_body));
+        conn->id, IoEventType::UpstreamRecv, test::checked_test_sum<IoEvent::Result>(hdr_len, initial_body));
     loop.backend.inject(ev);
     IoEvent events[8];
     u32 n = loop.backend.wait(events, 8);
@@ -22536,7 +22536,7 @@ TEST(streaming, large_content_length) {
     // Simulate send completion of the initial headers+body.
     loop.backend.clear_ops();
     loop.inject_and_dispatch(
-        make_ev(conn->id, IoEventType::Send, test::checked_test_sum<i32>(hdr_len, initial_body)));
+        make_ev(conn->id, IoEventType::Send, test::checked_test_sum<IoEvent::Result>(hdr_len, initial_body)));
     // Should now be waiting for more upstream body data.
     CHECK_EQ(conn->on_upstream_recv, &on_response_body_recvd<SmallLoop>);
 
@@ -23007,7 +23007,7 @@ TEST(streaming, request_body_surplus_during_upload_is_forwarded) {
     conn->recv_buf.reset();
     REQUIRE(append_recv_bytes(*conn, initial, test::checked_test_sum(req_hdr_len, kInitialBody)));
     loop.backend.inject(
-        make_ev(conn->id, IoEventType::Recv, test::checked_test_sum<i32>(req_hdr_len, 500)));
+        make_ev(conn->id, IoEventType::Recv, test::checked_test_sum<IoEvent::Result>(req_hdr_len, 500)));
     IoEvent events[8];
     u32 n = loop.backend.wait(events, 8);
     for (u32 i = 0; i < n; i++) loop.dispatch(events[i]);
@@ -23101,7 +23101,7 @@ TEST(streaming, request_body_surplus_keeps_pipelined_successor_out_of_the_upload
     conn->recv_buf.reset();
     REQUIRE(append_recv_bytes(*conn, initial, test::checked_test_sum(req_hdr_len, 300)));
     loop.backend.inject(
-        make_ev(conn->id, IoEventType::Recv, test::checked_test_sum<i32>(req_hdr_len, 300)));
+        make_ev(conn->id, IoEventType::Recv, test::checked_test_sum<IoEvent::Result>(req_hdr_len, 300)));
     IoEvent events[8];
     u32 n = loop.backend.wait(events, 8);
     for (u32 i = 0; i < n; i++) loop.dispatch(events[i]);
@@ -23499,7 +23499,7 @@ TEST(streaming, upstream_armed_cleared_after_body_complete) {
 
     // Dispatch: parse upstream response headers + initial body.
     IoEvent ev = make_ev(
-        conn->id, IoEventType::UpstreamRecv, test::checked_test_sum<i32>(hdr_len, initial_body));
+        conn->id, IoEventType::UpstreamRecv, test::checked_test_sum<IoEvent::Result>(hdr_len, initial_body));
     loop.backend.inject(ev);
     IoEvent events[8];
     u32 n = loop.backend.wait(events, 8);
@@ -23510,7 +23510,7 @@ TEST(streaming, upstream_armed_cleared_after_body_complete) {
 
     // Send completion of initial headers+body.
     loop.inject_and_dispatch(
-        make_ev(conn->id, IoEventType::Send, test::checked_test_sum<i32>(hdr_len, initial_body)));
+        make_ev(conn->id, IoEventType::Send, test::checked_test_sum<IoEvent::Result>(hdr_len, initial_body)));
     CHECK_EQ(conn->on_upstream_recv, &on_response_body_recvd<SmallLoop>);
 
     // Stream remaining body in chunks.
@@ -28145,7 +28145,7 @@ TEST(unmatched_local_response,
     loop.inject_and_dispatch(
         make_ev(conn_id,
                 IoEventType::Send,
-                test::checked_test_difference<i32>(first_wire_len, kFirstPartial)));
+                test::checked_test_difference<IoEvent::Result>(first_wire_len, kFirstPartial)));
     REQUIRE_EQ(conn->state, ConnState::ReadingHeader);
     CHECK_EQ(metrics.requests_total, 1u);
     CHECK_EQ(metrics.requests_active, 0u);
@@ -28508,7 +28508,7 @@ TEST(unmatched_local_response,
 
     loop.backend.fail_send = false;
     loop.inject_and_dispatch(
-        make_ev(conn_id, IoEventType::Send, test::checked_test_difference<i32>(wire_len, 7u)));
+        make_ev(conn_id, IoEventType::Send, test::checked_test_difference<IoEvent::Result>(wire_len, 7u)));
     CHECK_EQ(loop.close_calls, 1u);
     CHECK_EQ(metrics.requests_total, 0u);
     CHECK_EQ(metrics.connections_closed, 1u);
@@ -28636,7 +28636,7 @@ TEST(unmatched_local_response,
     CHECK_EQ(epoch.epoch.load(std::memory_order_acquire), 2u);
 
     loop.inject_and_dispatch(
-        make_ev(conn_id, IoEventType::Send, test::checked_test_difference<i32>(wire_len, 9u)));
+        make_ev(conn_id, IoEventType::Send, test::checked_test_difference<IoEvent::Result>(wire_len, 9u)));
     CHECK_EQ(loop.close_calls, 1u);
     CHECK_EQ(loop.free_top, free_count_after_release(free_before));
     CHECK_EQ(metrics.requests_total, 0u);
@@ -37519,7 +37519,7 @@ TEST(connection_lifecycle,
     loop.inject_and_dispatch(make_ev(id, IoEventType::Send, 3));
     CHECK_EQ(conn->downstream_completed_request_count, 0u);
     loop.inject_and_dispatch(
-        make_ev(id, IoEventType::Send, test::checked_test_difference<i32>(first_wire_len, 3u)));
+        make_ev(id, IoEventType::Send, test::checked_test_difference<IoEvent::Result>(first_wire_len, 3u)));
     REQUIRE_EQ(conn->downstream_completed_request_count, 1u);
     REQUIRE_EQ(conn->state, ConnState::ReadingHeader);
 
@@ -37849,7 +37849,7 @@ static Connection* setup_proxy_post_cl(SmallLoop& loop, u32 body_total, u32 body
     if (off > c->recv_buf.write_avail()) return nullptr;
     __builtin_memcpy(c->recv_buf.write_ptr(), req_buf, off);
     c->recv_buf.commit(off);
-    IoEvent rev = make_ev(c->id, IoEventType::Recv, test::checked_test_integer<i32>(off));
+    IoEvent rev = make_ev(c->id, IoEventType::Recv, test::checked_test_integer<IoEvent::Result>(off));
     loop.backend.inject(rev);
     IoEvent events[8];
     u32 n = loop.backend.wait(events, 8);
@@ -38714,7 +38714,7 @@ TEST(local_response_persistence, ordinary_jit_connection_close_owns_send_until_t
 
         loop.backend.clear_ops();
         loop.dispatch(
-            make_ev(id, IoEventType::Send, test::checked_test_difference<i32>(send_len, 1)));
+            make_ev(id, IoEventType::Send, test::checked_test_difference<IoEvent::Result>(send_len, 1)));
         CHECK_EQ(loop.conns[id].fd, -1);
         CHECK_EQ(response_read_timeout_later_handler_calls, 1u);
         CHECK_EQ(loop.backend.count_ops(MockOp::Recv), 0u);
@@ -39109,7 +39109,7 @@ static Connection* setup_body_streaming_proxy(SmallLoop& loop,
     if (off > c->recv_buf.write_avail()) return nullptr;
     __builtin_memcpy(c->recv_buf.write_ptr(), req_buf, off);
     c->recv_buf.commit(off);
-    IoEvent rev = make_ev(c->id, IoEventType::Recv, test::checked_test_integer<i32>(off));
+    IoEvent rev = make_ev(c->id, IoEventType::Recv, test::checked_test_integer<IoEvent::Result>(off));
     loop.backend.inject(rev);
     IoEvent events[8];
     u32 n = loop.backend.wait(events, 8);
@@ -62159,7 +62159,7 @@ TEST(response_read_deadline, backend_copy_witness_is_atomic_and_reused_slots_cle
     // A kernel result cannot authorize reading beyond the one selected
     // provided buffer, even when the destination has ample capacity.
     const u32 before_oversized = conn.upstream_recv_buf.len();
-    inject_cqe(test::checked_test_sum<i32>(kProvidedBufSize, 1u),
+    inject_cqe(test::checked_test_sum<IoEvent::Result>(kProvidedBufSize, 1u),
                IORING_CQE_F_BUFFER | IORING_CQE_F_MORE |
                    (static_cast<u32>(buf_id) << IORING_CQE_BUFFER_SHIFT));
     REQUIRE_EQ(loop->backend.wait(&neutral, 1, loop->conns, IoUringEventLoop::kMaxConns), 1u);
@@ -74949,7 +74949,7 @@ TEST(response_buffering_runtime,
         IoEvent terminal{id,
                          fault == Fault::HeaderError || fault == Fault::BodyError
                              ? -EPIPE
-                             : test::checked_test_difference<i32>(len, 1u),
+                             : test::checked_test_difference<IoEvent::Result>(len, 1u),
                          0,
                          0,
                          IoEventType::Send,
@@ -77694,7 +77694,7 @@ TEST(response_read_deadline_get_positive_cl,
         IoEvent terminal{id,
                          fault == Fault::HeaderError || fault == Fault::BodyError
                              ? -EPIPE
-                             : test::checked_test_difference<i32>(owner_len, 1u),
+                             : test::checked_test_difference<IoEvent::Result>(owner_len, 1u),
                          0,
                          0,
                          IoEventType::Send,
@@ -89367,7 +89367,7 @@ TEST(async_coverage, content_length_streaming) {
     conn->upstream_recv_buf.commit(test::checked_test_sum(hdr_len, initial_body));
 
     IoEvent ev = make_ev(
-        conn->id, IoEventType::UpstreamRecv, test::checked_test_sum<i32>(hdr_len, initial_body));
+        conn->id, IoEventType::UpstreamRecv, test::checked_test_sum<IoEvent::Result>(hdr_len, initial_body));
     loop.backend.inject(ev);
     IoEvent events[8];
     u32 n = loop.backend.wait(events, 8);
@@ -89375,7 +89375,7 @@ TEST(async_coverage, content_length_streaming) {
 
     CHECK_EQ(conn->resp_body_mode, BodyMode::ContentLength);
     loop.inject_and_dispatch(
-        make_ev(conn->id, IoEventType::Send, test::checked_test_sum<i32>(hdr_len, initial_body)));
+        make_ev(conn->id, IoEventType::Send, test::checked_test_sum<IoEvent::Result>(hdr_len, initial_body)));
 
     u32 body_sent = initial_body;
     u32 total_body = 8000;

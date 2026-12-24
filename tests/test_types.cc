@@ -439,7 +439,7 @@ TEST(fixedvec, begin_end_iteration) {
     v.push(2);
     v.push(3);
     i32 sum = 0;
-    for (i32* it = v.begin(); it != v.end(); ++it) test::add_test_count(sum, *it);
+    for (auto* it = v.begin(); it != v.end(); ++it) test::add_test_count(sum, *it);
     CHECK_EQ(sum, 6);
 }
 

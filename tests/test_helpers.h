@@ -1495,7 +1495,7 @@ inline bool connect_bound_client_socket(i32 fd, u16 server_port) {
     return true;
 }
 
-inline bool send_all(i32 fd, const char* d, u32 len) {
+inline bool send_all(int fd, const char* d, size_t len) {
     while (len != 0) {
         const ssize_t written = send(fd, d, len, MSG_NOSIGNAL);
         if (written <= 0 || !try_subtract_from(&len, written)) return false;
@@ -1514,7 +1514,7 @@ inline u64 test_monotonic_ns_ago(u64 nanoseconds) {
     return earlier;
 }
 
-inline i32 recv_timeout(i32 fd, char* buf, u32 len, i32 ms) {
+inline int recv_timeout(int fd, char* buf, size_t len, int ms) {
     // SO_RCVTIMEO makes recv() non-restartable (man 7 signal): a stop/cont
     // cycle on a loaded CI runner interrupts it with EINTR even though no
     // handler exists. Field evidence (PR #186 dump): step=recv-101-nothing
@@ -1553,10 +1553,10 @@ inline i32 recv_timeout(i32 fd, char* buf, u32 len, i32 ms) {
 }
 
 template <typename Byte, size_t Capacity, typename Offset>
-inline i32 recv_timeout_into(i32 fd, Byte (&buffer)[Capacity], Offset offset, i32 timeout_ms) {
+inline int recv_timeout_into(int fd, Byte (&buffer)[Capacity], Offset offset, int timeout_ms) {
     static_assert(__is_same(Byte, char) || __is_same(Byte, u8));
     size_t start = 0;
-    u32 remaining = 0;
+    size_t remaining = 0;
     if (add_overflow(offset, 0, &start) || sub_overflow(Capacity, start, &remaining)) {
         errno = EOVERFLOW;
         return -EOVERFLOW;

@@ -617,7 +617,7 @@ static constexpr char kTestKeyPath[] = RUT_TESTDATA_DIR "/localhost_key.pem";
 static bool ssl_write_all(SSL* ssl, const char* data, u32 len) {
     u32 sent = 0;
     while (sent < len) {
-        auto n = SSL_write(ssl, data + sent, test::checked_test_difference<i32>(len, sent));
+        auto n = SSL_write(ssl, data + sent, test::checked_test_difference<int>(len, sent));
         if (n <= 0) return false;
         test::add_test_count(sent, n);
     }
@@ -13741,7 +13741,7 @@ static u32 run_keepalive_reuse(
             bool hdr_done = false;
             while (body_seen < kBody && total < sizeof(in)) {
                 const auto n = SSL_read(
-                    ssl, in + total, test::checked_test_difference<i32>(sizeof(in), total));
+                    ssl, in + total, test::checked_test_difference<int>(sizeof(in), total));
                 if (n <= 0) break;  // a collision-cancelled recv surfaces here as a hang/EOF
                 test::add_test_count(total, n);
                 if (!hdr_done) {
@@ -13945,7 +13945,7 @@ TEST(proxy_tls_iouring, keepalive_latency_bench) {
             const auto n =
                 SSL_write(ssl,
                           kReq + request_sent,
-                          test::checked_test_difference<i32>(sizeof(kReq) - 1u, request_sent));
+                          test::checked_test_difference<int>(sizeof(kReq) - 1u, request_sent));
             const u64 write_completed_ns = n > 0 ? keepalive_bench_now_ns() : 0;
             const int saved_errno = errno;
             if (n > 0) {
@@ -14030,7 +14030,7 @@ TEST(proxy_tls_iouring, keepalive_latency_bench) {
             ERR_clear_error();
             errno = 0;
             const auto n =
-                SSL_read(ssl, in + total, test::checked_test_difference<i32>(sizeof(in), total));
+                SSL_read(ssl, in + total, test::checked_test_difference<int>(sizeof(in), total));
             const u64 read_completed_ns = n > 0 ? keepalive_bench_now_ns() : 0;
             const int saved_errno = errno;
             if (n <= 0) {
@@ -21549,7 +21549,7 @@ static u32 recv_http_headers(i32 fd, char* buf, u32 cap) {
         // thread, and the gateway LoopThread contend on few cores, so a proxied 101 can take
         // well over a second to round-trip. 2s flaked under load; 10s is safe headroom.
         auto n =
-            recv_timeout(fd, buf + total, test::checked_test_difference<i32>(cap, total), 10000);
+            recv_timeout(fd, buf + total, test::checked_test_difference<size_t>(cap, total), 10000);
         if (n <= 0) break;
         test::add_test_count(total, n);
         if (total >= 4 && buf_contains(buf, total, "\r\n\r\n", 4)) break;
@@ -24498,7 +24498,7 @@ TEST(route, dsl_response_byte_body_real_socket) {
     bool eof = false;
     while (n < sizeof(buf)) {
         const auto r =
-            recv_timeout(c, buf + n, test::checked_test_difference<int>(sizeof(buf), n), 1000);
+            recv_timeout(c, buf + n, test::checked_test_difference<size_t>(sizeof(buf), n), 1000);
         if (r == 0) {
             eof = true;
             break;
@@ -24830,7 +24830,7 @@ static void run_ordinary_head_pipelined_get(rut::test::TestCase* _tc, bool check
     u32 wire_len = 0;
     bool eof = false;
     while (wire_len < sizeof(wire)) {
-        const i32 count = recv_timeout_into(guard.client_fd, wire, wire_len, 3000);
+        const auto count = recv_timeout_into(guard.client_fd, wire, wire_len, 3000);
         if (count == 0) {
             eof = true;
             break;
@@ -30710,7 +30710,7 @@ static bool read_public_close_response(
     u32 header_end = 0;
     for (u32 attempt = 0; attempt < 32 && length < capacity; attempt++) {
         const auto got = recv_timeout(
-            fd, out + length, test::checked_test_difference<i32>(capacity, length), 3000);
+            fd, out + length, test::checked_test_difference<size_t>(capacity, length), 3000);
         if (got <= 0) return false;
         test::add_test_count(length, got);
         if (header_end == 0) {
@@ -31745,7 +31745,7 @@ route GET "/compiled-sentinel" { return 204 }
             const i32 got = recv_timeout(fd,
                                          out + *observed_len,
                                          test::checked_test_difference(expected_len, *observed_len),
-                                         test::checked_test_integer<i32>(remaining_ms));
+                                         test::checked_test_integer<int>(remaining_ms));
             if (got > 0) {
                 test::add_test_count(*observed_len, got);
                 continue;
@@ -31764,7 +31764,7 @@ route GET "/compiled-sentinel" { return 204 }
                 test::checked_test_difference<i64>(absolute_deadline_ms, test_mono_ms());
             if (remaining_ms <= 0) break;
             const auto got =
-                recv_timeout(fd, tail, sizeof(tail), test::checked_test_integer<i32>(remaining_ms));
+                recv_timeout(fd, tail, sizeof(tail), test::checked_test_integer<int>(remaining_ms));
             if (got == -EINTR) continue;
             return got == 0;
         }
@@ -42619,7 +42619,7 @@ static void run_ordinary_source_local_response_request_persistence(rut::test::Te
                 test::checked_test_difference<i64>(absolute_deadline_ms, test_mono_ms());
             if (remaining_ms <= 0) return ReadOutcome::Timeout;
             const auto timeout_ms =
-                remaining_ms > 5000 ? 5000 : test::checked_test_integer<i32>(remaining_ms);
+                remaining_ms > 5000 ? 5000 : test::checked_test_integer<int>(remaining_ms);
             const auto got =
                 recv_timeout(fd,
                              out + *observed_len,
@@ -42709,7 +42709,7 @@ static void run_ordinary_source_local_response_request_persistence(rut::test::Te
             test::checked_test_difference<i64>(eof_deadline_ms, test_mono_ms());
         if (remaining_ms <= 0) break;
         eof_result = recv_timeout(
-            client.fd, probe, sizeof(probe), test::checked_test_integer<i32>(remaining_ms));
+            client.fd, probe, sizeof(probe), test::checked_test_integer<int>(remaining_ms));
     } while (eof_result == -EINTR);
     REQUIRE_EQ(eof_result, 0);
     REQUIRE(shard.loop->is_running());
@@ -42752,7 +42752,7 @@ static void run_ordinary_source_local_response_request_persistence(rut::test::Te
             test::checked_test_difference<i64>(default_eof_deadline_ms, test_mono_ms());
         if (remaining_ms <= 0) break;
         default_eof_result = recv_timeout(
-            client.fd, probe, sizeof(probe), test::checked_test_integer<i32>(remaining_ms));
+            client.fd, probe, sizeof(probe), test::checked_test_integer<int>(remaining_ms));
     } while (default_eof_result == -EINTR);
     REQUIRE_EQ(default_eof_result, 0);
     REQUIRE_EQ(close(client.fd), 0);
@@ -42811,7 +42811,7 @@ static void run_ordinary_source_local_response_request_persistence(rut::test::Te
             test::checked_test_difference<i64>(h11_eof_deadline_ms, test_mono_ms());
         if (remaining_ms <= 0) break;
         h11_eof_result = recv_timeout(
-            client.fd, probe, sizeof(probe), test::checked_test_integer<i32>(remaining_ms));
+            client.fd, probe, sizeof(probe), test::checked_test_integer<int>(remaining_ms));
     } while (h11_eof_result == -EINTR);
     REQUIRE_EQ(h11_eof_result, 0);
     REQUIRE_EQ(close(client.fd), 0);
@@ -43878,7 +43878,7 @@ TEST(route, ordinary_source_validated_failure_late_successor_iouring) {
             test::checked_test_difference<i64>(wire_deadline_ms, test_mono_ms());
         if (remaining_ms <= 0) break;
         const auto got = recv_timeout_into(
-            client.fd, wire, wire_len, test::checked_test_integer<i32>(remaining_ms));
+            client.fd, wire, wire_len, test::checked_test_integer<int>(remaining_ms));
         REQUIRE_GT(got, 0);
         test::add_test_count(wire_len, got);
         REQUIRE_LE(wire_len, expected_wire_len);
@@ -43897,7 +43897,7 @@ TEST(route, ordinary_source_validated_failure_late_successor_iouring) {
             test::checked_test_difference<i64>(eof_deadline_ms, test_mono_ms());
         if (remaining_ms <= 0) break;
         eof_result = recv_timeout(
-            client.fd, eof_probe, sizeof(eof_probe), test::checked_test_integer<i32>(remaining_ms));
+            client.fd, eof_probe, sizeof(eof_probe), test::checked_test_integer<int>(remaining_ms));
         if (eof_result != -EINTR) break;
     }
     REQUIRE_EQ(eof_result, 0);
@@ -44552,7 +44552,7 @@ TEST(route, ordinary_source_validated_failure_late_strict_successor_iouring) {
             test::checked_test_difference<i64>(wire_deadline_ms, test_mono_ms());
         if (remaining_ms <= 0) break;
         const auto got = recv_timeout_into(
-            client.fd, wire, wire_len, test::checked_test_integer<i32>(remaining_ms));
+            client.fd, wire, wire_len, test::checked_test_integer<int>(remaining_ms));
         REQUIRE_GT(got, 0);
         test::add_test_count(wire_len, got);
         REQUIRE_LE(wire_len, expected_wire_len);
@@ -44572,7 +44572,7 @@ TEST(route, ordinary_source_validated_failure_late_strict_successor_iouring) {
             test::checked_test_difference<i64>(eof_deadline_ms, test_mono_ms());
         if (remaining_ms <= 0) break;
         eof_result = recv_timeout(
-            client.fd, eof_probe, sizeof(eof_probe), test::checked_test_integer<i32>(remaining_ms));
+            client.fd, eof_probe, sizeof(eof_probe), test::checked_test_integer<int>(remaining_ms));
         if (eof_result != -EINTR) break;
     }
     REQUIRE_EQ(eof_result, 0);
@@ -45017,7 +45017,7 @@ TEST(route, ordinary_source_coalesced_strict_get_successor_iouring) {
             test::checked_test_difference<i64>(wire_deadline_ms, test_mono_ms());
         if (remaining_ms <= 0) break;
         const auto got = recv_timeout_into(
-            client.fd, wire, wire_len, test::checked_test_integer<i32>(remaining_ms));
+            client.fd, wire, wire_len, test::checked_test_integer<int>(remaining_ms));
         REQUIRE_GT(got, 0);
         test::add_test_count(wire_len, got);
         REQUIRE_LE(wire_len, expected_wire_len);
@@ -45036,7 +45036,7 @@ TEST(route, ordinary_source_coalesced_strict_get_successor_iouring) {
             test::checked_test_difference<i64>(eof_deadline_ms, test_mono_ms());
         if (remaining_ms <= 0) break;
         eof_result = recv_timeout(
-            client.fd, eof_probe, sizeof(eof_probe), test::checked_test_integer<i32>(remaining_ms));
+            client.fd, eof_probe, sizeof(eof_probe), test::checked_test_integer<int>(remaining_ms));
         if (eof_result != -EINTR) break;
     }
     REQUIRE_EQ(eof_result, 0);
@@ -45611,7 +45611,7 @@ TEST(route, ordinary_source_coalesced_exact_strict_get_successor_iouring) {
             test::checked_test_difference<i64>(wire_deadline_ms, test_mono_ms());
         if (remaining_ms <= 0) break;
         const auto got = recv_timeout_into(
-            client.fd, wire, wire_len, test::checked_test_integer<i32>(remaining_ms));
+            client.fd, wire, wire_len, test::checked_test_integer<int>(remaining_ms));
         REQUIRE_GT(got, 0);
         test::add_test_count(wire_len, got);
         REQUIRE_LE(wire_len, expected_wire_len);
@@ -52109,7 +52109,7 @@ TEST(route, public_ordinary_source_distinct_response_read_deadlines_iouring) {
         CHECK_EQ(const_i32_value(function.blocks[0], terminator->operands[0]), static_cast<i32>(i));
         CHECK_EQ(const_i32_value(function.blocks[0], terminator->operands[1]), 1);
         CHECK_EQ(const_i32_value(function.blocks[0], terminator->operands[2]),
-                 test::checked_test_sum<i32>(i, 1u));
+                 test::checked_test_sum<int>(i, 1u));
 
         const auto& rir_bundle = resources.rir.module.policy_bundles[i];
         CHECK_EQ(rir_bundle.response_policy_id, expected_response_ids[i]);
