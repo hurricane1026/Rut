@@ -528,6 +528,11 @@ struct RUT_POOLED_OBJECT ConnectionBase {
     // io_uring: a request-body CQE overflowed recv_buf and the client was refused with
     // 413 (respond_request_body_overflow); later recv errors must not cut that response.
     bool req_body_overflow_rejected;
+    // A lossy receive was harvested in the current io_uring wait batch.  The
+    // backend appends all selected-buffer payloads before dispatch, so a
+    // preceding positive CQE must not parse or forward bytes before this later
+    // loss is accounted for.
+    bool req_body_lossy_batch;
     // A lossy downstream CQE discarded bytes after the complete current body.
     // Only this provenance permits dropping a pipelined successor on completion.
     bool req_body_lossy_successor;
@@ -1830,6 +1835,9 @@ struct RUT_POOLED_OBJECT ConnectionBase {
     // backing storage can be repopulated with a successor request.
     void reset_request_receive_buffer() {
         clear_raw_request_target_witness();
+        // A lossy marker is scoped to the harvest batch/request that consumed
+        // it; never carry it into a keep-alive successor.
+        req_body_lossy_batch = false;
         recv_buf.reset();
     }
 
@@ -2558,6 +2566,7 @@ struct RUT_POOLED_OBJECT ConnectionBase {
         interim_resp_count = 0;
         upstream_abandoned = false;
         req_body_overflow_rejected = false;
+        req_body_lossy_batch = false;
         tls_recv_overflow_prefix_len = 0;
         req_body_lossy_successor = false;
         req_body_abandoned = false;

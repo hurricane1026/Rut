@@ -4415,6 +4415,14 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
             send_terminal_response(loop, conn);
             return;
         }
+        if (conn.req_body_lossy_batch) {
+            conn.req_body_lossy_batch = false;
+            if (chunked_eligible) {
+                conn.req_body_overflow_rejected = true;
+                reject_limited_chunked(loop, conn, 413);
+                return;
+            }
+        }
         if (chunked_eligible && conn.req_chunk_parser.state != ChunkedParser::State::Complete) {
             checked_index_range<kMaxRouteParams> parameters;
             if (!config || !decltype(parameters)::try_make(route_param_count, &parameters)) {
@@ -4829,6 +4837,18 @@ void on_limited_chunked_recv(void* lp, Connection& conn, IoEvent ev) {
     const RouteConfig* config = conn.request_config.config_ptr();
     const RouteEntry* route =
         config ? config->route_from_ref(conn.req_chunk_limit_route_ref) : nullptr;
+    if (conn.req_body_overflow_rejected) return;
+    if (conn.req_body_lossy_batch) {
+        conn.req_body_lossy_batch = false;
+        conn.req_body_overflow_rejected = true;
+        reject_limited_chunked(loop, conn, 413);
+        return;
+    }
+    if (ev.result == -ENOBUFS && !ev.provided_ring_empty) {
+        conn.req_body_overflow_rejected = true;
+        reject_limited_chunked(loop, conn, 413);
+        return;
+    }
     if (ev.result <= 0 || !route || !route->request_body_limit || !conn.recv_buf.valid() ||
         !conn.handler_ctx || conn.req_body_mode != BodyMode::Chunked) {
         loop->close_conn(conn);
@@ -4836,7 +4856,7 @@ void on_limited_chunked_recv(void* lp, Connection& conn, IoEvent ev) {
     }
     Http1BufferExtent start, available, total;
     if (!start.try_set(conn.req_initial_send_len) || !total.try_set(conn.recv_buf.len()) ||
-        start > total.value() || !available.try_set((total - start).value()) || available == 0) {
+        start > total.value() || !available.try_set((total - start).value())) {
         loop->close_conn(conn);
         return;
     }
