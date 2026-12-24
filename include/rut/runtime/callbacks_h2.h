@@ -22,6 +22,7 @@
 #include "rut/runtime/http2_conn.h"
 #include "rut/runtime/http_admission_permit.h"
 #include "rut/runtime/http_cache_connection.h"
+#include "rut/runtime/http_outbound_permit.h"
 #include "rut/runtime/http_parser.h"  // http_method_str
 #include "rut/runtime/jit_dispatch.h"
 #include "rut/runtime/rate_limit_enforce.h"
@@ -416,7 +417,10 @@ enum class H2PumpStatus : u8 { Blocked, Produced, Invalid };
     return http_header_name_eq_ci(name, len, "connection", 10) ||
            http_header_name_eq_ci(name, len, "keep-alive", 10) ||
            http_header_name_eq_ci(name, len, "proxy-connection", 16) ||
+           http_header_name_eq_ci(name, len, "proxy-authenticate", 18) ||
+           http_header_name_eq_ci(name, len, "proxy-authorization", 19) ||
            http_header_name_eq_ci(name, len, "transfer-encoding", 17) ||
+           http_header_name_eq_ci(name, len, "trailer", 7) ||
            http_header_name_eq_ci(name, len, "upgrade", 7) ||
            http_header_name_eq_ci(name, len, "te", 2);
 }
@@ -667,8 +671,11 @@ void h2_emit_rate_limit(H2Dispatch<Loop>& d,
 // handler's parse-cache prime (which parses raw HTTP/1 bytes) sees the request.
 // Returns the byte length, or 0 on missing pseudo-headers / overflow.
 [[nodiscard]] inline i64 h2_synth_h1_request(const hpack::Header* hs, i64 n, u8* out, i64 cap) {
+    auto outbound_permit = OutboundH1HeaderLedger::try_admit_h2_downgrade_request(hs, n);
+    if (!outbound_permit) return 0;
+    const i64 admitted = admit_outbound_h1_headers(outbound_permit.transfer());
     range_int<0, __int128_t{UINT32_MAX} + 1> capacity;
-    if (n < 0 || !capacity.try_set(cap)) return 0;
+    if (admitted != n || n < 0 || !capacity.try_set(cap)) return 0;
     Str method{nullptr, 0};
     Str path{nullptr, 0};
     Str authority{nullptr, 0};
@@ -706,6 +713,8 @@ void h2_emit_rate_limit(H2Dispatch<Loop>& d,
     for (i64 i = 0; i < n; i++) {
         if (hs[i].name.len.value() > 0 && hs[i].name.ptr[0] == ':') continue;  // pseudo-headers
         if (hs[i].name.eq(Str{"cookie", 6})) continue;                         // combined below
+        if (http_outbound_is_h1_downgrade_strip_name(hs[i].name.ptr, hs[i].name.len.value()))
+            continue;
         // When :authority is present it already produced the Host line above; drop
         // a regular `host` field so the synthesized request (and any upstream we
         // proxy it to) doesn't carry two conflicting Host headers (:authority is

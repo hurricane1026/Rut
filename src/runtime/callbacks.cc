@@ -13,6 +13,7 @@
 #else
 #include "rut/runtime/epoll_event_loop.h"  // IWYU pragma: keep
 #endif
+#include "rut/runtime/http_outbound_permit.h"
 #include "rut/runtime/http_parser.h"
 #ifdef __linux__
 #include "rut/runtime/iouring_event_loop.h"  // IWYU pragma: keep
@@ -1157,6 +1158,23 @@ bool format_response_with_body_and_headers(Connection& conn,
                                            bool headers_only,
                                            bool fallback_headers_only,
                                            HttpVersion response_version) {
+    auto outbound_permit = OutboundH1HeaderLedger::try_admit_local_response(
+        code, headers, range_int{header_count}.value());
+    if (!outbound_permit) {
+        conn.resp_status = 500;
+        conn.keep_alive = false;
+        format_static_response(
+            conn, 500, /*keep_alive=*/false, fallback_headers_only, response_version);
+        return false;
+    }
+    const i64 admitted_headers = admit_outbound_h1_headers(outbound_permit.transfer());
+    if (admitted_headers != range_int{header_count}.value()) {
+        conn.resp_status = 500;
+        conn.keep_alive = false;
+        format_static_response(
+            conn, 500, /*keep_alive=*/false, fallback_headers_only, response_version);
+        return false;
+    }
     const bool kNoBody = (code < 200 || code == 204 || code == 205 || code == 304);
     const u32 body_len_emit = kNoBody ? 0 : body_len;
     const auto phrase = status_reason_phrase(code);
