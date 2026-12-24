@@ -4,6 +4,7 @@
 #include "rut/common/types.h"
 #include "rut/runtime/format_integer.h"
 #include "rut/runtime/metrics.h"
+#include "safecpp/checked_index_range.h"
 #include <utility>
 
 // Prometheus text-format (v0.0.4) serializer for aggregated ShardMetrics.
@@ -128,33 +129,42 @@ inline const char* const kPromLatencyLe[LatencyHistogram::kBucketCount] = {
         "budget", "shard_collision", "state_overflow", "missing_global", "missing_id"};
     w.str("# HELP rut_rate_limit_rejected_reason_total Rate-limit rejections by reason.\n");
     w.str("# TYPE rut_rate_limit_rejected_reason_total counter\n");
-    for (u32 i = 0; i < ShardMetrics::kRateLimitReasonCount; i++) {
+    for (::safecpp::range_int<0, __int128_t{ShardMetrics::kRateLimitReasonCount} + 1> i;
+         i < ShardMetrics::kRateLimitReasonCount;
+         ++i) {
         w.str("rut_rate_limit_rejected_reason_total{reason=\"");
-        w.str(kRateLimitReasons[i]);
+        w.str(kRateLimitReasons[i.index()]);
         w.str("\"} ");
-        w.u64v(m.rate_limit_rejected_by_reason[i]);
+        w.u64v(m.rate_limit_rejected_by_reason[i.index()]);
         w.ch('\n');
     }
     static constexpr const char* kRateLimitScopes[] = {"shard", "global"};
     w.str("# HELP rut_rate_limit_rules_evaluated_total Active rate-limit rules evaluated.\n");
     w.str("# TYPE rut_rate_limit_rules_evaluated_total counter\n");
-    for (u32 scope = 0; scope < ShardMetrics::kRateLimitScopeCount; scope++) {
+    for (::safecpp::range_int<0, __int128_t{ShardMetrics::kRateLimitScopeCount} + 1> scope;
+         scope < ShardMetrics::kRateLimitScopeCount;
+         ++scope) {
         w.str("rut_rate_limit_rules_evaluated_total{scope=\"");
-        w.str(kRateLimitScopes[scope]);
+        w.str(kRateLimitScopes[scope.index()]);
         w.str("\"} ");
-        w.u64v(m.rate_limit_rules_evaluated_by_scope[scope]);
+        w.u64v(m.rate_limit_rules_evaluated_by_scope[scope.index()]);
         w.ch('\n');
     }
     w.str("# HELP rut_rate_limit_rules_rejected_total Active rate-limit rules rejected.\n");
     w.str("# TYPE rut_rate_limit_rules_rejected_total counter\n");
-    for (u32 scope = 0; scope < ShardMetrics::kRateLimitScopeCount; scope++) {
-        for (u32 reason = 0; reason < ShardMetrics::kRateLimitRuleReasonCount; reason++) {
+    for (::safecpp::range_int<0, __int128_t{ShardMetrics::kRateLimitScopeCount} + 1> scope;
+         scope < ShardMetrics::kRateLimitScopeCount;
+         ++scope) {
+        for (::safecpp::range_int<0, __int128_t{ShardMetrics::kRateLimitRuleReasonCount} + 1>
+                 reason;
+             reason < ShardMetrics::kRateLimitRuleReasonCount;
+             ++reason) {
             w.str("rut_rate_limit_rules_rejected_total{scope=\"");
-            w.str(kRateLimitScopes[scope]);
+            w.str(kRateLimitScopes[scope.index()]);
             w.str("\",reason=\"");
-            w.str(kRateLimitReasons[reason]);
+            w.str(kRateLimitReasons[reason.index()]);
             w.str("\"} ");
-            w.u64v(m.rate_limit_rules_rejected_by_scope_reason[scope][reason]);
+            w.u64v(m.rate_limit_rules_rejected_by_scope_reason[scope.index()][reason.index()]);
             w.ch('\n');
         }
     }
@@ -173,12 +183,13 @@ inline const char* const kPromLatencyLe[LatencyHistogram::kBucketCount] = {
                   std::to_underlying(BackgroundTimerEvent::LateStart));
     w.str("# HELP rut_background_timer_triggers_total Background timer triggers by outcome.\n");
     w.str("# TYPE rut_background_timer_triggers_total counter\n");
-    for (unsigned outcome = 0; outcome < std::to_underlying(BackgroundTimerEvent::LateStart);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> outcome;
+         outcome < std::to_underlying(BackgroundTimerEvent::LateStart);
          ++outcome) {
         w.str("rut_background_timer_triggers_total{outcome=\"");
-        w.str(kTimerOutcomes[outcome]);
+        w.str(kTimerOutcomes[outcome.index()]);
         w.str("\"} ");
-        w.u64v(range_int{m.background_timer_count(kTimerEvents[outcome])}
+        w.u64v(range_int{m.background_timer_count(kTimerEvents[outcome.index()])}
                    .max(range_constant<0>())
                    .to_u64());
         w.ch('\n');
@@ -202,20 +213,22 @@ inline const char* const kPromLatencyLe[LatencyHistogram::kBucketCount] = {
     emit_scalar(w, "rut_grpc_active", "Native gRPC RPCs currently active.", "gauge", m.grpc_active);
     w.str("# HELP rut_grpc_completed_total Retired native gRPC RPCs by final status.\n");
     w.str("# TYPE rut_grpc_completed_total counter\n");
-    for (u32 code = 0; code < 17; code++) {
+    for (const auto code : ::safecpp::checked_index_range<17>::constant<17>()) {
         w.str("rut_grpc_completed_total{grpc_status=\"");
-        w.u64v(code);
+        w.u64v(code.to<unsigned>());
         w.str("\"} ");
-        w.u64v(m.grpc_completed[code]);
+        w.u64v(m.grpc_completed[code.index()]);
         w.ch('\n');
     }
     w.str("# HELP rut_grpc_duration_seconds Native gRPC RPC lifetime in seconds.\n");
     w.str("# TYPE rut_grpc_duration_seconds histogram\n");
     u64 grpc_cumulative = 0;
-    for (u32 i = 0; i < LatencyHistogram::kBucketCount; i++) {
-        TelemetryCounter<u64>::increment(&grpc_cumulative, m.grpc_latency.buckets[i]);
+    for (::safecpp::range_int<0, __int128_t{LatencyHistogram::kBucketCount} + 1> i;
+         i < LatencyHistogram::kBucketCount;
+         ++i) {
+        TelemetryCounter<u64>::increment(&grpc_cumulative, m.grpc_latency.buckets[i.index()]);
         w.str("rut_grpc_duration_seconds_bucket{le=\"");
-        w.str(kPromLatencyLe[i]);
+        w.str(kPromLatencyLe[i.index()]);
         w.str("\"} ");
         w.u64v(grpc_cumulative);
         w.ch('\n');
@@ -230,10 +243,12 @@ inline const char* const kPromLatencyLe[LatencyHistogram::kBucketCount] = {
     w.str("# HELP rut_request_duration_seconds Request duration in seconds.\n");
     w.str("# TYPE rut_request_duration_seconds histogram\n");
     u64 cumulative = 0;
-    for (u32 i = 0; i < LatencyHistogram::kBucketCount; i++) {
-        TelemetryCounter<u64>::increment(&cumulative, m.request_latency.buckets[i]);
+    for (::safecpp::range_int<0, __int128_t{LatencyHistogram::kBucketCount} + 1> i;
+         i < LatencyHistogram::kBucketCount;
+         ++i) {
+        TelemetryCounter<u64>::increment(&cumulative, m.request_latency.buckets[i.index()]);
         w.str("rut_request_duration_seconds_bucket{le=\"");
-        w.str(kPromLatencyLe[i]);
+        w.str(kPromLatencyLe[i.index()]);
         w.str("\"} ");
         w.u64v(cumulative);
         w.ch('\n');

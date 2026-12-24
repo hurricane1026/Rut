@@ -5,6 +5,7 @@
 #include "rut/jit/handler_abi.h"
 #include "rut/runtime/parse_integer.h"
 #include "rut/runtime/traffic_replay.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 #include "test_buffer.h"
 #include "test_helpers.h"
@@ -90,8 +91,8 @@ struct TempCapture {
             return false;
         }
 
-        for (u32 i = 0; i < count; i++) {
-            if (capture_write_entry(fd, entries[i]) != 0) {
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i) {
+            if (capture_write_entry(fd, entries[i.index()]) != 0) {
                 close(fd);
                 fd = -1;
                 unlink(path);
@@ -152,8 +153,8 @@ struct ReplayWitnessLoop : SmallLoop {
         }
         SmallLoop::dispatch(ev);
         if (ev.type == IoEventType::Accept && ev.result >= 0) {
-            for (u32 i = 0; i < kMaxConns; i++) {
-                Connection& conn = conns[i];
+            for (::safecpp::range_int<0, __int128_t{kMaxConns} + 1> i; i < kMaxConns; ++i) {
+                Connection& conn = conns[i.index()];
                 if (conn.fd != ev.result) continue;
                 static constexpr char kPrior[] =
                     "GET /prior HTTP/1.1\r\nHost: before-replay\r\n\r\n";
@@ -499,9 +500,9 @@ TEST(replay_one, multiple_sequential) {
         "DELETE /c HTTP/1.1\r\nHost: x\r\n\r\n",
     };
 
-    for (i32 i = 0; i < 3; i++) {
-        CaptureEntry entry = make_captured_request(reqs[i], 200);
-        ReplayResult result = replay_one(loop, entry, replay_test_descriptor(100, i));
+    for (const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
+        CaptureEntry entry = make_captured_request(reqs[i.index()], 200);
+        ReplayResult result = replay_one(loop, entry, replay_test_descriptor(100, i.to<int>()));
         CHECK(result.replayed);
         CHECK(result.status_match);
     }
@@ -650,7 +651,8 @@ TEST(replay_file, full_roundtrip) {
         "GET /4 HTTP/1.1\r\nHost: x\r\n\r\n",
         "GET /5 HTTP/1.1\r\nHost: x\r\n\r\n",
     };
-    for (u32 i = 0; i < 5; i++) entries[i] = make_captured_request(reqs[i], 200);
+    for (const auto i : ::safecpp::checked_index_range<5>::constant<5>())
+        entries[i.index()] = make_captured_request(reqs[i.index()], 200);
 
     TempCapture tmp;
     REQUIRE(tmp.create(entries, 5));
@@ -866,16 +868,17 @@ TEST(replay_e2e, capture_then_replay) {
         "POST /login HTTP/1.1\r\nHost: api.test\r\nContent-Length: 0\r\n\r\n",
         "GET /health HTTP/1.1\r\nHost: api.test\r\n\r\n",
     };
-    for (int i = 0; i < 3; i++) {
+    for (const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
         conn->recv_buf.reset();
-        const auto len = test_cstr_length(reqs[i]);
-        REQUIRE_EQ(conn->recv_buf.write(reinterpret_cast<const u8*>(reqs[i]), len), len);
+        const auto len = test_cstr_length(reqs[i.index()]);
+        REQUIRE_EQ(conn->recv_buf.write(reinterpret_cast<const u8*>(reqs[i.index()]), len), len);
         IoEvent recv_ev =
             make_ev(conn->id, IoEventType::Recv, test::checked_test_integer<IoEvent::Result>(len));
         capture_loop.backend.inject(recv_ev);
         IoEvent events[8];
         u32 n = capture_loop.backend.wait(events, 8);
-        for (u32 j = 0; j < n; j++) capture_loop.dispatch(events[j]);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> j; j < n; ++j)
+            capture_loop.dispatch(events[j.index()]);
         capture_loop.inject_and_dispatch(
             make_ev(conn->id, IoEventType::Send, static_cast<i32>(conn->send_buf.len())));
     }
@@ -892,7 +895,7 @@ TEST(replay_e2e, capture_then_replay) {
     write(fd, &hdr, sizeof(hdr));
 
     CaptureEntry cap{};
-    for (u32 i = 0; i < 3; i++) {
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
         ring->pop(cap);
         capture_write_entry(fd, cap);
     }
@@ -1131,10 +1134,11 @@ TEST(route, replay_one_route_action_matrix) {
          0},
     };
 
-    for (u32 i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        const auto& tc = cases[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        const auto& tc = cases[i.index()];
         CaptureEntry entry = make_captured_request(tc.request, tc.expected_status);
-        ReplayResult result = replay_one(rl.loop, entry, replay_test_descriptor(4200, i));
+        ReplayResult result =
+            replay_one(rl.loop, entry, replay_test_descriptor(4200, i.to<unsigned>()));
         CHECK_MSG(result.replayed == tc.replayed, tc.name);
         CHECK_MSG(result.skipped == tc.skipped, tc.name);
         CHECK_MSG(result.status_match == tc.status_match, tc.name);
@@ -1232,8 +1236,10 @@ TEST(replay_gap, conn_slot_exhaustion) {
     loop.setup();
 
     // Fill all 64 connection slots
-    for (u32 i = 0; i < SmallLoop::kMaxConns; i++) {
-        loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, replay_test_descriptor(100, i)));
+    for (::safecpp::range_int<0, __int128_t{SmallLoop::kMaxConns} + 1> i; i < SmallLoop::kMaxConns;
+         ++i) {
+        loop.inject_and_dispatch(
+            make_ev(0, IoEventType::Accept, replay_test_descriptor(100, i.to<unsigned>())));
     }
     CHECK_EQ(loop.free_top, 0u);
 
@@ -1374,7 +1380,8 @@ TEST(replay_gap, proxy_route_enters_proxy_path) {
     rl.loop.backend.inject(recv_ev);
     IoEvent events[8];
     u32 n = rl.loop.backend.wait(events, 8);
-    for (u32 i = 0; i < n; i++) rl.loop.dispatch(events[i]);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < n; ++i)
+        rl.loop.dispatch(events[i.index()]);
 
     CHECK_EQ(conn->upstream_name[0], 'b');  // "backend"
     CHECK_EQ(conn->state, ConnState::Proxying);
@@ -1527,7 +1534,8 @@ TEST(replay_gap, upstream_name_truncation_boundary) {
     // Create upstream with name exactly 23 chars (fills 24-byte field with null)
     RouteConfig cfg;
     char long_name[32];
-    for (u32 i = 0; i < 23; i++) long_name[i] = static_cast<char>('a' + i % 26);
+    for (::safecpp::range_int<0, 24> i; i < 23; ++i)
+        long_name[i.index()] = ::rut::test::checked_test_integer<char>('a' + i.to<unsigned>() % 26);
     long_name[23] = '\0';
 
     auto up = cfg.add_upstream(long_name, 0x7F000001, 9999);
@@ -1548,7 +1556,8 @@ TEST(replay_gap, upstream_name_truncation_boundary) {
     rl.loop.backend.inject(recv_ev);
     IoEvent events[8];
     u32 n = rl.loop.backend.wait(events, 8);
-    for (u32 i = 0; i < n; i++) rl.loop.dispatch(events[i]);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < n; ++i)
+        rl.loop.dispatch(events[i.index()]);
 
     // Name should be truncated to kMaxUpstreamNameLen-1 = 23 chars + null
     CHECK_EQ(conn->upstream_name[0], 'a');

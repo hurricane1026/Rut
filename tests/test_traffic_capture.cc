@@ -1,3 +1,4 @@
+#include "rut/common/checked_index_range.h"
 #include "test_buffer.h"
 // Tests for traffic capture: CaptureEntry, CaptureRing, file I/O, and
 // integration with the mock event loop (capture through callback pipeline).
@@ -206,8 +207,10 @@ TEST(capture_ring, full_drops) {
     ring.init();
 
     CaptureEntry entry{};
-    for (u32 i = 0; i < CaptureRing::kCapacity; i++) {
-        entry.resp_status = static_cast<u16>(i);
+    for (::safecpp::range_int<0, __int128_t{CaptureRing::kCapacity} + 1> i;
+         i < CaptureRing::kCapacity;
+         ++i) {
+        entry.resp_status = ::rut::test::checked_test_integer<u16>(i.to<unsigned>());
         CHECK(ring.push(entry));
     }
     CHECK_EQ(ring.available(), CaptureRing::kCapacity);
@@ -237,7 +240,8 @@ TEST(capture_ring, begin_push_and_commit) {
     slot->method = static_cast<u8>(LogHttpMethod::Post);
     slot->raw_header_len = 4;
     const u8 prefix[] = {'P', 'O', 'S', 'T'};
-    for (u32 i = 0; i < 4; i++) slot->raw_headers[i] = prefix[i];
+    for (const auto i : ::safecpp::checked_index_range<4>::constant<4>())
+        slot->raw_headers[i.index()] = prefix[i.index()];
     ring.commit_push(wp);
 
     CHECK_EQ(ring.available(), 1u);
@@ -254,10 +258,12 @@ TEST(capture_ring, begin_push_and_commit) {
     CHECK_EQ(ring.available(), 0u);
 
     CaptureEntry* full_slots[CaptureRing::kCapacity];
-    for (u32 i = 0; i < CaptureRing::kCapacity; i++) {
+    for (::safecpp::range_int<0, __int128_t{CaptureRing::kCapacity} + 1> i;
+         i < CaptureRing::kCapacity;
+         ++i) {
         u32 full_wp = 0;
-        CHECK(ring.begin_push(&full_slots[i], &full_wp));
-        CHECK_NE(full_slots[i], nullptr);
+        CHECK(ring.begin_push(&full_slots[i.index()], &full_wp));
+        CHECK_NE(full_slots[i.index()], nullptr);
         ring.commit_push(full_wp);
     }
     CHECK_EQ(ring.available(), CaptureRing::kCapacity);
@@ -269,17 +275,18 @@ TEST(capture_ring, fifo_order) {
     ring.init();
 
     CaptureEntry entry{};
-    for (u32 i = 0; i < 10; i++) {
-        entry.resp_status =
-            test::checked_test_integer<u16>((range_constant<100>() + range_int{i}).value());
+    for (const auto i : ::safecpp::checked_index_range<10>::constant<10>()) {
+        entry.resp_status = test::checked_test_integer<u16>(
+            (range_constant<100>() + range_int{i.to<unsigned>()}).value());
         ring.push(entry);
     }
 
     CaptureEntry out{};
-    for (u32 i = 0; i < 10; i++) {
+    for (const auto i : ::safecpp::checked_index_range<10>::constant<10>()) {
         CHECK(ring.pop(out));
         CHECK_EQ(out.resp_status,
-                 test::checked_test_integer<u16>((range_constant<100>() + range_int{i}).value()));
+                 test::checked_test_integer<u16>(
+                     (range_constant<100>() + range_int{i.to<unsigned>()}).value()));
     }
 }
 
@@ -332,10 +339,10 @@ TEST(capture_file, write_read_roundtrip) {
     CHECK_EQ(hw, static_cast<ssize_t>(sizeof(hdr)));
 
     // Write 3 entries
-    for (u32 i = 0; i < 3; i++) {
+    for (const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
         CaptureEntry entry{};
-        entry.resp_status =
-            test::checked_test_integer<u16>((range_constant<200>() + range_int{i}).value());
+        entry.resp_status = test::checked_test_integer<u16>(
+            (range_constant<200>() + range_int{i.to<unsigned>()}).value());
         entry.method = static_cast<u8>(LogHttpMethod::Get);
         entry.raw_header_len = 5;
         entry.raw_headers[0] = 'G';
@@ -356,11 +363,12 @@ TEST(capture_file, write_read_roundtrip) {
     CHECK(capture_file_header_valid(&read_hdr));
     CHECK_EQ(read_hdr.entry_count, 3u);
 
-    for (u32 i = 0; i < 3; i++) {
+    for (const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
         CaptureEntry out{};
         CHECK_EQ(capture_read_entry(fd, out), 0);
         CHECK_EQ(out.resp_status,
-                 test::checked_test_integer<u16>((range_constant<200>() + range_int{i}).value()));
+                 test::checked_test_integer<u16>(
+                     (range_constant<200>() + range_int{i.to<unsigned>()}).value()));
         CHECK_EQ(out.raw_header_len, 5);
         CHECK_EQ(out.raw_headers[0], static_cast<u8>('G'));
     }
@@ -577,7 +585,7 @@ TEST(capture_integration, basic_request_captured) {
     loop.backend.inject(recv_ev);
     IoEvent events[8];
     u32 n = loop.backend.wait(events, 8);
-    for (u32 i = 0; i < n; i++) loop.dispatch(events[i]);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < n; ++i) loop.dispatch(events[i.index()]);
 
     // After on_header_received, the loop should have staged the headers
     CHECK_GT(conn->capture_header_len, 0);
@@ -641,7 +649,7 @@ TEST(capture_integration, keepalive_captures_both) {
     REQUIRE(conn != nullptr);
 
     // Two keep-alive request cycles
-    for (int cycle = 0; cycle < 2; cycle++) {
+    for ([[maybe_unused]] const auto cycle : ::safecpp::checked_index_range<2>::constant<2>()) {
         conn->recv_buf.reset();
         const char req[] = "GET / HTTP/1.1\r\nHost: x\r\n\r\n";
         conn->recv_buf.write(reinterpret_cast<const u8*>(req), sizeof(req) - 1);
@@ -650,7 +658,8 @@ TEST(capture_integration, keepalive_captures_both) {
         loop.backend.inject(recv_ev);
         IoEvent events[8];
         u32 n = loop.backend.wait(events, 8);
-        for (u32 i = 0; i < n; i++) loop.dispatch(events[i]);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < n; ++i)
+            loop.dispatch(events[i.index()]);
 
         loop.inject_and_dispatch(
             make_ev(conn->id, IoEventType::Send, static_cast<i32>(conn->send_buf.len())));
@@ -740,7 +749,7 @@ TEST(capture_control, enable_captures_disable_stops) {
     loop.backend.inject(recv_ev);
     IoEvent events[8];
     u32 n = loop.backend.wait(events, 8);
-    for (u32 i = 0; i < n; i++) loop.dispatch(events[i]);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < n; ++i) loop.dispatch(events[i.index()]);
     loop.inject_and_dispatch(
         make_ev(conn->id, IoEventType::Send, static_cast<i32>(conn->send_buf.len())));
 
@@ -756,7 +765,7 @@ TEST(capture_control, enable_captures_disable_stops) {
     recv_ev = make_ev(conn->id, IoEventType::Recv, static_cast<i32>(sizeof(req2) - 1));
     loop.backend.inject(recv_ev);
     n = loop.backend.wait(events, 8);
-    for (u32 i = 0; i < n; i++) loop.dispatch(events[i]);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < n; ++i) loop.dispatch(events[i.index()]);
     loop.inject_and_dispatch(
         make_ev(conn->id, IoEventType::Send, static_cast<i32>(conn->send_buf.len())));
 
@@ -802,7 +811,7 @@ TEST(capture_control, existing_connection_resolves_slice_on_enable) {
     loop.backend.inject(recv_ev);
     IoEvent events[8];
     u32 n = loop.backend.wait(events, 8);
-    for (u32 i = 0; i < n; i++) loop.dispatch(events[i]);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < n; ++i) loop.dispatch(events[i.index()]);
     loop.inject_and_dispatch(
         make_ev(conn->id, IoEventType::Send, static_cast<i32>(conn->send_buf.len())));
 
@@ -834,7 +843,7 @@ static u32 send_request(SmallLoop& loop, Connection& conn, const char* req_str) 
     loop.backend.inject(recv_ev);
     IoEvent events[8];
     u32 n = loop.backend.wait(events, 8);
-    for (u32 i = 0; i < n; i++) loop.dispatch(events[i]);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < n; ++i) loop.dispatch(events[i.index()]);
 
     u32 send_len = conn.send_buf.len();
     loop.inject_and_dispatch(make_ev(conn.id, IoEventType::Send, static_cast<i32>(send_len)));
@@ -945,7 +954,10 @@ TEST(capture_transition, production_capture_persisted_tail_zero) {
     REQUIRE(conn != nullptr);
     auto* slice = loop.capture_slice(*conn);
     REQUIRE(slice != nullptr);
-    for (i64 i = 0; i < CaptureEntry::kMaxHeaderLen; i++) slice->data[i] = 0xA5;
+    for (::safecpp::range_int<0, __int128_t{CaptureEntry::kMaxHeaderLen} + 1> i;
+         i < CaptureEntry::kMaxHeaderLen;
+         ++i)
+        slice->data[i.index()] = 0xA5;
 
     send_request(loop, *conn, "GET /tail-zero HTTP/1.1\r\nHost: x\r\n\r\n");
 
@@ -963,9 +975,12 @@ TEST(capture_transition, production_capture_persisted_tail_zero) {
     CaptureEntry out{};
     CHECK_EQ(capture_read_entry(fd, out), 0);
     CHECK_EQ(out.raw_header_len, cap.raw_header_len);
-    for (u32 i = 0; i < out.raw_header_len; i++) CHECK_EQ(out.raw_headers[i], cap.raw_headers[i]);
-    for (u32 i = out.raw_header_len; i < CaptureEntry::kMaxHeaderLen; i++) {
-        CHECK_EQ(out.raw_headers[i], 0u);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < out.raw_header_len; ++i)
+        CHECK_EQ(out.raw_headers[i.index()], cap.raw_headers[i.index()]);
+    for (auto i = ::rut::checked_loop_start<UINT32_MAX + 1LL>(out.raw_header_len);
+         i < CaptureEntry::kMaxHeaderLen;
+         ++i) {
+        CHECK_EQ(out.raw_headers[i.index()], 0u);
     }
 
     close(fd);
@@ -1076,7 +1091,7 @@ TEST(capture_transition, disable_mid_request) {
     loop.backend.inject(recv_ev);
     IoEvent events[8];
     u32 n = loop.backend.wait(events, 8);
-    for (u32 i = 0; i < n; i++) loop.dispatch(events[i]);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < n; ++i) loop.dispatch(events[i.index()]);
 
     // Headers are staged
     CHECK_GT(conn->capture_header_len, 0);
@@ -1228,7 +1243,7 @@ TEST(capture_transition, stale_header_len_across_disable_reenable) {
     loop.backend.inject(recv_ev);
     IoEvent events[8];
     u32 n = loop.backend.wait(events, 8);
-    for (u32 i = 0; i < n; i++) loop.dispatch(events[i]);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < n; ++i) loop.dispatch(events[i.index()]);
 
     CHECK_GT(conn->capture_header_len, 0);  // headers staged
     u16 stale_len = conn->capture_header_len;
@@ -1265,32 +1280,35 @@ TEST(capture_ring, overflow_pressure) {
     entry.method = static_cast<u8>(LogHttpMethod::Post);
 
     // Fill ring completely
-    for (u32 i = 0; i < CaptureRing::kCapacity; i++) {
-        entry.resp_status = static_cast<u16>(i);
+    for (::safecpp::range_int<0, __int128_t{CaptureRing::kCapacity} + 1> i;
+         i < CaptureRing::kCapacity;
+         ++i) {
+        entry.resp_status = ::rut::test::checked_test_integer<u16>(i.to<unsigned>());
         CHECK(ring.push(entry));
     }
     CHECK_EQ(ring.available(), CaptureRing::kCapacity);
 
     // Overflow: next 100 pushes should all fail
-    for (u32 i = 0; i < 100; i++) {
-        entry.resp_status =
-            test::checked_test_integer<u16>((range_constant<9000>() + range_int{i}).value());
+    for (const auto i : ::safecpp::checked_index_range<100>::constant<100>()) {
+        entry.resp_status = test::checked_test_integer<u16>(
+            (range_constant<9000>() + range_int{i.to<unsigned>()}).value());
         CHECK(!ring.push(entry));
     }
     CHECK_EQ(ring.available(), CaptureRing::kCapacity);
 
     // Drain half, then push should succeed again
     CaptureEntry out{};
-    for (u32 i = 0; i < CaptureRing::kCapacity / 2; i++) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < CaptureRing::kCapacity / 2; ++i) {
         CHECK(ring.pop(out));
-        CHECK_EQ(out.resp_status, static_cast<u16>(i));  // FIFO preserved
+        CHECK_EQ(out.resp_status,
+                 ::rut::test::checked_test_integer<u16>(i.to<unsigned>()));  // FIFO preserved
     }
     CHECK_EQ(ring.available(), CaptureRing::kCapacity / 2);
 
     // Push again — should succeed
-    for (u32 i = 0; i < CaptureRing::kCapacity / 2; i++) {
-        entry.resp_status =
-            test::checked_test_integer<u16>((range_constant<5000>() + range_int{i}).value());
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < CaptureRing::kCapacity / 2; ++i) {
+        entry.resp_status = test::checked_test_integer<u16>(
+            (range_constant<5000>() + range_int{i.to<unsigned>()}).value());
         CHECK(ring.push(entry));
     }
     CHECK_EQ(ring.available(), CaptureRing::kCapacity);
@@ -1508,7 +1526,7 @@ TEST(capture_cross, enable_between_header_and_complete) {
     loop.backend.inject(recv_ev);
     IoEvent events[8];
     u32 n = loop.backend.wait(events, 8);
-    for (u32 i = 0; i < n; i++) loop.dispatch(events[i]);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < n; ++i) loop.dispatch(events[i.index()]);
 
     CHECK_EQ(conn->capture_header_len, 0);  // not staged
 
@@ -1630,7 +1648,7 @@ TEST(capture_cross, close_with_staged_headers) {
     loop.backend.inject(recv_ev);
     IoEvent events[8];
     u32 n = loop.backend.wait(events, 8);
-    for (u32 i = 0; i < n; i++) loop.dispatch(events[i]);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < n; ++i) loop.dispatch(events[i.index()]);
 
     CHECK_GT(conn->capture_header_len, 0);
 
@@ -1669,7 +1687,7 @@ TEST(capture_cross, proxy_cycle_captured) {
     loop.backend.inject(recv_ev);
     IoEvent events[8];
     u32 n = loop.backend.wait(events, 8);
-    for (u32 i = 0; i < n; i++) loop.dispatch(events[i]);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < n; ++i) loop.dispatch(events[i.index()]);
 
     // Headers should be staged
     CHECK_GT(conn->capture_header_len, 0);
@@ -1725,7 +1743,7 @@ TEST(capture_cross, proxy_502_captured) {
     loop.backend.inject(recv_ev);
     IoEvent events[8];
     u32 n = loop.backend.wait(events, 8);
-    for (u32 i = 0; i < n; i++) loop.dispatch(events[i]);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < n; ++i) loop.dispatch(events[i.index()]);
 
     // Proxy connect fails → 502
     conn->upstream_fd = 100;
@@ -1762,7 +1780,7 @@ TEST(capture_cross, ring_overflow_live) {
     REQUIRE(conn != nullptr);
 
     // Send enough requests to overflow the ring (capacity = 256)
-    for (u32 i = 0; i < CaptureRing::kCapacity + 10; i++) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < CaptureRing::kCapacity + 10; ++i) {
         send_request(loop, *conn, "GET / HTTP/1.1\r\nHost: x\r\n\r\n");
     }
 
@@ -1771,7 +1789,8 @@ TEST(capture_cross, ring_overflow_live) {
 
     // Drain some, then new requests succeed
     CaptureEntry out{};
-    for (u32 i = 0; i < 10; i++) ring->pop(out);
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<10>::constant<10>())
+        ring->pop(out);
     CHECK_EQ(ring->available(), CaptureRing::kCapacity - 10);
 
     send_request(loop, *conn, "GET /after HTTP/1.1\r\nHost: x\r\n\r\n");
@@ -1806,8 +1825,8 @@ TEST(capture_e2e, pipeline_to_file) {
         "POST /login HTTP/1.1\r\nHost: api.example.com\r\nContent-Length: 0\r\n\r\n",
         "DELETE /session HTTP/1.1\r\nHost: api.example.com\r\nAuthorization: Bearer tok\r\n\r\n",
     };
-    for (int i = 0; i < 3; i++) {
-        send_request(loop, *conn, reqs[i]);
+    for (const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
+        send_request(loop, *conn, reqs[i.index()]);
     }
     CHECK_EQ(ring->available(), 3u);
 
@@ -1823,7 +1842,7 @@ TEST(capture_e2e, pipeline_to_file) {
     CHECK_EQ(static_cast<u32>(hw), static_cast<u32>(sizeof(hdr)));
 
     CaptureEntry entry{};
-    for (u32 i = 0; i < 3; i++) {
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
         CHECK(ring->pop(entry));
         CHECK_EQ(capture_write_entry(fd, entry), 0);
     }
@@ -1846,14 +1865,14 @@ TEST(capture_e2e, pipeline_to_file) {
         static_cast<u8>(LogHttpMethod::Delete),
     };
 
-    for (u32 i = 0; i < 3; i++) {
+    for (const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
         CaptureEntry cap{};
         CHECK_EQ(capture_read_entry(fd, cap), 0);
         CHECK_EQ(cap.resp_status, 200);
-        CHECK_EQ(cap.method, expected_methods[i]);
+        CHECK_EQ(cap.method, expected_methods[i.index()]);
         CHECK_GT(cap.raw_header_len, 0);
 
-        CHECK(captured_headers_contain(cap, expected_paths[i]));
+        CHECK(captured_headers_contain(cap, expected_paths[i.index()]));
     }
 
     // EOF — no more entries
@@ -2014,7 +2033,7 @@ TEST(capture_e2e, large_header_near_limit) {
     loop.backend.inject(recv_ev);
     IoEvent events[8];
     u32 n = loop.backend.wait(events, 8);
-    for (u32 i = 0; i < n; i++) loop.dispatch(events[i]);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < n; ++i) loop.dispatch(events[i.index()]);
 
     loop.inject_and_dispatch(
         make_ev(conn->id, IoEventType::Send, static_cast<i32>(conn->send_buf.len())));
@@ -2044,13 +2063,14 @@ static void* capture_producer(void* arg) {
     auto* ctx = static_cast<CaptureProducerCtx*>(arg);
     ctx->pushed = 0;
     ctx->dropped = 0;
-    for (u32 i = 0; i < ctx->count; i++) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < ctx->count; ++i) {
         CaptureEntry entry{};
-        entry.resp_status = static_cast<u16>(i & 0xFFFF);
-        entry.req_content_length = i;  // use as sequence number
+        entry.resp_status = ::rut::test::checked_test_integer<u16>(i.to<unsigned>() & 0xFFFF);
+        entry.req_content_length = i.to<unsigned>();  // use as sequence number
         entry.raw_header_len = 10;
         // Write a recognizable pattern into raw_headers
-        for (size_t j = 0; j < 10; j++) entry.raw_headers[j] = capture_pattern_byte(i, j);
+        for (const auto j : ::safecpp::checked_index_range<10>::constant<10>())
+            entry.raw_headers[j.index()] = capture_pattern_byte(i.to<unsigned>(), j.to_u64());
         if (ctx->ring->push(entry))
             test::add_test_count(ctx->pushed);
         else
@@ -2082,8 +2102,9 @@ static void* capture_consumer(void* arg) {
             if (seq < ctx->last_seq) ctx->order_ok = false;
             ctx->last_seq = seq;
             // Verify data integrity
-            for (u32 j = 0; j < 10; j++) {
-                if (entry.raw_headers[j] != capture_pattern_byte(seq, j)) ctx->data_ok = false;
+            for (const auto j : ::safecpp::checked_index_range<10>::constant<10>()) {
+                if (entry.raw_headers[j.index()] != capture_pattern_byte(seq, j.to<unsigned>()))
+                    ctx->data_ok = false;
             }
             test::add_test_count(ctx->consumed);
         }
@@ -2140,14 +2161,15 @@ TEST(capture_stress, spsc_backpressure) {
     CaptureEntry entry{};
 
     // Drain in small batches after the producer has already overrun the ring.
-    for (u32 batch = 0; batch < 50; batch++) {
-        for (u32 j = 0; j < 32; j++) {
+    for ([[maybe_unused]] const auto batch : ::safecpp::checked_index_range<50>::constant<50>()) {
+        for ([[maybe_unused]] const auto j : ::safecpp::checked_index_range<32>::constant<32>()) {
             if (ring->pop(entry)) {
                 u32 seq = entry.req_content_length;
                 if (seq < last_seq) order_ok = false;
                 last_seq = seq;
-                for (u32 k = 0; k < 10; k++) {
-                    if (entry.raw_headers[k] != capture_pattern_byte(seq, k)) data_ok = false;
+                for (const auto k : ::safecpp::checked_index_range<10>::constant<10>()) {
+                    if (entry.raw_headers[k.index()] != capture_pattern_byte(seq, k.to<unsigned>()))
+                        data_ok = false;
                 }
                 test::add_test_count(consumed);
             }
@@ -2189,8 +2211,8 @@ TEST(capture_stress, rapid_toggle) {
 
     // 200 requests with capture toggling every 3 requests
     u32 total_captured = 0;
-    for (u32 i = 0; i < 200; i++) {
-        if (i % 3 == 0) {
+    for (::safecpp::range_int<0, 201> i; i < 200; ++i) {
+        if (i.to<unsigned>() % 3 == 0) {
             REQUIRE(loop.set_capture(loop.capture_ring ? nullptr : ring));
         }
 
@@ -2234,7 +2256,8 @@ TEST(capture_gap, truncation_flag_set) {
     conn.recv_buf.bind(big_recv, big_size);
 
     // Fill with data larger than 8KB
-    for (u32 i = 0; i < big_size; i++) big_recv[i] = static_cast<u8>('A' + (i % 26));
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < big_size; ++i)
+        big_recv[i.index()] = ::rut::test::checked_test_integer<u8>('A' + (i.to<unsigned>() % 26));
     conn.recv_buf.commit(big_size);
     conn.req_header_end = big_size;  // pretend headers are huge
 
@@ -2286,11 +2309,12 @@ TEST(capture_gap, upstream_name_copied) {
     loop.backend.inject(recv_ev);
     IoEvent events[8];
     u32 n = loop.backend.wait(events, 8);
-    for (u32 i = 0; i < n; i++) loop.dispatch(events[i]);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < n; ++i) loop.dispatch(events[i.index()]);
 
     // Set upstream_name before completion
     const char up_name[] = "api-backend-v2";
-    for (u32 i = 0; i < sizeof(up_name); i++) conn->upstream_name[i] = up_name[i];
+    for (::safecpp::range_int<0, __int128_t{sizeof(up_name)} + 1> i; i < sizeof(up_name); ++i)
+        conn->upstream_name[i.index()] = up_name[i.index()];
 
     // Complete send
     loop.inject_and_dispatch(
@@ -2302,8 +2326,8 @@ TEST(capture_gap, upstream_name_copied) {
 
     // Verify upstream_name was copied correctly
     bool name_match = true;
-    for (u32 i = 0; i < sizeof(up_name) - 1; i++) {
-        if (cap.upstream_name[i] != up_name[i]) name_match = false;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < sizeof(up_name) - 1; ++i) {
+        if (cap.upstream_name[i.index()] != up_name[i.index()]) name_match = false;
     }
     CHECK(name_match);
     CHECK_EQ(cap.upstream_name[sizeof(up_name) - 1], '\0');
@@ -2316,15 +2340,16 @@ TEST(capture_gap, upstream_name_max_length) {
     Connection conn;
     conn.reset();
     // Fill upstream_name to max (23 chars + null = 24 bytes)
-    for (u32 i = 0; i < Connection::kMaxUpstreamNameLen - 1; i++)
-        conn.upstream_name[i] = static_cast<char>('a' + (i % 26));
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < Connection::kMaxUpstreamNameLen - 1; ++i)
+        conn.upstream_name[i.index()] =
+            ::rut::test::checked_test_integer<char>('a' + (i.to<unsigned>() % 26));
     conn.upstream_name[Connection::kMaxUpstreamNameLen - 1] = '\0';
 
     // Simulate the copy loop from on_request_complete
     CaptureEntry cap{};
-    for (u32 i = 0; i < sizeof(conn.upstream_name); i++) {
-        cap.upstream_name[i] = conn.upstream_name[i];
-        if (conn.upstream_name[i] == '\0') break;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < sizeof(conn.upstream_name); ++i) {
+        cap.upstream_name[i.index()] = conn.upstream_name[i.index()];
+        if (conn.upstream_name[i.index()] == '\0') break;
     }
 
     // Verify: 23 chars copied, null terminated

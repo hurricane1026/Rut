@@ -5,6 +5,7 @@
 
 #include "bench.h"
 #include "rut/runtime/http_parser.h"
+#include "safecpp/checked_index_range.h"
 
 using namespace rut;
 
@@ -85,8 +86,8 @@ static constexpr u32 kNumPayloads = sizeof(payloads) / sizeof(payloads[0]);
 int main() {
     bench::out("\n");
 
-    for (u32 p = 0; p < kNumPayloads; p++) {
-        const auto& payload = payloads[p];
+    for (::safecpp::range_int<0, __int128_t{kNumPayloads} + 1> p; p < kNumPayloads; ++p) {
+        const auto& payload = payloads[p.index()];
 
         bench::Bench b;
         b.title(payload.name);

@@ -1,6 +1,7 @@
 #include "rut/runtime/http_parser.h"
 
 #include "runtime/simd/simd.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 #include "rut/common/route_host.h"
 #include "rut/common/trap.h"
@@ -463,8 +464,8 @@ template <bool Response, typename Message, typename End>
         if (UNLIKELY(uri_end.value() <= uri_start.value())) return ParseStatus::Error;
         const i64 uri_length = (uri_end - uri_start).value();
         req->path = {reinterpret_cast<const char*>(buf + uri_start.index()), uri_length};
-        for (i64 i = uri_start.value(); i < uri_end.value(); i++)
-            req->target_has_fragment |= buf[i] == '#';
+        for (auto i = ::rut::checked_loop_start(uri_start.value()); i < uri_end.value(); ++i)
+            req->target_has_fragment |= buf[i.index()] == '#';
         if (buf[uri_start.index()] == '/') {
             if (UNLIKELY(canon_end.value() < uri_start.value() ||
                          canon_end.value() > uri_end.value()))

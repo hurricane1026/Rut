@@ -8,6 +8,7 @@
 #include "rut/runtime/crypto_c.h"
 #include "rut/runtime/json.h"
 #include "rut/runtime/jwt_rs256.h"
+#include "safecpp/checked_index_range.h"
 
 namespace rut {
 namespace {
@@ -39,12 +40,12 @@ bool Rs256Policy::import_jwks(
         !approved_ids || count == 0 || count > Rs256KeySet::kMaxKeys)
         return false;
     rut_crypto_span_v1 ids[Rs256KeySet::kMaxKeys]{};
-    for (u32 i = 0; i < count; ++i) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i) {
         u32 length;
-        if (!try_crypto_length(approved_ids[i].len.value(), &length) ||
-            (length != 0 && approved_ids[i].ptr == nullptr))
+        if (!try_crypto_length(approved_ids[i.index()].len.value(), &length) ||
+            (length != 0 && approved_ids[i.index()].ptr == nullptr))
             return false;
-        ids[i] = {reinterpret_cast<const uint8_t*>(approved_ids[i].ptr), length};
+        ids[i.index()] = {reinterpret_cast<const uint8_t*>(approved_ids[i.index()].ptr), length};
     }
     if (!rut_crypto_rsa_key_set_load_v1(reinterpret_cast<rut_crypto_rsa_key_set_v1*>(&keys_),
                                         reinterpret_cast<const uint8_t*>(jwks.ptr),
@@ -78,50 +79,50 @@ bool Rs256Policy::load(Str configuration) {
     issued_after_ = 0;
     type_length = 0;
     remote_ = {};
-    for (i64 n = document.nodes[0].child; n != json::kNone; n = document.nodes[n].next) {
+    for (auto n : document.children(0)) {
         json::Writer key{document.scratch};
-        if (!document.string(document.nodes[n].key, key)) return false;
+        if (!document.string(document.nodes[n.index()].key, key)) return false;
         const Str kName{document.scratch, key.len};
         if (kName.eq(lit_str("jwks"))) {
-            if (document.nodes[n].kind != json::Kind::Object) return false;
-            jwks = n;
+            if (document.nodes[n.index()].kind != json::Kind::Object) return false;
+            jwks = n.value();
             required |= 1u;
         } else if (kName.eq(lit_str("kids"))) {
-            if (document.nodes[n].kind != json::Kind::Array) return false;
-            kids = n;
+            if (document.nodes[n.index()].kind != json::Kind::Array) return false;
+            kids = n.value();
             required |= 2u;
         } else if (kName.eq(lit_str("issuer")) || kName.eq(lit_str("audience"))) {
             const bool kIssuer = kName.eq(lit_str("issuer"));
             json::Writer value{kIssuer ? issuer_ : audience_, kMaxName};
-            if (!document.string(n, value) || !value.ok || value.len == 0) return false;
+            if (!document.string(n.value(), value) || !value.ok || value.len == 0) return false;
             (kIssuer ? issuer_len_ : audience_len_) = value.len;
             required |= kIssuer ? 4u : 8u;
         } else if (kName.eq(lit_str("requiredType"))) {
             json::Writer value{type_bytes, sizeof(type_bytes)};
-            if (!document.string(n, value) || !value.ok || !value.len) return false;
-            for (i64 i = 0; i < value.len; ++i)
-                if (type_bytes[i] < 0x21 || type_bytes[i] > 0x7e) return false;
+            if (!document.string(n.value(), value) || !value.ok || !value.len) return false;
+            for (::safecpp::range_int<0> i; i < value.len; ++i)
+                if (type_bytes[i.index()] < 0x21 || type_bytes[i.index()] > 0x7e) return false;
             type_length = value.len;
         } else if (kName.eq(lit_str("revokedJtis"))) {
-            if (document.nodes[n].kind != json::Kind::Array) return false;
+            if (document.nodes[n.index()].kind != json::Kind::Array) return false;
             require_jti_ = true;
-            for (i64 entry = document.nodes[n].child; entry != json::kNone;
-                 entry = document.nodes[entry].next) {
+            for (auto entry : document.children(n.index())) {
                 range_int<0, kMaxRevokedJtis> revoked_slot;
                 if (!revoked_slot.try_set(revoked_count_)) return false;
                 json::Writer id{revoked_slot.at(revoked_jtis_), kMaxJtiBytes};
-                if (!document.string(entry, id) || !id.ok || id.len == 0) return false;
+                if (!document.string(entry.value(), id) || !id.ok || id.len == 0) return false;
                 const Str kValue{revoked_slot.at(revoked_jtis_), id.len};
-                for (i64 i = 0; i < revoked_count_; ++i)
-                    if (kValue.eq({revoked_jtis_[i], revoked_lengths_[i]})) return false;
+                for (::safecpp::range_int<0> i; i < revoked_count_; ++i)
+                    if (kValue.eq({revoked_jtis_[i.index()], revoked_lengths_[i.index()]}))
+                        return false;
                 revoked_slot.at(revoked_lengths_) = id.len;
                 revoked_count_ = (revoked_slot + range_constant<1>()).value();
             }
         } else if (kName.eq(lit_str("remoteJwks"))) {
-            if (!remote_.load(document, n)) return false;
+            if (!remote_.load(document, n.value())) return false;
         } else if (kName.eq(lit_str("issuedAfter"))) {
-            if (document.nodes[n].kind != json::Kind::Number ||
-                !json::integer(document.raw(n), issued_after_) || issued_after_ <= 0)
+            if (document.nodes[n.index()].kind != json::Kind::Number ||
+                !json::integer(document.raw(n.value()), issued_after_) || issued_after_ <= 0)
                 return false;
         } else {
             return false;
@@ -134,11 +135,11 @@ bool Rs256Policy::load(Str configuration) {
     char ids[Rs256KeySet::kMaxKeys][Rs256KeySet::kMaxKidBytes];
     Str approved[Rs256KeySet::kMaxKeys];
     range_int<0, __int128_t{Rs256KeySet::kMaxKeys} + 1> count;
-    for (i64 n = document.nodes[kids].child; n != json::kNone; n = document.nodes[n].next) {
+    for (auto n : document.children(kids)) {
         range_int<0, Rs256KeySet::kMaxKeys> slot;
         if (!slot.try_set(count.value())) return false;
         json::Writer id{slot.at(ids), Rs256KeySet::kMaxKidBytes};
-        if (!document.string(n, id) || !id.ok || !id.len) return false;
+        if (!document.string(n.value(), id) || !id.ok || !id.len) return false;
         slot.at(approved) = {slot.at(ids), id.len};
         ++count;
     }
@@ -157,21 +158,22 @@ bool Rs256Policy::permits(json::Document& document) const {
     if (!require_jti_ && !issued_after_) return true;
     bool has_jti = false;
     bool has_iat = false;
-    for (i64 n = document.nodes[0].child; n != json::kNone; n = document.nodes[n].next) {
+    for (auto n : document.children(0)) {
         json::Writer name{document.scratch};
-        if (!document.string(document.nodes[n].key, name)) return false;
+        if (!document.string(document.nodes[n.index()].key, name)) return false;
         const Str kKey{document.scratch, name.len};
         if (require_jti_ && kKey.eq(lit_str("jti"))) {
             json::Writer id{document.other, kMaxJtiBytes};
-            if (!document.string(n, id) || !id.ok || !id.len) return false;
+            if (!document.string(n.value(), id) || !id.ok || !id.len) return false;
             const Str kValue{document.other, id.len};
-            for (i64 i = 0; i < revoked_count_; ++i)
-                if (kValue.eq({revoked_jtis_[i], revoked_lengths_[i]})) return false;
+            for (::safecpp::range_int<0> i; i < revoked_count_; ++i)
+                if (kValue.eq({revoked_jtis_[i.index()], revoked_lengths_[i.index()]}))
+                    return false;
             has_jti = true;
         } else if (issued_after_ && kKey.eq(lit_str("iat"))) {
             i64 issued = 0;
-            if (document.nodes[n].kind != json::Kind::Number ||
-                !json::integer(document.raw(n), issued) || issued <= issued_after_)
+            if (document.nodes[n.index()].kind != json::Kind::Number ||
+                !json::integer(document.raw(n.value()), issued) || issued <= issued_after_)
                 return false;
             has_iat = true;
         }
@@ -185,10 +187,10 @@ Rs256Policy::Refresh Rs256Policy::prepare_refresh(Str jwks, Rs256KeySet& output)
     if (!document.parse(jwks) || document.nodes[0].kind != json::Kind::Object)
         return Refresh::Invalid;
     i64 entries = json::kNone;
-    for (i64 n = document.nodes[0].child; n != json::kNone; n = document.nodes[n].next) {
+    for (auto n : document.children(0)) {
         json::Writer key{document.scratch};
-        if (!document.string(document.nodes[n].key, key)) return Refresh::Invalid;
-        if (Str{document.scratch, key.len}.eq(lit_str("keys"))) entries = n;
+        if (!document.string(document.nodes[n.index()].key, key)) return Refresh::Invalid;
+        if (Str{document.scratch, key.len}.eq(lit_str("keys"))) entries = n.value();
     }
     if (entries == json::kNone || document.nodes[entries].kind != json::Kind::Array)
         return Refresh::Invalid;
@@ -209,31 +211,30 @@ Rs256Policy::Refresh Rs256Policy::prepare_refresh(Str jwks, Rs256KeySet& output)
         if (!document.string(member, value)) return false;
         return Str{document.other, value.len}.eq({expected, __builtin_strlen(expected)});
     };
-    for (i64 n = document.nodes[entries].child; n != json::kNone; n = document.nodes[n].next) {
+    for (auto n : document.children(entries)) {
         range_int<0, Rs256KeySet::kMaxKeys> slot;
-        if (!slot.try_set(count.value()) || document.nodes[n].kind != json::Kind::Object)
+        if (!slot.try_set(count.value()) || document.nodes[n.index()].kind != json::Kind::Object)
             return Refresh::Invalid;
         i64 kid = json::kNone;
         i64 kty = json::kNone;
         i64 alg = json::kNone;
-        for (i64 member = document.nodes[n].child; member != json::kNone;
-             member = document.nodes[member].next) {
+        for (auto member : document.children(n.index())) {
             json::Writer name{document.scratch};
-            if (!document.string(document.nodes[member].key, name)) return Refresh::Invalid;
+            if (!document.string(document.nodes[member.index()].key, name)) return Refresh::Invalid;
             const Str kKey{document.scratch, name.len};
             if (kKey.eq(lit_str("kid")))
-                kid = member;
+                kid = member.value();
             else if (kKey.eq(lit_str("kty")))
-                kty = member;
+                kty = member.value();
             else if (kKey.eq(lit_str("alg")))
-                alg = member;
+                alg = member.value();
         }
         if (kid == json::kNone) return Refresh::Invalid;
         json::Writer id{slot.at(ids), sizeof(slot.at(ids))};
         if (!document.string(kid, id) || !id.ok || !id.len) return Refresh::Invalid;
         const Str kValue{slot.at(ids), id.len};
-        for (i64 i = 0; i < count.value(); ++i)
-            if (kValue.eq({ids[i], lengths[i]})) return Refresh::Invalid;
+        for (::safecpp::range_int<0> i; i < count.value(); ++i)
+            if (kValue.eq({ids[i.index()], lengths[i.index()]})) return Refresh::Invalid;
         const Str kId{slot.at(ids), id.len};
         slot.at(lengths) = id.len;
         ++count;
@@ -243,9 +244,9 @@ Rs256Policy::Refresh Rs256Policy::prepare_refresh(Str jwks, Rs256KeySet& output)
             if (member_equals(kty, "RSA") && member_equals(alg, "RS256"))
                 if (!append_approved(kId)) return Refresh::Invalid;
         } else {
-            for (u32 i = 0; i < keys_.size(); ++i) {
-                if (kValue.eq(keys_.kid_at(i)))
-                    if (!append_approved(keys_.kid_at(i))) return Refresh::Invalid;
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < keys_.size(); ++i) {
+                if (kValue.eq(keys_.kid_at(i.to<unsigned>())))
+                    if (!append_approved(keys_.kid_at(i.to<unsigned>()))) return Refresh::Invalid;
             }
         }
     }
@@ -265,26 +266,27 @@ bool Rs256Policies::load(const Str* configurations, u32 count) {
         destroy();
         return false;
     }
-    for (u32 i = 0; i < count; ++i) {
-        ::new (&policies_[i]) Rs256Policy();
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i) {
+        ::new (&policies_[i.index()]) Rs256Policy();
         range_int<0, kMaxPolicies> slot;
-        if (!slot.try_set(i)) {
+        if (!slot.try_set(i.to<unsigned>())) {
             destroy();
             return false;
         }
         count_ = (slot + range_constant<1>()).to<decltype(count_)>();
-        if (!policies_[i].load(configurations[i])) {
+        if (!policies_[i.index()].load(configurations[i.index()])) {
             destroy();
             return false;
         }
-        void* storage = arena_.alloc(configurations[i].len.value());
+        void* storage = arena_.alloc(configurations[i.index()].len.value());
         if (!storage) {
             destroy();
             return false;
         }
-        auto* bytes = ::new (storage) char[configurations[i].len.to_u64()];
-        __builtin_memcpy(bytes, configurations[i].ptr, configurations[i].len.to_u64());
-        configurations_[i] = {bytes, configurations[i].len.value()};
+        auto* bytes = ::new (storage) char[configurations[i.index()].len.to_u64()];
+        __builtin_memcpy(
+            bytes, configurations[i.index()].ptr, configurations[i.index()].len.to_u64());
+        configurations_[i.index()] = {bytes, configurations[i.index()].len.value()};
     }
     rows_ =
         reinterpret_cast<Row*>(arena_.alloc(range_constant<kMaxShards>().scaled_by<sizeof(Row)>()));
@@ -292,16 +294,17 @@ bool Rs256Policies::load(const Str* configurations, u32 count) {
         destroy();
         return false;
     }
-    for (u32 i = 0; i < kMaxShards; ++i) ::new (&rows_[i]) Row();
-    for (u32 shard = 0; shard < kMaxShards; ++shard) {
-        for (u32 i = 0; i < count_; ++i) {
-            if (!policies_[i].remote().enabled()) continue;
+    for (::safecpp::range_int<0, __int128_t{kMaxShards} + 1> i; i < kMaxShards; ++i)
+        ::new (&rows_[i.index()]) Row();
+    for (::safecpp::range_int<0, __int128_t{kMaxShards} + 1> shard; shard < kMaxShards; ++shard) {
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count_; ++i) {
+            if (!policies_[i.index()].remote().enabled()) continue;
             void* storage = arena_.alloc(sizeof(RemoteRow));
             if (!storage) {
                 destroy();
                 return false;
             }
-            rows_[shard].remote[i] = ::new (storage) RemoteRow();
+            rows_[shard.index()].remote[i.index()] = ::new (storage) RemoteRow();
         }
     }
     return true;
@@ -351,9 +354,9 @@ bool Rs256Policies::activate(u32 shard) {
 
 bool Rs256Policies::allows_reissue(Str configuration) const {
     if (!policies_) return false;
-    for (i64 i = 0; i < range_int{count_}.value(); ++i)
-        if (configurations_[i].eq(configuration))
-            return policies_[i].required_type().len.value() > 0;
+    for (::safecpp::range_int<0> i; i < range_int{count_}.value(); ++i)
+        if (configurations_[i.index()].eq(configuration))
+            return policies_[i.index()].required_type().len.value() > 0;
     return false;
 }
 
@@ -372,17 +375,19 @@ bool Rs256Policies::allows_reissue(Str configuration) const {
     document.count = 0;
     document.source = {};
     if (!rows_ || shard >= kMaxShards || !rows_[shard].ready) return false;
-    for (u32 i = 0; i < count_; ++i) {
-        if (!configurations_[i].eq(configuration)) continue;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count_; ++i) {
+        if (!configurations_[i.index()].eq(configuration)) continue;
         auto& row = rows_[shard];
-        Rs256VerifierSet* verifiers = &row.verifiers[i];
-        if (auto* remote = row.remote[i]) {
+        Rs256VerifierSet* verifiers = &row.verifiers[i.index()];
+        if (auto* remote = row.remote[i.index()]) {
             if (monotonic_ms == ~u64{0}) monotonic_ms = jwt_monotonic_ms();
             u64 age = 0;
             if (!monotonic_ms || !remote->last_success || remote->empty ||
                 monotonic_ms < remote->last_success ||
                 sub_overflow(monotonic_ms, remote->last_success, &age) ||
-                age >= range_int{policies_[i].remote().max_age_seconds}.scaled_by<1000>().to_u64())
+                age >= range_int{policies_[i.index()].remote().max_age_seconds}
+                           .scaled_by<1000>()
+                           .to_u64())
                 return false;
             if (remote->use_alternate) verifiers = &remote->alternate;
         }
@@ -390,15 +395,15 @@ bool Rs256Policies::allows_reissue(Str configuration) const {
         if (jwt_rs256_validate_set(*verifiers,
                                    document,
                                    token,
-                                   policies_[i].issuer(),
-                                   policies_[i].audience(),
+                                   policies_[i.index()].issuer(),
+                                   policies_[i.index()].audience(),
                                    now,
                                    payload,
                                    capacity,
                                    length,
                                    kid,
-                                   policies_[i].required_type()) &&
-            policies_[i].permits(document))
+                                   policies_[i.index()].required_type()) &&
+            policies_[i.index()].permits(document))
             return true;
         *length = 0;
         document.valid = false;
@@ -412,11 +417,11 @@ bool Rs256Policies::allows_reissue(Str configuration) const {
 void Rs256Policies::maintain(u32 shard, u64 monotonic_ms) {
     if (!rows_ || shard >= kMaxShards || !rows_[shard].ready) return;
     auto& row = rows_[shard];
-    for (u32 i = 0; i < count_; ++i) {
-        auto* remote = row.remote[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count_; ++i) {
+        auto* remote = row.remote[i.index()];
         if (!remote) continue;
         if (monotonic_ms == ~u64{0}) monotonic_ms = jwt_monotonic_ms();
-        const auto& policy = policies_[i].remote();
+        const auto& policy = policies_[i.index()].remote();
         if (!jwks_observe_time(remote->last_maintenance, monotonic_ms)) {
             remote->fetch.cancel();
             remote->last_success = 0;
@@ -455,15 +460,17 @@ void Rs256Policies::maintain(u32 shard, u64 monotonic_ms) {
             }
         } else if (remote->fetch.state() == HttpsFetch::State::Done) {
             Rs256KeySet keys;
-            const auto kPrepared = policies_[i].prepare_refresh(remote->fetch.body(), keys);
+            const auto kPrepared = policies_[i.index()].prepare_refresh(remote->fetch.body(), keys);
             if (kPrepared != Rs256Policy::Refresh::Invalid &&
                 !(policy.require_non_empty_keys && kPrepared == Rs256Policy::Refresh::Empty)) {
-                auto& candidate = remote->use_alternate ? row.verifiers[i] : remote->alternate;
+                auto& candidate =
+                    remote->use_alternate ? row.verifiers[i.index()] : remote->alternate;
                 candidate.reset();
                 if (kPrepared == Rs256Policy::Refresh::Empty || candidate.init(keys)) {
                     // This maintenance callback runs between handler batches on the
                     // same shard. Verification retains no key/verifier views.
-                    auto& previous = remote->use_alternate ? remote->alternate : row.verifiers[i];
+                    auto& previous =
+                        remote->use_alternate ? remote->alternate : row.verifiers[i.index()];
                     previous.reset();
                     remote->use_alternate = !remote->use_alternate;
                     remote->empty = kPrepared == Rs256Policy::Refresh::Empty;
@@ -486,11 +493,11 @@ void Rs256Policies::maintain(u32 shard, u64 monotonic_ms) {
 
 void Rs256Policies::cancel(u32 shard) {
     if (!rows_ || shard >= kMaxShards) return;
-    for (u32 i = 0; i < count_; ++i) {
-        if (rows_[shard].remote[i]) {
-            rows_[shard].remote[i]->fetch.cancel();
-            rows_[shard].remote[i]->retry.reset();
-            rows_[shard].remote[i]->validator.clear();
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count_; ++i) {
+        if (rows_[shard].remote[i.index()]) {
+            rows_[shard].remote[i.index()]->fetch.cancel();
+            rows_[shard].remote[i.index()]->retry.reset();
+            rows_[shard].remote[i.index()]->validator.clear();
         }
     }
 }
@@ -498,20 +505,24 @@ void Rs256Policies::cancel(u32 shard) {
 bool Rs256Policies::fetch_busy(u32 shard) const {
     if (!rows_ || shard >= kMaxShards || !rows_[shard].ready) return false;
     const auto& row = rows_[shard];
-    for (u32 i = 0; i < count_; ++i)
-        if (row.remote[i] && row.remote[i]->fetch.state() == HttpsFetch::State::Busy) return true;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count_; ++i)
+        if (row.remote[i.index()] &&
+            row.remote[i.index()]->fetch.state() == HttpsFetch::State::Busy)
+            return true;
     return false;
 }
 
 void Rs256Policies::destroy() {
     if (rows_) {
-        for (u32 i = 0; i < kMaxShards; ++i) {
-            for (u32 j = 0; j < count_; ++j)
-                if (rows_[i].remote[j]) rows_[i].remote[j]->~RemoteRow();
-            rows_[i].~Row();
+        for (::safecpp::range_int<0, __int128_t{kMaxShards} + 1> i; i < kMaxShards; ++i) {
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> j; j < count_; ++j)
+                if (rows_[i.index()].remote[j.index()])
+                    rows_[i.index()].remote[j.index()]->~RemoteRow();
+            rows_[i.index()].~Row();
         }
     }
-    for (u32 i = 0; i < count_; ++i) policies_[i].~Rs256Policy();
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count_; ++i)
+        policies_[i.index()].~Rs256Policy();
     rows_ = nullptr;
     policies_ = nullptr;
     count_ = 0;

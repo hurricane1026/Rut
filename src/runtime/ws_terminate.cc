@@ -10,6 +10,7 @@
 #include "rut/runtime/route_table.h"
 #include "rut/runtime/ws_deflate.h"
 #include "rut/runtime/ws_frame.h"
+#include "safecpp/checked_index_range.h"
 
 #include <openssl/rand.h>
 #include <string.h>
@@ -25,8 +26,8 @@ namespace rut {
     const auto* route = cfg ? cfg->route_at(ws_policy_route_index) : nullptr;
     if (!route || route->ws_forward_text_count > kWsMaxForwardTexts) return true;
     const i64 count = range_int{route->ws_forward_text_count}.value();
-    for (i64 i = 0; i < count; ++i) {
-        const auto& text = route->ws_forward_texts[i];
+    for (::safecpp::range_int<0> i; i < count; ++i) {
+        const auto& text = route->ws_forward_texts[i.index()];
         if (text.prefix.len.value() != 0 || text.suffix.len.value() != 0) return true;
     }
     return false;
@@ -544,11 +545,14 @@ namespace {
     u8* frame = out + start.index();
     memcpy(frame, hdr, header.to_u64());
     u8* dst = frame + header.index();
-    for (i64 i = 0; i < prefix_count.value(); ++i) dst[i] = byte_value(prefix.ptr[i]);
+    for (::safecpp::range_int<0> i; i < prefix_count.value(); ++i)
+        dst[i.index()] = byte_value(prefix.ptr[i.index()]);
     u8* const body = dst + prefix_count.index();
-    for (i64 i = 0; i < payload_count.value(); ++i) body[i] = payload[i];
+    for (::safecpp::range_int<0> i; i < payload_count.value(); ++i)
+        body[i.index()] = payload[i.index()];
     u8* const suffix_start = dst + suffix_offset.index();
-    for (i64 i = 0; i < suffix_count.value(); ++i) suffix_start[i] = byte_value(suffix.ptr[i]);
+    for (::safecpp::range_int<0> i; i < suffix_count.value(); ++i)
+        suffix_start[i.index()] = byte_value(suffix.ptr[i.index()]);
     if (masked) ws_unmask(dst, wire_payload.to_u64(), key);
     *produced = next.value();
     return true;
@@ -810,7 +814,8 @@ bool WsClosePayload::assign(u16 status, Str text) {
     if ((!ws_valid_close_code(status) && status != 1005) || (status == 1005 && !text.empty()) ||
         !ws_valid_close_reason(text) || !range_int{text.len.value()}.to(&length))
         return false;
-    for (i64 i = 0; i < text.len.value(); ++i) reason_storage[i] = text.ptr[i];
+    for (::safecpp::range_int<0> i; i < text.len.value(); ++i)
+        reason_storage[i.index()] = text.ptr[i.index()];
     reason_len = length;
     code = status;
     return true;
@@ -979,14 +984,14 @@ WsInspectStatus ws_inspect(WsInspector& st,
                 };
                 u64 data_size = rewritten_size(st.forward_text);
                 if (original_size.to_u64() > data_size) data_size = original_size.to_u64();
-                for (i64 i = 0; i < forward_text_count; i++) {
-                    const u64 size = rewritten_size(forward_texts[i]);
+                for (::safecpp::range_int<0> i; i < forward_text_count; ++i) {
+                    const u64 size = rewritten_size(forward_texts[i.index()]);
                     if (size > data_size) data_size = size;
                 }
                 i64 reason_size = st.close_reason.len.value();
-                for (i64 i = 0; i < close_policy_count; i++)
-                    if (close_policies[i].reason.len.value() > reason_size)
-                        reason_size = close_policies[i].reason.len.value();
+                for (::safecpp::range_int<0> i; i < close_policy_count; ++i)
+                    if (close_policies[i.index()].reason.len.value() > reason_size)
+                        reason_size = close_policies[i.index()].reason.len.value();
                 constexpr i64 kCloseCodeSize = 2;
                 i64 close_size = 0;
                 if (add_overflow(reason_size, kCloseCodeSize, &close_size))
@@ -1008,7 +1013,8 @@ WsInspectStatus ws_inspect(WsInspector& st,
             // re-serialize it with our own framing — terminate mode owns the outbound
             // side, so it must not leak the client's mask key or relay a malformed body.
             u8 cbuf[kWsMaxControlPayload];
-            for (i64 i = 0; i < control_length.value(); i++) cbuf[i] = payload[i];
+            for (::safecpp::range_int<0> i; i < control_length.value(); ++i)
+                cbuf[i.index()] = payload[i.index()];
             if (st.masked) ws_unmask(cbuf, control_length.to_u64(), h.mask_key);
 
             // §7.4/§5.5.1: a Close body, if present, is a 2-byte status code (which must be

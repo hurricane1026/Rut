@@ -3,6 +3,7 @@
 #include "../testing/posix.h"
 #include "fixture_worker_protocol.h"
 #include "rut/common/checked_arithmetic.h"
+#include "safecpp/checked_index_range.h"
 #include <cerrno>
 #include <limits>
 
@@ -119,9 +120,9 @@ bool PublicRutAttemptLease::prepare(source::WildcardAttemptSourceLease& source_o
     if (!owner_evidence_matches(source_owner, executable_owner, diagnostic)) return false;
     std::array<std::string, child::kMaxExecArgumentCount> owned_arguments{};
     expected_cmdline_.clear();
-    for (std::size_t index = 0; index < arguments.size(); ++index) {
-        owned_arguments[index].assign(arguments[index]);
-        expected_cmdline_.append(arguments[index]);
+    for (::safecpp::range_int<0> index; index < arguments.size(); ++index) {
+        owned_arguments[index.index()].assign(arguments[index.index()]);
+        expected_cmdline_.append(arguments[index.index()]);
         expected_cmdline_.push_back('\0');
     }
 
@@ -160,8 +161,8 @@ bool PublicRutAttemptLease::prepare(source::WildcardAttemptSourceLease& source_o
     }
 
     std::array<std::string_view, child::kMaxExecArgumentCount> owned_views{};
-    for (std::size_t index = 0; index < arguments.size(); ++index)
-        owned_views[index] = owned_arguments[index];
+    for (::safecpp::range_int<0> index; index < arguments.size(); ++index)
+        owned_views[index.index()] = owned_arguments[index.index()];
     child::ChildDescriptorPlan plan;
     if (!handoff_.make_child_plan_with_arguments(
             null_input_.value,

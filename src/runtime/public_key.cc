@@ -7,6 +7,7 @@
 #include "rut/common/trap.h"
 #include "rut/runtime/hash.h"
 #include "rut/runtime/json.h"
+#include "safecpp/checked_index_range.h"
 
 namespace rut {
 namespace {
@@ -122,34 +123,33 @@ bool RsaPublicKey::load_rs256_jwk(Str jwk) {
     bool has_type = false, has_algorithm = false, has_modulus = false, has_exponent = false;
     unsigned char modulus[512];
     i64 modulus_length = 0;
-    for (i64 node = document.nodes[0].child; node != json::kNone;
-         node = document.nodes[node].next) {
+    for (auto node : document.children(0)) {
         json::Writer writer{document.scratch};
-        if (!document.string(document.nodes[node].key, writer)) return false;
+        if (!document.string(document.nodes[node.index()].key, writer)) return false;
         const Str name{document.scratch, writer.len};
         if (name.eq(lit_str("kty"))) {
-            if (!jwk_string(document, node, lit_str("RSA"))) return false;
+            if (!jwk_string(document, node.value(), lit_str("RSA"))) return false;
             has_type = true;
         } else if (name.eq(lit_str("alg"))) {
-            if (!jwk_string(document, node, lit_str("RS256"))) return false;
+            if (!jwk_string(document, node.value(), lit_str("RS256"))) return false;
             has_algorithm = true;
         } else if (name.eq(lit_str("n"))) {
-            if (node < 0 || node >= document.count ||
-                document.nodes[node].kind != json::Kind::String)
+            if (node.value() < 0 || node.value() >= document.count ||
+                document.nodes[node.index()].kind != json::Kind::String)
                 return false;
             json::Writer value{document.other};
-            if (!document.string(node, value) ||
+            if (!document.string(node.value(), value) ||
                 !jwk_modulus({document.other, value.len}, modulus, &modulus_length))
                 return false;
             has_modulus = true;
         } else if (name.eq(lit_str("e"))) {
-            if (!jwk_string(document, node, lit_str("AQAB"))) return false;
+            if (!jwk_string(document, node.value(), lit_str("AQAB"))) return false;
             has_exponent = true;
         } else if (name.eq(lit_str("use"))) {
-            if (!jwk_string(document, node, lit_str("sig"))) return false;
+            if (!jwk_string(document, node.value(), lit_str("sig"))) return false;
         } else if (name.eq(lit_str("key_ops"))) {
-            const i64 child = document.nodes[node].child;
-            if (document.nodes[node].kind != json::Kind::Array ||
+            const i64 child = document.nodes[node.index()].child;
+            if (document.nodes[node.index()].kind != json::Kind::Array ||
                 (child < 0 || child >= document.count) ||
                 document.nodes[child].next != json::kNone ||
                 !jwk_string(document, child, lit_str("verify")))
@@ -174,28 +174,25 @@ bool RsaPublicKey::load_rs256_jwks(Str jwks, Str configured_kid) {
     json::Document document;
     if (!document.parse(jwks) || document.nodes[0].kind != json::Kind::Object) return false;
     i64 keys = json::kNone;
-    for (i64 node = document.nodes[0].child; node != json::kNone;
-         node = document.nodes[node].next) {
+    for (auto node : document.children(0)) {
         json::Writer name{document.scratch};
-        if (!document.string(document.nodes[node].key, name)) return false;
-        if (Str{document.scratch, name.len}.eq(lit_str("keys"))) keys = node;
+        if (!document.string(document.nodes[node.index()].key, name)) return false;
+        if (Str{document.scratch, name.len}.eq(lit_str("keys"))) keys = node.value();
     }
     if (keys == json::kNone || document.nodes[keys].kind != json::Kind::Array) return false;
     char ids[Rs256KeySet::kMaxKeys][Rs256KeySet::kMaxKidBytes];
     KeyIdLength lengths[Rs256KeySet::kMaxKeys];
     KeySlots::count_type count;
     i64 selected = json::kNone;
-    for (i64 node = document.nodes[keys].child; node != json::kNone;
-         node = document.nodes[node].next) {
+    for (auto node : document.children(keys)) {
         KeySlots::index_type slot;
-        if (!slot.try_set(count.value()) || document.nodes[node].kind != json::Kind::Object)
+        if (!slot.try_set(count.value()) || document.nodes[node.index()].kind != json::Kind::Object)
             return false;
         i64 kid = json::kNone;
-        for (i64 member = document.nodes[node].child; member != json::kNone;
-             member = document.nodes[member].next) {
+        for (auto member : document.children(node.index())) {
             json::Writer name{document.scratch};
-            if (!document.string(document.nodes[member].key, name)) return false;
-            if (Str{document.scratch, name.len}.eq(lit_str("kid"))) kid = member;
+            if (!document.string(document.nodes[member.index()].key, name)) return false;
+            if (Str{document.scratch, name.len}.eq(lit_str("kid"))) kid = member.value();
         }
         if (kid == json::kNone || document.nodes[kid].kind != json::Kind::String) return false;
         auto& id_storage = slot.at(ids);
@@ -209,7 +206,7 @@ bool RsaPublicKey::load_rs256_jwks(Str jwks, Str configured_kid) {
             if (value.eq({i.at(ids), i.at(lengths)})) return false;
         slot.at(lengths) = id_length;
         count = slot + range_constant<1>();
-        if (value.eq(configured_kid)) selected = node;
+        if (value.eq(configured_kid)) selected = node.value();
     }
     if (selected == json::kNone) return false;
     // Serialize only after validating the whole set, so ambiguity never publishes

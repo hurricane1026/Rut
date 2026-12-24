@@ -17,6 +17,7 @@
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
+#include "safecpp/checked_index_range.h"
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -65,8 +66,8 @@ void make_buffer(u8* buf, i64 buf_size, i64 uri_len, bool with_qf) {
     // URI: '/' + rotating lowercase. Optionally insert '?' near the end
     // so canon_end detection has work to do.
     buf[0] = '/';
-    for (i64 i = 1; i < uri_len; i++) {
-        buf[i] = (range_int<'a', 'a' + 1>{} + bounded_remainder<26>(i)).to<u8>();
+    for (::safecpp::range_int<1> i; i < uri_len; ++i) {
+        buf[i.index()] = (range_int<'a', 'a' + 1>{} + bounded_remainder<26>(i.value())).to<u8>();
     }
     if (with_qf && uri_len > 8) {
         buf[uri_len - 4] = '?';
@@ -85,12 +86,12 @@ double bench_fn(Fn fn, const u8* buf, simd::ScanExtent end, i64 iters) {
     constexpr auto kStart = range_constant<0>();
     volatile i64 sink = 0;
     // Warmup
-    for (i64 i = 0; i < 50000; i++) {
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<50000>::constant<50000>()) {
         i64 canon_end = 0;
         sink ^= fn(buf, kStart, end, &canon_end);
     }
     auto start = std::chrono::high_resolution_clock::now();
-    for (i64 i = 0; i < iters; i++) {
+    for (::safecpp::range_int<0> i; i < iters; ++i) {
         i64 canon_end = 0;
         sink ^= fn(buf, kStart, end, &canon_end);
     }

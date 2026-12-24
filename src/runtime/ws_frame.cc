@@ -5,6 +5,7 @@
 #include "rut/common/trap.h"
 #include "rut/common/types.h"
 #include "rut/runtime/http_parser.h"
+#include "safecpp/checked_index_range.h"
 
 namespace rut {
 
@@ -98,9 +99,9 @@ void ws_unmask(u8* payload, u64 len, const u8 mask_key[4]) {
 void ws_unmask_chunk(u8* payload, u64 len, const u8 mask_key[4], u64 offset) {
     constexpr u64 kKeySize = 4;
     const auto phase = bounded_remainder<kKeySize>(offset);
-    for (u64 i = 0; i < len; i++) {
-        const auto combined = phase + bounded_remainder<kKeySize>(i);
-        payload[i] ^= mask_key[bounded_remainder<kKeySize>(combined.to_u64()).index()];
+    for (::safecpp::range_int<0> i; i < len; ++i) {
+        const auto combined = phase + bounded_remainder<kKeySize>(i.to_u64());
+        payload[i.index()] ^= mask_key[bounded_remainder<kKeySize>(combined.to_u64()).index()];
     }
 }
 

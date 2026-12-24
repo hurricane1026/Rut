@@ -1,5 +1,6 @@
 #include "rut/runtime/buffered_send_vector.h"
 
+#include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
 
@@ -35,26 +36,40 @@ consteval bool suffix_matches(
 consteval bool vector_cursor_contract() {
     u8 first[4]{};
     u8 second[4]{};
-    for (u32 n = 1; n <= sizeof(first); ++n) {
-        for (u32 m = 1; m <= sizeof(second); ++m) {
+    for (::safecpp::range_int<1, sizeof(first) + 2> n; n <= sizeof(first); ++n) {
+        for (::safecpp::range_int<1, sizeof(second) + 2> m; m <= sizeof(second); ++m) {
             constexpr i64 kMaxTotal = 9;
             static_assert(
                 kMaxTotal >
                 (range_constant<sizeof(first)>() + range_constant<sizeof(second)>()).value());
             range_int<0, kMaxTotal> total;
-            if (!total.try_set((range_int{n} + range_int{m}).value())) return false;
+            if (!total.try_set((n + m).value())) return false;
             const u8 kTotal = total.to<u8>();
-            for (u8 start = 0; start <= kTotal; ++start) {
-                for (u8 end = start; end <= kTotal; ++end) {
+            for (::safecpp::range_int<0, kMaxTotal + 1> start; start <= kTotal; ++start) {
+                for (auto end = ::rut::checked_loop_start<kMaxTotal + 1>(start.to<unsigned char>());
+                     end <= kTotal;
+                     ++end) {
                     range_int<0, kMaxTotal> delta;
-                    if (!delta.try_set((range_int{end} - range_int{start}).value())) return false;
+                    if (!delta.try_set((end - start).value())) return false;
                     BufferedSendVector v{};
-                    if (!v.bind(first, n, second, m)) return false;
+                    if (!v.bind(first, n.to<unsigned>(), second, m.to<unsigned>())) return false;
                     if (!v.matches(first, total.to<u8>())) return false;
-                    if (!v.advance(start)) return false;
-                    if (!suffix_matches(v, first, n, second, m, start)) return false;
+                    if (!v.advance(start.to<unsigned char>())) return false;
+                    if (!suffix_matches(v,
+                                        first,
+                                        n.to<unsigned>(),
+                                        second,
+                                        m.to<unsigned>(),
+                                        start.to<unsigned char>()))
+                        return false;
                     if (!v.advance(delta.to<u8>())) return false;
-                    if (!suffix_matches(v, first, n, second, m, end)) return false;
+                    if (!suffix_matches(v,
+                                        first,
+                                        n.to<unsigned>(),
+                                        second,
+                                        m.to<unsigned>(),
+                                        end.to<unsigned char>()))
+                        return false;
                 }
             }
         }

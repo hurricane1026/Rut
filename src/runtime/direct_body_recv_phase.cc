@@ -1,5 +1,7 @@
 #include "rut/runtime/direct_body_recv_phase.h"
 
+#include "safecpp/checked_index_range.h"
+
 namespace rut {
 namespace {
 
@@ -25,9 +27,10 @@ consteval bool direct_body_recv_phase_contract() {
         for (const Mode kMode : kModes) {
             const bool kStream = kMode == Mode::Bounded && rule.streaming;
             if (bounded_body_recv_phase(kMode, rule.phase) != kStream) return false;
-            for (unsigned flags = 0; flags < 4; ++flags) {
+            for (::safecpp::range_int<0, 5> flags; flags < 4; ++flags) {
                 const bool kCommit = rule.buffering || (kStream && flags == 0);
-                if (direct_body_recv_commit_phase(kMode, rule.phase, flags & 1u, flags & 2u) !=
+                if (direct_body_recv_commit_phase(
+                        kMode, rule.phase, flags.to<unsigned>() & 1u, flags.to<unsigned>() & 2u) !=
                     kCommit)
                     return false;
             }

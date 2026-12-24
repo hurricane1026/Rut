@@ -22,6 +22,7 @@
 #include "rut/runtime/jwt_claims.h"
 #include "rut/runtime/jwt_hs256.h"
 #include "rut/runtime/mapped_array.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 #include "test_helpers.h"
 #include <string>
@@ -115,9 +116,9 @@ TEST(json_network, http1_json_body_head_and_keepalive) {
     const char* methods[] = {"POST", "HEAD", "POST"};
     const char* versions[] = {"HTTP/1.1", "HTTP/1.1", "HTTP/1.0"};
     const std::string body = "{\"ok\":true,\"message\":\"Rut\"}";
-    for (u32 i = 0; i < 3; ++i) {
+    for (const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
         const std::string request =
-            std::string(methods[i]) + " /json " + versions[i] +
+            std::string(methods[i.index()]) + " /json " + versions[i.index()] +
             "\r\nHost: test\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
         conn->recv_buf.reset();
         conn->send_buf.reset();
@@ -130,13 +131,13 @@ TEST(json_network, http1_json_body_head_and_keepalive) {
         auto outcome = invoke_jit_handler(
             program.handler(), conn, *ctx, conn->recv_buf.data(), conn->recv_buf.len(), nullptr);
         CHECK_EQ(outcome.status_code, 200u);
-        handle_jit_outcome(loop.get(), *conn, outcome, program.handler(), i < 2);
+        handle_jit_outcome(loop.get(), *conn, outcome, program.handler(), i.to<unsigned>() < 2);
         const std::string response(reinterpret_cast<const char*>(conn->send_buf.data()),
                                    conn->send_buf.len());
-        CHECK(response.find(std::string(versions[i]) + " 200") == 0);
+        CHECK(response.find(std::string(versions[i.index()]) + " 200") == 0);
         CHECK(response.find("Content-Type: application/json") != std::string::npos);
         CHECK(response.find("Content-Length: " + std::to_string(body.size())) != std::string::npos);
-        if (i == 1)
+        if (i.to<unsigned>() == 1)
             CHECK(response.find(body) == std::string::npos);
         else
             CHECK(response.ends_with(body));
@@ -233,7 +234,8 @@ TEST(json_network, large_http2_dynamic_body_survives_flow_control) {
 
     constexpr u32 kBodySize = 9 * 1024;
     u8 source[kBodySize];
-    for (u32 i = 0; i < kBodySize; ++i) source[i] = static_cast<u8>(i % 251);
+    for (::safecpp::range_int<0, __int128_t{kBodySize} + 1> i; i < kBodySize; ++i)
+        source[i.index()] = ::rut::test::checked_test_integer<u8>(i.to<unsigned>() % 251);
     u8 response[4096]{};
     H2Dispatch<SmallLoop> dispatch{loop.get(), conn, response, sizeof(response), 0, false};
     REQUIRE(h2_stage_owned_response(dispatch,
@@ -276,7 +278,9 @@ TEST(json_network, large_http2_dynamic_body_survives_flow_control) {
     }
     REQUIRE_EQ(received_len, kBodySize);
     bool body_matches = true;
-    for (u32 i = 0; i < kBodySize; ++i) body_matches &= received[i] == static_cast<u8>(i % 251);
+    for (::safecpp::range_int<0, __int128_t{kBodySize} + 1> i; i < kBodySize; ++i)
+        body_matches &= received.data()[i.index()] ==
+                        ::rut::test::checked_test_integer<u8>(i.to<unsigned>() % 251);
     CHECK(body_matches);
     CHECK(h2->jit_outbound_slice.empty());
     CHECK_FALSE(slice_is_in_use(pool, owned_slice));
@@ -296,7 +300,8 @@ route POST "/echo" {
     REQUIRE(program.init(source));
     constexpr u32 kBodySize = 9 * 1024;
     std::string body(kBodySize, '\0');
-    for (u32 i = 0; i < kBodySize; ++i) body[i] = static_cast<char>('a' + (i % 23));
+    for (::safecpp::range_int<0, __int128_t{kBodySize} + 1> i; i < kBodySize; ++i)
+        body[i.index()] = ::rut::test::checked_test_integer<char>('a' + (i.to<unsigned>() % 23));
     std::string request =
         "POST /echo HTTP/1.1\r\nHost: test\r\nContent-Length: " + std::to_string(kBodySize) +
         "\r\n\r\n" + body;
@@ -413,8 +418,9 @@ TEST(json_network, large_dynamic_body_allocation_failure_is_transactional) {
                                        8,
                                        &decoded_count));
     bool saw_500 = false;
-    for (size_t i = 0; i < decoded_count; test::add_test_count(i))
-        saw_500 |= headers[i].name.eq(lit_str(":status")) && headers[i].value.eq(lit_str("500"));
+    for (::safecpp::range_int<0> i; i < decoded_count; ++i)
+        saw_500 |= headers[i.index()].name.eq(lit_str(":status")) &&
+                   headers[i.index()].value.eq(lit_str("500"));
     CHECK(saw_500);
     CHECK(slice_is_in_use(pool, occupied));
     pool.free(occupied);
@@ -560,26 +566,27 @@ route GET "/custom" {
     const char* expected_types[] = {"application/json", "text/custom"};
     const std::string expected_body = "{\"name\":\"Ada\"}";
 
-    for (u32 i = 0; i < 2; ++i) {
+    for (const auto i : ::safecpp::checked_index_range<2>::constant<2>()) {
         auto* conn = loop->alloc_conn();
         REQUIRE(conn);
         conn->json_arena.backend.pool = &pool;
         const std::string request =
-            std::string("GET ") + paths[i] + " HTTP/1.1\r\nHost: test\r\n\r\n";
+            std::string("GET ") + paths[i.index()] + " HTTP/1.1\r\nHost: test\r\n\r\n";
         REQUIRE_EQ(
             conn->recv_buf.write(reinterpret_cast<const u8*>(request.data()), request.size()),
             request.size());
         capture_request_metadata(*conn);
         conn->request_config.set_borrowed(program.config.get());
         auto* ctx = conn->reset_jit_ctx();
-        auto handler = program.handler(i);
+        auto handler = program.handler(i.to<unsigned>());
         auto outcome = invoke_jit_handler(
             handler, conn, *ctx, conn->recv_buf.data(), conn->recv_buf.len(), nullptr);
         CHECK_EQ(outcome.status_code, 200u);
         handle_jit_outcome(loop.get(), *conn, outcome, handler, false);
         const std::string response(reinterpret_cast<const char*>(conn->send_buf.data()),
                                    conn->send_buf.len());
-        const std::string content_type = std::string("Content-Type: ") + expected_types[i] + "\r\n";
+        const std::string content_type =
+            std::string("Content-Type: ") + expected_types[i.index()] + "\r\n";
         CHECK(response.find(content_type) != std::string::npos);
         const size_t first_type = response.find("Content-Type:");
         REQUIRE_NE(first_type, std::string::npos);
@@ -590,7 +597,7 @@ route GET "/custom" {
         loop->free_conn(*conn);
     }
 
-    for (u32 i = 0; i < 2; ++i) {
+    for (const auto i : ::safecpp::checked_index_range<2>::constant<2>()) {
         auto* conn = loop->alloc_conn();
         REQUIRE(conn);
         conn->json_arena.backend.pool = &pool;
@@ -602,9 +609,9 @@ route GET "/custom" {
         h2->streams[0].id = 1;
         h2->streams[0].state = Http2StreamState::HalfClosedRemote;
         RouteEntry route{};
-        route.fn = program.handler(i);
+        route.fn = program.handler(i.to<unsigned>());
         const std::string request =
-            std::string("GET ") + paths[i] + " HTTP/1.1\r\nHost: test\r\n\r\n";
+            std::string("GET ") + paths[i.index()] + " HTTP/1.1\r\nHost: test\r\n\r\n";
         u8 wire[4096]{};
         H2Dispatch<SmallLoop> dispatch{loop.get(), conn, wire, sizeof(wire), 0, false};
         h2_invoke_emit(dispatch,
@@ -640,12 +647,12 @@ route GET "/custom" {
         u32 content_type_count = 0;
         bool saw_status = false;
         bool saw_expected_type = false;
-        for (size_t j = 0; j < header_count; test::add_test_count(j)) {
-            saw_status |=
-                headers[j].name.eq(lit_str(":status")) && headers[j].value.eq(lit_str("200"));
-            if (headers[j].name.eq(lit_str("content-type"))) {
+        for (::safecpp::range_int<0> j; j < header_count; ++j) {
+            saw_status |= headers[j.index()].name.eq(lit_str(":status")) &&
+                          headers[j.index()].value.eq(lit_str("200"));
+            if (headers[j.index()].name.eq(lit_str("content-type"))) {
                 test::add_test_count(content_type_count);
-                saw_expected_type = headers[j].value.eq(cstr(expected_types[i]));
+                saw_expected_type = headers[j.index()].value.eq(cstr(expected_types[i.index()]));
             }
         }
         CHECK(saw_status);
@@ -674,7 +681,7 @@ TEST(json_network, uuid_response_serialization_and_h2_request_arena_retirement) 
     REQUIRE(conn);
     conn->json_arena.backend.pool = &pool;
     const char request[] = "GET /id HTTP/1.1\r\nHost: test\r\n\r\n";
-    for (u32 i = 0; i < 2; ++i) {
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<2>::constant<2>()) {
         conn->recv_buf.reset();
         conn->send_buf.reset();
         REQUIRE_EQ(conn->recv_buf.write(reinterpret_cast<const u8*>(request), sizeof(request) - 1),
@@ -872,19 +879,22 @@ TEST(json_network, jwt_decode_verifies_hs256_and_returns_claims) {
         static constexpr char alphabet[] =
             "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
         std::string out;
-        for (size_t i = 0; i < input.size(); test::add_test_count(i, 3)) {
-            const u32 left = static_cast<unsigned char>(input[i]);
-            const auto middle = test::checked_test_sum<size_t>(i, 1) < input.size()
-                                    ? byte_value(input[test::checked_test_sum<size_t>(i, 1)])
-                                    : 0;
-            const auto right = test::checked_test_sum<size_t>(i, 2) < input.size()
-                                   ? byte_value(input[test::checked_test_sum<size_t>(i, 2)])
-                                   : 0;
+        for (::safecpp::range_int<0> i; i < input.size(); test::add_test_count(i, 3)) {
+            const unsigned left = ::rut::byte_value(input[i.index()]);
+            const auto middle =
+                test::checked_test_sum<size_t>(i.to_u64(), 1) < input.size()
+                    ? byte_value(input[test::checked_test_sum<size_t>(i.to_u64(), 1)])
+                    : 0;
+            const auto right =
+                test::checked_test_sum<size_t>(i.to_u64(), 2) < input.size()
+                    ? byte_value(input[test::checked_test_sum<size_t>(i.to_u64(), 2)])
+                    : 0;
             out += alphabet[left >> 2];
             out += alphabet[((left & 3) << 4) | (middle >> 4)];
-            if (test::checked_test_sum<size_t>(i, 1) < input.size())
+            if (test::checked_test_sum<size_t>(i.to_u64(), 1) < input.size())
                 out += alphabet[((middle & 15) << 2) | (right >> 6)];
-            if (test::checked_test_sum<size_t>(i, 2) < input.size()) out += alphabet[right & 63];
+            if (test::checked_test_sum<size_t>(i.to_u64(), 2) < input.size())
+                out += alphabet[right & 63];
         }
         return out;
     };
@@ -942,7 +952,8 @@ TEST(json_network, jwt_decode_verifies_hs256_and_returns_claims) {
                        sign_header(R"({"alg":"HS256","b64":false,"crit":["b64"]})").c_str())
                     .first);
     std::string flood = R"({"alg":"HS256")";
-    for (u32 i = 0; i < 700; ++i) flood += ",\"x" + std::to_string(i) + "\":0";
+    for (const auto i : ::safecpp::checked_index_range<700>::constant<700>())
+        flood += ",\"x" + std::to_string(i.to<unsigned>()) + "\":0";
     flood += '}';
     CHECK(flood.size() > 5000);
     const std::string flood_token = sign_header(flood);
@@ -1221,9 +1232,9 @@ route POST "/validate" {
     conn->json_arena.destroy();
     Str h1_wire{reinterpret_cast<const char*>(conn->send_buf.data()), conn->send_buf.len()};
     const char* h1_body_start = nullptr;
-    for (i64 i = 3; i < h1_wire.len.value(); test::add_test_count(i)) {
-        if (__builtin_memcmp(h1_wire.ptr + i - 3, "\r\n\r\n", 4) == 0) {
-            h1_body_start = h1_wire.ptr + i + 1;
+    for (::safecpp::range_int<3> i; i < h1_wire.len.value(); ++i) {
+        if (__builtin_memcmp(h1_wire.ptr + i.value() - 3, "\r\n\r\n", 4) == 0) {
+            h1_body_start = h1_wire.ptr + i.value() + 1;
             break;
         }
     }
@@ -1242,7 +1253,9 @@ route POST "/validate" {
 
     char signing_key[32];
     const char kSigningKey[] = "01234567890123456789012345678901";
-    for (u32 i = 0; i < sizeof(signing_key); ++i) signing_key[i] = kSigningKey[i];
+    for (::safecpp::range_int<0, __int128_t{sizeof(signing_key)} + 1> i; i < sizeof(signing_key);
+         ++i)
+        signing_key[i.index()] = kSigningKey[i.index()];
     struct timespec now{};
     REQUIRE_EQ(clock_gettime(CLOCK_REALTIME, &now), 0);
     char legacy_token[kMaxJwtHs256TokenBytes];
@@ -1957,8 +1970,8 @@ route GET "/bad-config" {
                    const test_fault::SyscallFaultConfig& clock,
                    bool invalid_token = false) {
         u32 route_index = program.config->route_count;
-        for (u32 i = 0; i < program.config->route_count; ++i)
-            if (std::string(path) == route_paths[i]) route_index = i;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < program.config->route_count; ++i)
+            if (std::string(path) == route_paths[i.index()]) route_index = i.to<unsigned>();
         CHECK_LT(route_index, program.config->route_count);
         if (route_index >= program.config->route_count) return std::string{};
         const auto handler = program.handler(route_index);
@@ -2247,13 +2260,15 @@ static u16 signed_request_h2_status(const u8* data, u32 len, u32 stream_id) {
                                             16,
                                             &count))
                 return 0;
-            for (size_t i = 0; i < count; test::add_test_count(i)) {
-                if (!headers[i].name.eq(lit_str(":status")) || headers[i].value.len.value() != 3)
+            for (::safecpp::range_int<0> i; i < count; ++i) {
+                if (!headers[i.index()].name.eq(lit_str(":status")) ||
+                    headers[i.index()].value.len.value() != 3)
                     continue;
-                return test::checked_test_difference<u16>((headers[i].value.ptr[0] - '0') * 100 +
-                                                              (headers[i].value.ptr[1] - '0') * 10 +
-                                                              headers[i].value.ptr[2],
-                                                          '0');
+                return test::checked_test_difference<u16>(
+                    (headers[i.index()].value.ptr[0] - '0') * 100 +
+                        (headers[i.index()].value.ptr[1] - '0') * 10 +
+                        headers[i.index()].value.ptr[2],
+                    '0');
             }
             return 0;
         }
@@ -2608,8 +2623,8 @@ route "/partial" {
 )rut",
                          source_path.c_str()));
     REQUIRE_EQ(program.config->route_count, 4u);
-    for (u32 i = 0; i < program.config->route_count; ++i)
-        CHECK(program.config->routes[i].needs_req_body);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < program.config->route_count; ++i)
+        CHECK(program.config->routes[i.index()].needs_req_body);
 
     auto loop = rut::make_mapped<SmallLoop>();
     loop->setup();
@@ -3055,11 +3070,12 @@ TEST(json_network, jwt_client_binding_requires_signed_client_claim_and_preserves
         {"issuer", "gateway", "", "issuer-key"},
         {"issuer", "gateway", "orders-web", ""},
     };
-    for (u32 i = 0; i < 5; ++i) {
-        source += "route GET \"/" + std::to_string(i) + "\" {\n";
+    for (const auto i : ::safecpp::checked_index_range<5>::constant<5>()) {
+        source += "route GET \"/" + std::to_string(i.to<unsigned>()) + "\" {\n";
         source += "let doc = auth.jwtDocumentHs256(req.authorization.or(\"\"), \"" + key + "\")\n";
         source += "let identity = auth.jwtClientIdentity(doc";
-        for (const char* field : configurations[i]) source += std::string(", \"") + field + "\"";
+        for (const char* field : configurations[i.index()])
+            source += std::string(", \"") + field + "\"";
         source +=
             ")\nguard identity.credentialId == \"issuer-key\" && identity.method == \"jwt\" else { "
             "return 500 }\n";
@@ -3145,13 +3161,13 @@ TEST(json_network, jwt_client_binding_requires_signed_client_claim_and_preserves
         }
         if (expected == 401) CHECK(response.find("WWW-Authenticate: Bearer") != std::string::npos);
     };
-    for (u32 i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
-        const std::string token = test::jwt_lifetime::make_token(cases[i].claims);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        const std::string token = test::jwt_lifetime::make_token(cases[i.index()].claims);
         REQUIRE(!token.empty());
-        run(0, token, cases[i].status, i == 1 ? "bob" : "alice");
+        run(0, token, cases[i.index()].status, i.to<unsigned>() == 1 ? "bob" : "alice");
     }
     const std::string good = test::jwt_lifetime::make_token(cases[0].claims);
-    for (u32 route = 1; route < 5; ++route) run(route, good, 503);
+    for (::safecpp::range_int<1, 6> route; route < 5; ++route) run(route.to<unsigned>(), good, 503);
     std::string tampered = good;
     tampered[test::checked_test_difference<size_t>(tampered.size(), 5)] =
         tampered[test::checked_test_difference<size_t>(tampered.size(), 5)] == 'A' ? 'B' : 'A';
@@ -3185,9 +3201,9 @@ TEST(json_network, mtls_consumer_mapping_rejects_ambiguous_ownership_and_compose
                "\", credentialId: \"" + c[2] + "\"), mtls.Consumer(consumerId: \"" + c[4] +
                "\", sha256: \"" + c[3] + "\", credentialId: \"" + c[5] + "\"))";
     };
-    for (u32 i = 0; i < 12; ++i) {
-        source +=
-            "route GET \"/" + std::to_string(i) + "\" {\nlet identity = " + mapping(configs[i]);
+    for (const auto i : ::safecpp::checked_index_range<12>::constant<12>()) {
+        source += "route GET \"/" + std::to_string(i.to<unsigned>()) +
+                  "\" {\nlet identity = " + mapping(configs[i.index()]);
         source +=
             "\nguard identity.method == \"mtls\" else { return 500 }\n"
             "guard (identity.consumerId == \"alice\" && identity.credentialId == \"alice-cert\") "
@@ -3260,10 +3276,10 @@ TEST(json_network, mtls_consumer_mapping_rejects_ambiguous_ownership_and_compose
     run(1, 'b', true, true, true, 200, "bob-cert");
     run(2, 'a', true, true, true, 200, "alice-cert");
     run(2, 'b', true, true, true, 403);
-    for (u32 route = 3; route < 12; ++route) {
-        run(route, 'a', true, true, true, 503);
-        run(route, 'b', true, true, true, 503);
-        run(route, 'a', false, false, false, 503);
+    for (::safecpp::range_int<3, 13> route; route < 12; ++route) {
+        run(route.to<unsigned>(), 'a', true, true, true, 503);
+        run(route.to<unsigned>(), 'b', true, true, true, 503);
+        run(route.to<unsigned>(), 'a', false, false, false, 503);
     }
     run(0, 'a', false, false, false, 403);
     run(0, 'a', true, false, true, 403);
@@ -3297,12 +3313,12 @@ TEST(json_network, rotating_mtls_pins_validate_configuration_and_map_only_verifi
         {first, second, "customer", "current", ""},
     };
     std::string source = "import \"middleware/auth.rut\"\n";
-    for (u32 i = 0; i < 10; ++i) {
-        source += "route GET \"/" + std::to_string(i) + "\" {\n";
+    for (const auto i : ::safecpp::checked_index_range<10>::constant<10>()) {
+        source += "route GET \"/" + std::to_string(i.to<unsigned>()) + "\" {\n";
         source += "let identity = auth.rotatingPinnedMtlsIdentity(";
-        for (u32 j = 0; j < 5; ++j) {
-            if (j) source += ", ";
-            source += "\"" + configurations[i][j] + "\"";
+        for (const auto j : ::safecpp::checked_index_range<5>::constant<5>()) {
+            if (j.to<unsigned>()) source += ", ";
+            source += "\"" + configurations[i.index()][j.index()] + "\"";
         }
         source +=
             ")\nguard identity.consumerId == \"customer\" && identity.method == \"mtls\" else { "
@@ -3369,10 +3385,10 @@ TEST(json_network, rotating_mtls_pins_validate_configuration_and_map_only_verifi
     run(2, 'b', true, true, true, 200, "previous");
     run(3, 'a', true, true, true, 200, "current");
     run(3, 'b', true, true, true, 403);
-    for (u32 route = 4; route < 10; ++route) {
-        run(route, 'a', true, true, true, 503);
-        run(route, 'b', true, true, true, 503);
-        run(route, 'a', false, false, false, 503);
+    for (::safecpp::range_int<4, 11> route; route < 10; ++route) {
+        run(route.to<unsigned>(), 'a', true, true, true, 503);
+        run(route.to<unsigned>(), 'b', true, true, true, 503);
+        run(route.to<unsigned>(), 'a', false, false, false, 503);
     }
     run(0, 'a', false, false, false, 403);
     run(0, 'a', true, false, true, 403);

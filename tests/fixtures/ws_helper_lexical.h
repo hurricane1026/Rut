@@ -1,5 +1,6 @@
 #pragma once
 #include "rut/common/mapped_unique.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 #if RUT_ENABLE_WEBSOCKET
 #include "rut/runtime/connection_base.h"
@@ -70,9 +71,9 @@ void check(const Config& config, TestCase* _tc) {
     auto conn = rut::make_mapped<ConnectionBase>();
     REQUIRE(conn->json_arena.init(&pool));
     const Str hash = lit_str("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
-    for (size_t route = 0; route < 7; add_test_count(route)) {
+    for (::safecpp::range_int<0, 8> route; route < 7; ++route) {
         const Str input = route == 1 ? lit_str(R"("a\u0000b")") : lit_str("abc");
-        const auto handler = config.routes[route].ws_frame_handler;
+        const auto handler = config.routes[route.index()].ws_frame_handler;
         REQUIRE(handler);
         for (bool client : {false, true}) {
             auto result = handler(conn.get(),

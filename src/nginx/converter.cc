@@ -40,8 +40,8 @@ template <i64 Delta, detail::RangeSource Native>
 
 constexpr bool eq(Str a, const char* b, u32 n) {
     if (a.ptr == nullptr || a.len.value() != range_int{n}.value()) return false;
-    for (i64 i = 0; i < a.len.value(); i++) {
-        if (a.ptr[i] != b[i]) return false;
+    for (::safecpp::range_int<0> i; i < a.len.value(); ++i) {
+        if (a.ptr[i.index()] != b[i.index()]) return false;
     }
     return true;
 }
@@ -177,8 +177,10 @@ bool source_position_is_coherent(uintptr_t source_base,
         return false;
     u32 line = source_span.line;
     u32 col = source_span.col;
-    for (u32 pos = source_span.start; pos < inner_span.start; pos++) {
-        const char value = *trusted_source_at(source_base, pos);
+    for (auto pos = ::rut::checked_loop_start<UINT32_MAX + 1LL>(source_span.start);
+         pos < inner_span.start;
+         ++pos) {
+        const char value = *trusted_source_at(source_base, pos.to<unsigned>());
         if (value == '\n') {
             if (line == 0xFFFFFFFFu) return false;
             line++;
@@ -290,7 +292,7 @@ bool no_uri_proxy_endpoint_matches(uintptr_t source_base,
         return false;
     auto pos = start;
     if (!(range_int{start} + range_constant<sizeof(kHttpPrefix) - 1u>()).to(&pos)) return false;
-    for (i64 octet = 0; octet < 4; octet++) {
+    for (const auto octet : ::safecpp::checked_index_range<4>::constant<4>()) {
         if (pos >= end) return false;
         range_int<0, 256> value;
         range_int<0, 4> digits;
@@ -304,8 +306,9 @@ bool no_uri_proxy_endpoint_matches(uintptr_t source_base,
             if (!advance_source_offset(&pos)) return false;
             if (!digits.try_increment() || !value.try_set(next.value())) return false;
         }
-        if (digits == 0 || value.value() != range_int{proxy.address[octet]}.value()) return false;
-        if (octet != 3) {
+        if (digits == 0 || value.value() != range_int{proxy.address[octet.index()]}.value())
+            return false;
+        if (octet.value() != 3) {
             if (pos >= end || *trusted_source_at(source_base, pos) != '.') return false;
             if (!advance_source_offset(&pos)) return false;
         }
@@ -630,7 +633,7 @@ bool exact_ipv4_listener_endpoint_matches(uintptr_t source_base,
                                           u16 expected_port) {
     u32 pos = value_span.start;
     SourceOffset address;
-    for (u32 octet = 0u; octet < 4u; octet++) {
+    for (::safecpp::range_int<0, 5> octet; octet < 4u; ++octet) {
         const u32 start = pos;
         range_int<0, 256> value;
         while (pos < value_span.end) {
@@ -646,7 +649,7 @@ bool exact_ipv4_listener_endpoint_matches(uintptr_t source_base,
         const auto digits = range_int{pos} - range_int{start};
         if (digits == 0u || (digits > 1u && *trusted_source_at(source_base, start) == '0'))
             return false;
-        const char delimiter = octet == 3u ? ':' : '.';
+        const char delimiter = octet.to<unsigned>() == 3u ? ':' : '.';
         if (pos >= value_span.end || *trusted_source_at(source_base, pos) != delimiter)
             return false;
         if (!address.try_set((address.scaled_by<256>() + value).value())) return false;
@@ -1290,14 +1293,15 @@ bool local_return_body_is_clean(Str body) {
     if (body.ptr == nullptr || body.len.value() == 0 ||
         body.len.value() > range_constant<kMaxLocalReturnBodyLen>().value())
         return false;
-    for (i64 i = 0; i < body.len.value(); i++) {
-        if (body.ptr[i] == ' ') {
+    for (::safecpp::range_int<0> i; i < body.len.value(); ++i) {
+        if (body.ptr[i.index()] == ' ') {
             range_int<0, kMaxLocalReturnBodyLen> index;
-            if (!index.try_set(i) || i == 0 || index + range_constant<1>() == body.len.value())
+            if (!index.try_set(i.value()) || i.value() == 0 ||
+                index + range_constant<1>() == body.len.value())
                 return false;
             continue;
         }
-        if (!local_return_body_byte_is_safe(body.ptr[i])) return false;
+        if (!local_return_body_byte_is_safe(body.ptr[i.index()])) return false;
     }
     return true;
 }
@@ -1858,9 +1862,9 @@ public:
     }
 
     bool put_ipv4(const u8 address[4]) {
-        for (i64 i = 0; i < 4; i++) {
-            if (!put_u8(address[i])) return false;
-            if (i != 3 && !put_lit(".", 1)) return false;
+        for (const auto i : ::safecpp::checked_index_range<4>::constant<4>()) {
+            if (!put_u8(address[i.index()])) return false;
+            if (i.value() != 3 && !put_lit(".", 1)) return false;
         }
         return true;
     }
@@ -2276,8 +2280,8 @@ bool compare_proxy_pass(const ProxyPass& supplied,
                         const ProxyPass& fresh,
                         HttpProfileComparison& comparison,
                         Span fallback) {
-    for (i64 i = 0; i < 4; i++)
-        if (supplied.address[i] != fresh.address[i])
+    for (const auto i : ::safecpp::checked_index_range<4>::constant<4>())
+        if (supplied.address[i.index()] != fresh.address[i.index()])
             return comparison.reject(is_valid_span(fresh.span) ? fresh.span : fallback);
     if (supplied.port != fresh.port || supplied.has_uri != fresh.has_uri ||
         !borrowed_views_identical(supplied.uri, fresh.uri) ||

@@ -1,6 +1,7 @@
 #include "fixture_executable_lease.h"
 
 #include "rut/common/checked_arithmetic.h"
+#include "safecpp/checked_index_range.h"
 #include <array>
 #include <cerrno>
 #include <cstdio>
@@ -334,22 +335,22 @@ bool ExecutableLease::authorize_cleanup(bool require_cloexec,
     diagnostic = {};
     const std::array<int, 3> descriptors = {observation_fd_, authority_one_fd_, authority_two_fd_};
     std::array<bool, 3> candidates{};
-    for (std::size_t index = 0; index < descriptors.size(); ++index) {
+    for (::safecpp::range_int<0> index; index < descriptors.size(); ++index) {
         int flag_error = 0;
-        if (descriptors[index] < 0 ||
-            !descriptor_flags(descriptors[index], require_cloexec, flag_error)) {
+        if (descriptors[index.index()] < 0 ||
+            !descriptor_flags(descriptors[index.index()], require_cloexec, flag_error)) {
             if (require_cloexec) {
                 fail(diagnostic,
                      FailurePhase::Identity,
-                     descriptors[index] < 0 ? EBADF : flag_error);
+                     descriptors[index.index()] < 0 ? EBADF : flag_error);
                 return false;
             }
             continue;
         }
         struct stat status{};
         errno = 0;
-        if (fstat(descriptors[index], &status) != 0) continue;
-        candidates[index] = same_object(status, identity_);
+        if (fstat(descriptors[index.index()], &status) != 0) continue;
+        candidates[index.index()] = same_object(status, identity_);
     }
 
     enum class Relation : std::uint8_t { Unknown, Different, Same };
@@ -509,11 +510,12 @@ bool ExecutableLease::close_active(bool destructor, Diagnostic& diagnostic) {
         std::array<CloseOutcome*, 3> outcomes = {&cleanup_state_->observation,
                                                  &cleanup_state_->authority_one,
                                                  &cleanup_state_->authority_two};
-        for (std::size_t index = 0; index < descriptors.size(); ++index) {
-            if (original_members[index]) {
-                if (!close_one(descriptors[index], *outcomes[index], diagnostic)) success = false;
+        for (::safecpp::range_int<0> index; index < descriptors.size(); ++index) {
+            if (original_members[index.index()]) {
+                if (!close_one(descriptors[index.index()], *outcomes[index.index()], diagnostic))
+                    success = false;
             } else {
-                outcomes[index]->error_number = EXDEV;
+                outcomes[index.index()]->error_number = EXDEV;
                 success = false;
             }
         }

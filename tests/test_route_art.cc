@@ -6,6 +6,7 @@
 #include "rut/common/mapped_unique.h"
 #include "rut/runtime/route_art.h"
 #include "rut/runtime/route_table.h"  // RouteConfig::kMaxRoutes
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 #include <new>
 #include <string>
@@ -323,42 +324,46 @@ TEST(route_art, root_grows_node4_to_node16_at_fanout_5) {
 TEST(route_art, root_grows_node16_to_node48_at_fanout_17) {
     ArtTrie t;
     char paths[17][3];
-    for (u32 i = 0; i < 17; i++) {
-        paths[i][0] = '/';
-        paths[i][1] = route_test_byte('a', i);
-        paths[i][2] = '\0';
-        REQUIRE(t.insert(Str{paths[i], 2}, 0, static_cast<u16>(i)));
+    for (const auto i : ::safecpp::checked_index_range<17>::constant<17>()) {
+        paths[i.index()][0] = '/';
+        paths[i.index()][1] = route_test_byte('a', i.to<unsigned>());
+        paths[i.index()][2] = '\0';
+        REQUIRE(t.insert(
+            Str{paths[i.index()], 2}, 0, ::rut::test::checked_test_integer<u16>(i.to<unsigned>())));
     }
     CHECK_EQ(t.n48_count(), 1u);  // root upgraded to Node48
-    for (u32 i = 0; i < 17; i++) {
-        CHECK_EQ(t.match(Str{paths[i], 2}, 0), static_cast<u16>(i));
+    for (const auto i : ::safecpp::checked_index_range<17>::constant<17>()) {
+        CHECK_EQ(t.match(Str{paths[i.index()], 2}, 0),
+                 ::rut::test::checked_test_integer<u16>(i.to<unsigned>()));
     }
 }
 
 TEST(route_art, root_grows_node48_to_node256_at_fanout_49) {
     ArtTrie t;
     char paths[49][3];
-    for (u32 i = 0; i < 49; i++) {
-        paths[i][0] = '/';
-        paths[i][1] = route_test_byte(0x40, i);
-        paths[i][2] = '\0';
-        REQUIRE(t.insert(Str{paths[i], 2}, 0, static_cast<u16>(i)));
+    for (const auto i : ::safecpp::checked_index_range<49>::constant<49>()) {
+        paths[i.index()][0] = '/';
+        paths[i.index()][1] = route_test_byte(0x40, i.to<unsigned>());
+        paths[i.index()][2] = '\0';
+        REQUIRE(t.insert(
+            Str{paths[i.index()], 2}, 0, ::rut::test::checked_test_integer<u16>(i.to<unsigned>())));
     }
     CHECK_EQ(t.n256_count(), 1u);
-    for (u32 i = 0; i < 49; i++) {
-        CHECK_EQ(t.match(Str{paths[i], 2}, 0), static_cast<u16>(i));
+    for (const auto i : ::safecpp::checked_index_range<49>::constant<49>()) {
+        CHECK_EQ(t.match(Str{paths[i.index()], 2}, 0),
+                 ::rut::test::checked_test_integer<u16>(i.to<unsigned>()));
     }
 }
 
 TEST(route_art, nested_node16_child_dispatches_by_next_byte) {
     ArtTrie t;
     char paths[5][4];
-    for (u32 i = 0; i < 5; i++) {
-        paths[i][0] = '/';
-        paths[i][1] = 'a';
-        paths[i][2] = route_test_byte('0', i);
-        paths[i][3] = '\0';
-        REQUIRE(t.insert(Str{paths[i], 3}, 0, route_test_id(10, i)));
+    for (const auto i : ::safecpp::checked_index_range<5>::constant<5>()) {
+        paths[i.index()][0] = '/';
+        paths[i.index()][1] = 'a';
+        paths[i.index()][2] = route_test_byte('0', i.to<unsigned>());
+        paths[i.index()][3] = '\0';
+        REQUIRE(t.insert(Str{paths[i.index()], 3}, 0, route_test_id(10, i.to<unsigned>())));
     }
     CHECK_EQ(t.n16_count(), 1u);
     CHECK_EQ(t.match(Str{paths[0], 3}, 0), 10u);
@@ -369,12 +374,12 @@ TEST(route_art, nested_node16_child_dispatches_by_next_byte) {
 TEST(route_art, nested_node256_child_dispatches_by_next_byte) {
     ArtTrie t;
     char paths[49][4];
-    for (u32 i = 0; i < 49; i++) {
-        paths[i][0] = '/';
-        paths[i][1] = 'a';
-        paths[i][2] = route_test_byte(0x40, i);
-        paths[i][3] = '\0';
-        REQUIRE(t.insert(Str{paths[i], 3}, 0, route_test_id(20, i)));
+    for (const auto i : ::safecpp::checked_index_range<49>::constant<49>()) {
+        paths[i.index()][0] = '/';
+        paths[i.index()][1] = 'a';
+        paths[i.index()][2] = route_test_byte(0x40, i.to<unsigned>());
+        paths[i.index()][3] = '\0';
+        REQUIRE(t.insert(Str{paths[i.index()], 3}, 0, route_test_id(20, i.to<unsigned>())));
     }
     CHECK_EQ(t.n256_count(), 1u);
     CHECK_EQ(t.match(Str{paths[0], 3}, 0), 20u);
@@ -385,17 +390,17 @@ TEST(route_art, nested_node256_child_dispatches_by_next_byte) {
 TEST(route_art, split_node48_edge_preserves_existing_children) {
     ArtTrie t;
     char paths[17][9];
-    for (u32 i = 0; i < 17; i++) {
-        paths[i][0] = '/';
-        paths[i][1] = 'a';
-        paths[i][2] = 'b';
-        paths[i][3] = 'c';
-        paths[i][4] = 'd';
-        paths[i][5] = 'e';
-        paths[i][6] = 'f';
-        paths[i][7] = route_test_byte('A', i);
-        paths[i][8] = '\0';
-        REQUIRE(t.insert(Str{paths[i], 8}, 0, route_test_id(100, i)));
+    for (const auto i : ::safecpp::checked_index_range<17>::constant<17>()) {
+        paths[i.index()][0] = '/';
+        paths[i.index()][1] = 'a';
+        paths[i.index()][2] = 'b';
+        paths[i.index()][3] = 'c';
+        paths[i.index()][4] = 'd';
+        paths[i.index()][5] = 'e';
+        paths[i.index()][6] = 'f';
+        paths[i.index()][7] = route_test_byte('A', i.to<unsigned>());
+        paths[i.index()][8] = '\0';
+        REQUIRE(t.insert(Str{paths[i.index()], 8}, 0, route_test_id(100, i.to<unsigned>())));
     }
     REQUIRE_GE(t.n48_count(), 1u);
 
@@ -408,17 +413,17 @@ TEST(route_art, split_node48_edge_preserves_existing_children) {
 TEST(route_art, split_node256_edge_preserves_existing_children) {
     ArtTrie t;
     char paths[49][9];
-    for (u32 i = 0; i < 49; i++) {
-        paths[i][0] = '/';
-        paths[i][1] = 'a';
-        paths[i][2] = 'b';
-        paths[i][3] = 'c';
-        paths[i][4] = 'd';
-        paths[i][5] = 'e';
-        paths[i][6] = 'f';
-        paths[i][7] = route_test_byte(0x40, i);
-        paths[i][8] = '\0';
-        REQUIRE(t.insert(Str{paths[i], 8}, 0, route_test_id(200, i)));
+    for (const auto i : ::safecpp::checked_index_range<49>::constant<49>()) {
+        paths[i.index()][0] = '/';
+        paths[i.index()][1] = 'a';
+        paths[i.index()][2] = 'b';
+        paths[i.index()][3] = 'c';
+        paths[i.index()][4] = 'd';
+        paths[i.index()][5] = 'e';
+        paths[i.index()][6] = 'f';
+        paths[i.index()][7] = route_test_byte(0x40, i.to<unsigned>());
+        paths[i.index()][8] = '\0';
+        REQUIRE(t.insert(Str{paths[i.index()], 8}, 0, route_test_id(200, i.to<unsigned>())));
     }
     REQUIRE_GE(t.n256_count(), 1u);
 
@@ -439,10 +444,11 @@ TEST(route_art, accepts_kMaxRoutes_distinct_top_level_prefixes) {
     // bytes after '/', driving the root all the way to Node256.
     ArtTrie t;
     char paths[128][2];
-    for (u32 i = 0; i < 128; i++) {
-        paths[i][0] = '/';
-        paths[i][1] = route_test_byte(0x40, i);
-        REQUIRE(t.insert(Str{paths[i], 2}, 0, static_cast<u16>(i)));
+    for (const auto i : ::safecpp::checked_index_range<128>::constant<128>()) {
+        paths[i.index()][0] = '/';
+        paths[i.index()][1] = route_test_byte(0x40, i.to<unsigned>());
+        REQUIRE(t.insert(
+            Str{paths[i.index()], 2}, 0, ::rut::test::checked_test_integer<u16>(i.to<unsigned>())));
     }
     CHECK_EQ(t.n256_count(), 1u);
     CHECK_EQ(t.match(Str{paths[0], 2}, 0), 0u);
@@ -468,11 +474,13 @@ TEST(route_art, atomic_insert_on_pool_exhaustion) {
     // by capping fan-out at 4 to avoid root upgrades, then add
     // enough depth to fill N4.
     char p1_paths[5][3];
-    for (u32 i = 0; i < 4; i++) {
-        p1_paths[i][0] = '/';
-        p1_paths[i][1] = route_test_byte('a', i);
-        p1_paths[i][2] = '\0';
-        REQUIRE(t.insert(Str{p1_paths[i], 2}, 0, static_cast<u16>(i)));
+    for (const auto i : ::safecpp::checked_index_range<4>::constant<4>()) {
+        p1_paths[i.index()][0] = '/';
+        p1_paths[i.index()][1] = route_test_byte('a', i.to<unsigned>());
+        p1_paths[i.index()][2] = '\0';
+        REQUIRE(t.insert(Str{p1_paths[i.index()], 2},
+                         0,
+                         ::rut::test::checked_test_integer<u16>(i.to<unsigned>())));
     }
     REQUIRE_EQ(t.n4_count(), 5u);  // root + 4 leaves
 
@@ -481,16 +489,16 @@ TEST(route_art, atomic_insert_on_pool_exhaustion) {
     // == kMaxN4 - 1, leaving 1 slot.
     char p2_buf[ArtTrie::kMaxN4][4];
     u32 added = 0;
-    for (u32 i = 0; i < 4 && t.n4_count() < ArtTrie::kMaxN4 - 1; i++) {
-        for (u32 j = 0; j < 256 && t.n4_count() < ArtTrie::kMaxN4 - 1; j++) {
+    for (::safecpp::range_int<0, 5> i; i < 4 && t.n4_count() < ArtTrie::kMaxN4 - 1; ++i) {
+        for (::safecpp::range_int<0, 257> j; j < 256 && t.n4_count() < ArtTrie::kMaxN4 - 1; ++j) {
             // Skip bytes that would collide with previously inserted tails.
-            if (j == 0 || j == '/') continue;
+            if (j.to<unsigned>() == 0 || j.to<unsigned>() == '/') continue;
             const auto idx = added;
             test::add_test_count(added);
             if (idx >= ArtTrie::kMaxN4) break;
             p2_buf[idx][0] = '/';
-            p2_buf[idx][1] = route_test_byte('a', i);
-            p2_buf[idx][2] = static_cast<char>(j);
+            p2_buf[idx][1] = route_test_byte('a', i.to<unsigned>());
+            p2_buf[idx][2] = ::rut::test::pattern_char(j.to<unsigned>());
             p2_buf[idx][3] = '\0';
             REQUIRE(t.insert(Str{p2_buf[idx], 3}, 0, route_test_id(1000, idx)));
         }
@@ -544,12 +552,12 @@ TEST(route_art, fills_max_routes_under_node48_pressure) {
     static constexpr u32 kPerPrefix = 17;
     char paths[kPrefixes * kPerPrefix][5];
     u32 idx = 0;
-    for (u32 pi = 0; pi < kPrefixes; pi++) {
-        for (u32 j = 0; j < kPerPrefix; j++) {
+    for (::safecpp::range_int<0, __int128_t{kPrefixes} + 1> pi; pi < kPrefixes; ++pi) {
+        for (::safecpp::range_int<0, __int128_t{kPerPrefix} + 1> j; j < kPerPrefix; ++j) {
             paths[idx][0] = '/';
-            paths[idx][1] = route_test_byte('a', pi);
+            paths[idx][1] = route_test_byte('a', pi.to<unsigned>());
             paths[idx][2] = '/';
-            paths[idx][3] = kSecondBytes[j];
+            paths[idx][3] = kSecondBytes[j.index()];
             paths[idx][4] = '\0';
             REQUIRE(t.insert(Str{paths[idx], 4}, 0, static_cast<u16>(idx)));
             test::add_test_count(idx);
@@ -563,8 +571,9 @@ TEST(route_art, fills_max_routes_under_node48_pressure) {
     // bug we hit while writing this test (where stack-reused buffers
     // made later inserts spuriously look like duplicates of the
     // first leaf and silently no-op).
-    for (u32 i = 0; i < idx; i++) {
-        CHECK_EQ(t.match(Str{paths[i], 4}, 0), static_cast<u16>(i));
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < idx; ++i) {
+        CHECK_EQ(t.match(Str{paths[i.index()], 4}, 0),
+                 ::rut::test::checked_test_integer<u16>(i.to<unsigned>()));
     }
 }
 
@@ -626,18 +635,20 @@ TEST(route_config, source_reference_capture_reaches_capacity_and_rejects_reuse) 
                            "/n",
                            "/o",
                            "/p"};
-    for (i64 i = 0; i < kMaxStrictLocalResponsePolicies; ++i) {
-        policies[i] = local_policy({"OK", 2},
-                                   {"text/plain", 10},
-                                   {"rut", 3},
-                                   {"ok", 2},
-                                   200,
-                                   StrictLocalResponseHeadMode::SuppressBody);
+    for (::safecpp::range_int<0, __int128_t{kMaxStrictLocalResponsePolicies} + 1> i;
+         i < kMaxStrictLocalResponsePolicies;
+         ++i) {
+        policies[i.index()] = local_policy({"OK", 2},
+                                           {"text/plain", 10},
+                                           {"rut", 3},
+                                           {"ok", 2},
+                                           200,
+                                           StrictLocalResponseHeadMode::SuppressBody);
         range_int<1, __int128_t{kMaxStrictLocalResponsePolicies} + 1> id;
         i64 route_id = 0;
-        REQUIRE(!add_overflow(i, 1u, &route_id));
+        REQUIRE(!add_overflow(i.value(), 1u, &route_id));
         REQUIRE(id.try_set(route_id));
-        exact[i] = exact_local_binding(paths[i], kRouteMethodGet, id.to<u16>());
+        exact[i.index()] = exact_local_binding(paths[i.index()], kRouteMethodGet, id.to<u16>());
     }
     const auto valid = [&](i64 policy_count, i64 binding_count) {
         return strict_local_response_source_table_valid(
@@ -775,8 +786,10 @@ TEST(route_config, unmatched_copy_rebases_integer_addresses_without_pointer_subt
         return Str{reinterpret_cast<const char*>(reinterpret_cast<uintptr_t>(value.ptr)),
                    value.len.value()};
     };
-    for (u32 i = 0; i < source->strict_local_response_policy_count; i++) {
-        auto& stored = source->strict_local_response_policies[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i;
+         i < source->strict_local_response_policy_count;
+         ++i) {
+        auto& stored = source->strict_local_response_policies[i.index()];
         stored.reason = numeric_view(stored.reason);
         stored.content_type = numeric_view(stored.content_type);
         stored.server = numeric_view(stored.server);
@@ -1138,14 +1151,16 @@ TEST(route_config, exact_strict_mixed_view_capacity_and_normalized_duplicates_ar
     StrictLocalResponsePolicySpec policies[kMaxStrictLocalResponsePolicies]{};
     ExactStrictLocalResponseBinding bindings[kMaxExactStrictLocalResponseBindings]{};
     const auto shared = local_policy({"Bad", 3}, {"text/plain", 10}, {"rut", 3}, {"owned", 5}, 400);
-    for (u32 i = 0; i < kMaxExactStrictLocalResponseBindings; i++) {
-        policies[i] = shared;
-        const std::string path = "/capacity/" + std::to_string(i);
-        bindings[i] = exact_local_binding(
+    for (::safecpp::range_int<0, __int128_t{kMaxExactStrictLocalResponseBindings} + 1> i;
+         i < kMaxExactStrictLocalResponseBindings;
+         ++i) {
+        policies[i.index()] = shared;
+        const std::string path = "/capacity/" + std::to_string(i.to<unsigned>());
+        bindings[i.index()] = exact_local_binding(
             path.c_str(),
             kRouteMethodGet,
-            route_test_id(1, i),
-            (i & 1u) == 0u ? ExactPathView::Raw : ExactPathView::SlashNormalized);
+            route_test_id(1, i.to<unsigned>()),
+            (i.to<unsigned>() & 1u) == 0u ? ExactPathView::Raw : ExactPathView::SlashNormalized);
     }
     u16 unmatched[kStrictLocalResponseMethodSlots]{};
     auto full = rut::make_mapped<RouteConfig>();
@@ -1243,14 +1258,18 @@ TEST(route_config, pre_route_strict_table_is_concrete_owned_transactional_and_co
     std::string dedup_server[3] = {"nginx/1.29.7", "nginx/1.29.7", "nginx/1.29.7"};
     std::string dedup_body[3] = {"same-owned", "same-owned", "same-owned"};
     StrictLocalResponsePolicySpec equal_policies[3]{};
-    for (u32 i = 0; i < 3; i++) {
-        equal_policies[i] =
-            local_policy({dedup_reason[i].data(), static_cast<u32>(dedup_reason[i].size())},
-                         {dedup_type[i].data(), static_cast<u32>(dedup_type[i].size())},
-                         {dedup_server[i].data(), static_cast<u32>(dedup_server[i].size())},
-                         {dedup_body[i].data(), static_cast<u32>(dedup_body[i].size())},
-                         200,
-                         StrictLocalResponseHeadMode::SuppressBody);
+    for (const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
+        equal_policies[i.index()] = local_policy(
+            {dedup_reason[i.index()].data(),
+             ::rut::test::checked_test_integer<unsigned>(dedup_reason[i.index()].size())},
+            {dedup_type[i.index()].data(),
+             ::rut::test::checked_test_integer<unsigned>(dedup_type[i.index()].size())},
+            {dedup_server[i.index()].data(),
+             ::rut::test::checked_test_integer<unsigned>(dedup_server[i.index()].size())},
+            {dedup_body[i.index()].data(),
+             ::rut::test::checked_test_integer<unsigned>(dedup_body[i.index()].size())},
+            200,
+            StrictLocalResponseHeadMode::SuppressBody);
     }
     u16 dedup_pre_route[kStrictLocalResponseMethodSlots]{};
     dedup_pre_route[kRouteMethodTrace] = 1;
@@ -1293,7 +1312,8 @@ TEST(route_config, pre_route_strict_table_is_concrete_owned_transactional_and_co
     CHECK_FALSE(dedup_rejected->install_strict_local_response_table_with_pre_route(
         equal_policies, 3, dedup_pre_route, dedup_unmatched, dedup_exact, 1));
     CHECK_EQ(__builtin_memcmp(dedup_before.data(), dedup_rejected.get(), sizeof(RouteConfig)), 0);
-    for (u32 i = 0; i < 3; i++) dedup_body[i].assign("source-mutated");
+    for (const auto i : ::safecpp::checked_index_range<3>::constant<3>())
+        dedup_body[i.index()].assign("source-mutated");
     CHECK(deduplicated->strict_local_response_policies[0].body.eq({"same-owned", 10}));
     CHECK(dedup_copy->strict_local_response_policies[0].body.eq({"same-owned", 10}));
 
@@ -1322,16 +1342,16 @@ TEST(route_config, no_content204_owned_install_normalizes_empty_views_and_dedupl
     char empty_b = 0;
     const Str empty_views[4] = {{nullptr, 0}, {&empty_a, 0}, {&empty_b + 1, 0}, {nullptr, 0}};
     StrictLocalResponsePolicySpec policies[4]{};
-    for (u32 i = 0; i < 4; i++) {
+    for (const auto i : ::safecpp::checked_index_range<4>::constant<4>()) {
         size_t reverse = 0;
-        REQUIRE(!sub_overflow(3u, i, &reverse));
-        policies[i] = local_policy({reasons[i].data(), reasons[i].size()},
-                                   empty_views[i],
-                                   {servers[i].data(), servers[i].size()},
-                                   empty_views[reverse],
-                                   204,
-                                   StrictLocalResponseHeadMode::SuppressBody);
-        REQUIRE_EQ(strict_local_response_policy_profile(policies[i]),
+        REQUIRE(!sub_overflow(3u, i.to<unsigned>(), &reverse));
+        policies[i.index()] = local_policy({reasons[i.index()].data(), reasons[i.index()].size()},
+                                           empty_views[i.index()],
+                                           {servers[i.index()].data(), servers[i.index()].size()},
+                                           empty_views[reverse],
+                                           204,
+                                           StrictLocalResponseHeadMode::SuppressBody);
+        REQUIRE_EQ(strict_local_response_policy_profile(policies[i.index()]),
                    StrictLocalResponseProfile::NoContent204);
     }
     CHECK(strict_local_response_policy_spec_equal(policies[0], policies[1]));
@@ -1377,8 +1397,10 @@ TEST(route_config, no_content204_owned_install_normalizes_empty_views_and_dedupl
     CHECK_EQ(installed->unmatched_policy_ids[kRouteMethodAny], 1u);
     CHECK_EQ(installed->exact_strict_local_response_bindings[0].policy_id, 2u);
     CHECK_EQ(installed->strict_local_response_bytes_used, 35u);
-    for (u32 i = 0; i < installed->strict_local_response_policy_count; i++) {
-        const auto& owned = installed->strict_local_response_policies[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i;
+         i < installed->strict_local_response_policy_count;
+         ++i) {
+        const auto& owned = installed->strict_local_response_policies[i.index()];
         CHECK_EQ(strict_local_response_policy_profile(owned),
                  StrictLocalResponseProfile::NoContent204);
         CHECK(owned.content_type.ptr != nullptr);
@@ -1466,11 +1488,11 @@ TEST(route_art, segment_prefix_promoted_nodes) {
         ArtTrie t(ArtMatchMode::SegmentPrefix);
         char paths[49][4]{};
         REQUIRE(t.insert(S("/"), 0, 0));
-        for (u32 i = 0; i < count; ++i) {
-            paths[i][0] = '/';
-            paths[i][1] = 'a';
-            paths[i][2] = route_test_byte(0x40, i);
-            REQUIRE(t.insert({paths[i], 3}, 0, route_test_id(1, i)));
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i) {
+            paths[i.index()][0] = '/';
+            paths[i.index()][1] = 'a';
+            paths[i.index()][2] = route_test_byte(0x40, i.to<unsigned>());
+            REQUIRE(t.insert({paths[i.index()], 3}, 0, route_test_id(1, i.to<unsigned>())));
         }
         CHECK_EQ(t.match(S("/a@"), 'G'), 1u);
         CHECK_EQ(t.match(S("/a@/child"), 'G'), 1u);
@@ -1484,9 +1506,11 @@ TEST(route_config, jwt_configuration_pools_bound_signed_lengths_and_preserve_ded
     auto cfg = rut::make_mapped<RouteConfig>();
     std::string text(Rs256Policy::kMaxText + 1, 'x');
     static constexpr char kNames[] = "abcdefgh";
-    for (i64 i = 0; i < Rs256Policies::kMaxPolicies; ++i) {
+    for (::safecpp::range_int<0, __int128_t{Rs256Policies::kMaxPolicies} + 1> i;
+         i < Rs256Policies::kMaxPolicies;
+         ++i) {
         range_int<0, Rs256Policies::kMaxPolicies> slot;
-        REQUIRE(slot.try_set(i));
+        REQUIRE(slot.try_set(i.value()));
         text[slot.index()] = kNames[slot.index()];
         const Str value{text.data(), range_constant<Rs256Policy::kMaxText>().value()};
         REQUIRE(cfg->add_rs256_configuration(value));

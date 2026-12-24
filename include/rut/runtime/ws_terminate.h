@@ -3,6 +3,7 @@
 #include "rut/common/range_int.h"
 #include "rut/runtime/slice_pool.h"
 #include "rut/runtime/ws_frame.h"
+#include "safecpp/checked_index_range.h"
 
 // WebSocket terminate-mode inspection engine. Sits one layer above the frame codec
 // (ws_frame) and message reassembler: it consumes a chunk of received frame bytes for
@@ -225,7 +226,8 @@ struct WsInspector {
             return false;
         u32 physical_length = 0;
         if (!reason.len.to(&physical_length)) return false;
-        for (i64 i = 0; i < reason.len.value(); ++i) echo_close_storage[i] = reason.ptr[i];
+        for (::safecpp::range_int<0> i; i < reason.len.value(); ++i)
+            echo_close_storage[i.index()] = reason.ptr[i.index()];
         echo_close_reason_len = physical_length;
         return true;
     }

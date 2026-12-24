@@ -1,5 +1,6 @@
 #include "rut/runtime/regex_capture.h"
 #include "rut/runtime/slice_pool.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 
 using namespace rut;
@@ -145,7 +146,8 @@ TEST(regex_capture, replacement_limits_are_atomic_and_storage_is_owned) {
                1);
     CHECK_EQ(output.len.value(), 64u);
     for (auto& c : input) c = 'z';
-    for (i64 i = 0; i < output.len.value(); test::add_test_count(i)) CHECK_EQ(output.ptr[i], 'b');
+    for (::safecpp::range_int<0> i; i < output.len.value(); ++i)
+        CHECK_EQ(output.ptr[i.index()], 'b');
     SliceArena absent;
     CHECK_EQ(capture_regex_replace(*program, absent, lit_str("a"), {}, &output), 0);
     CHECK(output.ptr == nullptr);
@@ -166,7 +168,8 @@ TEST(regex_capture, replacement_match_count_boundaries_and_empty_output) {
                    *zero, memory.arena, {subject63, sizeof(subject63)}, lit_str("X"), &output),
                1);
     CHECK_EQ(output.len.value(), 127);
-    for (i64 i = 0; i < output.len.value(); ++i) CHECK_EQ(output.ptr[i], i % 2 == 0 ? 'X' : 'a');
+    for (::safecpp::range_int<0> i; i < output.len.value(); ++i)
+        CHECK_EQ(output.ptr[i.index()], i.value() % 2 == 0 ? 'X' : 'a');
     memory.arena.reset();
     CHECK_EQ(capture_regex_replace(
                  *zero, memory.arena, {subject64, sizeof(subject64)}, lit_str("X"), &output),
@@ -178,7 +181,8 @@ TEST(regex_capture, replacement_match_count_boundaries_and_empty_output) {
                    *literal, memory.arena, {subject64, sizeof(subject64)}, lit_str("b"), &output),
                1);
     CHECK_EQ(output.len.value(), sizeof(subject64));
-    for (i64 i = 0; i < output.len.value(); ++i) CHECK_EQ(output.ptr[i], 'b');
+    for (::safecpp::range_int<0> i; i < output.len.value(); ++i)
+        CHECK_EQ(output.ptr[i.index()], 'b');
     memory.arena.reset();
     const Str empty_subject = lit_str("a");
     const u64 used_before_empty = memory.arena.space_used();
@@ -209,7 +213,8 @@ TEST(regex_capture, replacement_output_limit_checks_final_size_and_keeps_segment
                                      &output),
                1);
     CHECK_EQ(output.len.value(), 16384u);
-    for (i64 i = 0; i < output.len.value(); ++i) CHECK_EQ(output.ptr[i], 'R');
+    for (::safecpp::range_int<0> i; i < output.len.value(); ++i)
+        CHECK_EQ(output.ptr[i.index()], 'R');
     CHECK_EQ(bulk_arena.space_used(), 32768u);
     char three[] = {'x', 'a', 'a'};
     CHECK_EQ(capture_regex_replace(*literal,
@@ -243,7 +248,8 @@ TEST(regex_capture, replacement_late_shrink_is_checked_after_complete_scan) {
                                      &output),
                1);
     CHECK_EQ(output.len.value(), 15000u);
-    for (i64 i = 0; i < output.len.value(); ++i) CHECK_EQ(output.ptr[i], 'R');
+    for (::safecpp::range_int<0> i; i < output.len.value(); ++i)
+        CHECK_EQ(output.ptr[i.index()], 'R');
 }
 
 TEST(regex_capture, replacement_budget_rejects_empty_output_without_arena_space) {
@@ -251,7 +257,8 @@ TEST(regex_capture, replacement_budget_rejects_empty_output_without_arena_space)
     SliceArena arena;
     REQUIRE(pool.init(64).has_value());
     REQUIRE(arena.init(&pool).has_value());
-    for (i64 i = 0; i < 32; ++i) REQUIRE(arena.alloc(8192) != nullptr);
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<32>::constant<32>())
+        REQUIRE(arena.alloc(8192) != nullptr);
     CHECK_EQ(arena.space_used(), 262144u);
     auto program = capture_regex_compile(lit_str("a"));
     REQUIRE(program);

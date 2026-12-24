@@ -2,6 +2,7 @@
 
 #include "rut/common/range_int.h"
 #include "rut/runtime/tls.h"
+#include "safecpp/checked_index_range.h"
 #include "tls_internal.h"
 
 #include <errno.h>
@@ -234,7 +235,7 @@ OpenSslIoCount tls_engine_write(TlsEngine& eng, const u8* src, i64 n, TlsOp* st)
             // limit for a resumed session. Queue once, before SSL_write can
             // return WANT_WRITE; retries must not request duplicate tickets.
             const u64 count = SSL_session_reused(eng.ssl) ? 1 : requested;
-            for (u64 i = 0; i < count; ++i) {
+            for (::safecpp::range_int<0> i; i < count; ++i) {
                 if (SSL_new_session_ticket(eng.ssl) != 1) {
                     *st = TlsOp::Error;
                     return 0;

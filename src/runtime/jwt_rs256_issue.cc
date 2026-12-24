@@ -9,6 +9,7 @@
 #include "rut/runtime/jwt_rs256.h"
 #include "rut/runtime/rs256_policy.h"
 #include "rut/runtime/uuid.h"
+#include "safecpp/checked_index_range.h"
 
 #include <openssl/crypto.h>
 #if defined(__linux__) || defined(__APPLE__)
@@ -48,11 +49,11 @@ using TokenPartSlot = range_int<0, RsaSignWorker::kMaxMessageBytes>;
         return false;
     TokenPartLength count;
     if (!count.try_set_at_most(range_int{encoded}, output_size)) return false;
-    for (i64 i = 0; i < count.value(); ++i) {
-        if (out[i] == '+')
-            out[i] = '-';
-        else if (out[i] == '/')
-            out[i] = '_';
+    for (::safecpp::range_int<0> i; i < count.value(); ++i) {
+        if (out[i.index()] == '+')
+            out[i.index()] = '-';
+        else if (out[i.index()] == '/')
+            out[i.index()] = '_';
     }
     while (count != 0) {
         const auto last = count.max(range_constant<1>()) - range_constant<1>();
@@ -167,15 +168,14 @@ bool JwtRs256IssueRequest::begin_resign(RsaSignWorker& signer,
         !jwt_has_all_scopes(document, {payload, payload_len}, target.scope))
         return false;
     i64 sub = json::kNone, exp = json::kNone, iat = json::kNone;
-    for (i64 node = document.nodes[0].child; node != json::kNone;
-         node = document.nodes[node].next) {
+    for (auto node : document.children(0)) {
         json::Writer key{document.scratch};
-        if (!document.string(document.nodes[node].key, key)) return false;
+        if (!document.string(document.nodes[node.index()].key, key)) return false;
         const Str name{document.scratch, key.len};
         if (name.eq(lit_str("cnf"))) return false;
-        if (name.eq(lit_str("sub"))) sub = node;
-        if (name.eq(lit_str("exp"))) exp = node;
-        if (name.eq(lit_str("iat"))) iat = node;
+        if (name.eq(lit_str("sub"))) sub = node.value();
+        if (name.eq(lit_str("exp"))) exp = node.value();
+        if (name.eq(lit_str("iat"))) iat = node.value();
     }
     i64 expires = 0, issued = 0, age = 0, lifetime = 0;
     if (sub == json::kNone || exp == json::kNone || iat == json::kNone ||

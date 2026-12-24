@@ -4,6 +4,7 @@
 #include "rut/common/range_int.h"
 #include "rut/common/trap.h"
 #include "rut/runtime/route_canon.h"
+#include "safecpp/checked_index_range.h"
 
 namespace rut {
 
@@ -39,8 +40,8 @@ template <i64 Capacity>
 // Per-type find_child. Inlined into the descent loop below.
 ArtChildRef find_in_n4(const ArtNode4& n, u8 b) {
     const i64 child_count = range_int{n.child_count}.value();
-    for (i64 i = 0; i < child_count; i++) {
-        if (n.keys[i] == b) return n.children[i];
+    for (::safecpp::range_int<0> i; i < child_count; ++i) {
+        if (n.keys[i.index()] == b) return n.children[i.index()];
     }
     return kArtInvalidChildRef;
 }
@@ -50,8 +51,8 @@ ArtChildRef find_in_n16(const ArtNode16& n, u8 b) {
     // SIMD-accelerated standard-ART approach and stays portable.
     // Switch to PCMPEQB if a bench ever shows this loop on top.
     const i64 child_count = range_int{n.child_count}.value();
-    for (i64 i = 0; i < child_count; i++) {
-        if (n.keys[i] == b) return n.children[i];
+    for (::safecpp::range_int<0> i; i < child_count; ++i) {
+        if (n.keys[i.index()] == b) return n.children[i.index()];
     }
     return kArtInvalidChildRef;
 }
@@ -186,9 +187,9 @@ ArtChildRef ArtTrie::add_child(ArtChildRef parent, u8 b, ArtChildRef child) {
             if (new_ref == kArtInvalidChildRef) return kArtInvalidChildRef;
             ArtNode16& n16 = n16_pool_[art_idx(new_ref)];
             n16.hdr = n.hdr;
-            for (i64 k = 0; k < 4; k++) {
-                n16.keys[k] = n.keys[k];
-                n16.children[k] = n.children[k];
+            for (const auto k : ::safecpp::checked_index_range<4>::constant<4>()) {
+                n16.keys[k.index()] = n.keys[k.index()];
+                n16.children[k.index()] = n.children[k.index()];
             }
             n16.keys[4] = b;
             n16.children[4] = child;
@@ -233,10 +234,10 @@ ArtChildRef ArtTrie::add_child(ArtChildRef parent, u8 b, ArtChildRef child) {
             if (new_ref == kArtInvalidChildRef) return kArtInvalidChildRef;
             ArtNode256& n256 = n256_pool_[art_idx(new_ref)];
             n256.hdr = n.hdr;
-            for (i64 byte = 0; byte < 256; byte++) {
+            for (const auto byte : ::safecpp::checked_index_range<256>::constant<256>()) {
                 range_int<1, 49> slot1;
-                if (slot1.try_set(n.child_index[byte])) {
-                    n256.children[byte] = (slot1 - range_constant<1>()).at(n.children);
+                if (slot1.try_set(n.child_index[byte.index()])) {
+                    n256.children[byte.index()] = (slot1 - range_constant<1>()).at(n.children);
                 }
             }
             n256.children[b] = child;
@@ -280,16 +281,24 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
     ArtNode16 saved_n16[kMaxN16];
     ArtNode48 saved_n48[kMaxN48];
     ArtNode256 saved_n256[kMaxN256];
-    for (u32 i = 0; i < saved_n4_len; i++) saved_n4[i] = n4_pool_[i];
-    for (u32 i = 0; i < saved_n16_len; i++) saved_n16[i] = n16_pool_[i];
-    for (u32 i = 0; i < saved_n48_len; i++) saved_n48[i] = n48_pool_[i];
-    for (u32 i = 0; i < saved_n256_len; i++) saved_n256[i] = n256_pool_[i];
+    for (::safecpp::range_int<0, __int128_t{kMaxN4} + 1> i; i < saved_n4_len; ++i)
+        saved_n4[i.index()] = n4_pool_[i.index()];
+    for (::safecpp::range_int<0, __int128_t{kMaxN16} + 1> i; i < saved_n16_len; ++i)
+        saved_n16[i.index()] = n16_pool_[i.index()];
+    for (::safecpp::range_int<0, __int128_t{kMaxN48} + 1> i; i < saved_n48_len; ++i)
+        saved_n48[i.index()] = n48_pool_[i.index()];
+    for (::safecpp::range_int<0, __int128_t{kMaxN256} + 1> i; i < saved_n256_len; ++i)
+        saved_n256[i.index()] = n256_pool_[i.index()];
 
     auto rollback = [&]() {
-        for (u32 i = 0; i < saved_n4_len; i++) n4_pool_[i] = saved_n4[i];
-        for (u32 i = 0; i < saved_n16_len; i++) n16_pool_[i] = saved_n16[i];
-        for (u32 i = 0; i < saved_n48_len; i++) n48_pool_[i] = saved_n48[i];
-        for (u32 i = 0; i < saved_n256_len; i++) n256_pool_[i] = saved_n256[i];
+        for (::safecpp::range_int<0, __int128_t{kMaxN4} + 1> i; i < saved_n4_len; ++i)
+            n4_pool_[i.index()] = saved_n4[i.index()];
+        for (::safecpp::range_int<0, __int128_t{kMaxN16} + 1> i; i < saved_n16_len; ++i)
+            n16_pool_[i.index()] = saved_n16[i.index()];
+        for (::safecpp::range_int<0, __int128_t{kMaxN48} + 1> i; i < saved_n48_len; ++i)
+            n48_pool_[i.index()] = saved_n48[i.index()];
+        for (::safecpp::range_int<0, __int128_t{kMaxN256} + 1> i; i < saved_n256_len; ++i)
+            n256_pool_[i.index()] = saved_n256[i.index()];
         n4_pool_len_ = saved_n4_len;
         n16_pool_len_ = saved_n16_len;
         n48_pool_len_ = saved_n48_len;
@@ -368,9 +377,9 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
                 case kArtN4: {
                     ArtNode4& n = n4_pool_[ci];
                     const i64 child_count = range_int{n.child_count}.value();
-                    for (i64 j = 0; j < child_count; j++) {
-                        if (n.keys[j] == b) {
-                            site = &n.children[j];
+                    for (::safecpp::range_int<0> j; j < child_count; ++j) {
+                        if (n.keys[j.index()] == b) {
+                            site = &n.children[j.index()];
                             break;
                         }
                     }
@@ -379,9 +388,9 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
                 case kArtN16: {
                     ArtNode16& n = n16_pool_[ci];
                     const i64 child_count = range_int{n.child_count}.value();
-                    for (i64 j = 0; j < child_count; j++) {
-                        if (n.keys[j] == b) {
-                            site = &n.children[j];
+                    for (::safecpp::range_int<0> j; j < child_count; ++j) {
+                        if (n.keys[j.index()] == b) {
+                            site = &n.children[j.index()];
                             break;
                         }
                     }
@@ -426,8 +435,9 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
         ArtNode4& tail_node = n4_pool_[art_idx(tail)];
         tail_node.hdr.edge = e.slice(k.value(), e.len.value());
         // Copy header fields (terminals) from original's header.
-        for (u32 m = 0; m < kMethodSlots; m++) {
-            tail_node.hdr.route_idx_by_method[m] = header(child).route_idx_by_method[m];
+        for (::safecpp::range_int<0, __int128_t{kMethodSlots} + 1> m; m < kMethodSlots; ++m) {
+            tail_node.hdr.route_idx_by_method[m.index()] =
+                header(child).route_idx_by_method[m.index()];
         }
         // Move the original's children to the tail. Iterate per-type
         // so we visit each (key, child) pair exactly once, then
@@ -438,8 +448,8 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
             case kArtN4: {
                 ArtNode4& n = n4_pool_[chi];
                 const i64 child_count = range_int{n.child_count}.value();
-                for (i64 j = 0; j < child_count; j++) {
-                    tail_ref = add_child(tail_ref, n.keys[j], n.children[j]);
+                for (::safecpp::range_int<0> j; j < child_count; ++j) {
+                    tail_ref = add_child(tail_ref, n.keys[j.index()], n.children[j.index()]);
                     if (tail_ref == kArtInvalidChildRef) {
                         rollback();
                         return false;
@@ -450,8 +460,8 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
             case kArtN16: {
                 ArtNode16& n = n16_pool_[chi];
                 const i64 child_count = range_int{n.child_count}.value();
-                for (i64 j = 0; j < child_count; j++) {
-                    tail_ref = add_child(tail_ref, n.keys[j], n.children[j]);
+                for (::safecpp::range_int<0> j; j < child_count; ++j) {
+                    tail_ref = add_child(tail_ref, n.keys[j.index()], n.children[j.index()]);
                     if (tail_ref == kArtInvalidChildRef) {
                         rollback();
                         return false;
@@ -461,11 +471,11 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
             }
             case kArtN48: {
                 ArtNode48& n = n48_pool_[chi];
-                for (i64 byte = 0; byte < 256; byte++) {
-                    const u8 slot1 = n.child_index[byte];
+                for (const auto byte : ::safecpp::checked_index_range<256>::constant<256>()) {
+                    const u8 slot1 = n.child_index[byte.index()];
                     if (slot1 == 0) continue;
                     range_int<0, 256> key;
-                    if (!key.try_set(byte)) {
+                    if (!key.try_set(byte.value())) {
                         rollback();
                         return false;
                     }
@@ -480,10 +490,11 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
             }
             case kArtN256: {
                 ArtNode256& n = n256_pool_[chi];
-                for (u32 byte = 0; byte < 256; byte++) {
-                    if (n.children[byte] == kArtInvalidChildRef) continue;
-                    tail_ref = add_child(
-                        tail_ref, bounded_remainder<256>(byte).to<u8>(), n.children[byte]);
+                for (const auto byte : ::safecpp::checked_index_range<256>::constant<256>()) {
+                    if (n.children[byte.index()] == kArtInvalidChildRef) continue;
+                    tail_ref = add_child(tail_ref,
+                                         bounded_remainder<256>(byte.to<unsigned>()).to<u8>(),
+                                         n.children[byte.index()]);
                     if (tail_ref == kArtInvalidChildRef) {
                         rollback();
                         return false;
@@ -603,9 +614,9 @@ u16 ArtTrie::match_canonical_key(Str path, u8 method_key) const {
             const ArtNode4& parent = n4_pool_[cur_idx];
             ArtChildRef child = kArtInvalidChildRef;
             const i64 child_count = range_int{parent.child_count}.value();
-            for (i64 j = 0; j < child_count; j++) {
-                if (parent.keys[j] == b) {
-                    child = parent.children[j];
+            for (::safecpp::range_int<0> j; j < child_count; ++j) {
+                if (parent.keys[j.index()] == b) {
+                    child = parent.children[j.index()];
                     break;
                 }
             }
@@ -656,9 +667,9 @@ u16 ArtTrie::match_canonical_key(Str path, u8 method_key) const {
         if (art_type(cur) == kArtN4) [[likely]] {
             const ArtNode4& n = n4_pool_[ci];
             const i64 child_count = range_int{n.child_count}.value();
-            for (i64 j = 0; j < child_count; j++) {
-                if (n.keys[j] == b) {
-                    child = n.children[j];
+            for (::safecpp::range_int<0> j; j < child_count; ++j) {
+                if (n.keys[j.index()] == b) {
+                    child = n.children[j.index()];
                     break;
                 }
             }
@@ -669,9 +680,9 @@ u16 ArtTrie::match_canonical_key(Str path, u8 method_key) const {
                 case kArtN16: {
                     const ArtNode16& n = n16_pool_[ci];
                     const i64 child_count = range_int{n.child_count}.value();
-                    for (i64 j = 0; j < child_count; j++) {
-                        if (n.keys[j] == b) {
-                            child = n.children[j];
+                    for (::safecpp::range_int<0> j; j < child_count; ++j) {
+                        if (n.keys[j.index()] == b) {
+                            child = n.children[j.index()];
                             break;
                         }
                     }

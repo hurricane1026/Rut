@@ -1,5 +1,7 @@
 #include "rut/runtime/jwt_sign_gateway.h"
 
+#include "safecpp/checked_index_range.h"
+
 #include <openssl/crypto.h>
 
 namespace rut {
@@ -10,8 +12,8 @@ bool JwtSignGateway::start(const char* key_file, Str signer_id) {
 bool JwtSignGateway::start(const RsaSigningKey& key, Str signer_id) {
     if (id_len || !signer_id.ptr || signer_id.len.value() <= 0 || signer_id.len.value() > 128)
         return false;
-    for (i64 i = 0; i < signer_id.len.value(); ++i) {
-        const char c = signer_id.ptr[i];
+    for (::safecpp::range_int<0> i; i < signer_id.len.value(); ++i) {
+        const char c = signer_id.ptr[i.index()];
         if (c < 0x21 || c > 0x7e) return false;
     }
     if (!worker.start(key)) return false;

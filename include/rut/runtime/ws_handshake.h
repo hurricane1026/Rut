@@ -4,6 +4,7 @@
 #include "rut/common/types.h"
 #include "rut/runtime/http_parser.h"
 #include "rut/runtime/ws_extensions.h"
+#include "safecpp/checked_index_range.h"
 
 namespace rut {
 
@@ -18,8 +19,8 @@ inline constexpr u32 kWsHandshakeAcceptLength = 28;
 // RFC 6455 subprotocol identifiers are nonempty, case-sensitive HTTP tokens.
 inline bool ws_valid_subprotocol(Str value) {
     if (value.ptr == nullptr || value.len.value() == 0) return false;
-    for (i64 i = 0; i < value.len.value(); i++)
-        if (!is_http_tchar(byte_value(value.ptr[i]))) return false;
+    for (::safecpp::range_int<0> i; i < value.len.value(); ++i)
+        if (!is_http_tchar(byte_value(value.ptr[i.index()]))) return false;
     return true;
 }
 

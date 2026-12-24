@@ -5,6 +5,7 @@
 #include "rut/runtime/route_art.h"
 #include "rut/runtime/route_select.h"
 #include "rut/runtime/route_trie.h"
+#include "safecpp/checked_index_range.h"
 
 #include <ctype.h>
 #include <inttypes.h>
@@ -58,8 +59,8 @@ bool pattern(const Entry& r, const Entry& p) {
     return true;
 }
 __attribute__((noinline)) u16 linear(const Entry& p) {
-    for (unsigned j = 0; j < count; ++j) {
-        unsigned i = order[j];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> j; j < count; ++j) {
+        unsigned i = order[j.index()];
         const auto& r = routes[i];
         if ((!r.method || r.method == p.method) && pattern(r, p)) return i;
     }
@@ -103,8 +104,8 @@ bool read_entry(Entry& e) {
 
 template <typename Phase>
 bool sample(Fn fn, Phase phase, unsigned iterations, u64* checksum) {
-    for (unsigned i = 0; i < iterations; ++i) {
-        const auto sample = bounded_remainder<1024>(i) + phase;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < iterations; ++i) {
+        const auto sample = bounded_remainder<1024>(i.to<unsigned>()) + phase;
         const unsigned index = bounded_remainder<1024>(sample.to_u64()).at(trace);
         if (!try_add_to(checksum, fn(probes[index]))) return false;
     }
@@ -122,23 +123,29 @@ int main(int argc, char**) {
         art.clear();
         trie.clear();
         dynamic_paths = params;
-        for (unsigned i = 0; i < count; ++i) {
-            if (!read_entry(routes[i])) return 2;
-            if (!trie.insert({routes[i].path, routes[i].len}, routes[i].method, i)) return 3;
-            if (!params && !art.insert({routes[i].path, routes[i].len}, routes[i].method, i))
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i) {
+            if (!read_entry(routes[i.index()])) return 2;
+            if (!trie.insert({routes[i.index()].path, routes[i.index()].len},
+                             routes[i.index()].method,
+                             i.to<unsigned>()))
+                return 3;
+            if (!params && !art.insert({routes[i.index()].path, routes[i.index()].len},
+                                       routes[i.index()].method,
+                                       i.to<unsigned>()))
                 return 4;
         }
         Str paths[128];
-        for (unsigned i = 0; i < count; ++i) paths[i] = {routes[i].path, routes[i].len};
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i)
+            paths[i.index()] = {routes[i.index()].path, routes[i.index()].len};
         fprintf(stderr,
                 "SELECT %s %u %s\n",
                 profile,
                 count,
                 needs_segment_aware(paths, count) ? "segment_trie" : "jit_art");
-        for (unsigned i = 0; i < count; ++i)
-            if (!read_unsigned(order + i) || order[i] >= count) return 2;
-        for (unsigned i = 0; i < np; ++i)
-            if (!read_entry(probes[i])) return 2;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i)
+            if (!read_unsigned(order + i.to<unsigned>()) || order[i.index()] >= count) return 2;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < np; ++i)
+            if (!read_entry(probes[i.index()])) return 2;
         jit::JitEngine engine;
         if (!params) {
             if (!engine.init()) return 5;
@@ -150,33 +157,33 @@ int main(int argc, char**) {
         Fn fns[] = {linear, segment, scalar, jit_match};
         const char* names[] = {"linear", "segment_trie", "scalar_art", "jit_art"};
         unsigned nf = params ? 2 : 4;
-        for (unsigned p = 0; p < np; ++p)
-            for (unsigned f = 0; f < nf; ++f) {
-                auto actual = fns[f](probes[p]);
-                if (actual != probes[p].expected) {
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> p; p < np; ++p)
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> f; f < nf; ++f) {
+                auto actual = fns[f.index()](probes[p.index()]);
+                if (actual != probes[p.index()].expected) {
                     fprintf(stderr,
                             "FAIL %s %u %s probe=%u %s expected=%u actual=%u\n",
                             profile,
                             count,
-                            names[f],
-                            p,
-                            probes[p].path,
-                            probes[p].expected,
+                            names[f.index()],
+                            p.to<unsigned>(),
+                            probes[p.index()].path,
+                            probes[p.index()].expected,
                             actual);
                     if (!params) engine.shutdown();
                     return 7;
                 }
             }
-        for (unsigned t = 0; t < nt; ++t) {
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> t; t < nt; ++t) {
             if (scanf("%79s", name) != 1) return 2;
             for (auto& index : trace)
                 if (!read_unsigned(&index) || index >= np) return 2;
-            for (unsigned rep = 0; rep < (argc > 1 ? 0u : 8u); ++rep) {
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> rep; rep < (argc > 1 ? 0u : 8u); ++rep) {
                 range_int<0, 8> phase_index;
-                if (!phase_index.try_set(rep)) return 8;
+                if (!phase_index.try_set(rep.to<unsigned>())) return 8;
                 const auto phase = phase_index.scaled_by<128>();
-                for (unsigned offset = 0; offset < nf; ++offset) {
-                    const auto rotated = range_int{offset} + phase_index;
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> offset; offset < nf; ++offset) {
+                    const auto rotated = range_int{offset.to<unsigned>()} + phase_index;
                     unsigned f = 0;
                     if (!safecpp::try_unsigned_remainder(rotated.to_u64(), nf, &f)) return 8;
                     u64 checksum = 0;
@@ -197,7 +204,7 @@ int main(int argc, char**) {
                            count,
                            name,
                            names[f],
-                           rep,
+                           rep.to<unsigned>(),
                            ns,
                            checksum);
                 }

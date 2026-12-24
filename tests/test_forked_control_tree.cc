@@ -1,5 +1,6 @@
 #include "../testing/posix.h"
 #include "forked_control_tree.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 
 #include <errno.h>
@@ -16,7 +17,7 @@
 namespace {
 
 bool wait_terminal(pid_t pid, int& status, unsigned attempts = 600) {
-    for (unsigned i = 0; i < attempts; ++i) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < attempts; ++i) {
         const pid_t kResult = waitpid(pid, &status, WNOHANG);
         if (kResult == pid) return true;
         if (kResult < 0 && errno != EINTR) return false;
@@ -71,7 +72,7 @@ bool cleanup_case(ControlExit mode,
                 close(context.channel[0]);
                 const unsigned sentinel_count = context.mode == ControlExit::ManyStalls ? 80 : 1;
                 pid_t first_sentinel = -1;
-                for (unsigned i = 0; i < sentinel_count; ++i) {
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < sentinel_count; ++i) {
                     const pid_t sentinel = fork();
                     if (sentinel < 0) return 41;
                     if (sentinel == 0) {

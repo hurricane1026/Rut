@@ -3,6 +3,7 @@
 #include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
+#include "safecpp/checked_index_range.h"
 #include <utility>
 
 #include <stdint.h>
@@ -64,13 +65,14 @@ consteval bool upstream_wire_contract() {
         }
     }
     // Every wire tag is either an episode event or must be rejected by this codec.
-    for (unsigned tag = 0; tag <= 255; ++tag) {
-        const auto kType = static_cast<IoEventType>(tag);
+    for (const auto tag : checked_index_range<256>::constant<256>()) {
+        const auto kType = IoEventType{tag.to<u8>()};
         bool expected = false;
         for (auto upstream : kTypes) expected |= kType == upstream;
         if (io_event_uses_upstream_episode(kType) != expected) return false;
         UpstreamEventToken checked{};
-        if (decode_upstream_event_token((1ULL << 32u) | tag, &checked) != expected) return false;
+        if (decode_upstream_event_token((1ULL << 32u) | tag.to<unsigned>(), &checked) != expected)
+            return false;
     }
     return true;
 }

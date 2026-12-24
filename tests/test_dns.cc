@@ -2,6 +2,7 @@
 #include "rut/runtime/dns.h"
 #include "rut/runtime/https_fetch.h"
 #include "rut/runtime/net_client.h"
+#include "safecpp/checked_index_range.h"
 #include "test_buffer.h"
 
 #include <arpa/inet.h>
@@ -42,7 +43,8 @@ struct Peer {
     bool start() {
         // Reserve TCP first: a UDP-selected ephemeral port can already be in
         // TCP TIME_WAIT or belong to another concurrently running fixture.
-        for (u32 attempt = 0; attempt < 16; ++attempt) {
+        for ([[maybe_unused]] const auto attempt :
+             ::safecpp::checked_index_range<16>::constant<16>()) {
             udp = platform::datagram_socket();
             tcp = platform::stream_socket();
             sockaddr_in addr{};
@@ -137,8 +139,8 @@ struct Peer {
                         put(prefix, static_cast<u16>(reply));
                         send(client, prefix, 1, platform::kSendFlags);
                         send(client, prefix + 1, 1, platform::kSendFlags);
-                        for (u32 i = 0; i < reply; ++i)
-                            send(client, packet + i, 1, platform::kSendFlags);
+                        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < reply; ++i)
+                            send(client, packet + i.to<unsigned>(), 1, platform::kSendFlags);
                     }
                 }
                 close(client);
@@ -149,7 +151,7 @@ struct Peer {
     }
 };
 int resolve(DnsResolver& r, DnsQuery& q, u16 port, u64& expires, u64 epoch = 1) {
-    for (u32 i = 0; i < 1500; ++i) {
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<1500>::constant<1500>()) {
         const int status = r.resolve(
             q, "cache.example", htonl(INADDR_LOOPBACK), port, epoch, jwt_monotonic_ms(), &expires);
         if (status) return status;
@@ -164,7 +166,7 @@ NetReply call(NetClientWorker& w,
               u32 handle,
               const NetEndpoint* endpoint,
               u32 timeout = 500) {
-    for (u32 i = 0; i < 1000; ++i) {
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<1000>::constant<1000>()) {
         auto result = w.call(owner, 1, op, handle, endpoint, {}, 0, jwt_monotonic_ms(), timeout);
         if (result.status != NetReply::kPending) return result;
         usleep(1000);
@@ -243,8 +245,9 @@ TEST(dns, parser_binds_id_question_and_owner_and_rejects_bad_compression) {
     CHECK_EQ(result.ttl, 1u);
     CHECK(dns_answer(packet, len, "cache.example", 124, result) == DnsAnswer::Invalid);
     CHECK(dns_answer(packet, len, "other.example", 123, result) == DnsAnswer::Invalid);
-    for (u32 truncated = 0; truncated < len; ++truncated)
-        CHECK(dns_answer(packet, truncated, "cache.example", 123, result) != DnsAnswer::Addresses);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> truncated; truncated < len; ++truncated)
+        CHECK(dns_answer(packet, truncated.to<unsigned>(), "cache.example", 123, result) !=
+              DnsAnswer::Addresses);
     packet[n + 6] = 0x80;  // RFC 2181: TTL with its high bit set is zero.
     CHECK(dns_answer(packet, len, "cache.example", 123, result) == DnsAnswer::Addresses);
     CHECK_EQ(result.ttl, 0u);
@@ -416,8 +419,9 @@ TEST(dns, distinct_address_overflow_is_reported_without_counting_duplicates) {
     memcpy(record, kAddressRecord, sizeof(record));
     put(packet + 2, 0x8180);
     put(packet + 6, 10);
-    for (u32 i = 0; i < 10; ++i) {
-        record[15] = i == 9 ? u8{1} : test::checked_test_sum<u8>(i, 1u);
+    for (const auto i : ::safecpp::checked_index_range<10>::constant<10>()) {
+        record[15] =
+            i.to<unsigned>() == 9 ? u8{1} : test::checked_test_sum<u8>(i.to<unsigned>(), 1u);
         test::append_test_bytes(packet, end, record, sizeof(record));
     }
     DnsResult result;
@@ -439,7 +443,7 @@ TEST(dns, compression_pointer_depth_preserves_sixteen_jump_limit) {
         range_int<0, sizeof(packet) + 1> at;
         REQUIRE(at.try_set(dns_question("cache.example", 123, packet, sizeof(packet))));
         range_int<0, sizeof(packet) + 1> previous = range_constant<12>();
-        for (u8 record = 0; record < depth; ++record) {
+        for (::safecpp::range_int<0, 256> record{}; record.to<::safecpp::u8>() < depth; ++record) {
             const auto owner = at;
             REQUIRE(at.try_set(response(packet, at.to<decltype(DnsQuery::question_size)>())));
             put(packet + owner.index(), (range_constant<0xc000>() + previous).to<u16>());

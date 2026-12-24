@@ -1,3 +1,4 @@
+#include "safecpp/checked_index_range.h"
 #include "test_helpers.h"
 
 #include <sys/mman.h>
@@ -519,7 +520,9 @@ TEST(websocket, acknowledgement_wait_deadline_is_not_refreshed_by_closing_contro
     f.sent(false);
     const auto kStarted = f.conn->ws_shutdown_started_tick;
     const u8 ping[] = {0x89, 0x81, 1, 2, 3, 4, u8{'p' ^ 1}};
-    for (u32 tick = 0; tick < kWsShutdownDrainTimeoutSeconds; ++tick) {
+    for (::safecpp::range_int<0, __int128_t{kWsShutdownDrainTimeoutSeconds} + 1> tick;
+         tick < kWsShutdownDrainTimeoutSeconds;
+         ++tick) {
         REQUIRE(f.receive(true, ping, sizeof(ping)));
         f.sent(true);
         CHECK_EQ(f.conn->ws_shutdown_started_tick, kStarted);
@@ -574,7 +577,9 @@ TEST(websocket, handler_close_drain_deadline_expires_before_http_yield) {
     conn->yield_armed = true;
     conn->on_recv = &ws_noop_recv;
     loop.dispatch(make_ev(conn->id, IoEventType::Recv, 1));
-    for (u32 tick = 0; tick < kWsShutdownDrainTimeoutSeconds; tick++) {
+    for (::safecpp::range_int<0, __int128_t{kWsShutdownDrainTimeoutSeconds} + 1> tick;
+         tick < kWsShutdownDrainTimeoutSeconds;
+         ++tick) {
         loop.dispatch(make_ev(0, IoEventType::Timeout, 1));
         CHECK_EQ(conn->fd, 42);
     }
@@ -603,7 +608,8 @@ TEST(websocket, half_close_deadline_is_one_shot_and_normal_drain_reclaims_slot) 
     conn->on_recv = &ws_noop_recv;
     loop.dispatch(make_ev(kConnId, IoEventType::Recv, 1));
 
-    for (u32 tick = 0; tick < kWsShutdownDrainTimeoutSeconds - 2; tick++) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> tick; tick < kWsShutdownDrainTimeoutSeconds - 2;
+         ++tick) {
         loop.dispatch(make_ev(0, IoEventType::Timeout, 1));
         CHECK_EQ(conn->fd, 42);
     }
@@ -633,7 +639,8 @@ TEST(websocket, half_close_deadline_is_one_shot_and_normal_drain_reclaims_slot) 
     CHECK_FALSE(reused->ws_shutdown_deadline_armed);
     reused->fd = 62;
     reused->state = ConnState::ReadingHeader;
-    for (u32 tick = 0; tick < kWsShutdownDrainTimeoutSeconds + 1; tick++)
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> tick; tick < kWsShutdownDrainTimeoutSeconds + 1;
+         ++tick)
         clean_loop.dispatch(make_ev(0, IoEventType::Timeout, 1));
     CHECK_EQ(reused->fd, 62);  // The completed drain left no stale timer on the reused slot.
     clean_loop.free_conn(*reused);
@@ -728,7 +735,8 @@ TEST(legacy_loop, ws_shutdown_deadline_preempts_proxy_timeout) {
     conn->proxy_resp_started = false;
     conn->is_ws_tunnel = true;
     ws_arm_shutdown_deadline(loop, *conn);
-    for (u32 tick = 0; tick < kWsShutdownDrainTimeoutSeconds + 1; tick++)
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> tick; tick < kWsShutdownDrainTimeoutSeconds + 1;
+         ++tick)
         loop->dispatch(make_ev(0, IoEventType::Timeout, 1));
     CHECK_EQ(conn->state, ConnState::Idle);
     CHECK_EQ(conn->fd, -1);
@@ -796,7 +804,9 @@ TEST(legacy_loop, shutdown_deadline_bounds_repeated_throttle_fallback_wakes) {
     CHECK_EQ(conn->ws_shutdown_started_tick, loop->timer.cursor);
     CHECK_FALSE(conn->timer_node.empty());
 
-    for (u32 tick = 0; tick < kWsShutdownDrainTimeoutSeconds; tick++) {
+    for (::safecpp::range_int<0, __int128_t{kWsShutdownDrainTimeoutSeconds} + 1> tick;
+         tick < kWsShutdownDrainTimeoutSeconds;
+         ++tick) {
         loop->dispatch(make_ev(0, IoEventType::Timeout, 1));
         CHECK_EQ(conn->fd, -1);
         CHECK(conn->ws_shutdown_deadline_armed);
@@ -836,7 +846,8 @@ TEST(legacy_loop, recovered_throttle_send_keeps_original_shutdown_deadline) {
     CHECK(conn->ws_upstream_send_pending);
     CHECK(loop->backend.count_ops(MockOp::Send) > 0);
     CHECK_FALSE(conn->timer_node.empty());
-    for (u32 tick = 0; tick < kWsShutdownDrainTimeoutSeconds - 3; tick++)
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> tick; tick < kWsShutdownDrainTimeoutSeconds - 3;
+         ++tick)
         loop->dispatch(make_ev(0, IoEventType::Timeout, 1));
     CHECK(conn->ws_shutdown_deadline_armed);
     loop->dispatch(make_ev(0, IoEventType::Timeout, 1));
@@ -858,7 +869,8 @@ TEST(legacy_loop, shutdown_deadline_uses_unsigned_elapsed_ticks_across_wrap) {
     ws_arm_shutdown_deadline(loop, *conn);
     CHECK_EQ(conn->ws_shutdown_started_tick, TimerWheel::Tick{UINT32_MAX - 2});
 
-    for (u32 tick = 0; tick < kWsShutdownDrainTimeoutSeconds + 1; tick++)
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> tick; tick < kWsShutdownDrainTimeoutSeconds + 1;
+         ++tick)
         loop->dispatch(make_ev(0, IoEventType::Timeout, 1));
     CHECK_EQ(conn->state, ConnState::Idle);
     CHECK_FALSE(conn->ws_shutdown_deadline_armed);
@@ -901,7 +913,8 @@ TEST(websocket, precise_throttle_timer_preserves_wheel_shutdown_deadline) {
     CHECK(conn->ws_upstream_send_pending);  // EAGAIN leaves the send blocked on EPOLLOUT.
     CHECK_FALSE(conn->timer_node.empty());
 
-    for (u32 tick = 0; tick < kWsShutdownDrainTimeoutSeconds - 2; tick++) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> tick; tick < kWsShutdownDrainTimeoutSeconds - 2;
+         ++tick) {
         loop->dispatch({0, 1, 0, 0, IoEventType::Timeout, 0});
         CHECK(conn->fd >= 0);
     }
@@ -1074,9 +1087,10 @@ TEST(websocket, iouring_deadline_reuses_precise_throttle_owner_until_cancel_reti
     while (conn->pending_ops > 0 && monotonic_ns() < kRetireByNs) {
         const u32 kCount = loop->backend.wait(
             events, 8, loop->conns, loop->slots_initialized, /*wait_for_event=*/false);
-        for (u32 i = 0; i < kCount; i++) {
-            if (events[i].type == IoEventType::HandlerTimer) test::add_test_count(retired_handlers);
-            loop->dispatch(events[i]);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < kCount; ++i) {
+            if (events[i.index()].type == IoEventType::HandlerTimer)
+                test::add_test_count(retired_handlers);
+            loop->dispatch(events[i.index()]);
         }
     }
     CHECK_EQ(conn->pending_ops, 0u);

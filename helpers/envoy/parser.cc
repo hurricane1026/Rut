@@ -1,6 +1,7 @@
 #include "rut/envoy/parser.h"
 
 #include "rut/common/checked_arithmetic.h"
+#include "safecpp/checked_index_range.h"
 
 namespace rut::envoy {
 namespace {
@@ -177,12 +178,12 @@ private:
     // here: the JSON layer rejects them outright before a document exists.
     FrontendResult<bool> reject_unknown(u32 object, const Field* allowed, u32 allowed_len) {
         const JsonNode& parent = doc_.at(object);
-        for (u32 child = parent.first_child; child != kJsonNoNode;
-             child = doc_.at(child).next_sibling) {
-            const JsonNode& member = doc_.at(child);
+        for (auto child = range_int{parent.first_child}; child != kJsonNoNode;
+             child = range_int{doc_.at(child.to<unsigned>()).next_sibling}) {
+            const JsonNode& member = doc_.at(child.to<unsigned>());
             bool known = false;
-            for (u32 i = 0; i < allowed_len && !known; i++)
-                known = field_matches(allowed[i], member.key);
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < allowed_len && !known; ++i)
+                known = field_matches(allowed[i.index()], member.key);
             if (!known) return unsupported(member.key_span, lit_str("unsupported field"));
         }
         return true;
@@ -318,7 +319,7 @@ private:
         const char* cursor = text.ptr;
         const char* const end = cursor + text.len.value();
         u32 address = 0;
-        for (u32 octet = 0; octet < 4u; octet++) {
+        for (const auto octet : ::safecpp::checked_index_range<4>::constant<4>()) {
             const char* const start = cursor;
             i64 value = 0;
             while (cursor != end && *cursor >= '0' && *cursor <= '9') {
@@ -327,7 +328,7 @@ private:
                 ++cursor;
             }
             if (cursor == start || (cursor != start + 1 && *start == '0')) return false;
-            if (octet < 3u) {
+            if (octet.to<unsigned>() < 3u) {
                 if (cursor == end || *cursor != '.') return false;
                 ++cursor;
             }
@@ -433,13 +434,13 @@ private:
         auto ok = expect_array(array, lit_str("expected a JSON array"));
         if (!ok) return core::make_unexpected(ok.error());
         const JsonNode& node = doc_.at(array);
-        for (u32 child = node.first_child; child != kJsonNoNode;
-             child = doc_.at(child).next_sibling) {
+        for (auto child = range_int{node.first_child}; child != kJsonNoNode;
+             child = range_int{doc_.at(child.to<unsigned>()).next_sibling}) {
             if (out->full())
-                return unsupported(doc_.at(child).span,
+                return unsupported(doc_.at(child.to<unsigned>()).span,
                                    lit_str("more than 8 clusters are unsupported"));
             Cluster cluster{};
-            if (auto r = parse_cluster(child, &cluster); !r) return r;
+            if (auto r = parse_cluster(child.to<unsigned>(), &cluster); !r) return r;
             for (const Cluster& seen : *out) {
                 if (seen.name.eq(cluster.name))
                     return invalid(cluster.name_span, lit_str("duplicate cluster name"));
@@ -706,13 +707,13 @@ private:
         const JsonNode& node = doc_.at(array);
         if (node.child_count == 0u)
             return missing(node.span, lit_str("at least one route is required"));
-        for (u32 child = node.first_child; child != kJsonNoNode;
-             child = doc_.at(child).next_sibling) {
+        for (auto child = range_int{node.first_child}; child != kJsonNoNode;
+             child = range_int{doc_.at(child.to<unsigned>()).next_sibling}) {
             if (out->full())
-                return unsupported(doc_.at(child).span,
+                return unsupported(doc_.at(child.to<unsigned>()).span,
                                    lit_str("more than 8 routes are unsupported"));
             Route route{};
-            if (auto r = parse_route(child, &route); !r) return r;
+            if (auto r = parse_route(child.to<unsigned>(), &route); !r) return r;
             out->push(route);
         }
         return true;

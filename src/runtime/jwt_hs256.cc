@@ -8,6 +8,7 @@
 #include "rut/runtime/format_integer.h"
 #include "rut/runtime/json.h"
 #include "rut/runtime/jwt_claims.h"
+#include "safecpp/checked_index_range.h"
 
 #include <stdint.h>
 
@@ -65,11 +66,11 @@ bool append_positive_integer(json::Writer& output, i64 value) {
                                      &encoded_length))
         return false;
     const i64 kCount = range_int{encoded_length}.value();
-    for (i64 i = 0; i < kCount; ++i) {
-        if (output[i] == '+')
-            output[i] = '-';
-        else if (output[i] == '/')
-            output[i] = '_';
+    for (::safecpp::range_int<0> i; i < kCount; ++i) {
+        if (output[i.index()] == '+')
+            output[i.index()] = '-';
+        else if (output[i.index()] == '/')
+            output[i.index()] = '_';
     }
     const char* end = output + range_int{encoded_length}.index();
     while (end > output && *(end - range_constant<1>().index()) == '=')

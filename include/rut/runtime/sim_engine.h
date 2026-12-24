@@ -10,6 +10,7 @@
 #include "rut/runtime/metrics.h"
 #include "rut/runtime/route_table.h"
 #include "rut/runtime/traffic_capture.h"
+#include "safecpp/checked_index_range.h"
 
 #include <errno.h>
 #include <netinet/in.h>
@@ -79,9 +80,9 @@ inline void sim_extract_request_info(const CaptureEntry& entry, SimResult& resul
     constexpr i64 kEntryUpstreamCap = sizeof(entry.upstream_name);
     constexpr i64 kUpCopy = kUpstreamCap < kEntryUpstreamCap ? kUpstreamCap : kEntryUpstreamCap;
     i64 up_len = 0;
-    for (i64 i = 0; i < kUpCopy; i++) {
+    for (::safecpp::range_int<0, __int128_t{kUpCopy} + 1> i; i < kUpCopy; ++i) {
         range_int<0, kUpCopy> idx;
-        if (!idx.try_set(i) || entry.upstream_name[idx.index()] == '\0') break;
+        if (!idx.try_set(i.value()) || entry.upstream_name[idx.index()] == '\0') break;
         result.upstream[idx.index()] = entry.upstream_name[idx.index()];
         up_len = (idx + range_constant<1>()).value();
     }
@@ -122,10 +123,10 @@ inline void sim_extract_request_info(const CaptureEntry& entry, SimResult& resul
                           : raw_path_len > kMaxPathLen ? kMaxPathLen
                                                        : raw_path_len))
         path_len = {};
-    for (i64 i = 0; i < path_len.value(); i++) {
+    for (::safecpp::range_int<0> i; i < path_len.value(); ++i) {
         range_int<0, kPathCap> idx;
         HeaderIndex src_idx;
-        if (!idx.try_set(i) || !src_idx.try_set_at_most(path_start + idx, header_last)) {
+        if (!idx.try_set(i.value()) || !src_idx.try_set_at_most(path_start + idx, header_last)) {
             path_len = idx;
             break;
         }

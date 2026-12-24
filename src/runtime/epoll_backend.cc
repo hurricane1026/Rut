@@ -9,6 +9,7 @@
 #include "rut/runtime/error.h"
 #include "rut/runtime/send_progress.h"
 #include "rut/runtime/tls.h"
+#include "safecpp/checked_index_range.h"
 
 #include <errno.h>
 #include <openssl/err.h>
@@ -272,15 +273,17 @@ core::Expected<void, Error> EpollBackend::init_state_storage(u32 capacity) {
         downstream_fd_map.destroy();
         return core::make_unexpected(ri.error());
     }
-    for (u32 i = 0; i < capacity; i++) {
-        downstream_fd_map[i] = -1;
-        upstream_fd_map[i] = -1;
-        active_upstream_episode[i] = 0;
-        send_state[i] = {{}, -1, 0, 0, IoEventType::Send, false, 0, 0};
-        upstream_send_state[i] = {{}, -1, 0, 0, IoEventType::UpstreamSend, false, 0, 0};
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < capacity; ++i) {
+        downstream_fd_map.data()[i.index()] = -1;
+        upstream_fd_map.data()[i.index()] = -1;
+        active_upstream_episode.data()[i.index()] = 0;
+        send_state.data()[i.index()] = {{}, -1, 0, 0, IoEventType::Send, false, 0, 0};
+        upstream_send_state.data()[i.index()] = {
+            {}, -1, 0, 0, IoEventType::UpstreamSend, false, 0, 0};
         u32 slot = 0;
         range_int<0, __int128_t{kMaxConnectionCapacity} * 2 - 1> even_slot;
-        if (!fd_interest_slot(i, IoEventType::Recv, &slot) || !even_slot.try_set(slot)) {
+        if (!fd_interest_slot(i.to<unsigned>(), IoEventType::Recv, &slot) ||
+            !even_slot.try_set(slot)) {
             fd_interest.destroy();
             upstream_send_state.destroy();
             send_state.destroy();
@@ -1876,7 +1879,8 @@ void EpollBackend::shutdown() {
     pending_streak = 0;
     ready_head = 0;
     ready_count = 0;
-    for (u32 i = 0; i < connection_capacity; i++) active_upstream_episode[i] = 0;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < connection_capacity; ++i)
+        active_upstream_episode.data()[i.index()] = 0;
     if (timer_fd >= 0) {
         close(timer_fd);
         timer_fd = -1;

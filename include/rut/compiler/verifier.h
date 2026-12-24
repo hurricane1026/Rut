@@ -15,6 +15,7 @@
 #include "rut/jit/yield_contract.h"
 #include "rut/runtime/consistent_hash.h"
 #include "rut/runtime/route_method.h"
+#include "safecpp/checked_index_range.h"
 #include <utility>
 
 namespace rut {
@@ -176,8 +177,9 @@ inline bool valid_bytes_construction(const Function& fn, const Instruction& inst
     if (type->kind == TypeKind::Struct) {
         if (type->has_int_range || type->inner != nullptr || !type->struct_def) return false;
         const i64 field_count = range_int{type->struct_def->field_count}.value();
-        for (i64 i = 0; i < field_count; ++i) {
-            if (!valid_type_shape(type->struct_def->fields()[i].type, next_depth)) return false;
+        for (::safecpp::range_int<0> i; i < field_count; ++i) {
+            if (!valid_type_shape(type->struct_def->fields()[i.index()].type, next_depth))
+                return false;
         }
         return true;
     }
@@ -278,8 +280,8 @@ inline bool valid_string_instruction(const Function& fn, const Instruction& inst
         if (inst.operand_count != (regex ? 2u : 3u) || inst.extra_operands || !fn.values ||
             inst.result == kNoValue || inst.result.id >= fn.value_count)
             return false;
-        for (u32 i = 0; i < inst.operand_count; ++i) {
-            const auto id = inst.operands[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < inst.operand_count; ++i) {
+            const auto id = inst.operands[i.index()];
             if (id == kNoValue || id.id >= fn.value_count) return false;
             const Type* t = fn.values[id.id].type;
             if (!t || t->kind != TypeKind::Str || t->inner || t->struct_def) return false;
@@ -421,8 +423,8 @@ inline bool valid_string_instruction(const Function& fn, const Instruction& inst
         (inst.operand_count > kMaxInlineOperands && !inst.extra_operands) ||
         !kExact(inst.result, TypeKind::Str))
         return false;
-    for (u32 i = 0; i < inst.operand_count; ++i)
-        if (!kExact(inst.operand(i), TypeKind::Str)) return false;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < inst.operand_count; ++i)
+        if (!kExact(inst.operand(i.to<unsigned>()), TypeKind::Str)) return false;
     return true;
 }
 
@@ -1513,8 +1515,8 @@ inline bool valid_dynamic_timer(const Function& fn, const Instruction& inst) {
         return type && type->kind == kind && !type->inner && !type->struct_def;
     };
     if (!has_type(inst.result, schedule ? TypeKind::I64 : TypeKind::Bool)) return false;
-    for (u32 i = 0; i < inst.operand_count; ++i)
-        if (!has_type(inst.operands[i], TypeKind::I64)) return false;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < inst.operand_count; ++i)
+        if (!has_type(inst.operands[i.index()], TypeKind::I64)) return false;
     return !schedule || (inst.imm.str_val.ptr && inst.imm.str_val.len.value() > 0 &&
                          inst.imm.str_val.len.value() <= 31);
 }
@@ -1548,8 +1550,9 @@ inline bool valid_collected_instruction(const Function& fn, const Instruction& i
                                : count       ? 1u
                                              : 2u))
         return false;
-    for (u32 i = 0; i < inst.operand_count; ++i)
-        if (inst.operands[i] == kNoValue || inst.operands[i].id >= fn.value_count) return false;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < inst.operand_count; ++i)
+        if (inst.operands[i.index()] == kNoValue || inst.operands[i.index()].id >= fn.value_count)
+            return false;
     const Type* result = fn.values[inst.result.id].type;
     if (!result || result->struct_def) return false;
     const Type* array = kAllocation ? result->inner : fn.values[inst.operands[0].id].type;
@@ -1558,8 +1561,8 @@ inline bool valid_collected_instruction(const Function& fn, const Instruction& i
         return false;
     if (kSplit) {
         if (result->kind != TypeKind::Optional || array->inner->kind != TypeKind::Str) return false;
-        for (u32 i = 0; i < 2; ++i) {
-            const Type* type = fn.values[inst.operands[i].id].type;
+        for (const auto i : ::safecpp::checked_index_range<2>::constant<2>()) {
+            const Type* type = fn.values[inst.operands[i.index()].id].type;
             if (!type || type->kind != TypeKind::Str || type->inner || type->struct_def)
                 return false;
         }
@@ -1570,8 +1573,8 @@ inline bool valid_collected_instruction(const Function& fn, const Instruction& i
             !inst.imm.str_val.ptr || !inst.imm.str_val.len.value())
             return false;
         if (kQueryAll) return http_query_name_valid(inst.imm.str_val);
-        for (i64 i = 0; i < inst.imm.str_val.len.value(); ++i)
-            if (!is_http_tchar(byte_value(inst.imm.str_val.ptr[i]))) return false;
+        for (::safecpp::range_int<0> i; i < inst.imm.str_val.len.value(); ++i)
+            if (!is_http_tchar(byte_value(inst.imm.str_val.ptr[i.index()]))) return false;
         return true;
     }
     if (kAllocation)
@@ -1606,8 +1609,8 @@ struct PhiPredecessors {
     if (fn.yield_count != 0 || inst.operand_count != 2 || fn.values == nullptr ||
         inst.result == kNoValue || inst.result.id >= fn.value_count)
         return false;
-    for (u32 i = 0; i < inst_index; ++i)
-        if (block.insts[i].op != Opcode::Phi) return false;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < inst_index; ++i)
+        if (block.insts[i.index()].op != Opcode::Phi) return false;
     const Value& result = fn.values[inst.result.id];
     if (result.def_block.id != block_index || result.def_inst != inst_index) return false;
     const BlockId kFirst = inst.imm.block_targets[0];
@@ -1618,8 +1621,8 @@ struct PhiPredecessors {
     if (predecessors.excess || !((predecessors.first == kFirst && predecessors.second == kSecond) ||
                                  (predecessors.first == kSecond && predecessors.second == kFirst)))
         return false;
-    for (u32 i = 0; i < 2; ++i) {
-        const ValueId kId = inst.operands[i];
+    for (const auto i : ::safecpp::checked_index_range<2>::constant<2>()) {
+        const ValueId kId = inst.operands[i.index()];
         if (kId == kNoValue || kId == inst.result || kId.id >= fn.value_count) return false;
         const Value& value = fn.values[kId.id];
         if (value.def_block.id >= fn.block_count ||
@@ -1628,7 +1631,7 @@ struct PhiPredecessors {
         const Block& definition = fn.blocks[value.def_block.id];
         if (definition.insts == nullptr || value.def_inst >= definition.inst_count ||
             definition.insts[value.def_inst].result != kId ||
-            !verify_phi_dominates(fn, value.def_block, inst.imm.block_targets[i]))
+            !verify_phi_dominates(fn, value.def_block, inst.imm.block_targets[i.index()]))
             return false;
     }
     return true;
@@ -1796,15 +1799,15 @@ inline void format_verify_result(PrintBuf& buf, const VerifyResult& result) {
         buf.put_cstr(result.issue.trace_is_protocol ? " protocol-path=" : " path=");
         const i64 trace_count = range_int{result.issue.trace_count}.value();
         const i64 cycle_start = range_int{result.issue.cycle_start}.value();
-        for (i64 i = 0; i < trace_count; ++i) {
-            if (i) buf.put_cstr("->");
-            if (i == cycle_start) buf.put_cstr("cycle:");
+        for (::safecpp::range_int<0> i; i < trace_count; ++i) {
+            if (i.value()) buf.put_cstr("->");
+            if (i.value() == cycle_start) buf.put_cstr("cycle:");
             if (result.issue.trace_has_actors) {
                 buf.put('a');
-                buf.put_u32(result.issue.trace_actors[i]);
+                buf.put_u32(result.issue.trace_actors[i.index()]);
                 buf.put(':');
             }
-            buf.put_u32(result.issue.trace[i]);
+            buf.put_u32(result.issue.trace[i.index()]);
         }
         if (result.issue.trace_truncated) buf.put_cstr("->...");
     }

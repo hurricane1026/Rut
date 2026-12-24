@@ -4,6 +4,7 @@
 #include "rut/platform/write.h"
 #include "rut/runtime/crypto_c.h"
 #include "rut/runtime/password.h"
+#include "safecpp/checked_index_range.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -25,11 +26,11 @@ struct Signals {
     struct sigaction previous[4]{};
     range_int<0, 5> installed;
     bool init() {
-        for (u32 i = 0; i < 4; ++i) {
+        for (const auto i : ::safecpp::checked_index_range<4>::constant<4>()) {
             struct sigaction action{};
-            action.sa_handler = i == 3 ? SIG_IGN : on_signal;
+            action.sa_handler = i.to<unsigned>() == 3 ? SIG_IGN : on_signal;
             sigemptyset(&action.sa_mask);
-            if (sigaction(kSignals[i], &action, &previous[i]) != 0) return false;
+            if (sigaction(kSignals[i.index()], &action, &previous[i.index()]) != 0) return false;
             ++installed;
         }
         return true;

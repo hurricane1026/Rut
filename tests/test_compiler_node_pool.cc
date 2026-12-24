@@ -1,4 +1,5 @@
 #include "fault_injection.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/mapped_unique.h"
 #include "rut/compiler/hir.h"
 #include "rut/compiler/lower_rir.h"
@@ -19,10 +20,11 @@ TEST(node_pool, growth_keeps_addresses_and_reports_allocation_failure) {
     NodePool<u64> pool;
     REQUIRE(pool.push(42));
     auto* first = &pool[0];
-    for (u32 i = 1; i < 4096; ++i) REQUIRE(pool.push(i));
+    for (::safecpp::range_int<1, 4097> i; i < 4096; ++i) REQUIRE(pool.push(i.to<unsigned>()));
     CHECK(first == &pool[0]);
     CHECK(*first == 42);
-    for (u32 i = 0; i < pool.len; ++i) CHECK(pool.index_of(&pool[i]) == i);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < pool.len; ++i)
+        CHECK(pool.index_of(&pool[i.index()]) == i);
     u64 outside = 0;
     CHECK(pool.index_of(&outside) == 0xffffffffu);
     CHECK(pool.index_of(nullptr) == 0xffffffffu);
@@ -30,8 +32,8 @@ TEST(node_pool, growth_keeps_addresses_and_reports_allocation_failure) {
         // Chunks already allocated remain readable after a failed extension.
         ScopedMemoryFault fault(1);
         bool failed = false;
-        for (u32 i = 0; i < 4096; ++i) {
-            if (!pool.push(i)) {
+        for (::safecpp::range_int<0, 4097> i; i < 4096; ++i) {
+            if (!pool.push(i.to<unsigned>())) {
                 failed = true;
                 break;
             }
@@ -52,7 +54,7 @@ TEST(node_pool, growth_keeps_addresses_and_reports_allocation_failure) {
 
 TEST(node_pool, copy_failure_is_explicit_and_assignment_can_replace_invalid_storage) {
     NodePool<u64> source;
-    for (u32 i = 0; i < 1024; ++i) REQUIRE(source.push(i));
+    for (::safecpp::range_int<0, 1025> i; i < 1024; ++i) REQUIRE(source.push(i.to<unsigned>()));
     {
         ScopedMemoryFault fault(1);
         NodePool<u64> failed(source);
@@ -66,7 +68,8 @@ TEST(node_pool, copy_failure_is_explicit_and_assignment_can_replace_invalid_stor
         CHECK(!partial.ok());
         CHECK(partial.len > 0);
         CHECK(partial.len < source.len);
-        for (u32 i = 0; i < partial.len; ++i) CHECK(partial[i] == i);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < partial.len; ++i)
+            CHECK(partial[i.index()] == i);
     }
     NodePool<u64> assigned;
     {
@@ -85,18 +88,20 @@ TEST(node_pool, hir_and_mir_copies_rebase_pointers_across_chunks) {
     HirRoute route;
     MirFunction function;
     HirFunction helper;
-    for (u32 i = 0; i < 1024; ++i) {
+    for (::safecpp::range_int<0, 1025> i; i < 1024; ++i) {
         HirExpr expr{};
         expr.kind = HirExprKind::IntLit;
-        expr.int_value = i;
-        if (i != 0) expr.lhs = &route.exprs[test::checked_test_difference(i, 1)];
+        expr.int_value = i.to<unsigned>();
+        if (i != 0) expr.lhs = &route.exprs[test::checked_test_difference(i.to<unsigned>(), 1)];
         REQUIRE(route.exprs.push(expr));
-        expr.lhs = i == 0 ? nullptr : &helper.exprs[test::checked_test_difference(i, 1)];
+        expr.lhs =
+            i == 0 ? nullptr : &helper.exprs[test::checked_test_difference(i.to<unsigned>(), 1)];
         REQUIRE(helper.exprs.push(expr));
         MirValue value{};
         value.kind = MirValueKind::IntConst;
-        value.int_value = i;
-        if (i != 0) value.lhs = &function.values[test::checked_test_difference(i, 1)];
+        value.int_value = i.to<unsigned>();
+        if (i != 0)
+            value.lhs = &function.values[test::checked_test_difference(i.to<unsigned>(), 1)];
         REQUIRE(function.values.push(value));
     }
     HirRoute route_copy(route);
@@ -105,11 +110,13 @@ TEST(node_pool, hir_and_mir_copies_rebase_pointers_across_chunks) {
     REQUIRE(route_copy.exprs.ok());
     REQUIRE(helper_copy.exprs.ok());
     REQUIRE(function_copy.values.ok());
-    for (u32 i = 1; i < 1024; ++i) {
-        CHECK(route_copy.exprs[i].lhs == &route_copy.exprs[test::checked_test_difference(i, 1)]);
-        CHECK(helper_copy.exprs[i].lhs == &helper_copy.exprs[test::checked_test_difference(i, 1)]);
-        CHECK(function_copy.values[i].lhs ==
-              &function_copy.values[test::checked_test_difference(i, 1)]);
+    for (::safecpp::range_int<1, 1025> i; i < 1024; ++i) {
+        CHECK(route_copy.exprs[i.index()].lhs ==
+              &route_copy.exprs[test::checked_test_difference(i.to<unsigned>(), 1)]);
+        CHECK(helper_copy.exprs[i.index()].lhs ==
+              &helper_copy.exprs[test::checked_test_difference(i.to<unsigned>(), 1)]);
+        CHECK(function_copy.values[i.index()].lhs ==
+              &function_copy.values[test::checked_test_difference(i.to<unsigned>(), 1)]);
     }
     route_copy.exprs[0].int_value = 99;
     CHECK(route.exprs[0].int_value == 0);
@@ -117,10 +124,13 @@ TEST(node_pool, hir_and_mir_copies_rebase_pointers_across_chunks) {
     route = static_cast<HirRoute&&>(route_copy);
     helper = static_cast<HirFunction&&>(helper_copy);
     function = static_cast<MirFunction&&>(function_copy);
-    for (u32 i = 1; i < 1024; ++i) {
-        CHECK(route.exprs[i].lhs == &route.exprs[test::checked_test_difference(i, 1)]);
-        CHECK(helper.exprs[i].lhs == &helper.exprs[test::checked_test_difference(i, 1)]);
-        CHECK(function.values[i].lhs == &function.values[test::checked_test_difference(i, 1)]);
+    for (::safecpp::range_int<1, 1025> i; i < 1024; ++i) {
+        CHECK(route.exprs[i.index()].lhs ==
+              &route.exprs[test::checked_test_difference(i.to<unsigned>(), 1)]);
+        CHECK(helper.exprs[i.index()].lhs ==
+              &helper.exprs[test::checked_test_difference(i.to<unsigned>(), 1)]);
+        CHECK(function.values[i.index()].lhs ==
+              &function.values[test::checked_test_difference(i.to<unsigned>(), 1)]);
     }
 }
 
@@ -156,14 +166,16 @@ TEST(node_pool, pipeline_rejects_failed_owner_storage_as_out_of_memory) {
 
 TEST(node_pool, address_index_distinguishes_pools_and_rejects_uncommitted_slots) {
     NodePool<u64> left, right;
-    for (u32 i = 0; i < 32769; ++i) {
-        REQUIRE(left.push(i));
-        if (i % 3 == 0) REQUIRE(right.push(test::checked_test_sum(i, 1)));
+    for (::safecpp::range_int<0, 32770> i; i < 32769; ++i) {
+        REQUIRE(left.push(i.to<unsigned>()));
+        if (i.to<unsigned>() % 3 == 0)
+            REQUIRE(right.push(test::checked_test_sum(i.to<unsigned>(), 1)));
     }
-    for (u32 i = left.len; i > 0; --i) {
-        CHECK_EQ(left.index_of(&left[test::checked_test_difference(i, 1)]),
-                 test::checked_test_difference(i, 1));
-        CHECK_EQ(right.index_of(&left[test::checked_test_difference(i, 1)]), 0xffffffffu);
+    for (auto i = ::rut::checked_loop_start<UINT32_MAX + 1LL>(left.len); i > 0; --i) {
+        CHECK_EQ(left.index_of(&left[test::checked_test_difference(i.to<unsigned>(), 1)]),
+                 test::checked_test_difference(i.to<unsigned>(), 1));
+        CHECK_EQ(right.index_of(&left[test::checked_test_difference(i.to<unsigned>(), 1)]),
+                 0xffffffffu);
     }
     CHECK_EQ(left.index_of(&left[test::checked_test_difference(left.len, 1)] + 1), 0xffffffffu);
     const auto* misaligned =
@@ -185,11 +197,11 @@ TEST(node_pool, emplace_resets_truncated_slots_and_alias_push_survives_directory
     auto* first = pool.emplace();
     REQUIRE(first != nullptr);
     first->tag = 333;
-    for (i64 i = 1; i < 8; ++i) {
+    for (::safecpp::range_int<1, 9> i; i < 8; ++i) {
         auto* next = pool.emplace();
         REQUIRE(next != nullptr);
         CHECK_EQ(next->tag, 17);
-        next->payload = i;
+        next->payload = i.value();
     }
     REQUIRE(pool.push(*first));
     CHECK(&pool[0] == first);
@@ -237,7 +249,8 @@ TEST(node_pool, terminal_lengths_and_emplace_failures_do_not_publish_a_slot) {
     bool failed = false;
     {
         ScopedMemoryFault fault(1);
-        for (i64 i = 0; i < 4096; ++i) {
+        for ([[maybe_unused]] const auto i :
+             ::safecpp::checked_index_range<4096>::constant<4096>()) {
             const auto before = grown.len;
             if (grown.emplace() == nullptr) {
                 CHECK_EQ(grown.len, before);

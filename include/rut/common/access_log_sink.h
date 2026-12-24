@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include <type_traits>
@@ -62,12 +63,12 @@ inline bool access_log_sink_path_valid(Str path) {
         segment_start = position + kOne;
         return true;
     };
-    for (i64 i = 1; i < path.len.value(); i++) {
-        const char c = path.ptr[i];
+    for (::safecpp::range_int<1> i; i < path.len.value(); ++i) {
+        const char c = path.ptr[i.index()];
         const bool allowed = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
                              (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' || c == '/';
         if (!allowed) return false;
-        if (c == '/' && !finish_segment(i)) return false;
+        if (c == '/' && !finish_segment(i.value())) return false;
     }
     return finish_segment(path.len.value());
 }
@@ -88,8 +89,9 @@ inline bool access_log_sink_spec_valid(const AccessLogSinkSpec& spec) {
         return false;
     if (!access_log_sink_path_valid({spec.path, spec.path_len})) return false;
     const auto kTail = range_int(spec.path_len) + range_int<1, 2>{};
-    for (i64 i = kTail.value(); i <= AccessLogSinkSpec::kMaxPathLength; i++)
-        if (spec.path[i] != '\0') return false;
+    for (auto i = ::rut::checked_loop_start(kTail.value()); i <= AccessLogSinkSpec::kMaxPathLength;
+         ++i)
+        if (spec.path[i.index()] != '\0') return false;
     return true;
 }
 

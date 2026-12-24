@@ -62,8 +62,8 @@ u32 format_handler_symbol(Str name, char* out, u32 out_size) {
     i64 max_pos = 0;
     if (kOutSize > 1) max_pos = kOutSize - 2;
     if (max_pos > 254) max_pos = 254;
-    for (i64 i = 0; i < name.len.value() && pos < max_pos; i++) {
-        out[(pos++).index()] = name.ptr[i];
+    for (::safecpp::range_int<0> i; i < name.len.value() && pos < max_pos; ++i) {
+        out[(pos++).index()] = name.ptr[i.index()];
     }
     out[pos.index()] = '\0';
     return pos.to<decltype(out_size)>();
@@ -999,12 +999,14 @@ struct Ctx {
             failed = true;
             return LLVMGetUndef(ptr_ty);
         }
-        for (u32 i = 0; i < regex_global_count; i++) {
-            const Str cached = regex_globals[i].pattern;
-            if (regex_globals[i].capture == capture && cached.len.value() == pattern_length &&
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < regex_global_count; ++i) {
+            const Str cached = regex_globals.data()[i.index()].pattern;
+            if (regex_globals.data()[i.index()].capture == capture &&
+                cached.len.value() == pattern_length &&
                 (pattern_length == 0 ||
                  memcmp(cached.ptr, pattern.ptr, pattern_length.to_u64()) == 0)) {
-                return LLVMBuildLoad2(builder, ptr_ty, regex_globals[i].db_global, "regex.db");
+                return LLVMBuildLoad2(
+                    builder, ptr_ty, regex_globals.data()[i.index()].db_global, "regex.db");
             }
         }
 
@@ -1141,23 +1143,23 @@ struct Ctx {
     void call_edge_values(rir::BlockId target) {
         if (!call_frame) return;
         const auto& block = cur_fn->blocks[target.id];
-        for (u32 i = 0; i < block.inst_count; ++i) {
-            const auto& inst = block.insts[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < block.inst_count; ++i) {
+            const auto& inst = block.insts[i.index()];
             if (inst.op != rir::Opcode::Phi) continue;
-            for (u32 incoming = 0; incoming < 2; ++incoming) {
-                if (inst.imm.block_targets[incoming].id != current_block) continue;
+            for (const auto incoming : ::safecpp::checked_index_range<2>::constant<2>()) {
+                if (inst.imm.block_targets[incoming.index()].id != current_block) continue;
                 const bool kIsIntPhi =
                     cur_fn->values[inst.result.id].type &&
                     cur_fn->values[inst.result.id].type->kind == rir::TypeKind::Int;
-                auto value =
-                    kIsIntPhi ? get_int_value(inst.operands[incoming], value_int_repr(inst.result))
-                              : get_value(inst.operands[incoming]);
+                auto value = kIsIntPhi ? get_int_value(inst.operands[incoming.index()],
+                                                       value_int_repr(inst.result))
+                                       : get_value(inst.operands[incoming.index()]);
                 if (call_frame_fields[inst.result.id])
                     set_value(inst.result, value);
                 else
-                    call_phi_incoming
-                        [(range_int{inst.result.id}.scaled_by<2>() + range_int{incoming}).index()] =
-                            value;
+                    call_phi_incoming[(range_int{inst.result.id}.scaled_by<2>() +
+                                       range_int{incoming.to<unsigned>()})
+                                          .index()] = value;
             }
         }
     }
@@ -1225,8 +1227,8 @@ struct Ctx {
 
     LLVMTypeRef map_type(const rir::Type* ty) {
         if (!ty) return void_ty;
-        for (i64 i = 0; i < type_cache_count.value(); i++) {
-            if (type_cache[i].key == ty) return type_cache[i].value;
+        for (::safecpp::range_int<0> i; i < type_cache_count.value(); ++i) {
+            if (type_cache[i.index()].key == ty) return type_cache[i.index()].value;
         }
         switch (ty->kind) {
             case rir::TypeKind::Void:
@@ -1279,8 +1281,8 @@ struct Ctx {
                     if (sd->field_count > kMaxStructFields)
                         RUT_TRAP("JIT struct field count exceeds %u", kMaxStructFields);
                     LLVMTypeRef fields[kMaxStructFields]{};
-                    for (u32 i = 0; i < sd->field_count; i++) {
-                        fields[i] = map_type(sd->fields()[i].type);
+                    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < sd->field_count; ++i) {
+                        fields[i.index()] = map_type(sd->fields()[i.index()].type);
                     }
                     return cache_type(
                         ty, LLVMStructTypeInContext(llvm_ctx, fields, sd->field_count, 0));
@@ -1299,11 +1301,13 @@ struct Ctx {
 
         LLVMValueRef out = LLVMGetUndef(ty);
         const u32 field_count = LLVMCountStructElementTypes(ty);
-        for (u32 i = 0; i < field_count; i++) {
-            LLVMValueRef then_field = LLVMBuildExtractValue(builder, then_v, i, "sel.then");
-            LLVMValueRef else_field = LLVMBuildExtractValue(builder, else_v, i, "sel.else");
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < field_count; ++i) {
+            LLVMValueRef then_field =
+                LLVMBuildExtractValue(builder, then_v, i.to<unsigned>(), "sel.then");
+            LLVMValueRef else_field =
+                LLVMBuildExtractValue(builder, else_v, i.to<unsigned>(), "sel.else");
             LLVMValueRef selected = build_select_value(cond, then_field, else_field);
-            out = LLVMBuildInsertValue(builder, out, selected, i, "sel.field");
+            out = LLVMBuildInsertValue(builder, out, selected, i.to<unsigned>(), "sel.field");
         }
         return out;
     }
@@ -3263,9 +3267,9 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
         }
         case rir::Opcode::HmacSha256Matches: {
             LLVMValueRef args[8];
-            for (u32 i = 0; i < 4; ++i) {
-                LLVMValueRef value = c.get_value(inst.operand(i));
-                const auto kArgIndex = range_int{i}.scaled_by<2>();
+            for (const auto i : ::safecpp::checked_index_range<4>::constant<4>()) {
+                LLVMValueRef value = c.get_value(inst.operand(i.to<unsigned>()));
+                const auto kArgIndex = range_int{i.to<unsigned>()}.scaled_by<2>();
                 args[kArgIndex.index()] = LLVMBuildExtractValue(c.builder, value, 0, "hmac.ptr");
                 args[(kArgIndex + range_constant<1>()).index()] =
                     LLVMBuildExtractValue(c.builder, value, 1, "hmac.len");
@@ -3281,9 +3285,9 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
         }
         case rir::Opcode::StandardWebhookValid: {
             LLVMValueRef args[10];
-            for (u32 i = 0; i < 5; ++i) {
-                LLVMValueRef value = c.get_value(inst.operand(i));
-                const auto kArgIndex = range_int{i}.scaled_by<2>();
+            for (const auto i : ::safecpp::checked_index_range<5>::constant<5>()) {
+                LLVMValueRef value = c.get_value(inst.operand(i.to<unsigned>()));
+                const auto kArgIndex = range_int{i.to<unsigned>()}.scaled_by<2>();
                 args[kArgIndex.index()] = LLVMBuildExtractValue(c.builder, value, 0, "hmac.ptr");
                 args[(kArgIndex + range_constant<1>()).index()] =
                     LLVMBuildExtractValue(c.builder, value, 1, "hmac.len");
@@ -3322,9 +3326,9 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
         }
         case rir::Opcode::JwtClaimsValidWithLifetime: {
             LLVMValueRef args[8];
-            for (u32 i = 0; i < 3; ++i) {
-                LLVMValueRef value = c.get_value(inst.operand(i));
-                const auto kArgIndex = range_int{i}.scaled_by<2>();
+            for (const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
+                LLVMValueRef value = c.get_value(inst.operand(i.to<unsigned>()));
+                const auto kArgIndex = range_int{i.to<unsigned>()}.scaled_by<2>();
                 args[kArgIndex.index()] =
                     LLVMBuildExtractValue(c.builder, value, 0, "jwt.claims.ptr");
                 args[(kArgIndex + range_constant<1>()).index()] =
@@ -3488,12 +3492,12 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
         case rir::Opcode::StrInterpolate: {
             LLVMTypeRef array_ty = LLVMArrayType2(c.str_ty, inst.operand_count);
             LLVMValueRef parts = LLVMBuildAlloca(c.builder, array_ty, "concat.parts");
-            for (u32 i = 0; i < inst.operand_count; ++i) {
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < inst.operand_count; ++i) {
                 LLVMValueRef indices[] = {LLVMConstInt(c.i32_ty, 0, 0),
-                                          LLVMConstInt(c.i32_ty, i, 0)};
+                                          LLVMConstInt(c.i32_ty, i.to<unsigned>(), 0)};
                 LLVMValueRef slot =
                     LLVMBuildGEP2(c.builder, array_ty, parts, indices, 2, "concat.part");
-                LLVMBuildStore(c.builder, c.get_value(inst.operand(i)), slot);
+                LLVMBuildStore(c.builder, c.get_value(inst.operand(i.to<unsigned>())), slot);
             }
             LLVMTypeRef params[] = {c.ptr_ty, c.ptr_ty, c.ptr_ty, c.i64_ty, c.ptr_ty, c.ptr_ty};
             LLVMTypeRef type = LLVMFunctionType(c.i8_ty, params, 6, 0);
@@ -4062,9 +4066,11 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                     (next - range_constant<1>()).at(offsets) = LLVMConstPtrToInt(address, c.i32_ty);
                     strings = next;
                 } else if (type->kind == rir::TypeKind::Struct) {
-                    for (u32 i = 0; i < type->struct_def->field_count; ++i) {
-                        path[depth] = LLVMConstInt(c.i32_ty, i, 0);
-                        if (!self(self, type->struct_def->fields()[i].type, depth + 1))
+                    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i;
+                         i < type->struct_def->field_count;
+                         ++i) {
+                        path[depth] = LLVMConstInt(c.i32_ty, i.to<unsigned>(), 0);
+                        if (!self(self, type->struct_def->fields()[i.index()].type, depth + 1))
                             return false;
                     }
                 }
@@ -5741,8 +5747,12 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
         case rir::Opcode::StructCreate: {
             LLVMTypeRef out_ty = c.map_type(c.cur_fn->values[inst.result.id].type);
             LLVMValueRef s = LLVMGetUndef(out_ty);
-            for (u32 i = 0; i < inst.operand_count; i++) {
-                s = LLVMBuildInsertValue(c.builder, s, c.get_value(inst.operand(i)), i, "st.ins");
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < inst.operand_count; ++i) {
+                s = LLVMBuildInsertValue(c.builder,
+                                         s,
+                                         c.get_value(inst.operand(i.to<unsigned>())),
+                                         i.to<unsigned>(),
+                                         "st.ins");
             }
             c.set_value(inst.result, s);
             break;
@@ -5753,9 +5763,12 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             u32 field_index =
                 struct_ty && struct_ty->struct_def ? struct_ty->struct_def->field_count : 0;
             if (struct_ty && struct_ty->struct_def) {
-                for (u32 i = 0; i < struct_ty->struct_def->field_count; i++) {
-                    if (struct_ty->struct_def->fields()[i].name.eq(inst.imm.struct_ref.name)) {
-                        field_index = i;
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> i;
+                     i < struct_ty->struct_def->field_count;
+                     ++i) {
+                    if (struct_ty->struct_def->fields()[i.index()].name.eq(
+                            inst.imm.struct_ref.name)) {
+                        field_index = i.to<unsigned>();
                         break;
                     }
                 }
@@ -6242,14 +6255,14 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             auto out_lens_arr = LLVMBuildAlloca(c.builder, i64_arr_ty, "fanout.out.lens");
 
             LLVMValueRef zero_idx = LLVMConstInt(c.i32_ty, 0, 0);
-            for (unsigned k = 0; k < kN; ++k) {
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> k; k < kN; ++k) {
                 range_int<0, HttpCallWorker::kMaxBatchArms> arm_idx;
-                if (!arm_idx.try_set(k)) {
+                if (!arm_idx.try_set(k.to<unsigned>())) {
                     c.failed = true;
                     break;
                 }
                 const auto base_op = arm_idx.scaled_by<3>();
-                LLVMValueRef idx = LLVMConstInt(c.i32_ty, k, 0);
+                LLVMValueRef idx = LLVMConstInt(c.i32_ty, k.to<unsigned>(), 0);
                 LLVMValueRef gep_idx[] = {zero_idx, idx};
                 auto p_val = c.get_value(inst.operand(base_op.to<decltype(inst.operand_count)>()));
                 auto r_val = c.get_value(inst.operand(
@@ -6332,8 +6345,8 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             LLVMPositionBuilderAtEnd(c.builder, ready);
             LLVMTypeRef result_struct_ty = c.map_value_type(inst.result);
             auto agg = LLVMGetUndef(result_struct_ty);
-            for (unsigned k = 0; k < kN; ++k) {
-                LLVMValueRef idx = LLVMConstInt(c.i32_ty, k, 0);
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> k; k < kN; ++k) {
+                LLVMValueRef idx = LLVMConstInt(c.i32_ty, k.to<unsigned>(), 0);
                 LLVMValueRef gep_idx[] = {zero_idx, idx};
                 auto elem = LLVMGetUndef(c.opt_str_ty);
                 elem = LLVMBuildInsertValue(
@@ -6369,7 +6382,7 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                         "fanout.len.val"),
                     2,
                     "fanout.elem");
-                agg = LLVMBuildInsertValue(c.builder, agg, elem, k, "fanout.agg");
+                agg = LLVMBuildInsertValue(c.builder, agg, elem, k.to<unsigned>(), "fanout.agg");
             }
             c.set_value(inst.result, agg);
             break;
@@ -6393,12 +6406,12 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
 // parse-prime call entirely and pay no parse at entry.
 static bool rir_function_uses_parse(const rir::Function& fn) {
     if (!fn.blocks) return false;
-    for (u32 bi = 0; bi < fn.block_count; bi++) {
-        const auto& blk = fn.blocks[bi];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < fn.block_count; ++bi) {
+        const auto& blk = fn.blocks[bi.index()];
         if (!blk.insts) continue;
-        for (u32 ii = 0; ii < blk.inst_count; ii++) {
-            if (rir::is_password_prefix(blk.insts[ii])) return true;
-            switch (blk.insts[ii].op) {
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> ii; ii < blk.inst_count; ++ii) {
+            if (rir::is_password_prefix(blk.insts[ii.index()])) return true;
+            switch (blk.insts[ii.index()].op) {
                 case rir::Opcode::ReqHeaderAll:
                 case rir::Opcode::ReqQueryAll:
                 case rir::Opcode::ReqHeaderCount:
@@ -6438,11 +6451,11 @@ static bool rir_function_uses_parse(const rir::Function& fn) {
 // forever (frozen clock, silently wrong for GCRA-style elapsed-time logic).
 static bool rir_function_uses_time(const rir::Function& fn) {
     if (!fn.blocks) return false;
-    for (u32 bi = 0; bi < fn.block_count; bi++) {
-        const auto& blk = fn.blocks[bi];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < fn.block_count; ++bi) {
+        const auto& blk = fn.blocks[bi.index()];
         if (!blk.insts) continue;
-        for (u32 ii = 0; ii < blk.inst_count; ii++) {
-            if (blk.insts[ii].op == rir::Opcode::TimeNowMicros) return true;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> ii; ii < blk.inst_count; ++ii) {
+            if (blk.insts[ii.index()].op == rir::Opcode::TimeNowMicros) return true;
         }
     }
     return false;
@@ -6539,8 +6552,8 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
         fn, int_raw_intervals, int_post_intervals, c.int_reprs, phi_expansions, pinned, seeded_phi);
 
     // Create all basic blocks upfront (forward references from Br/Jmp).
-    for (u32 i = 0; i < fn.block_count; i++) {
-        auto& blk = fn.blocks[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < fn.block_count; ++i) {
+        auto& blk = fn.blocks[i.index()];
         const char* label = blk.label.ptr ? blk.label.ptr : "bb";
         c.block_map[blk.id.id] = LLVMAppendBasicBlockInContext(c.llvm_ctx, func, label);
     }
@@ -6601,11 +6614,11 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
         fields[6] = c.i64_ty;
         fields[7] = c.i64_ty;
         range_int<8, 1031> field_count;
-        for (u32 vi = 0; vi < fn.value_count; ++vi) {
-            if (c.call_frame_fields[vi] == 0) continue;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> vi; vi < fn.value_count; ++vi) {
+            if (c.call_frame_fields[vi.index()] == 0) continue;
             if (field_count == 1030) return false;
-            c.call_frame_fields[vi] = field_count.to<LlvmCount>();
-            fields[(field_count++).index()] = c.map_value_type(rir::ValueId{vi});
+            c.call_frame_fields[vi.index()] = field_count.to<LlvmCount>();
+            fields[(field_count++).index()] = c.map_value_type(rir::ValueId{vi.to<unsigned>()});
         }
         c.call_frame_type =
             LLVMStructTypeInContext(c.llvm_ctx, fields, field_count.to<LlvmCount>(), 0);
@@ -6672,8 +6685,12 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
                                       : planned_yields.to<unsigned>();
         LLVMValueRef sw = LLVMBuildSwitch(c.builder, state, terminal_bb, switch_cases);
         if (fn.has_explicit_resume_blocks) {
-            for (u32 si = 0; si <= fn.yield_count && si < rir::Function::kMaxResumeBlocks; si++) {
-                LLVMAddCase(sw, LLVMConstInt(c.i16_ty, si, 0), c.block_map[fn.resume_blocks[si]]);
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> si;
+                 si <= fn.yield_count && si < rir::Function::kMaxResumeBlocks;
+                 ++si) {
+                LLVMAddCase(sw,
+                            LLVMConstInt(c.i16_ty, si.to<unsigned>(), 0),
+                            c.block_map[fn.resume_blocks[si.index()]]);
             }
         } else if (fn.state_zero_enters_entry) {
             LLVMAddCase(sw, LLVMConstInt(c.i16_ty, 0, 0), c.block_map[fn.state_zero_entry_block]);
@@ -6681,16 +6698,17 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
 
         const i64 first_prologue_yield = fn.state_zero_enters_entry ? 1 : 0;
         const i64 yield_count = range_int{fn.yield_count}.value();
-        for (i64 si = fn.has_explicit_resume_blocks ? yield_count : first_prologue_yield;
+        for (auto si = ::rut::checked_loop_start(
+                 fn.has_explicit_resume_blocks ? yield_count : first_prologue_yield);
              si < yield_count;
-             si++) {
+             ++si) {
             char ylabel[24];
             static constexpr char kPrefix[] = "yield_";
             constexpr auto kPrefixLength = sizeof(kPrefix) - 1;
             static_assert(kPrefixLength + 2 <= sizeof(ylabel));
             __builtin_memcpy(ylabel, kPrefix, kPrefixLength);
             range_int<0, 10> digit;
-            if (digit.try_set(si)) {
+            if (digit.try_set(si.value())) {
                 ylabel[kPrefixLength] = (range_constant<'0'>() + digit).to<char>();
             } else {
                 ylabel[kPrefixLength] = '?';
@@ -6698,13 +6716,13 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
             ylabel[kPrefixLength + 1] = 0;
             LLVMBasicBlockRef yield_bb = LLVMAppendBasicBlockInContext(c.llvm_ctx, func, ylabel);
             LLVMMoveBasicBlockBefore(yield_bb, terminal_bb);
-            const u32 payload = fn.yield_payload ? fn.yield_payload[si] : 0;
+            const unsigned payload = fn.yield_payload ? fn.yield_payload[si.index()] : 0;
             u8 yield_kind =
-                fn.yield_kinds ? fn.yield_kinds[si] : std::to_underlying(YieldKind::Timer);
+                fn.yield_kinds ? fn.yield_kinds[si.index()] : std::to_underlying(YieldKind::Timer);
             if (yield_kind == 0) yield_kind = std::to_underlying(YieldKind::Timer);
             LLVMPositionBuilderAtEnd(c.builder, yield_bb);
             range_int<0, 65535> current_state;
-            if (!current_state.try_set(si)) return false;
+            if (!current_state.try_set(si.value())) return false;
             const auto next_state = current_state + range_constant<1>();
             LLVMValueRef result = c.make_result_yield(next_state.to<u16>(), yield_kind, payload);
             // Clear the prime before suspending; the resume re-primes at entry.
@@ -6724,16 +6742,18 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
     const i64 block_count = range_int{fn.block_count}.value();
     while (emitted_count < fn.block_count) {
         bool progress = false;
-        for (i64 i = 0; i < block_count; ++i) {
-            if (emitted[i]) continue;
-            const auto& blk = fn.blocks[i];
+        for (::safecpp::range_int<0> i; i < block_count; ++i) {
+            if (emitted[i.index()]) continue;
+            const auto& blk = fn.blocks[i.index()];
             bool ready = true;
             {
-                for (u32 ii = 0; ii < blk.inst_count && ready; ++ii) {
-                    const auto& inst = blk.insts[ii];
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> ii; ii < blk.inst_count && ready;
+                     ++ii) {
+                    const auto& inst = blk.insts[ii.index()];
                     if (inst.op == rir::Opcode::Phi) continue;
-                    for (u32 oi = 0; oi < inst.operand_count; ++oi) {
-                        const auto kId = inst.operand(oi);
+                    for (::safecpp::range_int<0, UINT32_MAX + 1LL> oi; oi < inst.operand_count;
+                         ++oi) {
+                        const auto kId = inst.operand(oi.to<unsigned>());
                         if (kId == rir::kNoValue || kId.id >= fn.value_count) return false;
                         if (fn.values[kId.id].def_block.id != blk.id.id && !c.value_map[kId.id] &&
                             !(c.call_frame && c.call_frame_fields[kId.id])) {
@@ -6748,14 +6768,18 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
                 const u32 edges = term && term->op == rir::Opcode::Br    ? 2u
                                   : term && term->op == rir::Opcode::Jmp ? 1u
                                                                          : 0u;
-                for (u32 edge = 0; edge < edges && ready; ++edge) {
-                    const auto& next = fn.blocks[term->imm.block_targets[edge].id];
-                    for (u32 ii = 0; ii < next.inst_count && ready; ++ii) {
-                        const auto& phi = next.insts[ii];
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> edge; edge < edges && ready;
+                     ++edge) {
+                    const auto& next = fn.blocks[term->imm.block_targets[edge.index()].id];
+                    for (::safecpp::range_int<0, UINT32_MAX + 1LL> ii;
+                         ii < next.inst_count && ready;
+                         ++ii) {
+                        const auto& phi = next.insts[ii.index()];
                         if (phi.op != rir::Opcode::Phi) continue;
-                        for (u32 incoming = 0; incoming < 2; ++incoming) {
-                            if (phi.imm.block_targets[incoming].id != blk.id.id) continue;
-                            const auto id = phi.operands[incoming];
+                        for (const auto incoming :
+                             ::safecpp::checked_index_range<2>::constant<2>()) {
+                            if (phi.imm.block_targets[incoming.index()].id != blk.id.id) continue;
+                            const auto id = phi.operands[incoming.index()];
                             if (fn.values[id.id].def_block.id != blk.id.id && !c.value_map[id.id] &&
                                 !c.call_frame_fields[id.id])
                                 ready = false;
@@ -6766,11 +6790,12 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
             if (!ready) continue;
             c.current_block = blk.id.id;
             LLVMPositionBuilderAtEnd(c.builder, c.block_map[blk.id.id]);
-            for (u32 j = 0; j < blk.inst_count; ++j) {
-                const auto& inst = blk.insts[j];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> j; j < blk.inst_count; ++j) {
+                const auto& inst = blk.insts[j.index()];
                 if (inst.op != rir::Opcode::Phi) {
-                    for (u32 oi = 0; oi < inst.operand_count; ++oi) {
-                        const auto kId = inst.operand(oi);
+                    for (::safecpp::range_int<0, UINT32_MAX + 1LL> oi; oi < inst.operand_count;
+                         ++oi) {
+                        const auto kId = inst.operand(oi.to<unsigned>());
                         if (kId == rir::kNoValue || kId.id >= fn.value_count ||
                             (!c.value_map[kId.id] &&
                              !(c.call_frame && c.call_frame_fields[kId.id])))
@@ -6782,7 +6807,7 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
             }
             if (!blk.terminator()) LLVMBuildUnreachable(c.builder);
             exits[blk.id.id] = LLVMGetInsertBlock(c.builder);
-            emitted[i] = 1;
+            emitted[i.index()] = 1;
             ++emitted_count;
             progress = true;
         }
@@ -6790,10 +6815,10 @@ static bool emit_function(Ctx& c, const rir::Function& fn) {
     }
     // Resolve incoming edges after every producer and helper continuation is
     // available; RIR block IDs need not be in dependency order.
-    for (u32 bi = 0; bi < fn.block_count; ++bi) {
-        const auto& block = fn.blocks[bi];
-        for (u32 ii = 0; ii < block.inst_count; ++ii) {
-            const auto& inst = block.insts[ii];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < fn.block_count; ++bi) {
+        const auto& block = fn.blocks[bi.index()];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> ii; ii < block.inst_count; ++ii) {
+            const auto& inst = block.insts[ii.index()];
             if (inst.op != rir::Opcode::Phi ||
                 (c.call_frame && c.call_frame_fields[inst.result.id]))
                 continue;
@@ -6855,17 +6880,17 @@ static CodegenResult codegen_impl(const rir::Module& rir_mod,
     // This variadic RIR operation is emitted by the trusted builder, but keep
     // direct/malformed module callers from indexing beyond its operand list.
     if (rir_mod.func_count > 0 && rir_mod.functions == nullptr) return {nullptr, nullptr, false};
-    for (u32 fi = 0; fi < rir_mod.func_count; ++fi) {
-        const rir::Function& fn = rir_mod.functions[fi];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> fi; fi < rir_mod.func_count; ++fi) {
+        const rir::Function& fn = rir_mod.functions[fi.index()];
         if (ws_body_mode && (fn.yield_count != 0 || fn.is_timer || rir_function_uses_parse(fn) ||
                              rir::function_uses_http_call(fn) || rir::function_uses_http_race(fn)))
             return {nullptr, nullptr, false};
         if (fn.block_count > 0 && fn.blocks == nullptr) return {nullptr, nullptr, false};
-        for (u32 bi = 0; bi < fn.block_count; ++bi) {
-            const rir::Block& block = fn.blocks[bi];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < fn.block_count; ++bi) {
+            const rir::Block& block = fn.blocks[bi.index()];
             if (block.inst_count > 0 && block.insts == nullptr) return {nullptr, nullptr, false};
-            for (u32 ii = 0; ii < block.inst_count; ++ii) {
-                const rir::Instruction& inst = block.insts[ii];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> ii; ii < block.inst_count; ++ii) {
+                const rir::Instruction& inst = block.insts[ii.index()];
                 if (!rir::valid_persistent_scalar(fn, inst) ||
                     !rir::valid_dynamic_timer(fn, inst) ||
                     (ws_body_mode && (inst.op == rir::Opcode::TimerSchedule ||
@@ -7004,8 +7029,8 @@ static CodegenResult codegen_impl(const rir::Module& rir_mod,
                             inst.result == rir::kNoValue || inst.result.id >= fn.value_count ||
                             !fn.values || !fn.values[inst.result.id].type)
                             return {nullptr, nullptr, false};
-                        for (u32 oi = 0; oi < kCount; ++oi) {
-                            const auto kId = inst.operand(oi);
+                        for (::safecpp::range_int<0, UINT32_MAX + 1LL> oi; oi < kCount; ++oi) {
+                            const auto kId = inst.operand(oi.to<unsigned>());
                             if (kId == rir::kNoValue || kId.id >= fn.value_count ||
                                 !fn.values[kId.id].type ||
                                 fn.values[kId.id].type->kind != rir::TypeKind::Str ||
@@ -7062,13 +7087,15 @@ static CodegenResult codegen_impl(const rir::Module& rir_mod,
                             result->inner->inner != nullptr || result->struct_def != nullptr ||
                             result->inner->struct_def != nullptr)
                             return {nullptr, nullptr, false};
-                        for (u32 oi = 0; oi < kExpectedCount; ++oi) {
-                            const rir::ValueId kId = inst.operand(oi);
+                        for (::safecpp::range_int<0, UINT32_MAX + 1LL> oi; oi < kExpectedCount;
+                             ++oi) {
+                            const rir::ValueId kId = inst.operand(oi.to<unsigned>());
                             if (kId == rir::kNoValue || kId.id >= fn.value_count)
                                 return {nullptr, nullptr, false};
                             const rir::Type* type = fn.values[kId.id].type;
-                            const auto expected =
-                                oi == kStringCount ? rir::TypeKind::I32 : rir::TypeKind::Str;
+                            const auto expected = oi.to<unsigned>() == kStringCount
+                                                      ? rir::TypeKind::I32
+                                                      : rir::TypeKind::Str;
                             if (type == nullptr || type->kind != expected ||
                                 type->inner != nullptr || type->struct_def != nullptr)
                                 return {nullptr, nullptr, false};
@@ -7086,11 +7113,11 @@ static CodegenResult codegen_impl(const rir::Module& rir_mod,
                                                            rir::TypeKind::Str,
                                                            rir::TypeKind::I64,
                                                            rir::TypeKind::I64};
-                for (u32 oi = 0; oi < 5; ++oi) {
-                    const rir::ValueId kId = inst.operand(oi);
+                for (const auto oi : ::safecpp::checked_index_range<5>::constant<5>()) {
+                    const rir::ValueId kId = inst.operand(oi.to<unsigned>());
                     if (kId == rir::kNoValue || kId.id >= fn.value_count ||
                         fn.values[kId.id].type == nullptr ||
-                        fn.values[kId.id].type->kind != kOperandTypes[oi])
+                        fn.values[kId.id].type->kind != kOperandTypes[oi.index()])
                         return {nullptr, nullptr, false};
                 }
             }
@@ -7100,15 +7127,15 @@ static CodegenResult codegen_impl(const rir::Module& rir_mod,
         // emit executable code. Checking only Phi/HTTP-call functions lets a
         // plain control cycle or an unresumable wait bypass the compiler gate.
         const auto checked =
-            rir::verify_function(&fn, fi, options ? *options : rir::VerifyOptions{});
+            rir::verify_function(&fn, fi.to<unsigned>(), options ? *options : rir::VerifyOptions{});
         if (!checked.ok) {
             if (verification) *verification = checked;
             return {nullptr, nullptr, false};
         }
     }
-    for (u32 i = 0; i < rir_mod.func_count; ++i)
-        if (!rir::password_prefix_valid(rir_mod.functions[i]) ||
-            !rir::http_call_profile_valid(rir_mod.functions[i]))
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < rir_mod.func_count; ++i)
+        if (!rir::password_prefix_valid(rir_mod.functions[i.index()]) ||
+            !rir::http_call_profile_valid(rir_mod.functions[i.index()]))
             return {nullptr, nullptr, false};
     static std::atomic<i64> next_regex_module_id{1};
     auto observed_module_id = next_regex_module_id.load();
@@ -7183,8 +7210,8 @@ static CodegenResult codegen_impl(const rir::Module& rir_mod,
     // (LLJIT will override, but setting these helps verification)
 
     bool ok = true;
-    for (u32 i = 0; i < rir_mod.func_count && ok; i++) {
-        ok = emit_function(c, rir_mod.functions[i]);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < rir_mod.func_count && ok; ++i) {
+        ok = emit_function(c, rir_mod.functions[i.index()]);
     }
 
     LLVMDisposeBuilder(c.builder);
@@ -7426,61 +7453,70 @@ bool emit_ws_handler(LLVMModuleRef mod,
     // before recursive emission so malformed specs cannot create cycles or code expansion.
     u8 parents[WsLenGuardSpec::kMaxConditions]{};
     range_int<0, WsLenGuardSpec::kMaxGuards + 2> sequential_roots;
-    for (u32 i = 0; i < guard_count; i++) {
-        if (guards[i].accessor > 37 || guards[i].cmp > 2 || guards[i].verdict == 3 ||
-            guards[i].verdict > 11)
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < guard_count; ++i) {
+        if (guards[i.index()].accessor > 37 || guards[i.index()].cmp > 2 ||
+            guards[i.index()].verdict == 3 || guards[i.index()].verdict > 11)
             return false;
-        if ((guards[i].accessor == 11 || (guards[i].accessor >= 12 && guards[i].accessor <= 34) ||
-             guards[i].accessor == 3 || (guards[i].accessor >= 6 && guards[i].accessor <= 9)) &&
-            guards[i].pattern_len != 0 && !guards[i].pattern)
+        if ((guards[i.index()].accessor == 11 ||
+             (guards[i.index()].accessor >= 12 && guards[i.index()].accessor <= 34) ||
+             guards[i.index()].accessor == 3 ||
+             (guards[i.index()].accessor >= 6 && guards[i.index()].accessor <= 9)) &&
+            guards[i.index()].pattern_len != 0 && !guards[i.index()].pattern)
             return false;
-        if (((guards[i].accessor >= 13 && guards[i].accessor <= 16) || guards[i].accessor == 21 ||
-             (guards[i].accessor >= 25 && guards[i].accessor <= 28) ||
-             (guards[i].accessor >= 30 && guards[i].accessor <= 33)) &&
-            guards[i].value_len != 0 && !guards[i].value)
+        if (((guards[i.index()].accessor >= 13 && guards[i.index()].accessor <= 16) ||
+             guards[i.index()].accessor == 21 ||
+             (guards[i.index()].accessor >= 25 && guards[i.index()].accessor <= 28) ||
+             (guards[i.index()].accessor >= 30 && guards[i.index()].accessor <= 33)) &&
+            guards[i.index()].value_len != 0 && !guards[i.index()].value)
             return false;
-        if (guards[i].accessor == 34 && (!guards[i].value || guards[i].value_len == 0))
+        if (guards[i.index()].accessor == 34 &&
+            (!guards[i.index()].value || guards[i.index()].value_len == 0))
             return false;
-        if ((guards[i].accessor == 24 || guards[i].accessor == 29) && guards[i].value_len != 0)
+        if ((guards[i.index()].accessor == 24 || guards[i.index()].accessor == 29) &&
+            guards[i.index()].value_len != 0)
             return false;
-        if (guards[i].accessor == 18 && guards[i].bound > 1) return false;
-        if (guards[i].accessor == 35 && guards[i].bound > 1) return false;
-        if (guards[i].accessor == 23 &&
-            (guards[i].int_bound < -2147483648LL || guards[i].int_bound > 2147483647LL))
+        if (guards[i.index()].accessor == 18 && guards[i.index()].bound > 1) return false;
+        if (guards[i.index()].accessor == 35 && guards[i.index()].bound > 1) return false;
+        if (guards[i.index()].accessor == 23 && (guards[i.index()].int_bound < -2147483648LL ||
+                                                 guards[i.index()].int_bound > 2147483647LL))
             return false;
-        if (guards[i].accessor == 4 || guards[i].accessor == 5 || guards[i].accessor == 36 ||
-            guards[i].accessor == 37) {
-            const u32 kChildren[3] = {guards[i].lhs, guards[i].rhs, guards[i].bound};
-            const u32 kCount = guards[i].accessor == 37 ? 3u : 2u;
-            for (u32 j = 0; j < kCount; ++j) {
-                const u32 kChild = kChildren[j];
-                if (kChild >= i || !guards[kChild].is_operand || parents[kChild] != 0) return false;
+        if (guards[i.index()].accessor == 4 || guards[i.index()].accessor == 5 ||
+            guards[i.index()].accessor == 36 || guards[i.index()].accessor == 37) {
+            const unsigned kChildren[3] = {
+                guards[i.index()].lhs, guards[i.index()].rhs, guards[i.index()].bound};
+            const unsigned kCount = guards[i.index()].accessor == 37 ? 3u : 2u;
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> j; j < kCount; ++j) {
+                const auto kChild = kChildren[j.index()];
+                if (kChild >= i.to<unsigned>() || !guards[kChild].is_operand ||
+                    parents[kChild] != 0)
+                    return false;
                 parents[kChild] = 1;
             }
         }
         // Source clauses remain bounded by the frontend. Explicit forward roots
         // also represent specialized value alternatives within those clauses.
-        if (!guards[i].is_operand && guards[i].pass_target == kWsControlNext &&
-            guards[i].fail_target == kWsControlNext &&
+        if (!guards[i.index()].is_operand && guards[i.index()].pass_target == kWsControlNext &&
+            guards[i.index()].fail_target == kWsControlNext &&
             (++sequential_roots) > WsLenGuardSpec::kMaxGuards)
             return false;
     }
     const i64 total_guards = range_int{guard_count}.value();
-    for (i64 i = 0; i < total_guards; i++) {
-        if (guards[i].is_operand && parents[i] != 1) return false;
-        const u32 kTargets[2] = {guards[i].pass_target, guards[i].fail_target};
+    for (::safecpp::range_int<0> i; i < total_guards; ++i) {
+        if (guards[i.index()].is_operand && parents[i.index()] != 1) return false;
+        const unsigned kTargets[2] = {guards[i.index()].pass_target, guards[i.index()].fail_target};
         for (const u32 kTargetValue : kTargets) {
             if (kTargetValue == kWsControlNext) continue;
-            if (guards[i].is_operand) return false;
+            if (guards[i.index()].is_operand) return false;
             if (kTargetValue == kWsControlDefault) continue;
             if (ws_control_is_return(kTargetValue)) {
                 const u32 kAction = ws_control_value(kTargetValue);
                 if (kAction == 3 || kAction > 11) return false;
             } else if (ws_control_is_after(kTargetValue)) {
                 const u32 kBoundary = ws_control_value(kTargetValue);
-                if (range_int{kBoundary}.value() <= i || kBoundary > guard_count) return false;
-            } else if (range_int{kTargetValue}.value() <= i || kTargetValue >= guard_count ||
-                       guards[kTargetValue].is_operand) {
+                if (range_int{kBoundary}.value() <= i.value() || kBoundary > guard_count)
+                    return false;
+            } else if (range_int{kTargetValue}.value() <= i.value() ||
+                       kTargetValue >= guard_count || guards[kTargetValue].is_operand) {
                 return false;
             }
         }
@@ -8008,11 +8044,12 @@ bool emit_ws_handler(LLVMModuleRef mod,
     // strictly forward, so nested arms never re-evaluate a parent or form loops.
     LLVMBasicBlockRef blocks[WsLenGuardSpec::kMaxConditions]{};
     LLVMBasicBlockRef default_block = LLVMAppendBasicBlockInContext(ctx, fn, "default");
-    for (u32 i = 0; i < guard_count; ++i)
-        if (!guards[i].is_operand) blocks[i] = LLVMAppendBasicBlockInContext(ctx, fn, "condition");
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < guard_count; ++i)
+        if (!guards[i.index()].is_operand)
+            blocks[i.index()] = LLVMAppendBasicBlockInContext(ctx, fn, "condition");
     const auto kNext = [&](u32 start) {
-        for (u32 i = start; i < guard_count; ++i)
-            if (blocks[i]) return blocks[i];
+        for (auto i = ::rut::checked_loop_start<UINT32_MAX + 1LL>(start); i < guard_count; ++i)
+            if (blocks[i.index()]) return blocks[i.index()];
         return default_block;
     };
     const auto kTarget =

@@ -1,5 +1,6 @@
 #include "rut/common/http_query.h"
 #include "rut/runtime/parse_integer.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 
 #include <string.h>
@@ -101,11 +102,11 @@ TEST(parse_integer, strict_decimal_contract_and_signed_boundaries) {
 
 TEST(parse_integer, packed_digits_match_cutoff_oracle) {
     char text[160];
-    for (u32 number = 0; number < 10000; ++number) {
-        u32 n = number;
-        for (size_t j = 4; j != 0;) {
-            test::subtract_test_count(j);
-            text[j] = test::checked_test_sum<char>('0', n % 10u);
+    for (const auto number : ::safecpp::checked_index_range<10000>::constant<10000>()) {
+        unsigned n = number.to<unsigned>();
+        for (range_int<0, 5> j = range_constant<4>(); j != 0;) {
+            j = j.max(range_constant<1>()) - range_constant<1>();
+            text[j.index()] = test::checked_test_sum<char>('0', n % 10u);
             n /= 10;
         }
         compare(_tc, {text, 4});
@@ -124,12 +125,12 @@ TEST(parse_integer, packed_digits_match_cutoff_oracle) {
     }
     for (const auto base : bases) {
         memcpy(text, base.ptr, base.len.value());
-        for (i64 i = 0; i < base.len.value(); test::add_test_count(i)) {
-            for (u32 byte = 0; byte < 256; ++byte) {
-                text[i] = static_cast<char>(byte);
+        for (::safecpp::range_int<0> i; i < base.len.value(); ++i) {
+            for (const auto byte : ::safecpp::checked_index_range<256>::constant<256>()) {
+                text[i.index()] = ::rut::test::pattern_char(byte.to<unsigned>());
                 compare(_tc, {text, base.len.value()});
             }
-            text[i] = base.ptr[i];
+            text[i.index()] = base.ptr[i.index()];
         }
     }
     ModularBits<u64> random{0x937bf093d28e1f3bULL};
@@ -139,18 +140,18 @@ TEST(parse_integer, packed_digits_match_cutoff_oracle) {
         random ^= random.shift_left<17>();
         return random.bits();
     };
-    for (u32 trial = 0; trial < 40000; ++trial) {
+    for (::safecpp::range_int<0, 40001> trial; trial < 40000; ++trial) {
         const auto length = next() % sizeof(text);
-        for (u32 i = 0; i < length; ++i) {
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < length; ++i) {
             const u64 bits = next();
-            if (trial % 3) {
-                text[i] = test::checked_test_sum<char>('0', bits % 10u);
+            if (trial.to<unsigned>() % 3) {
+                text[i.index()] = test::checked_test_sum<char>('0', bits % 10u);
             } else {
                 const u8 byte = test::checked_test_integer<u8>(bits & 255u);
-                __builtin_memcpy(text + i, &byte, sizeof(byte));
+                __builtin_memcpy(text + i.to<unsigned>(), &byte, sizeof(byte));
             }
         }
-        if (length && trial % 4 == 0) text[0] = trial % 8 ? '+' : '-';
+        if (length && trial.to<unsigned>() % 4 == 0) text[0] = trial.to<unsigned>() % 8 ? '+' : '-';
         compare(_tc, {text, length});
     }
 }
@@ -165,15 +166,15 @@ TEST(parse_integer, spans_can_end_at_an_unreadable_page) {
     REQUIRE(mapping != MAP_FAILED);
     char* end = reinterpret_cast<char*>(mapping) + page;
     REQUIRE_EQ(mprotect(end, page, PROT_NONE), 0);
-    for (u32 length = 0; length < 128; ++length) {
-        char* data = end - length;
-        memset(data, '1', length);
-        compare(_tc, {data, length});
-        memset(data, '0', length);
-        compare(_tc, {data, length});
-        if (length) {
+    for (::safecpp::range_int<0, 129> length; length < 128; ++length) {
+        char* data = end - length.to<unsigned>();
+        memset(data, '1', length.to<unsigned>());
+        compare(_tc, {data, length.to<unsigned>()});
+        memset(data, '0', length.to<unsigned>());
+        compare(_tc, {data, length.to<unsigned>()});
+        if (length.to<unsigned>()) {
             data[0] = '-';
-            compare(_tc, {data, length});
+            compare(_tc, {data, length.to<unsigned>()});
         }
     }
     CHECK_EQ(munmap(mapping, mapped), 0);
@@ -189,8 +190,8 @@ TEST(parse_integer, wide_span_length_is_not_truncated_before_validation) {
     data[0] = '7';
     data[1] = 'x';
     const Str wide{data, text_length};
-    for (u32 mode = 0; mode < 2; ++mode) {
-        const bool is_wide = mode != 0;
+    for (const auto mode : ::safecpp::checked_index_range<2>::constant<2>()) {
+        const bool is_wide = mode.to<unsigned>() != 0;
         i64 output = 123;
         const bool parsed =
             is_wide ? parse_integer<true>(wide, &output) : parse_integer<false>(wide, &output);

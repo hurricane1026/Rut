@@ -2,6 +2,7 @@
 #include "../testing/test_buffer.h"
 #include "downstream_publication_gate.h"
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/mapped_unique.h"
 #include "rut/common/trap.h"
 #include "rut/compiler/analyze.h"
@@ -108,9 +109,14 @@ static bool has_later_fixture_match(std::string_view value, std::string_view mat
 static size_t count_fixture_matches(std::string_view source, std::string_view literal) {
     if (literal.empty()) return 0;
     size_t count = 0;
-    for (size_t offset = source.find(literal); offset != std::string_view::npos;
-         offset = source.find(literal, offset)) {
-        if (!rut::try_add_to(&count, 1u) || !rut::try_add_to(&offset, literal.size()))
+    rut::range_int<0, rut::kI64ExclusiveEnd> position;
+    for (;;) {
+        const size_t found = source.find(literal, position.index());
+        if (found == std::string_view::npos) break;
+        if (!position.try_set(found)) RUT_TRAP("fixture match position exceeds range");
+        size_t next = position.index();
+        if (!rut::try_add_to(&count, 1u) || !rut::try_add_to(&next, literal.size()) ||
+            !position.try_set(next))
             RUT_TRAP("fixture match count overflow");
     }
     return count;
@@ -1027,14 +1033,14 @@ static void scan_proc_status_fd(int fd,
             return;
         }
         rut::test::add_test_count(snapshot.status_bytes_scanned, count);
-        for (ssize_t i = 0; i < count; ++i) {
-            if (chunk[i] == '\n') {
+        for (::safecpp::range_int<0> i; i < count; ++i) {
+            if (chunk[i.index()] == '\n') {
                 if (!line_too_long) append_proc_status_line(snapshot, line, line_size);
                 line_size = 0;
                 line_too_long = false;
             } else if (!line_too_long) {
                 if (line_size < sizeof(line))
-                    rut::test::append_test_byte(line, line_size) = chunk[i];
+                    rut::test::append_test_byte(line, line_size) = chunk[i.index()];
                 else
                     line_too_long = true;
             }
@@ -1050,8 +1056,8 @@ static bool parse_proc_socket_inode(const char* target, size_t size, u64& inode)
     const size_t digits_end = size - 1;
     if (digits_end <= sizeof(kPrefix) - 1) return false;
     u64 parsed = 0;
-    for (size_t i = sizeof(kPrefix) - 1; i < digits_end; ++i) {
-        const char c = target[i];
+    for (auto i = ::rut::checked_loop_start(sizeof(kPrefix) - 1); i < digits_end; ++i) {
+        const char c = target[i.index()];
         if (c < '0' || c > '9') return false;
         const int digit = rut::test::checked_test_difference<int>(c, '0');
         if (rut::mul_overflow(parsed, 10u, &parsed) || !rut::try_add_to(&parsed, digit))
@@ -1186,8 +1192,8 @@ static DockerProcSnapshot snapshot_docker_child_proc(
             return;
         }
         if (command_line) {
-            for (size_t i = 0; i < size; ++i)
-                if (buffer[i] == '\0') buffer[i] = ' ';
+            for (::safecpp::range_int<0> i; i < size; ++i)
+                if (buffer[i.index()] == '\0') buffer[i.index()] = ' ';
         }
         append_bounded(snapshot.text,
                        snapshot.text_size,
@@ -1266,17 +1272,20 @@ static DockerProcSnapshot snapshot_docker_child_proc(
                 size_t at = 0;
                 while (at < count && fds[at] < number) ++at;
                 if (count < kDockerProcSnapshotFdLimit) {
-                    for (size_t move = count; move > at; --move)
-                        fds[move] = fds[rut::test::checked_test_difference<size_t>(move, 1)];
+                    for (auto move = ::rut::checked_loop_start(count); move > at; --move)
+                        fds[move.index()] =
+                            fds[rut::test::checked_test_difference<size_t>(move.to_u64(), 1)];
                     fds[at] = static_cast<int>(number);
                     rut::test::add_test_count(count);
                 } else {
                     fd_output_limited = true;
                     if (at < count) {
-                        for (size_t move = rut::test::checked_test_difference<size_t>(count, 1);
+                        for (auto move = ::rut::checked_loop_start(
+                                 rut::test::checked_test_difference<size_t>(count, 1));
                              move > at;
                              --move)
-                            fds[move] = fds[rut::test::checked_test_difference<size_t>(move, 1)];
+                            fds[move.index()] =
+                                fds[rut::test::checked_test_difference<size_t>(move.to_u64(), 1)];
                         fds[at] = static_cast<int>(number);
                     }
                 }
@@ -1285,13 +1294,14 @@ static DockerProcSnapshot snapshot_docker_child_proc(
             snapshot.fd_scan_complete = complete;
             snapshot.fd_count = count;
             snapshot.fd_output_truncated = fd_output_limited;
-            for (size_t i = 0; i < count; ++i) snapshot.fd_numbers[i] = fds[i];
+            for (::safecpp::range_int<0> i; i < count; ++i)
+                snapshot.fd_numbers[i.index()] = fds[i.index()];
             if (!complete || fd_output_limited) snapshot.truncated = true;
             if (directory_error != 0) append_proc_error(snapshot, "fd_readdir", directory_error);
-            for (size_t i = 0; i < count; ++i) {
+            for (::safecpp::range_int<0> i; i < count; ++i) {
                 if (proc_snapshot_deadline_expired(snapshot, deadline)) break;
                 char link_path[64];
-                snprintf(link_path, sizeof(link_path), "%s/%d", fd_path, fds[i]);
+                snprintf(link_path, sizeof(link_path), "%s/%d", fd_path, fds[i.index()]);
                 char target[256];
                 const ssize_t length = readlink(link_path, target, sizeof(target));
                 if (length < 0) {
@@ -1300,7 +1310,8 @@ static DockerProcSnapshot snapshot_docker_child_proc(
                 }
                 const size_t target_size = static_cast<size_t>(length);
                 char fd_prefix[24];
-                const int prefix_size = snprintf(fd_prefix, sizeof(fd_prefix), "fd=%d:", fds[i]);
+                const int prefix_size =
+                    snprintf(fd_prefix, sizeof(fd_prefix), "fd=%d:", fds[i.index()]);
                 if (prefix_size > 0)
                     append_bounded(snapshot.text,
                                    snapshot.text_size,
@@ -1530,7 +1541,8 @@ static bool child_was_signaled(int status) {
 }
 
 static bool wait_child(Child& child, int timeout_ms) {
-    for (i64 elapsed = 0; elapsed < timeout_ms; rut::test::add_test_count(elapsed, 20)) {
+    for (::safecpp::range_int<0> elapsed; elapsed < timeout_ms;
+         rut::test::add_test_count(elapsed, 20)) {
         if (poll_child(child)) return true;
         usleep(20'000);
     }
@@ -1648,8 +1660,8 @@ static DockerInfoResult run_docker_info_runner(const std::vector<std::string>& a
         result.outcome = DockerInfoOutcome::SpawnFailed;
         return launch_failure();
     }
-    for (int i = 0; i < 2; ++i) {
-        const int moved = fcntl(status_pipe[i], F_DUPFD_CLOEXEC, 3);
+    for (const auto i : ::safecpp::checked_index_range<2>::constant<2>()) {
+        const int moved = fcntl(status_pipe[i.index()], F_DUPFD_CLOEXEC, 3);
         if (moved < 0) {
             result.error_number = errno;
             const bool read_closed = close_owned_fd(status_pipe[0]);
@@ -1658,8 +1670,9 @@ static DockerInfoResult run_docker_info_runner(const std::vector<std::string>& a
             result.outcome = DockerInfoOutcome::SpawnFailed;
             return launch_failure();
         }
-        result.status_pipe_closed = close_owned_fd(status_pipe[i]) && result.status_pipe_closed;
-        status_pipe[i] = moved;
+        result.status_pipe_closed =
+            close_owned_fd(status_pipe[i.index()]) && result.status_pipe_closed;
+        status_pipe[i.index()] = moved;
     }
     {
         const int flags = fcntl(status_pipe[0], F_GETFL, 0);
@@ -1758,7 +1771,7 @@ static DockerInfoResult run_docker_info_runner(const std::vector<std::string>& a
     auto drain_launch_channel = [&]() {
         if (result.launch_evidence_frozen) return;
         constexpr size_t kMaxDrainReads = 5;
-        size_t drain_reads = 0;
+        ::safecpp::range_int<0, kMaxDrainReads + 1> drain_reads;
         for (; drain_reads < kMaxDrainReads; ++drain_reads) {
             char buffer[sizeof(DockerLaunchRecord) * 4];
             const ssize_t n = read(status_pipe[0], buffer, sizeof(buffer));
@@ -1769,8 +1782,9 @@ static DockerInfoResult run_docker_info_runner(const std::vector<std::string>& a
                     static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                          std::chrono::steady_clock::now() - started)
                                          .count());
-                for (size_t i = before; i < decoder.records().size(); ++i) {
-                    const DockerLaunchRecord& record = decoder.records()[i];
+                for (auto i = ::rut::checked_loop_start(before); i < decoder.records().size();
+                     ++i) {
+                    const DockerLaunchRecord& record = decoder.records()[i.index()];
                     result.launch_observations.push_back(
                         {static_cast<DockerInfoResult::LaunchStage>(record.stage),
                          static_cast<DockerInfoResult::LaunchStage>(record.failed_stage),
@@ -2057,16 +2071,16 @@ static bool make_temp_directory_template(const char* configured_tmp,
                    !(segment_len == 2u && root[segment_start] == '.' &&
                      root[rut::test::checked_test_sum<size_t>(segment_start, 1u)] == '.');
         };
-        for (size_t i = 1u; i < length; ++i) {
-            if (root[i] != '/') {
-                const unsigned char byte = static_cast<unsigned char>(root[i]);
+        for (::safecpp::range_int<1> i; i < length; ++i) {
+            if (root[i.index()] != '/') {
+                const unsigned char byte = ::rut::byte_value(root[i.index()]);
                 if (!((byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') ||
                       (byte >= '0' && byte <= '9') || byte == '.' || byte == '_' || byte == '-'))
                     return false;
                 continue;
             }
-            if (!valid_segment(i)) return false;
-            segment_start = rut::test::checked_test_sum<size_t>(i, 1u);
+            if (!valid_segment(i.to_u64())) return false;
+            segment_start = rut::test::checked_test_sum<size_t>(i.to_u64(), 1u);
         }
         if (segment_start == length) return root[length - 1u] == '/' && root[length - 2u] != '/';
         return valid_segment(length);
@@ -2351,17 +2365,17 @@ static bool snapshot_fd_limit_self_check(DockerProcSnapshot& snapshot,
         if (inherited_high_fd >= 0) close(inherited_high_fd);
         return false;
     }
-    for (int i = 0; i < 2; ++i) {
-        if (ready_pipe[i] >= 3) continue;
-        const int moved = fcntl(ready_pipe[i], F_DUPFD_CLOEXEC, 3);
+    for (const auto i : ::safecpp::checked_index_range<2>::constant<2>()) {
+        if (ready_pipe[i.index()] >= 3) continue;
+        const int moved = fcntl(ready_pipe[i.index()], F_DUPFD_CLOEXEC, 3);
         if (moved < 0) {
             close(ready_pipe[0]);
             close(ready_pipe[1]);
             if (inherited_high_fd >= 0) close(inherited_high_fd);
             return false;
         }
-        close(ready_pipe[i]);
-        ready_pipe[i] = moved;
+        close(ready_pipe[i.index()]);
+        ready_pipe[i.index()] = moved;
     }
     const pid_t child = fork();
     if (child < 0) {
@@ -2392,7 +2406,7 @@ static bool snapshot_fd_limit_self_check(DockerProcSnapshot& snapshot,
             _exit(2);
         if (null_fd > STDERR_FILENO && null_fd != 3) close(null_fd);
         int opened = 0;
-        for (int i = 0; i < requested_open_fds; ++i) {
+        for (::safecpp::range_int<0, INT32_MAX + 1LL> i; i < requested_open_fds; ++i) {
             const int fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
             if (fd < 0) {
                 if (errno != EMFILE && errno != ENFILE) _exit(4);
@@ -2841,16 +2855,18 @@ static bool run_docker_info_preflight_self_check(std::string& error,
             return false;
         }
     }
-    for (size_t i = 1; i < fd_limited_proc.fd_count; ++i) {
-        if (fd_limited_proc.fd_numbers[rut::test::checked_test_difference<size_t>(i, 1)] >=
-            fd_limited_proc.fd_numbers[i]) {
+    for (::safecpp::range_int<1> i; i < fd_limited_proc.fd_count; ++i) {
+        if (fd_limited_proc.fd_numbers[rut::test::checked_test_difference<size_t>(i.to_u64(), 1)] >=
+            fd_limited_proc.fd_numbers[i.index()]) {
             error = "completed proc fd scan did not return sorted unique lowest descriptors";
             cleanup();
             return false;
         }
     }
-    for (int fd = 0; fd < static_cast<int>(fd_limited_proc.fd_count); ++fd) {
-        if (fd_limited_proc.fd_numbers[fd] != fd) {
+    for (::safecpp::range_int<0, INT32_MAX + 1LL> fd;
+         fd < ::rut::test::checked_test_integer<int>(fd_limited_proc.fd_count);
+         ++fd) {
+        if (fd_limited_proc.fd_numbers[fd.index()] != fd.to<int>()) {
             error = "completed proc fd scan missed a lower descriptor";
             cleanup();
             return false;
@@ -2917,9 +2933,10 @@ static bool run_docker_info_preflight_self_check(std::string& error,
         cleanup();
         return false;
     }
-    for (size_t i = 1; i < entry_limited_proc.fd_count; ++i) {
-        if (entry_limited_proc.fd_numbers[rut::test::checked_test_difference<size_t>(i, 1)] >=
-            entry_limited_proc.fd_numbers[i]) {
+    for (::safecpp::range_int<1> i; i < entry_limited_proc.fd_count; ++i) {
+        if (entry_limited_proc
+                .fd_numbers[rut::test::checked_test_difference<size_t>(i.to_u64(), 1)] >=
+            entry_limited_proc.fd_numbers[i.index()]) {
             error = "partial proc fd scan descriptors were not sorted";
             cleanup();
             return false;
@@ -2941,11 +2958,11 @@ static bool run_docker_info_preflight_self_check(std::string& error,
         cleanup();
         return false;
     }
-    for (size_t i = 1; i < low_limit_proc.fd_count; ++i) {
-        if (low_limit_proc.fd_numbers[rut::test::checked_test_difference<size_t>(i, 1)] >=
-                low_limit_proc.fd_numbers[i] ||
-            low_limit_proc.fd_numbers[rut::test::checked_test_difference<size_t>(i, 1u)] !=
-                rut::test::checked_test_difference<int>(i, 1)) {
+    for (::safecpp::range_int<1> i; i < low_limit_proc.fd_count; ++i) {
+        if (low_limit_proc.fd_numbers[rut::test::checked_test_difference<size_t>(i.to_u64(), 1)] >=
+                low_limit_proc.fd_numbers[i.index()] ||
+            low_limit_proc.fd_numbers[rut::test::checked_test_difference<size_t>(i.to_u64(), 1u)] !=
+                rut::test::checked_test_difference<int>(i.to_u64(), 1)) {
             error = "low-RLIMIT proc fd result was not sorted";
             cleanup();
             return false;
@@ -3037,8 +3054,10 @@ static bool run_docker_info_preflight_self_check(std::string& error,
         DockerLaunchRecordDecoder decoder;
         for (const DockerLaunchRecord& record : records) {
             const char* bytes = reinterpret_cast<const char*>(&record);
-            for (size_t offset = 0; offset < sizeof(record); ++offset)
-                decoder.feed(bytes + offset, 1);
+            for (::safecpp::range_int<0, __int128_t{sizeof(record)} + 1> offset;
+                 offset < sizeof(record);
+                 ++offset)
+                decoder.feed(bytes + offset.to_u64(), 1);
         }
         decoder.finalize_eof();
         return decoder.integrity_error() == !valid && decoder.records().size() == expected_count;
@@ -3913,7 +3932,7 @@ static bool run_forked_control_cleanup_self_check(std::string& error) {
 }
 
 static bool remove_preload_container_bounded(const std::string& name) {
-    for (unsigned attempt = 0u; attempt < 2u; attempt++) {
+    for (::safecpp::range_int<0, 3> attempt; attempt < 2u; ++attempt) {
         ChildGuard remover;
         if (!spawn_child({"docker", "rm", "-f", name}, "/dev/null", remover.child)) return false;
         if (!wait_child(remover.child, 10'000)) {
@@ -4038,7 +4057,7 @@ static bool run_pinned_nginx_preload_loader_preflight(const std::string& preload
 }
 
 static bool allocate_port(u16& port) {
-    for (int attempt = 0; attempt < 8; attempt++) {
+    for ([[maybe_unused]] const auto attempt : ::safecpp::checked_index_range<8>::constant<8>()) {
         const int fd = socket(AF_INET, SOCK_STREAM, 0);
         if (fd < 0) continue;
         sockaddr_in addr{};
@@ -4118,13 +4137,15 @@ struct HeldLoopbackPorts {
         static constexpr u16 kLastPort = 9999u;
         static constexpr u32 kPortCount = kLastPort - kFirstPort + 1u;
         const u32 start = static_cast<u32>(getpid()) % kPortCount;
-        for (u32 attempt = 0; attempt < kPortCount; attempt++) {
+        for (::safecpp::range_int<0, __int128_t{kPortCount} + 1> attempt; attempt < kPortCount;
+             ++attempt) {
             const int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
             if (fd < 0) continue;
             sockaddr_in address{};
             address.sin_family = AF_INET;
             address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-            const auto slot = rut::test::checked_test_sum(start, attempt) % kPortCount;
+            const auto slot =
+                rut::test::checked_test_sum(start, attempt.to<unsigned>()) % kPortCount;
             const u16 candidate = rut::test::checked_test_sum<u16>(kFirstPort, slot);
             address.sin_port = htons(candidate);
             socklen_t length = sizeof(address);
@@ -4266,7 +4287,8 @@ static bool wait_ready(u16 port,
                        Child& child,
                        std::string& error,
                        const char* child_exit_context = nullptr) {
-    for (int attempt = 0; attempt < 200; attempt++) {
+    for ([[maybe_unused]] const auto attempt :
+         ::safecpp::checked_index_range<200>::constant<200>()) {
         if (poll_child(child)) {
             if (child_exit_context != nullptr) {
                 error = std::string(child_exit_context) + child_exit_readiness_diagnostic(child);
@@ -4342,10 +4364,11 @@ static bool parse_pinned_nginx_container_state(const std::string& raw,
     if (std::count(raw.begin(), raw.end(), '|') != 4) return false;
     size_t begin = 0u;
     std::string fields[5];
-    for (size_t index = 0u; index < 4u; index++) {
+    for (::safecpp::range_int<0, 5> index; index < 4u; ++index) {
         const size_t end = raw.find('|', begin);
         if (end == std::string::npos || end == begin) return false;
-        fields[index] = raw.substr(begin, rut::test::checked_test_difference<size_t>(end, begin));
+        fields[index.index()] =
+            raw.substr(begin, rut::test::checked_test_difference<size_t>(end, begin));
         begin = end + 1u;
     }
     fields[4] = raw.substr(begin);
@@ -4653,8 +4676,9 @@ private:
     }
 
     void settle_pending_command_children() {
-        for (size_t index = 0u; index < pending_command_children_.size();) {
-            Child& child = pending_command_children_[index];
+        for (rut::range_int<0, rut::kI64ExclusiveEnd> index;
+             index < pending_command_children_.size();) {
+            Child& child = pending_command_children_[index.index()];
             if (!poll_child(child)) {
                 (void)kill(child.pid, SIGKILL);
                 (void)wait_child(child, 2000);
@@ -4664,7 +4688,7 @@ private:
                 continue;
             }
             child.pid = -1;
-            pending_command_children_.erase(pending_command_children_.begin() + index);
+            pending_command_children_.erase(pending_command_children_.begin() + index.index());
         }
     }
 
@@ -4927,11 +4951,11 @@ static size_t header_end(const std::vector<char>& bytes, size_t from = 0) {
 
 static bool ascii_case_matches(std::string_view text, std::string_view lower) {
     if (text.size() != lower.size()) return false;
-    for (size_t i = 0; i < text.size(); rut::test::add_test_count(i)) {
-        const char c = text[i];
+    for (::safecpp::range_int<0> i; i < text.size(); ++i) {
+        const char c = text[i.index()];
         const int folded =
             c >= 'A' && c <= 'Z' ? rut::test::checked_test_sum<int>(c, 'a' - 'A') : c;
-        if (folded != lower[i]) return false;
+        if (folded != lower[i.index()]) return false;
     }
     return true;
 }
@@ -5104,7 +5128,7 @@ static bool read_head_response(int fd, std::vector<char>& bytes, std::string& er
 }
 
 static bool read_eof(int fd, std::string& error) {
-    for (int attempt = 0; attempt < 40; attempt++) {
+    for ([[maybe_unused]] const auto attempt : ::safecpp::checked_index_range<40>::constant<40>()) {
         pollfd p{fd, POLLIN | POLLHUP | POLLERR, 0};
         const int ready = poll(&p, 1, 50);
         if (ready < 0) {
@@ -5436,7 +5460,7 @@ struct Recorder {
     bool thread_started = false;
 
     static GatedFragmentPeerProbeResult probe_gated_fragment_peer(int client) {
-        for (u32 attempt = 0u; attempt < 8u; attempt++) {
+        for (::safecpp::range_int<0, 9> attempt; attempt < 8u; ++attempt) {
             char byte = 0;
             const ssize_t count = recv(client, &byte, 1, MSG_PEEK | MSG_DONTWAIT);
             if (count > 0) return GatedFragmentPeerProbeResult::UnexpectedData;
@@ -5596,13 +5620,15 @@ struct Recorder {
                     }
                 } else if (incomplete_progress_this_response) {
                     response_sent = true;
-                    for (u32 part = 0u; part < self->incomplete_first_response_fragment_count;
-                         part++) {
+                    for (::safecpp::range_int<0, UINT32_MAX + 1LL> part;
+                         part < self->incomplete_first_response_fragment_count;
+                         ++part) {
                         while (self->running.load(std::memory_order_acquire) &&
                                self->response_fragment_permit.load(std::memory_order_acquire) <=
-                                   part) {
-                            if (self->probe_before_gated_fragment && part > 0u) {
-                                const auto ordinal = rut::test::checked_test_sum(part, 1u);
+                                   part.to<unsigned>()) {
+                            if (self->probe_before_gated_fragment && part.to<unsigned>() > 0u) {
+                                const auto ordinal =
+                                    rut::test::checked_test_sum(part.to<unsigned>(), 1u);
                                 const u32 requested = self->gated_fragment_probe_request.load(
                                     std::memory_order_acquire);
                                 if (requested == ordinal &&
@@ -5633,8 +5659,9 @@ struct Recorder {
                         }
                         if (!response_sent) break;
                         bool peer_open = true;
-                        if (self->probe_before_gated_fragment && part > 0u) {
-                            const auto ordinal = rut::test::checked_test_sum(part, 1u);
+                        if (self->probe_before_gated_fragment && part.to<unsigned>() > 0u) {
+                            const auto ordinal =
+                                rut::test::checked_test_sum(part.to<unsigned>(), 1u);
                             peer_open =
                                 self->gated_fragment_probe_request.load(
                                     std::memory_order_acquire) == ordinal &&
@@ -5647,8 +5674,8 @@ struct Recorder {
                         }
                         if (!self->running.load(std::memory_order_acquire) || !peer_open ||
                             !send_all(client,
-                                      self->response_fragment_bytes[part],
-                                      self->response_fragment_lengths[part])) {
+                                      self->response_fragment_bytes[part.index()],
+                                      self->response_fragment_lengths[part.index()])) {
                             response_sent = false;
                             break;
                         }
@@ -5656,23 +5683,24 @@ struct Recorder {
                             std::chrono::duration_cast<std::chrono::nanoseconds>(
                                 std::chrono::steady_clock::now().time_since_epoch())
                                 .count());
-                        self->response_fragment_sent_ns[part].store(sent_ns,
-                                                                    std::memory_order_relaxed);
-                        self->response_fragments_sent.store(rut::test::checked_test_sum(part, 1u),
-                                                            std::memory_order_release);
+                        self->response_fragment_sent_ns[part.index()].store(
+                            sent_ns, std::memory_order_relaxed);
+                        self->response_fragments_sent.store(
+                            rut::test::checked_test_sum(part.to<unsigned>(), 1u),
+                            std::memory_order_release);
                     }
                 } else if (self->permit_gated_complete_response) {
                     response_sent = true;
-                    for (u32 part = 0; part < 4; part++) {
+                    for (const auto part : ::safecpp::checked_index_range<4>::constant<4>()) {
                         while (self->running.load(std::memory_order_acquire) &&
                                self->response_fragment_permit.load(std::memory_order_acquire) <=
-                                   part) {
+                                   part.to<unsigned>()) {
                             usleep(1000);
                         }
                         if (!self->running.load(std::memory_order_acquire) ||
                             !send_all(client,
-                                      self->response_fragment_bytes[part],
-                                      self->response_fragment_lengths[part])) {
+                                      self->response_fragment_bytes[part.index()],
+                                      self->response_fragment_lengths[part.index()])) {
                             response_sent = false;
                             break;
                         }
@@ -5680,10 +5708,11 @@ struct Recorder {
                             std::chrono::duration_cast<std::chrono::nanoseconds>(
                                 std::chrono::steady_clock::now().time_since_epoch())
                                 .count());
-                        self->response_fragment_sent_ns[part].store(sent_ns,
-                                                                    std::memory_order_relaxed);
-                        self->response_fragments_sent.store(rut::test::checked_test_sum(part, 1),
-                                                            std::memory_order_release);
+                        self->response_fragment_sent_ns[part.index()].store(
+                            sent_ns, std::memory_order_relaxed);
+                        self->response_fragments_sent.store(
+                            rut::test::checked_test_sum(part.to<unsigned>(), 1),
+                            std::memory_order_release);
                     }
                 } else {
                     self->response_send_all_calls.fetch_add(1, std::memory_order_relaxed);
@@ -6078,7 +6107,8 @@ struct Recorder {
         response_bytes = response_override != nullptr ? response_override : kBackendResponse;
         response_bytes_len =
             response_override != nullptr ? response_override_len : sizeof(kBackendResponse) - 1;
-        for (int attempt = 0; attempt < 8; attempt++) {
+        for ([[maybe_unused]] const auto attempt :
+             ::safecpp::checked_index_range<8>::constant<8>()) {
             listen_fd = socket(AF_INET, SOCK_STREAM, 0);
             if (listen_fd < 0) continue;
             int one = 1;
@@ -8091,9 +8121,10 @@ struct KeepAlivePinnedRecorder {
                     break;
                 }
             }
-            for (size_t index = polled_active_count; index > 0; index--) {
-                Active& item = active[rut::test::checked_test_difference<size_t>(index, 1)];
-                const size_t poll_index = index;
+            for (auto index = ::rut::checked_loop_start(polled_active_count); index > 0; --index) {
+                Active& item =
+                    active[rut::test::checked_test_difference<size_t>(index.to_u64(), 1)];
+                const size_t poll_index = index.to_u64();
                 bool remove = false;
                 acknowledge_incomplete_abort();
                 if (item.wait_kind == ActiveWaitKind::DelayedIncompleteDue &&
@@ -8282,7 +8313,7 @@ struct KeepAlivePinnedRecorder {
                         close(item.fd);
                     }
                     active.erase(active.begin() +
-                                 rut::test::checked_test_difference<ptrdiff_t>(index, 1u));
+                                 rut::test::checked_test_difference<ptrdiff_t>(index.to_u64(), 1u));
                 }
             }
             acknowledge_incomplete_abort();
@@ -8761,8 +8792,8 @@ static bool normalize_date(std::vector<char>& bytes) {
     const char* date = bytes.data() + date_start;
     const auto is_digit = [](char c) { return c >= '0' && c <= '9'; };
     const auto token_is_one_of = [](const char* value, const char* const* tokens, size_t count) {
-        for (size_t i = 0; i < count; i++)
-            if (memcmp(value, tokens[i], 3) == 0) return true;
+        for (::safecpp::range_int<0> i; i < count; ++i)
+            if (memcmp(value, tokens[i.index()], 3) == 0) return true;
         return false;
     };
     static const char* const kWeekdays[] = {"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"};
@@ -8795,8 +8826,8 @@ static bool normalize_date(std::vector<char>& bytes) {
         date[11] != ' ' || date[16] != ' ' || date[19] != ':' || date[22] != ':' ||
         date[25] != ' ' || memcmp(date + 26, "GMT", 3) != 0)
         return false;
-    for (size_t i = 12; i < 16; i++)
-        if (!is_digit(date[i])) return false;
+    for (::safecpp::range_int<12, 17> i; i < 16; ++i)
+        if (!is_digit(date[i.index()])) return false;
     const unsigned day = two_digits(5);
     const unsigned hour = two_digits(17);
     const unsigned minute = two_digits(20);
@@ -8880,8 +8911,8 @@ static bool run_normalize_date_self_checks() {
 static void dump_wire(const char* label, const std::vector<char>& wire) {
     const size_t n = wire.size() < 4096 ? wire.size() : 4096;
     std::cerr << label << " length=" << wire.size() << " escaped=";
-    for (size_t i = 0; i < n; i++) {
-        const unsigned char c = static_cast<unsigned char>(wire[i]);
+    for (::safecpp::range_int<0> i; i < n; ++i) {
+        const unsigned char c = ::rut::byte_value(wire[i.index()]);
         if (c == '\r')
             std::cerr << "\\r";
         else if (c == '\n')
@@ -8894,9 +8925,8 @@ static void dump_wire(const char* label, const std::vector<char>& wire) {
             std::cerr << "\\x" << std::hex << static_cast<int>(c) << std::dec;
     }
     std::cerr << "\n" << label << " hex=" << std::hex;
-    for (size_t i = 0; i < n; i++)
-        std::cerr << (i ? " " : "")
-                  << (static_cast<int>(static_cast<unsigned char>(wire[i])) & 0xff);
+    for (::safecpp::range_int<0> i; i < n; ++i)
+        std::cerr << (i.to_u64() ? " " : "") << (::rut::byte_value(wire[i.index()]) & 0xff);
     std::cerr << std::dec << "\n";
 }
 
@@ -8981,15 +9011,17 @@ static bool log_count_line_with(const std::string& path,
     const std::string marker_text(marker);
     const std::string context_text(context);
     if (marker_text.empty() || context_text.empty()) return false;
-    for (size_t line_start = 0;;) {
-        const size_t line_end = contents.find('\n', line_start);
+    for (rut::range_int<0, rut::kI64ExclusiveEnd> line_start;;) {
+        const size_t line_end = contents.find('\n', line_start.index());
         if (line_end == std::string::npos) break;
         const std::string line = contents.substr(
-            line_start, rut::test::checked_test_difference<size_t>(line_end, line_start));
+            line_start.index(),
+            rut::test::checked_test_difference<size_t>(line_end, line_start.index()));
         if (line.find(marker_text) != std::string::npos &&
             line.find(context_text) != std::string::npos)
             rut::test::add_test_count(count);
-        line_start = rut::test::checked_test_sum<size_t>(line_end, 1);
+        if (!line_start.try_set(rut::test::checked_test_sum<size_t>(line_end, 1)))
+            RUT_TRAP("fixture position exceeds range");
     }
     return true;
 }
@@ -9396,7 +9428,7 @@ static bool capture_nginx_default_buffering_complete(
         return false;
     }
 
-    for (u32 part = 0; part < 3; part++) {
+    for (const auto part : ::safecpp::checked_index_range<3>::constant<3>()) {
         bool eof = false;
         std::string detail;
         if (!wait_keepalive_quiet_or_eof(client.fd, 400, eof, detail) || eof) {
@@ -9404,26 +9436,29 @@ static bool capture_nginx_default_buffering_complete(
                         : "nginx exposed a nonfinal default-buffered response: " + detail;
             return false;
         }
-        recorder.response_fragment_permit.store(rut::test::checked_test_sum(part, 2),
+        recorder.response_fragment_permit.store(rut::test::checked_test_sum(part.to<unsigned>(), 2),
                                                 std::memory_order_release);
-        if (!wait_for_fragment(rut::test::checked_test_sum(part, 2), 500)) {
+        if (!wait_for_fragment(rut::test::checked_test_sum(part.to<unsigned>(), 2), 500)) {
             error = "origin did not publish the next permitted response fragment";
             return false;
         }
     }
 
     u64 fragment_ns[4]{};
-    for (u32 part = 0; part < 4; part++) {
-        fragment_ns[part] =
-            recorder.response_fragment_sent_ns[part].load(std::memory_order_acquire);
-        if (fragment_ns[part] == 0 ||
-            (part != 0 &&
-             (fragment_ns[part] <= fragment_ns[rut::test::checked_test_difference(part, 1)] ||
+    for (const auto part : ::safecpp::checked_index_range<4>::constant<4>()) {
+        fragment_ns[part.index()] =
+            recorder.response_fragment_sent_ns[part.index()].load(std::memory_order_acquire);
+        if (fragment_ns[part.index()] == 0 ||
+            (part.to<unsigned>() != 0 &&
+             (fragment_ns[part.index()] <=
+                  fragment_ns[rut::test::checked_test_difference(part.to<unsigned>(), 1)] ||
               rut::test::checked_test_difference<size_t>(
-                  fragment_ns[part], fragment_ns[rut::test::checked_test_difference(part, 1)]) <
+                  fragment_ns[part.index()],
+                  fragment_ns[rut::test::checked_test_difference(part.to<unsigned>(), 1)]) <
                   350'000'000ull ||
               rut::test::checked_test_difference<size_t>(
-                  fragment_ns[part], fragment_ns[rut::test::checked_test_difference(part, 1)]) >
+                  fragment_ns[part.index()],
+                  fragment_ns[rut::test::checked_test_difference(part.to<unsigned>(), 1)]) >
                   650'000'000ull))) {
             error = "permit-gated origin fragment timing left the required progress window";
             return false;
@@ -10295,11 +10330,11 @@ static void dump_pinned_history(const KeepAlivePinnedRecorder& recorder,
     std::cerr << side << " upstream accepted=" << recorder.accepted.load(std::memory_order_acquire)
               << " requests=" << recorder.requests.load(std::memory_order_acquire)
               << " history=" << recorder.history.size() << "\n";
-    for (size_t i = 0; i < recorder.history.size(); i++) {
-        std::cerr << side << " upstream history[" << i
-                  << "] connection_id=" << recorder.history[i].connection_id << "\n";
+    for (::safecpp::range_int<0> i; i < recorder.history.size(); ++i) {
+        std::cerr << side << " upstream history[" << i.to_u64()
+                  << "] connection_id=" << recorder.history[i.index()].connection_id << "\n";
         const std::string label = std::string(side) + " upstream request";
-        dump_wire(label.c_str(), recorder.history[i].wire);
+        dump_wire(label.c_str(), recorder.history[i.index()].wire);
     }
 }
 
@@ -11077,8 +11112,8 @@ static bool capture_api_side(u16 frontend_port,
 
     downstream.clear();
     downstream.reserve(3);
-    for (size_t i = 0; i < 3; i++) {
-        const std::string request = api_request(kTargets[i]);
+    for (const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
+        const std::string request = api_request(kTargets[i.index()]);
         const int client = connect_once(frontend_port);
         std::vector<char> response;
         std::string vector_error;
@@ -11088,7 +11123,7 @@ static bool capture_api_side(u16 frontend_port,
         if (client >= 0) close(client);
         if (!ok) {
             error = std::string(pinned_nginx ? "nginx" : "RUT") + " API vector " +
-                    std::to_string(rut::test::checked_test_sum<size_t>(i, 1)) +
+                    std::to_string(rut::test::checked_test_sum<size_t>(i.to_u64(), 1)) +
                     " failed: " + (vector_error.empty() ? "connect/send failed" : vector_error);
             return false;
         }
@@ -11247,10 +11282,10 @@ static bool capture_api_redirect_side(u16 frontend_port,
 
     responses.clear();
     responses.reserve(2);
-    for (size_t i = 0; i < 2; i++) {
+    for (const auto i : ::safecpp::checked_index_range<2>::constant<2>()) {
         const std::string host =
-            i == 0 ? "client.example" : "client.example:" + std::to_string(frontend_port);
-        const std::string request = api_redirect_request(kTargets[i], host.c_str());
+            i.to_u64() == 0 ? "client.example" : "client.example:" + std::to_string(frontend_port);
+        const std::string request = api_redirect_request(kTargets[i.index()], host.c_str());
         const int client = connect_once(frontend_port);
         std::vector<char> response;
         std::string vector_error;
@@ -11262,7 +11297,7 @@ static bool capture_api_redirect_side(u16 frontend_port,
         responses.push_back(std::move(response));
         if (!ok) {
             error = std::string(pinned_nginx ? "nginx" : "RUT") + " API redirect vector " +
-                    std::to_string(rut::test::checked_test_sum<size_t>(i, 1)) +
+                    std::to_string(rut::test::checked_test_sum<size_t>(i.to_u64(), 1)) +
                     " failed: " + (vector_error.empty() ? "connect/send failed" : vector_error);
             return false;
         }
@@ -11289,13 +11324,13 @@ static bool capture_api_redirect_side(u16 frontend_port,
         error = "docker rm -f failed after nginx API redirect case";
         return false;
     }
-    for (size_t i = 0; i < responses.size(); i++) {
-        std::vector<char> normalized = responses[i];
+    for (::safecpp::range_int<0> i; i < responses.size(); ++i) {
+        std::vector<char> normalized = responses[i.index()];
         const std::vector<char> expected =
-            expected_api_redirect(frontend_port, kLocationSuffixes[i]);
+            expected_api_redirect(frontend_port, kLocationSuffixes[i.index()]);
         if (!normalize_date(normalized) || normalized != expected) {
             error = std::string(pinned_nginx ? "nginx" : "RUT") + " API redirect vector " +
-                    std::to_string(rut::test::checked_test_sum<size_t>(i, 1)) +
+                    std::to_string(rut::test::checked_test_sum<size_t>(i.to_u64(), 1)) +
                     " did not match the exact pinned response baseline";
             return false;
         }
@@ -11342,9 +11377,9 @@ static bool capture_api_redirect_case(u16 frontend_port,
         error = "nginx and RUT API redirect vector counts differ";
         return false;
     }
-    for (size_t i = 0; i < nginx_responses.size(); i++) {
-        std::vector<char> normalized_nginx = nginx_responses[i];
-        std::vector<char> normalized_rut = rut_responses[i];
+    for (::safecpp::range_int<0> i; i < nginx_responses.size(); ++i) {
+        std::vector<char> normalized_nginx = nginx_responses[i.index()];
+        std::vector<char> normalized_rut = rut_responses[i.index()];
         if (!normalize_date(normalized_nginx) || !normalize_date(normalized_rut) ||
             normalized_nginx != normalized_rut) {
             error = "nginx and RUT API redirect responses differ after Date normalization";
@@ -11520,13 +11555,15 @@ static void dump_api_non_root_proxy_uri_oracle_observation(
               << observation.forward_requests << "\n";
     static constexpr const char* kLabels[] = {
         "GET /api/", "GET /api/x", "GET /api/x?y=1", "GET /api", "GET /api?x=1"};
-    for (size_t i = 0; i < observation.wires.size(); i++) {
-        const char* label = i < sizeof(kLabels) / sizeof(kLabels[0]) ? kLabels[i] : "extra vector";
-        dump_wire(label, observation.wires[i]);
+    for (::safecpp::range_int<0> i; i < observation.wires.size(); ++i) {
+        const char* label =
+            i < sizeof(kLabels) / sizeof(kLabels[0]) ? kLabels[i.index()] : "extra vector";
+        dump_wire(label, observation.wires[i.index()]);
     }
-    for (size_t i = 0; i < observation.forward_history.size(); i++) {
-        const std::string label = "api /v1/ oracle upstream " + std::to_string(fixture_position(i));
-        dump_wire(label.c_str(), observation.forward_history[i]);
+    for (::safecpp::range_int<0> i; i < observation.forward_history.size(); ++i) {
+        const std::string label =
+            "api /v1/ oracle upstream " + std::to_string(fixture_position(i.to_u64()));
+        dump_wire(label.c_str(), observation.forward_history[i.index()]);
     }
 }
 
@@ -11542,14 +11579,15 @@ static void dump_service_root_proxy_uri_oracle_observation(
                                               "GET /service/x?y=1",
                                               "GET /service",
                                               "GET /service?x=1"};
-    for (size_t i = 0; i < observation.wires.size(); i++) {
-        const char* label = i < sizeof(kLabels) / sizeof(kLabels[0]) ? kLabels[i] : "extra vector";
-        dump_wire(label, observation.wires[i]);
+    for (::safecpp::range_int<0> i; i < observation.wires.size(); ++i) {
+        const char* label =
+            i < sizeof(kLabels) / sizeof(kLabels[0]) ? kLabels[i.index()] : "extra vector";
+        dump_wire(label, observation.wires[i.index()]);
     }
-    for (size_t i = 0; i < observation.forward_history.size(); i++) {
+    for (::safecpp::range_int<0> i; i < observation.forward_history.size(); ++i) {
         const std::string label =
-            "service / oracle upstream " + std::to_string(fixture_position(i));
-        dump_wire(label.c_str(), observation.forward_history[i]);
+            "service / oracle upstream " + std::to_string(fixture_position(i.to_u64()));
+        dump_wire(label.c_str(), observation.forward_history[i.index()]);
     }
 }
 
@@ -11759,15 +11797,15 @@ static bool run_pinned_clean_proxy_uri_oracle(u16 frontend_port,
         !wait_recorder_live(redirect_recorder, nginx.child, "redirect"))
         return false;
 
-    for (size_t i = 3; i < 5; i++) {
+    for (::safecpp::range_int<3, 6> i; i < 5; ++i) {
         const std::vector<char> expected = expected_clean_proxy_location_redirect(
             frontend_port, profile.location, i == 3 ? "" : "?x=1");
-        if (!send_vector(nginx.child, i, expected)) return false;
+        if (!send_vector(nginx.child, i.to_u64(), expected)) return false;
         if (redirect_recorder.accepted.load(std::memory_order_acquire) != 0 ||
             redirect_recorder.requests.load(std::memory_order_acquire) != 0 ||
             redirect_recorder.response_send_all_calls.load(std::memory_order_acquire) != 0) {
             error = std::string(profile.issue) +
-                    " redirect unexpectedly reached upstream: " + profile.targets[i];
+                    " redirect unexpectedly reached upstream: " + profile.targets[i.index()];
             return false;
         }
     }
@@ -11801,10 +11839,10 @@ static bool run_pinned_clean_proxy_uri_oracle(u16 frontend_port,
     const std::vector<char> success(
         kSuccessResponseNormalized,
         kSuccessResponseNormalized + sizeof(kSuccessResponseNormalized) - 1u);
-    for (size_t i = 0; i < 3; i++) {
-        if (!send_vector(nginx.child, i, success) ||
+    for (::safecpp::range_int<0, 4> i; i < 3; ++i) {
+        if (!send_vector(nginx.child, i.to_u64(), success) ||
             !wait_exact_count(
-                forward_recorder, nginx.child, rut::test::checked_test_sum<size_t>(i, 1u)))
+                forward_recorder, nginx.child, rut::test::checked_test_sum<size_t>(i.to_u64(), 1u)))
             return false;
     }
     if (!observe_exact_count(forward_recorder, nginx.child, 3, "live no-fourth-forward window"))
@@ -11852,13 +11890,14 @@ static bool run_pinned_clean_proxy_uri_oracle(u16 frontend_port,
     }
 
     bool logs_readable = true;
-    for (size_t i = 0; i < 5; i++) {
-        const std::string marker = std::string("\"GET ") + profile.targets[i] + " HTTP/1.1\" " +
-                                   (i < 3 ? "200 2" : "301 169") + " host=\"client.example\"";
+    for (const auto i : ::safecpp::checked_index_range<5>::constant<5>()) {
+        const std::string marker = std::string("\"GET ") + profile.targets[i.index()] +
+                                   " HTTP/1.1\" " + (i.to_u64() < 3 ? "200 2" : "301 169") +
+                                   " host=\"client.example\"";
         logs_readable = logs_readable && log_count_line_with(temp.nginx_log,
                                                              marker.c_str(),
                                                              access_prefix.c_str(),
-                                                             observation.access_records[i]);
+                                                             observation.access_records[i.index()]);
     }
     u32 forward_access = 0;
     u32 redirect_access = 0;
@@ -11958,13 +11997,13 @@ static bool validate_wildcard_service_no_uri_observation(
         return false;
     }
     static constexpr size_t kExecutionOrder[] = {3u, 4u, 0u, 1u, 2u};
-    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
-        if (!observation.eof_proven[i] || observation.access_records[i] != 1u ||
-            observation.access_order[i] != profile.targets[kExecutionOrder[i]]) {
+    for (::safecpp::range_int<0, 6> i; i < 5u; ++i) {
+        if (!observation.eof_proven[i.index()] || observation.access_records[i.index()] != 1u ||
+            observation.access_order[i.index()] != profile.targets[kExecutionOrder[i.index()]]) {
             error = "#357 observation lost exact EOF or ordered scoped access evidence";
             return false;
         }
-        std::vector<char> normalized = observation.wires[i];
+        std::vector<char> normalized = observation.wires[i.index()];
         const std::vector<char> expected =
             i < 3u ? std::vector<char>(
                          kSuccessResponseNormalized,
@@ -12005,26 +12044,27 @@ static bool validate_wildcard_service_no_uri_pair(
                          observations[0].backend_port,
                          observations[1].frontend_port,
                          observations[1].backend_port};
-    for (size_t i = 0u; i < std::size(ports); i++) {
-        for (size_t j = fixture_position(i); j < std::size(ports); j++) {
-            if (ports[i] == ports[j]) {
+    for (::safecpp::range_int<0, __int128_t{std::size(ports)} + 1> i; i < std::size(ports); ++i) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < std::size(ports);
+             ++j) {
+            if (ports[i.index()] == ports[j.index()]) {
                 error = "#357 pair shared one of four frontend/backend ports";
                 return false;
             }
         }
     }
     const std::string* resources[2][6];
-    for (size_t side = 0u; side < 2u; side++) {
-        resources[side][0] = &observations[side].temp_path;
-        resources[side][1] = &observations[side].config_path;
-        resources[side][2] = &observations[side].log_path;
-        resources[side][3] = &observations[side].access_path;
-        resources[side][4] = &observations[side].process_identity;
-        resources[side][5] = &observations[side].access_scope;
-        for (size_t i = 0u; i < 6u; i++)
-            for (size_t j = fixture_position(i); j < 6u; j++) {
-                if (i == 2u && j == 3u) continue;
-                if (*resources[side][i] == *resources[side][j]) {
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        resources[side.index()][0] = &observations[side.index()].temp_path;
+        resources[side.index()][1] = &observations[side.index()].config_path;
+        resources[side.index()][2] = &observations[side.index()].log_path;
+        resources[side.index()][3] = &observations[side.index()].access_path;
+        resources[side.index()][4] = &observations[side.index()].process_identity;
+        resources[side.index()][5] = &observations[side.index()].access_scope;
+        for (::safecpp::range_int<0, 7> i; i < 6u; ++i)
+            for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 6u; ++j) {
+                if (i.to_u64() == 2u && j == 3u) continue;
+                if (*resources[side.index()][i.index()] == *resources[side.index()][j.index()]) {
                     error = "#357 pinned side aliased unrelated resource identities";
                     return false;
                 }
@@ -12065,7 +12105,7 @@ static bool run_wildcard_service_no_uri_self_checks(std::string& error) {
                                                                 observation.access_scope,
                                                                 profile,
                                                                 side == 0u);
-        for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
+        for (::safecpp::range_int<0, 6> i; i < 5u; ++i) {
             std::vector<char> wire =
                 i < 3u ? std::vector<char>(
                              kSuccessResponseNormalized,
@@ -12077,8 +12117,8 @@ static bool run_wildcard_service_no_uri_self_checks(std::string& error) {
             static constexpr char kDate[] = "Tue, 01 Jan 2030 00:00:00 GMT";
             if (date != wire.end()) std::copy_n(kDate, 29u, date);
             observation.wires.push_back(std::move(wire));
-            observation.eof_proven[i] = true;
-            observation.access_records[i] = 1u;
+            observation.eof_proven[i.index()] = true;
+            observation.access_records[i.index()] = 1u;
         }
         for (const char* target : profile.forward_targets) {
             const std::string request = std::string("GET ") + target + " HTTP/1.1\r\nHost: " +
@@ -12201,9 +12241,10 @@ static bool run_pinned_wildcard_service_no_uri_oracle(
             return false;
         }
     }
-    for (size_t i = 0u; i < std::size(ports); i++) {
-        for (size_t j = fixture_position(i); j < std::size(ports); j++) {
-            if (ports[i] == ports[j]) {
+    for (::safecpp::range_int<0, __int128_t{std::size(ports)} + 1> i; i < std::size(ports); ++i) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < std::size(ports);
+             ++j) {
+            if (ports[i.index()] == ports[j.index()]) {
                 error = "#357 port allocation produced a shared frontend/backend port";
                 return false;
             }
@@ -12287,13 +12328,15 @@ static void dump_bounded_exact_local_path_oracle_observation(
               << observation.forward_requests << "\n";
     static constexpr const char* kLabels[] = {
         "GET /healthz", "GET /healthz?x=1", "GET /healthz/", "GET /health", "GET /"};
-    for (size_t i = 0; i < observation.wires.size(); i++) {
-        const char* label = i < sizeof(kLabels) / sizeof(kLabels[0]) ? kLabels[i] : "extra vector";
-        dump_wire(label, observation.wires[i]);
+    for (::safecpp::range_int<0> i; i < observation.wires.size(); ++i) {
+        const char* label =
+            i < sizeof(kLabels) / sizeof(kLabels[0]) ? kLabels[i.index()] : "extra vector";
+        dump_wire(label, observation.wires[i.index()]);
     }
-    for (size_t i = 0; i < observation.forward_history.size(); i++) {
-        const std::string label = "healthz oracle upstream " + std::to_string(fixture_position(i));
-        dump_wire(label.c_str(), observation.forward_history[i]);
+    for (::safecpp::range_int<0> i; i < observation.forward_history.size(); ++i) {
+        const std::string label =
+            "healthz oracle upstream " + std::to_string(fixture_position(i.to_u64()));
+        dump_wire(label.c_str(), observation.forward_history[i.index()]);
     }
 }
 
@@ -12514,14 +12557,16 @@ static bool capture_pinned_bounded_exact_local_path_order(
         !wait_recorder_live(local_recorder, nginx.child, "local"))
         return false;
 
-    for (size_t i = 0; i < 2; i++) {
+    for (::safecpp::range_int<0, 3> i; i < 2; ++i) {
         const char* expected_local = no_content_return204 ? kExactLocalReturn204ResponseNormalized
                                                           : kExactLocalCloseResponseNormalized;
-        if (!kLocal[i] || !send_vector(nginx.child, i, expected_local)) return false;
+        if (!kLocal[i.index()] || !send_vector(nginx.child, i.to_u64(), expected_local))
+            return false;
         if (local_recorder.accepted.load(std::memory_order_acquire) != 0 ||
             local_recorder.requests.load(std::memory_order_acquire) != 0 ||
             local_recorder.response_send_all_calls.load(std::memory_order_acquire) != 0) {
-            error = issue + " exact local vector unexpectedly reached upstream: " + kTargets[i];
+            error =
+                issue + " exact local vector unexpectedly reached upstream: " + kTargets[i.index()];
             return false;
         }
     }
@@ -12550,10 +12595,12 @@ static bool capture_pinned_bounded_exact_local_path_order(
         if (error.empty()) error = "failed to start " + issue + " forward recorder";
         return false;
     }
-    for (size_t i = 2; i < 5; i++) {
-        if (kLocal[i] || !send_vector(nginx.child, i, kSuccessResponseNormalized) ||
-            !wait_exact_count(
-                forward_recorder, nginx.child, rut::test::checked_test_difference<size_t>(i, 1u)))
+    for (::safecpp::range_int<2, 6> i; i < 5; ++i) {
+        if (kLocal[i.index()] ||
+            !send_vector(nginx.child, i.to_u64(), kSuccessResponseNormalized) ||
+            !wait_exact_count(forward_recorder,
+                              nginx.child,
+                              rut::test::checked_test_difference<size_t>(i.to_u64(), 1u)))
             return false;
     }
     if (!observe_exact_count(forward_recorder, nginx.child, 3, "live no-fourth-forward window"))
@@ -12587,8 +12634,8 @@ static bool capture_pinned_bounded_exact_local_path_order(
 
     std::vector<std::vector<char>> expected_history;
     expected_history.reserve(3);
-    for (size_t i = 2; i < 5; i++) {
-        const std::string request = std::string("GET ") + kTargets[i] + " HTTP/1.1\r\n" +
+    for (::safecpp::range_int<2, 6> i; i < 5; ++i) {
+        const std::string request = std::string("GET ") + kTargets[i.index()] + " HTTP/1.1\r\n" +
                                     "Host: 127.0.0.1:" + std::to_string(backend_port) + "\r\n\r\n";
         expected_history.emplace_back(request.begin(), request.end());
     }
@@ -12615,13 +12662,14 @@ static bool capture_pinned_bounded_exact_local_path_order(
     }
 
     bool logs_readable = true;
-    for (size_t i = 0; i < 5; i++) {
-        const std::string marker = std::string("\"GET ") + kTargets[i] + " HTTP/1.1\" 200 " +
-                                   (i < 2 ? "16" : "2") + " host=\"healthz.example\"";
+    for (const auto i : ::safecpp::checked_index_range<5>::constant<5>()) {
+        const std::string marker = std::string("\"GET ") + kTargets[i.index()] +
+                                   " HTTP/1.1\" 200 " + (i.to_u64() < 2 ? "16" : "2") +
+                                   " host=\"healthz.example\"";
         logs_readable = logs_readable && log_count_line_with(temp.nginx_log,
                                                              marker.c_str(),
                                                              access_prefix.c_str(),
-                                                             observation.access_records[i]);
+                                                             observation.access_records[i.index()]);
     }
     u32 local_access = 0;
     u32 forward_access = 0;
@@ -12681,12 +12729,12 @@ static bool run_pinned_bounded_exact_local_path_oracle(
         error = "#318 oracle did not complete the exact five-vector matrix for both orders";
         return false;
     }
-    for (size_t i = 0; i < 5; i++) {
-        std::vector<char> exact_wire = exact_first.wires[i];
-        std::vector<char> root_wire = root_first.wires[i];
+    for (::safecpp::range_int<0, 6> i; i < 5; ++i) {
+        std::vector<char> exact_wire = exact_first.wires[i.index()];
+        std::vector<char> root_wire = root_first.wires[i.index()];
         if (!normalize_date(exact_wire) || !normalize_date(root_wire) || exact_wire != root_wire) {
             error = "#318 location declaration order changed normalized vector " +
-                    std::to_string(fixture_position(i));
+                    std::to_string(fixture_position(i.to_u64()));
             return false;
         }
     }
@@ -12894,8 +12942,8 @@ static bool parse_bounded_no_content_path_access_log(const std::string& contents
     std::vector<std::string> records;
     if (!split_exact_complete_log(contents, 5u, "#328 bounded access log", records, error))
         return false;
-    for (size_t i = 0; i < records.size(); i++) {
-        const std::string& record = records[i];
+    for (::safecpp::range_int<0> i; i < records.size(); ++i) {
+        const std::string& record = records[i.index()];
         size_t cursor = 0;
         const auto take = [&](const std::string& literal) {
             if (record.compare(cursor, literal.size(), literal) != 0) return false;
@@ -12911,7 +12959,7 @@ static bool parse_bounded_no_content_path_access_log(const std::string& contents
             cursor = end;
             return true;
         };
-        const std::string raw = std::string("GET ") + kTargets[i] + " HTTP/1.1";
+        const std::string raw = std::string("GET ") + kTargets[i.index()] + " HTTP/1.1";
         if (!take(prefix + " raw=\"" + raw + "\" status=")) {
             error = "#328 bounded access log raw target/order schema mismatch";
             return false;
@@ -12974,12 +13022,14 @@ static bool run_bounded_no_content_path_access_log_self_checks(std::string& erro
     const std::string prefix = "rut-nginx-328-healthz-return204-exact-before-root-123-scoped";
     const char* targets[] = {"/healthz", "/healthz?x=1", "/healthz/", "/health", "/"};
     std::string valid;
-    for (size_t i = 0; i < 5u; i++) {
+    for (const auto i : ::safecpp::checked_index_range<5>::constant<5>()) {
         valid +=
-            prefix + " raw=\"GET " + targets[i] + " HTTP/1.1\" status=" + (i < 2u ? "204" : "200") +
-            " bytes=" + (i < 2u ? "105" : "118") +
+            prefix + " raw=\"GET " + targets[i.index()] +
+            " HTTP/1.1\" status=" + (i.to_u64() < 2u ? "204" : "200") +
+            " bytes=" + (i.to_u64() < 2u ? "105" : "118") +
             " host=\"healthz-return204.example\" upstream_addr=\"" +
-            (i < 2u ? "-\" upstream_status=-" : "127.0.0.1:54321\" upstream_status=200") + "\n";
+            (i.to_u64() < 2u ? "-\" upstream_status=-" : "127.0.0.1:54321\" upstream_status=200") +
+            "\n";
     }
     const auto rejects = [&](const std::string& value) {
         std::string detail;
@@ -13086,8 +13136,8 @@ static bool validate_bounded_no_content_path_observation(
     const std::vector<char> expected_fallback(
         kSuccessResponseNormalized,
         kSuccessResponseNormalized + sizeof(kSuccessResponseNormalized) - 1u);
-    for (size_t i = 0; i < observation.wires.size(); i++) {
-        std::vector<char> normalized = observation.wires[i];
+    for (::safecpp::range_int<0> i; i < observation.wires.size(); ++i) {
+        std::vector<char> normalized = observation.wires[i.index()];
         if (!normalize_date(normalized) ||
             normalized != (i < 2u ? expected_local : expected_fallback)) {
             error = "#328 observation response wire was not the exact 204/fallback baseline";
@@ -13212,19 +13262,19 @@ static bool run_pinned_bounded_no_content_path_oracle(
         }
     } reservations;
     u16 ports[4]{};
-    for (size_t i = 0u; i < 4u; i++) {
-        if (!reservations.reserve(i, ports[i])) {
+    for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
+        if (!reservations.reserve(i.to_u64(), ports[i.index()])) {
             error = "#328 could not bind-reserve four frontend/backend ports";
             return false;
         }
     }
-    for (size_t i = 0u; i < 4u; i++) {
-        if (reservations.fds[i] < 0 || ports[i] == 0u) {
+    for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
+        if (reservations.fds[i.index()] < 0 || ports[i.index()] == 0u) {
             error = "#328 did not hold four nonzero frontend/backend ports";
             return false;
         }
-        for (size_t j = fixture_position(i); j < 4u; j++) {
-            if (ports[i] == ports[j]) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 4u; ++j) {
+            if (ports[i.index()] == ports[j.index()]) {
                 error = "#328 did not hold four distinct frontend/backend ports";
                 return false;
             }
@@ -13293,9 +13343,9 @@ static bool run_pinned_bounded_no_content_path_oracle(
             ports[3],
             error))
         return false;
-    for (size_t i = 0; i < 5u; i++) {
-        exact_first.access_records[i] = 1;
-        root_first.access_records[i] = 1;
+    for (const auto i : ::safecpp::checked_index_range<5>::constant<5>()) {
+        exact_first.access_records[i.index()] = 1;
+        root_first.access_records[i.index()] = 1;
     }
 
     for (const BoundedExactLocalPathOracleObservation* observation : {&exact_first, &root_first}) {
@@ -13313,8 +13363,9 @@ static bool run_pinned_bounded_no_content_path_oracle(
             const size_t digits = rut::test::checked_test_sum<size_t>(begin, marker.size());
             const size_t end = text.find("\r\n", digits);
             if (end == std::string::npos || end == digits) return std::vector<std::vector<char>>{};
-            for (size_t i = digits; i < end; i++)
-                if (text[i] < '0' || text[i] > '9') return std::vector<std::vector<char>>{};
+            for (auto i = ::rut::checked_loop_start(digits); i < end; ++i)
+                if (text[i.index()] < '0' || text[i.index()] > '9')
+                    return std::vector<std::vector<char>>{};
             text.replace(
                 digits, rut::test::checked_test_difference<size_t>(end, digits), "BACKEND");
             request.assign(text.begin(), text.end());
@@ -13330,9 +13381,9 @@ static bool run_pinned_bounded_no_content_path_oracle(
             return false;
         }
     }
-    for (size_t i = 0; i < 5u; i++) {
-        std::vector<char> left = exact_first.wires[i];
-        std::vector<char> right = root_first.wires[i];
+    for (::safecpp::range_int<0, 6> i; i < 5u; ++i) {
+        std::vector<char> left = exact_first.wires[i.index()];
+        std::vector<char> right = root_first.wires[i.index()];
         if (!normalize_date(left) || !normalize_date(right) || left != right) {
             error = "#328 declaration order changed a Date-normalized response vector";
             return false;
@@ -13351,8 +13402,8 @@ static bool split_exact_complete_log(const std::string& contents,
         error = std::string(label) + " was empty or ended with an incomplete record";
         return false;
     }
-    for (size_t start = 0; start < contents.size();) {
-        const size_t end = contents.find('\n', start);
+    for (rut::range_int<0, rut::kI64ExclusiveEnd> start; start < contents.size();) {
+        const size_t end = contents.find('\n', start.index());
         if (end == std::string::npos) {
             error = std::string(label) + " ended with an incomplete record";
             return false;
@@ -13361,13 +13412,14 @@ static bool split_exact_complete_log(const std::string& contents,
             error = std::string(label) + " contained a blank record";
             return false;
         }
-        records.emplace_back(
-            contents.substr(start, rut::test::checked_test_difference<size_t>(end, start)));
+        records.emplace_back(contents.substr(
+            start.index(), rut::test::checked_test_difference<size_t>(end, start.index())));
         if (records.size() > expected_records) {
             error = std::string(label) + " contained an extra record";
             return false;
         }
-        start = rut::test::checked_test_sum<size_t>(end, 1u);
+        if (!start.try_set(rut::test::checked_test_sum<size_t>(end, 1u)))
+            RUT_TRAP("fixture position exceeds range");
     }
     if (records.size() != expected_records) {
         error = std::string(label) + " did not contain exactly " +
@@ -13406,10 +13458,10 @@ static bool exact_log_timestamp(const std::string& field) {
     if (field.size() != 24u || field[4] != '-' || field[7] != '-' || field[10] != 'T' ||
         field[13] != ':' || field[16] != ':' || field[19] != '.' || field[23] != 'Z')
         return false;
-    for (size_t i = 0; i < field.size(); i++) {
+    for (::safecpp::range_int<0> i; i < field.size(); ++i) {
         if (i == 4u || i == 7u || i == 10u || i == 13u || i == 16u || i == 19u || i == 23u)
             continue;
-        if (field[i] < '0' || field[i] > '9') return false;
+        if (field[i.index()] < '0' || field[i.index()] > '9') return false;
     }
     return true;
 }
@@ -13419,12 +13471,13 @@ static bool split_space_fields(const std::string& record, std::vector<std::strin
     if (record.empty() || record.front() == ' ' || record.back() == ' ' ||
         record.find("  ") != std::string::npos)
         return false;
-    for (size_t start = 0; start < record.size();) {
-        size_t end = record.find(' ', start);
+    for (rut::range_int<0, rut::kI64ExclusiveEnd> start; start < record.size();) {
+        size_t end = record.find(' ', start.index());
         if (end == std::string::npos) end = record.size();
-        fields.emplace_back(
-            record.substr(start, rut::test::checked_test_difference<size_t>(end, start)));
-        start = rut::test::checked_test_sum<size_t>(end, 1u);
+        fields.emplace_back(record.substr(
+            start.index(), rut::test::checked_test_difference<size_t>(end, start.index())));
+        if (!start.try_set(rut::test::checked_test_sum<size_t>(end, 1u)))
+            RUT_TRAP("fixture position exceeds range");
     }
     return true;
 }
@@ -13653,9 +13706,10 @@ static void dump_exact_local_return204_oracle_observation(
               << observation.fallback_requests << "/" << observation.fallback_sends << "\n";
     dump_wire("#324 GET /static return 204 oracle", observation.local_wire);
     dump_wire("#324 GET /fallback?q=1 client response", observation.fallback_wire);
-    for (size_t i = 0; i < observation.fallback_history.size(); i++) {
-        const std::string label = "#324 fallback upstream " + std::to_string(fixture_position(i));
-        dump_wire(label.c_str(), observation.fallback_history[i]);
+    for (::safecpp::range_int<0> i; i < observation.fallback_history.size(); ++i) {
+        const std::string label =
+            "#324 fallback upstream " + std::to_string(fixture_position(i.to_u64()));
+        dump_wire(label.c_str(), observation.fallback_history[i.index()]);
     }
 }
 
@@ -14004,7 +14058,7 @@ static bool run_pinned_exact_local_return204_oracle(
     std::string& error) {
     u16 ports[4]{};
     bool ports_unique = false;
-    for (int attempt = 0; attempt < 8 && !ports_unique; attempt++) {
+    for (::safecpp::range_int<0, 9> attempt; attempt < 8 && !ports_unique; ++attempt) {
         ports_unique = true;
         for (u16& port : ports) {
             if (!allocate_port(port)) {
@@ -14012,9 +14066,9 @@ static bool run_pinned_exact_local_return204_oracle(
                 break;
             }
         }
-        for (size_t i = 0; ports_unique && i < 4; i++) {
-            for (size_t j = fixture_position(i); j < 4; j++) {
-                if (ports[i] == ports[j]) {
+        for (::safecpp::range_int<0> i; ports_unique && i < 4; ++i) {
+            for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 4; ++j) {
+                if (ports[i.index()] == ports[j.index()]) {
                     ports_unique = false;
                     break;
                 }
@@ -14270,7 +14324,7 @@ static bool run_pinned_exact_local_return204_query_oracle(
     std::string& error) {
     u16 ports[4]{};
     bool ports_unique = false;
-    for (int attempt = 0; attempt < 8 && !ports_unique; attempt++) {
+    for (::safecpp::range_int<0, 9> attempt; attempt < 8 && !ports_unique; ++attempt) {
         ports_unique = true;
         for (u16& port : ports) {
             if (!allocate_port(port)) {
@@ -14278,9 +14332,9 @@ static bool run_pinned_exact_local_return204_query_oracle(
                 break;
             }
         }
-        for (size_t i = 0; ports_unique && i < 4; i++) {
-            for (size_t j = fixture_position(i); j < 4; j++) {
-                if (ports[i] == ports[j]) {
+        for (::safecpp::range_int<0> i; ports_unique && i < 4; ++i) {
+            for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 4; ++j) {
+                if (ports[i.index()] == ports[j.index()]) {
                     ports_unique = false;
                     break;
                 }
@@ -14375,8 +14429,8 @@ static bool run_pinned_exact_local_return204_query_oracle(
             rut::test::checked_test_sum<size_t>(begin, sizeof(kHostPrefix)), 1u);
         const size_t end = result.find("\r\n", digits);
         if (end == std::string::npos || end == digits) return std::string{};
-        for (size_t i = digits; i < end; i++)
-            if (result[i] < '0' || result[i] > '9') return std::string{};
+        for (auto i = ::rut::checked_loop_start(digits); i < end; ++i)
+            if (result[i.index()] < '0' || result[i.index()] > '9') return std::string{};
         result.replace(digits, rut::test::checked_test_difference<size_t>(end, digits), "BACKEND");
         return result;
     };
@@ -14817,12 +14871,12 @@ static bool run_converter_exact_local_return204_differential(const std::string& 
                                                              std::string& error) {
     u16 ports[8]{};
     bool ports_unique = false;
-    for (int attempt = 0; attempt < 8 && !ports_unique; attempt++) {
+    for (::safecpp::range_int<0, 9> attempt; attempt < 8 && !ports_unique; ++attempt) {
         ports_unique = true;
         for (u16& port : ports) ports_unique = allocate_port(port) && ports_unique;
-        for (size_t i = 0; i < 8 && ports_unique; i++) {
-            for (size_t j = fixture_position(i); j < 8; j++) {
-                if (ports[i] == ports[j]) ports_unique = false;
+        for (::safecpp::range_int<0, 9> i; i < 8 && ports_unique; ++i) {
+            for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 8; ++j) {
+                if (ports[i.index()] == ports[j.index()]) ports_unique = false;
             }
         }
     }
@@ -14840,12 +14894,14 @@ static bool run_converter_exact_local_return204_differential(const std::string& 
             return false;
         }
     }
-    for (size_t i = 0; i < 4; i++) {
-        for (size_t j = fixture_position(i); j < 4; j++) {
-            if (strcmp(temps[i].path, temps[j].path) == 0 || temps[i].source == temps[j].source ||
-                temps[i].nginx_config == temps[j].nginx_config ||
-                temps[i].nginx_log == temps[j].nginx_log || temps[i].rut_log == temps[j].rut_log ||
-                temps[i].rut_access_log == temps[j].rut_access_log) {
+    for (const auto i : ::safecpp::checked_index_range<4>::constant<4>()) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 4; ++j) {
+            if (strcmp(temps[i.index()].path, temps[j.index()].path) == 0 ||
+                temps[i.index()].source == temps[j.index()].source ||
+                temps[i.index()].nginx_config == temps[j.index()].nginx_config ||
+                temps[i.index()].nginx_log == temps[j.index()].nginx_log ||
+                temps[i.index()].rut_log == temps[j.index()].rut_log ||
+                temps[i.index()].rut_access_log == temps[j.index()].rut_access_log) {
                 error = std::string("#") + (query_target ? "325" : "324") +
                         " four sides shared a temp/config/source/log/access identity";
                 return false;
@@ -14858,24 +14914,28 @@ static bool run_converter_exact_local_return204_differential(const std::string& 
     const std::string containers[2] = {container_prefix + "-nginx-exact-first",
                                        container_prefix + "-nginx-root-first"};
     const auto dump_all = [&]() {
-        for (size_t i = 0; i < 4; i++) {
-            dump_exact_local_return204_oracle_observation(observations[i]);
-            if (i < 2u) {
-                dump_log(temps[i].nginx_config,
-                         i == 0 ? "#324 exact-first nginx config" : "#324 root-first nginx config");
-                dump_log(temps[i].nginx_log,
-                         i == 0 ? "#324 exact-first nginx log" : "#324 root-first nginx log");
+        for (const auto i : ::safecpp::checked_index_range<4>::constant<4>()) {
+            dump_exact_local_return204_oracle_observation(observations[i.index()]);
+            if (i.to_u64() < 2u) {
+                dump_log(temps[i.index()].nginx_config,
+                         i.to_u64() == 0 ? "#324 exact-first nginx config"
+                                         : "#324 root-first nginx config");
+                dump_log(
+                    temps[i.index()].nginx_log,
+                    i.to_u64() == 0 ? "#324 exact-first nginx log" : "#324 root-first nginx log");
             } else {
-                dump_wire(i == 2 ? "#324 exact-first generated ordinary RUT source"
-                                 : "#324 root-first generated ordinary RUT source",
-                          std::vector<char>(
-                              generated_sources[rut::test::checked_test_difference<size_t>(i, 2u)]
-                                  .begin(),
-                              generated_sources[rut::test::checked_test_difference<size_t>(i, 2u)]
-                                  .end()));
-                dump_log(temps[i].source, "#324 destroyed generated source remnant");
-                dump_log(temps[i].rut_log, "#324 generated RUT runtime log");
-                dump_log(temps[i].rut_access_log, "#324 generated RUT access log");
+                dump_wire(
+                    i.to_u64() == 2 ? "#324 exact-first generated ordinary RUT source"
+                                    : "#324 root-first generated ordinary RUT source",
+                    std::vector<char>(generated_sources[rut::test::checked_test_difference<size_t>(
+                                                            i.to_u64(), 2u)]
+                                          .begin(),
+                                      generated_sources[rut::test::checked_test_difference<size_t>(
+                                                            i.to_u64(), 2u)]
+                                          .end()));
+                dump_log(temps[i.index()].source, "#324 destroyed generated source remnant");
+                dump_log(temps[i.index()].rut_log, "#324 generated RUT runtime log");
+                dump_log(temps[i.index()].rut_access_log, "#324 generated RUT access log");
             }
         }
     };
@@ -14918,20 +14978,24 @@ static bool run_converter_exact_local_return204_differential(const std::string& 
         return false;
     }
 
-    for (size_t i = 0; i < 4; i++) {
-        if (observations[i].temp_path.empty() || observations[i].config_path.empty() ||
-            observations[i].log_path.empty() || observations[i].container_name.empty()) {
+    for (const auto i : ::safecpp::checked_index_range<4>::constant<4>()) {
+        if (observations[i.index()].temp_path.empty() ||
+            observations[i.index()].config_path.empty() ||
+            observations[i.index()].log_path.empty() ||
+            observations[i.index()].container_name.empty()) {
             error = "#324 one semantic side did not publish its complete resource identity";
             dump_all();
             return false;
         }
-        for (size_t j = fixture_position(i); j < 4; j++) {
-            if (observations[i].temp_path == observations[j].temp_path ||
-                observations[i].config_path == observations[j].config_path ||
-                observations[i].log_path == observations[j].log_path ||
-                observations[i].container_name == observations[j].container_name ||
-                observations[i].local_wire.data() == observations[j].local_wire.data() ||
-                observations[i].fallback_wire.data() == observations[j].fallback_wire.data()) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 4; ++j) {
+            if (observations[i.index()].temp_path == observations[j.index()].temp_path ||
+                observations[i.index()].config_path == observations[j.index()].config_path ||
+                observations[i.index()].log_path == observations[j.index()].log_path ||
+                observations[i.index()].container_name == observations[j.index()].container_name ||
+                observations[i.index()].local_wire.data() ==
+                    observations[j.index()].local_wire.data() ||
+                observations[i.index()].fallback_wire.data() ==
+                    observations[j.index()].fallback_wire.data()) {
                 error = "#324 four semantic sides did not retain independent process/resources";
                 dump_all();
                 return false;
@@ -14973,14 +15037,19 @@ static bool run_converter_exact_local_return204_differential(const std::string& 
     const std::vector<char> expected_fallback(
         kSuccessResponseNormalized,
         kSuccessResponseNormalized + sizeof(kSuccessResponseNormalized) - 1u);
-    for (size_t i = 0; i < 4; i++) {
-        if (!normalized(observations[i].local_wire, local[i]) ||
-            !normalized(observations[i].fallback_wire, fallback[i]) || local[i] != expected_local ||
-            fallback[i] != expected_fallback || observations[i].local_accepts != 0 ||
-            observations[i].local_requests != 0 || observations[i].local_sends != 0 ||
-            observations[i].fallback_accepts != 1 || observations[i].fallback_requests != 1 ||
-            observations[i].fallback_sends != 1 || observations[i].fallback_history.size() != 1u ||
-            observations[i].local_access != 1 || observations[i].fallback_access != 1) {
+    for (const auto i : ::safecpp::checked_index_range<4>::constant<4>()) {
+        if (!normalized(observations[i.index()].local_wire, local[i.index()]) ||
+            !normalized(observations[i.index()].fallback_wire, fallback[i.index()]) ||
+            local[i.index()] != expected_local || fallback[i.index()] != expected_fallback ||
+            observations[i.index()].local_accepts != 0 ||
+            observations[i.index()].local_requests != 0 ||
+            observations[i.index()].local_sends != 0 ||
+            observations[i.index()].fallback_accepts != 1 ||
+            observations[i.index()].fallback_requests != 1 ||
+            observations[i.index()].fallback_sends != 1 ||
+            observations[i.index()].fallback_history.size() != 1u ||
+            observations[i.index()].local_access != 1 ||
+            observations[i.index()].fallback_access != 1) {
             error = "#324 one side lacked exact wire/upstream/access evidence";
             dump_all();
             return false;
@@ -15013,8 +15082,8 @@ static bool run_converter_exact_local_return204_differential(const std::string& 
         dump_all();
         return false;
     }
-    for (size_t i = 1; i < 4; i++) {
-        if (canonical_backend(observations[i].fallback_history[0]) != expected_history) {
+    for (::safecpp::range_int<1, 5> i; i < 4; ++i) {
+        if (canonical_backend(observations[i.index()].fallback_history[0]) != expected_history) {
             error = "#324 four byte-verified upstream histories differed after port-only binding";
             dump_all();
             return false;
@@ -15038,11 +15107,14 @@ static std::string make_bounded_no_content_path_fragment(u16 frontend_port,
 static size_t count_text(const std::string& text, const std::string& needle) {
     if (needle.empty()) return 0u;
     size_t count = 0u;
-    for (size_t offset = 0u;;) {
-        offset = text.find(needle, offset);
-        if (offset == std::string::npos) return count;
+    rut::range_int<0, rut::kI64ExclusiveEnd> offset;
+    for (;;) {
+        const size_t found = text.find(needle, offset.index());
+        if (found == std::string::npos) return count;
+        if (!offset.try_set(found)) RUT_TRAP("fixture match position exceeds range");
         rut::test::add_test_count(count);
-        rut::test::add_test_count(offset, needle.size());
+        const size_t next = rut::test::checked_test_sum<size_t>(offset.index(), needle.size());
+        if (!offset.try_set(next)) RUT_TRAP("fixture match position exceeds range");
     }
 }
 
@@ -15098,25 +15170,25 @@ static bool parse_bounded_no_content_rut_access_log(const std::string& contents,
     if (!split_exact_complete_log(
             contents, 5u, "converter-generated #328 access log", records, error))
         return false;
-    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
+    for (::safecpp::range_int<0, 6> i; i < 5u; ++i) {
         std::vector<std::string> fields;
         const size_t expected_fields = i < 2u ? 9u : 11u;
         const size_t expected_status = i < 2u ? 204u : 200u;
         const size_t expected_response = i < 2u ? 105u : 118u;
-        if (!split_space_fields(records[i], fields) || fields.size() != expected_fields ||
-            !exact_log_timestamp(fields[0]) || fields[1] != "GET" || fields[2] != kTargets[i] ||
-            fields[3] != std::to_string(expected_status) ||
+        if (!split_space_fields(records[i.index()], fields) || fields.size() != expected_fields ||
+            !exact_log_timestamp(fields[0]) || fields[1] != "GET" ||
+            fields[2] != kTargets[i.index()] || fields[3] != std::to_string(expected_status) ||
             !decimal_field_equals(fields[3], expected_status) || !exact_log_duration(fields[4]) ||
-            fields[5] != std::to_string(request_sizes[i]) ||
-            !decimal_field_equals(fields[5], request_sizes[i]) ||
+            fields[5] != std::to_string(request_sizes[i.index()]) ||
+            !decimal_field_equals(fields[5], request_sizes[i.index()]) ||
             fields[6] != std::to_string(expected_response) ||
             !decimal_field_equals(fields[6], expected_response) || fields[7] != "127.0.0.1" ||
             (i < 2u && fields[8] != "s=0") ||
             (i >= 2u && (fields[8] != "nginx_upstream" || !exact_log_duration(fields[9]) ||
                          fields[10] != "s=0"))) {
             error = "converter-generated #328 access record " +
-                    std::to_string(fixture_position(i)) +
-                    " lost target/order/status/size/outcome: " + records[i];
+                    std::to_string(fixture_position(i.to_u64())) +
+                    " lost target/order/status/size/outcome: " + records[i.index()];
             return false;
         }
     }
@@ -15138,9 +15210,9 @@ static bool run_bounded_no_content_differential_parser_self_checks(std::string& 
     static constexpr const char* kTargets[] = {
         "/healthz", "/healthz?x=1", "/healthz/", "/health", "/"};
     std::string access;
-    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
-        access += "2026-08-26T21:13:05.248Z GET " + std::string(kTargets[i]) + " " +
-                  (i < 2u ? "204" : "200") + " 361us " + std::to_string(kSizes[i]) + " " +
+    for (::safecpp::range_int<0, 6> i; i < 5u; ++i) {
+        access += "2026-08-26T21:13:05.248Z GET " + std::string(kTargets[i.index()]) + " " +
+                  (i < 2u ? "204" : "200") + " 361us " + std::to_string(kSizes[i.index()]) + " " +
                   (i < 2u ? "105" : "118") + " 127.0.0.1" +
                   (i < 2u ? " s=0\n" : " nginx_upstream 243us s=0\n");
     }
@@ -15318,19 +15390,22 @@ static bool capture_generated_bounded_no_content_path_order(
     observation.wires.resize(5u);
     std::string requests[5];
     size_t request_sizes[5]{};
-    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
-        requests[i] = std::string("GET ") + kTargets[i] +
-                      " HTTP/1.1\r\nHost: healthz-return204.example\r\nConnection: close\r\n\r\n";
-        request_sizes[i] = requests[i].size();
-        const size_t header = requests[i].find("\r\n\r\n");
-        if (requests[i].rfind(std::string("GET ") + kTargets[i] + " HTTP/1.1\r\n", 0u) != 0u ||
-            requests[i].find('#') != std::string::npos ||
-            requests[i].find("\r\nContent-Length:") != std::string::npos ||
-            requests[i].find("\r\nTransfer-Encoding:") != std::string::npos ||
-            requests[i].find("\r\nTE:") != std::string::npos ||
-            requests[i].find("\r\nExpect:") != std::string::npos ||
-            requests[i].find("\r\nUpgrade:") != std::string::npos || header == std::string::npos ||
-            rut::test::checked_test_sum<size_t>(header, 4u) != requests[i].size()) {
+    for (::safecpp::range_int<0, 6> i; i < 5u; ++i) {
+        requests[i.index()] =
+            std::string("GET ") + kTargets[i.index()] +
+            " HTTP/1.1\r\nHost: healthz-return204.example\r\nConnection: close\r\n\r\n";
+        request_sizes[i.index()] = requests[i.index()].size();
+        const size_t header = requests[i.index()].find("\r\n\r\n");
+        if (requests[i.index()].rfind(std::string("GET ") + kTargets[i.index()] + " HTTP/1.1\r\n",
+                                      0u) != 0u ||
+            requests[i.index()].find('#') != std::string::npos ||
+            requests[i.index()].find("\r\nContent-Length:") != std::string::npos ||
+            requests[i.index()].find("\r\nTransfer-Encoding:") != std::string::npos ||
+            requests[i.index()].find("\r\nTE:") != std::string::npos ||
+            requests[i.index()].find("\r\nExpect:") != std::string::npos ||
+            requests[i.index()].find("\r\nUpgrade:") != std::string::npos ||
+            header == std::string::npos ||
+            rut::test::checked_test_sum<size_t>(header, 4u) != requests[i.index()].size()) {
             error = "#328 generated request escaped the bounded fresh bodyless H1.1 domain";
             return false;
         }
@@ -15470,13 +15545,14 @@ static bool capture_generated_bounded_no_content_path_order(
     if (!wait_live(zero, "local") ||
         !observe(zero, 0u, "pre-local zero window", std::chrono::milliseconds(250)))
         return false;
-    for (size_t i = 0u; i < 2u; i++) {
-        if (!request(i, kExactLocalReturn204ResponseNormalized) ||
+    for (::safecpp::range_int<0, 3> i; i < 2u; ++i) {
+        if (!request(i.to_u64(), kExactLocalReturn204ResponseNormalized) ||
             !observe(zero, 0u, "local vector zero window", std::chrono::milliseconds(250)))
             return false;
-        const std::string text(observation.wires[i].begin(), observation.wires[i].end());
-        if (observation.wires[i].size() != 105u ||
-            header_end(observation.wires[i]) != observation.wires[i].size() ||
+        const std::string text(observation.wires[i.index()].begin(),
+                               observation.wires[i.index()].end());
+        if (observation.wires[i.index()].size() != 105u ||
+            header_end(observation.wires[i.index()]) != observation.wires[i.index()].size() ||
             text.find("\r\nContent-Type:") != std::string::npos ||
             text.find("\r\nContent-Length:") != std::string::npos ||
             text.find("\r\nTransfer-Encoding:") != std::string::npos) {
@@ -15510,10 +15586,10 @@ static bool capture_generated_bounded_no_content_path_order(
     if (!wait_live(fallback, "fallback") ||
         !observe(fallback, 0u, "pre-fallback zero window", std::chrono::milliseconds(100)))
         return false;
-    for (size_t i = 2u; i < 5u; i++) {
-        if (!request(i, kSuccessResponseNormalized)) return false;
+    for (::safecpp::range_int<2, 6> i; i < 5u; ++i) {
+        if (!request(i.to_u64(), kSuccessResponseNormalized)) return false;
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-        const auto expected = rut::test::checked_test_difference<size_t>(i, 1u);
+        const auto expected = rut::test::checked_test_difference<size_t>(i.to_u64(), 1u);
         while (std::chrono::steady_clock::now() < deadline) {
             const u32 accepts = fallback.accepted.load(std::memory_order_acquire);
             const u32 requests_seen = fallback.requests.load(std::memory_order_acquire);
@@ -15555,7 +15631,7 @@ static bool capture_generated_bounded_no_content_path_order(
         error = "#328 generated fallback recorder lifecycle/count was incomplete";
         return false;
     }
-    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) observation.access_records[i] = 1u;
+    for (::safecpp::range_int<0, 6> i; i < 5u; ++i) observation.access_records[i.index()] = 1u;
     if (!validate_bounded_no_content_path_observation(observation, backend_port, error))
         return false;
 
@@ -15601,8 +15677,8 @@ static std::vector<std::vector<char>> canonicalize_bounded_backend_history(
             rut::test::checked_test_sum<size_t>(begin, sizeof(kMarker)), 1u);
         const size_t end = text.find("\r\n", digits);
         if (end == std::string::npos || end == digits) return {};
-        for (size_t i = digits; i < end; i++)
-            if (text[i] < '0' || text[i] > '9') return {};
+        for (auto i = ::rut::checked_loop_start(digits); i < end; ++i)
+            if (text[i.index()] < '0' || text[i.index()] > '9') return {};
         text.replace(digits, rut::test::checked_test_difference<size_t>(end, digits), "BACKEND");
         request.assign(text.begin(), text.end());
     }
@@ -15614,38 +15690,41 @@ static bool validate_bounded_no_content_four_way(
     const std::string generated_sources[2],
     const u16 ports[8],
     std::string& error) {
-    for (size_t i = 0u; i < 8u; i++) {
-        if (ports[i] == 0u) {
+    for (::safecpp::range_int<0, 9> i; i < 8u; ++i) {
+        if (ports[i.index()] == 0u) {
             error = "#328 four-way validator received a zero dynamic port";
             return false;
         }
-        for (size_t j = fixture_position(i); j < 8u; j++) {
-            if (ports[i] == ports[j]) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 8u; ++j) {
+            if (ports[i.index()] == ports[j.index()]) {
                 error = "#328 four-way validator received duplicate dynamic ports";
                 return false;
             }
         }
     }
-    for (size_t i = 0u; i < 4u; i++) {
+    for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
         if (!validate_bounded_no_content_path_observation(
-                observations[i],
+                observations[i.index()],
                 ports[rut::test::checked_test_sum<size_t>(
-                    rut::test::checked_test_product<size_t>(i, 2u), 1u)],
+                    rut::test::checked_test_product<size_t>(i.to_u64(), 2u), 1u)],
                 error))
             return false;
-        if (observations[i].temp_path.empty() || observations[i].config_path.empty() ||
-            observations[i].log_path.empty() || observations[i].access_path.empty() ||
-            observations[i].process_identity.empty()) {
+        if (observations[i.index()].temp_path.empty() ||
+            observations[i.index()].config_path.empty() ||
+            observations[i.index()].log_path.empty() ||
+            observations[i.index()].access_path.empty() ||
+            observations[i.index()].process_identity.empty()) {
             error = "#328 one semantic side lacked complete resource identity";
             return false;
         }
-        for (size_t j = fixture_position(i); j < 4u; j++) {
-            if (observations[i].temp_path == observations[j].temp_path ||
-                observations[i].config_path == observations[j].config_path ||
-                observations[i].log_path == observations[j].log_path ||
-                observations[i].access_path == observations[j].access_path ||
-                observations[i].process_identity == observations[j].process_identity ||
-                observations[i].wires.data() == observations[j].wires.data()) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 4u; ++j) {
+            if (observations[i.index()].temp_path == observations[j.index()].temp_path ||
+                observations[i.index()].config_path == observations[j.index()].config_path ||
+                observations[i.index()].log_path == observations[j.index()].log_path ||
+                observations[i.index()].access_path == observations[j.index()].access_path ||
+                observations[i.index()].process_identity ==
+                    observations[j.index()].process_identity ||
+                observations[i.index()].wires.data() == observations[j.index()].wires.data()) {
                 error = "#328 four semantic sides shared a process/resource identity";
                 return false;
             }
@@ -15670,24 +15749,24 @@ static bool validate_bounded_no_content_four_way(
         error = "#328 could not canonicalize the exact three-request backend history";
         return false;
     }
-    for (size_t side = 0u; side < 4u; side++) {
-        if (canonicalize_bounded_backend_history(observations[side].forward_history) !=
+    for (::safecpp::range_int<0, 5> side; side < 4u; ++side) {
+        if (canonicalize_bounded_backend_history(observations[side.index()].forward_history) !=
             expected_history) {
             error = "#328 four sides differed in ordered port-canonicalized fallback history";
             return false;
         }
     }
-    for (size_t vector = 0u; vector < 5u; vector++) {
-        std::vector<char> baseline = observations[0].wires[vector];
+    for (::safecpp::range_int<0, 6> vector; vector < 5u; ++vector) {
+        std::vector<char> baseline = observations[0].wires[vector.index()];
         if (!normalize_date(baseline)) {
             error = "#328 pinned baseline Date normalization failed";
             return false;
         }
-        for (size_t side = 1u; side < 4u; side++) {
-            std::vector<char> candidate = observations[side].wires[vector];
+        for (::safecpp::range_int<1, 5> side; side < 4u; ++side) {
+            std::vector<char> candidate = observations[side.index()].wires[vector.index()];
             if (!normalize_date(candidate) || candidate != baseline) {
                 error = "#328 four-side Date-normalized wire mismatch at vector " +
-                        std::to_string(fixture_position(vector));
+                        std::to_string(fixture_position(vector.to_u64()));
                 return false;
             }
         }
@@ -15699,48 +15778,49 @@ static bool run_bounded_no_content_four_way_self_checks(std::string& error) {
     u16 ports[8] = {54310u, 54311u, 54312u, 54313u, 54314u, 54315u, 54316u, 54317u};
     BoundedExactLocalPathOracleObservation values[4];
     static constexpr char kDate[] = "Wed, 26 Aug 2026 23:57:18 GMT";
-    for (size_t side = 0u; side < 4u; side++) {
-        values[side].order = std::to_string(side);
-        values[side].temp_path = "/tmp/328-" + std::to_string(side);
-        values[side].config_path = values[side].temp_path + "/config";
-        values[side].log_path = values[side].temp_path + "/log";
-        values[side].access_path = values[side].temp_path + "/access";
-        values[side].process_identity = "process-" + std::to_string(side);
-        for (size_t vector = 0u; vector < 5u; vector++) {
-            const char* expected =
-                vector < 2u ? kExactLocalReturn204ResponseNormalized : kSuccessResponseNormalized;
-            const size_t size = vector < 2u ? 105u : sizeof(kSuccessResponseNormalized) - 1u;
+    for (::safecpp::range_int<0, 5> side; side < 4u; ++side) {
+        values[side.index()].order = std::to_string(side.to_u64());
+        values[side.index()].temp_path = "/tmp/328-" + std::to_string(side.to_u64());
+        values[side.index()].config_path = values[side.index()].temp_path + "/config";
+        values[side.index()].log_path = values[side.index()].temp_path + "/log";
+        values[side.index()].access_path = values[side.index()].temp_path + "/access";
+        values[side.index()].process_identity = "process-" + std::to_string(side.to_u64());
+        for (::safecpp::range_int<0, 6> vector; vector < 5u; ++vector) {
+            const char* expected = vector.to_u64() < 2u ? kExactLocalReturn204ResponseNormalized
+                                                        : kSuccessResponseNormalized;
+            const size_t size =
+                vector.to_u64() < 2u ? 105u : sizeof(kSuccessResponseNormalized) - 1u;
             std::vector<char> wire(expected, expected + size);
             const std::string marker(29u, 'X');
             const auto date = std::search(wire.begin(), wire.end(), marker.begin(), marker.end());
             if (date != wire.end()) std::copy_n(kDate, 29u, date);
-            values[side].wires.push_back(std::move(wire));
-            values[side].access_records[vector] = 1u;
+            values[side.index()].wires.push_back(std::move(wire));
+            values[side.index()].access_records[vector.index()] = 1u;
         }
-        values[side].forward_accepts = 3u;
-        values[side].forward_requests = 3u;
-        values[side].forward_sends = 3u;
+        values[side.index()].forward_accepts = 3u;
+        values[side.index()].forward_requests = 3u;
+        values[side.index()].forward_sends = 3u;
         for (const char* target : {"/healthz/", "/health", "/"}) {
             const std::string request =
                 std::string("GET ") + target + " HTTP/1.1\r\nHost: 127.0.0.1:" +
-                std::to_string(ports[paired_port_index(side, 1u)]) + "\r\n\r\n";
-            values[side].forward_history.emplace_back(request.begin(), request.end());
+                std::to_string(ports[paired_port_index(side.to_u64(), 1u)]) + "\r\n\r\n";
+            values[side.index()].forward_history.emplace_back(request.begin(), request.end());
         }
     }
     std::string sources[2];
-    for (size_t i = 0u; i < 2u; i++) {
+    for (::safecpp::range_int<0, 3> i; i < 2u; ++i) {
         std::string fragment = make_bounded_no_content_path_fragment(
             ports[rut::test::checked_test_sum<size_t>(
-                4u, rut::test::checked_test_product<size_t>(i, 2u))],
+                4u, rut::test::checked_test_product<size_t>(i.to_u64(), 2u))],
             ports[rut::test::checked_test_sum<size_t>(
-                5u, rut::test::checked_test_product<size_t>(i, 2u))],
-            i == 0u);
+                5u, rut::test::checked_test_product<size_t>(i.to_u64(), 2u))],
+            i.to_u64() == 0u);
         const auto parsed = rut::nginx::parse({fragment.data(), static_cast<u32>(fragment.size())});
         if (!parsed) return false;
         const auto lowered = rut::nginx::lower_to_rut(parsed.value());
         if (!lowered) return false;
         const rut::Str view = lowered.value().view();
-        sources[i].assign(view.ptr, view.len.value());
+        sources[i.index()].assign(view.ptr, view.len.value());
     }
     if (!validate_bounded_no_content_four_way(values, sources, ports, error)) return false;
     const auto rejects = [&](BoundedExactLocalPathOracleObservation mutated[4],
@@ -15837,8 +15917,8 @@ static bool run_converter_bounded_no_content_path_differential(const std::string
         }
     } reservations;
     u16 ports[8]{};
-    for (size_t i = 0u; i < 8u; i++) {
-        if (!reservations.reserve(i, ports[i])) {
+    for (::safecpp::range_int<0, 9> i; i < 8u; ++i) {
+        if (!reservations.reserve(i.to_u64(), ports[i.index()])) {
             error = "#328 could not bind-reserve eight unique four-side ports";
             return false;
         }
@@ -15850,14 +15930,15 @@ static bool run_converter_bounded_no_content_path_differential(const std::string
             return false;
         }
     }
-    for (size_t i = 0u; i < 4u; i++) {
-        for (size_t j = fixture_position(i); j < 4u; j++) {
-            if (strcmp(temps[i].path, temps[j].path) == 0 ||
-                temps[i].nginx_config == temps[j].nginx_config ||
-                temps[i].source == temps[j].source || temps[i].nginx_log == temps[j].nginx_log ||
-                temps[i].rut_log == temps[j].rut_log ||
-                temps[i].nginx_access_log == temps[j].nginx_access_log ||
-                temps[i].rut_access_log == temps[j].rut_access_log) {
+    for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 4u; ++j) {
+            if (strcmp(temps[i.index()].path, temps[j.index()].path) == 0 ||
+                temps[i.index()].nginx_config == temps[j.index()].nginx_config ||
+                temps[i.index()].source == temps[j.index()].source ||
+                temps[i.index()].nginx_log == temps[j.index()].nginx_log ||
+                temps[i.index()].rut_log == temps[j.index()].rut_log ||
+                temps[i.index()].nginx_access_log == temps[j.index()].nginx_access_log ||
+                temps[i.index()].rut_access_log == temps[j.index()].rut_access_log) {
                 error = "#328 four sides shared a temp/config/source/log/access identity";
                 return false;
             }
@@ -15915,18 +15996,19 @@ static bool run_converter_bounded_no_content_path_differential(const std::string
                                                          &reservations.fds[6],
                                                          &reservations.fds[7]))
         return failed_side("generated root-first");
-    for (size_t side = 0u; side < 2u; side++) {
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
         std::string access_contents;
-        const std::string prefix = "rut-nginx-328-healthz-return204-" + observations[side].order +
-                                   "-" + std::to_string(getpid()) + "-scoped";
-        if (!read_exact_return204_log(temps[side].nginx_access_log,
+        const std::string prefix = "rut-nginx-328-healthz-return204-" +
+                                   observations[side.index()].order + "-" +
+                                   std::to_string(getpid()) + "-scoped";
+        if (!read_exact_return204_log(temps[side.index()].nginx_access_log,
                                       "#328 differential pinned access log",
                                       access_contents,
                                       error) ||
             !parse_bounded_no_content_path_access_log(
-                access_contents, prefix, ports[paired_port_index(side, 1u)], error))
+                access_contents, prefix, ports[paired_port_index(side.to_u64(), 1u)], error))
             return false;
-        for (u32& access : observations[side].access_records) access = 1u;
+        for (auto& access : observations[side.index()].access_records) access = 1u;
     }
     return validate_bounded_no_content_four_way(observations, sources, ports, error);
 }
@@ -15982,13 +16064,15 @@ static void dump_normalized_exact_trailing_slash_oracle_observation(
                                               "GET /health/check//",
                                               "GET /health/check",
                                               "GET /"};
-    for (size_t i = 0; i < observation.wires.size(); i++) {
-        const char* label = i < sizeof(kLabels) / sizeof(kLabels[0]) ? kLabels[i] : "extra vector";
-        dump_wire(label, observation.wires[i]);
+    for (::safecpp::range_int<0> i; i < observation.wires.size(); ++i) {
+        const char* label =
+            i < sizeof(kLabels) / sizeof(kLabels[0]) ? kLabels[i.index()] : "extra vector";
+        dump_wire(label, observation.wires[i.index()]);
     }
-    for (size_t i = 0; i < observation.forward_history.size(); i++) {
-        const std::string label = "#320 oracle upstream " + std::to_string(fixture_position(i));
-        dump_wire(label.c_str(), observation.forward_history[i]);
+    for (::safecpp::range_int<0> i; i < observation.forward_history.size(); ++i) {
+        const std::string label =
+            "#320 oracle upstream " + std::to_string(fixture_position(i.to_u64()));
+        dump_wire(label.c_str(), observation.forward_history[i.index()]);
     }
 }
 
@@ -16034,8 +16118,8 @@ static bool capture_pinned_normalized_exact_trailing_slash_order(
         return std::string("GET ") + target + " HTTP/1.1\r\nHost: " + host +
                "\r\nConnection: close\r\n\r\n";
     };
-    for (size_t i = 0; i < 5u; i++) {
-        const char* target = targets[i];
+    for (const auto i : ::safecpp::checked_index_range<5>::constant<5>()) {
+        const char* target = targets[i.index()];
         const std::string request = make_request(target);
         const size_t header_end = request.find("\r\n\r\n");
         if (request.rfind(std::string("GET ") + target + " HTTP/1.1\r\n", 0) != 0 ||
@@ -16256,15 +16340,16 @@ static bool capture_pinned_normalized_exact_trailing_slash_order(
         !wait_recorder_live(local_recorder, nginx.child, "local"))
         return false;
 
-    for (size_t i = 0; i < 3; i++) {
+    for (::safecpp::range_int<0, 4> i; i < 3; ++i) {
         const char* expected = no_content_return204 ? kExactLocalReturn204ResponseNormalized
                                                     : kExactLocalCloseResponseNormalized;
-        if (!kLocal[i] || !send_vector(nginx.child, i, expected)) return false;
+        if (!kLocal[i.index()] || !send_vector(nginx.child, i.to_u64(), expected)) return false;
         if (local_recorder.accepted.load(std::memory_order_acquire) != 0 ||
             local_recorder.requests.load(std::memory_order_acquire) != 0 ||
             local_recorder.response_send_all_calls.load(std::memory_order_acquire) != 0) {
             error = std::string(issue) +
-                    " normalized exact local vector unexpectedly reached upstream: " + targets[i];
+                    " normalized exact local vector unexpectedly reached upstream: " +
+                    targets[i.index()];
             return false;
         }
     }
@@ -16293,10 +16378,12 @@ static bool capture_pinned_normalized_exact_trailing_slash_order(
         if (error.empty()) error = std::string("failed to start ") + issue + " forward recorder";
         return false;
     }
-    for (size_t i = 3; i < 5; i++) {
-        if (kLocal[i] || !send_vector(nginx.child, i, kSuccessResponseNormalized) ||
-            !wait_exact_count(
-                forward_recorder, nginx.child, rut::test::checked_test_difference<size_t>(i, 2u)))
+    for (::safecpp::range_int<3, 6> i; i < 5; ++i) {
+        if (kLocal[i.index()] ||
+            !send_vector(nginx.child, i.to_u64(), kSuccessResponseNormalized) ||
+            !wait_exact_count(forward_recorder,
+                              nginx.child,
+                              rut::test::checked_test_difference<size_t>(i.to_u64(), 2u)))
             return false;
     }
     if (!observe_exact_count(forward_recorder, nginx.child, 2, "live no-third-forward window"))
@@ -16331,8 +16418,8 @@ static bool capture_pinned_normalized_exact_trailing_slash_order(
 
     std::vector<std::vector<char>> expected_history;
     expected_history.reserve(2);
-    for (size_t i = 3; i < 5; i++) {
-        const std::string request = std::string("GET ") + targets[i] + " HTTP/1.1\r\n" +
+    for (::safecpp::range_int<3, 6> i; i < 5; ++i) {
+        const std::string request = std::string("GET ") + targets[i.index()] + " HTTP/1.1\r\n" +
                                     "Host: 127.0.0.1:" + std::to_string(backend_port) + "\r\n\r\n";
         expected_history.emplace_back(request.begin(), request.end());
     }
@@ -16357,13 +16444,14 @@ static bool capture_pinned_normalized_exact_trailing_slash_order(
     }
 
     bool logs_readable = true;
-    for (size_t i = 0; i < 5; i++) {
-        const std::string marker = std::string("\"GET ") + targets[i] + " HTTP/1.1\" 200 " +
-                                   (i < 3 ? "16" : "2") + " host=\"normalized-exact.example\"";
-        logs_readable =
-            logs_readable &&
-            log_count_line_with(
-                log_path, marker.c_str(), access_prefix.c_str(), observation.access_records[i]);
+    for (const auto i : ::safecpp::checked_index_range<5>::constant<5>()) {
+        const std::string marker = std::string("\"GET ") + targets[i.index()] + " HTTP/1.1\" 200 " +
+                                   (i.to_u64() < 3 ? "16" : "2") +
+                                   " host=\"normalized-exact.example\"";
+        logs_readable = logs_readable && log_count_line_with(log_path,
+                                                             marker.c_str(),
+                                                             access_prefix.c_str(),
+                                                             observation.access_records[i.index()]);
     }
     u32 local_access = 0;
     u32 forward_access = 0;
@@ -16404,7 +16492,7 @@ static bool run_pinned_normalized_exact_trailing_slash_oracle(
     u16 root_frontend_port = 0;
     u16 root_backend_port = 0;
     bool ports_unique = false;
-    for (int attempt = 0; attempt < 8 && !ports_unique; attempt++) {
+    for (::safecpp::range_int<0, 9> attempt; attempt < 8 && !ports_unique; ++attempt) {
         if (!allocate_port(exact_frontend_port) || !allocate_port(exact_backend_port) ||
             !allocate_port(root_frontend_port) || !allocate_port(root_backend_port))
             continue;
@@ -16441,17 +16529,19 @@ static bool run_pinned_normalized_exact_trailing_slash_oracle(
         error = "#320 oracle did not complete the exact five-vector matrix for both orders";
         return false;
     }
-    for (size_t i = 0; i < 5; i++) {
-        if (exact_first.wires[i].empty() || root_first.wires[i].empty() ||
-            exact_first.wires[i].data() == root_first.wires[i].data()) {
+    for (::safecpp::range_int<0, 6> i; i < 5; ++i) {
+        if (exact_first.wires[i.index()].empty() || root_first.wires[i.index()].empty() ||
+            exact_first.wires[i.index()].data() == root_first.wires[i.index()].data()) {
             error = "#320 order comparison did not retain independent response buffers";
             return false;
         }
-        std::vector<char> exact_wire(exact_first.wires[i].begin(), exact_first.wires[i].end());
-        std::vector<char> root_wire(root_first.wires[i].begin(), root_first.wires[i].end());
+        std::vector<char> exact_wire(exact_first.wires[i.index()].begin(),
+                                     exact_first.wires[i.index()].end());
+        std::vector<char> root_wire(root_first.wires[i.index()].begin(),
+                                    root_first.wires[i.index()].end());
         if (!normalize_date(exact_wire) || !normalize_date(root_wire) || exact_wire != root_wire) {
             error = "#320 location declaration order changed normalized vector " +
-                    std::to_string(fixture_position(i));
+                    std::to_string(fixture_position(i.to_u64()));
             return false;
         }
     }
@@ -16459,9 +16549,9 @@ static bool run_pinned_normalized_exact_trailing_slash_oracle(
         error = "#320 declaration-order comparison lacks two independent upstream histories";
         return false;
     }
-    for (size_t i = 0; i < 2; i++) {
-        const auto& exact_request = exact_first.forward_history[i];
-        const auto& root_request = root_first.forward_history[i];
+    for (::safecpp::range_int<0, 3> i; i < 2; ++i) {
+        const auto& exact_request = exact_first.forward_history[i.index()];
+        const auto& root_request = root_first.forward_history[i.index()];
         if (exact_request.empty() || root_request.empty() ||
             exact_request.data() == root_request.data()) {
             error = "#320 order comparison did not retain independent upstream buffers";
@@ -16493,11 +16583,11 @@ static void dump_trailing_no_content_oracle_observation(
               << "\n";
     static constexpr const char* kLabels[] = {
         "GET /healthz/", "GET /healthz/?x=1", "GET /healthz//", "GET /healthz", "GET /"};
-    for (size_t i = 0u; i < observation.wires.size(); i++)
-        dump_wire(i < 5u ? kLabels[i] : "#329 extra vector", observation.wires[i]);
-    for (size_t i = 0u; i < observation.forward_history.size(); i++) {
-        const std::string label = "#329 fallback " + std::to_string(fixture_position(i));
-        dump_wire(label.c_str(), observation.forward_history[i]);
+    for (::safecpp::range_int<0> i; i < observation.wires.size(); ++i)
+        dump_wire(i < 5u ? kLabels[i.index()] : "#329 extra vector", observation.wires[i.index()]);
+    for (::safecpp::range_int<0> i; i < observation.forward_history.size(); ++i) {
+        const std::string label = "#329 fallback " + std::to_string(fixture_position(i.to_u64()));
+        dump_wire(label.c_str(), observation.forward_history[i.index()]);
     }
 }
 
@@ -16510,8 +16600,8 @@ static bool parse_trailing_no_content_access_log(const std::string& contents,
     std::vector<std::string> records;
     if (!split_exact_complete_log(contents, 5u, "#329 bounded access log", records, error))
         return false;
-    for (size_t i = 0u; i < records.size(); i++) {
-        const std::string& record = records[i];
+    for (::safecpp::range_int<0> i; i < records.size(); ++i) {
+        const std::string& record = records[i.index()];
         size_t cursor = 0u;
         const auto take = [&](const std::string& literal) {
             if (record.compare(cursor, literal.size(), literal) != 0) return false;
@@ -16527,7 +16617,7 @@ static bool parse_trailing_no_content_access_log(const std::string& contents,
             cursor = end;
             return true;
         };
-        const std::string raw = std::string("GET ") + kTargets[i] + " HTTP/1.1";
+        const std::string raw = std::string("GET ") + kTargets[i.index()] + " HTTP/1.1";
         if (!take(prefix + " raw=\"" + raw + "\" status=")) {
             error = "#329 access log lost exact raw target or request order";
             return false;
@@ -16591,8 +16681,8 @@ static bool run_trailing_no_content_access_log_self_checks(std::string& error) {
     static constexpr const char* kTargets[] = {
         "/healthz/", "/healthz/?x=1", "/healthz//", "/healthz", "/"};
     std::string valid;
-    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
-        valid += prefix + " raw=\"GET " + kTargets[i] +
+    for (::safecpp::range_int<0, 6> i; i < 5u; ++i) {
+        valid += prefix + " raw=\"GET " + kTargets[i.index()] +
                  " HTTP/1.1\" status=" + (i < 3u ? "204" : "200") +
                  " bytes=" + (i < 3u ? "105" : "118") +
                  " host=\"trailing-return204.example\" upstream_addr=\"" +
@@ -16670,8 +16760,8 @@ static bool validate_trailing_no_content_observation(
     const std::vector<char> fallback(
         kSuccessResponseNormalized,
         kSuccessResponseNormalized + sizeof(kSuccessResponseNormalized) - 1u);
-    for (size_t i = 0u; i < observation.wires.size(); i++) {
-        std::vector<char> normalized = observation.wires[i];
+    for (::safecpp::range_int<0> i; i < observation.wires.size(); ++i) {
+        std::vector<char> normalized = observation.wires[i.index()];
         if (!normalize_date(normalized) || normalized != (i < 3u ? local : fallback)) {
             error = "#329 observation wire differed from its exact 204/fallback baseline";
             return false;
@@ -16729,13 +16819,13 @@ static bool validate_trailing_no_content_pair(
     const NormalizedExactTrailingSlashOracleObservation& root_first,
     const u16 ports[4],
     std::string& error) {
-    for (size_t i = 0u; i < 4u; i++) {
-        if (ports[i] == 0u) {
+    for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
+        if (ports[i.index()] == 0u) {
             error = "#329 pair validator received a zero port";
             return false;
         }
-        for (size_t j = fixture_position(i); j < 4u; j++) {
-            if (ports[i] == ports[j]) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 4u; ++j) {
+            if (ports[i.index()] == ports[j.index()]) {
                 error = "#329 declaration orders shared a frontend/backend port";
                 return false;
             }
@@ -16754,24 +16844,24 @@ static bool validate_trailing_no_content_pair(
                                       &root_first.log_path,
                                       &root_first.access_path,
                                       &root_first.process_identity};
-    for (size_t i = 0u; i < 10u; i++) {
-        if (resources[i]->empty()) {
+    for (::safecpp::range_int<0, 11> i; i < 10u; ++i) {
+        if (resources[i.index()]->empty()) {
             error = "#329 declaration-order resource identity was empty or aliased";
             return false;
         }
-        for (size_t j = fixture_position(i); j < 10u; j++) {
-            if (*resources[i] == *resources[j]) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 10u; ++j) {
+            if (*resources[i.index()] == *resources[j.index()]) {
                 error = "#329 declaration-order resource identity was empty or aliased";
                 return false;
             }
         }
     }
-    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
-        std::vector<char> left = exact_first.wires[i];
-        std::vector<char> right = root_first.wires[i];
+    for (::safecpp::range_int<0, 6> i; i < 5u; ++i) {
+        std::vector<char> left = exact_first.wires[i.index()];
+        std::vector<char> right = root_first.wires[i.index()];
         if (!normalize_date(left) || !normalize_date(right) || left != right) {
             error = "#329 declaration order changed Date-normalized vector " +
-                    std::to_string(fixture_position(i));
+                    std::to_string(fixture_position(i.to_u64()));
             return false;
         }
     }
@@ -16882,8 +16972,8 @@ static bool run_pinned_trailing_no_content_oracle(
         }
     } reservations;
     u16 ports[4]{};
-    for (size_t i = 0u; i < 4u; i++) {
-        if (!reservations.reserve(i, ports[i])) {
+    for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
+        if (!reservations.reserve(i.to_u64(), ports[i.index()])) {
             error = "#329 could not bind-reserve four unique declaration-order ports";
             return false;
         }
@@ -17017,8 +17107,8 @@ static bool parse_max_boundary_access_log(const std::string& contents,
         error = "#330 access parser received an incomplete target inventory";
         return false;
     }
-    for (size_t i = 0u; i < vector_count; i++) {
-        const std::string& record = records[i];
+    for (::safecpp::range_int<0> i; i < vector_count; ++i) {
+        const std::string& record = records[i.index()];
         size_t cursor = 0u;
         const auto take = [&](const std::string& literal) {
             if (record.compare(cursor, literal.size(), literal) != 0) return false;
@@ -17034,7 +17124,7 @@ static bool parse_max_boundary_access_log(const std::string& contents,
             cursor = end;
             return true;
         };
-        const std::string raw = "GET " + observation.targets[i] + " HTTP/1.1";
+        const std::string raw = "GET " + observation.targets[i.index()] + " HTTP/1.1";
         if (!take(prefix + " raw=\"" + raw + "\" status=")) {
             error = "#330 access log lost an exact raw spelling or request order";
             return false;
@@ -17131,9 +17221,9 @@ static bool validate_max_boundary_observation(const MaxBoundaryNoContentObservat
         error = "#330 observation lacked the exact fallback count/history";
         return false;
     }
-    for (size_t i = 0u; i < 6u; i++) {
-        const u32 expected = i < vector_count ? 1u : 0u;
-        if (observation.access_records[i] != expected) {
+    for (::safecpp::range_int<0, 7> i; i < 6u; ++i) {
+        const unsigned expected = i.to_u64() < vector_count ? 1u : 0u;
+        if (observation.access_records[i.index()] != expected) {
             error = "#330 observation access inventory was missing or duplicated";
             return false;
         }
@@ -17143,16 +17233,16 @@ static bool validate_max_boundary_observation(const MaxBoundaryNoContentObservat
     const std::vector<char> fallback(
         kSuccessResponseNormalized,
         kSuccessResponseNormalized + sizeof(kSuccessResponseNormalized) - 1u);
-    for (size_t i = 0u; i < vector_count; i++) {
-        std::vector<char> normalized = observation.wires[i];
+    for (::safecpp::range_int<0> i; i < vector_count; ++i) {
+        std::vector<char> normalized = observation.wires[i.index()];
         if (!normalize_date(normalized) || normalized != (i < 3u ? local : fallback)) {
             error = "#330 observation wire differed from its exact 204/fallback baseline";
             return false;
         }
     }
     std::vector<std::vector<char>> expected_history;
-    for (size_t i = 3u; i < vector_count; i++) {
-        const std::string request = "GET " + observation.targets[i] +
+    for (::safecpp::range_int<3> i; i < vector_count; ++i) {
+        const std::string request = "GET " + observation.targets[i.index()] +
                                     " HTTP/1.1\r\nHost: "
                                     "127.0.0.1:" +
                                     std::to_string(backend_port) + "\r\n\r\n";
@@ -17168,13 +17258,13 @@ static bool validate_max_boundary_observation(const MaxBoundaryNoContentObservat
 static bool validate_max_boundary_pair(const MaxBoundaryNoContentObservation observations[2],
                                        const u16 ports[4],
                                        std::string& error) {
-    for (size_t i = 0u; i < 4u; i++) {
-        if (ports[i] == 0u) {
+    for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
+        if (ports[i.index()] == 0u) {
             error = "#330 pair validator received a zero port";
             return false;
         }
-        for (size_t j = fixture_position(i); j < 4u; j++) {
-            if (ports[i] == ports[j]) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 4u; ++j) {
+            if (ports[i.index()] == ports[j.index()]) {
                 error = "#330 pinned semantic sides shared a dynamic port";
                 return false;
             }
@@ -17194,13 +17284,13 @@ static bool validate_max_boundary_pair(const MaxBoundaryNoContentObservation obs
                                       &observations[1].log_path,
                                       &observations[1].access_path,
                                       &observations[1].process_identity};
-    for (size_t i = 0u; i < 10u; i++) {
-        if (resources[i]->empty()) {
+    for (::safecpp::range_int<0, 11> i; i < 10u; ++i) {
+        if (resources[i.index()]->empty()) {
             error = "#330 one resource identity was empty";
             return false;
         }
-        for (size_t j = fixture_position(i); j < 10u; j++) {
-            if (*resources[i] == *resources[j]) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 10u; ++j) {
+            if (*resources[i.index()] == *resources[j.index()]) {
                 error = "#330 pinned semantic sides shared a resource identity";
                 return false;
             }
@@ -17394,8 +17484,8 @@ static bool capture_pinned_max_boundary_side(u16 frontend_port,
         if (error.empty()) error = "#330 failed to start pinned nginx/local recorder";
         return false;
     }
-    for (size_t i = 0u; i < 3u; i++) {
-        if (!request(i, kExactLocalReturn204ResponseNormalized) ||
+    for (::safecpp::range_int<0, 4> i; i < 3u; ++i) {
+        if (!request(i.to_u64(), kExactLocalReturn204ResponseNormalized) ||
             local.accepted.load(std::memory_order_acquire) != 0u ||
             local.requests.load(std::memory_order_acquire) != 0u ||
             local.response_send_all_calls.load(std::memory_order_acquire) != 0u) {
@@ -17426,9 +17516,9 @@ static bool capture_pinned_max_boundary_side(u16 frontend_port,
                        sizeof(kBackendResponse) - 1u) ||
         !wait_live(forward, "fallback") || !observe(forward, 0u, "pre-fallback zero window"))
         return false;
-    for (size_t i = 3u; i < vector_count; i++) {
-        const auto expected = rut::test::checked_test_difference<size_t>(i, 2u);
-        if (!request(i, kSuccessResponseNormalized) || !wait_count(forward, expected) ||
+    for (::safecpp::range_int<3> i; i < vector_count; ++i) {
+        const auto expected = rut::test::checked_test_difference<size_t>(i.to_u64(), 2u);
+        if (!request(i.to_u64(), kSuccessResponseNormalized) || !wait_count(forward, expected) ||
             !observe(forward, expected, "ordered fallback count")) {
             error = "#330 fallback count/order/retry evidence failed";
             return false;
@@ -17473,7 +17563,8 @@ static bool capture_pinned_max_boundary_side(u16 frontend_port,
             return false;
         }
     }
-    for (size_t i = 0u; i < vector_count; i++) observation.access_records[i] = 1u;
+    for (::safecpp::range_int<0> i; i < vector_count; ++i)
+        observation.access_records[i.index()] = 1u;
     return validate_max_boundary_observation(observation, backend_port, error);
 }
 
@@ -17497,18 +17588,18 @@ static MaxBoundaryNoContentObservation make_max_boundary_self_check(bool trailin
     value.log_path = value.temp_path + "/nginx.log";
     value.access_path = value.temp_path + "/access.log";
     value.process_identity = std::string("rut-nginx-330-") + suffix;
-    for (size_t i = 0u; i < value.targets.size(); i++) {
+    for (::safecpp::range_int<0> i; i < value.targets.size(); ++i) {
         value.wires.push_back(
             i < 3u ? observed(kExactLocalReturn204ResponseNormalized, 105u)
                    : observed(kSuccessResponseNormalized, sizeof(kSuccessResponseNormalized) - 1u));
-        value.access_records[i] = 1u;
+        value.access_records[i.index()] = 1u;
     }
     const size_t fallback_count = trailing ? 2u : 3u;
     value.forward_accepts = static_cast<u32>(fallback_count);
     value.forward_requests = static_cast<u32>(fallback_count);
     value.forward_sends = static_cast<u32>(fallback_count);
-    for (size_t i = 3u; i < value.targets.size(); i++) {
-        const std::string request = "GET " + value.targets[i] +
+    for (::safecpp::range_int<3> i; i < value.targets.size(); ++i) {
+        const std::string request = "GET " + value.targets[i.index()] +
                                     " HTTP/1.1\r\nHost: 127.0.0.1:" + std::to_string(backend_port) +
                                     "\r\n\r\n";
         value.forward_history.emplace_back(request.begin(), request.end());
@@ -17521,9 +17612,9 @@ static std::string make_max_boundary_access_fixture(
     const MaxBoundaryNoContentObservation& observation,
     u16 backend_port) {
     std::string result;
-    for (size_t i = 0u; i < observation.targets.size(); i++) {
+    for (::safecpp::range_int<0> i; i < observation.targets.size(); ++i) {
         const bool local = i < 3u;
-        result += prefix + " raw=\"GET " + observation.targets[i] +
+        result += prefix + " raw=\"GET " + observation.targets[i.index()] +
                   " HTTP/1.1\" status=" + (local ? "204" : "200") +
                   " bytes=" + (local ? "105" : "118") +
                   " host=\"max-boundary.example\" upstream_addr=\"" +
@@ -17706,8 +17797,8 @@ static bool run_pinned_max_boundary_no_content_oracle(
         }
     } reservations;
     u16 ports[4]{};
-    for (size_t i = 0u; i < 4u; i++) {
-        if (!reservations.reserve(i, ports[i])) {
+    for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
+        if (!reservations.reserve(i.to_u64(), ports[i.index()])) {
             error = "#330 could not bind-reserve four unique pinned-side ports";
             return false;
         }
@@ -17778,15 +17869,15 @@ static bool parse_bodyful_normalized_exact_access_log(
         if (error.empty()) error = "#331 access parser lost its exact seven-vector inventory";
         return false;
     }
-    for (size_t i = 0u; i < records.size(); i++) {
+    for (::safecpp::range_int<0> i; i < records.size(); ++i) {
         const bool local = i < 4u;
         const std::string expected =
-            prefix + " raw=\"GET " + observation.targets[i] +
+            prefix + " raw=\"GET " + observation.targets[i.index()] +
             " HTTP/1.1\" status=" + (local ? "200" : "201") + " bytes=" + (local ? "144" : "175") +
             " host=\"bodyful-normalized.example\" upstream_addr=\"" +
             (local ? "-\" upstream_status=-"
                    : "127.0.0.1:" + std::to_string(backend_port) + "\" upstream_status=201");
-        if (records[i] != expected) {
+        if (records[i.index()] != expected) {
             error = "#331 access log lost raw spelling, order, status, size, or upstream evidence";
             return false;
         }
@@ -17821,16 +17912,16 @@ static bool validate_bodyful_normalized_exact_observation(
                                   kBodyfulNormalizedExactResponseNormalized + 144u);
     const std::vector<char> fallback(kBodyfulNormalizedFallbackResponseNormalized,
                                      kBodyfulNormalizedFallbackResponseNormalized + 175u);
-    for (size_t i = 0u; i < observation.wires.size(); i++) {
-        std::vector<char> normalized = observation.wires[i];
+    for (::safecpp::range_int<0> i; i < observation.wires.size(); ++i) {
+        std::vector<char> normalized = observation.wires[i.index()];
         if (!normalize_date(normalized) || normalized != (i < 4u ? local : fallback)) {
             error = "#331 observation wire differed from its exact local/fallback baseline";
             return false;
         }
     }
     std::vector<std::vector<char>> expected_history;
-    for (size_t i = 4u; i < targets.size(); i++) {
-        const std::string request = "GET " + targets[i] +
+    for (::safecpp::range_int<4> i; i < targets.size(); ++i) {
+        const std::string request = "GET " + targets[i.index()] +
                                     " HTTP/1.1\r\nHost: 127.0.0.1:" + std::to_string(backend_port) +
                                     "\r\n\r\n";
         expected_history.emplace_back(request.begin(), request.end());
@@ -17846,13 +17937,13 @@ static bool validate_bodyful_normalized_exact_pair(
     const BodyfulNormalizedExactObservation observations[2],
     const u16 ports[4],
     std::string& error) {
-    for (size_t i = 0u; i < 4u; i++) {
-        if (ports[i] == 0u) {
+    for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
+        if (ports[i.index()] == 0u) {
             error = "#331 pair validator received a zero port";
             return false;
         }
-        for (size_t j = fixture_position(i); j < 4u; j++) {
-            if (ports[i] == ports[j]) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 4u; ++j) {
+            if (ports[i.index()] == ports[j.index()]) {
                 error = "#331 declaration-order sides shared a dynamic port";
                 return false;
             }
@@ -17873,24 +17964,24 @@ static bool validate_bodyful_normalized_exact_pair(
                                       &observations[1].log_path,
                                       &observations[1].access_path,
                                       &observations[1].process_identity};
-    for (size_t i = 0u; i < 10u; i++) {
-        if (resources[i]->empty()) {
+    for (::safecpp::range_int<0, 11> i; i < 10u; ++i) {
+        if (resources[i.index()]->empty()) {
             error = "#331 declaration-order resource identity was empty";
             return false;
         }
-        for (size_t j = fixture_position(i); j < 10u; j++) {
-            if (*resources[i] == *resources[j]) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 10u; ++j) {
+            if (*resources[i.index()] == *resources[j.index()]) {
                 error = "#331 declaration-order resource identities were aliased";
                 return false;
             }
         }
     }
-    for (size_t i = 0u; i < 7u; i++) {
-        std::vector<char> left = observations[0].wires[i];
-        std::vector<char> right = observations[1].wires[i];
+    for (::safecpp::range_int<0, 8> i; i < 7u; ++i) {
+        std::vector<char> left = observations[0].wires[i.index()];
+        std::vector<char> right = observations[1].wires[i.index()];
         if (!normalize_date(left) || !normalize_date(right) || left != right) {
             error = "#331 declaration order changed Date-normalized vector " +
-                    std::to_string(fixture_position(i));
+                    std::to_string(fixture_position(i.to_u64()));
             return false;
         }
     }
@@ -18080,8 +18171,8 @@ static bool capture_pinned_bodyful_normalized_exact_side(
         if (error.empty()) error = "#331 failed to start pinned nginx/local recorder";
         return false;
     }
-    for (size_t i = 0u; i < 4u; i++) {
-        if (!request(i, kBodyfulNormalizedExactResponseNormalized) ||
+    for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
+        if (!request(i.to_u64(), kBodyfulNormalizedExactResponseNormalized) ||
             local.accepted.load(std::memory_order_acquire) != 0u ||
             local.requests.load(std::memory_order_acquire) != 0u ||
             local.response_send_all_calls.load(std::memory_order_acquire) != 0u) {
@@ -18112,9 +18203,9 @@ static bool capture_pinned_bodyful_normalized_exact_side(
                        sizeof(kBodyfulNormalizedFallbackBackendResponse) - 1u) ||
         !wait_live(forward, "fallback") || !observe(forward, 0u, "pre-fallback zero window"))
         return false;
-    for (size_t i = 4u; i < targets.size(); i++) {
-        const auto expected = rut::test::checked_test_difference<size_t>(i, 3u);
-        if (!request(i, kBodyfulNormalizedFallbackResponseNormalized)) return false;
+    for (::safecpp::range_int<4> i; i < targets.size(); ++i) {
+        const auto expected = rut::test::checked_test_difference<size_t>(i.to_u64(), 3u);
+        if (!request(i.to_u64(), kBodyfulNormalizedFallbackResponseNormalized)) return false;
         if (!wait_count(forward, expected) ||
             !observe(forward, expected, "ordered fallback count")) {
             error = "#331 fallback count/order/retry evidence failed";
@@ -18179,17 +18270,17 @@ static BodyfulNormalizedExactObservation make_bodyful_normalized_exact_self_chec
     value.access_path = value.temp_path + "/access.log";
     value.process_identity = std::string("rut-nginx-331-") + suffix;
     value.targets = bodyful_normalized_exact_targets();
-    for (size_t i = 0u; i < value.targets.size(); i++) {
+    for (::safecpp::range_int<0> i; i < value.targets.size(); ++i) {
         value.wires.push_back(i < 4u
                                   ? observed(kBodyfulNormalizedExactResponseNormalized, 144u)
                                   : observed(kBodyfulNormalizedFallbackResponseNormalized, 175u));
-        value.access_records[i] = 1u;
+        value.access_records[i.index()] = 1u;
     }
     value.forward_accepts = 3u;
     value.forward_requests = 3u;
     value.forward_sends = 3u;
-    for (size_t i = 4u; i < value.targets.size(); i++) {
-        const std::string request = "GET " + value.targets[i] +
+    for (::safecpp::range_int<4> i; i < value.targets.size(); ++i) {
+        const std::string request = "GET " + value.targets[i.index()] +
                                     " HTTP/1.1\r\nHost: 127.0.0.1:" + std::to_string(backend_port) +
                                     "\r\n\r\n";
         value.forward_history.emplace_back(request.begin(), request.end());
@@ -18274,10 +18365,10 @@ static bool run_bodyful_normalized_exact_self_checks(std::string& error) {
 
     const std::string prefix = "rut-nginx-331-self-check";
     std::string access;
-    for (size_t i = 0u; i < exact.targets.size(); i++) {
+    for (::safecpp::range_int<0> i; i < exact.targets.size(); ++i) {
         const bool local = i < 4u;
         access +=
-            prefix + " raw=\"GET " + exact.targets[i] +
+            prefix + " raw=\"GET " + exact.targets[i.index()] +
             " HTTP/1.1\" status=" + (local ? "200" : "201") + " bytes=" + (local ? "144" : "175") +
             " host=\"bodyful-normalized.example\" upstream_addr=\"" +
             (local ? "-\" upstream_status=-" : "127.0.0.1:54321\" upstream_status=201") + "\n";
@@ -18377,8 +18468,8 @@ static bool run_pinned_bodyful_normalized_exact_oracle(
         }
     } reservations;
     u16 ports[4]{};
-    for (size_t i = 0u; i < 4u; i++) {
-        if (!reservations.reserve(i, ports[i])) {
+    for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
+        if (!reservations.reserve(i.to_u64(), ports[i.index()])) {
             error = "#331 could not bind-reserve four unique declaration-order ports";
             return false;
         }
@@ -18478,25 +18569,25 @@ static bool parse_trailing_slash_no_content_rut_access_log(const std::string& co
     if (!split_exact_complete_log(
             contents, 5u, "converter-generated #329 Stage 2 access log", records, error))
         return false;
-    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
+    for (::safecpp::range_int<0, 6> i; i < 5u; ++i) {
         std::vector<std::string> fields;
         const size_t expected_fields = i < 3u ? 9u : 11u;
         const size_t expected_status = i < 3u ? 204u : 200u;
         const size_t expected_response = i < 3u ? 105u : 118u;
-        if (!split_space_fields(records[i], fields) || fields.size() != expected_fields ||
-            !exact_log_timestamp(fields[0]) || fields[1] != "GET" || fields[2] != kTargets[i] ||
-            fields[3] != std::to_string(expected_status) ||
+        if (!split_space_fields(records[i.index()], fields) || fields.size() != expected_fields ||
+            !exact_log_timestamp(fields[0]) || fields[1] != "GET" ||
+            fields[2] != kTargets[i.index()] || fields[3] != std::to_string(expected_status) ||
             !decimal_field_equals(fields[3], expected_status) || !exact_log_duration(fields[4]) ||
-            fields[5] != std::to_string(request_sizes[i]) ||
-            !decimal_field_equals(fields[5], request_sizes[i]) ||
+            fields[5] != std::to_string(request_sizes[i.index()]) ||
+            !decimal_field_equals(fields[5], request_sizes[i.index()]) ||
             fields[6] != std::to_string(expected_response) ||
             !decimal_field_equals(fields[6], expected_response) || fields[7] != "127.0.0.1" ||
             (i < 3u && fields[8] != "s=0") ||
             (i >= 3u && (fields[8] != "nginx_upstream" || !exact_log_duration(fields[9]) ||
                          fields[10] != "s=0"))) {
             error = "converter-generated #329 Stage 2 access record " +
-                    std::to_string(fixture_position(i)) +
-                    " lost target/order/status/size/outcome: " + records[i];
+                    std::to_string(fixture_position(i.to_u64())) +
+                    " lost target/order/status/size/outcome: " + records[i.index()];
             return false;
         }
     }
@@ -18508,9 +18599,9 @@ static bool run_trailing_slash_no_content_differential_parser_self_checks(std::s
     static constexpr const char* kTargets[] = {
         "/healthz/", "/healthz/?x=1", "/healthz//", "/healthz", "/"};
     std::string access;
-    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
-        access += "2026-08-26T21:13:05.248Z GET " + std::string(kTargets[i]) + " " +
-                  (i < 3u ? "204" : "200") + " 361us " + std::to_string(kSizes[i]) + " " +
+    for (::safecpp::range_int<0, 6> i; i < 5u; ++i) {
+        access += "2026-08-26T21:13:05.248Z GET " + std::string(kTargets[i.index()]) + " " +
+                  (i < 3u ? "204" : "200") + " 361us " + std::to_string(kSizes[i.index()]) + " " +
                   (i < 3u ? "105" : "118") + " 127.0.0.1" +
                   (i < 3u ? " s=0\n" : " nginx_upstream 243us s=0\n");
     }
@@ -18688,19 +18779,22 @@ static bool capture_generated_trailing_slash_no_content_order(
     observation.wires.resize(5u);
     std::string requests[5];
     size_t request_sizes[5]{};
-    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
-        requests[i] = std::string("GET ") + kTargets[i] +
-                      " HTTP/1.1\r\nHost: trailing-return204.example\r\nConnection: close\r\n\r\n";
-        request_sizes[i] = requests[i].size();
-        const size_t header = requests[i].find("\r\n\r\n");
-        if (requests[i].rfind(std::string("GET ") + kTargets[i] + " HTTP/1.1\r\n", 0u) != 0u ||
-            requests[i].find('#') != std::string::npos ||
-            requests[i].find("\r\nContent-Length:") != std::string::npos ||
-            requests[i].find("\r\nTransfer-Encoding:") != std::string::npos ||
-            requests[i].find("\r\nTE:") != std::string::npos ||
-            requests[i].find("\r\nExpect:") != std::string::npos ||
-            requests[i].find("\r\nUpgrade:") != std::string::npos || header == std::string::npos ||
-            rut::test::checked_test_sum<size_t>(header, 4u) != requests[i].size()) {
+    for (::safecpp::range_int<0, 6> i; i < 5u; ++i) {
+        requests[i.index()] =
+            std::string("GET ") + kTargets[i.index()] +
+            " HTTP/1.1\r\nHost: trailing-return204.example\r\nConnection: close\r\n\r\n";
+        request_sizes[i.index()] = requests[i.index()].size();
+        const size_t header = requests[i.index()].find("\r\n\r\n");
+        if (requests[i.index()].rfind(std::string("GET ") + kTargets[i.index()] + " HTTP/1.1\r\n",
+                                      0u) != 0u ||
+            requests[i.index()].find('#') != std::string::npos ||
+            requests[i.index()].find("\r\nContent-Length:") != std::string::npos ||
+            requests[i.index()].find("\r\nTransfer-Encoding:") != std::string::npos ||
+            requests[i.index()].find("\r\nTE:") != std::string::npos ||
+            requests[i.index()].find("\r\nExpect:") != std::string::npos ||
+            requests[i.index()].find("\r\nUpgrade:") != std::string::npos ||
+            header == std::string::npos ||
+            rut::test::checked_test_sum<size_t>(header, 4u) != requests[i.index()].size()) {
             error = "#329 Stage 2 generated request escaped the bounded fresh bodyless H1.1 domain";
             return false;
         }
@@ -18845,13 +18939,14 @@ static bool capture_generated_trailing_slash_no_content_order(
     if (!wait_live(zero, "local") ||
         !observe(zero, 0u, "pre-local zero window", std::chrono::milliseconds(250)))
         return false;
-    for (size_t i = 0u; i < 3u; i++) {
-        if (!request(i, kExactLocalReturn204ResponseNormalized) ||
+    for (::safecpp::range_int<0, 4> i; i < 3u; ++i) {
+        if (!request(i.to_u64(), kExactLocalReturn204ResponseNormalized) ||
             !observe(zero, 0u, "local vector zero window", std::chrono::milliseconds(250)))
             return false;
-        const std::string text(observation.wires[i].begin(), observation.wires[i].end());
-        if (observation.wires[i].size() != 105u ||
-            header_end(observation.wires[i]) != observation.wires[i].size() ||
+        const std::string text(observation.wires[i.index()].begin(),
+                               observation.wires[i.index()].end());
+        if (observation.wires[i.index()].size() != 105u ||
+            header_end(observation.wires[i.index()]) != observation.wires[i.index()].size() ||
             text.find("\r\nContent-Type:") != std::string::npos ||
             text.find("\r\nContent-Length:") != std::string::npos ||
             text.find("\r\nTransfer-Encoding:") != std::string::npos) {
@@ -18887,10 +18982,10 @@ static bool capture_generated_trailing_slash_no_content_order(
     if (!wait_live(fallback, "fallback") ||
         !observe(fallback, 0u, "pre-fallback zero window", std::chrono::milliseconds(100)))
         return false;
-    for (size_t i = 3u; i < 5u; i++) {
-        if (!request(i, kSuccessResponseNormalized)) return false;
+    for (::safecpp::range_int<3, 6> i; i < 5u; ++i) {
+        if (!request(i.to_u64(), kSuccessResponseNormalized)) return false;
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-        const auto expected = rut::test::checked_test_difference<size_t>(i, 2u);
+        const auto expected = rut::test::checked_test_difference<size_t>(i.to_u64(), 2u);
         while (std::chrono::steady_clock::now() < deadline) {
             const u32 accepts = fallback.accepted.load(std::memory_order_acquire);
             const u32 requests_seen = fallback.requests.load(std::memory_order_acquire);
@@ -18933,7 +19028,7 @@ static bool capture_generated_trailing_slash_no_content_order(
         error = "#329 Stage 2 generated fallback recorder lifecycle/count was incomplete";
         return false;
     }
-    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) observation.access_records[i] = 1u;
+    for (::safecpp::range_int<0, 6> i; i < 5u; ++i) observation.access_records[i.index()] = 1u;
     if (!validate_trailing_no_content_observation(observation, backend_port, error)) return false;
 
     std::string access_contents;
@@ -18982,8 +19077,8 @@ static std::vector<std::vector<char>> canonicalize_trailing_no_content_backend_h
             rut::test::checked_test_sum<size_t>(begin, sizeof(kMarker)), 1u);
         const size_t end = text.find("\r\n", digits);
         if (end == std::string::npos || end == digits) return {};
-        for (size_t i = digits; i < end; i++)
-            if (text[i] < '0' || text[i] > '9') return {};
+        for (auto i = ::rut::checked_loop_start(digits); i < end; ++i)
+            if (text[i.index()] < '0' || text[i.index()] > '9') return {};
         text.replace(digits, rut::test::checked_test_difference<size_t>(end, digits), "BACKEND");
         request.assign(text.begin(), text.end());
     }
@@ -18995,38 +19090,41 @@ static bool validate_trailing_slash_no_content_four_way(
     const std::string generated_sources[2],
     const u16 ports[8],
     std::string& error) {
-    for (size_t i = 0u; i < 8u; i++) {
-        if (ports[i] == 0u) {
+    for (::safecpp::range_int<0, 9> i; i < 8u; ++i) {
+        if (ports[i.index()] == 0u) {
             error = "#329 Stage 2 four-way validator received a zero dynamic port";
             return false;
         }
-        for (size_t j = fixture_position(i); j < 8u; j++) {
-            if (ports[i] == ports[j]) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 8u; ++j) {
+            if (ports[i.index()] == ports[j.index()]) {
                 error = "#329 Stage 2 four-way validator received duplicate dynamic ports";
                 return false;
             }
         }
     }
-    for (size_t i = 0u; i < 4u; i++) {
+    for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
         if (!validate_trailing_no_content_observation(
-                observations[i],
+                observations[i.index()],
                 ports[rut::test::checked_test_sum<size_t>(
-                    rut::test::checked_test_product<size_t>(i, 2u), 1u)],
+                    rut::test::checked_test_product<size_t>(i.to_u64(), 2u), 1u)],
                 error))
             return false;
-        if (observations[i].temp_path.empty() || observations[i].config_path.empty() ||
-            observations[i].log_path.empty() || observations[i].access_path.empty() ||
-            observations[i].process_identity.empty()) {
+        if (observations[i.index()].temp_path.empty() ||
+            observations[i.index()].config_path.empty() ||
+            observations[i.index()].log_path.empty() ||
+            observations[i.index()].access_path.empty() ||
+            observations[i.index()].process_identity.empty()) {
             error = "#329 Stage 2 one semantic side lacked complete resource identity";
             return false;
         }
-        for (size_t j = fixture_position(i); j < 4u; j++) {
-            if (observations[i].temp_path == observations[j].temp_path ||
-                observations[i].config_path == observations[j].config_path ||
-                observations[i].log_path == observations[j].log_path ||
-                observations[i].access_path == observations[j].access_path ||
-                observations[i].process_identity == observations[j].process_identity ||
-                observations[i].wires.data() == observations[j].wires.data()) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 4u; ++j) {
+            if (observations[i.index()].temp_path == observations[j.index()].temp_path ||
+                observations[i.index()].config_path == observations[j.index()].config_path ||
+                observations[i.index()].log_path == observations[j.index()].log_path ||
+                observations[i.index()].access_path == observations[j.index()].access_path ||
+                observations[i.index()].process_identity ==
+                    observations[j.index()].process_identity ||
+                observations[i.index()].wires.data() == observations[j.index()].wires.data()) {
                 error = "#329 Stage 2 four semantic sides shared a process/resource identity";
                 return false;
             }
@@ -19042,9 +19140,11 @@ static bool validate_trailing_slash_no_content_four_way(
                                     observation.access_path,
                                     observation.process_identity});
     }
-    for (size_t i = 0u; i < resource_identities.size(); i++) {
-        for (size_t j = fixture_position(i); j < resource_identities.size(); j++) {
-            if (resource_identities[i] == resource_identities[j]) {
+    for (::safecpp::range_int<0> i; i < resource_identities.size(); ++i) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64()));
+             j < resource_identities.size();
+             ++j) {
+            if (resource_identities[i.index()] == resource_identities[j.index()]) {
                 error = "#329 Stage 2 resource/process identities were not globally isolated";
                 return false;
             }
@@ -19074,25 +19174,25 @@ static bool validate_trailing_slash_no_content_four_way(
         error = "#329 Stage 2 could not canonicalize the exact two-request backend history";
         return false;
     }
-    for (size_t side = 0u; side < 4u; side++) {
-        if (canonicalize_trailing_no_content_backend_history(observations[side].forward_history) !=
-            expected_history) {
+    for (::safecpp::range_int<0, 5> side; side < 4u; ++side) {
+        if (canonicalize_trailing_no_content_backend_history(
+                observations[side.index()].forward_history) != expected_history) {
             error =
                 "#329 Stage 2 four sides differed in ordered port-canonicalized fallback history";
             return false;
         }
     }
-    for (size_t vector = 0u; vector < 5u; vector++) {
-        std::vector<char> baseline = observations[0].wires[vector];
+    for (::safecpp::range_int<0, 6> vector; vector < 5u; ++vector) {
+        std::vector<char> baseline = observations[0].wires[vector.index()];
         if (!normalize_date(baseline)) {
             error = "#329 Stage 2 pinned baseline Date normalization failed";
             return false;
         }
-        for (size_t side = 1u; side < 4u; side++) {
-            std::vector<char> candidate = observations[side].wires[vector];
+        for (::safecpp::range_int<1, 5> side; side < 4u; ++side) {
+            std::vector<char> candidate = observations[side.index()].wires[vector.index()];
             if (!normalize_date(candidate) || candidate != baseline) {
                 error = "#329 Stage 2 four-side Date-normalized wire mismatch at vector " +
-                        std::to_string(fixture_position(vector));
+                        std::to_string(fixture_position(vector.to_u64()));
                 return false;
             }
         }
@@ -19104,48 +19204,49 @@ static bool run_trailing_slash_no_content_four_way_self_checks(std::string& erro
     u16 ports[8] = {54310u, 54311u, 54312u, 54313u, 54314u, 54315u, 54316u, 54317u};
     NormalizedExactTrailingSlashOracleObservation values[4];
     static constexpr char kDate[] = "Wed, 26 Aug 2026 23:57:18 GMT";
-    for (size_t side = 0u; side < 4u; side++) {
-        values[side].order = std::to_string(side);
-        values[side].temp_path = "/tmp/329-stage2-" + std::to_string(side);
-        values[side].config_path = values[side].temp_path + "/config";
-        values[side].log_path = values[side].temp_path + "/log";
-        values[side].access_path = values[side].temp_path + "/access";
-        values[side].process_identity = "process-" + std::to_string(side);
-        for (size_t vector = 0u; vector < 5u; vector++) {
-            const char* expected =
-                vector < 3u ? kExactLocalReturn204ResponseNormalized : kSuccessResponseNormalized;
-            const size_t size = vector < 3u ? 105u : sizeof(kSuccessResponseNormalized) - 1u;
+    for (::safecpp::range_int<0, 5> side; side < 4u; ++side) {
+        values[side.index()].order = std::to_string(side.to_u64());
+        values[side.index()].temp_path = "/tmp/329-stage2-" + std::to_string(side.to_u64());
+        values[side.index()].config_path = values[side.index()].temp_path + "/config";
+        values[side.index()].log_path = values[side.index()].temp_path + "/log";
+        values[side.index()].access_path = values[side.index()].temp_path + "/access";
+        values[side.index()].process_identity = "process-" + std::to_string(side.to_u64());
+        for (::safecpp::range_int<0, 6> vector; vector < 5u; ++vector) {
+            const char* expected = vector.to_u64() < 3u ? kExactLocalReturn204ResponseNormalized
+                                                        : kSuccessResponseNormalized;
+            const size_t size =
+                vector.to_u64() < 3u ? 105u : sizeof(kSuccessResponseNormalized) - 1u;
             std::vector<char> wire(expected, expected + size);
             const std::string marker(29u, 'X');
             const auto date = std::search(wire.begin(), wire.end(), marker.begin(), marker.end());
             if (date != wire.end()) std::copy_n(kDate, 29u, date);
-            values[side].wires.push_back(std::move(wire));
-            values[side].access_records[vector] = 1u;
+            values[side.index()].wires.push_back(std::move(wire));
+            values[side.index()].access_records[vector.index()] = 1u;
         }
-        values[side].forward_accepts = 2u;
-        values[side].forward_requests = 2u;
-        values[side].forward_sends = 2u;
+        values[side.index()].forward_accepts = 2u;
+        values[side.index()].forward_requests = 2u;
+        values[side.index()].forward_sends = 2u;
         for (const char* target : {"/healthz", "/"}) {
             const std::string request =
                 std::string("GET ") + target + " HTTP/1.1\r\nHost: 127.0.0.1:" +
-                std::to_string(ports[paired_port_index(side, 1u)]) + "\r\n\r\n";
-            values[side].forward_history.emplace_back(request.begin(), request.end());
+                std::to_string(ports[paired_port_index(side.to_u64(), 1u)]) + "\r\n\r\n";
+            values[side.index()].forward_history.emplace_back(request.begin(), request.end());
         }
     }
     std::string sources[2];
-    for (size_t i = 0u; i < 2u; i++) {
+    for (::safecpp::range_int<0, 3> i; i < 2u; ++i) {
         std::string fragment = make_trailing_slash_no_content_fragment(
             ports[rut::test::checked_test_sum<size_t>(
-                4u, rut::test::checked_test_product<size_t>(i, 2u))],
+                4u, rut::test::checked_test_product<size_t>(i.to_u64(), 2u))],
             ports[rut::test::checked_test_sum<size_t>(
-                5u, rut::test::checked_test_product<size_t>(i, 2u))],
-            i == 0u);
+                5u, rut::test::checked_test_product<size_t>(i.to_u64(), 2u))],
+            i.to_u64() == 0u);
         const auto parsed = rut::nginx::parse({fragment.data(), static_cast<u32>(fragment.size())});
         if (!parsed) return false;
         const auto lowered = rut::nginx::lower_to_rut(parsed.value());
         if (!lowered) return false;
         const rut::Str view = lowered.value().view();
-        sources[i].assign(view.ptr, view.len.value());
+        sources[i.index()].assign(view.ptr, view.len.value());
     }
     if (!validate_trailing_slash_no_content_four_way(values, sources, ports, error)) return false;
     const auto rejects = [&](NormalizedExactTrailingSlashOracleObservation mutated[4],
@@ -19247,8 +19348,8 @@ static bool run_converter_trailing_slash_no_content_differential(
         }
     } reservations;
     u16 ports[8]{};
-    for (size_t i = 0u; i < 8u; i++) {
-        if (!reservations.reserve(i, ports[i])) {
+    for (::safecpp::range_int<0, 9> i; i < 8u; ++i) {
+        if (!reservations.reserve(i.to_u64(), ports[i.index()])) {
             error = "#329 Stage 2 could not bind-reserve eight unique four-side ports";
             return false;
         }
@@ -19260,14 +19361,15 @@ static bool run_converter_trailing_slash_no_content_differential(
             return false;
         }
     }
-    for (size_t i = 0u; i < 4u; i++) {
-        for (size_t j = fixture_position(i); j < 4u; j++) {
-            if (strcmp(temps[i].path, temps[j].path) == 0 ||
-                temps[i].nginx_config == temps[j].nginx_config ||
-                temps[i].source == temps[j].source || temps[i].nginx_log == temps[j].nginx_log ||
-                temps[i].rut_log == temps[j].rut_log ||
-                temps[i].nginx_access_log == temps[j].nginx_access_log ||
-                temps[i].rut_access_log == temps[j].rut_access_log) {
+    for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 4u; ++j) {
+            if (strcmp(temps[i.index()].path, temps[j.index()].path) == 0 ||
+                temps[i.index()].nginx_config == temps[j.index()].nginx_config ||
+                temps[i.index()].source == temps[j.index()].source ||
+                temps[i.index()].nginx_log == temps[j.index()].nginx_log ||
+                temps[i.index()].rut_log == temps[j.index()].rut_log ||
+                temps[i.index()].nginx_access_log == temps[j.index()].nginx_access_log ||
+                temps[i.index()].rut_access_log == temps[j.index()].rut_access_log) {
                 error = "#329 Stage 2 four sides shared a temp/config/source/log/access identity";
                 return false;
             }
@@ -19330,18 +19432,19 @@ static bool run_converter_trailing_slash_no_content_differential(
                                                            &reservations.fds[6],
                                                            &reservations.fds[7]))
         return failed_side("generated root-first");
-    for (size_t side = 0u; side < 2u; side++) {
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
         std::string access_contents;
-        const std::string prefix = "rut-nginx-329-trailing-return204-" + observations[side].order +
-                                   "-" + std::to_string(getpid()) + "-scoped";
-        if (!read_exact_return204_log(temps[side].nginx_access_log,
+        const std::string prefix = "rut-nginx-329-trailing-return204-" +
+                                   observations[side.index()].order + "-" +
+                                   std::to_string(getpid()) + "-scoped";
+        if (!read_exact_return204_log(temps[side.index()].nginx_access_log,
                                       "#329 Stage 2 differential pinned access log",
                                       access_contents,
                                       error) ||
             !parse_trailing_no_content_access_log(
-                access_contents, prefix, ports[paired_port_index(side, 1u)], error))
+                access_contents, prefix, ports[paired_port_index(side.to_u64(), 1u)], error))
             return false;
-        for (u32& access : observations[side].access_records) access = 1u;
+        for (auto& access : observations[side.index()].access_records) access = 1u;
     }
     return validate_trailing_slash_no_content_four_way(observations, sources, ports, error);
 }
@@ -19416,25 +19519,26 @@ static bool parse_max_boundary_rut_access_log(const std::string& contents,
         !split_exact_complete_log(
             contents, vector_count, "converter-generated #330 Stage 4 access log", records, error))
         return false;
-    for (size_t i = 0u; i < vector_count; i++) {
+    for (::safecpp::range_int<0> i; i < vector_count; ++i) {
         std::vector<std::string> fields;
         const size_t expected_fields = i < 3u ? 9u : 11u;
         const size_t expected_status = i < 3u ? 204u : 200u;
         const size_t expected_response = i < 3u ? 105u : 118u;
-        if (!split_space_fields(records[i], fields) || fields.size() != expected_fields ||
+        if (!split_space_fields(records[i.index()], fields) || fields.size() != expected_fields ||
             !exact_log_timestamp(fields[0]) || fields[1] != "GET" ||
-            fields[2] != observation.targets[i] || fields[3] != std::to_string(expected_status) ||
+            fields[2] != observation.targets[i.index()] ||
+            fields[3] != std::to_string(expected_status) ||
             !decimal_field_equals(fields[3], expected_status) || !exact_log_duration(fields[4]) ||
-            fields[5] != std::to_string(request_sizes[i]) ||
-            !decimal_field_equals(fields[5], request_sizes[i]) ||
+            fields[5] != std::to_string(request_sizes[i.index()]) ||
+            !decimal_field_equals(fields[5], request_sizes[i.index()]) ||
             fields[6] != std::to_string(expected_response) ||
             !decimal_field_equals(fields[6], expected_response) || fields[7] != "127.0.0.1" ||
             (i < 3u && fields[8] != "s=0") ||
             (i >= 3u && (fields[8] != "nginx_upstream" || !exact_log_duration(fields[9]) ||
                          fields[10] != "s=0"))) {
             error = "converter-generated #330 Stage 4 access record " +
-                    std::to_string(fixture_position(i)) +
-                    " lost raw target/order/status/size/upstream outcome: " + records[i];
+                    std::to_string(fixture_position(i.to_u64())) +
+                    " lost raw target/order/status/size/upstream outcome: " + records[i.index()];
             return false;
         }
     }
@@ -19457,11 +19561,12 @@ static bool run_max_boundary_generated_parser_self_checks(std::string& error) {
         const size_t vector_count = trailing ? 5u : 6u;
         std::vector<size_t> sizes(vector_count);
         std::string access;
-        for (size_t i = 0u; i < vector_count; i++) {
-            sizes[i] = rut::test::checked_test_sum<size_t>(70u, observation.targets[i].size());
-            access += "2026-08-26T21:13:05.248Z GET " + observation.targets[i] + " " +
-                      (i < 3u ? "204" : "200") + " 361us " + std::to_string(sizes[i]) + " " +
-                      (i < 3u ? "105" : "118") + " 127.0.0.1" +
+        for (::safecpp::range_int<0> i; i < vector_count; ++i) {
+            sizes[i.index()] =
+                rut::test::checked_test_sum<size_t>(70u, observation.targets[i.index()].size());
+            access += "2026-08-26T21:13:05.248Z GET " + observation.targets[i.index()] + " " +
+                      (i < 3u ? "204" : "200") + " 361us " + std::to_string(sizes[i.index()]) +
+                      " " + (i < 3u ? "105" : "118") + " 127.0.0.1" +
                       (i < 3u ? " s=0\n" : " nginx_upstream 243us s=0\n");
         }
         const auto rejects_access = [&](const std::string& value) {
@@ -19653,19 +19758,21 @@ static bool capture_generated_max_boundary_side(u16 frontend_port,
     observation.wires.resize(vector_count);
     std::vector<std::string> requests(vector_count);
     std::vector<size_t> request_sizes(vector_count);
-    for (size_t i = 0u; i < vector_count; i++) {
-        requests[i] = "GET " + targets[i] +
-                      " HTTP/1.1\r\nHost: max-boundary.example\r\nConnection: close\r\n\r\n";
-        request_sizes[i] = requests[i].size();
-        const size_t header = requests[i].find("\r\n\r\n");
-        if (requests[i].rfind("GET " + targets[i] + " HTTP/1.1\r\n", 0u) != 0u ||
-            requests[i].find('#') != std::string::npos ||
-            requests[i].find("\r\nContent-Length:") != std::string::npos ||
-            requests[i].find("\r\nTransfer-Encoding:") != std::string::npos ||
-            requests[i].find("\r\nTE:") != std::string::npos ||
-            requests[i].find("\r\nExpect:") != std::string::npos ||
-            requests[i].find("\r\nUpgrade:") != std::string::npos || header == std::string::npos ||
-            rut::test::checked_test_sum<size_t>(header, 4u) != requests[i].size()) {
+    for (::safecpp::range_int<0> i; i < vector_count; ++i) {
+        requests[i.index()] =
+            "GET " + targets[i.index()] +
+            " HTTP/1.1\r\nHost: max-boundary.example\r\nConnection: close\r\n\r\n";
+        request_sizes[i.index()] = requests[i.index()].size();
+        const size_t header = requests[i.index()].find("\r\n\r\n");
+        if (requests[i.index()].rfind("GET " + targets[i.index()] + " HTTP/1.1\r\n", 0u) != 0u ||
+            requests[i.index()].find('#') != std::string::npos ||
+            requests[i.index()].find("\r\nContent-Length:") != std::string::npos ||
+            requests[i.index()].find("\r\nTransfer-Encoding:") != std::string::npos ||
+            requests[i.index()].find("\r\nTE:") != std::string::npos ||
+            requests[i.index()].find("\r\nExpect:") != std::string::npos ||
+            requests[i.index()].find("\r\nUpgrade:") != std::string::npos ||
+            header == std::string::npos ||
+            rut::test::checked_test_sum<size_t>(header, 4u) != requests[i.index()].size()) {
             error = "#330 Stage 4 generated request escaped the fresh bodyless H1.1 domain";
             return false;
         }
@@ -19802,13 +19909,14 @@ static bool capture_generated_max_boundary_side(u16 frontend_port,
             error = "#330 Stage 4 local recorder could not bind the reserved backend port";
         return false;
     }
-    for (size_t i = 0u; i < 3u; i++) {
-        if (!request(i, kExactLocalReturn204ResponseNormalized) ||
+    for (::safecpp::range_int<0, 4> i; i < 3u; ++i) {
+        if (!request(i.to_u64(), kExactLocalReturn204ResponseNormalized) ||
             !observe(zero, 0u, "local vector zero window", std::chrono::milliseconds(250)))
             return false;
-        const std::string text(observation.wires[i].begin(), observation.wires[i].end());
-        if (observation.wires[i].size() != 105u ||
-            header_end(observation.wires[i]) != observation.wires[i].size() ||
+        const std::string text(observation.wires[i.index()].begin(),
+                               observation.wires[i.index()].end());
+        if (observation.wires[i.index()].size() != 105u ||
+            header_end(observation.wires[i.index()]) != observation.wires[i.index()].size() ||
             text.find("\r\nContent-Type:") != std::string::npos ||
             text.find("\r\nContent-Length:") != std::string::npos ||
             text.find("\r\nTransfer-Encoding:") != std::string::npos ||
@@ -19845,9 +19953,9 @@ static bool capture_generated_max_boundary_side(u16 frontend_port,
         if (error.empty()) error = "#330 Stage 4 fallback recorder failed readiness";
         return false;
     }
-    for (size_t i = 3u; i < vector_count; i++) {
-        if (!request(i, kSuccessResponseNormalized)) return false;
-        const auto expected = rut::test::checked_test_difference<size_t>(i, 2u);
+    for (::safecpp::range_int<3> i; i < vector_count; ++i) {
+        if (!request(i.to_u64(), kSuccessResponseNormalized)) return false;
+        const auto expected = rut::test::checked_test_difference<size_t>(i.to_u64(), 2u);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (std::chrono::steady_clock::now() < deadline) {
             const u32 accepts = fallback.accepted.load(std::memory_order_acquire);
@@ -19894,7 +20002,8 @@ static bool capture_generated_max_boundary_side(u16 frontend_port,
         error = "#330 Stage 4 fallback recorder lifecycle/count was incomplete";
         return false;
     }
-    for (size_t i = 0u; i < vector_count; i++) observation.access_records[i] = 1u;
+    for (::safecpp::range_int<0> i; i < vector_count; ++i)
+        observation.access_records[i.index()] = 1u;
     if (!validate_max_boundary_observation(observation, backend_port, error)) return false;
 
     std::string access_contents;
@@ -19940,13 +20049,13 @@ static bool validate_max_boundary_four_way(const MaxBoundaryNoContentObservation
                                            const std::string generated_sources[2],
                                            const u16 ports[8],
                                            std::string& error) {
-    for (size_t i = 0u; i < 8u; i++) {
-        if (ports[i] == 0u) {
+    for (::safecpp::range_int<0, 9> i; i < 8u; ++i) {
+        if (ports[i.index()] == 0u) {
             error = "#330 Stage 4 four-way validator received a zero dynamic port";
             return false;
         }
-        for (size_t j = fixture_position(i); j < 8u; j++) {
-            if (ports[i] == ports[j]) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 8u; ++j) {
+            if (ports[i.index()] == ports[j.index()]) {
                 error = "#330 Stage 4 four-way validator received duplicate dynamic ports";
                 return false;
             }
@@ -19961,25 +20070,29 @@ static bool validate_max_boundary_four_way(const MaxBoundaryNoContentObservation
     u32 total_access = 0u;
     std::vector<std::string> resources;
     resources.reserve(20u);
-    for (size_t side = 0u; side < 4u; side++) {
+    for (::safecpp::range_int<0, 5> side; side < 4u; ++side) {
         if (!validate_max_boundary_observation(
-                observations[side], ports[paired_port_index(side, 1u)], error))
+                observations[side.index()], ports[paired_port_index(side.to_u64(), 1u)], error))
             return false;
-        rut::test::add_test_count(total_wires, observations[side].wires.size());
-        for (auto count : observations[side].access_records)
+        rut::test::add_test_count(total_wires, observations[side.index()].wires.size());
+        for (auto count : observations[side.index()].access_records)
             rut::test::add_test_count(total_access, count);
         resources.insert(resources.end(),
-                         {observations[side].temp_path,
-                          observations[side].config_path,
-                          observations[side].log_path,
-                          observations[side].access_path,
-                          observations[side].process_identity});
-        if (observations[side].wires.data() == nullptr) {
+                         {observations[side.index()].temp_path,
+                          observations[side.index()].config_path,
+                          observations[side.index()].log_path,
+                          observations[side.index()].access_path,
+                          observations[side.index()].process_identity});
+        if (observations[side.index()].wires.data() == nullptr) {
             error = "#330 Stage 4 one side lacked owned wire observation storage";
             return false;
         }
-        for (size_t other = rut::test::checked_test_sum<size_t>(side, 1u); other < 4u; other++) {
-            if (observations[side].wires.data() == observations[other].wires.data()) {
+        for (auto other =
+                 ::rut::checked_loop_start(rut::test::checked_test_sum<size_t>(side.to_u64(), 1u));
+             other < 4u;
+             ++other) {
+            if (observations[side.index()].wires.data() ==
+                observations[other.index()].wires.data()) {
                 error = "#330 Stage 4 two sides aliased wire observation storage";
                 return false;
             }
@@ -19989,13 +20102,14 @@ static bool validate_max_boundary_four_way(const MaxBoundaryNoContentObservation
         error = "#330 Stage 4 did not retain exactly 22 wire/access observations";
         return false;
     }
-    for (size_t i = 0u; i < resources.size(); i++) {
-        if (resources[i].empty()) {
+    for (::safecpp::range_int<0> i; i < resources.size(); ++i) {
+        if (resources[i.index()].empty()) {
             error = "#330 Stage 4 one resource identity was empty";
             return false;
         }
-        for (size_t j = fixture_position(i); j < resources.size(); j++) {
-            if (resources[i] == resources[j]) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < resources.size();
+             ++j) {
+            if (resources[i.index()] == resources[j.index()]) {
                 error = "#330 Stage 4 resource/process identities were not globally isolated";
                 return false;
             }
@@ -20025,13 +20139,14 @@ static bool validate_max_boundary_four_way(const MaxBoundaryNoContentObservation
             error = "#330 Stage 4 pinned/generated ordered backend histories differed by profile";
             return false;
         }
-        for (size_t vector = 0u; vector < observations[profile].wires.size(); vector++) {
-            std::vector<char> pinned = observations[profile].wires[vector];
-            std::vector<char> generated = observations[profile + 1u].wires[vector];
+        for (::safecpp::range_int<0> vector; vector < observations[profile].wires.size();
+             ++vector) {
+            std::vector<char> pinned = observations[profile].wires[vector.index()];
+            std::vector<char> generated = observations[profile + 1u].wires[vector.index()];
             if (!normalize_date(pinned) || !normalize_date(generated) || generated != pinned) {
                 error = "#330 Stage 4 pinned/generated Date-normalized wire mismatch at profile " +
                         std::to_string(profile / 2u) + " vector " +
-                        std::to_string(fixture_position(vector));
+                        std::to_string(fixture_position(vector.to_u64()));
                 return false;
             }
         }
@@ -20047,13 +20162,13 @@ static bool run_max_boundary_four_way_self_checks(std::string& error) {
         make_max_boundary_self_check(true, ports[5], "stage4-pinned-trailing"),
         make_max_boundary_self_check(true, ports[7], "stage4-generated-trailing")};
     std::string sources[2];
-    for (size_t i = 0u; i < 2u; i++) {
-        const bool trailing = i == 1u;
+    for (::safecpp::range_int<0, 3> i; i < 2u; ++i) {
+        const bool trailing = i.to_u64() == 1u;
         std::string fragment = make_max_boundary_no_content_fragment(
             ports[rut::test::checked_test_sum<size_t>(
-                2u, rut::test::checked_test_product<size_t>(i, 4u))],
+                2u, rut::test::checked_test_product<size_t>(i.to_u64(), 4u))],
             ports[rut::test::checked_test_sum<size_t>(
-                3u, rut::test::checked_test_product<size_t>(i, 4u))],
+                3u, rut::test::checked_test_product<size_t>(i.to_u64(), 4u))],
             trailing);
         const auto parsed = rut::nginx::parse({fragment.data(), static_cast<u32>(fragment.size())});
         if (!parsed) {
@@ -20066,7 +20181,7 @@ static bool run_max_boundary_four_way_self_checks(std::string& error) {
             return false;
         }
         const rut::Str view = lowered.value().view();
-        sources[i].assign(view.ptr, view.len.value());
+        sources[i.index()].assign(view.ptr, view.len.value());
     }
     if (!validate_max_boundary_four_way(values, sources, ports, error)) return false;
     const auto rejects = [&](MaxBoundaryNoContentObservation mutated[4],
@@ -20170,8 +20285,8 @@ static bool run_converter_max_boundary_no_content_differential(const std::string
         }
     } reservations;
     u16 ports[8]{};
-    for (size_t i = 0u; i < 8u; i++) {
-        if (!reservations.reserve(i, ports[i])) {
+    for (::safecpp::range_int<0, 9> i; i < 8u; ++i) {
+        if (!reservations.reserve(i.to_u64(), ports[i.index()])) {
             error = "#330 Stage 4 could not simultaneously reserve eight unique ports";
             return false;
         }
@@ -20183,14 +20298,15 @@ static bool run_converter_max_boundary_no_content_differential(const std::string
             return false;
         }
     }
-    for (size_t i = 0u; i < 4u; i++) {
-        for (size_t j = fixture_position(i); j < 4u; j++) {
-            if (strcmp(temps[i].path, temps[j].path) == 0 ||
-                temps[i].nginx_config == temps[j].nginx_config ||
-                temps[i].source == temps[j].source || temps[i].nginx_log == temps[j].nginx_log ||
-                temps[i].rut_log == temps[j].rut_log ||
-                temps[i].nginx_access_log == temps[j].nginx_access_log ||
-                temps[i].rut_access_log == temps[j].rut_access_log) {
+    for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 4u; ++j) {
+            if (strcmp(temps[i.index()].path, temps[j.index()].path) == 0 ||
+                temps[i.index()].nginx_config == temps[j.index()].nginx_config ||
+                temps[i.index()].source == temps[j.index()].source ||
+                temps[i.index()].nginx_log == temps[j.index()].nginx_log ||
+                temps[i.index()].rut_log == temps[j.index()].rut_log ||
+                temps[i.index()].nginx_access_log == temps[j.index()].nginx_access_log ||
+                temps[i.index()].rut_access_log == temps[j.index()].rut_access_log) {
                 error = "#330 Stage 4 four sides shared a temp/config/source/log/access path";
                 return false;
             }
@@ -20534,7 +20650,7 @@ static bool run_pinned_exact_local_body_space_oracle(
     u16 root_frontend_port = 0;
     u16 root_backend_port = 0;
     bool ports_unique = false;
-    for (int attempt = 0; attempt < 8 && !ports_unique; attempt++) {
+    for (::safecpp::range_int<0, 9> attempt; attempt < 8 && !ports_unique; ++attempt) {
         if (!allocate_port(exact_frontend_port) || !allocate_port(exact_backend_port) ||
             !allocate_port(root_frontend_port) || !allocate_port(root_backend_port))
             continue;
@@ -20614,7 +20730,7 @@ static bool run_pinned_exact_local_body_multiple_space_oracle(
     std::string& error) {
     u16 ports[8]{};
     bool ports_unique = false;
-    for (int attempt = 0; attempt < 8 && !ports_unique; attempt++) {
+    for (::safecpp::range_int<0, 9> attempt; attempt < 8 && !ports_unique; ++attempt) {
         ports_unique = true;
         for (u16& port : ports) {
             if (!allocate_port(port)) {
@@ -20622,9 +20738,9 @@ static bool run_pinned_exact_local_body_multiple_space_oracle(
                 break;
             }
         }
-        for (size_t i = 0; ports_unique && i < 8; i++) {
-            for (size_t j = fixture_position(i); j < 8; j++) {
-                if (ports[i] == ports[j]) {
+        for (::safecpp::range_int<0> i; ports_unique && i < 8; ++i) {
+            for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 8; ++j) {
+                if (ports[i.index()] == ports[j.index()]) {
                     ports_unique = false;
                     break;
                 }
@@ -20650,11 +20766,11 @@ static bool run_pinned_exact_local_body_multiple_space_oracle(
             return false;
         }
     }
-    for (size_t i = 0; i < 4; i++) {
-        for (size_t j = fixture_position(i); j < 4; j++) {
-            if (strcmp(temps[i]->path, temps[j]->path) == 0 ||
-                temps[i]->nginx_config == temps[j]->nginx_config ||
-                temps[i]->nginx_log == temps[j]->nginx_log) {
+    for (const auto i : ::safecpp::checked_index_range<4>::constant<4>()) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 4; ++j) {
+            if (strcmp(temps[i.index()]->path, temps[j.index()]->path) == 0 ||
+                temps[i.index()]->nginx_config == temps[j.index()]->nginx_config ||
+                temps[i.index()]->nginx_log == temps[j.index()]->nginx_log) {
                 error = "#322 body/order temp, config, or log paths were not independent";
                 return false;
             }
@@ -20665,9 +20781,9 @@ static bool run_pinned_exact_local_body_multiple_space_oracle(
                                       container_prefix + "-consecutive-root-first",
                                       container_prefix + "-separated-exact-first",
                                       container_prefix + "-separated-root-first"};
-    for (size_t i = 0; i < 4; i++) {
-        for (size_t j = fixture_position(i); j < 4; j++) {
-            if (containers[i] == containers[j]) {
+    for (const auto i : ::safecpp::checked_index_range<4>::constant<4>()) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 4; ++j) {
+            if (containers[i.index()] == containers[j.index()]) {
                 error = "#322 body/order container names were not independent";
                 return false;
             }
@@ -20710,40 +20826,40 @@ static bool run_pinned_exact_local_body_multiple_space_oracle(
                   "rut-nginx-322-body-multiple-space-separated",
                   false,
                   &separated_root_first}};
-    for (size_t i = 0; i < 4; i++) {
+    for (const auto i : ::safecpp::checked_index_range<4>::constant<4>()) {
         const ExactLocalBodySpaceOracleSpec spec = {"#322",
                                                     kExactLocalBodyMultipleSpaceRequest,
                                                     "multiple-body-space.example",
-                                                    sides[i].body,
-                                                    sides[i].expected_response,
-                                                    sides[i].access_prefix,
+                                                    sides[i.index()].body,
+                                                    sides[i.index()].expected_response,
+                                                    sides[i.index()].access_prefix,
                                                     "exact_local_body_multiple_space",
-                                                    sides[i].content_length,
+                                                    sides[i.index()].content_length,
                                                     true};
         if (!capture_pinned_exact_local_body_space_order_with_spec(
-                ports[rut::test::checked_test_product<size_t>(i, 2u)],
+                ports[rut::test::checked_test_product<size_t>(i.to_u64(), 2u)],
                 ports[rut::test::checked_test_sum<size_t>(
-                    rut::test::checked_test_product<size_t>(i, 2u), 1u)],
-                *temps[i],
-                containers[i],
+                    rut::test::checked_test_product<size_t>(i.to_u64(), 2u), 1u)],
+                *temps[i.index()],
+                containers[i.index()],
                 spec,
-                sides[i].exact_first,
-                *sides[i].observation,
+                sides[i.index()].exact_first,
+                *sides[i.index()].observation,
                 error)) {
-            dump_log(temps[i]->nginx_config, "#322 pinned nginx config");
-            dump_log(temps[i]->nginx_log, "#322 pinned nginx log");
+            dump_log(temps[i.index()]->nginx_config, "#322 pinned nginx config");
+            dump_log(temps[i.index()]->nginx_log, "#322 pinned nginx log");
             return false;
         }
     }
 
-    for (size_t i = 0; i < 4; i++) {
-        const auto& left = *sides[i].observation;
+    for (const auto i : ::safecpp::checked_index_range<4>::constant<4>()) {
+        const auto& left = *sides[i.index()].observation;
         if (left.wire.empty()) {
             error = "#322 body/order side did not retain its response buffer";
             return false;
         }
-        for (size_t j = fixture_position(i); j < 4; j++) {
-            const auto& right = *sides[j].observation;
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 4; ++j) {
+            const auto& right = *sides[j.index()].observation;
             if (left.temp_path == right.temp_path || left.config_path == right.config_path ||
                 left.log_path == right.log_path || left.container_name == right.container_name ||
                 (!right.wire.empty() && left.wire.data() == right.wire.data())) {
@@ -20960,25 +21076,26 @@ static bool parse_bodyful_normalized_rut_access_log(
                                   records,
                                   error))
         return false;
-    for (size_t i = 0u; i < records.size(); i++) {
+    for (::safecpp::range_int<0> i; i < records.size(); ++i) {
         const bool local = i < 4u;
         std::vector<std::string> fields;
         const size_t field_count = local ? 9u : 11u;
         const size_t status = local ? 200u : 201u;
         const size_t response_size = local ? 144u : 175u;
-        if (!split_space_fields(records[i], fields) || fields.size() != field_count ||
-            !exact_log_timestamp(fields[0]) || fields[1] != "GET" || fields[2] != targets[i] ||
-            fields[3] != std::to_string(status) || !decimal_field_equals(fields[3], status) ||
-            !exact_log_duration(fields[4]) || fields[5] != std::to_string(request_sizes[i]) ||
-            !decimal_field_equals(fields[5], request_sizes[i]) ||
+        if (!split_space_fields(records[i.index()], fields) || fields.size() != field_count ||
+            !exact_log_timestamp(fields[0]) || fields[1] != "GET" ||
+            fields[2] != targets[i.index()] || fields[3] != std::to_string(status) ||
+            !decimal_field_equals(fields[3], status) || !exact_log_duration(fields[4]) ||
+            fields[5] != std::to_string(request_sizes[i.index()]) ||
+            !decimal_field_equals(fields[5], request_sizes[i.index()]) ||
             fields[6] != std::to_string(response_size) ||
             !decimal_field_equals(fields[6], response_size) || fields[7] != "127.0.0.1" ||
             (local && fields[8] != "s=0") ||
             (!local && (fields[8] != "nginx_upstream" || !exact_log_duration(fields[9]) ||
                         fields[10] != "s=0"))) {
             error = "converter-generated #331 Stage 3 access record " +
-                    std::to_string(fixture_position(i)) +
-                    " lost raw target/order/status/size/upstream outcome: " + records[i];
+                    std::to_string(fixture_position(i.to_u64())) +
+                    " lost raw target/order/status/size/upstream outcome: " + records[i.index()];
             return false;
         }
     }
@@ -21047,15 +21164,15 @@ static bool run_bodyful_normalized_generated_self_checks(std::string& error) {
     observation.targets = bodyful_normalized_exact_targets();
     std::vector<size_t> request_sizes;
     std::string access;
-    for (size_t i = 0u; i < observation.targets.size(); i++) {
+    for (::safecpp::range_int<0> i; i < observation.targets.size(); ++i) {
         const bool local = i < 4u;
-        const std::string client = "GET " + observation.targets[i] +
+        const std::string client = "GET " + observation.targets[i.index()] +
                                    " HTTP/1.1\r\nHost: bodyful-normalized.example\r\nConnection: "
                                    "close\r\n\r\n";
         const std::string upstream =
-            "GET " + observation.targets[i] + " HTTP/1.1\r\nHost: 127.0.0.1:54331\r\n\r\n";
+            "GET " + observation.targets[i.index()] + " HTTP/1.1\r\nHost: 127.0.0.1:54331\r\n\r\n";
         request_sizes.push_back(local ? client.size() : upstream.size());
-        access += "2026-08-26T21:13:05.248Z GET " + observation.targets[i] + " " +
+        access += "2026-08-26T21:13:05.248Z GET " + observation.targets[i.index()] + " " +
                   (local ? "200" : "201") + " 361us " + std::to_string(request_sizes.back()) + " " +
                   (local ? "144" : "175") + " 127.0.0.1" +
                   (local ? " s=0\n" : " nginx_upstream 243us s=0\n");
@@ -21325,19 +21442,21 @@ static bool capture_generated_bodyful_normalized_exact_side(
     observation.wires.resize(targets.size());
     std::vector<std::string> requests(targets.size());
     std::vector<size_t> request_sizes(targets.size());
-    for (size_t i = 0u; i < targets.size(); i++) {
-        requests[i] = "GET " + targets[i] +
-                      " HTTP/1.1\r\nHost: bodyful-normalized.example\r\nConnection: close\r\n\r\n";
-        request_sizes[i] = requests[i].size();
-        const size_t header = requests[i].find("\r\n\r\n");
-        if (requests[i].rfind("GET " + targets[i] + " HTTP/1.1\r\n", 0u) != 0u ||
-            requests[i].find('#') != std::string::npos ||
-            requests[i].find("\r\nContent-Length:") != std::string::npos ||
-            requests[i].find("\r\nTransfer-Encoding:") != std::string::npos ||
-            requests[i].find("\r\nTE:") != std::string::npos ||
-            requests[i].find("\r\nExpect:") != std::string::npos ||
-            requests[i].find("\r\nUpgrade:") != std::string::npos || header == std::string::npos ||
-            rut::test::checked_test_sum<size_t>(header, 4u) != requests[i].size()) {
+    for (::safecpp::range_int<0> i; i < targets.size(); ++i) {
+        requests[i.index()] =
+            "GET " + targets[i.index()] +
+            " HTTP/1.1\r\nHost: bodyful-normalized.example\r\nConnection: close\r\n\r\n";
+        request_sizes[i.index()] = requests[i.index()].size();
+        const size_t header = requests[i.index()].find("\r\n\r\n");
+        if (requests[i.index()].rfind("GET " + targets[i.index()] + " HTTP/1.1\r\n", 0u) != 0u ||
+            requests[i.index()].find('#') != std::string::npos ||
+            requests[i.index()].find("\r\nContent-Length:") != std::string::npos ||
+            requests[i.index()].find("\r\nTransfer-Encoding:") != std::string::npos ||
+            requests[i.index()].find("\r\nTE:") != std::string::npos ||
+            requests[i.index()].find("\r\nExpect:") != std::string::npos ||
+            requests[i.index()].find("\r\nUpgrade:") != std::string::npos ||
+            header == std::string::npos ||
+            rut::test::checked_test_sum<size_t>(header, 4u) != requests[i.index()].size()) {
             error = "#331 Stage 3 generated request escaped the fresh bodyless H1.1 domain";
             return false;
         }
@@ -21477,8 +21596,8 @@ static bool capture_generated_bodyful_normalized_exact_side(
         if (error.empty()) error = "#331 Stage 3 local recorder could not bind reserved port";
         return false;
     }
-    for (size_t i = 0u; i < 4u; i++) {
-        if (!request(i, kBodyfulNormalizedExactResponseNormalized) ||
+    for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
+        if (!request(i.to_u64(), kBodyfulNormalizedExactResponseNormalized) ||
             !observe(zero, 0u, "local vector zero window", std::chrono::milliseconds(250)))
             return false;
     }
@@ -21510,11 +21629,11 @@ static bool capture_generated_bodyful_normalized_exact_side(
         if (error.empty()) error = "#331 Stage 3 fallback recorder failed readiness";
         return false;
     }
-    for (size_t i = 4u; i < targets.size(); i++) {
-        const auto expected = rut::test::checked_test_difference<size_t>(i, 3u);
-        if (!request(i, kBodyfulNormalizedFallbackResponseNormalized)) {
+    for (::safecpp::range_int<4> i; i < targets.size(); ++i) {
+        const auto expected = rut::test::checked_test_difference<size_t>(i.to_u64(), 3u);
+        if (!request(i.to_u64(), kBodyfulNormalizedFallbackResponseNormalized)) {
             const std::string downstream_error = error;
-            if (i != 4u || !observation.wires[i].empty() ||
+            if (i != 4u || !observation.wires[i.index()].empty() ||
                 downstream_error.find("response ended before Content-Length body size=0 wire=") ==
                     std::string::npos) {
                 return false;
@@ -21656,13 +21775,13 @@ static bool validate_bodyful_normalized_four_way(
     const std::string generated_sources[2],
     const u16 ports[8],
     std::string& error) {
-    for (size_t i = 0u; i < 8u; i++) {
-        if (ports[i] == 0u) {
+    for (::safecpp::range_int<0, 9> i; i < 8u; ++i) {
+        if (ports[i.index()] == 0u) {
             error = "#331 Stage 3 four-way validator received a zero port";
             return false;
         }
-        for (size_t j = fixture_position(i); j < 8u; j++) {
-            if (ports[i] == ports[j]) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 8u; ++j) {
+            if (ports[i.index()] == ports[j.index()]) {
                 error = "#331 Stage 3 four-way validator received duplicate ports";
                 return false;
             }
@@ -21676,26 +21795,30 @@ static bool validate_bodyful_normalized_four_way(
     resources.reserve(20u);
     size_t total_wires = 0u;
     u32 total_access = 0u;
-    for (size_t side = 0u; side < 4u; side++) {
-        if (observations[side].order != kOrders[side] ||
+    for (::safecpp::range_int<0, 5> side; side < 4u; ++side) {
+        if (observations[side.index()].order != kOrders[side.index()] ||
             !validate_bodyful_normalized_exact_observation(
-                observations[side], ports[paired_port_index(side, 1u)], error))
+                observations[side.index()], ports[paired_port_index(side.to_u64(), 1u)], error))
             return false;
-        rut::test::add_test_count(total_wires, observations[side].wires.size());
-        for (auto count : observations[side].access_records)
+        rut::test::add_test_count(total_wires, observations[side.index()].wires.size());
+        for (auto count : observations[side.index()].access_records)
             rut::test::add_test_count(total_access, count);
         resources.insert(resources.end(),
-                         {observations[side].temp_path,
-                          observations[side].config_path,
-                          observations[side].log_path,
-                          observations[side].access_path,
-                          observations[side].process_identity});
-        if (observations[side].wires.data() == nullptr) {
+                         {observations[side.index()].temp_path,
+                          observations[side.index()].config_path,
+                          observations[side.index()].log_path,
+                          observations[side.index()].access_path,
+                          observations[side.index()].process_identity});
+        if (observations[side.index()].wires.data() == nullptr) {
             error = "#331 Stage 3 one side lacked owned wire storage";
             return false;
         }
-        for (size_t other = rut::test::checked_test_sum<size_t>(side, 1u); other < 4u; other++) {
-            if (observations[side].wires.data() == observations[other].wires.data()) {
+        for (auto other =
+                 ::rut::checked_loop_start(rut::test::checked_test_sum<size_t>(side.to_u64(), 1u));
+             other < 4u;
+             ++other) {
+            if (observations[side.index()].wires.data() ==
+                observations[other.index()].wires.data()) {
                 error = "#331 Stage 3 two sides aliased wire storage";
                 return false;
             }
@@ -21705,13 +21828,14 @@ static bool validate_bodyful_normalized_four_way(
         error = "#331 Stage 3 did not retain exactly 28 wire/access observations";
         return false;
     }
-    for (size_t i = 0u; i < resources.size(); i++) {
-        if (resources[i].empty()) {
+    for (::safecpp::range_int<0> i; i < resources.size(); ++i) {
+        if (resources[i.index()].empty()) {
             error = "#331 Stage 3 one resource identity was empty";
             return false;
         }
-        for (size_t j = fixture_position(i); j < resources.size(); j++) {
-            if (resources[i] == resources[j]) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < resources.size();
+             ++j) {
+            if (resources[i.index()] == resources[j.index()]) {
                 error = "#331 Stage 3 resource/process identities were globally aliased";
                 return false;
             }
@@ -21741,24 +21865,24 @@ static bool validate_bodyful_normalized_four_way(
         error = "#331 Stage 3 baseline fallback history was incomplete";
         return false;
     }
-    for (size_t side = 1u; side < 4u; side++) {
-        if (canonicalize_bounded_backend_history(observations[side].forward_history) !=
+    for (::safecpp::range_int<1, 5> side; side < 4u; ++side) {
+        if (canonicalize_bounded_backend_history(observations[side.index()].forward_history) !=
             baseline_history) {
             error = "#331 Stage 3 four sides differed in canonical ordered backend history";
             return false;
         }
     }
-    for (size_t vector = 0u; vector < 7u; vector++) {
-        std::vector<char> baseline = observations[0].wires[vector];
+    for (::safecpp::range_int<0, 8> vector; vector < 7u; ++vector) {
+        std::vector<char> baseline = observations[0].wires[vector.index()];
         if (!normalize_date(baseline)) {
             error = "#331 Stage 3 baseline Date normalization failed";
             return false;
         }
-        for (size_t side = 1u; side < 4u; side++) {
-            std::vector<char> candidate = observations[side].wires[vector];
+        for (::safecpp::range_int<1, 5> side; side < 4u; ++side) {
+            std::vector<char> candidate = observations[side.index()].wires[vector.index()];
             if (!normalize_date(candidate) || candidate != baseline) {
                 error = "#331 Stage 3 four-side wire mismatch at vector " +
-                        std::to_string(fixture_position(vector));
+                        std::to_string(fixture_position(vector.to_u64()));
                 return false;
             }
         }
@@ -21778,19 +21902,19 @@ static bool run_bodyful_normalized_four_way_self_checks(std::string& error) {
         make_bodyful_normalized_exact_self_check(
             ports[7], "generated-root-before-exact", "stage3-generated-root")};
     std::string sources[2];
-    for (size_t i = 0u; i < 2u; i++) {
+    for (::safecpp::range_int<0, 3> i; i < 2u; ++i) {
         std::string fragment = make_bodyful_normalized_exact_fragment(
             ports[rut::test::checked_test_sum<size_t>(
-                4u, rut::test::checked_test_product<size_t>(i, 2u))],
+                4u, rut::test::checked_test_product<size_t>(i.to_u64(), 2u))],
             ports[rut::test::checked_test_sum<size_t>(
-                5u, rut::test::checked_test_product<size_t>(i, 2u))],
-            i == 0u);
+                5u, rut::test::checked_test_product<size_t>(i.to_u64(), 2u))],
+            i.to_u64() == 0u);
         const auto parsed = rut::nginx::parse({fragment.data(), static_cast<u32>(fragment.size())});
         if (!parsed) return false;
         const auto lowered = rut::nginx::lower_to_rut(parsed.value());
         if (!lowered) return false;
         const rut::Str view = lowered.value().view();
-        sources[i].assign(view.ptr, view.len.value());
+        sources[i.index()].assign(view.ptr, view.len.value());
     }
     if (!validate_bodyful_normalized_four_way(values, sources, ports, error)) return false;
     const auto rejects = [&](BodyfulNormalizedExactObservation changed[4],
@@ -21901,8 +22025,8 @@ static bool run_converter_bodyful_normalized_exact_differential(const std::strin
         }
     } reservations;
     u16 ports[8]{};
-    for (size_t i = 0u; i < 8u; i++) {
-        if (!reservations.reserve(i, ports[i])) {
+    for (::safecpp::range_int<0, 9> i; i < 8u; ++i) {
+        if (!reservations.reserve(i.to_u64(), ports[i.index()])) {
             error = "#331 Stage 3 could not simultaneously reserve eight unique ports";
             return false;
         }
@@ -21914,14 +22038,15 @@ static bool run_converter_bodyful_normalized_exact_differential(const std::strin
             return false;
         }
     }
-    for (size_t i = 0u; i < 4u; i++) {
-        for (size_t j = fixture_position(i); j < 4u; j++) {
-            if (strcmp(temps[i].path, temps[j].path) == 0 ||
-                temps[i].nginx_config == temps[j].nginx_config ||
-                temps[i].source == temps[j].source || temps[i].nginx_log == temps[j].nginx_log ||
-                temps[i].rut_log == temps[j].rut_log ||
-                temps[i].nginx_access_log == temps[j].nginx_access_log ||
-                temps[i].rut_access_log == temps[j].rut_access_log) {
+    for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 4u; ++j) {
+            if (strcmp(temps[i.index()].path, temps[j.index()].path) == 0 ||
+                temps[i.index()].nginx_config == temps[j.index()].nginx_config ||
+                temps[i.index()].source == temps[j.index()].source ||
+                temps[i.index()].nginx_log == temps[j.index()].nginx_log ||
+                temps[i.index()].rut_log == temps[j.index()].rut_log ||
+                temps[i.index()].nginx_access_log == temps[j.index()].nginx_access_log ||
+                temps[i.index()].rut_access_log == temps[j.index()].rut_access_log) {
                 error = "#331 Stage 3 four sides shared a resource path";
                 return false;
             }
@@ -22225,13 +22350,16 @@ static bool run_converter_exact_local_body_space_differential(
 
     u16 ports[8]{};
     bool ports_unique = false;
-    for (int attempt = 0; attempt < 8 && !ports_unique; attempt++) {
+    for (::safecpp::range_int<0, 9> attempt; attempt < 8 && !ports_unique; ++attempt) {
         bool allocated = true;
         for (u16& port : ports) allocated = allocate_port(port) && allocated;
         ports_unique = allocated;
-        for (size_t i = 0; i < 8 && ports_unique; i++) {
-            for (size_t j = rut::test::checked_test_sum<size_t>(i, 1); j < 8; j++) {
-                if (ports[i] == ports[j]) ports_unique = false;
+        for (::safecpp::range_int<0, 9> i; i < 8 && ports_unique; ++i) {
+            for (auto j =
+                     ::rut::checked_loop_start(rut::test::checked_test_sum<size_t>(i.to_u64(), 1));
+                 j < 8;
+                 ++j) {
+                if (ports[i.index()] == ports[j.index()]) ports_unique = false;
             }
         }
     }
@@ -22250,14 +22378,16 @@ static bool run_converter_exact_local_body_space_differential(
         return false;
     }
     const TempDir* temps[] = {&nginx_exact_temp, &nginx_root_temp, &rut_exact_temp, &rut_root_temp};
-    for (size_t i = 0; i < 4; i++) {
-        for (size_t j = rut::test::checked_test_sum<size_t>(i, 1); j < 4; j++) {
-            if (strcmp(temps[i]->path, temps[j]->path) == 0 ||
-                temps[i]->source == temps[j]->source ||
-                temps[i]->nginx_config == temps[j]->nginx_config ||
-                temps[i]->nginx_log == temps[j]->nginx_log ||
-                temps[i]->rut_log == temps[j]->rut_log ||
-                temps[i]->rut_access_log == temps[j]->rut_access_log) {
+    for (const auto i : ::safecpp::checked_index_range<4>::constant<4>()) {
+        for (auto j = ::rut::checked_loop_start(rut::test::checked_test_sum<size_t>(i.to_u64(), 1));
+             j < 4;
+             ++j) {
+            if (strcmp(temps[i.index()]->path, temps[j.index()]->path) == 0 ||
+                temps[i.index()]->source == temps[j.index()]->source ||
+                temps[i.index()]->nginx_config == temps[j.index()]->nginx_config ||
+                temps[i.index()]->nginx_log == temps[j.index()]->nginx_log ||
+                temps[i.index()]->rut_log == temps[j.index()]->rut_log ||
+                temps[i.index()]->rut_access_log == temps[j.index()]->rut_access_log) {
                 error =
                     "#321 four sides did not retain distinct temp/config/source/log/access paths";
                 return false;
@@ -22333,9 +22463,11 @@ static bool run_converter_exact_local_body_space_differential(
             return false;
         }
     }
-    for (size_t i = 0; i < 4; i++) {
-        for (size_t j = rut::test::checked_test_sum<size_t>(i, 1); j < 4; j++) {
-            if (observations[i]->wire.data() == observations[j]->wire.data()) {
+    for (const auto i : ::safecpp::checked_index_range<4>::constant<4>()) {
+        for (auto j = ::rut::checked_loop_start(rut::test::checked_test_sum<size_t>(i.to_u64(), 1));
+             j < 4;
+             ++j) {
+            if (observations[i.index()]->wire.data() == observations[j.index()]->wire.data()) {
                 error = "#321 four sides did not retain independent response buffers";
                 return false;
             }
@@ -22652,13 +22784,13 @@ static bool run_converter_exact_local_body_multiple_space_differential(
 
     u16 ports[16]{};
     bool ports_unique = false;
-    for (int attempt = 0; attempt < 8 && !ports_unique; attempt++) {
+    for (::safecpp::range_int<0, 9> attempt; attempt < 8 && !ports_unique; ++attempt) {
         bool allocated = true;
         for (u16& port : ports) allocated = allocate_port(port) && allocated;
         ports_unique = allocated;
-        for (size_t i = 0; i < 16 && ports_unique; i++) {
-            for (size_t j = fixture_position(i); j < 16; j++) {
-                if (ports[i] == ports[j]) ports_unique = false;
+        for (::safecpp::range_int<0, 17> i; i < 16 && ports_unique; ++i) {
+            for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 16; ++j) {
+                if (ports[i.index()] == ports[j.index()]) ports_unique = false;
             }
         }
     }
@@ -22674,12 +22806,14 @@ static bool run_converter_exact_local_body_multiple_space_differential(
             return false;
         }
     }
-    for (size_t i = 0; i < 8; i++) {
-        for (size_t j = fixture_position(i); j < 8; j++) {
-            if (strcmp(temps[i].path, temps[j].path) == 0 || temps[i].source == temps[j].source ||
-                temps[i].nginx_config == temps[j].nginx_config ||
-                temps[i].nginx_log == temps[j].nginx_log || temps[i].rut_log == temps[j].rut_log ||
-                temps[i].rut_access_log == temps[j].rut_access_log) {
+    for (const auto i : ::safecpp::checked_index_range<8>::constant<8>()) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 8; ++j) {
+            if (strcmp(temps[i.index()].path, temps[j.index()].path) == 0 ||
+                temps[i.index()].source == temps[j.index()].source ||
+                temps[i.index()].nginx_config == temps[j.index()].nginx_config ||
+                temps[i.index()].nginx_log == temps[j.index()].nginx_log ||
+                temps[i.index()].rut_log == temps[j.index()].rut_log ||
+                temps[i.index()].rut_access_log == temps[j.index()].rut_access_log) {
                 error = "#322 eight sides did not retain distinct temp/config/source/log paths";
                 return false;
             }
@@ -22694,11 +22828,11 @@ static bool run_converter_exact_local_body_multiple_space_differential(
     };
     const bool exact_first[] = {true, false, true, false};
     std::string containers[4];
-    for (size_t i = 0; i < 4; i++) {
-        containers[i] = container_prefix + "-nginx-" + specs[i].body_case + "-" +
-                        (exact_first[i] ? "exact-first" : "root-first");
-        for (size_t j = 0; j < i; j++) {
-            if (containers[i] == containers[j]) {
+    for (const auto i : ::safecpp::checked_index_range<4>::constant<4>()) {
+        containers[i.index()] = container_prefix + "-nginx-" + specs[i.index()].body_case + "-" +
+                                (exact_first[i.index()] ? "exact-first" : "root-first");
+        for (::safecpp::range_int<0> j; j < i.to_u64(); ++j) {
+            if (containers[i.index()] == containers[j.index()]) {
                 error = "#322 four pinned nginx container names were not independent";
                 return false;
             }
@@ -22707,41 +22841,42 @@ static bool run_converter_exact_local_body_multiple_space_differential(
             "#322",
             kExactLocalBodyMultipleSpaceRequest,
             "multiple-body-space.example",
-            specs[i].body,
-            specs[i].expected_response,
-            strcmp(specs[i].body_case, "consecutive") == 0 ? "rut-nginx-322-converter-consecutive"
-                                                           : "rut-nginx-322-converter-separated",
+            specs[i.index()].body,
+            specs[i.index()].expected_response,
+            strcmp(specs[i.index()].body_case, "consecutive") == 0
+                ? "rut-nginx-322-converter-consecutive"
+                : "rut-nginx-322-converter-separated",
             "converter_exact_local_body_multiple_space",
-            specs[i].content_length,
+            specs[i.index()].content_length,
             true};
         if (!capture_pinned_exact_local_body_space_order_with_spec(
-                ports[rut::test::checked_test_product<size_t>(i, 2u)],
+                ports[rut::test::checked_test_product<size_t>(i.to_u64(), 2u)],
                 ports[rut::test::checked_test_sum<size_t>(
-                    rut::test::checked_test_product<size_t>(i, 2u), 1u)],
-                temps[i],
-                containers[i],
+                    rut::test::checked_test_product<size_t>(i.to_u64(), 2u), 1u)],
+                temps[i.index()],
+                containers[i.index()],
                 oracle_spec,
-                exact_first[i],
-                observations[i],
+                exact_first[i.index()],
+                observations[i.index()],
                 error)) {
-            dump_log(temps[i].nginx_config, "#322 differential pinned nginx config");
-            dump_log(temps[i].nginx_log, "#322 differential pinned nginx log");
+            dump_log(temps[i.index()].nginx_config, "#322 differential pinned nginx config");
+            dump_log(temps[i.index()].nginx_log, "#322 differential pinned nginx log");
             return false;
         }
     }
 
     std::string generated_sources[4];
-    for (size_t i = 0; i < 4; i++) {
-        const size_t side = rut::test::checked_test_sum<size_t>(i, 4u);
+    for (const auto i : ::safecpp::checked_index_range<4>::constant<4>()) {
+        const size_t side = rut::test::checked_test_sum<size_t>(i.to_u64(), 4u);
         if (!capture_generated_exact_local_body_multiple_space_order(
                 ports[paired_port_index(side)],
                 ports[paired_port_index(side, 1u)],
                 temps[side],
                 rut_path,
-                specs[i],
-                exact_first[i],
+                specs[i.index()],
+                exact_first[i.index()],
                 observations[side],
-                generated_sources[i],
+                generated_sources[i.index()],
                 error)) {
             dump_log(temps[side].source, "#322 differential destroyed generated RUT source");
             dump_log(temps[side].rut_log, "#322 differential generated RUT log");
@@ -22759,13 +22894,13 @@ static bool run_converter_exact_local_body_multiple_space_differential(
             return true;
         };
     std::string canonical[4];
-    for (size_t i = 0; i < 4; i++) {
-        canonical[i] = generated_sources[i];
-        const size_t side = rut::test::checked_test_sum<size_t>(i, 4u);
-        if (!replace_once(canonical[i],
+    for (const auto i : ::safecpp::checked_index_range<4>::constant<4>()) {
+        canonical[i.index()] = generated_sources[i.index()];
+        const size_t side = rut::test::checked_test_sum<size_t>(i.to_u64(), 4u);
+        if (!replace_once(canonical[i.index()],
                           "listen :" + std::to_string(ports[paired_port_index(side)]),
                           "listen :FRONTEND") ||
-            !replace_once(canonical[i],
+            !replace_once(canonical[i.index()],
                           "127.0.0.1:" + std::to_string(ports[paired_port_index(side, 1u)]),
                           "127.0.0.1:BACKEND")) {
             error = "#322 port normalization was not exact and unique in generated source";
@@ -22785,36 +22920,38 @@ static bool run_converter_exact_local_body_multiple_space_differential(
         return false;
     }
 
-    for (size_t i = 0; i < 8; i++) {
-        const auto& value = observations[i];
+    for (const auto i : ::safecpp::checked_index_range<8>::constant<8>()) {
+        const auto& value = observations[i.index()];
         if (value.wire.empty() || value.upstream_accepts != 0 || value.upstream_requests != 0 ||
             value.upstream_sends != 0 || value.access_records != 1) {
             error = "#322 one of eight sides lacked wire/zero-upstream/single-access evidence";
             return false;
         }
-        for (size_t j = fixture_position(i); j < 8; j++) {
-            if (value.temp_path == observations[j].temp_path ||
-                value.config_path == observations[j].config_path ||
-                value.log_path == observations[j].log_path ||
-                value.container_name == observations[j].container_name ||
-                value.wire.data() == observations[j].wire.data()) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 8; ++j) {
+            if (value.temp_path == observations[j.index()].temp_path ||
+                value.config_path == observations[j.index()].config_path ||
+                value.log_path == observations[j.index()].log_path ||
+                value.container_name == observations[j.index()].container_name ||
+                value.wire.data() == observations[j.index()].wire.data()) {
                 error = "#322 eight semantic sides did not retain independent state";
                 return false;
             }
         }
     }
 
-    for (size_t i = 0; i < 4; i++) {
-        std::vector<char> nginx_wire = observations[i].wire;
-        std::vector<char> rut_wire = observations[rut::test::checked_test_sum<size_t>(i, 4u)].wire;
-        const size_t expected_size = specs[i].content_length == 12u ? 155u : 160u;
-        const std::vector<char> expected(specs[i].expected_response,
-                                         specs[i].expected_response + expected_size);
+    for (const auto i : ::safecpp::checked_index_range<4>::constant<4>()) {
+        std::vector<char> nginx_wire = observations[i.index()].wire;
+        std::vector<char> rut_wire =
+            observations[rut::test::checked_test_sum<size_t>(i.to_u64(), 4u)].wire;
+        const size_t expected_size = specs[i.index()].content_length == 12u ? 155u : 160u;
+        const std::vector<char> expected(specs[i.index()].expected_response,
+                                         specs[i.index()].expected_response + expected_size);
         if (!normalize_date(nginx_wire) || !normalize_date(rut_wire) ||
             nginx_wire.size() != expected_size || rut_wire.size() != expected_size ||
             nginx_wire != expected || rut_wire != expected || nginx_wire != rut_wire) {
             error = std::string("#322 pinned-nginx/generated-RUT pair mismatch for ") +
-                    specs[i].body_case + "/" + (exact_first[i] ? "exact-first" : "root-first");
+                    specs[i.index()].body_case + "/" +
+                    (exact_first[i.index()] ? "exact-first" : "root-first");
             return false;
         }
     }
@@ -23041,12 +23178,13 @@ static bool capture_generated_bounded_exact_local_path_order(
     if (!wait_ready(frontend_port, rut.child, error) ||
         !wait_recorder_live(local_recorder, rut.child, "local"))
         return false;
-    for (size_t i = 0; i < 2; i++) {
-        if (!send_vector(rut.child, i, kExactLocalCloseResponseNormalized)) return false;
+    for (::safecpp::range_int<0, 3> i; i < 2; ++i) {
+        if (!send_vector(rut.child, i.to_u64(), kExactLocalCloseResponseNormalized)) return false;
         if (local_recorder.accepted.load(std::memory_order_acquire) != 0 ||
             local_recorder.requests.load(std::memory_order_acquire) != 0 ||
             local_recorder.response_send_all_calls.load(std::memory_order_acquire) != 0) {
-            error = std::string("generated-RUT #318 local vector reached upstream: ") + kTargets[i];
+            error = std::string("generated-RUT #318 local vector reached upstream: ") +
+                    kTargets[i.index()];
             return false;
         }
     }
@@ -23074,10 +23212,11 @@ static bool capture_generated_bounded_exact_local_path_order(
         if (error.empty()) error = "failed to start generated-RUT #318 forward recorder";
         return false;
     }
-    for (size_t i = 2; i < 5; i++) {
-        if (!send_vector(rut.child, i, kSuccessResponseNormalized) ||
-            !wait_exact_count(
-                forward_recorder, rut.child, rut::test::checked_test_difference<size_t>(i, 1u)))
+    for (::safecpp::range_int<2, 6> i; i < 5; ++i) {
+        if (!send_vector(rut.child, i.to_u64(), kSuccessResponseNormalized) ||
+            !wait_exact_count(forward_recorder,
+                              rut.child,
+                              rut::test::checked_test_difference<size_t>(i.to_u64(), 1u)))
             return false;
     }
     if (!observe_exact_count(forward_recorder, rut.child, 3, "live no-fourth-forward window"))
@@ -23105,8 +23244,8 @@ static bool capture_generated_bounded_exact_local_path_order(
     }
     std::vector<std::vector<char>> expected_history;
     expected_history.reserve(3);
-    for (size_t i = 2; i < 5; i++) {
-        const std::string request = std::string("GET ") + kTargets[i] + " HTTP/1.1\r\n" +
+    for (::safecpp::range_int<2, 6> i; i < 5; ++i) {
+        const std::string request = std::string("GET ") + kTargets[i.index()] + " HTTP/1.1\r\n" +
                                     "Host: 127.0.0.1:" + std::to_string(backend_port) + "\r\n\r\n";
         expected_history.emplace_back(request.begin(), request.end());
     }
@@ -23173,18 +23312,18 @@ static bool run_converter_bounded_exact_local_path_differential(
         error = "#318 declaration-order source, count, or exact upstream-history mismatch";
         return false;
     }
-    for (size_t i = 0; i < 5; i++) {
-        std::vector<char> nginx_exact_wire = nginx_exact_first.wires[i];
-        std::vector<char> nginx_root_wire = nginx_root_first.wires[i];
-        std::vector<char> rut_exact_wire = rut_exact_first.wires[i];
-        std::vector<char> rut_root_wire = rut_root_first.wires[i];
+    for (::safecpp::range_int<0, 6> i; i < 5; ++i) {
+        std::vector<char> nginx_exact_wire = nginx_exact_first.wires[i.index()];
+        std::vector<char> nginx_root_wire = nginx_root_first.wires[i.index()];
+        std::vector<char> rut_exact_wire = rut_exact_first.wires[i.index()];
+        std::vector<char> rut_root_wire = rut_root_first.wires[i.index()];
         if (!normalize_date(nginx_exact_wire) || !normalize_date(nginx_root_wire) ||
             !normalize_date(rut_exact_wire) || !normalize_date(rut_root_wire) ||
             nginx_exact_wire != nginx_root_wire || nginx_exact_wire != rut_exact_wire ||
-            nginx_exact_wire != rut_root_wire || nginx_exact_first.access_records[i] != 1 ||
-            nginx_root_first.access_records[i] != 1) {
+            nginx_exact_wire != rut_root_wire || nginx_exact_first.access_records[i.index()] != 1 ||
+            nginx_root_first.access_records[i.index()] != 1) {
             error = "#318 four-way Date-normalized wire/access mismatch at vector " +
-                    std::to_string(fixture_position(i));
+                    std::to_string(fixture_position(i.to_u64()));
             return false;
         }
     }
@@ -23205,12 +23344,14 @@ static bool parse_wildcard_service_no_uri_rut_access(
     }
     std::vector<std::string> access_order;
     u32 access_records[5]{};
-    for (size_t record = 0u; record < std::size(kOrder); record++) {
-        const size_t vector = kOrder[record];
+    for (::safecpp::range_int<0, __int128_t{std::size(kOrder)} + 1> record;
+         record < std::size(kOrder);
+         ++record) {
+        const size_t vector = kOrder[record.index()];
         const bool forwarded = vector < 3u;
         std::vector<std::string> fields;
         const size_t request_size = api_request(profile.targets[vector]).size();
-        if (!split_space_fields(records[record], fields) ||
+        if (!split_space_fields(records[record.index()], fields) ||
             fields.size() != (forwarded ? 11u : 9u)) {
             error = std::string("#357 generated access ") + (forwarded ? "forwarded" : "local") +
                     " field count changed";
@@ -23480,15 +23621,15 @@ static bool run_generated_clean_proxy_uri_side(
         observation.source_lifetime_proven = true;
     }
 
-    for (size_t i = 3; i < 5; i++) {
+    for (::safecpp::range_int<3, 6> i; i < 5; ++i) {
         const std::vector<char> expected = expected_clean_proxy_location_redirect(
             frontend_port, profile.location, i == 3 ? "" : "?x=1");
-        if (!send_vector(rut.child, i, expected)) return false;
+        if (!send_vector(rut.child, i.to_u64(), expected)) return false;
         if (redirect_recorder.accepted.load(std::memory_order_acquire) != 0 ||
             redirect_recorder.requests.load(std::memory_order_acquire) != 0 ||
             redirect_recorder.response_send_all_calls.load(std::memory_order_acquire) != 0) {
             error = std::string("generated-RUT ") + profile.issue +
-                    " redirect unexpectedly reached upstream: " + profile.targets[i];
+                    " redirect unexpectedly reached upstream: " + profile.targets[i.index()];
             return false;
         }
     }
@@ -23522,10 +23663,10 @@ static bool run_generated_clean_proxy_uri_side(
     const std::vector<char> success(
         kSuccessResponseNormalized,
         kSuccessResponseNormalized + sizeof(kSuccessResponseNormalized) - 1u);
-    for (size_t i = 0; i < 3; i++) {
-        if (!send_vector(rut.child, i, success) ||
+    for (::safecpp::range_int<0, 4> i; i < 3; ++i) {
+        if (!send_vector(rut.child, i.to_u64(), success) ||
             !wait_exact_count(
-                forward_recorder, rut.child, rut::test::checked_test_sum<size_t>(i, 1u)))
+                forward_recorder, rut.child, rut::test::checked_test_sum<size_t>(i.to_u64(), 1u)))
             return false;
     }
     if (!observe_exact_count(forward_recorder, rut.child, 3, "live no-fourth-forward window"))
@@ -23667,13 +23808,13 @@ static bool run_converter_api_non_root_proxy_uri_differential(
         error = "#316 nginx/RUT vector or byte-exact forward-history cardinality mismatch";
         return false;
     }
-    for (size_t i = 0; i < 5; i++) {
-        std::vector<char> nginx_normalized = nginx_observation.wires[i];
-        std::vector<char> rut_normalized = rut_observation.wires[i];
+    for (::safecpp::range_int<0, 6> i; i < 5; ++i) {
+        std::vector<char> nginx_normalized = nginx_observation.wires[i.index()];
+        std::vector<char> rut_normalized = rut_observation.wires[i.index()];
         if (!normalize_date(nginx_normalized) || !normalize_date(rut_normalized) ||
             nginx_normalized != rut_normalized) {
             error = "#316 pinned-nginx and converter-generated RUT wire mismatch at vector " +
-                    std::to_string(fixture_position(i));
+                    std::to_string(fixture_position(i.to_u64()));
             return false;
         }
     }
@@ -23783,13 +23924,13 @@ static bool run_converter_service_root_proxy_uri_differential(
             "cardinality mismatch";
         return false;
     }
-    for (size_t i = 0; i < 5; i++) {
-        std::vector<char> nginx_normalized = nginx_observation.wires[i];
-        std::vector<char> rut_normalized = rut_observation.wires[i];
+    for (::safecpp::range_int<0, 6> i; i < 5; ++i) {
+        std::vector<char> nginx_normalized = nginx_observation.wires[i.index()];
+        std::vector<char> rut_normalized = rut_observation.wires[i.index()];
         if (!normalize_date(nginx_normalized) || !normalize_date(rut_normalized) ||
             nginx_normalized != rut_normalized) {
             error = "#317 pinned-nginx and converter-generated RUT wire mismatch at vector " +
-                    std::to_string(fixture_position(i));
+                    std::to_string(fixture_position(i.to_u64()));
             return false;
         }
     }
@@ -24014,11 +24155,13 @@ static bool prepare_wildcard_service_no_uri_generated_side(
         }
         const auto& function = program.rir.module.functions[0];
         const auto find_const_i32 = [&](rut::rir::ValueId value, rut::i32& result) {
-            for (u32 block = 0u; block < function.block_count; block++) {
-                const auto& candidate_block = function.blocks[block];
-                for (u32 instruction = 0u; instruction < candidate_block.inst_count;
-                     instruction++) {
-                    const auto& candidate = candidate_block.insts[instruction];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> block; block < function.block_count;
+                 ++block) {
+                const auto& candidate_block = function.blocks[block.index()];
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> instruction;
+                     instruction < candidate_block.inst_count;
+                     ++instruction) {
+                    const auto& candidate = candidate_block.insts[instruction.index()];
                     if (candidate.op == rut::rir::Opcode::ConstI32 && candidate.result == value) {
                         result = candidate.imm.i32_val;
                         return true;
@@ -24034,10 +24177,13 @@ static bool prepare_wildcard_service_no_uri_generated_side(
         u32 redirects = 0u;
         u32 forwards = 0u;
         u32 transforms = 0u;
-        for (u32 block = 0u; block < function.block_count; block++) {
-            const auto& rir_block = function.blocks[block];
-            for (u32 instruction = 0u; instruction < rir_block.inst_count; instruction++) {
-                const auto& inst = rir_block.insts[instruction];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> block; block < function.block_count;
+             ++block) {
+            const auto& rir_block = function.blocks[block.index()];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> instruction;
+                 instruction < rir_block.inst_count;
+                 ++instruction) {
+                const auto& inst = rir_block.insts[instruction.index()];
                 if (inst.op == rut::rir::Opcode::ReqSetTargetTransform)
                     rut::test::add_test_count(transforms);
                 if (inst.op == rut::rir::Opcode::RetRedirect) {
@@ -24160,9 +24306,9 @@ static bool prepare_wildcard_service_no_uri_generated_side(
                 return false;
             static constexpr rut::Str kHidden[] = {
                 rut::lit_str("Date"), rut::lit_str("Server"), rut::lit_str("X-Pad")};
-            for (u32 i = 0u; i < response.hide_header_count; i++)
-                if (!response.hide_headers[i].eq(kHidden[i]) ||
-                    !owned_by(response.hide_headers[i],
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < response.hide_header_count; ++i)
+                if (!response.hide_headers[i.index()].eq(kHidden[i.index()]) ||
+                    !owned_by(response.hide_headers[i.index()],
                               program.config.response_policy_bytes,
                               program.config.response_policy_bytes_used))
                     return false;
@@ -24269,16 +24415,16 @@ static bool validate_wildcard_service_no_uri_generated_observation(
         return false;
     }
     static constexpr size_t kOrder[] = {3u, 4u, 0u, 1u, 2u};
-    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
+    for (::safecpp::range_int<0, 6> i; i < 5u; ++i) {
         const std::vector<char> expected =
             i < 3u ? std::vector<char>(
                          kSuccessResponseNormalized,
                          kSuccessResponseNormalized + sizeof(kSuccessResponseNormalized) - 1u)
                    : expected_clean_proxy_location_redirect(
                          observation.frontend_port, profile.location, i == 3u ? "" : "?x=1");
-        std::vector<char> normalized = observation.wires[i];
-        if (!observation.eof_proven[i] || observation.access_records[i] != 1u ||
-            observation.access_order[i] != profile.targets[kOrder[i]] ||
+        std::vector<char> normalized = observation.wires[i.index()];
+        if (!observation.eof_proven[i.index()] || observation.access_records[i.index()] != 1u ||
+            observation.access_order[i.index()] != profile.targets[kOrder[i.index()]] ||
             !normalize_date(normalized) || normalized != expected) {
             error = "#357 generated observation lost ordered access, EOF or exact response wire";
             return false;
@@ -24343,11 +24489,13 @@ static bool validate_wildcard_service_no_uri_four_way(
                                               "location-before-listen",
                                               "listen-before-location",
                                               "location-before-listen"};
-    for (size_t side = 0u; side < 4u; side++) {
-        if (observations[side].side != kSides[side] || observations[side].order != kOrders[side] ||
-            (side < 2u ? !validate_wildcard_service_no_uri_observation(observations[side], error)
-                       : !validate_wildcard_service_no_uri_generated_observation(observations[side],
-                                                                                 error))) {
+    for (::safecpp::range_int<0, 5> side; side < 4u; ++side) {
+        if (observations[side.index()].side != kSides[side.index()] ||
+            observations[side.index()].order != kOrders[side.index()] ||
+            (side.to_u64() < 2u
+                 ? !validate_wildcard_service_no_uri_observation(observations[side.index()], error)
+                 : !validate_wildcard_service_no_uri_generated_observation(
+                       observations[side.index()], error))) {
             if (error.empty()) error = "#357 four-way side/order inventory changed";
             return false;
         }
@@ -24367,48 +24515,52 @@ static bool validate_wildcard_service_no_uri_four_way(
     }
     u16 ports[8]{};
     const std::string* resources[4][6]{};
-    for (size_t side = 0u; side < 4u; side++) {
-        ports[paired_port_index(side)] = observations[side].frontend_port;
-        ports[paired_port_index(side, 1u)] = observations[side].backend_port;
-        resources[side][0] = &observations[side].temp_path;
-        resources[side][1] = &observations[side].config_path;
-        resources[side][2] = &observations[side].log_path;
-        resources[side][3] = &observations[side].access_path;
-        resources[side][4] = &observations[side].process_identity;
-        resources[side][5] = &observations[side].access_scope;
+    for (::safecpp::range_int<0, 5> side; side < 4u; ++side) {
+        ports[paired_port_index(side.to_u64())] = observations[side.index()].frontend_port;
+        ports[paired_port_index(side.to_u64(), 1u)] = observations[side.index()].backend_port;
+        resources[side.index()][0] = &observations[side.index()].temp_path;
+        resources[side.index()][1] = &observations[side.index()].config_path;
+        resources[side.index()][2] = &observations[side.index()].log_path;
+        resources[side.index()][3] = &observations[side.index()].access_path;
+        resources[side.index()][4] = &observations[side.index()].process_identity;
+        resources[side.index()][5] = &observations[side.index()].access_scope;
     }
-    for (size_t i = 0u; i < std::size(ports); i++)
-        for (size_t j = fixture_position(i); j < std::size(ports); j++)
-            if (ports[i] == 0u || ports[i] == ports[j]) {
+    for (::safecpp::range_int<0, __int128_t{std::size(ports)} + 1> i; i < std::size(ports); ++i)
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < std::size(ports);
+             ++j)
+            if (ports[i.index()] == 0u || ports[i.index()] == ports[j.index()]) {
                 error = "#357 four-way observations did not retain eight unique ports";
                 return false;
             }
-    for (size_t side = 0u; side < 4u; side++)
-        for (size_t i = 0u; i < 6u; i++) {
-            if (resources[side][i]->empty()) {
+    for (::safecpp::range_int<0, 5> side; side < 4u; ++side)
+        for (::safecpp::range_int<0, 7> i; i < 6u; ++i) {
+            if (resources[side.index()][i.index()]->empty()) {
                 error = "#357 four-way observation omitted a resource identity";
                 return false;
             }
-            for (size_t j = fixture_position(i); j < 6u; j++) {
-                if (side < 2u && i == 2u && j == 3u) continue;
-                if (*resources[side][i] == *resources[side][j]) {
+            for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 6u; ++j) {
+                if (side.to_u64() < 2u && i.to_u64() == 2u && j == 3u) continue;
+                if (*resources[side.index()][i.index()] == *resources[side.index()][j.index()]) {
                     error = "#357 four-way side aliased unrelated resource identities";
                     return false;
                 }
             }
         }
-    for (size_t left = 0u; left < 4u; left++)
-        for (size_t right = rut::test::checked_test_sum<size_t>(left, 1u); right < 4u; right++)
-            for (const std::string* left_resource : resources[left])
-                for (const std::string* right_resource : resources[right])
+    for (::safecpp::range_int<0, 5> left; left < 4u; ++left)
+        for (auto right =
+                 ::rut::checked_loop_start(rut::test::checked_test_sum<size_t>(left.to_u64(), 1u));
+             right < 4u;
+             ++right)
+            for (const std::string* left_resource : resources[left.index()])
+                for (const std::string* right_resource : resources[right.index()])
                     if (*left_resource == *right_resource) {
                         error = "#357 four-way observations shared a resource identity";
                         return false;
                     }
-    for (size_t side = 0u; side < 2u; side++) {
-        const auto& observation = observations[fixture_position(side, 2u)];
-        std::string canonical = generated_sources[side];
-        if (!validate_wildcard_service_no_uri_generated_source(generated_sources[side],
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const auto& observation = observations[fixture_position(side.to_u64(), 2u)];
+        std::string canonical = generated_sources[side.index()];
+        if (!validate_wildcard_service_no_uri_generated_source(generated_sources[side.index()],
                                                                observation.frontend_port,
                                                                observation.backend_port,
                                                                error))
@@ -24429,21 +24581,21 @@ static bool validate_wildcard_service_no_uri_four_way(
             return false;
         }
     }
-    for (size_t vector = 0u; vector < 5u; vector++) {
+    for (::safecpp::range_int<0, 6> vector; vector < 5u; ++vector) {
         const std::string reference =
-            canonicalize_wildcard_service_no_uri_wire(observations[0], vector);
+            canonicalize_wildcard_service_no_uri_wire(observations[0], vector.to_u64());
         if (reference.empty()) return false;
-        for (size_t side = 1u; side < 4u; side++)
-            if (canonicalize_wildcard_service_no_uri_wire(observations[side], vector) !=
-                reference) {
+        for (::safecpp::range_int<1, 5> side; side < 4u; ++side)
+            if (canonicalize_wildcard_service_no_uri_wire(observations[side.index()],
+                                                          vector.to_u64()) != reference) {
                 error = "#357 four-way downstream wire mismatch";
                 return false;
             }
     }
     const std::string history = canonicalize_wildcard_service_no_uri_history(observations[0]);
     if (history.empty()) return false;
-    for (size_t side = 1u; side < 4u; side++)
-        if (canonicalize_wildcard_service_no_uri_history(observations[side]) != history) {
+    for (::safecpp::range_int<1, 5> side; side < 4u; ++side)
+        if (canonicalize_wildcard_service_no_uri_history(observations[side.index()]) != history) {
             error = "#357 four-way upstream history mismatch";
             return false;
         }
@@ -24454,13 +24606,15 @@ static bool run_wildcard_service_no_uri_four_way_self_checks(std::string& error)
     {
         HeldLoopbackPorts held;
         u16 held_ports[8]{};
-        for (size_t i = 0u; i < std::size(held_ports); i++) {
-            if (!held.reserve(i, held_ports[i]) ||
+        for (::safecpp::range_int<0, __int128_t{std::size(held_ports)} + 1> i;
+             i < std::size(held_ports);
+             ++i) {
+            if (!held.reserve(i.to_u64(), held_ports[i.index()]) ||
                 !validate_held_loopback_port(
-                    held.fds[i], held_ports[i], "preflight held inventory", error))
+                    held.fds[i.index()], held_ports[i.index()], "preflight held inventory", error))
                 return false;
-            for (size_t prior = 0u; prior < i; prior++)
-                if (held_ports[i] == held_ports[prior]) {
+            for (::safecpp::range_int<0> prior; prior < i.to_u64(); ++prior)
+                if (held_ports[i.index()] == held_ports[prior.index()]) {
                     error = "#357 preflight held inventory reused a live port";
                     return false;
                 }
@@ -24478,9 +24632,11 @@ static bool run_wildcard_service_no_uri_four_way_self_checks(std::string& error)
                 error = std::string("#357 reservation pair self-check accepted ") + label;
                 return false;
             }
-            for (size_t i = 0u; i < 3u; i++)
-                if (!validate_held_loopback_port(
-                        held.fds[i], held_ports[i], "reservation rejection preservation", error))
+            for (::safecpp::range_int<0, 4> i; i < 3u; ++i)
+                if (!validate_held_loopback_port(held.fds[i.index()],
+                                                 held_ports[i.index()],
+                                                 "reservation rejection preservation",
+                                                 error))
                     return false;
             return true;
         };
@@ -24514,16 +24670,24 @@ static bool run_wildcard_service_no_uri_four_way_self_checks(std::string& error)
                                             true,
                                             "wrong-port strict pair"))
             return false;
-        for (size_t handoff = 0u; handoff < std::size(held_ports); handoff++) {
-            for (size_t future = handoff; future < std::size(held_ports); future++)
-                if (!validate_held_loopback_port(
-                        held.fds[future], held_ports[future], "ordered preflight handoff", error))
+        for (::safecpp::range_int<0, __int128_t{std::size(held_ports)} + 1> handoff;
+             handoff < std::size(held_ports);
+             ++handoff) {
+            for (auto future = ::rut::checked_loop_start(handoff.to_u64());
+                 future < std::size(held_ports);
+                 ++future)
+                if (!validate_held_loopback_port(held.fds[future.index()],
+                                                 held_ports[future.index()],
+                                                 "ordered preflight handoff",
+                                                 error))
                     return false;
-            if (!handoff_held_loopback_port(
-                    &held.fds[handoff], held_ports[handoff], "ordered preflight handoff", error))
+            if (!handoff_held_loopback_port(&held.fds[handoff.index()],
+                                            held_ports[handoff.index()],
+                                            "ordered preflight handoff",
+                                            error))
                 return false;
-            for (size_t consumed = 0u; consumed <= handoff; rut::test::add_test_count(consumed))
-                if (held.fds[consumed] >= 0) {
+            for (::safecpp::range_int<0> consumed; consumed <= handoff.to_u64(); ++consumed)
+                if (held.fds[consumed.index()] >= 0) {
                     error = "#357 preflight handoff retained a consumed live descriptor";
                     return false;
                 }
@@ -24570,22 +24734,23 @@ static bool run_wildcard_service_no_uri_four_way_self_checks(std::string& error)
                                                            value.access_scope,
                                                            kWildcardServiceNoUriProxyOracleProfile,
                                                            listen_first);
-        for (size_t vector = 0u; vector < 5u; vector++) {
+        for (::safecpp::range_int<0, 6> vector; vector < 5u; ++vector) {
             std::vector<char> wire =
-                vector < 3u ? std::vector<char>(kSuccessResponseNormalized,
-                                                kSuccessResponseNormalized +
-                                                    sizeof(kSuccessResponseNormalized) - 1u)
-                            : expected_clean_proxy_location_redirect(
-                                  value.frontend_port,
-                                  kWildcardServiceNoUriProxyOracleProfile.location,
-                                  vector == 3u ? "" : "?x=1");
+                vector.to_u64() < 3u
+                    ? std::vector<char>(
+                          kSuccessResponseNormalized,
+                          kSuccessResponseNormalized + sizeof(kSuccessResponseNormalized) - 1u)
+                    : expected_clean_proxy_location_redirect(
+                          value.frontend_port,
+                          kWildcardServiceNoUriProxyOracleProfile.location,
+                          vector.to_u64() == 3u ? "" : "?x=1");
             const std::string marker(29u, 'X');
             const auto date = std::search(wire.begin(), wire.end(), marker.begin(), marker.end());
             static constexpr char kDate[] = "Tue, 01 Jan 2030 00:00:00 GMT";
             if (date != wire.end()) std::copy_n(kDate, 29u, date);
             value.wires.push_back(std::move(wire));
-            value.eof_proven[vector] = true;
-            value.access_records[vector] = 1u;
+            value.eof_proven[vector.index()] = true;
+            value.access_records[vector.index()] = 1u;
         }
         for (const char* target : kWildcardServiceNoUriProxyOracleProfile.forward_targets) {
             const std::string request =
@@ -24634,26 +24799,29 @@ static bool run_wildcard_service_no_uri_four_way_self_checks(std::string& error)
     {
         static constexpr size_t kAccessOrder[] = {3u, 4u, 0u, 1u, 2u};
         std::string records[5];
-        for (size_t record = 0u; record < std::size(kAccessOrder); record++) {
-            const size_t vector = kAccessOrder[record];
+        for (::safecpp::range_int<0, __int128_t{std::size(kAccessOrder)} + 1> record;
+             record < std::size(kAccessOrder);
+             ++record) {
+            const size_t vector = kAccessOrder[record.index()];
             const bool forwarded = vector < 3u;
             const size_t request_size =
                 api_request(kWildcardServiceNoUriProxyOracleProfile.targets[vector]).size();
-            records[record] =
+            records[record.index()] =
                 "2030-01-01T00:00:00.000Z GET " +
                 std::string(kWildcardServiceNoUriProxyOracleProfile.targets[vector]) + " " +
                 (forwarded ? "200" : "301") + " " +
-                std::to_string(rut::test::checked_test_sum<size_t>(101u, record)) + "us " +
+                std::to_string(rut::test::checked_test_sum<size_t>(101u, record.to_u64())) + "us " +
                 std::to_string(request_size) + " " + std::to_string(valid[2].wires[vector].size()) +
                 " 127.0.0.1" +
                 (forwarded ? " nginx_upstream " +
-                                 std::to_string(rut::test::checked_test_sum<size_t>(201u, record)) +
+                                 std::to_string(
+                                     rut::test::checked_test_sum<size_t>(201u, record.to_u64())) +
                                  "us s=0"
                            : " s=0");
         }
         const auto join_records = [](const std::string(&lines)[5], size_t count = 5u) {
             std::string result;
-            for (size_t i = 0u; i < count; i++) result += lines[i] + "\n";
+            for (::safecpp::range_int<0> i; i < count; ++i) result += lines[i.index()] + "\n";
             return result;
         };
         const std::string valid_access = join_records(records);
@@ -24970,14 +25138,14 @@ static bool run_wildcard_service_no_uri_four_way_self_checks(std::string& error)
     four[2].frontend_port = four[3].frontend_port;
     four[2].config =
         make_wildcard_service_no_uri_fragment(four[2].frontend_port, four[2].backend_port, true);
-    for (size_t vector = 3u; vector < 5u; vector++) {
+    for (::safecpp::range_int<3, 6> vector; vector < 5u; ++vector) {
         std::vector<char> wire = expected_clean_proxy_location_redirect(
             four[2].frontend_port, "/service/", vector == 3u ? "" : "?x=1");
         const std::string marker(29u, 'X');
         const auto date = std::search(wire.begin(), wire.end(), marker.begin(), marker.end());
         static constexpr char kDate[] = "Tue, 01 Jan 2030 00:00:00 GMT";
         if (date != wire.end()) std::copy_n(kDate, 29u, date);
-        four[2].wires[vector] = std::move(wire);
+        four[2].wires[vector.index()] = std::move(wire);
     }
     std::string shared_sources[2] = {
         replace_unique(sources[0], "listen :45805", "listen :45807", "shared-port"), sources[1]};
@@ -25036,15 +25204,15 @@ static bool run_converter_wildcard_service_no_uri_differential(
     }
     HeldLoopbackPorts reservations;
     u16 ports[8]{};
-    for (size_t i = 0u; i < std::size(ports); i++) {
-        if (!reservations.reserve(i, ports[i]) ||
+    for (::safecpp::range_int<0, __int128_t{std::size(ports)} + 1> i; i < std::size(ports); ++i) {
+        if (!reservations.reserve(i.to_u64(), ports[i.index()]) ||
             !validate_held_loopback_port(
-                reservations.fds[i], ports[i], "eight-way live inventory", error)) {
+                reservations.fds[i.index()], ports[i.index()], "eight-way live inventory", error)) {
             if (error.empty()) error = "#357 could not simultaneously hold eight endpoints";
             return false;
         }
-        for (size_t prior = 0u; prior < i; prior++)
-            if (ports[i] == ports[prior]) {
+        for (::safecpp::range_int<0> prior; prior < i.to_u64(); ++prior)
+            if (ports[i.index()] == ports[prior.index()]) {
                 error = "#357 eight live reservations did not retain unique nonzero ports";
                 return false;
             }
@@ -25055,48 +25223,50 @@ static bool run_converter_wildcard_service_no_uri_differential(
             error = "#357 could not create four isolated side resources";
             return false;
         }
-    for (size_t i = 0u; i < std::size(temps); i++)
-        for (size_t j = fixture_position(i); j < std::size(temps); j++)
-            if (strcmp(temps[i].path, temps[j].path) == 0 ||
-                temps[i].nginx_config == temps[j].nginx_config ||
-                temps[i].source == temps[j].source || temps[i].nginx_log == temps[j].nginx_log ||
-                temps[i].rut_log == temps[j].rut_log ||
-                temps[i].nginx_access_log == temps[j].nginx_access_log ||
-                temps[i].rut_access_log == temps[j].rut_access_log) {
+    for (::safecpp::range_int<0, __int128_t{std::size(temps)} + 1> i; i < std::size(temps); ++i)
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < std::size(temps);
+             ++j)
+            if (strcmp(temps[i.index()].path, temps[j.index()].path) == 0 ||
+                temps[i.index()].nginx_config == temps[j.index()].nginx_config ||
+                temps[i.index()].source == temps[j.index()].source ||
+                temps[i.index()].nginx_log == temps[j.index()].nginx_log ||
+                temps[i.index()].rut_log == temps[j.index()].rut_log ||
+                temps[i.index()].nginx_access_log == temps[j.index()].nginx_access_log ||
+                temps[i.index()].rut_access_log == temps[j.index()].rut_access_log) {
                 error = "#357 four sides shared a temp/config/log/access resource";
                 return false;
             }
-    for (size_t side = 0u; side < 2u; side++) {
-        const size_t endpoint = paired_port_index(side);
-        for (size_t future = endpoint; future < std::size(ports); future++)
-            if (!validate_held_loopback_port(reservations.fds[future],
-                                             ports[future],
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const size_t endpoint = paired_port_index(side.to_u64());
+        for (auto future = ::rut::checked_loop_start(endpoint); future < std::size(ports); ++future)
+            if (!validate_held_loopback_port(reservations.fds[future.index()],
+                                             ports[future.index()],
                                              "pinned ordered handoff inventory",
                                              error))
                 return false;
         if (!run_pinned_clean_proxy_uri_oracle(
                 ports[endpoint],
                 ports[rut::test::checked_test_sum<size_t>(endpoint, 1u)],
-                temps[side],
-                container_prefix + (side == 0u ? "-listen-first" : "-location-first"),
-                side == 0u ? "listen-first" : "location-first",
+                temps[side.index()],
+                container_prefix + (side.to_u64() == 0u ? "-listen-first" : "-location-first"),
+                side.to_u64() == 0u ? "listen-first" : "location-first",
                 kWildcardServiceNoUriProxyOracleProfile,
-                observations[side],
+                observations[side.index()],
                 error,
-                side == 0u,
+                side.to_u64() == 0u,
                 &reservations.fds[endpoint],
                 &reservations.fds[rut::test::checked_test_sum<size_t>(endpoint, 1u)]))
             return false;
-        observations[side].side = "pinned-nginx";
+        observations[side.index()].side = "pinned-nginx";
         if (reservations.fds[endpoint] >= 0 ||
             reservations.fds[rut::test::checked_test_sum<size_t>(endpoint, 1u)] >= 0)
             return false;
     }
-    for (size_t side = 0u; side < 2u; side++) {
-        const size_t endpoint = paired_port_index(side, 4u);
-        for (size_t future = endpoint; future < std::size(ports); future++)
-            if (!validate_held_loopback_port(reservations.fds[future],
-                                             ports[future],
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const size_t endpoint = paired_port_index(side.to_u64(), 4u);
+        for (auto future = ::rut::checked_loop_start(endpoint); future < std::size(ports); ++future)
+            if (!validate_held_loopback_port(reservations.fds[future.index()],
+                                             ports[future.index()],
                                              "generated ordered handoff inventory",
                                              error))
                 return false;
@@ -25106,22 +25276,22 @@ static bool run_converter_wildcard_service_no_uri_differential(
         if (!prepare_wildcard_service_no_uri_generated_side(
                 ports[endpoint],
                 ports[rut::test::checked_test_sum<size_t>(endpoint, 1u)],
-                temps[fixture_position(side, 2u)],
-                side == 0u,
+                temps[fixture_position(side.to_u64(), 2u)],
+                side.to_u64() == 0u,
                 borrowed_fragment,
                 fragment_identity,
-                generated_sources[side],
+                generated_sources[side.index()],
                 ownership_evidence,
                 error) ||
             !run_generated_clean_proxy_uri_side(
                 ports[endpoint],
                 ports[rut::test::checked_test_sum<size_t>(endpoint, 1u)],
-                temps[fixture_position(side, 2u)],
+                temps[fixture_position(side.to_u64(), 2u)],
                 rut_path,
                 kWildcardServiceNoUriProxyOracleProfile,
-                observations[fixture_position(side, 2u)],
+                observations[fixture_position(side.to_u64(), 2u)],
                 error,
-                side == 0u ? "listen-before-location" : "location-before-listen",
+                side.to_u64() == 0u ? "listen-before-location" : "location-before-listen",
                 &fragment_identity,
                 &reservations.fds[endpoint],
                 &reservations.fds[rut::test::checked_test_sum<size_t>(endpoint, 1u)],
@@ -25370,26 +25540,26 @@ static bool parse_max_proxy_prefix_nginx_access(
                                   records,
                                   error))
         return false;
-    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
+    for (::safecpp::range_int<0, 6> i; i < 5u; ++i) {
         const bool forward = i < 3u;
         size_t cursor = 0u;
         const auto take = [&](const std::string& expected) {
-            if (records[i].compare(cursor, expected.size(), expected) != 0) return false;
+            if (records[i.index()].compare(cursor, expected.size(), expected) != 0) return false;
             return rut::try_add_to(&cursor, expected.size());
         };
         const std::string expected =
-            scope + " raw=\"GET " + observation.targets[i] +
+            scope + " raw=\"GET " + observation.targets[i.index()] +
             " HTTP/1.1\" status=" + (forward ? "200" : "301") +
-            " request_size=" + std::to_string(observation.request_sizes[i]) +
-            " response_size=" + std::to_string(observation.wires[i].size()) +
+            " request_size=" + std::to_string(observation.request_sizes[i.index()]) +
+            " response_size=" + std::to_string(observation.wires[i.index()].size()) +
             " host=\"client.example\" upstream_addr=\"" +
             (forward ? "127.0.0.1:" + std::to_string(backend_port) : "-") +
             "\" upstream_status=" + (forward ? "200" : "-");
-        if (!take(expected) || cursor != records[i].size()) {
-            error =
-                std::string(profile.issue) + " pinned access record " +
-                std::to_string(fixture_position(i)) +
-                " lost raw target/order/status/request/response/upstream evidence: " + records[i];
+        if (!take(expected) || cursor != records[i.index()].size()) {
+            error = std::string(profile.issue) + " pinned access record " +
+                    std::to_string(fixture_position(i.to_u64())) +
+                    " lost raw target/order/status/request/response/upstream evidence: " +
+                    records[i.index()];
             return false;
         }
     }
@@ -25411,24 +25581,26 @@ static bool parse_max_proxy_prefix_rut_access(
             records,
             error))
         return false;
-    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
+    for (::safecpp::range_int<0, 6> i; i < 5u; ++i) {
         const bool forward = i < 3u;
         std::vector<std::string> fields;
         const size_t expected_fields = forward ? 11u : 9u;
         const size_t expected_status = forward ? 200u : 301u;
-        if (!split_space_fields(records[i], fields) || fields.size() != expected_fields ||
+        if (!split_space_fields(records[i.index()], fields) || fields.size() != expected_fields ||
             !exact_log_timestamp(fields[0]) || fields[1] != "GET" ||
-            fields[2] != observation.targets[i] || fields[3] != std::to_string(expected_status) ||
+            fields[2] != observation.targets[i.index()] ||
+            fields[3] != std::to_string(expected_status) ||
             !decimal_field_equals(fields[3], expected_status) || !exact_log_duration(fields[4]) ||
-            fields[5] != std::to_string(observation.request_sizes[i]) ||
-            !decimal_field_equals(fields[5], observation.request_sizes[i]) ||
-            fields[6] != std::to_string(observation.wires[i].size()) ||
-            !decimal_field_equals(fields[6], observation.wires[i].size()) ||
+            fields[5] != std::to_string(observation.request_sizes[i.index()]) ||
+            !decimal_field_equals(fields[5], observation.request_sizes[i.index()]) ||
+            fields[6] != std::to_string(observation.wires[i.index()].size()) ||
+            !decimal_field_equals(fields[6], observation.wires[i.index()].size()) ||
             fields[7] != "127.0.0.1" || (forward && fields[8] != "nginx_upstream") ||
             (forward && !exact_log_duration(fields[9])) || fields[forward ? 10u : 8u] != "s=0") {
-            error = std::string(profile.issue) + " generated access record " +
-                    std::to_string(fixture_position(i)) +
-                    " lost Complete target/order/status/size/upstream evidence: " + records[i];
+            error =
+                std::string(profile.issue) + " generated access record " +
+                std::to_string(fixture_position(i.to_u64())) +
+                " lost Complete target/order/status/size/upstream evidence: " + records[i.index()];
             return false;
         }
     }
@@ -25452,14 +25624,14 @@ static bool validate_max_proxy_prefix_observation(
         error = "#335 observation lost its exact 62/63/64/66/68-byte inventory or three episodes";
         return false;
     }
-    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
+    for (::safecpp::range_int<0, 6> i; i < 5u; ++i) {
         const size_t expected_access_request_size =
-            api_request(observation.targets[i].c_str()).size();
-        if (observation.request_sizes[i] != expected_access_request_size) {
+            api_request(observation.targets[i.index()].c_str()).size();
+        if (observation.request_sizes[i.index()] != expected_access_request_size) {
             error = "#335 observation request-size inventory was inconsistent";
             return false;
         }
-        std::vector<char> normalized = observation.wires[i];
+        std::vector<char> normalized = observation.wires[i.index()];
         const std::vector<char> expected =
             i < 3u ? std::vector<char>(
                          kSuccessResponseNormalized,
@@ -25468,13 +25640,13 @@ static bool validate_max_proxy_prefix_observation(
                          frontend_port, max_proxy_prefix().c_str(), i == 3u ? "" : "?x=1");
         if (!normalize_date(normalized) || normalized != expected) {
             error = "#335 observation wire/Location mismatch at vector " +
-                    std::to_string(fixture_position(i));
+                    std::to_string(fixture_position(i.to_u64()));
             return false;
         }
     }
     std::vector<std::vector<char>> expected_history;
-    for (size_t i = 0u; i < 3u; i++) {
-        const std::string target = max_proxy_forward_target(i, profile);
+    for (::safecpp::range_int<0, 4> i; i < 3u; ++i) {
+        const std::string target = max_proxy_forward_target(i.to_u64(), profile);
         const std::string request = std::string("GET ") + target +
                                     " HTTP/1.1\r\nHost: 127.0.0.1:" + std::to_string(backend_port) +
                                     "\r\nX-Dup: one\r\nX-Dup: two\r\n\r\n";
@@ -25565,14 +25737,16 @@ static bool prove_wildcard_max_no_uri_public_ownership(const std::string& source
     auto& ast = ast_result.value();
     const rut::AstRouteDecl* ast_route = nullptr;
     bool ast_listener = false;
-    for (u32 i = 0u; i < ast->items.len; i++) {
-        if (ast->items[i].kind == rut::AstItemKind::Listen &&
-            ast->items[i].listen.address == rut::ListenerAddress::IPv4Wildcard &&
-            ast->items[i].listen.ipv4_host == 0u && ast->items[i].listen.port == frontend_port)
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < ast->items.len; ++i) {
+        if (ast->items[i.index()].kind == rut::AstItemKind::Listen &&
+            ast->items[i.index()].listen.address == rut::ListenerAddress::IPv4Wildcard &&
+            ast->items[i.index()].listen.ipv4_host == 0u &&
+            ast->items[i.index()].listen.port == frontend_port)
             ast_listener = true;
-        if (ast->items[i].kind == rut::AstItemKind::Route &&
-            ast->items[i].route.path.eq({route.data(), static_cast<u32>(route.size())}))
-            ast_route = &ast->items[i].route;
+        if (ast->items[i.index()].kind == rut::AstItemKind::Route &&
+            ast->items[i.index()].route.path.eq(
+                {route.data(), ::rut::test::checked_test_integer<unsigned>(route.size())}))
+            ast_route = &ast->items[i.index()].route;
     }
     if (!ast_listener || ast_route == nullptr || ast_route->statements.len != 1u ||
         ast_route->statements[0] == nullptr ||
@@ -25615,8 +25789,9 @@ static bool prove_wildcard_max_no_uri_public_ownership(const std::string& source
     }
     auto& mir = mir_result.value();
     u32 mir_forwards = 0u;
-    for (u32 block = 0u; block < mir->functions[0].blocks.len; block++) {
-        const auto& term = mir->functions[0].blocks[block].term;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> block; block < mir->functions[0].blocks.len;
+         ++block) {
+        const auto& term = mir->functions[0].blocks[block.index()].term;
         if (term.kind != rut::MirTerminatorKind::ForwardUpstream) continue;
         rut::test::add_test_count(mir_forwards);
         if (term.has_forward_target_transform) {
@@ -25660,10 +25835,11 @@ static bool prove_wildcard_max_no_uri_public_ownership(const std::string& source
     }
     const auto& function = program.rir.module.functions[0];
     const auto find_const = [&](rut::rir::ValueId value, rut::i32& result) {
-        for (u32 block = 0u; block < function.block_count; block++)
-            for (u32 instruction = 0u; instruction < function.blocks[block].inst_count;
-                 instruction++) {
-                const auto& candidate = function.blocks[block].insts[instruction];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> block; block < function.block_count; ++block)
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> instruction;
+                 instruction < function.blocks[block.index()].inst_count;
+                 ++instruction) {
+                const auto& candidate = function.blocks[block.index()].insts[instruction.index()];
                 if (candidate.op == rut::rir::Opcode::ConstI32 && candidate.result == value) {
                     result = candidate.imm.i32_val;
                     return true;
@@ -25671,9 +25847,11 @@ static bool prove_wildcard_max_no_uri_public_ownership(const std::string& source
             }
         return false;
     };
-    for (u32 block = 0u; block < function.block_count; block++)
-        for (u32 instruction = 0u; instruction < function.blocks[block].inst_count; instruction++) {
-            const auto& inst = function.blocks[block].insts[instruction];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> block; block < function.block_count; ++block)
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> instruction;
+             instruction < function.blocks[block.index()].inst_count;
+             ++instruction) {
+            const auto& inst = function.blocks[block.index()].insts[instruction.index()];
             if (inst.op == rut::rir::Opcode::ReqSetTargetTransform)
                 rut::test::add_test_count(transforms);
             if (inst.op == rut::rir::Opcode::RetRedirect) {
@@ -25824,19 +26002,21 @@ static bool capture_max_proxy_prefix_side(
     observation.wires.resize(5u);
     observation.request_sizes.resize(5u);
     std::vector<std::string> requests(5u);
-    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
-        requests[i] = api_request(observation.targets[i].c_str());
-        observation.request_sizes[i] = requests[i].size();
-        const size_t end = requests[i].find("\r\n\r\n");
-        if (requests[i].rfind("GET " + observation.targets[i] + " HTTP/1.1\r\n", 0u) != 0u ||
-            requests[i].find("\r\nHost: client.example\r\n") == std::string::npos ||
-            requests[i].find("\r\nConnection: close\r\n") == std::string::npos ||
-            requests[i].find("\r\nContent-Length:") != std::string::npos ||
-            requests[i].find("\r\nTransfer-Encoding:") != std::string::npos ||
-            requests[i].find("\r\nTE:") != std::string::npos ||
-            requests[i].find("\r\nExpect:") != std::string::npos ||
-            requests[i].find("\r\nUpgrade:") != std::string::npos || end == std::string::npos ||
-            rut::test::checked_test_sum<size_t>(end, 4u) != requests[i].size()) {
+    for (::safecpp::range_int<0, 6> i; i < 5u; ++i) {
+        requests[i.index()] = api_request(observation.targets[i.index()].c_str());
+        observation.request_sizes[i.index()] = requests[i.index()].size();
+        const size_t end = requests[i.index()].find("\r\n\r\n");
+        if (requests[i.index()].rfind("GET " + observation.targets[i.index()] + " HTTP/1.1\r\n",
+                                      0u) != 0u ||
+            requests[i.index()].find("\r\nHost: client.example\r\n") == std::string::npos ||
+            requests[i.index()].find("\r\nConnection: close\r\n") == std::string::npos ||
+            requests[i.index()].find("\r\nContent-Length:") != std::string::npos ||
+            requests[i.index()].find("\r\nTransfer-Encoding:") != std::string::npos ||
+            requests[i.index()].find("\r\nTE:") != std::string::npos ||
+            requests[i.index()].find("\r\nExpect:") != std::string::npos ||
+            requests[i.index()].find("\r\nUpgrade:") != std::string::npos ||
+            end == std::string::npos ||
+            rut::test::checked_test_sum<size_t>(end, 4u) != requests[i.index()].size()) {
             error = "#335 request escaped the fresh bodyless explicit-close H1.1 GET domain";
             return false;
         }
@@ -25985,16 +26165,20 @@ static bool capture_max_proxy_prefix_side(
                         "ownership";
                 return false;
             }
-            for (u32 function = 0u; function < loaded.rir.module.func_count; function++)
-                for (u32 block = 0u; block < loaded.rir.module.functions[function].block_count;
-                     block++)
-                    for (u32 instruction = 0u;
-                         instruction <
-                         loaded.rir.module.functions[function].blocks[block].inst_count;
-                         instruction++)
-                        if (loaded.rir.module.functions[function]
-                                .blocks[block]
-                                .insts[instruction]
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> function;
+                 function < loaded.rir.module.func_count;
+                 ++function)
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> block;
+                     block < loaded.rir.module.functions[function.index()].block_count;
+                     ++block)
+                    for (::safecpp::range_int<0, UINT32_MAX + 1LL> instruction;
+                         instruction < loaded.rir.module.functions[function.index()]
+                                           .blocks[block.index()]
+                                           .inst_count;
+                         ++instruction)
+                        if (loaded.rir.module.functions[function.index()]
+                                .blocks[block.index()]
+                                .insts[instruction.index()]
                                 .op == rut::rir::Opcode::ReqSetTargetTransform)
                             rut::test::add_test_count(rir_target_transforms);
             if (loaded.rir.module.target_transform_count !=
@@ -26192,7 +26376,7 @@ static bool capture_max_proxy_prefix_side(
         }
         observation.negative_probe_before_quiet = true;
     }
-    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
+    for (::safecpp::range_int<0, 6> i; i < 5u; ++i) {
         struct ClientGuard {
             int fd = -1;
             ~ClientGuard() {
@@ -26200,14 +26384,16 @@ static bool capture_max_proxy_prefix_side(
             }
         } client{connect_once(frontend_port)};
         std::string detail;
-        if (client.fd < 0 || !send_all(client.fd, requests[i].data(), requests[i].size()) ||
-            !read_response(client.fd, observation.wires[i], detail) ||
+        if (client.fd < 0 ||
+            !send_all(client.fd, requests[i.index()].data(), requests[i.index()].size()) ||
+            !read_response(client.fd, observation.wires[i.index()], detail) ||
             !read_eof(client.fd, detail)) {
-            error = "#335 vector " + observation.targets[i] + " response/EOF failed: " + detail;
+            error =
+                "#335 vector " + observation.targets[i.index()] + " response/EOF failed: " + detail;
             return false;
         }
-        if (strict_boundary) observation.eof_proven[i] = true;
-        std::vector<char> normalized = observation.wires[i];
+        if (strict_boundary) observation.eof_proven[i.index()] = true;
+        std::vector<char> normalized = observation.wires[i.index()];
         const std::vector<char> expected =
             i < 3u ? std::vector<char>(
                          kSuccessResponseNormalized,
@@ -26215,13 +26401,13 @@ static bool capture_max_proxy_prefix_side(
                    : expected_clean_proxy_location_redirect(
                          frontend_port, max_proxy_prefix().c_str(), i == 3u ? "" : "?x=1");
         if (!normalize_date(normalized) || normalized != expected) {
-            error = "#335 vector " + observation.targets[i] +
+            error = "#335 vector " + observation.targets[i.index()] +
                     " exact Date-normalized wire/Location mismatch";
             return false;
         }
         if (i < 3u) {
-            if (!wait_count(rut::test::checked_test_sum<size_t>(i, 1u)) ||
-                !observe_count(rut::test::checked_test_sum<size_t>(i, 1u),
+            if (!wait_count(rut::test::checked_test_sum<size_t>(i.to_u64(), 1u)) ||
+                !observe_count(rut::test::checked_test_sum<size_t>(i.to_u64(), 1u),
                                profile.uses_target_transform ? "ordered transform episode"
                                                              : "ordered unchanged-target episode",
                                std::chrono::milliseconds(100))) {
@@ -26316,13 +26502,13 @@ static bool validate_max_proxy_prefix_pair(
     std::string& error,
     bool exact_address_profile = false,
     const MaxProxyPrefixProfile& profile = kMaxProxyPrefixRootProfile) {
-    for (size_t i = 0u; i < 4u; i++) {
-        if (ports[i] == 0u) {
+    for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
+        if (ports[i.index()] == 0u) {
             error = "#335 pair validator received a zero port";
             return false;
         }
-        for (size_t j = fixture_position(i); j < 4u; j++) {
-            if (ports[i] == ports[j]) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 4u; ++j) {
+            if (ports[i.index()] == ports[j.index()]) {
                 error = "#335 pair validator received duplicate ports";
                 return false;
             }
@@ -26364,24 +26550,24 @@ static bool validate_max_proxy_prefix_pair(
                                       &observations[1].log_path,
                                       &observations[1].access_path,
                                       &observations[1].process_identity};
-    for (size_t i = 0u; i < 10u; i++) {
-        if (resources[i]->empty()) {
+    for (::safecpp::range_int<0, 11> i; i < 10u; ++i) {
+        if (resources[i.index()]->empty()) {
             error = "#335 resource identity was empty";
             return false;
         }
-        for (size_t j = fixture_position(i); j < 10u; j++) {
-            if (*resources[i] == *resources[j]) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 10u; ++j) {
+            if (*resources[i.index()] == *resources[j.index()]) {
                 error = "#335 pinned/generated resources were aliased";
                 return false;
             }
         }
     }
-    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
-        std::vector<char> pinned = observations[0].wires[i];
-        std::vector<char> generated = observations[1].wires[i];
+    for (::safecpp::range_int<0, 6> i; i < 5u; ++i) {
+        std::vector<char> pinned = observations[0].wires[i.index()];
+        std::vector<char> generated = observations[1].wires[i.index()];
         if (!normalize_date(pinned) || !normalize_date(generated)) {
             error = "#335 pinned/generated wire lacked one strict Date at vector " +
-                    std::to_string(fixture_position(i));
+                    std::to_string(fixture_position(i.to_u64()));
             return false;
         }
         if (i >= 3u) {
@@ -26401,22 +26587,22 @@ static bool validate_max_proxy_prefix_pair(
         }
         if (pinned != generated) {
             error = "#335 pinned/generated Date-normalized wire mismatch at vector " +
-                    std::to_string(fixture_position(i));
+                    std::to_string(fixture_position(i.to_u64()));
             return false;
         }
     }
     std::vector<std::string> histories[2];
-    for (size_t side = 0u; side < 2u; side++) {
-        for (const auto& bytes : observations[side].forward_history) {
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        for (const auto& bytes : observations[side.index()].forward_history) {
             std::string history(bytes.begin(), bytes.end());
             if (!canonicalize_unique_port(
                     history,
-                    "127.0.0.1:" + std::to_string(ports[paired_port_index(side, 1u)]),
+                    "127.0.0.1:" + std::to_string(ports[paired_port_index(side.to_u64(), 1u)]),
                     "127.0.0.1:BACKEND")) {
                 error = "#335 backend port canonicalization was missing or duplicate";
                 return false;
             }
-            histories[side].push_back(std::move(history));
+            histories[side.index()].push_back(std::move(history));
         }
     }
     if (histories[0] != histories[1]) {
@@ -26442,8 +26628,8 @@ static MaxProxyPrefixObservation make_max_proxy_prefix_self_check(
         std::string("process-") + profile.name + (generated ? "-rut" : "-nginx");
     value.targets = max_proxy_prefix_targets();
     value.forward_accepts = value.forward_requests = value.forward_sends = 3u;
-    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
-        value.request_sizes.push_back(api_request(value.targets[i].c_str()).size());
+    for (::safecpp::range_int<0, 6> i; i < 5u; ++i) {
+        value.request_sizes.push_back(api_request(value.targets[i.index()].c_str()).size());
         std::vector<char> wire =
             i < 3u ? std::vector<char>(
                          kSuccessResponseNormalized,
@@ -26455,8 +26641,8 @@ static MaxProxyPrefixObservation make_max_proxy_prefix_self_check(
         if (date != wire.end()) std::copy_n(kDate, 29u, date);
         value.wires.push_back(std::move(wire));
     }
-    for (size_t i = 0u; i < 3u; i++) {
-        const std::string target = max_proxy_forward_target(i, profile);
+    for (::safecpp::range_int<0, 4> i; i < 3u; ++i) {
+        const std::string target = max_proxy_forward_target(i.to_u64(), profile);
         const std::string request = std::string("GET ") + target +
                                     " HTTP/1.1\r\nHost: 127.0.0.1:" + std::to_string(backend_port) +
                                     "\r\nX-Dup: one\r\nX-Dup: two\r\n\r\n";
@@ -26531,7 +26717,7 @@ static bool run_max_proxy_prefix_self_checks(std::string& error) {
     std::copy(std::begin(values), std::end(values), std::begin(mutated));
     mutated[1].wires[4] = mutated[1].wires[3];
     if (!rejects_pair(mutated, source, kPorts, "query-location")) return false;
-    for (size_t resource = 0u; resource < 5u; resource++) {
+    for (::safecpp::range_int<0, 6> resource; resource < 5u; ++resource) {
         std::copy(std::begin(values), std::end(values), std::begin(mutated));
         std::string* left[] = {&mutated[0].temp_path,
                                &mutated[0].config_path,
@@ -26543,7 +26729,7 @@ static bool run_max_proxy_prefix_self_checks(std::string& error) {
                                 &mutated[1].log_path,
                                 &mutated[1].access_path,
                                 &mutated[1].process_identity};
-        *right[resource] = *left[resource];
+        *right[resource.index()] = *left[resource.index()];
         if (!rejects_pair(mutated, source, kPorts, "resource-alias")) return false;
     }
     std::copy(std::begin(values), std::end(values), std::begin(mutated));
@@ -26593,21 +26779,21 @@ static bool run_max_proxy_prefix_self_checks(std::string& error) {
 
     const auto build_access_fixture = [&](bool nginx) {
         std::string access;
-        for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
+        for (::safecpp::range_int<0, 6> i; i < 5u; ++i) {
             const bool forward = i < 3u;
             if (nginx) {
-                access += "scope raw=\"GET " + values[0].targets[i] +
+                access += "scope raw=\"GET " + values[0].targets[i.index()] +
                           " HTTP/1.1\" status=" + (forward ? "200" : "301") +
-                          " request_size=" + std::to_string(values[0].request_sizes[i]) +
-                          " response_size=" + std::to_string(values[0].wires[i].size()) +
+                          " request_size=" + std::to_string(values[0].request_sizes[i.index()]) +
+                          " response_size=" + std::to_string(values[0].wires[i.index()].size()) +
                           " host=\"client.example\" upstream_addr=\"" +
                           (forward ? "127.0.0.1:" + std::to_string(kPorts[1]) : "-") +
                           "\" upstream_status=" + (forward ? "200" : "-") + "\n";
             } else {
-                access += "2026-08-26T21:13:05.248Z GET " + values[1].targets[i] + " " +
+                access += "2026-08-26T21:13:05.248Z GET " + values[1].targets[i.index()] + " " +
                           (forward ? "200" : "301") + " 361us " +
-                          std::to_string(values[1].request_sizes[i]) + " " +
-                          std::to_string(values[1].wires[i].size()) + " 127.0.0.1" +
+                          std::to_string(values[1].request_sizes[i.index()]) + " " +
+                          std::to_string(values[1].wires[i.index()].size()) + " 127.0.0.1" +
                           (forward ? " nginx_upstream 243us s=0\n" : " s=0\n");
             }
         }
@@ -26759,16 +26945,16 @@ static bool run_converter_max_proxy_prefix_differential(
         }
     } reservations;
     u16 ports[4]{};
-    for (size_t i = 0u; i < 4u; i++) {
-        if (!reservations.reserve(i, ports[i])) {
+    for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
+        if (!reservations.reserve(i.to_u64(), ports[i.index()])) {
             error =
                 std::string(profile.issue) + " could not simultaneously bind-reserve four ports";
             return false;
         }
     }
-    for (size_t i = 0u; i < 4u; i++) {
-        for (size_t j = fixture_position(i); j < 4u; j++) {
-            if (ports[i] == ports[j]) {
+    for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 4u; ++j) {
+            if (ports[i.index()] == ports[j.index()]) {
                 error = std::string(profile.issue) + " reserved duplicate ports";
                 return false;
             }
@@ -26922,25 +27108,25 @@ static bool parse_max_proxy_replacement_nginx_access(
         observation.request_sizes.size() != 5u || observation.wires.size() != 5u ||
         !split_exact_complete_log(contents, 5u, "#336 pinned nginx access log", records, error))
         return false;
-    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
+    for (::safecpp::range_int<0, 6> i; i < 5u; ++i) {
         const bool forward = i < 3u;
         size_t cursor = 0u;
         const auto take = [&](const std::string& expected) {
-            if (records[i].compare(cursor, expected.size(), expected) != 0) return false;
+            if (records[i.index()].compare(cursor, expected.size(), expected) != 0) return false;
             return rut::try_add_to(&cursor, expected.size());
         };
         const std::string expected =
-            scope + " raw=\"GET " + observation.targets[i] +
+            scope + " raw=\"GET " + observation.targets[i.index()] +
             " HTTP/1.1\" status=" + (forward ? "200" : "301") +
-            " request_size=" + std::to_string(observation.request_sizes[i]) +
-            " response_size=" + std::to_string(observation.wires[i].size()) +
+            " request_size=" + std::to_string(observation.request_sizes[i.index()]) +
+            " response_size=" + std::to_string(observation.wires[i.index()].size()) +
             " host=\"client.example\" upstream_addr=\"" +
             (forward ? "127.0.0.1:" + std::to_string(backend_port) : "-") +
             "\" upstream_status=" + (forward ? "200" : "-");
-        if (!take(expected) || cursor != records[i].size()) {
-            error =
-                "#336 pinned access record " + std::to_string(fixture_position(i)) +
-                " lost raw target/order/status/request/response/upstream evidence: " + records[i];
+        if (!take(expected) || cursor != records[i.index()].size()) {
+            error = "#336 pinned access record " + std::to_string(fixture_position(i.to_u64())) +
+                    " lost raw target/order/status/request/response/upstream evidence: " +
+                    records[i.index()];
             return false;
         }
     }
@@ -26957,23 +27143,25 @@ static bool parse_max_proxy_replacement_rut_access(
         !split_exact_complete_log(
             contents, 5u, "#336 converter-generated RUT access log", records, error))
         return false;
-    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
+    for (::safecpp::range_int<0, 6> i; i < 5u; ++i) {
         const bool forward = i < 3u;
         std::vector<std::string> fields;
         const size_t expected_fields = forward ? 11u : 9u;
         const size_t expected_status = forward ? 200u : 301u;
-        if (!split_space_fields(records[i], fields) || fields.size() != expected_fields ||
+        if (!split_space_fields(records[i.index()], fields) || fields.size() != expected_fields ||
             !exact_log_timestamp(fields[0]) || fields[1] != "GET" ||
-            fields[2] != observation.targets[i] || fields[3] != std::to_string(expected_status) ||
+            fields[2] != observation.targets[i.index()] ||
+            fields[3] != std::to_string(expected_status) ||
             !decimal_field_equals(fields[3], expected_status) || !exact_log_duration(fields[4]) ||
-            fields[5] != std::to_string(observation.request_sizes[i]) ||
-            !decimal_field_equals(fields[5], observation.request_sizes[i]) ||
-            fields[6] != std::to_string(observation.wires[i].size()) ||
-            !decimal_field_equals(fields[6], observation.wires[i].size()) ||
+            fields[5] != std::to_string(observation.request_sizes[i.index()]) ||
+            !decimal_field_equals(fields[5], observation.request_sizes[i.index()]) ||
+            fields[6] != std::to_string(observation.wires[i.index()].size()) ||
+            !decimal_field_equals(fields[6], observation.wires[i.index()].size()) ||
             fields[7] != "127.0.0.1" || (forward && fields[8] != "nginx_upstream") ||
             (forward && !exact_log_duration(fields[9])) || fields[forward ? 10u : 8u] != "s=0") {
-            error = "#336 generated access record " + std::to_string(fixture_position(i)) +
-                    " lost Complete target/order/status/size/upstream evidence: " + records[i];
+            error =
+                "#336 generated access record " + std::to_string(fixture_position(i.to_u64())) +
+                " lost Complete target/order/status/size/upstream evidence: " + records[i.index()];
             return false;
         }
     }
@@ -26999,14 +27187,14 @@ static bool validate_max_proxy_replacement_observation(
         error = "#336 observation lost its exact /api inventory or three growth episodes";
         return false;
     }
-    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
+    for (::safecpp::range_int<0, 6> i; i < 5u; ++i) {
         const size_t expected_access_request_size =
-            api_request(observation.targets[i].c_str()).size();
-        if (observation.request_sizes[i] != expected_access_request_size) {
+            api_request(observation.targets[i.index()].c_str()).size();
+        if (observation.request_sizes[i.index()] != expected_access_request_size) {
             error = "#336 observation request-size inventory was inconsistent";
             return false;
         }
-        std::vector<char> normalized = observation.wires[i];
+        std::vector<char> normalized = observation.wires[i.index()];
         const std::vector<char> expected =
             i < 3u ? std::vector<char>(
                          kSuccessResponseNormalized,
@@ -27015,7 +27203,7 @@ static bool validate_max_proxy_replacement_observation(
                          frontend_port, "/api/", i == 3u ? "" : "?x=1");
         if (!normalize_date(normalized) || normalized != expected) {
             error = "#336 observation wire/Location mismatch at vector " +
-                    std::to_string(fixture_position(i));
+                    std::to_string(fixture_position(i.to_u64()));
             return false;
         }
     }
@@ -27069,19 +27257,21 @@ static bool capture_max_proxy_replacement_side(u16 frontend_port,
     observation.wires.resize(5u);
     observation.request_sizes.resize(5u);
     std::vector<std::string> requests(5u);
-    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
-        requests[i] = api_request(observation.targets[i].c_str());
-        observation.request_sizes[i] = requests[i].size();
-        const size_t end = requests[i].find("\r\n\r\n");
-        if (requests[i].rfind("GET " + observation.targets[i] + " HTTP/1.1\r\n", 0u) != 0u ||
-            requests[i].find("\r\nHost: client.example\r\n") == std::string::npos ||
-            requests[i].find("\r\nConnection: close\r\n") == std::string::npos ||
-            requests[i].find("\r\nContent-Length:") != std::string::npos ||
-            requests[i].find("\r\nTransfer-Encoding:") != std::string::npos ||
-            requests[i].find("\r\nTE:") != std::string::npos ||
-            requests[i].find("\r\nExpect:") != std::string::npos ||
-            requests[i].find("\r\nUpgrade:") != std::string::npos || end == std::string::npos ||
-            rut::test::checked_test_sum<size_t>(end, 4u) != requests[i].size()) {
+    for (::safecpp::range_int<0, 6> i; i < 5u; ++i) {
+        requests[i.index()] = api_request(observation.targets[i.index()].c_str());
+        observation.request_sizes[i.index()] = requests[i.index()].size();
+        const size_t end = requests[i.index()].find("\r\n\r\n");
+        if (requests[i.index()].rfind("GET " + observation.targets[i.index()] + " HTTP/1.1\r\n",
+                                      0u) != 0u ||
+            requests[i.index()].find("\r\nHost: client.example\r\n") == std::string::npos ||
+            requests[i.index()].find("\r\nConnection: close\r\n") == std::string::npos ||
+            requests[i.index()].find("\r\nContent-Length:") != std::string::npos ||
+            requests[i.index()].find("\r\nTransfer-Encoding:") != std::string::npos ||
+            requests[i.index()].find("\r\nTE:") != std::string::npos ||
+            requests[i.index()].find("\r\nExpect:") != std::string::npos ||
+            requests[i.index()].find("\r\nUpgrade:") != std::string::npos ||
+            end == std::string::npos ||
+            rut::test::checked_test_sum<size_t>(end, 4u) != requests[i.index()].size()) {
             error = "#336 request escaped the fresh bodyless explicit-close H1.1 GET domain";
             return false;
         }
@@ -27306,7 +27496,7 @@ static bool capture_max_proxy_replacement_side(u16 frontend_port,
         return false;
     };
     if (!observe_count(0u, "pre-request zero window", std::chrono::milliseconds(100))) return false;
-    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
+    for (::safecpp::range_int<0, 6> i; i < 5u; ++i) {
         struct ClientGuard {
             int fd = -1;
             ~ClientGuard() {
@@ -27314,13 +27504,15 @@ static bool capture_max_proxy_replacement_side(u16 frontend_port,
             }
         } client{connect_once(frontend_port)};
         std::string detail;
-        if (client.fd < 0 || !send_all(client.fd, requests[i].data(), requests[i].size()) ||
-            !read_response(client.fd, observation.wires[i], detail) ||
+        if (client.fd < 0 ||
+            !send_all(client.fd, requests[i.index()].data(), requests[i.index()].size()) ||
+            !read_response(client.fd, observation.wires[i.index()], detail) ||
             !read_eof(client.fd, detail)) {
-            error = "#336 vector " + observation.targets[i] + " response/EOF failed: " + detail;
+            error =
+                "#336 vector " + observation.targets[i.index()] + " response/EOF failed: " + detail;
             return false;
         }
-        std::vector<char> normalized = observation.wires[i];
+        std::vector<char> normalized = observation.wires[i.index()];
         const std::vector<char> expected =
             i < 3u ? std::vector<char>(
                          kSuccessResponseNormalized,
@@ -27328,13 +27520,13 @@ static bool capture_max_proxy_replacement_side(u16 frontend_port,
                    : expected_clean_proxy_location_redirect(
                          frontend_port, "/api/", i == 3u ? "" : "?x=1");
         if (!normalize_date(normalized) || normalized != expected) {
-            error = "#336 vector " + observation.targets[i] +
+            error = "#336 vector " + observation.targets[i.index()] +
                     " exact Date-normalized wire/Location mismatch";
             return false;
         }
         if (i < 3u) {
-            if (!wait_count(rut::test::checked_test_sum<size_t>(i, 1u)) ||
-                !observe_count(rut::test::checked_test_sum<size_t>(i, 1u),
+            if (!wait_count(rut::test::checked_test_sum<size_t>(i.to_u64(), 1u)) ||
+                !observe_count(rut::test::checked_test_sum<size_t>(i.to_u64(), 1u),
                                "ordered transform episode",
                                std::chrono::milliseconds(100))) {
                 error = "#336 transform episode did not settle without retry";
@@ -27405,13 +27597,13 @@ static bool validate_max_proxy_replacement_pair(
     const std::string& generated_source,
     const u16 ports[4],
     std::string& error) {
-    for (size_t i = 0u; i < 4u; i++) {
-        if (ports[i] == 0u) {
+    for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
+        if (ports[i.index()] == 0u) {
             error = "#336 pair validator received a zero port";
             return false;
         }
-        for (size_t j = fixture_position(i); j < 4u; j++) {
-            if (ports[i] == ports[j]) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 4u; ++j) {
+            if (ports[i.index()] == ports[j.index()]) {
                 error = "#336 pair validator received duplicate ports";
                 return false;
             }
@@ -27434,24 +27626,24 @@ static bool validate_max_proxy_replacement_pair(
                                       &observations[1].log_path,
                                       &observations[1].access_path,
                                       &observations[1].process_identity};
-    for (size_t i = 0u; i < 10u; i++) {
-        if (resources[i]->empty()) {
+    for (::safecpp::range_int<0, 11> i; i < 10u; ++i) {
+        if (resources[i.index()]->empty()) {
             error = "#336 resource identity was empty";
             return false;
         }
-        for (size_t j = fixture_position(i); j < 10u; j++) {
-            if (*resources[i] == *resources[j]) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 10u; ++j) {
+            if (*resources[i.index()] == *resources[j.index()]) {
                 error = "#336 pinned/generated resources were aliased";
                 return false;
             }
         }
     }
-    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
-        std::vector<char> pinned = observations[0].wires[i];
-        std::vector<char> generated = observations[1].wires[i];
+    for (::safecpp::range_int<0, 6> i; i < 5u; ++i) {
+        std::vector<char> pinned = observations[0].wires[i.index()];
+        std::vector<char> generated = observations[1].wires[i.index()];
         if (!normalize_date(pinned) || !normalize_date(generated)) {
             error = "#336 pinned/generated wire lacked one strict Date at vector " +
-                    std::to_string(fixture_position(i));
+                    std::to_string(fixture_position(i.to_u64()));
             return false;
         }
         if (i >= 3u) {
@@ -27471,22 +27663,22 @@ static bool validate_max_proxy_replacement_pair(
         }
         if (pinned != generated) {
             error = "#336 pinned/generated Date-normalized wire mismatch at vector " +
-                    std::to_string(fixture_position(i));
+                    std::to_string(fixture_position(i.to_u64()));
             return false;
         }
     }
     std::vector<std::string> histories[2];
-    for (size_t side = 0u; side < 2u; side++) {
-        for (const auto& bytes : observations[side].forward_history) {
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        for (const auto& bytes : observations[side.index()].forward_history) {
             std::string history(bytes.begin(), bytes.end());
             if (!canonicalize_unique_port(
                     history,
-                    "127.0.0.1:" + std::to_string(ports[paired_port_index(side, 1u)]),
+                    "127.0.0.1:" + std::to_string(ports[paired_port_index(side.to_u64(), 1u)]),
                     "127.0.0.1:BACKEND")) {
                 error = "#336 backend port canonicalization was missing or duplicate";
                 return false;
             }
-            histories[side].push_back(std::move(history));
+            histories[side.index()].push_back(std::move(history));
         }
     }
     if (histories[0] != histories[1]) {
@@ -27509,8 +27701,8 @@ static MaxProxyReplacementObservation make_max_proxy_replacement_self_check(u16 
     value.process_identity = std::string("process-336-") + (generated ? "rut" : "nginx");
     value.targets = max_proxy_replacement_targets();
     value.forward_accepts = value.forward_requests = value.forward_sends = 3u;
-    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
-        value.request_sizes.push_back(api_request(value.targets[i].c_str()).size());
+    for (::safecpp::range_int<0, 6> i; i < 5u; ++i) {
+        value.request_sizes.push_back(api_request(value.targets[i.index()].c_str()).size());
         std::vector<char> wire =
             i < 3u ? std::vector<char>(
                          kSuccessResponseNormalized,
@@ -27621,7 +27813,7 @@ static bool run_max_proxy_replacement_self_checks(std::string& error) {
     std::copy(std::begin(values), std::end(values), std::begin(mutated));
     mutated[1].wires[4] = mutated[1].wires[3];
     if (!rejects_pair(mutated, source, kPorts, "query-location")) return false;
-    for (size_t resource = 0u; resource < 5u; resource++) {
+    for (::safecpp::range_int<0, 6> resource; resource < 5u; ++resource) {
         std::copy(std::begin(values), std::end(values), std::begin(mutated));
         std::string* left[] = {&mutated[0].temp_path,
                                &mutated[0].config_path,
@@ -27633,7 +27825,7 @@ static bool run_max_proxy_replacement_self_checks(std::string& error) {
                                 &mutated[1].log_path,
                                 &mutated[1].access_path,
                                 &mutated[1].process_identity};
-        *right[resource] = *left[resource];
+        *right[resource.index()] = *left[resource.index()];
         if (!rejects_pair(mutated, source, kPorts, "resource-alias")) return false;
     }
     std::copy(std::begin(values), std::end(values), std::begin(mutated));
@@ -27700,21 +27892,21 @@ static bool run_max_proxy_replacement_self_checks(std::string& error) {
 
     const auto build_access_fixture = [&](bool nginx) {
         std::string access;
-        for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
+        for (::safecpp::range_int<0, 6> i; i < 5u; ++i) {
             const bool forward = i < 3u;
             if (nginx) {
-                access += "scope raw=\"GET " + values[0].targets[i] +
+                access += "scope raw=\"GET " + values[0].targets[i.index()] +
                           " HTTP/1.1\" status=" + (forward ? "200" : "301") +
-                          " request_size=" + std::to_string(values[0].request_sizes[i]) +
-                          " response_size=" + std::to_string(values[0].wires[i].size()) +
+                          " request_size=" + std::to_string(values[0].request_sizes[i.index()]) +
+                          " response_size=" + std::to_string(values[0].wires[i.index()].size()) +
                           " host=\"client.example\" upstream_addr=\"" +
                           (forward ? "127.0.0.1:" + std::to_string(kPorts[1]) : "-") +
                           "\" upstream_status=" + (forward ? "200" : "-") + "\n";
             } else {
-                access += "2026-08-26T21:13:05.248Z GET " + values[1].targets[i] + " " +
+                access += "2026-08-26T21:13:05.248Z GET " + values[1].targets[i.index()] + " " +
                           (forward ? "200" : "301") + " 361us " +
-                          std::to_string(values[1].request_sizes[i]) + " " +
-                          std::to_string(values[1].wires[i].size()) + " 127.0.0.1" +
+                          std::to_string(values[1].request_sizes[i.index()]) + " " +
+                          std::to_string(values[1].wires[i.index()].size()) + " 127.0.0.1" +
                           (forward ? " nginx_upstream 243us s=0\n" : " s=0\n");
             }
         }
@@ -27856,15 +28048,15 @@ static bool run_converter_max_proxy_replacement_differential(const std::string& 
         }
     } reservations;
     u16 ports[4]{};
-    for (size_t i = 0u; i < 4u; i++) {
-        if (!reservations.reserve(i, ports[i])) {
+    for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
+        if (!reservations.reserve(i.to_u64(), ports[i.index()])) {
             error = "#336 could not simultaneously bind-reserve four ports";
             return false;
         }
     }
-    for (size_t i = 0u; i < 4u; i++) {
-        for (size_t j = fixture_position(i); j < 4u; j++) {
-            if (ports[i] == ports[j]) {
+    for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 4u; ++j) {
+            if (ports[i.index()] == ports[j.index()]) {
                 error = "#336 reserved duplicate ports";
                 return false;
             }
@@ -27933,8 +28125,8 @@ static bool capture_api_invalid_case(u16 frontend_port,
 
     responses.clear();
     responses.reserve(3);
-    for (size_t i = 0; i < sizeof(kInvalidTargets) / sizeof(kInvalidTargets[0]); i++) {
-        const std::string request = api_request(kInvalidTargets[i]);
+    for (::safecpp::range_int<0> i; i < sizeof(kInvalidTargets) / sizeof(kInvalidTargets[0]); ++i) {
+        const std::string request = api_request(kInvalidTargets[i.index()]);
         const int client = connect_once(frontend_port);
         std::vector<char> response;
         std::string vector_error;
@@ -27950,8 +28142,8 @@ static bool capture_api_invalid_case(u16 frontend_port,
         responses.push_back(std::move(response));
         if (!ok) {
             error = "RUT invalid-target API vector " +
-                    std::to_string(rut::test::checked_test_sum<size_t>(i, 1)) + " (" +
-                    kInvalidTargets[i] +
+                    std::to_string(rut::test::checked_test_sum<size_t>(i.to_u64(), 1)) + " (" +
+                    kInvalidTargets[i.index()] +
                     ") failed: " + (vector_error.empty() ? "connect/send failed" : vector_error);
             return false;
         }
@@ -28319,13 +28511,14 @@ static bool run_recv_owner_diagnostic_self_check(std::string& error) {
         return false;
     }
 
-    for (uint32_t reason = RUT_IOURING_GATE_RECV_OWNER_REASON_RECV_SHAPE;
-         reason <= RUT_IOURING_GATE_RECV_OWNER_REASON_INGRESS_CONTRACT;
+    for (auto reason = ::rut::checked_loop_start<UINT32_MAX + 1LL>(
+             +RUT_IOURING_GATE_RECV_OWNER_REASON_RECV_SHAPE);
+         reason.to<unsigned>() <= RUT_IOURING_GATE_RECV_OWNER_REASON_INGRESS_CONTRACT;
          ++reason) {
         rut_downstream_gate_store(&gate.state, RUT_DOWNSTREAM_GATE_ARMED);
         rut_downstream_gate_store(&gate.error_code, RUT_IOURING_GATE_ERROR_NONE);
         __atomic_store_n(&gate.recv_owner_failure.valid, 0u, __ATOMIC_RELEASE);
-        candidate.reason = reason;
+        candidate.reason = reason.to<unsigned>();
         if (pthread_mutex_lock(&gate.identity_mutex) != 0) {
             error = "recv-owner diagnostic publisher rejected a discriminant reason";
             return false;
@@ -29186,9 +29379,11 @@ static bool run_nginx_coalesced_ingress_gate_evidence(u16 frontend_port,
 
     const u32 target_master = rut_downstream_gate_load(&mapping.gate->target_master_pid);
     bool neutral_tails = true;
-    for (size_t i = combined.size(); i < RUT_DOWNSTREAM_GATE_REQUEST_CAPACITY; i++) {
-        neutral_tails &= mapping.gate->request_two[i] == 0;
-        neutral_tails &= mapping.gate->intercepted_wire[i] == 0;
+    for (auto i = ::rut::checked_loop_start(combined.size());
+         i < RUT_DOWNSTREAM_GATE_REQUEST_CAPACITY;
+         ++i) {
+        neutral_tails &= mapping.gate->request_two[i.index()] == 0;
+        neutral_tails &= mapping.gate->intercepted_wire[i.index()] == 0;
     }
     if (target_master == 0 || mapping.gate->intercepted_fd < 0 ||
         mapping.gate->intercepted_pid == 0 || mapping.gate->intercepted_pid == target_master ||
@@ -29332,10 +29527,11 @@ static bool validate_rut_iouring_startup_failure_log_contents(const std::string&
         "Listening on port " + std::to_string(frontend_port) + " with 1 shard(s)",
         "Fatal I/O backend failure on shard 0 (errno=71)",
     };
-    for (size_t i = 0; i < std::size(expected); i++) {
-        if (records[i] != expected[i]) {
+    for (::safecpp::range_int<0, __int128_t{std::size(expected)} + 1> i; i < std::size(expected);
+         ++i) {
+        if (records[i.index()] != expected[i.index()]) {
             error = "RUT io_uring expected startup-failure runtime record " +
-                    std::to_string(fixture_position(i)) + " was not exact";
+                    std::to_string(fixture_position(i.to_u64())) + " was not exact";
             return false;
         }
     }
@@ -29599,12 +29795,13 @@ static bool run_rut_iouring_gate_spike(u16 frontend_port,
                 " duplicate_sq_injection=" + std::to_string(gate->duplicate_sq_injection_count) +
                 " ready_mask_mutation=" + std::to_string(gate->ready_mask_mutation_count) +
                 " ready_mask_restoration=" + std::to_string(gate->ready_mask_restoration_count);
-            for (u32 i = 0;
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i;
                  i < gate->connect_attempt_count && i < RUT_IOURING_GATE_CONNECT_JOURNAL_CAPACITY;
-                 i++) {
-                evidence += " [fd=" + std::to_string(gate->connect_attempts[i].fd) +
-                            " user_data=" + std::to_string(gate->connect_attempts[i].user_data) +
-                            "]";
+                 ++i) {
+                evidence +=
+                    " [fd=" + std::to_string(gate->connect_attempts[i.index()].fd) +
+                    " user_data=" + std::to_string(gate->connect_attempts[i.index()].user_data) +
+                    "]";
             }
             append_recv_owner_failure_evidence(*gate, evidence);
             if (observation != nullptr) observation->gate_evidence = evidence;
@@ -30231,18 +30428,19 @@ static bool run_rut_coalesced_ingress_gate_evidence(u16 frontend_port,
         }
         close(fd);
         if (!read_ok) return false;
-        for (size_t line_start = 0; line_start < contents.size();) {
-            const size_t line_end = contents.find('\n', line_start);
+        for (rut::range_int<0, rut::kI64ExclusiveEnd> line_start; line_start < contents.size();) {
+            const size_t line_end = contents.find('\n', line_start.index());
             if (line_end == std::string::npos) break;
             const size_t line_length = rut::test::checked_test_sum<size_t>(
-                rut::test::checked_test_difference<size_t>(line_end, line_start), 1u);
+                rut::test::checked_test_difference<size_t>(line_end, line_start.index()), 1u);
             if (line_length == exact_backend_record.size() &&
-                contents.compare(line_start, line_length, exact_backend_record) == 0)
+                contents.compare(line_start.index(), line_length, exact_backend_record) == 0)
                 backend_record_ready = true;
             if (line_length == exact_listener_record.size() &&
-                contents.compare(line_start, line_length, exact_listener_record) == 0)
+                contents.compare(line_start.index(), line_length, exact_listener_record) == 0)
                 listener_record_ready = true;
-            line_start = rut::test::checked_test_sum<size_t>(line_end, 1u);
+            if (!line_start.try_set(rut::test::checked_test_sum<size_t>(line_end, 1u)))
+                RUT_TRAP("fixture position exceeds range");
         }
         return true;
     };
@@ -30412,8 +30610,10 @@ static bool run_rut_coalesced_ingress_gate_evidence(u16 frontend_port,
         return false;
     }
     bool neutral_tail = true;
-    for (size_t i = combined.size(); i < RUT_DOWNSTREAM_GATE_REQUEST_CAPACITY; i++)
-        neutral_tail &= mapping.gate->witness_wire[i] == 0;
+    for (auto i = ::rut::checked_loop_start(combined.size());
+         i < RUT_DOWNSTREAM_GATE_REQUEST_CAPACITY;
+         ++i)
+        neutral_tail &= mapping.gate->witness_wire[i.index()] == 0;
     if (mapping.gate->recv_user_data != recv_user_data ||
         rut_downstream_gate_load(&mapping.gate->mode) != RUT_IOURING_GATE_MODE_COALESCED_INGRESS ||
         mapping.gate->witness_length != combined.size() ||
@@ -30745,11 +30945,11 @@ static void dump_exact_local_return_observation(const ExactLocalReturnObservatio
     std::cerr << "exact-local order=" << observation.order
               << " scoped-connect-failures=" << observation.scoped_connect_failures
               << " scoped-trace-rejections=" << observation.scoped_trace_rejections << "\n";
-    for (size_t i = 0; i < observation.wires.size(); i++) {
+    for (::safecpp::range_int<0> i; i < observation.wires.size(); ++i) {
         const std::string label =
             std::string("exact-local ") +
-            (i < sizeof(kLabels) / sizeof(kLabels[0]) ? kLabels[i] : "unexpected vector");
-        dump_wire(label.c_str(), observation.wires[i]);
+            (i < sizeof(kLabels) / sizeof(kLabels[0]) ? kLabels[i.index()] : "unexpected vector");
+        dump_wire(label.c_str(), observation.wires[i.index()]);
     }
 }
 
@@ -31201,12 +31401,12 @@ static bool run_pinned_exact_local_return_baseline(u16 frontend_port,
             root_first.wires[kExactLocalCl0PostVectorIndex],
             "location declaration order changed the Content-Length: 0 POST wire"))
         return false;
-    for (size_t i = 0; i < exact_first.wires.size(); i++) {
-        std::vector<char> left = exact_first.wires[i];
-        std::vector<char> right = root_first.wires[i];
+    for (::safecpp::range_int<0> i; i < exact_first.wires.size(); ++i) {
+        std::vector<char> left = exact_first.wires[i.index()];
+        std::vector<char> right = root_first.wires[i.index()];
         if (!normalize_date(left) || !normalize_date(right) || left != right) {
             error = "exact-local location declaration order changed normalized vector " +
-                    std::to_string(rut::test::checked_test_sum<size_t>(i, 1));
+                    std::to_string(rut::test::checked_test_sum<size_t>(i.to_u64(), 1));
             return false;
         }
     }
@@ -31824,11 +32024,11 @@ static bool run_pinned_exact_absolute_redirect_oracle(u16 frontend_port,
         error = "exact absolute redirect reference lacked one valid Date";
         return false;
     }
-    for (size_t i = 1; i < sizeof(wires) / sizeof(wires[0]); i++) {
-        std::vector<char> normalized = *wires[i];
+    for (::safecpp::range_int<1> i; i < sizeof(wires) / sizeof(wires[0]); ++i) {
+        std::vector<char> normalized = *wires[i.index()];
         if (!normalize_date(normalized) || normalized != normalized_reference) {
             error = "location order, request Host, or query changed normalized redirect vector " +
-                    std::to_string(fixture_position(i));
+                    std::to_string(fixture_position(i.to_u64()));
             return false;
         }
     }
@@ -31862,13 +32062,15 @@ static void dump_exact_absolute_redirect_302_observation(
         "GET /old/",
         "GET /",
     };
-    for (size_t i = 0; i < observation.wires.size(); i++) {
-        const char* label = i < sizeof(kLabels) / sizeof(kLabels[0]) ? kLabels[i] : "extra vector";
-        dump_wire(label, observation.wires[i]);
+    for (::safecpp::range_int<0> i; i < observation.wires.size(); ++i) {
+        const char* label =
+            i < sizeof(kLabels) / sizeof(kLabels[0]) ? kLabels[i.index()] : "extra vector";
+        dump_wire(label, observation.wires[i.index()]);
     }
-    for (size_t i = 0; i < observation.forward_history.size(); i++) {
-        const std::string label = "302 oracle upstream " + std::to_string(fixture_position(i));
-        dump_wire(label.c_str(), observation.forward_history[i]);
+    for (::safecpp::range_int<0> i; i < observation.forward_history.size(); ++i) {
+        const std::string label =
+            "302 oracle upstream " + std::to_string(fixture_position(i.to_u64()));
+        dump_wire(label.c_str(), observation.forward_history[i.index()]);
     }
 }
 
@@ -31919,11 +32121,11 @@ static bool capture_pinned_exact_absolute_redirect_302_order(
         "GET /old/ HTTP/1.1\r\nHost: redirect-source.example\r\nConnection: close\r\n\r\n",
         "GET / HTTP/1.1\r\nHost: redirect-source.example\r\nConnection: close\r\n\r\n",
     };
-    for (size_t i = 0; i < sizeof(kVectors) / sizeof(kVectors[0]); i++) {
-        const std::string request(kVectors[i].request, kVectors[i].request_len);
+    for (::safecpp::range_int<0> i; i < sizeof(kVectors) / sizeof(kVectors[0]); ++i) {
+        const std::string request(kVectors[i.index()].request, kVectors[i.index()].request_len);
         const size_t close_header = request.find("\r\nConnection: close\r\n");
         const size_t header_end = request.find("\r\n\r\n");
-        if (request != kExactRequests[i] || request.rfind("GET /", 0) != 0 ||
+        if (request != kExactRequests[i.index()] || request.rfind("GET /", 0) != 0 ||
             request.find('#') != std::string::npos || close_header == std::string::npos ||
             request.rfind("\r\nConnection: close\r\n") != close_header ||
             request.find("\r\nContent-Length:") != std::string::npos ||
@@ -31936,7 +32138,7 @@ static bool capture_pinned_exact_absolute_redirect_302_order(
             error = std::string(
                         "302 oracle vector escaped the fresh depth-zero bounded GET "
                         "domain: ") +
-                    kVectors[i].name;
+                    kVectors[i.index()].name;
             return false;
         }
     }
@@ -32092,13 +32294,13 @@ static bool capture_pinned_exact_absolute_redirect_302_order(
         !wait_recorder_live(redirect_recorder, nginx.child, "redirect"))
         return false;
 
-    for (size_t i = 0; i < 3; i++) {
+    for (const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
         observation.wires.emplace_back();
-        if (!send_vector(nginx.child, kVectors[i], observation.wires.back())) return false;
+        if (!send_vector(nginx.child, kVectors[i.index()], observation.wires.back())) return false;
         if (redirect_recorder.accepted.load(std::memory_order_acquire) != 0 ||
             redirect_recorder.requests.load(std::memory_order_acquire) != 0 ||
             redirect_recorder.response_send_all_calls.load(std::memory_order_acquire) != 0) {
-            error = std::string(kVectors[i].name) + " unexpectedly entered the root proxy";
+            error = std::string(kVectors[i.index()].name) + " unexpectedly entered the root proxy";
             return false;
         }
     }
@@ -32126,11 +32328,12 @@ static bool capture_pinned_exact_absolute_redirect_302_order(
         if (error.empty()) error = "failed to start exact absolute redirect 302 forward recorder";
         return false;
     }
-    for (size_t i = 3; i < sizeof(kVectors) / sizeof(kVectors[0]); i++) {
+    for (::safecpp::range_int<3> i; i < sizeof(kVectors) / sizeof(kVectors[0]); ++i) {
         observation.wires.emplace_back();
-        if (!send_vector(nginx.child, kVectors[i], observation.wires.back()) ||
-            !wait_request_count(
-                forward_recorder, nginx.child, rut::test::checked_test_difference<size_t>(i, 2u)))
+        if (!send_vector(nginx.child, kVectors[i.index()], observation.wires.back()) ||
+            !wait_request_count(forward_recorder,
+                                nginx.child,
+                                rut::test::checked_test_difference<size_t>(i.to_u64(), 2u)))
             return false;
     }
     if (!observe_count(forward_recorder, nginx.child, 2, "live no-third-forward window"))
@@ -32185,11 +32388,11 @@ static bool capture_pinned_exact_absolute_redirect_302_order(
         "\"GET / HTTP/1.1\" 200 2 host=\"redirect-source.example\"",
     };
     bool logs_readable = true;
-    for (size_t i = 0; i < sizeof(kAccessMarkers) / sizeof(kAccessMarkers[0]); i++) {
+    for (::safecpp::range_int<0> i; i < sizeof(kAccessMarkers) / sizeof(kAccessMarkers[0]); ++i) {
         logs_readable = logs_readable && log_count_line_with(temp.nginx_log,
-                                                             kAccessMarkers[i],
+                                                             kAccessMarkers[i.index()],
                                                              access_prefix.c_str(),
-                                                             observation.access_records[i]);
+                                                             observation.access_records[i.index()]);
     }
     u32 total_redirect_access = 0;
     u32 total_forward_access = 0;
@@ -32247,12 +32450,12 @@ static bool run_pinned_exact_absolute_redirect_302_oracle(
         error = "302 oracle did not complete the exact five-vector matrix for both orders";
         return false;
     }
-    for (size_t i = 0; i < exact_first.wires.size(); i++) {
-        std::vector<char> exact_wire = exact_first.wires[i];
-        std::vector<char> root_wire = root_first.wires[i];
+    for (::safecpp::range_int<0> i; i < exact_first.wires.size(); ++i) {
+        std::vector<char> exact_wire = exact_first.wires[i.index()];
+        std::vector<char> root_wire = root_first.wires[i.index()];
         if (!normalize_date(exact_wire) || !normalize_date(root_wire) || exact_wire != root_wire) {
             error = "302 location declaration order changed normalized vector " +
-                    std::to_string(fixture_position(i));
+                    std::to_string(fixture_position(i.to_u64()));
             return false;
         }
     }
@@ -32304,16 +32507,16 @@ static void dump_converter_exact_absolute_redirect_order(
     };
     const auto dump_side = [&](const char* side,
                                const ConverterExactAbsoluteRedirectSideObservation& value) {
-        for (size_t i = 0; i < value.wires.size(); i++) {
+        for (::safecpp::range_int<0> i; i < value.wires.size(); ++i) {
             const std::string label =
                 std::string(side) + " " +
-                (i < sizeof(kLabels) / sizeof(kLabels[0]) ? kLabels[i] : "extra vector");
-            dump_wire(label.c_str(), value.wires[i]);
+                (i < sizeof(kLabels) / sizeof(kLabels[0]) ? kLabels[i.index()] : "extra vector");
+            dump_wire(label.c_str(), value.wires[i.index()]);
         }
-        for (size_t i = 0; i < value.forward_history.size(); i++) {
+        for (::safecpp::range_int<0> i; i < value.forward_history.size(); ++i) {
             const std::string label =
-                std::string(side) + " upstream " + std::to_string(fixture_position(i));
-            dump_wire(label.c_str(), value.forward_history[i]);
+                std::string(side) + " upstream " + std::to_string(fixture_position(i.to_u64()));
+            dump_wire(label.c_str(), value.forward_history[i.index()]);
         }
     };
     dump_side("pinned nginx", observation.nginx);
@@ -32468,11 +32671,11 @@ static bool capture_converter_exact_absolute_redirect_order(
         "GET /old/ HTTP/1.1\r\nHost: redirect-source.example\r\nConnection: close\r\n\r\n",
         "GET / HTTP/1.1\r\nHost: redirect-source.example\r\nConnection: close\r\n\r\n",
     };
-    for (size_t i = 0; i < sizeof(kVectors) / sizeof(kVectors[0]); i++) {
-        const std::string request(kVectors[i].request, kVectors[i].request_len);
+    for (::safecpp::range_int<0> i; i < sizeof(kVectors) / sizeof(kVectors[0]); ++i) {
+        const std::string request(kVectors[i.index()].request, kVectors[i.index()].request_len);
         const size_t close_header = request.find("\r\nConnection: close\r\n");
         const size_t header_end = request.find("\r\n\r\n");
-        if (request != kExactRequests[i] || request.rfind("GET /", 0) != 0 ||
+        if (request != kExactRequests[i.index()] || request.rfind("GET /", 0) != 0 ||
             request.find('#') != std::string::npos || close_header == std::string::npos ||
             request.rfind("\r\nConnection: close\r\n") != close_header ||
             request.find("\r\nContent-Length:") != std::string::npos ||
@@ -32484,7 +32687,7 @@ static bool capture_converter_exact_absolute_redirect_order(
             error = std::string(
                         "converter exact absolute redirect vector escaped the fresh "
                         "depth-zero bounded GET domain: ") +
-                    kVectors[i].name;
+                    kVectors[i.index()].name;
             return false;
         }
     }
@@ -32592,9 +32795,9 @@ static bool capture_converter_exact_absolute_redirect_order(
                               const char* side,
                               ConverterExactAbsoluteRedirectSideObservation& side_observation) {
         if (!wait_recorder_live(redirect_recorder, process, side)) return false;
-        for (size_t i = 0; i < 3; i++) {
+        for (const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
             side_observation.wires.emplace_back();
-            if (!send_vector(process, side, kVectors[i], side_observation.wires.back()))
+            if (!send_vector(process, side, kVectors[i.index()], side_observation.wires.back()))
                 return false;
             if (redirect_recorder.accepted.load(std::memory_order_acquire) != 0 ||
                 redirect_recorder.requests.load(std::memory_order_acquire) != 0 ||
@@ -32629,13 +32832,13 @@ static bool capture_converter_exact_absolute_redirect_order(
             if (error.empty()) error = std::string(side) + " failed to start forward recorder";
             return false;
         }
-        for (size_t i = 3; i < sizeof(kVectors) / sizeof(kVectors[0]); i++) {
+        for (::safecpp::range_int<3> i; i < sizeof(kVectors) / sizeof(kVectors[0]); ++i) {
             side_observation.wires.emplace_back();
-            if (!send_vector(process, side, kVectors[i], side_observation.wires.back()) ||
+            if (!send_vector(process, side, kVectors[i.index()], side_observation.wires.back()) ||
                 !wait_request_count(forward_recorder,
                                     process,
                                     side,
-                                    rut::test::checked_test_difference<size_t>(i, 2u)))
+                                    rut::test::checked_test_difference<size_t>(i.to_u64(), 2u)))
                 return false;
         }
         return observe_count(forward_recorder, process, side, 2, "live no-third-forward window");
@@ -32815,12 +33018,12 @@ static bool capture_converter_exact_absolute_redirect_order(
         error = "exact absolute redirect differential produced an incomplete vector matrix";
         return false;
     }
-    for (size_t i = 0; i < sizeof(kVectors) / sizeof(kVectors[0]); i++) {
-        std::vector<char> nginx_wire = observation.nginx.wires[i];
-        std::vector<char> rut_wire = observation.rut.wires[i];
+    for (::safecpp::range_int<0> i; i < sizeof(kVectors) / sizeof(kVectors[0]); ++i) {
+        std::vector<char> nginx_wire = observation.nginx.wires[i.index()];
+        std::vector<char> rut_wire = observation.rut.wires[i.index()];
         if (!normalize_date(nginx_wire) || !normalize_date(rut_wire) || nginx_wire != rut_wire) {
             error = std::string("pinned nginx and generated RUT normalized wires differ for ") +
-                    kVectors[i].name;
+                    kVectors[i.index()].name;
             return false;
         }
     }
@@ -32906,16 +33109,16 @@ static bool run_converter_exact_absolute_redirect_differential(
                                                          error))
         return false;
 
-    for (size_t i = 0; i < exact_first.nginx.wires.size(); i++) {
-        std::vector<char> exact_nginx = exact_first.nginx.wires[i];
-        std::vector<char> root_nginx = root_first.nginx.wires[i];
-        std::vector<char> exact_rut = exact_first.rut.wires[i];
-        std::vector<char> root_rut = root_first.rut.wires[i];
+    for (::safecpp::range_int<0> i; i < exact_first.nginx.wires.size(); ++i) {
+        std::vector<char> exact_nginx = exact_first.nginx.wires[i.index()];
+        std::vector<char> root_nginx = root_first.nginx.wires[i.index()];
+        std::vector<char> exact_rut = exact_first.rut.wires[i.index()];
+        std::vector<char> root_rut = root_first.rut.wires[i.index()];
         if (!normalize_date(exact_nginx) || !normalize_date(root_nginx) ||
             !normalize_date(exact_rut) || !normalize_date(root_rut) || exact_nginx != root_nginx ||
             exact_nginx != exact_rut || exact_nginx != root_rut) {
             error = "declaration order changed exact normalized redirect differential vector " +
-                    std::to_string(fixture_position(i));
+                    std::to_string(fixture_position(i.to_u64()));
             return false;
         }
     }
@@ -32983,11 +33186,13 @@ static bool run_converter_root_proxy_trace_differential(u16 frontend_port,
     };
     const auto find_line_prefix = [&](const char* prefix) {
         const size_t prefix_len = strlen(prefix);
-        for (size_t line_start = 0; line_start <= rut_source.size();) {
-            if (rut_source.compare(line_start, prefix_len, prefix) == 0) return line_start;
-            const size_t newline = rut_source.find('\n', line_start);
+        for (rut::range_int<0, rut::kI64ExclusiveEnd> line_start;
+             line_start <= rut_source.size();) {
+            if (rut_source.compare(line_start.index(), prefix_len, prefix) == 0)
+                return line_start.to_u64();
+            const size_t newline = rut_source.find('\n', line_start.index());
             if (newline == std::string::npos) return newline;
-            line_start = newline + 1u;
+            if (!line_start.try_set(newline + 1u)) RUT_TRAP("fixture position exceeds range");
         }
         return std::string::npos;
     };
@@ -33292,11 +33497,13 @@ static bool run_converter_api_proxy_trace_differential(u16 frontend_port,
     };
     const auto find_line_prefix = [&](const char* prefix) {
         const size_t prefix_len = strlen(prefix);
-        for (size_t line_start = 0; line_start <= rut_source.size();) {
-            if (rut_source.compare(line_start, prefix_len, prefix) == 0) return line_start;
-            const size_t newline = rut_source.find('\n', line_start);
+        for (rut::range_int<0, rut::kI64ExclusiveEnd> line_start;
+             line_start <= rut_source.size();) {
+            if (rut_source.compare(line_start.index(), prefix_len, prefix) == 0)
+                return line_start.to_u64();
+            const size_t newline = rut_source.find('\n', line_start.index());
             if (newline == std::string::npos) return newline;
-            line_start = newline + 1u;
+            if (!line_start.try_set(newline + 1u)) RUT_TRAP("fixture position exceeds range");
         }
         return std::string::npos;
     };
@@ -33870,18 +34077,19 @@ static bool run_converter_exact_local_differential(
         exact_begin == std::string::npos ? std::string::npos : rut_source.find("}) }", exact_begin);
     bool only_exact_static_route = true;
     u32 static_route_count = 0;
-    for (size_t line_begin = 0; line_begin < rut_source.size();) {
-        const size_t line_end = rut_source.find('\n', line_begin);
+    for (rut::range_int<0, rut::kI64ExclusiveEnd> line_begin; line_begin < rut_source.size();) {
+        const size_t line_end = rut_source.find('\n', line_begin.index());
         const size_t length = rut::test::checked_test_difference<size_t>(
-            line_end == std::string::npos ? rut_source.size() : line_end, line_begin);
-        const std::string line = rut_source.substr(line_begin, length);
+            line_end == std::string::npos ? rut_source.size() : line_end, line_begin.index());
+        const std::string line = rut_source.substr(line_begin.index(), length);
         if (line.rfind("route ", 0) == 0 && line.find("\"/static\"") != std::string::npos) {
             rut::test::add_test_count(static_route_count);
             only_exact_static_route &=
                 line.rfind("route exact slash_normalized \"/static\"", 0) == 0;
         }
         if (line_end == std::string::npos) break;
-        line_begin = rut::test::checked_test_sum<size_t>(line_end, 1);
+        if (!line_begin.try_set(rut::test::checked_test_sum<size_t>(line_end, 1)))
+            RUT_TRAP("fixture position exceeds range");
     }
     const auto exact_contains = [&](const char* needle) {
         if (exact_begin == std::string::npos || exact_end == std::string::npos) return false;
@@ -34642,16 +34850,17 @@ static void dump_exact_strict_route_side(const char* side,
     std::cerr << side << " exact-route upstream accepts=" << observation.upstream_accepts
               << " requests=" << observation.upstream_requests
               << " response-sends=" << observation.upstream_response_sends << "\n";
-    for (size_t i = 0; i < observation.wires.size(); i++) {
+    for (::safecpp::range_int<0> i; i < observation.wires.size(); ++i) {
         const std::string label =
             std::string(side) + " " +
-            (i < sizeof(kLabels) / sizeof(kLabels[0]) ? kLabels[i] : "unexpected vector");
-        dump_wire(label.c_str(), observation.wires[i]);
+            (i < sizeof(kLabels) / sizeof(kLabels[0]) ? kLabels[i.index()] : "unexpected vector");
+        dump_wire(label.c_str(), observation.wires[i.index()]);
     }
-    for (size_t i = 0; i < observation.upstream_history.size(); i++) {
-        const std::string label = std::string(side) + " upstream history " +
-                                  std::to_string(rut::test::checked_test_sum<size_t>(i, 1));
-        dump_wire(label.c_str(), observation.upstream_history[i]);
+    for (::safecpp::range_int<0> i; i < observation.upstream_history.size(); ++i) {
+        const std::string label =
+            std::string(side) + " upstream history " +
+            std::to_string(rut::test::checked_test_sum<size_t>(i.to_u64(), 1));
+        dump_wire(label.c_str(), observation.upstream_history[i.index()]);
     }
 }
 
@@ -34880,8 +35089,9 @@ route exact "/static" { return local_response({
                               ExactStrictRouteSideObservation& side_observation) {
         if (!wait_recorder_ready(upstream, process, side)) return false;
         side_observation.wires.clear();
-        for (size_t index = 0; index < sizeof(kVectors) / sizeof(kVectors[0]); index++) {
-            const Vector& vector = kVectors[index];
+        for (::safecpp::range_int<0> index; index < sizeof(kVectors) / sizeof(kVectors[0]);
+             ++index) {
+            const Vector& vector = kVectors[index.index()];
             struct ClientGuard {
                 int fd = -1;
                 ~ClientGuard() {
@@ -34916,11 +35126,11 @@ route exact "/static" { return local_response({
                     error = std::string(side) + " local vector performed upstream work";
                     return false;
                 }
-                if (index == 4 &&
+                if (index.to_u64() == 4 &&
                     !observe_live_count(upstream, process, side, "local zero-upstream window", 0))
                     return false;
             } else {
-                const auto expected = rut::test::checked_test_difference<size_t>(index, 4);
+                const auto expected = rut::test::checked_test_difference<size_t>(index.to_u64(), 4);
                 if (!wait_for_request_count(upstream, process, side, expected)) return false;
             }
         }
@@ -35012,29 +35222,30 @@ route exact "/static" { return local_response({
         error = "exact strict-route sides produced an incomplete vector matrix";
         return false;
     }
-    for (size_t index = 0; index < sizeof(kVectors) / sizeof(kVectors[0]); index++) {
-        std::vector<char> normalized_nginx = observation.nginx.wires[index];
-        std::vector<char> normalized_rut = observation.rut.wires[index];
+    for (::safecpp::range_int<0> index; index < sizeof(kVectors) / sizeof(kVectors[0]); ++index) {
+        std::vector<char> normalized_nginx = observation.nginx.wires[index.index()];
+        std::vector<char> normalized_rut = observation.rut.wires[index.index()];
         if (!normalize_date(normalized_nginx) || !normalize_date(normalized_rut) ||
             normalized_nginx != normalized_rut) {
-            error =
-                std::string("exact strict-route cross-wire mismatch for ") + kVectors[index].name;
+            error = std::string("exact strict-route cross-wire mismatch for ") +
+                    kVectors[index.index()].name;
             return false;
         }
     }
 
     static constexpr const char* kFallbackTargets[] = {"/static/", "/static/child", "/other"};
     static constexpr const char* kFallbackMarkers[] = {"slash", "child", "other"};
-    for (size_t index = 0; index < 3; index++) {
-        const char* target = kFallbackTargets[index];
-        const char* marker = kFallbackMarkers[index];
+    for (::safecpp::range_int<0, 4> index; index < 3; ++index) {
+        const char* target = kFallbackTargets[index.index()];
+        const char* marker = kFallbackMarkers[index.index()];
         const std::string expected = std::string("GET ") + target + " HTTP/1.1\r\n" +
                                      "Host: 127.0.0.1:" + std::to_string(backend_port) + "\r\n" +
                                      "X-D3-Vector: " + marker + "\r\n\r\n";
         const std::vector<char> expected_wire(expected.begin(), expected.end());
-        if (observation.nginx.upstream_history[index] != expected_wire ||
-            observation.rut.upstream_history[index] != expected_wire ||
-            observation.nginx.upstream_history[index] != observation.rut.upstream_history[index]) {
+        if (observation.nginx.upstream_history[index.index()] != expected_wire ||
+            observation.rut.upstream_history[index.index()] != expected_wire ||
+            observation.nginx.upstream_history[index.index()] !=
+                observation.rut.upstream_history[index.index()]) {
             error = std::string("exact strict-route upstream request mismatch for ") + marker;
             return false;
         }
@@ -35401,25 +35612,28 @@ route exact GET "/static" { return local_response({
         return parse_decimal_field(field, value) && value == expected;
     };
     u32 access_records = 0;
-    for (size_t line_start = 0; line_start < access_contents.size();) {
-        const size_t line_end = access_contents.find('\n', line_start);
+    for (rut::range_int<0, rut::kI64ExclusiveEnd> line_start;
+         line_start < access_contents.size();) {
+        const size_t line_end = access_contents.find('\n', line_start.index());
         if (line_end == std::string::npos) {
             error = "no-content production access log ended with an incomplete record";
             return false;
         }
         const std::string line = access_contents.substr(
-            line_start, rut::test::checked_test_difference<size_t>(line_end, line_start));
-        line_start = rut::test::checked_test_sum<size_t>(line_end, 1u);
+            line_start.index(),
+            rut::test::checked_test_difference<size_t>(line_end, line_start.index()));
+        if (!line_start.try_set(rut::test::checked_test_sum<size_t>(line_end, 1u)))
+            RUT_TRAP("fixture position exceeds range");
         if (line.empty()) continue;
         std::vector<std::string> fields;
-        for (size_t begin = 0; begin < line.size();) {
-            while (begin < line.size() && line[begin] == ' ') begin++;
+        for (rut::range_int<0, rut::kI64ExclusiveEnd> begin; begin < line.size();) {
+            while (begin < line.size() && line[begin.index()] == ' ') begin++;
             if (begin == line.size()) break;
-            size_t end = line.find(' ', begin);
+            size_t end = line.find(' ', begin.index());
             if (end == std::string::npos) end = line.size();
-            fields.emplace_back(
-                line.substr(begin, rut::test::checked_test_difference<size_t>(end, begin)));
-            begin = end;
+            fields.emplace_back(line.substr(
+                begin.index(), rut::test::checked_test_difference<size_t>(end, begin.index())));
+            if (!begin.try_set(end)) RUT_TRAP("fixture position exceeds range");
         }
         // Access text is: timestamp method path status duration request-size
         // response-size address [upstream upstream-duration] shard. Parse the
@@ -35726,7 +35940,7 @@ route exact slash_normalized GET "/health/check/" { return local_response({
     };
 
     std::vector<std::vector<char>> wires(5);
-    for (size_t index = 0; index < 3; index++) {
+    for (::safecpp::range_int<0, 4> index; index < 3; ++index) {
         Recorder zero;
         struct RecorderGuard {
             Recorder* recorder;
@@ -35735,16 +35949,17 @@ route exact slash_normalized GET "/health/check/" { return local_response({
             }
         } zero_guard{&zero};
         zero.observe_extra_requests_until_stop = true;
-        if (!zero.setup(backend_port) || !wait_recorder_live(zero, kVectors[index].name) ||
-            !observe_count(zero,
-                           0,
-                           (std::string(kVectors[index].name) + " pre-request zero window").c_str(),
-                           std::chrono::milliseconds(500)) ||
-            !request_vector(kVectors[index], wires[index]) ||
+        if (!zero.setup(backend_port) || !wait_recorder_live(zero, kVectors[index.index()].name) ||
             !observe_count(
                 zero,
                 0,
-                (std::string(kVectors[index].name) + " post-request zero window").c_str(),
+                (std::string(kVectors[index.index()].name) + " pre-request zero window").c_str(),
+                std::chrono::milliseconds(500)) ||
+            !request_vector(kVectors[index.index()], wires[index.index()]) ||
+            !observe_count(
+                zero,
+                0,
+                (std::string(kVectors[index.index()].name) + " post-request zero window").c_str(),
                 std::chrono::milliseconds(500))) {
             return false;
         }
@@ -35756,7 +35971,7 @@ route exact slash_normalized GET "/health/check/" { return local_response({
             zero.requests.load(std::memory_order_acquire) != 0 ||
             zero.response_send_all_calls.load(std::memory_order_acquire) != 0 ||
             !zero.history.empty() || !zero.request.empty()) {
-            error = std::string(kVectors[index].name) +
+            error = std::string(kVectors[index.index()].name) +
                     " did not settle with exactly zero upstream activity";
             return false;
         }
@@ -35775,11 +35990,11 @@ route exact slash_normalized GET "/health/check/" { return local_response({
         !observe_count(backend, 0, "pre-fallback zero window", std::chrono::milliseconds(100))) {
         return false;
     }
-    for (size_t index = 3; index < 5; index++) {
-        if (!request_vector(kVectors[index], wires[index]) ||
+    for (::safecpp::range_int<3, 6> index; index < 5; ++index) {
+        if (!request_vector(kVectors[index.index()], wires[index.index()]) ||
             !wait_count(backend,
-                        rut::test::checked_test_difference<size_t>(index, 2u),
-                        kVectors[index].name))
+                        rut::test::checked_test_difference<size_t>(index.to_u64(), 2u),
+                        kVectors[index.index()].name))
             return false;
     }
     if (!observe_count(
@@ -35825,15 +36040,16 @@ route exact slash_normalized GET "/health/check/" { return local_response({
         " GET / 200 ",
     };
     u32 total = 0;
-    for (size_t i = 0; i < sizeof(kLogMarkers) / sizeof(kLogMarkers[0]); i++) {
-        const char* marker = kLogMarkers[i];
+    for (::safecpp::range_int<0> i; i < sizeof(kLogMarkers) / sizeof(kLogMarkers[0]); ++i) {
+        const char* marker = kLogMarkers[i.index()];
         u32 count = 0;
         if (!log_count_line_with(temp.rut_access_log, marker, " s=0", count) || count != 1) {
             error = std::string("production access log did not retain exactly one raw spelling: ") +
                     marker;
             return false;
         }
-        if (generated_observation != nullptr) generated_observation->access_records[i] = count;
+        if (generated_observation != nullptr)
+            generated_observation->access_records[i.index()] = count;
         rut::test::add_test_count(total, count);
     }
     u32 all_gets = 0;
@@ -35963,7 +36179,7 @@ static bool run_converter_normalized_exact_trailing_slash_differential(
     u16 root_frontend_port = 0;
     u16 root_backend_port = 0;
     bool ports_unique = false;
-    for (int attempt = 0; attempt < 8 && !ports_unique; attempt++) {
+    for (::safecpp::range_int<0, 9> attempt; attempt < 8 && !ports_unique; ++attempt) {
         if (!allocate_port(exact_frontend_port) || !allocate_port(exact_backend_port) ||
             !allocate_port(root_frontend_port) || !allocate_port(root_backend_port))
             continue;
@@ -36074,20 +36290,22 @@ static bool run_converter_normalized_exact_trailing_slash_differential(
         error = "#320 four-way ordered upstream histories differed after isolated-port binding";
         return false;
     }
-    for (size_t i = 0; i < 5; i++) {
-        std::vector<char> nginx_exact_wire = nginx_exact_first.wires[i];
-        std::vector<char> nginx_root_wire = nginx_root_first.wires[i];
-        std::vector<char> rut_exact_wire = rut_exact_first.wires[i];
-        std::vector<char> rut_root_wire = rut_root_first.wires[i];
+    for (::safecpp::range_int<0, 6> i; i < 5; ++i) {
+        std::vector<char> nginx_exact_wire = nginx_exact_first.wires[i.index()];
+        std::vector<char> nginx_root_wire = nginx_root_first.wires[i.index()];
+        std::vector<char> rut_exact_wire = rut_exact_first.wires[i.index()];
+        std::vector<char> rut_root_wire = rut_root_first.wires[i.index()];
         if (nginx_exact_wire.empty() || nginx_root_wire.empty() || rut_exact_wire.empty() ||
             rut_root_wire.empty() || !normalize_date(nginx_exact_wire) ||
             !normalize_date(nginx_root_wire) || !normalize_date(rut_exact_wire) ||
             !normalize_date(rut_root_wire) || nginx_exact_wire != nginx_root_wire ||
             nginx_exact_wire != rut_exact_wire || nginx_exact_wire != rut_root_wire ||
-            nginx_exact_first.access_records[i] != 1 || nginx_root_first.access_records[i] != 1 ||
-            rut_exact_first.access_records[i] != 1 || rut_root_first.access_records[i] != 1) {
+            nginx_exact_first.access_records[i.index()] != 1 ||
+            nginx_root_first.access_records[i.index()] != 1 ||
+            rut_exact_first.access_records[i.index()] != 1 ||
+            rut_root_first.access_records[i.index()] != 1) {
             error = "#320 four-way Date-normalized wire/raw-access mismatch at vector " +
-                    std::to_string(fixture_position(i));
+                    std::to_string(fixture_position(i.to_u64()));
             return false;
         }
     }
@@ -36537,18 +36755,20 @@ static std::vector<std::string> static_query_access_common_projection(
     std::vector<std::string> projection;
     if (observation.wires.size() != profile.vector_count) return projection;
     projection.reserve(profile.vector_count);
-    for (size_t i = 0u; i < profile.vector_count; i++) {
+    for (::safecpp::range_int<0> i; i < profile.vector_count; ++i) {
         const bool forwarded = i < profile.forward_count;
         std::string record =
-            std::string("GET ") + profile.client_targets[i] +
+            std::string("GET ") + profile.client_targets[i.index()] +
             (forwarded ? " status=200" : " status=301") + " request_size=" +
-            std::to_string(static_query_proxy_request(profile.client_targets[i], profile).size()) +
+            std::to_string(
+                static_query_proxy_request(profile.client_targets[i.index()], profile).size()) +
             " host=" + std::string(profile.client_host) +
             " upstream=" + (forwarded ? "nginx_upstream:200" : "-");
         // Redirect response bytes contain the side-specific frontend port in
         // Location/body. Each raw schema validates that exact size separately;
         // the common projection intentionally does not compare those digits.
-        if (forwarded) record += " response_size=" + std::to_string(observation.wires[i].size());
+        if (forwarded)
+            record += " response_size=" + std::to_string(observation.wires[i.index()].size());
         projection.push_back(std::move(record));
     }
     return projection;
@@ -36627,18 +36847,19 @@ static bool validate_static_query_proxy_observation(
     const std::vector<char> expected_response(
         profile.normalized_response,
         profile.normalized_response + profile.normalized_response_size);
-    for (size_t i = 0u; i < profile.vector_count; i++) {
-        const std::string request = static_query_proxy_request(profile.client_targets[i], profile);
+    for (::safecpp::range_int<0> i; i < profile.vector_count; ++i) {
+        const std::string request =
+            static_query_proxy_request(profile.client_targets[i.index()], profile);
         if (profile.client_request_sizes != nullptr &&
-            request.size() != profile.client_request_sizes[i]) {
+            request.size() != profile.client_request_sizes[i.index()]) {
             error = std::string(profile.issue) +
                     " static-query observation client request length mismatch at vector " +
-                    std::to_string(fixture_position(i));
+                    std::to_string(fixture_position(i.to_u64()));
             return false;
         }
         if (profile.proxy_hide_header_profile) {
-            const std::string raw_response(observation.wires[i].begin(),
-                                           observation.wires[i].end());
+            const std::string raw_response(observation.wires[i.index()].begin(),
+                                           observation.wires[i.index()].end());
             if (raw_response.find(std::string(profile.proxy_hide_header_name) + ":") !=
                     std::string::npos ||
                 (profile.proxy_hide_header_name_profile &&
@@ -36651,18 +36872,18 @@ static bool validate_static_query_proxy_observation(
                 return false;
             }
         }
-        std::vector<char> normalized = observation.wires[i];
+        std::vector<char> normalized = observation.wires[i.index()];
         const std::vector<char> expected =
             i < profile.forward_count
                 ? expected_response
                 : static_query_expected_redirect(
                       frontend_port,
                       profile.redirect_suffixes[rut::test::checked_test_difference<size_t>(
-                          i, profile.forward_count)]);
+                          i.to_u64(), profile.forward_count)]);
         if (!normalize_date(normalized) || normalized != expected) {
             error = std::string(profile.issue) +
                     " static-query observation downstream wire mismatch at vector " +
-                    std::to_string(fixture_position(i));
+                    std::to_string(fixture_position(i.to_u64()));
             return false;
         }
         if (profile.proxy_hide_header_profile) {
@@ -36692,22 +36913,23 @@ static bool validate_static_query_proxy_observation(
             }
         }
         if (i < profile.forward_count) {
-            const std::vector<char> expected_upstream =
-                static_query_expected_upstream(profile.upstream_targets[i], backend_port, profile);
-            if (observation.forward_history[i] != expected_upstream ||
+            const std::vector<char> expected_upstream = static_query_expected_upstream(
+                profile.upstream_targets[i.index()], backend_port, profile);
+            if (observation.forward_history[i.index()] != expected_upstream ||
                 (profile.upstream_request_sizes != nullptr &&
-                 (expected_upstream.size() != profile.upstream_request_sizes[i] ||
-                  observation.forward_history[i].size() != profile.upstream_request_sizes[i]))) {
+                 (expected_upstream.size() != profile.upstream_request_sizes[i.index()] ||
+                  observation.forward_history[i.index()].size() !=
+                      profile.upstream_request_sizes[i.index()]))) {
                 error = std::string(profile.issue) +
                         " static-query observation upstream target/Host/header/order/length "
                         "mismatch at vector " +
-                        std::to_string(fixture_position(i));
+                        std::to_string(fixture_position(i.to_u64()));
                 return false;
             }
             if (profile.proxy_hide_header_profile) {
-                const std::string upstream(observation.forward_history[i].begin(),
-                                           observation.forward_history[i].end());
-                if (upstream.size() != profile.upstream_request_sizes[i] ||
+                const std::string upstream(observation.forward_history[i.index()].begin(),
+                                           observation.forward_history[i.index()].end());
+                if (upstream.size() != profile.upstream_request_sizes[i.index()] ||
                     count_text(upstream,
                                "Host: 127.0.0.1:" + std::to_string(backend_port) + "\r\n") != 1u ||
                     count_text(upstream, "X-Dupe: one\r\n") != 1u ||
@@ -36744,21 +36966,22 @@ static bool parse_static_query_proxy_access(
             records,
             error))
         return false;
-    for (size_t i = 0u; i < profile.vector_count; i++) {
-        const std::string request = static_query_proxy_request(profile.client_targets[i], profile);
+    for (::safecpp::range_int<0> i; i < profile.vector_count; ++i) {
+        const std::string request =
+            static_query_proxy_request(profile.client_targets[i.index()], profile);
         const bool forwarded = i < profile.forward_count;
         const std::string expected =
-            scope + " raw=\"GET " + profile.client_targets[i] +
+            scope + " raw=\"GET " + profile.client_targets[i.index()] +
             " HTTP/1.1\" status=" + (forwarded ? "200" : "301") +
             " request_size=" + std::to_string(request.size()) +
-            " response_size=" + std::to_string(observation.wires[i].size()) + " host=\"" +
+            " response_size=" + std::to_string(observation.wires[i.index()].size()) + " host=\"" +
             std::string(profile.client_host) + "\" upstream_addr=\"" +
             (forwarded ? "127.0.0.1:" + std::to_string(backend_port) : "-") +
             "\" upstream_status=" + (forwarded ? "200" : "-");
-        if (records[i] != expected) {
+        if (records[i.index()] != expected) {
             error = std::string(profile.issue) + " nginx-only oracle access record " +
-                    std::to_string(fixture_position(i)) +
-                    " lost raw target/order/status/size/upstream evidence: " + records[i];
+                    std::to_string(fixture_position(i.to_u64())) +
+                    " lost raw target/order/status/size/upstream evidence: " + records[i.index()];
             return false;
         }
     }
@@ -36770,13 +36993,13 @@ static bool validate_static_query_proxy_pair(
     const u16 ports[4],
     std::string& error,
     const StaticQueryProxyOracleProfile& profile = kStaticQueryProxyOracleProfile) {
-    for (size_t i = 0u; i < 4u; i++) {
-        if (ports[i] == 0u) {
+    for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
+        if (ports[i.index()] == 0u) {
             error = std::string(profile.issue) + " nginx-only oracle pair received a zero port";
             return false;
         }
-        for (size_t j = fixture_position(i); j < 4u; j++) {
-            if (ports[i] == ports[j]) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 4u; ++j) {
+            if (ports[i.index()] == ports[j.index()]) {
                 error =
                     std::string(profile.issue) + " nginx-only oracle sides shared a reserved port";
                 return false;
@@ -36803,13 +37026,15 @@ static bool validate_static_query_proxy_pair(
                                       &observations[1].access_path,
                                       &observations[1].process_identity,
                                       &observations[1].access_scope};
-    for (size_t i = 0u; i < sizeof(resources) / sizeof(resources[0]); i++) {
-        if (resources[i]->empty()) {
+    for (::safecpp::range_int<0> i; i < sizeof(resources) / sizeof(resources[0]); ++i) {
+        if (resources[i.index()]->empty()) {
             error = std::string(profile.issue) + " nginx-only oracle resource identity was empty";
             return false;
         }
-        for (size_t j = fixture_position(i); j < sizeof(resources) / sizeof(resources[0]); j++) {
-            if (*resources[i] == *resources[j]) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64()));
+             j < sizeof(resources) / sizeof(resources[0]);
+             ++j) {
+            if (*resources[i.index()] == *resources[j.index()]) {
                 error = std::string(profile.issue) +
                         " nginx-only oracle sides shared a resource identity";
                 return false;
@@ -36817,9 +37042,9 @@ static bool validate_static_query_proxy_pair(
         }
     }
 
-    for (size_t i = 0u; i < profile.vector_count; i++) {
-        std::vector<char> listen_first = observations[0].wires[i];
-        std::vector<char> location_first = observations[1].wires[i];
+    for (::safecpp::range_int<0> i; i < profile.vector_count; ++i) {
+        std::vector<char> listen_first = observations[0].wires[i.index()];
+        std::vector<char> location_first = observations[1].wires[i.index()];
         if (!normalize_date(listen_first) || !normalize_date(location_first)) {
             error = std::string(profile.issue) +
                     " nginx-only oracle declaration-order wire date normalization failed";
@@ -36845,19 +37070,19 @@ static bool validate_static_query_proxy_pair(
             error = std::string(profile.issue) +
                     " nginx-only oracle declaration orders emitted different normalized "
                     "wires at vector " +
-                    std::to_string(fixture_position(i));
+                    std::to_string(fixture_position(i.to_u64()));
             return false;
         }
     }
 
     std::vector<std::vector<char>> canonical_histories[2];
-    for (size_t side = 0u; side < 2u; side++) {
-        canonical_histories[side] = observations[side].forward_history;
-        for (std::vector<char>& wire : canonical_histories[side]) {
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        canonical_histories[side.index()] = observations[side.index()].forward_history;
+        for (std::vector<char>& wire : canonical_histories[side.index()]) {
             std::string text(wire.begin(), wire.end());
             if (!canonicalize_unique_port(
                     text,
-                    "127.0.0.1:" + std::to_string(ports[paired_port_index(side, 1u)]),
+                    "127.0.0.1:" + std::to_string(ports[paired_port_index(side.to_u64(), 1u)]),
                     "127.0.0.1:BACKEND")) {
                 error = std::string(profile.issue) +
                         " nginx-only oracle backend port canonicalization failed";
@@ -36895,7 +37120,7 @@ static StaticQueryProxyOracleObservation make_static_query_proxy_self_check(
     value.frontend_port = frontend_port;
     value.backend_port = backend_port;
     value.forward_accepts = value.forward_requests = value.forward_sends = profile.forward_count;
-    for (size_t i = 0u; i < profile.vector_count; i++) {
+    for (::safecpp::range_int<0> i; i < profile.vector_count; ++i) {
         std::vector<char> wire =
             i < profile.forward_count
                 ? std::vector<char>(profile.normalized_response,
@@ -36903,15 +37128,15 @@ static StaticQueryProxyOracleObservation make_static_query_proxy_self_check(
                 : static_query_expected_redirect(
                       frontend_port,
                       profile.redirect_suffixes[rut::test::checked_test_difference<size_t>(
-                          i, profile.forward_count)]);
+                          i.to_u64(), profile.forward_count)]);
         const std::string marker(29u, 'X');
         const auto date = std::search(wire.begin(), wire.end(), marker.begin(), marker.end());
         if (date != wire.end())
             std::copy_n(profile.proxy_hide_header_profile ? kProxyHideDate : kDate, 29u, date);
         value.wires.push_back(std::move(wire));
         if (i < profile.forward_count)
-            value.forward_history.push_back(
-                static_query_expected_upstream(profile.upstream_targets[i], backend_port, profile));
+            value.forward_history.push_back(static_query_expected_upstream(
+                profile.upstream_targets[i.index()], backend_port, profile));
     }
     if (profile.require_common_access_projection)
         value.access_common_projection = static_query_access_common_projection(value, profile);
@@ -36934,13 +37159,14 @@ static std::string static_query_proxy_access_fixture(
     u16 backend_port,
     const StaticQueryProxyOracleProfile& profile = kStaticQueryProxyOracleProfile) {
     std::string result;
-    for (size_t i = 0u; i < profile.vector_count; i++) {
+    for (::safecpp::range_int<0> i; i < profile.vector_count; ++i) {
         const bool forwarded = i < profile.forward_count;
         result +=
-            scope + " raw=\"GET " + profile.client_targets[i] +
+            scope + " raw=\"GET " + profile.client_targets[i.index()] +
             " HTTP/1.1\" status=" + (forwarded ? "200" : "301") + " request_size=" +
-            std::to_string(static_query_proxy_request(profile.client_targets[i], profile).size()) +
-            " response_size=" + std::to_string(observation.wires[i].size()) + " host=\"" +
+            std::to_string(
+                static_query_proxy_request(profile.client_targets[i.index()], profile).size()) +
+            " response_size=" + std::to_string(observation.wires[i.index()].size()) + " host=\"" +
             std::string(profile.client_host) + "\" upstream_addr=\"" +
             (forwarded ? "127.0.0.1:" + std::to_string(backend_port) : "-") +
             "\" upstream_status=" + (forwarded ? "200\n" : "-\n");
@@ -37024,7 +37250,7 @@ static bool run_static_query_proxy_oracle_self_checks(std::string& error) {
     mutated[1].wires[0].back() = 'X';
     if (!rejects_pair(mutated, kPorts, "declaration-order-wire-mismatch")) return false;
 
-    for (size_t resource = 0u; resource < 5u; resource++) {
+    for (::safecpp::range_int<0, 6> resource; resource < 5u; ++resource) {
         mutated[0] = valid[0];
         mutated[1] = valid[1];
         std::string* left[] = {&mutated[0].temp_path,
@@ -37037,7 +37263,7 @@ static bool run_static_query_proxy_oracle_self_checks(std::string& error) {
                                 &mutated[1].log_path,
                                 &mutated[1].access_path,
                                 &mutated[1].process_identity};
-        *right[resource] = *left[resource];
+        *right[resource.index()] = *left[resource.index()];
         if (!rejects_pair(mutated, kPorts, "shared-resource")) return false;
     }
     u16 shared_ports[4] = {kPorts[0], kPorts[1], kPorts[2], kPorts[0]};
@@ -37205,7 +37431,7 @@ static bool run_zero_suffix_static_query_proxy_oracle_self_checks(std::string& e
     mutated[1].forward_history[0].back() = 'X';
     if (!rejects_pair(mutated, kPorts, "declaration-order-history-mismatch")) return false;
 
-    for (size_t resource = 0u; resource < 5u; resource++) {
+    for (::safecpp::range_int<0, 6> resource; resource < 5u; ++resource) {
         mutated[0] = valid[0];
         mutated[1] = valid[1];
         std::string* left[] = {&mutated[0].temp_path,
@@ -37218,7 +37444,7 @@ static bool run_zero_suffix_static_query_proxy_oracle_self_checks(std::string& e
                                 &mutated[1].log_path,
                                 &mutated[1].access_path,
                                 &mutated[1].process_identity};
-        *right[resource] = *left[resource];
+        *right[resource.index()] = *left[resource.index()];
         if (!rejects_pair(mutated, kPorts, "shared-resource")) return false;
     }
     u16 shared_ports[4] = {kPorts[0], kPorts[1], kPorts[2], kPorts[0]};
@@ -37468,16 +37694,16 @@ static bool validate_root_empty_query_proxy_fragment(const std::string& source,
 static bool run_root_empty_query_proxy_oracle_self_checks(std::string& error) {
     static constexpr u16 kPorts[4] = {15480u, 9000u, 15481u, 9001u};
     const auto& profile = kRootEmptyQueryProxyOracleProfile;
-    for (size_t i = 0u; i < profile.vector_count; i++) {
-        if (static_query_proxy_request(profile.client_targets[i], profile).size() !=
-            profile.client_request_sizes[i]) {
+    for (::safecpp::range_int<0> i; i < profile.vector_count; ++i) {
+        if (static_query_proxy_request(profile.client_targets[i.index()], profile).size() !=
+            profile.client_request_sizes[i.index()]) {
             error = "#372 nginx-only oracle client request length self-check failed";
             return false;
         }
     }
-    for (size_t i = 0u; i < profile.forward_count; i++) {
-        if (static_query_expected_upstream(profile.upstream_targets[i], kPorts[1], profile)
-                .size() != profile.upstream_request_sizes[i]) {
+    for (::safecpp::range_int<0> i; i < profile.forward_count; ++i) {
+        if (static_query_expected_upstream(profile.upstream_targets[i.index()], kPorts[1], profile)
+                .size() != profile.upstream_request_sizes[i.index()]) {
             error = "#372 nginx-only oracle upstream request length self-check failed";
             return false;
         }
@@ -37606,7 +37832,7 @@ static bool run_root_empty_query_proxy_oracle_self_checks(std::string& error) {
     mutated[1].wires[4].back() = 'X';
     if (!rejects_pair(mutated, kPorts, "redirect-wire-or-eof")) return false;
 
-    for (size_t resource = 0u; resource < 5u; resource++) {
+    for (::safecpp::range_int<0, 6> resource; resource < 5u; ++resource) {
         mutated[0] = valid[0];
         mutated[1] = valid[1];
         std::string* left[] = {&mutated[0].temp_path,
@@ -37619,7 +37845,7 @@ static bool run_root_empty_query_proxy_oracle_self_checks(std::string& error) {
                                 &mutated[1].log_path,
                                 &mutated[1].access_path,
                                 &mutated[1].process_identity};
-        *right[resource] = *left[resource];
+        *right[resource.index()] = *left[resource.index()];
         if (!rejects_pair(mutated, kPorts, "shared-resource")) return false;
     }
     u16 shared_ports[4] = {kPorts[0], kPorts[1], kPorts[2], kPorts[0]};
@@ -37658,12 +37884,12 @@ static bool run_root_empty_query_proxy_oracle_self_checks(std::string& error) {
         std::string changed = records[record];
         changed.replace(offset, needle.size(), replacement);
         std::string candidate;
-        for (size_t i = 0u; i < records.size(); i++)
-            candidate += (i == record ? changed : records[i]) + "\n";
+        for (::safecpp::range_int<0> i; i < records.size(); ++i)
+            candidate += (i == record ? changed : records[i.index()]) + "\n";
         return rejects_access(candidate, name);
     };
     std::string reordered = records[1] + "\n" + records[0] + "\n";
-    for (size_t i = 2u; i < records.size(); i++) reordered += records[i] + "\n";
+    for (::safecpp::range_int<2> i; i < records.size(); ++i) reordered += records[i.index()] + "\n";
     const std::string request_size = "request_size=95";
     const std::string response_size = "response_size=" + std::to_string(valid[0].wires[0].size());
     if (!rejects_access(access.substr(rut::test::checked_test_sum<size_t>(records[0].size(), 1u)),
@@ -38075,8 +38301,8 @@ static bool capture_static_query_proxy_oracle_side(
     observation.wires.resize(profile.vector_count);
 
     std::vector<std::string> requests;
-    for (size_t i = 0u; i < profile.vector_count; i++) {
-        const char* target = profile.client_targets[i];
+    for (::safecpp::range_int<0> i; i < profile.vector_count; ++i) {
+        const char* target = profile.client_targets[i.index()];
         requests.push_back(static_query_proxy_request(target, profile));
         const std::string exact = static_query_proxy_request(target, profile);
         const size_t end = requests.back().find("\r\n\r\n");
@@ -38093,7 +38319,7 @@ static bool capture_static_query_proxy_oracle_side(
             return false;
         }
         if (profile.client_request_sizes != nullptr &&
-            requests.back().size() != profile.client_request_sizes[i]) {
+            requests.back().size() != profile.client_request_sizes[i.index()]) {
             error = std::string(profile.issue) +
                     " nginx-only oracle request lost its exact downstream byte length";
             return false;
@@ -38249,11 +38475,11 @@ static bool capture_static_query_proxy_oracle_side(
             return false;
         }
     }
-    for (size_t i = 0u; i < profile.vector_count; i++) {
+    for (::safecpp::range_int<0> i; i < profile.vector_count; ++i) {
         if (poll_child(nginx.cli()) || !recorder_live(backend)) {
             error = std::string(profile.issue) +
                     " nginx-only oracle frontend/recorder was not live before vector " +
-                    std::to_string(fixture_position(i));
+                    std::to_string(fixture_position(i.to_u64()));
             return false;
         }
         struct ClientGuard {
@@ -38263,15 +38489,16 @@ static bool capture_static_query_proxy_oracle_side(
             }
         } client{connect_once(frontend_port)};
         std::string detail;
-        if (client.fd < 0 || !send_all(client.fd, requests[i].data(), requests[i].size()) ||
-            !read_response(client.fd, observation.wires[i], detail) ||
+        if (client.fd < 0 ||
+            !send_all(client.fd, requests[i.index()].data(), requests[i.index()].size()) ||
+            !read_response(client.fd, observation.wires[i.index()], detail) ||
             !read_eof(client.fd, detail)) {
             error = std::string(profile.issue) + " nginx-only oracle vector " +
-                    profile.client_targets[i] + " response/zero-tail/EOF failed: " +
+                    profile.client_targets[i.index()] + " response/zero-tail/EOF failed: " +
                     (detail.empty() ? "connect or send failed" : detail);
             return false;
         }
-        std::vector<char> normalized = observation.wires[i];
+        std::vector<char> normalized = observation.wires[i.index()];
         const std::vector<char> expected =
             i < profile.forward_count
                 ? std::vector<char>(profile.normalized_response,
@@ -38279,15 +38506,15 @@ static bool capture_static_query_proxy_oracle_side(
                 : static_query_expected_redirect(
                       frontend_port,
                       profile.redirect_suffixes[rut::test::checked_test_difference<size_t>(
-                          i, profile.forward_count)]);
+                          i.to_u64(), profile.forward_count)]);
         if (!normalize_date(normalized) || normalized != expected) {
             error = std::string(profile.issue) + " nginx-only oracle vector " +
-                    profile.client_targets[i] +
+                    profile.client_targets[i.index()] +
                     " did not match its exact Date-normalized forward/redirect wire";
             return false;
         }
         const auto expected_forwards =
-            std::min(rut::test::checked_test_sum<size_t>(i, 1u), profile.forward_count);
+            std::min(rut::test::checked_test_sum<size_t>(i.to_u64(), 1u), profile.forward_count);
         if (!wait_count(expected_forwards) ||
             !observe_count(
                 expected_forwards, "ordered live episode window", std::chrono::milliseconds(100))) {
@@ -38439,11 +38666,11 @@ static bool run_pinned_static_query_proxy_oracle(
     const StaticQueryProxyOracleProfile& profile = kStaticQueryProxyOracleProfile) {
     HeldLoopbackPorts reservations;
     u16 ports[4]{};
-    for (size_t i = 0u; i < 4u; i++) {
-        const bool backend = i == 1u || i == 3u;
+    for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
+        const bool backend = i.to_u64() == 1u || i.to_u64() == 3u;
         const bool reserved = profile.require_four_digit_backend && backend
-                                  ? reservations.reserve_four_digit(i, ports[i])
-                                  : reservations.reserve(i, ports[i]);
+                                  ? reservations.reserve_four_digit(i.to_u64(), ports[i.index()])
+                                  : reservations.reserve(i.to_u64(), ports[i.index()]);
         if (!reserved) {
             error = std::string(profile.issue) +
                     " nginx-only oracle could not simultaneously bind-reserve four ports";
@@ -38456,9 +38683,9 @@ static bool run_pinned_static_query_proxy_oracle(
                 " nginx-only oracle did not reserve both four-digit backend ports";
         return false;
     }
-    for (size_t i = 0u; i < 4u; i++) {
-        for (size_t j = fixture_position(i); j < 4u; j++) {
-            if (ports[i] == ports[j]) {
+    for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 4u; ++j) {
+            if (ports[i.index()] == ports[j.index()]) {
                 error =
                     std::string(profile.issue) + " nginx-only oracle bind-reserved duplicate ports";
                 return false;
@@ -38604,25 +38831,28 @@ static bool parse_static_query_proxy_rut_access(
             records,
             error))
         return false;
-    for (size_t i = 0u; i < profile.vector_count; i++) {
+    for (::safecpp::range_int<0> i; i < profile.vector_count; ++i) {
         const bool forwarded = i < profile.forward_count;
         std::vector<std::string> fields;
-        const size_t field5 = static_query_proxy_request(profile.client_targets[i], profile).size();
-        if (!split_space_fields(records[i], fields) || fields.size() != (forwarded ? 11u : 9u) ||
-            !exact_log_timestamp(fields[0]) || fields[1] != "GET" ||
-            fields[2] != profile.client_targets[i] || fields[3] != (forwarded ? "200" : "301") ||
+        const size_t field5 =
+            static_query_proxy_request(profile.client_targets[i.index()], profile).size();
+        if (!split_space_fields(records[i.index()], fields) ||
+            fields.size() != (forwarded ? 11u : 9u) || !exact_log_timestamp(fields[0]) ||
+            fields[1] != "GET" || fields[2] != profile.client_targets[i.index()] ||
+            fields[3] != (forwarded ? "200" : "301") ||
             !decimal_field_equals(fields[3], forwarded ? 200u : 301u) ||
             !exact_log_duration(fields[4]) || fields[5] != std::to_string(field5) ||
             !decimal_field_equals(fields[5], field5) ||
-            fields[6] != std::to_string(observation.wires[i].size()) ||
-            !decimal_field_equals(fields[6], observation.wires[i].size()) ||
+            fields[6] != std::to_string(observation.wires[i.index()].size()) ||
+            !decimal_field_equals(fields[6], observation.wires[i.index()].size()) ||
             fields[7] != "127.0.0.1" ||
             (forwarded && (fields[8] != "nginx_upstream" || !exact_log_duration(fields[9]) ||
                            fields[10] != "s=0")) ||
             (!forwarded && fields[8] != "s=0")) {
             error = std::string(profile.issue) + " generated access record " +
-                    std::to_string(fixture_position(i)) +
-                    " lost Complete raw-target/order/status/size/upstream evidence: " + records[i];
+                    std::to_string(fixture_position(i.to_u64())) +
+                    " lost Complete raw-target/order/status/size/upstream evidence: " +
+                    records[i.index()];
             return false;
         }
     }
@@ -38662,8 +38892,8 @@ static bool capture_generated_static_query_proxy_side(
     observation.wires.resize(profile.vector_count);
 
     std::vector<std::string> requests;
-    for (size_t i = 0u; i < profile.vector_count; i++) {
-        const char* target = profile.client_targets[i];
+    for (::safecpp::range_int<0> i; i < profile.vector_count; ++i) {
+        const char* target = profile.client_targets[i.index()];
         requests.push_back(static_query_proxy_request(target, profile));
         const size_t end = requests.back().find("\r\n\r\n");
         if (requests.back().rfind(std::string("GET ") + target + " HTTP/1.1\r\n", 0u) != 0u ||
@@ -38769,10 +38999,13 @@ static bool capture_generated_static_query_proxy_side(
         bool transform_precedes_forward = false;
         if (program.rir.module.func_count == 1u) {
             const auto& function = program.rir.module.functions[0];
-            for (u32 block = 0u; block < function.block_count; block++) {
-                const auto& rir_block = function.blocks[block];
-                for (u32 instruction = 0u; instruction < rir_block.inst_count; instruction++) {
-                    const auto& inst = rir_block.insts[instruction];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> block; block < function.block_count;
+                 ++block) {
+                const auto& rir_block = function.blocks[block.index()];
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> instruction;
+                     instruction < rir_block.inst_count;
+                     ++instruction) {
+                    const auto& inst = rir_block.insts[instruction.index()];
                     if (inst.op == rut::rir::Opcode::ReqSetTargetTransform) {
                         rut::test::add_test_count(transform_ops);
                         if (inst.imm.i32_val != 1) {
@@ -38785,10 +39018,14 @@ static bool capture_generated_static_query_proxy_side(
                         rut::test::add_test_count(redirect_returns);
                     if (inst.op != rut::rir::Opcode::RetForwardBundle) continue;
                     rut::test::add_test_count(forward_returns);
-                    if (instruction > 0u &&
-                        rir_block.insts[rut::test::checked_test_difference(instruction, 1u)].op ==
-                            rut::rir::Opcode::ReqSetTargetTransform &&
-                        rir_block.insts[rut::test::checked_test_difference(instruction, 1u)]
+                    if (instruction.to<unsigned>() > 0u &&
+                        rir_block
+                                .insts[rut::test::checked_test_difference(
+                                    instruction.to<unsigned>(), 1u)]
+                                .op == rut::rir::Opcode::ReqSetTargetTransform &&
+                        rir_block
+                                .insts[rut::test::checked_test_difference(
+                                    instruction.to<unsigned>(), 1u)]
                                 .imm.i32_val == 1)
                         transform_precedes_forward = true;
                 }
@@ -38981,7 +39218,7 @@ static bool capture_generated_static_query_proxy_side(
         return false;
     };
     if (!observe_count(0u, "pre-request zero window", std::chrono::milliseconds(100))) return false;
-    for (size_t i = 0u; i < profile.vector_count; i++) {
+    for (::safecpp::range_int<0> i; i < profile.vector_count; ++i) {
         struct ClientGuard {
             int fd = -1;
             ~ClientGuard() {
@@ -38989,15 +39226,17 @@ static bool capture_generated_static_query_proxy_side(
             }
         } client{connect_once(frontend_port)};
         std::string detail;
-        if (client.fd < 0 || !send_all(client.fd, requests[i].data(), requests[i].size()) ||
-            !read_response(client.fd, observation.wires[i], detail) ||
+        if (client.fd < 0 ||
+            !send_all(client.fd, requests[i.index()].data(), requests[i.index()].size()) ||
+            !read_response(client.fd, observation.wires[i.index()], detail) ||
             !read_eof(client.fd, detail)) {
             error = std::string(profile.issue) + " generated vector " +
-                    std::string(profile.client_targets[i]) + " response/zero-tail/EOF failed: " +
+                    std::string(profile.client_targets[i.index()]) +
+                    " response/zero-tail/EOF failed: " +
                     (detail.empty() ? "connect or send failed" : detail);
             return false;
         }
-        std::vector<char> normalized = observation.wires[i];
+        std::vector<char> normalized = observation.wires[i.index()];
         const std::vector<char> expected =
             i < profile.forward_count
                 ? std::vector<char>(
@@ -39006,15 +39245,15 @@ static bool capture_generated_static_query_proxy_side(
                 : static_query_expected_redirect(
                       frontend_port,
                       profile.redirect_suffixes[rut::test::checked_test_difference<size_t>(
-                          i, profile.forward_count)]);
+                          i.to_u64(), profile.forward_count)]);
         if (!normalize_date(normalized) || normalized != expected) {
             error = std::string(profile.issue) + " generated vector " +
-                    std::string(profile.client_targets[i]) +
+                    std::string(profile.client_targets[i.index()]) +
                     " did not match its exact Date-normalized forward/redirect wire";
             return false;
         }
         const auto expected_forwards =
-            std::min(rut::test::checked_test_sum<size_t>(i, 1u), profile.forward_count);
+            std::min(rut::test::checked_test_sum<size_t>(i.to_u64(), 1u), profile.forward_count);
         if (!wait_count(expected_forwards) ||
             !observe_count(
                 expected_forwards, "ordered transform episode", std::chrono::milliseconds(100))) {
@@ -39103,24 +39342,25 @@ static bool validate_static_query_proxy_four_way(
     static constexpr const char* kOrders[4] = {
         "listen-first", "location-first", "listen-first", "location-first"};
     u16 ports[8]{};
-    for (size_t side = 0u; side < 4u; side++) {
-        ports[paired_port_index(side)] = observations[side].frontend_port;
-        ports[paired_port_index(side, 1u)] = observations[side].backend_port;
-        if (observations[side].side != kSides[side] || observations[side].order != kOrders[side] ||
-            !validate_static_query_proxy_observation(observations[side],
-                                                     ports[paired_port_index(side)],
-                                                     ports[paired_port_index(side, 1u)],
+    for (::safecpp::range_int<0, 5> side; side < 4u; ++side) {
+        ports[paired_port_index(side.to_u64())] = observations[side.index()].frontend_port;
+        ports[paired_port_index(side.to_u64(), 1u)] = observations[side.index()].backend_port;
+        if (observations[side.index()].side != kSides[side.index()] ||
+            observations[side.index()].order != kOrders[side.index()] ||
+            !validate_static_query_proxy_observation(observations[side.index()],
+                                                     ports[paired_port_index(side.to_u64())],
+                                                     ports[paired_port_index(side.to_u64(), 1u)],
                                                      error,
                                                      profile))
             return false;
     }
-    for (size_t i = 0u; i < 8u; i++) {
-        if (ports[i] == 0u) {
+    for (::safecpp::range_int<0, 9> i; i < 8u; ++i) {
+        if (ports[i.index()] == 0u) {
             error = std::string(profile.issue) + " four-side validator received a zero port";
             return false;
         }
-        for (size_t j = fixture_position(i); j < 8u; j++) {
-            if (ports[i] == ports[j]) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 8u; ++j) {
+            if (ports[i.index()] == ports[j.index()]) {
                 error = std::string(profile.issue) +
                         " nginx/generated sides shared a frontend/backend port";
                 return false;
@@ -39135,8 +39375,8 @@ static bool validate_static_query_proxy_four_way(
 
     const std::string* resources[20];
     size_t resource_count = 0u;
-    for (size_t side = 0u; side < 4u; side++) {
-        const auto& observation = observations[side];
+    for (::safecpp::range_int<0, 5> side; side < 4u; ++side) {
+        const auto& observation = observations[side.index()];
         for (const std::string* resource : {&observation.temp_path,
                                             &observation.config_path,
                                             &observation.log_path,
@@ -39144,13 +39384,14 @@ static bool validate_static_query_proxy_four_way(
                                             &observation.process_identity})
             append_fixture_resource(resources, resource_count, resource);
     }
-    for (size_t i = 0u; i < resource_count; i++) {
-        if (resources[i]->empty()) {
+    for (::safecpp::range_int<0> i; i < resource_count; ++i) {
+        if (resources[i.index()]->empty()) {
             error = std::string(profile.issue) + " four-side resource identity was empty";
             return false;
         }
-        for (size_t j = fixture_position(i); j < resource_count; j++) {
-            if (*resources[i] == *resources[j]) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < resource_count;
+             ++j) {
+            if (*resources[i.index()] == *resources[j.index()]) {
                 error = std::string(profile.issue) +
                         " nginx/generated sides shared a resource identity";
                 return false;
@@ -39158,9 +39399,10 @@ static bool validate_static_query_proxy_four_way(
         }
     }
     if (profile.require_common_access_projection) {
-        for (size_t side = 0u; side < 4u; side++) {
-            if (observations[side].access_common_projection.size() != profile.vector_count ||
-                observations[side].access_common_projection !=
+        for (::safecpp::range_int<0, 5> side; side < 4u; ++side) {
+            if (observations[side.index()].access_common_projection.size() !=
+                    profile.vector_count ||
+                observations[side.index()].access_common_projection !=
                     observations[0].access_common_projection) {
                 error = std::string(profile.issue) +
                         " four-side common access semantic projection differed";
@@ -39170,13 +39412,14 @@ static bool validate_static_query_proxy_four_way(
     }
 
     std::string canonical_sources[2] = {generated_sources[0], generated_sources[1]};
-    for (size_t side = 0u; side < 2u; side++) {
-        if (!canonicalize_unique_port(canonical_sources[side],
-                                      ":" + std::to_string(ports[paired_port_index(side, 4u)]),
-                                      ":FRONTEND") ||
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        if (!canonicalize_unique_port(
+                canonical_sources[side.index()],
+                ":" + std::to_string(ports[paired_port_index(side.to_u64(), 4u)]),
+                ":FRONTEND") ||
             !canonicalize_unique_port(
-                canonical_sources[side],
-                "127.0.0.1:" + std::to_string(ports[paired_port_index(side, 5u)]),
+                canonical_sources[side.index()],
+                "127.0.0.1:" + std::to_string(ports[paired_port_index(side.to_u64(), 5u)]),
                 "127.0.0.1:BACKEND")) {
             error = std::string(profile.issue) +
                     " generated source port canonicalization was missing or duplicate";
@@ -39189,56 +39432,58 @@ static bool validate_static_query_proxy_four_way(
         return false;
     }
 
-    for (size_t vector = 0u; vector < profile.vector_count; vector++) {
+    for (::safecpp::range_int<0> vector; vector < profile.vector_count; ++vector) {
         std::vector<char> canonical_wires[4];
-        for (size_t side = 0u; side < 4u; side++) {
-            canonical_wires[side] = observations[side].wires[vector];
-            if (!normalize_date(canonical_wires[side])) {
+        for (::safecpp::range_int<0, 5> side; side < 4u; ++side) {
+            canonical_wires[side.index()] = observations[side.index()].wires[vector.index()];
+            if (!normalize_date(canonical_wires[side.index()])) {
                 error = std::string(profile.issue) +
                         " four-side wire lacked one strict Date at vector " +
-                        std::to_string(fixture_position(vector));
+                        std::to_string(fixture_position(vector.to_u64()));
                 return false;
             }
             if (vector >= profile.forward_count) {
-                std::string text(canonical_wires[side].begin(), canonical_wires[side].end());
+                std::string text(canonical_wires[side.index()].begin(),
+                                 canonical_wires[side.index()].end());
                 if (!canonicalize_unique_port(
                         text,
-                        "static-query.example:" + std::to_string(observations[side].frontend_port),
+                        "static-query.example:" +
+                            std::to_string(observations[side.index()].frontend_port),
                         "static-query.example:FRONTEND")) {
                     error = std::string(profile.issue) +
                             " four-side redirect frontend port canonicalization failed";
                     return false;
                 }
-                canonical_wires[side].assign(text.begin(), text.end());
+                canonical_wires[side.index()].assign(text.begin(), text.end());
             }
         }
-        for (size_t side = 1u; side < 4u; side++) {
-            if (canonical_wires[0] != canonical_wires[side]) {
+        for (::safecpp::range_int<1, 5> side; side < 4u; ++side) {
+            if (canonical_wires[0] != canonical_wires[side.index()]) {
                 error = std::string(profile.issue) +
                         " four-side Date-normalized downstream mismatch at vector " +
-                        std::to_string(fixture_position(vector));
+                        std::to_string(fixture_position(vector.to_u64()));
                 return false;
             }
         }
     }
 
     std::vector<std::string> canonical_histories[4];
-    for (size_t side = 0u; side < 4u; side++) {
-        for (const auto& bytes : observations[side].forward_history) {
+    for (::safecpp::range_int<0, 5> side; side < 4u; ++side) {
+        for (const auto& bytes : observations[side.index()].forward_history) {
             std::string history(bytes.begin(), bytes.end());
             if (!canonicalize_unique_port(
                     history,
-                    "127.0.0.1:" + std::to_string(observations[side].backend_port),
+                    "127.0.0.1:" + std::to_string(observations[side.index()].backend_port),
                     "127.0.0.1:BACKEND")) {
                 error = std::string(profile.issue) +
                         " four-side backend port canonicalization was missing or duplicate";
                 return false;
             }
-            canonical_histories[side].push_back(std::move(history));
+            canonical_histories[side.index()].push_back(std::move(history));
         }
     }
-    for (size_t side = 1u; side < 4u; side++) {
-        if (canonical_histories[0] != canonical_histories[side]) {
+    for (::safecpp::range_int<1, 5> side; side < 4u; ++side) {
+        if (canonical_histories[0] != canonical_histories[side.index()]) {
             error = std::string(profile.issue) +
                     " nginx/generated canonical upstream histories differed";
             return false;
@@ -39255,19 +39500,21 @@ static bool run_static_query_proxy_differential_self_checks(std::string& error) 
         make_static_query_proxy_self_check(kPorts[2], kPorts[3], false),
         make_static_query_proxy_self_check(kPorts[4], kPorts[5], true),
         make_static_query_proxy_self_check(kPorts[6], kPorts[7], false)};
-    for (size_t side = 2u; side < 4u; side++) {
-        values[side].side = "converter-generated-rut";
-        values[side].temp_path = "/tmp/339-rut-" + values[side].order;
-        values[side].config_path = values[side].temp_path + "/generated.rut";
-        values[side].log_path = values[side].temp_path + "/rut.log";
-        values[side].access_path = values[side].temp_path + "/rut-access.log";
-        values[side].process_identity = "process-339-rut-" + values[side].order;
+    for (::safecpp::range_int<2, 5> side; side < 4u; ++side) {
+        values[side.index()].side = "converter-generated-rut";
+        values[side.index()].temp_path = "/tmp/339-rut-" + values[side.index()].order;
+        values[side.index()].config_path = values[side.index()].temp_path + "/generated.rut";
+        values[side.index()].log_path = values[side.index()].temp_path + "/rut.log";
+        values[side.index()].access_path = values[side.index()].temp_path + "/rut-access.log";
+        values[side.index()].process_identity = "process-339-rut-" + values[side.index()].order;
     }
 
     std::string sources[2];
-    for (size_t side = 0u; side < 2u; side++) {
-        std::string input = make_static_query_proxy_fragment(
-            kPorts[paired_port_index(side, 4u)], kPorts[paired_port_index(side, 5u)], side == 0u);
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        std::string input =
+            make_static_query_proxy_fragment(kPorts[paired_port_index(side.to_u64(), 4u)],
+                                             kPorts[paired_port_index(side.to_u64(), 5u)],
+                                             side.to_u64() == 0u);
         const auto parsed = rut::nginx::parse({input.data(), static_cast<u32>(input.size())});
         if (!parsed) {
             error = "#339 self-check fixture failed genuine nginx parsing";
@@ -39279,7 +39526,7 @@ static bool run_static_query_proxy_differential_self_checks(std::string& error) 
             return false;
         }
         const rut::Str output = lowered.value().view();
-        sources[side].assign(output.ptr, output.len.value());
+        sources[side.index()].assign(output.ptr, output.len.value());
     }
     if (!validate_static_query_proxy_four_way(values, sources, error)) return false;
 
@@ -39435,13 +39682,13 @@ static bool run_static_query_proxy_differential_self_checks(std::string& error) 
         return false;
 
     std::string access;
-    for (size_t i = 0u; i < 2u; i++) {
-        access += "2026-08-26T21:13:05.248Z GET " + std::string(kStaticQueryClientTargets[i]) +
-                  " 200 361us " +
-                  std::to_string(static_query_proxy_request(kStaticQueryClientTargets[i],
+    for (::safecpp::range_int<0, 3> i; i < 2u; ++i) {
+        access += "2026-08-26T21:13:05.248Z GET " +
+                  std::string(kStaticQueryClientTargets[i.index()]) + " 200 361us " +
+                  std::to_string(static_query_proxy_request(kStaticQueryClientTargets[i.index()],
                                                             kStaticQueryProxyOracleProfile)
                                      .size()) +
-                  " " + std::to_string(values[2].wires[i].size()) +
+                  " " + std::to_string(values[2].wires[i.index()].size()) +
                   " 127.0.0.1 nginx_upstream 243us s=0\n";
     }
     if (!parse_static_query_proxy_rut_access(access, values[2], error)) return false;
@@ -39509,19 +39756,21 @@ static bool run_zero_suffix_static_query_proxy_differential_self_checks(std::str
         make_static_query_proxy_self_check(kPorts[2], kPorts[3], false, profile),
         make_static_query_proxy_self_check(kPorts[4], kPorts[5], true, profile),
         make_static_query_proxy_self_check(kPorts[6], kPorts[7], false, profile)};
-    for (size_t side = 2u; side < 4u; side++) {
-        values[side].side = "converter-generated-rut";
-        values[side].temp_path = "/tmp/341-rut-" + values[side].order;
-        values[side].config_path = values[side].temp_path + "/generated.rut";
-        values[side].log_path = values[side].temp_path + "/rut.log";
-        values[side].access_path = values[side].temp_path + "/rut-access.log";
-        values[side].process_identity = "process-341-rut-" + values[side].order;
+    for (::safecpp::range_int<2, 5> side; side < 4u; ++side) {
+        values[side.index()].side = "converter-generated-rut";
+        values[side.index()].temp_path = "/tmp/341-rut-" + values[side.index()].order;
+        values[side.index()].config_path = values[side.index()].temp_path + "/generated.rut";
+        values[side.index()].log_path = values[side.index()].temp_path + "/rut.log";
+        values[side.index()].access_path = values[side.index()].temp_path + "/rut-access.log";
+        values[side.index()].process_identity = "process-341-rut-" + values[side.index()].order;
     }
 
     std::string sources[2];
-    for (size_t side = 0u; side < 2u; side++) {
-        std::string input = make_static_query_proxy_fragment(
-            kPorts[paired_port_index(side, 4u)], kPorts[paired_port_index(side, 5u)], side == 0u);
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        std::string input =
+            make_static_query_proxy_fragment(kPorts[paired_port_index(side.to_u64(), 4u)],
+                                             kPorts[paired_port_index(side.to_u64(), 5u)],
+                                             side.to_u64() == 0u);
         const auto parsed = rut::nginx::parse({input.data(), static_cast<u32>(input.size())});
         if (!parsed) {
             error = "#341 self-check fixture failed genuine nginx parsing";
@@ -39533,7 +39782,7 @@ static bool run_zero_suffix_static_query_proxy_differential_self_checks(std::str
             return false;
         }
         const rut::Str output = lowered.value().view();
-        sources[side].assign(output.ptr, output.len.value());
+        sources[side.index()].assign(output.ptr, output.len.value());
     }
     if (!validate_static_query_proxy_four_way(values, sources, error, profile)) return false;
 
@@ -39601,12 +39850,13 @@ static bool run_zero_suffix_static_query_proxy_differential_self_checks(std::str
     if (!rejects_four_way(mutated, shared_port_sources, "cross-side-port-sharing")) return false;
 
     std::string access;
-    for (size_t i = 0u; i < 2u; i++) {
+    for (::safecpp::range_int<0, 3> i; i < 2u; ++i) {
         access +=
-            "2026-08-26T21:13:05.248Z GET " + std::string(profile.client_targets[i]) +
+            "2026-08-26T21:13:05.248Z GET " + std::string(profile.client_targets[i.index()]) +
             " 200 361us " +
-            std::to_string(static_query_proxy_request(profile.client_targets[i], profile).size()) +
-            " " + std::to_string(values[2].wires[i].size()) +
+            std::to_string(
+                static_query_proxy_request(profile.client_targets[i.index()], profile).size()) +
+            " " + std::to_string(values[2].wires[i.index()].size()) +
             " 127.0.0.1 nginx_upstream 243us s=0\n";
     }
     if (!parse_static_query_proxy_rut_access(access, values[2], error, profile)) return false;
@@ -39670,13 +39920,13 @@ static bool run_empty_query_proxy_differential_self_checks(std::string& error) {
         make_static_query_proxy_self_check(kPorts[2], kPorts[3], false, profile),
         make_static_query_proxy_self_check(kPorts[4], kPorts[5], true, profile),
         make_static_query_proxy_self_check(kPorts[6], kPorts[7], false, profile)};
-    for (size_t side = 2u; side < 4u; side++) {
-        values[side].side = "converter-generated-rut";
-        values[side].temp_path = "/tmp/360-rut-" + values[side].order;
-        values[side].config_path = values[side].temp_path + "/generated.rut";
-        values[side].log_path = values[side].temp_path + "/rut.log";
-        values[side].access_path = values[side].temp_path + "/rut-access.log";
-        values[side].process_identity = "process-360-rut-" + values[side].order;
+    for (::safecpp::range_int<2, 5> side; side < 4u; ++side) {
+        values[side.index()].side = "converter-generated-rut";
+        values[side.index()].temp_path = "/tmp/360-rut-" + values[side.index()].order;
+        values[side.index()].config_path = values[side.index()].temp_path + "/generated.rut";
+        values[side.index()].log_path = values[side.index()].temp_path + "/rut.log";
+        values[side.index()].access_path = values[side.index()].temp_path + "/rut-access.log";
+        values[side.index()].process_identity = "process-360-rut-" + values[side.index()].order;
     }
 
     const auto lower = [&](u16 frontend, u16 backend, bool listen_first, std::string& output) {
@@ -39794,12 +40044,13 @@ static bool run_empty_query_proxy_differential_self_checks(std::string& error) {
     if (!rejects_four_way(mutated, sources, "cross-side-port-sharing")) return false;
 
     std::string access;
-    for (size_t i = 0u; i < profile.vector_count; i++) {
+    for (::safecpp::range_int<0> i; i < profile.vector_count; ++i) {
         const bool forwarded = i < profile.forward_count;
-        const size_t field5 = static_query_proxy_request(profile.client_targets[i], profile).size();
-        access += "2026-08-26T21:13:05.248Z GET " + std::string(profile.client_targets[i]) +
+        const size_t field5 =
+            static_query_proxy_request(profile.client_targets[i.index()], profile).size();
+        access += "2026-08-26T21:13:05.248Z GET " + std::string(profile.client_targets[i.index()]) +
                   (forwarded ? " 200 361us " : " 301 361us ") + std::to_string(field5) + " " +
-                  std::to_string(values[2].wires[i].size()) + " 127.0.0.1" +
+                  std::to_string(values[2].wires[i.index()].size()) + " 127.0.0.1" +
                   (forwarded ? " nginx_upstream 243us s=0\n" : " s=0\n");
     }
     if (!parse_static_query_proxy_rut_access(access, values[2], error, profile)) return false;
@@ -39871,13 +40122,13 @@ static bool run_root_empty_query_proxy_differential_self_checks(std::string& err
         make_static_query_proxy_self_check(kPorts[2], kPorts[3], false, profile),
         make_static_query_proxy_self_check(kPorts[4], kPorts[5], true, profile),
         make_static_query_proxy_self_check(kPorts[6], kPorts[7], false, profile)};
-    for (size_t side = 2u; side < 4u; side++) {
-        values[side].side = "converter-generated-rut";
-        values[side].temp_path = "/tmp/372-rut-" + values[side].order;
-        values[side].config_path = values[side].temp_path + "/generated.rut";
-        values[side].log_path = values[side].temp_path + "/rut.log";
-        values[side].access_path = values[side].temp_path + "/rut-access.log";
-        values[side].process_identity = "process-372-rut-" + values[side].order;
+    for (::safecpp::range_int<2, 5> side; side < 4u; ++side) {
+        values[side.index()].side = "converter-generated-rut";
+        values[side.index()].temp_path = "/tmp/372-rut-" + values[side.index()].order;
+        values[side.index()].config_path = values[side.index()].temp_path + "/generated.rut";
+        values[side.index()].log_path = values[side.index()].temp_path + "/rut.log";
+        values[side.index()].access_path = values[side.index()].temp_path + "/rut-access.log";
+        values[side.index()].process_identity = "process-372-rut-" + values[side.index()].order;
     }
     const auto lower = [&](u16 frontend, u16 backend, bool listen_first, std::string& output) {
         std::string input =
@@ -40052,12 +40303,12 @@ static bool run_root_empty_query_proxy_differential_self_checks(std::string& err
     if (!rejects_four_way(mutated, collision_sources, "cross-side-port-collision")) return false;
 
     std::string access;
-    for (size_t i = 0u; i < profile.vector_count; i++) {
+    for (::safecpp::range_int<0> i; i < profile.vector_count; ++i) {
         const bool forwarded = i < profile.forward_count;
-        access += "2026-08-26T21:13:05.248Z GET " + std::string(profile.client_targets[i]) +
+        access += "2026-08-26T21:13:05.248Z GET " + std::string(profile.client_targets[i.index()]) +
                   (forwarded ? " 200 361us " : " 301 361us ") +
-                  std::to_string(profile.client_request_sizes[i]) + " " +
-                  std::to_string(values[2].wires[i].size()) + " 127.0.0.1" +
+                  std::to_string(profile.client_request_sizes[i.index()]) + " " +
+                  std::to_string(values[2].wires[i.index()].size()) + " 127.0.0.1" +
                   (forwarded ? " nginx_upstream 243us s=0\n" : " s=0\n");
     }
     if (!parse_static_query_proxy_rut_access(access, values[2], error, profile)) return false;
@@ -40095,20 +40346,22 @@ static bool run_converter_static_query_proxy_uri_differential(
     }
     HeldLoopbackPorts reservations;
     u16 generated_ports[4]{};
-    for (size_t i = 0u; i < 4u; i++) {
-        const bool reserved = profile.require_four_digit_generated_endpoints
-                                  ? reservations.reserve_four_digit(i, generated_ports[i])
-                                  : reservations.reserve(i, generated_ports[i]);
-        if (!reserved || (profile.require_four_digit_generated_endpoints &&
-                          (generated_ports[i] < 1024u || generated_ports[i] > 9999u))) {
+    for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
+        const bool reserved =
+            profile.require_four_digit_generated_endpoints
+                ? reservations.reserve_four_digit(i.to_u64(), generated_ports[i.index()])
+                : reservations.reserve(i.to_u64(), generated_ports[i.index()]);
+        if (!reserved ||
+            (profile.require_four_digit_generated_endpoints &&
+             (generated_ports[i.index()] < 1024u || generated_ports[i.index()] > 9999u))) {
             error = std::string(profile.issue) +
                     " could not simultaneously bind-reserve four generated-side ports";
             return false;
         }
     }
-    for (size_t i = 0u; i < 4u; i++) {
-        for (size_t j = fixture_position(i); j < 4u; j++) {
-            if (generated_ports[i] == generated_ports[j]) {
+    for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 4u; ++j) {
+            if (generated_ports[i.index()] == generated_ports[j.index()]) {
                 error =
                     std::string(profile.issue) + " generated sides bind-reserved duplicate ports";
                 return false;
@@ -40131,19 +40384,19 @@ static bool run_converter_static_query_proxy_uri_differential(
                 " could not create independent generated-order resource trees";
         return false;
     }
-    for (size_t side = 0u; side < 2u; side++) {
-        const size_t port = paired_port_index(side);
-        const std::string identity = std::string(rut_path) + " " + temps[side].source +
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const size_t port = paired_port_index(side.to_u64());
+        const std::string identity = std::string(rut_path) + " " + temps[side.index()].source +
                                      " listen:" + std::to_string(generated_ports[port]);
         if (!capture_generated_static_query_proxy_side(
                 generated_ports[port],
                 generated_ports[fixture_position(port)],
-                temps[side],
+                temps[side.index()],
                 identity,
-                side == 0u,
+                side.to_u64() == 0u,
                 rut_path,
-                observations[fixture_position(side, 2u)],
-                generated_sources[side],
+                observations[fixture_position(side.to_u64(), 2u)],
+                generated_sources[side.index()],
                 error,
                 &reservations.fds[port],
                 &reservations.fds[rut::test::checked_test_sum<size_t>(port, 1u)],
@@ -40160,15 +40413,15 @@ static void dump_static_query_proxy_oracle_observation(
               << " static-query order=" << observation.order
               << " upstream=" << observation.forward_accepts << "/" << observation.forward_requests
               << "/" << observation.forward_sends << "\n";
-    for (size_t i = 0u; i < observation.wires.size(); i++) {
+    for (::safecpp::range_int<0> i; i < observation.wires.size(); ++i) {
         const std::string label = std::string(profile.issue) + " nginx-only downstream " +
-                                  std::to_string(fixture_position(i));
-        dump_wire(label.c_str(), observation.wires[i]);
+                                  std::to_string(fixture_position(i.to_u64()));
+        dump_wire(label.c_str(), observation.wires[i.index()]);
     }
-    for (size_t i = 0u; i < observation.forward_history.size(); i++) {
+    for (::safecpp::range_int<0> i; i < observation.forward_history.size(); ++i) {
         const std::string label = std::string(profile.issue) + " nginx-only upstream " +
-                                  std::to_string(fixture_position(i));
-        dump_wire(label.c_str(), observation.forward_history[i]);
+                                  std::to_string(fixture_position(i.to_u64()));
+        dump_wire(label.c_str(), observation.forward_history[i.index()]);
     }
     if (!observation.original_config.empty())
         std::cerr << profile.issue << " original loaded nginx config:\n"
@@ -40464,13 +40717,15 @@ static bool validate_wildcard_listen_pair(const WildcardListenOracleObservation 
                                       &observations[1].log_path,
                                       &observations[1].access_path,
                                       &observations[1].process_identity};
-    for (size_t i = 0u; i < sizeof(resources) / sizeof(resources[0]); i++) {
-        if (resources[i]->empty()) {
+    for (::safecpp::range_int<0> i; i < sizeof(resources) / sizeof(resources[0]); ++i) {
+        if (resources[i.index()]->empty()) {
             error = std::string(issue) + " declaration orders omitted a resource identity";
             return false;
         }
-        for (size_t j = fixture_position(i); j < sizeof(resources) / sizeof(resources[0]); j++) {
-            if (*resources[i] == *resources[j]) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64()));
+             j < sizeof(resources) / sizeof(resources[0]);
+             ++j) {
+            if (*resources[i.index()] == *resources[j.index()]) {
                 error = std::string(issue) + " declaration orders shared a resource identity";
                 return false;
             }
@@ -40480,9 +40735,9 @@ static bool validate_wildcard_listen_pair(const WildcardListenOracleObservation 
                          observations[0].backend_port,
                          observations[1].frontend_port,
                          observations[1].backend_port};
-    for (size_t i = 0u; i < 4u; i++) {
-        for (size_t j = fixture_position(i); j < 4u; j++) {
-            if (ports[i] == ports[j]) {
+    for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 4u; ++j) {
+            if (ports[i.index()] == ports[j.index()]) {
                 error = std::string(issue) + " declaration orders shared a frontend/backend port";
                 return false;
             }
@@ -40595,26 +40850,31 @@ static bool run_wildcard_listen_oracle_self_checks(std::string& error) {
         return wire;
     };
     WildcardListenOracleObservation valid[2];
-    for (size_t i = 0u; i < 2u; i++) {
-        valid[i].side = "pinned-nginx";
-        valid[i].order = i == 0u ? "listen-first" : "location-first";
-        valid[i].temp_path = "/tmp/342-" + std::to_string(i);
-        valid[i].config_path = valid[i].temp_path + "/nginx.conf";
-        valid[i].log_path = valid[i].temp_path + "/nginx.log";
-        valid[i].access_path = valid[i].temp_path + "/access.log";
-        valid[i].process_identity = "nginx-342-" + std::to_string(i);
-        valid[i].access_scope = "rut-nginx-342-wildcard-listen-" + valid[i].order + "-123";
-        valid[i].frontend_port = kPorts[rut::test::checked_test_product<size_t>(i, 2u)];
-        valid[i].backend_port = kPorts[rut::test::checked_test_sum<size_t>(
-            rut::test::checked_test_product<size_t>(i, 2u), 1u)];
-        valid[i].wire = observed_wire();
-        const std::string upstream = wildcard_listen_expected_upstream(valid[i].backend_port);
-        valid[i].forward_history.emplace_back(upstream.begin(), upstream.end());
-        valid[i].forward_accepts = 1u;
-        valid[i].forward_requests = 1u;
-        valid[i].forward_sends = 1u;
-        valid[i].access_record = wildcard_listen_expected_access(
-            valid[i].access_scope, valid[i].backend_port, valid[i].wire.size());
+    for (::safecpp::range_int<0, 3> i; i < 2u; ++i) {
+        valid[i.index()].side = "pinned-nginx";
+        valid[i.index()].order = i.to_u64() == 0u ? "listen-first" : "location-first";
+        valid[i.index()].temp_path = "/tmp/342-" + std::to_string(i.to_u64());
+        valid[i.index()].config_path = valid[i.index()].temp_path + "/nginx.conf";
+        valid[i.index()].log_path = valid[i.index()].temp_path + "/nginx.log";
+        valid[i.index()].access_path = valid[i.index()].temp_path + "/access.log";
+        valid[i.index()].process_identity = "nginx-342-" + std::to_string(i.to_u64());
+        valid[i.index()].access_scope =
+            "rut-nginx-342-wildcard-listen-" + valid[i.index()].order + "-123";
+        valid[i.index()].frontend_port =
+            kPorts[rut::test::checked_test_product<size_t>(i.to_u64(), 2u)];
+        valid[i.index()].backend_port = kPorts[rut::test::checked_test_sum<size_t>(
+            rut::test::checked_test_product<size_t>(i.to_u64(), 2u), 1u)];
+        valid[i.index()].wire = observed_wire();
+        const std::string upstream =
+            wildcard_listen_expected_upstream(valid[i.index()].backend_port);
+        valid[i.index()].forward_history.emplace_back(upstream.begin(), upstream.end());
+        valid[i.index()].forward_accepts = 1u;
+        valid[i.index()].forward_requests = 1u;
+        valid[i.index()].forward_sends = 1u;
+        valid[i.index()].access_record =
+            wildcard_listen_expected_access(valid[i.index()].access_scope,
+                                            valid[i.index()].backend_port,
+                                            valid[i.index()].wire.size());
     }
     if (!validate_wildcard_listen_pair(valid, error)) return false;
     const auto rejected_observation = [&](const char* label,
@@ -40962,13 +41222,14 @@ static bool count_exact_loopback_access_records(const std::string& path,
         break;
     }
     if (close(fd) != 0 || scope.empty()) return false;
-    for (size_t start = 0u;;) {
-        const size_t end = contents.find('\n', start);
+    for (rut::range_int<0, rut::kI64ExclusiveEnd> start;;) {
+        const size_t end = contents.find('\n', start.index());
         if (end == std::string::npos) break;
-        const std::string line =
-            contents.substr(start, rut::test::checked_test_difference<size_t>(end, start));
+        const std::string line = contents.substr(
+            start.index(), rut::test::checked_test_difference<size_t>(end, start.index()));
         if (line.find(scope) != std::string::npos) rut::test::add_test_count(count);
-        start = rut::test::checked_test_sum<size_t>(end, 1u);
+        if (!start.try_set(rut::test::checked_test_sum<size_t>(end, 1u)))
+            RUT_TRAP("fixture position exceeds range");
     }
     return true;
 }
@@ -41076,13 +41337,15 @@ static bool validate_exact_loopback_listen_pair(
                                       &observations[1].access_path,
                                       &observations[1].process_identity,
                                       &observations[1].access_scope};
-    for (size_t i = 0u; i < sizeof(resources) / sizeof(resources[0]); i++) {
-        if (resources[i]->empty()) {
+    for (::safecpp::range_int<0> i; i < sizeof(resources) / sizeof(resources[0]); ++i) {
+        if (resources[i.index()]->empty()) {
             error = "#344 pair omitted a resource identity";
             return false;
         }
-        for (size_t j = fixture_position(i); j < sizeof(resources) / sizeof(resources[0]); j++) {
-            if (*resources[i] == *resources[j]) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64()));
+             j < sizeof(resources) / sizeof(resources[0]);
+             ++j) {
+            if (*resources[i.index()] == *resources[j.index()]) {
                 error = "#344 declaration orders shared a resource identity";
                 return false;
             }
@@ -41092,9 +41355,9 @@ static bool validate_exact_loopback_listen_pair(
                          observations[0].backend_port,
                          observations[1].frontend_port,
                          observations[1].backend_port};
-    for (size_t i = 0u; i < 4u; i++) {
-        for (size_t j = fixture_position(i); j < 4u; j++) {
-            if (ports[i] == ports[j]) {
+    for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 4u; ++j) {
+            if (ports[i.index()] == ports[j.index()]) {
                 error = "#344 pair shared one of its four unique port numbers";
                 return false;
             }
@@ -41223,22 +41486,22 @@ static bool run_exact_loopback_listen_oracle_self_checks(std::string& error) {
         return wire;
     };
     WildcardListenOracleObservation valid[2];
-    for (size_t i = 0u; i < 2u; i++) {
-        auto& value = valid[i];
+    for (::safecpp::range_int<0, 3> i; i < 2u; ++i) {
+        auto& value = valid[i.index()];
         value.side = "pinned-nginx";
-        value.order = i == 0u ? "listen-first" : "location-first";
-        value.temp_path = "/tmp/344-" + std::to_string(i);
+        value.order = i.to_u64() == 0u ? "listen-first" : "location-first";
+        value.temp_path = "/tmp/344-" + std::to_string(i.to_u64());
         value.config_path = value.temp_path + "/nginx.conf";
         value.log_path = value.temp_path + "/nginx.log";
         value.access_path = value.temp_path + "/access.log";
-        value.process_identity = "nginx-344-" + std::to_string(i);
+        value.process_identity = "nginx-344-" + std::to_string(i.to_u64());
         value.access_scope = "rut-nginx-344-exact-loopback-listen-" + value.order + "-123";
         value.client_host = kExactLoopbackListenOracleProfile.client_host;
         value.listen_address = "127.0.0.1";
         value.negative_address = "127.0.0.2";
-        value.frontend_port = kPorts[rut::test::checked_test_product<size_t>(i, 2u)];
+        value.frontend_port = kPorts[rut::test::checked_test_product<size_t>(i.to_u64(), 2u)];
         value.backend_port = kPorts[rut::test::checked_test_sum<size_t>(
-            rut::test::checked_test_product<size_t>(i, 2u), 1u)];
+            rut::test::checked_test_product<size_t>(i.to_u64(), 2u), 1u)];
         value.negative_port = value.frontend_port;
         value.wire = observed_wire();
         const std::string upstream = wildcard_listen_expected_upstream(value.backend_port);
@@ -41636,16 +41899,16 @@ static bool run_pinned_wildcard_listen_oracle(
         }
     } reservations;
     u16 ports[4]{};
-    for (size_t i = 0u; i < 4u; i++) {
-        if (!reservations.reserve(i, ports[i])) {
+    for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
+        if (!reservations.reserve(i.to_u64(), ports[i.index()])) {
             error =
                 std::string(profile.issue) + " could not simultaneously bind-reserve four ports";
             return false;
         }
     }
-    for (size_t i = 0u; i < 4u; i++) {
-        for (size_t j = fixture_position(i); j < 4u; j++) {
-            if (ports[i] == ports[j]) {
+    for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 4u; ++j) {
+            if (ports[i.index()] == ports[j.index()]) {
                 error = std::string(profile.issue) + " bind-reserved duplicate ports";
                 return false;
             }
@@ -41759,9 +42022,9 @@ static bool run_pinned_exact_loopback_listen_oracle(
         error = "#344 could not hold both .1/.2 frontend pairs and both .1 backends";
         return false;
     }
-    for (size_t i = 0u; i < 4u; i++) {
-        for (size_t j = fixture_position(i); j < 4u; j++) {
-            if (ports[i] == ports[j]) {
+    for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 4u; ++j) {
+            if (ports[i.index()] == ports[j.index()]) {
                 error = "#344 six held sockets did not yield four unique port numbers";
                 return false;
             }
@@ -42204,13 +42467,16 @@ static bool validate_exact_loopback_return204_pair(
                                       &observations[1].access_path,
                                       &observations[1].process_identity,
                                       &observations[1].access_scope};
-    for (size_t i = 0u; i < std::size(resources); i++) {
-        if (resources[i]->empty()) {
+    for (::safecpp::range_int<0, __int128_t{std::size(resources)} + 1> i; i < std::size(resources);
+         ++i) {
+        if (resources[i.index()]->empty()) {
             error = "#348 pair omitted a resource identity";
             return false;
         }
-        for (size_t j = fixture_position(i); j < std::size(resources); j++) {
-            if (*resources[i] == *resources[j]) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64()));
+             j < std::size(resources);
+             ++j) {
+            if (*resources[i.index()] == *resources[j.index()]) {
                 error = "#348 declaration orders shared a resource identity";
                 return false;
             }
@@ -42220,9 +42486,10 @@ static bool validate_exact_loopback_return204_pair(
                          observations[0].backend_port,
                          observations[1].frontend_port,
                          observations[1].backend_port};
-    for (size_t i = 0u; i < std::size(ports); i++) {
-        for (size_t j = fixture_position(i); j < std::size(ports); j++) {
-            if (ports[i] == ports[j]) {
+    for (::safecpp::range_int<0, __int128_t{std::size(ports)} + 1> i; i < std::size(ports); ++i) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < std::size(ports);
+             ++j) {
+            if (ports[i.index()] == ports[j.index()]) {
                 error = "#348 pair shared one of its four unique port numbers";
                 return false;
             }
@@ -42392,23 +42659,23 @@ static bool run_exact_loopback_return204_oracle_self_checks(std::string& error) 
         return wire;
     };
     ExactLoopbackReturn204Observation valid[2];
-    for (size_t i = 0u; i < 2u; i++) {
-        auto& value = valid[i];
+    for (::safecpp::range_int<0, 3> i; i < 2u; ++i) {
+        auto& value = valid[i.index()];
         value.side = "pinned-nginx";
-        value.order = i == 0u ? "exact-before-root" : "root-before-exact";
-        value.temp_path = "/tmp/348-" + std::to_string(i);
+        value.order = i.to_u64() == 0u ? "exact-before-root" : "root-before-exact";
+        value.temp_path = "/tmp/348-" + std::to_string(i.to_u64());
         value.config_path = value.temp_path + "/nginx.conf";
         value.log_path = value.temp_path + "/nginx.log";
         value.access_path = value.temp_path + "/access.log";
-        value.process_identity = "nginx-348-" + std::to_string(i);
+        value.process_identity = "nginx-348-" + std::to_string(i.to_u64());
         value.access_scope = "rut-nginx-348-" + value.order + "-123";
-        value.frontend_port = kPorts[rut::test::checked_test_product<size_t>(i, 2u)];
+        value.frontend_port = kPorts[rut::test::checked_test_product<size_t>(i.to_u64(), 2u)];
         value.backend_port = kPorts[rut::test::checked_test_sum<size_t>(
-            rut::test::checked_test_product<size_t>(i, 2u), 1u)];
+            rut::test::checked_test_product<size_t>(i.to_u64(), 2u), 1u)];
         value.negative_port = value.frontend_port;
         value.config = make_exact_loopback_return204_config(value.frontend_port,
                                                             value.backend_port,
-                                                            i == 0u,
+                                                            i.to_u64() == 0u,
                                                             value.access_scope,
                                                             value.access_path);
         value.local_wire = observed_wire(kExactLocalReturn204ResponseNormalized, 105u);
@@ -42821,9 +43088,10 @@ static bool run_pinned_exact_loopback_action_oracle(
                 " could not hold both .1/.2 frontend pairs and both .1 backends";
         return false;
     }
-    for (size_t i = 0u; i < std::size(ports); i++) {
-        for (size_t j = fixture_position(i); j < std::size(ports); j++) {
-            if (ports[i] == ports[j]) {
+    for (::safecpp::range_int<0, __int128_t{std::size(ports)} + 1> i; i < std::size(ports); ++i) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < std::size(ports);
+             ++j) {
+            if (ports[i.index()] == ports[j.index()]) {
                 error = std::string(profile.issue) +
                         " six held sockets did not yield four unique ports";
                 return false;
@@ -43009,13 +43277,16 @@ static bool validate_exact_loopback_bodyful_pair(
                                       &observations[1].access_path,
                                       &observations[1].process_identity,
                                       &observations[1].access_scope};
-    for (size_t i = 0u; i < std::size(resources); i++) {
-        if (resources[i]->empty()) {
+    for (::safecpp::range_int<0, __int128_t{std::size(resources)} + 1> i; i < std::size(resources);
+         ++i) {
+        if (resources[i.index()]->empty()) {
             error = "#349 pair omitted a resource identity";
             return false;
         }
-        for (size_t j = fixture_position(i); j < std::size(resources); j++) {
-            if (*resources[i] == *resources[j]) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64()));
+             j < std::size(resources);
+             ++j) {
+            if (*resources[i.index()] == *resources[j.index()]) {
                 error = "#349 declaration orders shared a resource identity";
                 return false;
             }
@@ -43025,9 +43296,10 @@ static bool validate_exact_loopback_bodyful_pair(
                          observations[0].backend_port,
                          observations[1].frontend_port,
                          observations[1].backend_port};
-    for (size_t i = 0u; i < std::size(ports); i++) {
-        for (size_t j = fixture_position(i); j < std::size(ports); j++) {
-            if (ports[i] == ports[j]) {
+    for (::safecpp::range_int<0, __int128_t{std::size(ports)} + 1> i; i < std::size(ports); ++i) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < std::size(ports);
+             ++j) {
+            if (ports[i.index()] == ports[j.index()]) {
                 error = "#349 pair shared one of its four unique ports";
                 return false;
             }
@@ -43233,23 +43505,23 @@ static bool run_exact_loopback_bodyful_oracle_self_checks(std::string& error) {
         return wire;
     };
     ExactLoopbackBodyfulReturnObservation valid[2];
-    for (size_t i = 0u; i < 2u; i++) {
-        auto& value = valid[i];
+    for (::safecpp::range_int<0, 3> i; i < 2u; ++i) {
+        auto& value = valid[i.index()];
         value.side = "pinned-nginx";
-        value.order = i == 0u ? "exact-before-root" : "root-before-exact";
-        value.temp_path = "/tmp/349-" + std::to_string(i);
+        value.order = i.to_u64() == 0u ? "exact-before-root" : "root-before-exact";
+        value.temp_path = "/tmp/349-" + std::to_string(i.to_u64());
         value.config_path = value.temp_path + "/nginx.conf";
         value.log_path = value.temp_path + "/nginx.log";
         value.access_path = value.temp_path + "/access.log";
-        value.process_identity = "nginx-349-" + std::to_string(i);
+        value.process_identity = "nginx-349-" + std::to_string(i.to_u64());
         value.access_scope = "rut-nginx-349-" + value.order + "-123";
-        value.frontend_port = kPorts[rut::test::checked_test_product<size_t>(i, 2u)];
+        value.frontend_port = kPorts[rut::test::checked_test_product<size_t>(i.to_u64(), 2u)];
         value.backend_port = kPorts[rut::test::checked_test_sum<size_t>(
-            rut::test::checked_test_product<size_t>(i, 2u), 1u)];
+            rut::test::checked_test_product<size_t>(i.to_u64(), 2u), 1u)];
         value.negative_port = value.frontend_port;
         value.config = make_exact_loopback_pinned_config(value.frontend_port,
                                                          value.backend_port,
-                                                         i == 0u,
+                                                         i.to_u64() == 0u,
                                                          value.access_scope,
                                                          value.access_path,
                                                          kBodyfulReturnPinnedActionProfile);
@@ -43678,12 +43950,12 @@ static bool validate_exact_loopback_fixed_redirect_observation(
         }
     }
     std::string detail;
-    for (size_t i = 0u; i < observation.wires.size(); i++) {
+    for (::safecpp::range_int<0> i; i < observation.wires.size(); ++i) {
         const char* expected = i < 3u ? profile->normalized_response : kSuccessResponseNormalized;
         const size_t expected_size = i < 3u ? profile->response_size : 118u;
-        if (observation.wires[i].size() != expected_size ||
-            !validate_exact_normalized_response(observation.wires[i], expected, detail)) {
-            error = "#350 vector " + std::to_string(fixture_position(i)) +
+        if (observation.wires[i.index()].size() != expected_size ||
+            !validate_exact_normalized_response(observation.wires[i.index()], expected, detail)) {
+            error = "#350 vector " + std::to_string(fixture_position(i.to_u64())) +
                     " lost its exact Date-normalized status/reason/header/body/close/EOF wire: " +
                     detail;
             return false;
@@ -43745,13 +44017,16 @@ static bool validate_exact_loopback_fixed_redirect_pair(
                                       &observations[1].access_path,
                                       &observations[1].process_identity,
                                       &observations[1].access_scope};
-    for (size_t i = 0u; i < std::size(resources); i++) {
-        if (resources[i]->empty()) {
+    for (::safecpp::range_int<0, __int128_t{std::size(resources)} + 1> i; i < std::size(resources);
+         ++i) {
+        if (resources[i.index()]->empty()) {
             error = "#350 pair omitted a resource identity";
             return false;
         }
-        for (size_t j = fixture_position(i); j < std::size(resources); j++) {
-            if (*resources[i] == *resources[j]) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64()));
+             j < std::size(resources);
+             ++j) {
+            if (*resources[i.index()] == *resources[j.index()]) {
                 error = "#350 declaration-order sides shared a resource identity";
                 return false;
             }
@@ -43761,20 +44036,21 @@ static bool validate_exact_loopback_fixed_redirect_pair(
                          observations[0].backend_port,
                          observations[1].frontend_port,
                          observations[1].backend_port};
-    for (size_t i = 0u; i < std::size(ports); i++) {
-        for (size_t j = fixture_position(i); j < std::size(ports); j++) {
-            if (ports[i] == ports[j]) {
+    for (::safecpp::range_int<0, __int128_t{std::size(ports)} + 1> i; i < std::size(ports); ++i) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < std::size(ports);
+             ++j) {
+            if (ports[i.index()] == ports[j.index()]) {
                 error = "#350 sides shared one of the four reserved port numbers";
                 return false;
             }
         }
     }
-    for (size_t vector = 0u; vector < 5u; vector++) {
-        std::vector<char> left = observations[0].wires[vector];
-        std::vector<char> right = observations[1].wires[vector];
+    for (::safecpp::range_int<0, 6> vector; vector < 5u; ++vector) {
+        std::vector<char> left = observations[0].wires[vector.index()];
+        std::vector<char> right = observations[1].wires[vector.index()];
         if (!normalize_date(left) || !normalize_date(right) || left != right) {
             error = "#350 declaration order changed normalized vector " +
-                    std::to_string(fixture_position(vector));
+                    std::to_string(fixture_position(vector.to_u64()));
             return false;
         }
     }
@@ -44071,7 +44347,8 @@ static bool run_exact_loopback_fixed_redirect_oracle_self_checks(std::string& er
         return false;
     }
     std::string missing_access;
-    for (size_t i = 0u; i < 4u; i++) missing_access += valid[0].access_records[i] + "\n";
+    for (::safecpp::range_int<0, 5> i; i < 4u; ++i)
+        missing_access += valid[0].access_records[i.index()] + "\n";
     if (parse_exact_loopback_fixed_redirect_access(missing_access,
                                                    valid[0].access_scope,
                                                    valid[0].backend_port,
@@ -44368,9 +44645,9 @@ static bool capture_pinned_exact_loopback_fixed_redirect_side(
         return false;
     }
     observation.negative_probe_before_quiet = true;
-    for (size_t i = 0u; i < 3u; i++) {
-        if (!send_vector(i) || !observe_count(0u, std::chrono::milliseconds(150)) ||
-            !wait_access_count(fixture_position(i))) {
+    for (::safecpp::range_int<0, 4> i; i < 3u; ++i) {
+        if (!send_vector(i.to_u64()) || !observe_count(0u, std::chrono::milliseconds(150)) ||
+            !wait_access_count(fixture_position(i.to_u64()))) {
             if (error.empty())
                 error = "#350 redirect vector caused upstream or access inventory mismatch";
             return false;
@@ -44381,11 +44658,11 @@ static bool capture_pinned_exact_loopback_fixed_redirect_side(
         return false;
     }
     observation.redirect_upstream_quiet = true;
-    for (size_t i = 3u; i < 5u; i++) {
-        const auto expected_episodes = rut::test::checked_test_difference<size_t>(i, 2u);
-        if (!send_vector(i) || !wait_episode_count(expected_episodes) ||
+    for (::safecpp::range_int<3, 6> i; i < 5u; ++i) {
+        const auto expected_episodes = rut::test::checked_test_difference<size_t>(i.to_u64(), 2u);
+        if (!send_vector(i.to_u64()) || !wait_episode_count(expected_episodes) ||
             !observe_count(expected_episodes, std::chrono::milliseconds(250)) ||
-            !wait_access_count(fixture_position(i))) {
+            !wait_access_count(fixture_position(i.to_u64()))) {
             if (error.empty())
                 error = "#350 fallback vector did not produce exactly one new forward episode";
             return false;
@@ -44458,9 +44735,10 @@ static bool run_pinned_exact_loopback_fixed_redirect_oracle(
         error = "#350 could not hold both .1/.2 frontend pairs and both .1 backends";
         return false;
     }
-    for (size_t i = 0u; i < std::size(ports); i++) {
-        for (size_t j = fixture_position(i); j < std::size(ports); j++) {
-            if (ports[i] == ports[j]) {
+    for (::safecpp::range_int<0, __int128_t{std::size(ports)} + 1> i; i < std::size(ports); ++i) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < std::size(ports);
+             ++j) {
+            if (ports[i.index()] == ports[j.index()]) {
                 error = "#350 six held sockets did not yield four unique ports";
                 return false;
             }
@@ -44519,13 +44797,13 @@ static void dump_exact_loopback_fixed_redirect_observation(
               << " upstream=" << observation.forward_accepts << "/" << observation.forward_requests
               << "/" << observation.forward_sends << " access=" << observation.access_records.size()
               << "\n";
-    for (size_t i = 0u; i < observation.wires.size(); i++) {
-        const std::string label = "#350 response " + std::to_string(fixture_position(i));
-        dump_wire(label.c_str(), observation.wires[i]);
+    for (::safecpp::range_int<0> i; i < observation.wires.size(); ++i) {
+        const std::string label = "#350 response " + std::to_string(fixture_position(i.to_u64()));
+        dump_wire(label.c_str(), observation.wires[i.index()]);
     }
-    for (size_t i = 0u; i < observation.forward_history.size(); i++) {
-        const std::string label = "#350 upstream " + std::to_string(fixture_position(i));
-        dump_wire(label.c_str(), observation.forward_history[i]);
+    for (::safecpp::range_int<0> i; i < observation.forward_history.size(); ++i) {
+        const std::string label = "#350 upstream " + std::to_string(fixture_position(i.to_u64()));
+        dump_wire(label.c_str(), observation.forward_history[i.index()]);
     }
     if (!observation.config_path.empty()) dump_log(observation.config_path, "#350 nginx config");
     if (!observation.log_path.empty()) dump_log(observation.log_path, "#350 nginx error log");
@@ -44722,20 +45000,22 @@ static bool parse_exact_loopback_fixed_redirect_rut_access(
         sizeof(kExactAbsoluteRedirectQueryCloseRequest) - 1u,
         sizeof(kExactAbsoluteRedirectSlashNeighborCloseRequest) - 1u,
         sizeof(kExactAbsoluteRedirectRootNeighborCloseRequest) - 1u};
-    for (size_t i = 0u; i < records.size(); i++) {
+    for (::safecpp::range_int<0> i; i < records.size(); ++i) {
         std::vector<std::string> fields;
         const bool forwarded = i >= 3u;
-        const u32 request_size = kRequestSizes[i];
-        const u32 response_size = static_cast<u32>(observation.wires[i].size());
-        if (!split_space_fields(records[i], fields) || fields.size() != (forwarded ? 11u : 9u) ||
-            !exact_log_timestamp(fields[0]) || fields[1] != "GET" || fields[2] != kTargets[i] ||
+        const auto request_size = kRequestSizes[i.index()];
+        const unsigned response_size =
+            ::rut::test::checked_test_integer<unsigned>(observation.wires[i.index()].size());
+        if (!split_space_fields(records[i.index()], fields) ||
+            fields.size() != (forwarded ? 11u : 9u) || !exact_log_timestamp(fields[0]) ||
+            fields[1] != "GET" || fields[2] != kTargets[i.index()] ||
             !decimal_field_equals(fields[3], forwarded ? 200u : observation.redirect_status) ||
             !exact_log_duration(fields[4]) || !decimal_field_equals(fields[5], request_size) ||
             !decimal_field_equals(fields[6], response_size) || fields[7] != "127.0.0.1" ||
             (forwarded && (fields[8] != "nginx_upstream" || !exact_log_duration(fields[9]) ||
                            fields[10] != "s=0")) ||
             (!forwarded && fields[8] != "s=0")) {
-            error = "#350 generated access record " + std::to_string(fixture_position(i)) +
+            error = "#350 generated access record " + std::to_string(fixture_position(i.to_u64())) +
                     " lost its exact target/status/downstream-field5/response/client/upstream/"
                     "outcome inventory";
             return false;
@@ -44791,12 +45071,12 @@ static bool validate_exact_loopback_fixed_redirect_generated_observation(
         }
     }
     std::string detail;
-    for (size_t i = 0u; i < observation.wires.size(); i++) {
+    for (::safecpp::range_int<0> i; i < observation.wires.size(); ++i) {
         const char* expected = i < 3u ? profile->normalized_response : kSuccessResponseNormalized;
         const size_t expected_size = i < 3u ? profile->response_size : 118u;
-        if (observation.wires[i].size() != expected_size ||
-            !validate_exact_normalized_response(observation.wires[i], expected, detail)) {
-            error = "#350 generated vector " + std::to_string(fixture_position(i)) +
+        if (observation.wires[i.index()].size() != expected_size ||
+            !validate_exact_normalized_response(observation.wires[i.index()], expected, detail)) {
+            error = "#350 generated vector " + std::to_string(fixture_position(i.to_u64())) +
                     " lost its exact normalized wire/EOF: " + detail;
             return false;
         }
@@ -44835,17 +45115,18 @@ static bool validate_exact_loopback_fixed_redirect_four_way(
         "pinned-nginx", "pinned-nginx", "converter-generated-rut", "converter-generated-rut"};
     static constexpr const char* kOrders[] = {
         "exact-before-root", "root-before-exact", "exact-before-root", "root-before-exact"};
-    for (size_t i = 0u; i < 4u; i++) {
-        if (observations[i].side != kSides[i] || observations[i].order != kOrders[i]) {
+    for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
+        if (observations[i.index()].side != kSides[i.index()] ||
+            observations[i.index()].order != kOrders[i.index()]) {
             error = "#350 four-way side/order inventory changed at side " +
-                    std::to_string(fixture_position(i));
+                    std::to_string(fixture_position(i.to_u64()));
             return false;
         }
-        if (i < 2u) {
-            if (!validate_exact_loopback_fixed_redirect_observation(observations[i], error))
+        if (i.to_u64() < 2u) {
+            if (!validate_exact_loopback_fixed_redirect_observation(observations[i.index()], error))
                 return false;
-        } else if (!validate_exact_loopback_fixed_redirect_generated_observation(observations[i],
-                                                                                 error)) {
+        } else if (!validate_exact_loopback_fixed_redirect_generated_observation(
+                       observations[i.index()], error)) {
             return false;
         }
     }
@@ -44860,46 +45141,52 @@ static bool validate_exact_loopback_fixed_redirect_four_way(
                                             &observation.access_scope})
             append_fixture_resource(resources, resource_count, resource);
     }
-    for (size_t i = 0u; i < resource_count; i++) {
-        if (resources[i]->empty()) {
+    for (::safecpp::range_int<0> i; i < resource_count; ++i) {
+        if (resources[i.index()]->empty()) {
             error = "#350 four-way observation omitted a resource identity";
             return false;
         }
-        for (size_t j = fixture_position(i); j < resource_count; j++) {
-            if (*resources[i] == *resources[j]) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < resource_count;
+             ++j) {
+            if (*resources[i.index()] == *resources[j.index()]) {
                 error = "#350 four-way sides shared a resource identity";
                 return false;
             }
         }
     }
     u16 ports[8]{};
-    for (size_t i = 0u; i < 4u; i++) {
-        ports[rut::test::checked_test_product<size_t>(i, 2u)] = observations[i].frontend_port;
-        ports[rut::test::checked_test_sum<size_t>(rut::test::checked_test_product<size_t>(i, 2u),
-                                                  1u)] = observations[i].backend_port;
+    for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
+        ports[rut::test::checked_test_product<size_t>(i.to_u64(), 2u)] =
+            observations[i.index()].frontend_port;
+        ports[rut::test::checked_test_sum<size_t>(
+            rut::test::checked_test_product<size_t>(i.to_u64(), 2u), 1u)] =
+            observations[i.index()].backend_port;
     }
-    for (size_t i = 0u; i < std::size(ports); i++) {
-        for (size_t j = fixture_position(i); j < std::size(ports); j++) {
-            if (ports[i] == 0u || ports[i] == ports[j]) {
+    for (::safecpp::range_int<0, __int128_t{std::size(ports)} + 1> i; i < std::size(ports); ++i) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < std::size(ports);
+             ++j) {
+            if (ports[i.index()] == 0u || ports[i.index()] == ports[j.index()]) {
                 error = "#350 four-way sides did not retain eight unique ports";
                 return false;
             }
         }
     }
     std::string canonical_sources[2] = {generated_sources[0], generated_sources[1]};
-    for (size_t side = 0u; side < 2u; side++) {
-        const auto& observation = observations[fixture_position(side, 2u)];
-        if (!validate_exact_loopback_fixed_redirect_generated_source(generated_sources[side],
-                                                                     observation.frontend_port,
-                                                                     observation.backend_port,
-                                                                     error,
-                                                                     redirect_status))
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const auto& observation = observations[fixture_position(side.to_u64(), 2u)];
+        if (!validate_exact_loopback_fixed_redirect_generated_source(
+                generated_sources[side.index()],
+                observation.frontend_port,
+                observation.backend_port,
+                error,
+                redirect_status))
             return false;
         const std::string listener =
             "listen 127.0.0.1:" + std::to_string(observation.frontend_port);
         const std::string upstream = "127.0.0.1:" + std::to_string(observation.backend_port);
-        if (!canonicalize_unique_port(canonical_sources[side], listener, "listen EXACT:FRONTEND") ||
-            !canonicalize_unique_port(canonical_sources[side], upstream, "EXACT:BACKEND")) {
+        if (!canonicalize_unique_port(
+                canonical_sources[side.index()], listener, "listen EXACT:FRONTEND") ||
+            !canonicalize_unique_port(canonical_sources[side.index()], upstream, "EXACT:BACKEND")) {
             error = "#350 could not canonicalize the two generated dynamic endpoints";
             return false;
         }
@@ -44908,14 +45195,14 @@ static bool validate_exact_loopback_fixed_redirect_four_way(
         error = "#350 declaration order changed generated bytes beyond dynamic endpoints";
         return false;
     }
-    for (size_t vector = 0u; vector < 5u; vector++) {
-        std::vector<char> reference = observations[0].wires[vector];
+    for (::safecpp::range_int<0, 6> vector; vector < 5u; ++vector) {
+        std::vector<char> reference = observations[0].wires[vector.index()];
         if (!normalize_date(reference)) return false;
-        for (size_t side = 1u; side < 4u; side++) {
-            std::vector<char> candidate = observations[side].wires[vector];
+        for (::safecpp::range_int<1, 5> side; side < 4u; ++side) {
+            std::vector<char> candidate = observations[side.index()].wires[vector.index()];
             if (!normalize_date(candidate) || candidate != reference) {
                 error = "#350 four sides changed normalized vector " +
-                        std::to_string(fixture_position(vector));
+                        std::to_string(fixture_position(vector.to_u64()));
                 return false;
             }
         }
@@ -44935,8 +45222,8 @@ static bool validate_exact_loopback_fixed_redirect_four_way(
     };
     const std::string reference_history = canonical_history(observations[0]);
     if (reference_history.empty()) return false;
-    for (size_t side = 1u; side < 4u; side++) {
-        if (canonical_history(observations[side]) != reference_history) {
+    for (::safecpp::range_int<1, 5> side; side < 4u; ++side) {
+        if (canonical_history(observations[side.index()]) != reference_history) {
             error = "#350 four sides changed canonical upstream history";
             return false;
         }
@@ -45161,8 +45448,8 @@ static bool capture_generated_exact_loopback_fixed_redirect_side(
         u32 get_routes = 0u;
         u32 any_routes = 0u;
         bool root_routes_owned = true;
-        for (u32 i = 0u; i < program.config.route_count; i++) {
-            const auto& route = program.config.routes[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < program.config.route_count; ++i) {
+            const auto& route = program.config.routes[i.index()];
             root_routes_owned = root_routes_owned && route.path_len == 1u && route.path[0] == '/' &&
                                 route.action == rut::RouteAction::JitHandler &&
                                 !route.needs_req_body;
@@ -45172,15 +45459,20 @@ static bool capture_generated_exact_loopback_fixed_redirect_side(
         }
         u16 redirect_policy_id = 0u;
         u32 redirect_returns = 0u;
-        for (u32 function = 0u; function < program.rir.module.func_count; function++) {
-            const auto& rir_function = program.rir.module.functions[function];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> function;
+             function < program.rir.module.func_count;
+             ++function) {
+            const auto& rir_function = program.rir.module.functions[function.index()];
             if (rir_function.http_method != rut::kRouteMethodGet ||
                 !rir_function.route_pattern.eq(rut::lit_str("/")))
                 continue;
-            for (u32 block = 0u; block < rir_function.block_count; block++) {
-                for (u32 instruction = 0u; instruction < rir_function.blocks[block].inst_count;
-                     instruction++) {
-                    const auto& inst = rir_function.blocks[block].insts[instruction];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> block; block < rir_function.block_count;
+                 ++block) {
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> instruction;
+                     instruction < rir_function.blocks[block.index()].inst_count;
+                     ++instruction) {
+                    const auto& inst =
+                        rir_function.blocks[block.index()].insts[instruction.index()];
                     if (inst.op != rut::rir::Opcode::RetRedirect) continue;
                     rut::test::add_test_count(redirect_returns);
                     if (inst.imm.i32_val > 0 && static_cast<u32>(inst.imm.i32_val) <=
@@ -45422,9 +45714,9 @@ static bool capture_generated_exact_loopback_fixed_redirect_side(
         return false;
     }
     observation.negative_probe_before_quiet = true;
-    for (size_t i = 0u; i < 3u; i++) {
-        if (!send_vector(i) || !observe_count(0u, std::chrono::milliseconds(150)) ||
-            !wait_access_count(fixture_position(i))) {
+    for (::safecpp::range_int<0, 4> i; i < 3u; ++i) {
+        if (!send_vector(i.to_u64()) || !observe_count(0u, std::chrono::milliseconds(150)) ||
+            !wait_access_count(fixture_position(i.to_u64()))) {
             if (error.empty()) error = "#350 generated redirect vector changed inventory";
             return false;
         }
@@ -45434,11 +45726,11 @@ static bool capture_generated_exact_loopback_fixed_redirect_side(
         return false;
     }
     observation.redirect_upstream_quiet = true;
-    for (size_t i = 3u; i < 5u; i++) {
-        const auto expected_episodes = rut::test::checked_test_difference<size_t>(i, 2u);
-        if (!send_vector(i) || !wait_episode_count(expected_episodes) ||
+    for (::safecpp::range_int<3, 6> i; i < 5u; ++i) {
+        const auto expected_episodes = rut::test::checked_test_difference<size_t>(i.to_u64(), 2u);
+        if (!send_vector(i.to_u64()) || !wait_episode_count(expected_episodes) ||
             !observe_count(expected_episodes, std::chrono::milliseconds(250)) ||
-            !wait_access_count(fixture_position(i))) {
+            !wait_access_count(fixture_position(i.to_u64()))) {
             if (error.empty()) error = "#350 generated fallback episode inventory mismatch";
             return false;
         }
@@ -45591,14 +45883,15 @@ static bool run_exact_loopback_fixed_redirect_four_way_self_checks(std::string& 
                 sizeof(kExactAbsoluteRedirectQueryCloseRequest) - 1u,
                 sizeof(kExactAbsoluteRedirectSlashNeighborCloseRequest) - 1u,
                 sizeof(kExactAbsoluteRedirectRootNeighborCloseRequest) - 1u};
-            for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
+            for (::safecpp::range_int<0, 6> i; i < 5u; ++i) {
                 const bool forwarded = i >= 3u;
-                const u32 field5 = kRequestSizes[i];
+                const auto field5 = kRequestSizes[i.index()];
                 observation.access_records.push_back(
-                    "2030-01-01T00:00:00.000Z GET " + std::string(kTargets[i]) + " " +
+                    "2030-01-01T00:00:00.000Z GET " + std::string(kTargets[i.index()]) + " " +
                     (forwarded ? "200" : std::to_string(redirect_status)) + " 1us " +
-                    std::to_string(field5) + " " + std::to_string(observation.wires[i].size()) +
-                    " 127.0.0.1" + (forwarded ? " nginx_upstream 2us s=0" : " s=0"));
+                    std::to_string(field5) + " " +
+                    std::to_string(observation.wires[i.index()].size()) + " 127.0.0.1" +
+                    (forwarded ? " nginx_upstream 2us s=0" : " s=0"));
             }
         }
         observation.forward_accepts = observation.forward_requests = observation.forward_sends = 2u;
@@ -45740,7 +46033,8 @@ static bool run_exact_loopback_fixed_redirect_four_way_self_checks(std::string& 
         std::string reordered;
         for (const auto& line : candidate.access_records) reordered += line + "\n";
         std::string incomplete;
-        for (size_t i = 0u; i < 4u; i++) incomplete += valid[2].access_records[i] + "\n";
+        for (::safecpp::range_int<0, 5> i; i < 4u; ++i)
+            incomplete += valid[2].access_records[i.index()] + "\n";
         std::string detail;
         if (parse_exact_loopback_fixed_redirect_rut_access(reordered, candidate, detail) ||
             parse_exact_loopback_fixed_redirect_rut_access(incomplete, candidate, detail)) {
@@ -45910,9 +46204,13 @@ static bool run_converter_exact_loopback_fixed_redirect_differential(
         error = "#350 could not retain generated .1/.2 frontend pairs and .1 backends";
         return false;
     }
-    for (size_t i = 0u; i < std::size(generated_ports); i++) {
-        for (size_t j = fixture_position(i); j < std::size(generated_ports); j++) {
-            if (generated_ports[i] == generated_ports[j]) {
+    for (::safecpp::range_int<0, __int128_t{std::size(generated_ports)} + 1> i;
+         i < std::size(generated_ports);
+         ++i) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64()));
+             j < std::size(generated_ports);
+             ++j) {
+            if (generated_ports[i.index()] == generated_ports[j.index()]) {
                 error = "#350 generated sides reserved duplicate port numbers";
                 return false;
             }
@@ -45931,20 +46229,20 @@ static bool run_converter_exact_loopback_fixed_redirect_differential(
         error = "#350 could not create isolated generated-side resources";
         return false;
     }
-    for (size_t side = 0u; side < 2u; side++) {
-        const size_t base = rut::test::checked_test_product<size_t>(side, 3u);
-        const size_t port = paired_port_index(side);
-        const std::string identity = std::string(rut_path) + " " + temps[side].source +
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const size_t base = rut::test::checked_test_product<size_t>(side.to_u64(), 3u);
+        const size_t port = paired_port_index(side.to_u64());
+        const std::string identity = std::string(rut_path) + " " + temps[side.index()].source +
                                      " listen:" + std::to_string(generated_ports[port]);
         if (!capture_generated_exact_loopback_fixed_redirect_side(
                 generated_ports[port],
                 generated_ports[fixture_position(port)],
-                temps[side],
+                temps[side.index()],
                 identity,
-                side == 0u,
+                side.to_u64() == 0u,
                 rut_path,
-                observations[fixture_position(side, 2u)],
-                generated_sources[side],
+                observations[fixture_position(side.to_u64(), 2u)],
+                generated_sources[side.index()],
                 error,
                 &reservations.fds[base],
                 &reservations.fds[rut::test::checked_test_sum<size_t>(base, 1u)],
@@ -46152,8 +46450,8 @@ static std::vector<std::string> exact_loopback_prefix_root_expected_access(
     std::vector<std::string> records;
     records.reserve(5u);
     const std::string upstream = "127.0.0.1:" + std::to_string(backend_port);
-    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
-        const char* target = profile.semantics->targets[i];
+    for (::safecpp::range_int<0, 6> i; i < 5u; ++i) {
+        const char* target = profile.semantics->targets[i.index()];
         const bool forwarded = i < 3u;
         records.push_back(
             scope + " raw=\"GET " + target + " HTTP/1.1\" status=" + (forwarded ? "200" : "301") +
@@ -46249,7 +46547,7 @@ static bool validate_exact_loopback_prefix_root_observation(
         }
     }
     std::string detail;
-    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
+    for (::safecpp::range_int<0, 6> i; i < 5u; ++i) {
         const std::vector<char> expected =
             i < 3u ? std::vector<char>(
                          kSuccessResponseNormalized,
@@ -46257,12 +46555,13 @@ static bool validate_exact_loopback_prefix_root_observation(
                    : expected_clean_proxy_location_redirect(observation.frontend_port,
                                                             profile.semantics->location,
                                                             i == 3u ? "" : "?x=1");
-        if (observation.wires[i].size() != expected.size() ||
+        if (observation.wires[i.index()].size() != expected.size() ||
             !validate_exact_normalized_response(
-                observation.wires[i],
+                observation.wires[i.index()],
                 std::string(expected.begin(), expected.end()).c_str(),
                 detail)) {
-            error = std::string(profile.issue) + " vector " + std::to_string(fixture_position(i)) +
+            error = std::string(profile.issue) + " vector " +
+                    std::to_string(fixture_position(i.to_u64())) +
                     " lost its exact status/Location/query/body/header/close/EOF wire: " + detail;
             return false;
         }
@@ -46350,13 +46649,16 @@ static bool validate_exact_loopback_prefix_root_pair(
                                       &observations[1].access_path,
                                       &observations[1].process_identity,
                                       &observations[1].access_scope};
-    for (size_t i = 0u; i < std::size(resources); i++) {
-        if (resources[i]->empty()) {
+    for (::safecpp::range_int<0, __int128_t{std::size(resources)} + 1> i; i < std::size(resources);
+         ++i) {
+        if (resources[i.index()]->empty()) {
             error = std::string(profile.issue) + " pair omitted a resource identity";
             return false;
         }
-        for (size_t j = fixture_position(i); j < std::size(resources); j++) {
-            if (*resources[i] == *resources[j]) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64()));
+             j < std::size(resources);
+             ++j) {
+            if (*resources[i.index()] == *resources[j.index()]) {
                 error = std::string(profile.issue) +
                         " declaration-order sides shared a resource identity";
                 return false;
@@ -46367,28 +46669,29 @@ static bool validate_exact_loopback_prefix_root_pair(
                          observations[0].backend_port,
                          observations[1].frontend_port,
                          observations[1].backend_port};
-    for (size_t i = 0u; i < std::size(ports); i++) {
-        if (ports[i] == 0u) {
+    for (::safecpp::range_int<0, __int128_t{std::size(ports)} + 1> i; i < std::size(ports); ++i) {
+        if (ports[i.index()] == 0u) {
             error = std::string(profile.issue) + " pair retained a zero port";
             return false;
         }
-        for (size_t j = fixture_position(i); j < std::size(ports); j++) {
-            if (ports[i] == ports[j]) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < std::size(ports);
+             ++j) {
+            if (ports[i.index()] == ports[j.index()]) {
                 error = std::string(profile.issue) +
                         " declaration-order sides shared one of four reserved ports";
                 return false;
             }
         }
     }
-    for (size_t vector = 0u; vector < 5u; vector++) {
+    for (::safecpp::range_int<0, 6> vector; vector < 5u; ++vector) {
         const std::string left =
-            canonicalize_exact_loopback_prefix_root_wire(observations[0], vector, profile);
+            canonicalize_exact_loopback_prefix_root_wire(observations[0], vector.to_u64(), profile);
         const std::string right =
-            canonicalize_exact_loopback_prefix_root_wire(observations[1], vector, profile);
+            canonicalize_exact_loopback_prefix_root_wire(observations[1], vector.to_u64(), profile);
         if (left.empty() || left != right) {
             error = std::string(profile.issue) +
                     " declaration order changed canonical downstream vector " +
-                    std::to_string(fixture_position(vector));
+                    std::to_string(fixture_position(vector.to_u64()));
             return false;
         }
     }
@@ -46506,7 +46809,7 @@ static bool run_exact_loopback_prefix_root_self_checks(std::string& error) {
                                                                     side == 0u,
                                                                     observation.access_scope,
                                                                     observation.access_path);
-        for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
+        for (::safecpp::range_int<0, 6> i; i < 5u; ++i) {
             std::vector<char> wire =
                 i < 3u ? std::vector<char>(
                              kSuccessResponseNormalized,
@@ -46575,7 +46878,8 @@ static bool run_exact_loopback_prefix_root_self_checks(std::string& error) {
         std::string contents;
         for (const auto& line : reordered) contents += line + "\n";
         std::string incomplete;
-        for (size_t i = 0u; i < 4u; i++) incomplete += valid[0].access_records[i] + "\n";
+        for (::safecpp::range_int<0, 5> i; i < 4u; ++i)
+            incomplete += valid[0].access_records[i.index()] + "\n";
         std::vector<std::string> parsed;
         std::string detail;
         if (parse_exact_loopback_prefix_root_access(
@@ -46707,13 +47011,13 @@ static bool run_exact_loopback_prefix_root_self_checks(std::string& error) {
                                                                true,
                                                                mutated[0].access_scope,
                                                                mutated[0].access_path);
-    for (size_t i = 3u; i < 5u; i++) {
+    for (::safecpp::range_int<3, 6> i; i < 5u; ++i) {
         std::vector<char> wire = expected_clean_proxy_location_redirect(
             mutated[0].frontend_port, "/service/", i == 3u ? "" : "?x=1");
         std::string text(wire.begin(), wire.end());
         const size_t date = text.find("XXXXXXXXXXXXXXXXXXXXXXXXXXXXX");
         if (date != std::string::npos) text.replace(date, 29u, "Tue, 01 Jan 2030 00:00:00 GMT");
-        mutated[0].wires[i].assign(text.begin(), text.end());
+        mutated[0].wires[i.index()].assign(text.begin(), text.end());
     }
     std::string detail;
     if (!validate_exact_loopback_prefix_root_observation(mutated[0], detail) ||
@@ -46852,7 +47156,7 @@ static bool run_exact_loopback_api_v1_self_checks(std::string& error) {
                                                                     observation.access_scope,
                                                                     observation.access_path,
                                                                     kExactLoopbackApiV1Profile);
-        for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
+        for (::safecpp::range_int<0, 6> i; i < 5u; ++i) {
             std::vector<char> wire =
                 i < 3u ? std::vector<char>(
                              kSuccessResponseNormalized,
@@ -46929,7 +47233,8 @@ static bool run_exact_loopback_api_v1_self_checks(std::string& error) {
         std::string reordered_contents;
         for (const auto& line : reordered) reordered_contents += line + "\n";
         std::string incomplete;
-        for (size_t i = 0u; i < 4u; i++) incomplete += valid[0].access_records[i] + "\n";
+        for (::safecpp::range_int<0, 5> i; i < 4u; ++i)
+            incomplete += valid[0].access_records[i.index()] + "\n";
         std::vector<std::string> parsed;
         std::string mutation_error;
         if (parse_exact_loopback_prefix_root_access(reordered_contents,
@@ -47051,7 +47356,7 @@ static bool run_exact_loopback_api_v1_self_checks(std::string& error) {
                                                                      pair_mutation[0].access_scope,
                                                                      pair_mutation[0].access_path,
                                                                      kExactLoopbackApiV1Profile);
-    for (size_t i = 3u; i < 5u; i++) {
+    for (::safecpp::range_int<3, 6> i; i < 5u; ++i) {
         std::vector<char> wire = expected_clean_proxy_location_redirect(
             pair_mutation[0].frontend_port, "/api/", i == 3u ? "" : "?x=1");
         std::string text(wire.begin(), wire.end());
@@ -47061,7 +47366,7 @@ static bool run_exact_loopback_api_v1_self_checks(std::string& error) {
             return false;
         }
         text.replace(date, 29u, "Tue, 01 Jan 2030 00:00:00 GMT");
-        pair_mutation[0].wires[i].assign(text.begin(), text.end());
+        pair_mutation[0].wires[i.index()].assign(text.begin(), text.end());
     }
     if (original_frontend == pair_mutation[0].frontend_port ||
         pair_mutation[0].frontend_port != pair_mutation[1].frontend_port ||
@@ -47226,7 +47531,7 @@ static bool run_exact_loopback_api_no_uri_self_checks(std::string& error) {
                                                                     observation.access_scope,
                                                                     observation.access_path,
                                                                     kExactLoopbackApiNoUriProfile);
-        for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
+        for (::safecpp::range_int<0, 6> i; i < 5u; ++i) {
             std::vector<char> wire =
                 i < 3u ? std::vector<char>(
                              kSuccessResponseNormalized,
@@ -47491,7 +47796,7 @@ static bool run_exact_loopback_service_no_uri_self_checks(std::string& error) {
                                                                     observation.access_scope,
                                                                     observation.access_path,
                                                                     profile);
-        for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
+        for (::safecpp::range_int<0, 6> i; i < 5u; ++i) {
             std::vector<char> wire =
                 i < 3u ? std::vector<char>(
                              kSuccessResponseNormalized,
@@ -47859,11 +48164,12 @@ static bool capture_pinned_exact_loopback_prefix_root_side(
         return false;
     }
     observation.negative_probe_before_quiet = true;
-    for (size_t i = 0u; i < 3u; i++) {
-        if (!send_vector(i) || !wait_count(rut::test::checked_test_sum<size_t>(i, 1u)) ||
-            !observe_count(rut::test::checked_test_sum<size_t>(i, 1u),
+    for (::safecpp::range_int<0, 4> i; i < 3u; ++i) {
+        if (!send_vector(i.to_u64()) ||
+            !wait_count(rut::test::checked_test_sum<size_t>(i.to_u64(), 1u)) ||
+            !observe_count(rut::test::checked_test_sum<size_t>(i.to_u64(), 1u),
                            std::chrono::milliseconds(150)) ||
-            !wait_access_count(fixture_position(i))) {
+            !wait_access_count(fixture_position(i.to_u64()))) {
             if (error.empty())
                 error =
                     std::string(profile.issue) + " forward vector did not add exactly one episode";
@@ -47876,9 +48182,9 @@ static bool capture_pinned_exact_loopback_prefix_root_side(
         return false;
     }
     observation.forward_epoch_settled = true;
-    for (size_t i = 3u; i < 5u; i++) {
-        if (!send_vector(i) || !observe_count(3u, std::chrono::milliseconds(150)) ||
-            !wait_access_count(fixture_position(i))) {
+    for (::safecpp::range_int<3, 6> i; i < 5u; ++i) {
+        if (!send_vector(i.to_u64()) || !observe_count(3u, std::chrono::milliseconds(150)) ||
+            !wait_access_count(fixture_position(i.to_u64()))) {
             if (error.empty())
                 error = std::string(profile.issue) + " redirect vector added an upstream episode";
             return false;
@@ -47964,9 +48270,10 @@ static bool run_pinned_exact_loopback_prefix_root_oracle(
                 " could not hold both .1/.2 frontend pairs and both .1 backends";
         return false;
     }
-    for (size_t i = 0u; i < std::size(ports); i++) {
-        for (size_t j = fixture_position(i); j < std::size(ports); j++) {
-            if (ports[i] == ports[j]) {
+    for (::safecpp::range_int<0, __int128_t{std::size(ports)} + 1> i; i < std::size(ports); ++i) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < std::size(ports);
+             ++j) {
+            if (ports[i.index()] == ports[j.index()]) {
                 error = std::string(profile.issue) +
                         " six held sockets did not yield four unique port numbers";
                 return false;
@@ -48029,15 +48336,15 @@ static void dump_exact_loopback_prefix_root_observation(
               << " upstream=" << observation.forward_accepts << "/" << observation.forward_requests
               << "/" << observation.forward_sends << " access=" << observation.access_records.size()
               << "\n";
-    for (size_t i = 0u; i < observation.wires.size(); i++) {
-        const std::string label =
-            std::string(profile.issue) + " response " + std::to_string(fixture_position(i));
-        dump_wire(label.c_str(), observation.wires[i]);
+    for (::safecpp::range_int<0> i; i < observation.wires.size(); ++i) {
+        const std::string label = std::string(profile.issue) + " response " +
+                                  std::to_string(fixture_position(i.to_u64()));
+        dump_wire(label.c_str(), observation.wires[i.index()]);
     }
-    for (size_t i = 0u; i < observation.forward_history.size(); i++) {
-        const std::string label =
-            std::string(profile.issue) + " upstream " + std::to_string(fixture_position(i));
-        dump_wire(label.c_str(), observation.forward_history[i]);
+    for (::safecpp::range_int<0> i; i < observation.forward_history.size(); ++i) {
+        const std::string label = std::string(profile.issue) + " upstream " +
+                                  std::to_string(fixture_position(i.to_u64()));
+        dump_wire(label.c_str(), observation.forward_history[i.index()]);
     }
     if (!observation.config_path.empty())
         dump_log(observation.config_path, (std::string(profile.issue) + " nginx config").c_str());
@@ -48271,14 +48578,16 @@ static bool parse_exact_loopback_prefix_root_rut_access(
             records,
             error))
         return false;
-    for (size_t i = 0u; i < records.size(); i++) {
+    for (::safecpp::range_int<0> i; i < records.size(); ++i) {
         std::vector<std::string> fields;
         const bool forwarded = i < 3u;
-        const u32 field5 = static_cast<u32>(api_request(profile.semantics->targets[i]).size());
-        const u32 response_size = static_cast<u32>(observation.wires[i].size());
-        if (!split_space_fields(records[i], fields) || fields.size() != (forwarded ? 11u : 9u) ||
-            !exact_log_timestamp(fields[0]) || fields[1] != "GET" ||
-            fields[2] != profile.semantics->targets[i] ||
+        const unsigned field5 = ::rut::test::checked_test_integer<unsigned>(
+            api_request(profile.semantics->targets[i.index()]).size());
+        const unsigned response_size =
+            ::rut::test::checked_test_integer<unsigned>(observation.wires[i.index()].size());
+        if (!split_space_fields(records[i.index()], fields) ||
+            fields.size() != (forwarded ? 11u : 9u) || !exact_log_timestamp(fields[0]) ||
+            fields[1] != "GET" || fields[2] != profile.semantics->targets[i.index()] ||
             !decimal_field_equals(fields[3], forwarded ? 200u : 301u) ||
             !exact_log_duration(fields[4]) || !decimal_field_equals(fields[5], field5) ||
             !decimal_field_equals(fields[6], response_size) || fields[7] != "127.0.0.1" ||
@@ -48286,7 +48595,7 @@ static bool parse_exact_loopback_prefix_root_rut_access(
                            fields[10] != "s=0")) ||
             (!forwarded && fields[8] != "s=0")) {
             error = std::string(profile.issue) + " generated access record " +
-                    std::to_string(fixture_position(i)) +
+                    std::to_string(fixture_position(i.to_u64())) +
                     " lost its exact target/status/downstream-field5/response/client/upstream/"
                     "outcome inventory";
             return false;
@@ -48346,7 +48655,7 @@ static bool validate_exact_loopback_prefix_root_generated_observation(
         }
     }
     std::string detail;
-    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
+    for (::safecpp::range_int<0, 6> i; i < 5u; ++i) {
         const std::vector<char> expected =
             i < 3u ? std::vector<char>(
                          kSuccessResponseNormalized,
@@ -48355,11 +48664,11 @@ static bool validate_exact_loopback_prefix_root_generated_observation(
                                                             profile.semantics->location,
                                                             i == 3u ? "" : "?x=1");
         const std::string expected_text(expected.begin(), expected.end());
-        if (observation.wires[i].size() != expected.size() ||
+        if (observation.wires[i.index()].size() != expected.size() ||
             !validate_exact_normalized_response(
-                observation.wires[i], expected_text.c_str(), detail)) {
+                observation.wires[i.index()], expected_text.c_str(), detail)) {
             error = std::string(profile.issue) + " generated vector " +
-                    std::to_string(fixture_position(i)) +
+                    std::to_string(fixture_position(i.to_u64())) +
                     " lost its exact downstream wire/EOF: " + detail;
             return false;
         }
@@ -48388,16 +48697,18 @@ static bool validate_exact_loopback_prefix_root_four_way(
                                               "location-before-listen",
                                               "listen-before-location",
                                               "location-before-listen"};
-    for (size_t i = 0u; i < 4u; i++) {
-        if (observations[i].side != kSides[i] || observations[i].order != kOrders[i]) {
+    for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
+        if (observations[i.index()].side != kSides[i.index()] ||
+            observations[i.index()].order != kOrders[i.index()]) {
             error = std::string(profile.issue) + " four-way side/order inventory changed";
             return false;
         }
-        if (i < 2u) {
-            if (!validate_exact_loopback_prefix_root_observation(observations[i], error, profile))
+        if (i.to_u64() < 2u) {
+            if (!validate_exact_loopback_prefix_root_observation(
+                    observations[i.index()], error, profile))
                 return false;
         } else if (!validate_exact_loopback_prefix_root_generated_observation(
-                       observations[i], error, profile)) {
+                       observations[i.index()], error, profile)) {
             return false;
         }
     }
@@ -48412,14 +48723,15 @@ static bool validate_exact_loopback_prefix_root_four_way(
                                             &observation.access_scope})
             append_fixture_resource(resources, resource_count, resource);
     }
-    for (size_t i = 0u; i < resource_count; i++) {
-        if (resources[i]->empty()) {
+    for (::safecpp::range_int<0> i; i < resource_count; ++i) {
+        if (resources[i.index()]->empty()) {
             error =
                 std::string(profile.issue) + " four-way observation omitted a resource identity";
             return false;
         }
-        for (size_t j = fixture_position(i); j < resource_count; j++) {
-            if (*resources[i] == *resources[j]) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < resource_count;
+             ++j) {
+            if (*resources[i.index()] == *resources[j.index()]) {
                 error = std::string(profile.issue) +
                         " four-way observations shared a resource identity";
                 return false;
@@ -48427,14 +48739,17 @@ static bool validate_exact_loopback_prefix_root_four_way(
         }
     }
     u16 ports[8]{};
-    for (size_t i = 0u; i < 4u; i++) {
-        ports[rut::test::checked_test_product<size_t>(i, 2u)] = observations[i].frontend_port;
-        ports[rut::test::checked_test_sum<size_t>(rut::test::checked_test_product<size_t>(i, 2u),
-                                                  1u)] = observations[i].backend_port;
+    for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
+        ports[rut::test::checked_test_product<size_t>(i.to_u64(), 2u)] =
+            observations[i.index()].frontend_port;
+        ports[rut::test::checked_test_sum<size_t>(
+            rut::test::checked_test_product<size_t>(i.to_u64(), 2u), 1u)] =
+            observations[i.index()].backend_port;
     }
-    for (size_t i = 0u; i < std::size(ports); i++) {
-        for (size_t j = fixture_position(i); j < std::size(ports); j++) {
-            if (ports[i] == 0u || ports[i] == ports[j]) {
+    for (::safecpp::range_int<0, __int128_t{std::size(ports)} + 1> i; i < std::size(ports); ++i) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < std::size(ports);
+             ++j) {
+            if (ports[i.index()] == 0u || ports[i.index()] == ports[j.index()]) {
                 error = std::string(profile.issue) +
                         " four-way observations did not retain eight unique ports";
                 return false;
@@ -48442,9 +48757,9 @@ static bool validate_exact_loopback_prefix_root_four_way(
         }
     }
     std::string canonical[2] = {generated_sources[0], generated_sources[1]};
-    for (size_t side = 0u; side < 2u; side++) {
-        const auto& observation = observations[fixture_position(side, 2u)];
-        if (!validate_exact_loopback_prefix_root_generated_source(generated_sources[side],
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const auto& observation = observations[fixture_position(side.to_u64(), 2u)];
+        if (!validate_exact_loopback_prefix_root_generated_source(generated_sources[side.index()],
                                                                   observation.frontend_port,
                                                                   observation.backend_port,
                                                                   error,
@@ -48453,8 +48768,8 @@ static bool validate_exact_loopback_prefix_root_four_way(
         const std::string listener =
             "listen 127.0.0.1:" + std::to_string(observation.frontend_port);
         const std::string upstream = "127.0.0.1:" + std::to_string(observation.backend_port);
-        if (!canonicalize_unique_port(canonical[side], listener, "listen EXACT:FRONTEND") ||
-            !canonicalize_unique_port(canonical[side], upstream, "EXACT:BACKEND")) {
+        if (!canonicalize_unique_port(canonical[side.index()], listener, "listen EXACT:FRONTEND") ||
+            !canonicalize_unique_port(canonical[side.index()], upstream, "EXACT:BACKEND")) {
             error =
                 std::string(profile.issue) + " could not canonicalize generated dynamic endpoints";
             return false;
@@ -48465,13 +48780,13 @@ static bool validate_exact_loopback_prefix_root_four_way(
                 " declaration order changed generated bytes beyond dynamic endpoints";
         return false;
     }
-    for (size_t vector = 0u; vector < 5u; vector++) {
+    for (::safecpp::range_int<0, 6> vector; vector < 5u; ++vector) {
         const std::string reference =
-            canonicalize_exact_loopback_prefix_root_wire(observations[0], vector, profile);
+            canonicalize_exact_loopback_prefix_root_wire(observations[0], vector.to_u64(), profile);
         if (reference.empty()) return false;
-        for (size_t side = 1u; side < 4u; side++) {
-            if (canonicalize_exact_loopback_prefix_root_wire(observations[side], vector, profile) !=
-                reference) {
+        for (::safecpp::range_int<1, 5> side; side < 4u; ++side) {
+            if (canonicalize_exact_loopback_prefix_root_wire(
+                    observations[side.index()], vector.to_u64(), profile) != reference) {
                 error = std::string(profile.issue) + " four-way downstream vector mismatch";
                 return false;
             }
@@ -48479,8 +48794,9 @@ static bool validate_exact_loopback_prefix_root_four_way(
     }
     const std::string history = canonicalize_exact_loopback_prefix_root_history(observations[0]);
     if (history.empty()) return false;
-    for (size_t side = 1u; side < 4u; side++) {
-        if (canonicalize_exact_loopback_prefix_root_history(observations[side]) != history) {
+    for (::safecpp::range_int<1, 5> side; side < 4u; ++side) {
+        if (canonicalize_exact_loopback_prefix_root_history(observations[side.index()]) !=
+            history) {
             error = std::string(profile.issue) + " four-way upstream history mismatch";
             return false;
         }
@@ -48668,12 +48984,12 @@ static bool capture_generated_exact_loopback_prefix_root_side(
         }
         auto& ast = parsed.value();
         const rut::AstRouteDecl* ast_route = nullptr;
-        for (u32 i = 0u; i < ast->items.len; i++)
-            if (ast->items[i].kind == rut::AstItemKind::Route &&
-                ast->items[i].route.path.eq({profile.semantics->location,
-                                             rut::test::checked_test_difference<size_t>(
-                                                 strlen(profile.semantics->location), 1u)}))
-                ast_route = &ast->items[i].route;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < ast->items.len; ++i)
+            if (ast->items[i.index()].kind == rut::AstItemKind::Route &&
+                ast->items[i.index()].route.path.eq({profile.semantics->location,
+                                                     rut::test::checked_test_difference<size_t>(
+                                                         strlen(profile.semantics->location), 1u)}))
+                ast_route = &ast->items[i.index()].route;
         if (ast_route == nullptr || ast_route->statements.len != 1u ||
             ast_route->statements[0] == nullptr ||
             ast_route->statements[0]->kind != rut::AstStmtKind::If ||
@@ -48718,8 +49034,9 @@ static bool capture_generated_exact_loopback_prefix_root_side(
         }
         auto& mir = mir_result.value();
         u32 mir_forwards = 0u;
-        for (u32 block = 0u; block < mir->functions[0].blocks.len; block++) {
-            const auto& term = mir->functions[0].blocks[block].term;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> block; block < mir->functions[0].blocks.len;
+             ++block) {
+            const auto& term = mir->functions[0].blocks[block.index()].term;
             if (term.kind != rut::MirTerminatorKind::ForwardUpstream) continue;
             rut::test::add_test_count(mir_forwards);
             if (term.has_forward_target_transform) {
@@ -48755,12 +49072,14 @@ static bool capture_generated_exact_loopback_prefix_root_side(
         if (program.rir.module.func_count == 1u) {
             const auto& function = program.rir.module.functions[0];
             const auto find_const_i32 = [&](rut::rir::ValueId value, rut::i32& result) {
-                for (u32 candidate_block = 0u; candidate_block < function.block_count;
-                     candidate_block++) {
-                    const auto& block_to_search = function.blocks[candidate_block];
-                    for (u32 candidate_inst = 0u; candidate_inst < block_to_search.inst_count;
-                         candidate_inst++) {
-                        const auto& candidate = block_to_search.insts[candidate_inst];
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> candidate_block;
+                     candidate_block < function.block_count;
+                     ++candidate_block) {
+                    const auto& block_to_search = function.blocks[candidate_block.index()];
+                    for (::safecpp::range_int<0, UINT32_MAX + 1LL> candidate_inst;
+                         candidate_inst < block_to_search.inst_count;
+                         ++candidate_inst) {
+                        const auto& candidate = block_to_search.insts[candidate_inst.index()];
                         if (candidate.op != rut::rir::Opcode::ConstI32 || candidate.result != value)
                             continue;
                         result = candidate.imm.i32_val;
@@ -48769,10 +49088,13 @@ static bool capture_generated_exact_loopback_prefix_root_side(
                 }
                 return false;
             };
-            for (u32 block = 0u; block < function.block_count; block++) {
-                const auto& rir_block = function.blocks[block];
-                for (u32 instruction = 0u; instruction < rir_block.inst_count; instruction++) {
-                    const auto& inst = rir_block.insts[instruction];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> block; block < function.block_count;
+                 ++block) {
+                const auto& rir_block = function.blocks[block.index()];
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> instruction;
+                     instruction < rir_block.inst_count;
+                     ++instruction) {
+                    const auto& inst = rir_block.insts[instruction.index()];
                     if (inst.op == rut::rir::Opcode::RetRedirect && inst.imm.i32_val > 0) {
                         rut::test::add_test_count(redirect_returns);
                         redirect_id = static_cast<u16>(inst.imm.i32_val);
@@ -48794,13 +49116,13 @@ static bool capture_generated_exact_loopback_prefix_root_side(
                     bundle_id = static_cast<u16>(actual_bundle_id);
                     rut::test::add_test_count(forward_returns);
                     if (profile.uses_target_transform) {
-                        if (instruction == 0u) {
+                        if (instruction.to<unsigned>() == 0u) {
                             error = std::string(profile.issue) +
                                     " public RIR forward lost its target-transform predecessor";
                             return false;
                         }
-                        const auto& transform =
-                            rir_block.insts[rut::test::checked_test_difference(instruction, 1u)];
+                        const auto& transform = rir_block.insts[rut::test::checked_test_difference(
+                            instruction.to<unsigned>(), 1u)];
                         if (transform.op != rut::rir::Opcode::ReqSetTargetTransform ||
                             transform.imm.i32_val <= 0) {
                             error = std::string(profile.issue) +
@@ -48881,9 +49203,9 @@ static bool capture_generated_exact_loopback_prefix_root_side(
                 response.hide_header_count != 3u)
                 return false;
             static constexpr rut::Str kHidden[] = {{"Date", 4u}, {"Server", 6u}, {"X-Pad", 5u}};
-            for (u32 i = 0u; i < response.hide_header_count; i++) {
-                if (!response.hide_headers[i].eq(kHidden[i]) ||
-                    !str_is_owned_by(response.hide_headers[i],
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < response.hide_header_count; ++i) {
+                if (!response.hide_headers[i.index()].eq(kHidden[i.index()]) ||
+                    !str_is_owned_by(response.hide_headers[i.index()],
                                      program.config.response_policy_bytes,
                                      program.config.response_policy_bytes_used))
                     return false;
@@ -49123,16 +49445,17 @@ static bool capture_generated_exact_loopback_prefix_root_side(
     observation.negative_probe_before_failed = true;
     if (!observe_count(0u, std::chrono::milliseconds(150)) || !access_count_is(0u)) return false;
     observation.negative_probe_before_quiet = true;
-    for (size_t i = 0u; i < 3u; i++) {
-        if (!send_vector(i) || !wait_inventory(rut::test::checked_test_sum<size_t>(i, 1u),
-                                               rut::test::checked_test_sum<size_t>(i, 1u)))
+    for (::safecpp::range_int<0, 4> i; i < 3u; ++i) {
+        if (!send_vector(i.to_u64()) ||
+            !wait_inventory(rut::test::checked_test_sum<size_t>(i.to_u64(), 1u),
+                            rut::test::checked_test_sum<size_t>(i.to_u64(), 1u)))
             return false;
     }
     if (!observe_count(3u, std::chrono::milliseconds(500)) || !access_count_is(3u)) return false;
     observation.forward_epoch_settled = true;
-    for (size_t i = 3u; i < 5u; i++) {
-        if (!send_vector(i) || !observe_count(3u, std::chrono::milliseconds(150)) ||
-            !wait_inventory(3u, rut::test::checked_test_sum<size_t>(i, 1u)))
+    for (::safecpp::range_int<3, 6> i; i < 5u; ++i) {
+        if (!send_vector(i.to_u64()) || !observe_count(3u, std::chrono::milliseconds(150)) ||
+            !wait_inventory(3u, rut::test::checked_test_sum<size_t>(i.to_u64(), 1u)))
             return false;
     }
     if (!observe_count(3u, std::chrono::milliseconds(500)) || !access_count_is(5u)) return false;
@@ -49264,7 +49587,7 @@ static bool run_exact_loopback_prefix_root_four_way_self_checks(
                                                                     value.access_scope,
                                                                     value.access_path,
                                                                     profile);
-        for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
+        for (::safecpp::range_int<0, 6> i; i < 5u; ++i) {
             value.wires.push_back(
                 dated(i < 3u ? std::vector<char>(kSuccessResponseNormalized,
                                                  kSuccessResponseNormalized +
@@ -49276,14 +49599,15 @@ static bool run_exact_loopback_prefix_root_four_way_self_checks(
         value.forward_history =
             exact_loopback_prefix_root_expected_history(value.backend_port, profile);
         if (generated) {
-            for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
+            for (::safecpp::range_int<0, 6> i; i < 5u; ++i) {
                 const bool forwarded = i < 3u;
-                const u32 field5 =
-                    static_cast<u32>(api_request(profile.semantics->targets[i]).size());
+                const auto field5 = ::rut::test::checked_test_integer<unsigned>(
+                    api_request(profile.semantics->targets[i.index()]).size());
                 value.access_records.push_back(
-                    "2030-01-01T00:00:00.000Z GET " + std::string(profile.semantics->targets[i]) +
-                    " " + (forwarded ? "200" : "301") + " 1us " + std::to_string(field5) + " " +
-                    std::to_string(value.wires[i].size()) + " 127.0.0.1" +
+                    "2030-01-01T00:00:00.000Z GET " +
+                    std::string(profile.semantics->targets[i.index()]) + " " +
+                    (forwarded ? "200" : "301") + " 1us " + std::to_string(field5) + " " +
+                    std::to_string(value.wires[i.index()].size()) + " 127.0.0.1" +
                     (forwarded ? " nginx_upstream 2us s=0" : " s=0"));
             }
         } else {
@@ -49561,7 +49885,8 @@ static bool run_exact_loopback_prefix_root_four_way_self_checks(
         std::string reordered;
         for (const auto& line : candidate.access_records) reordered += line + "\n";
         std::string missing;
-        for (size_t i = 0u; i < 4u; i++) missing += valid[2].access_records[i] + "\n";
+        for (::safecpp::range_int<0, 5> i; i < 4u; ++i)
+            missing += valid[2].access_records[i.index()] + "\n";
         std::string detail;
         if (parse_exact_loopback_prefix_root_rut_access(reordered, candidate, detail, profile) ||
             parse_exact_loopback_prefix_root_rut_access(missing, candidate, detail, profile)) {
@@ -49665,8 +49990,8 @@ static bool run_exact_loopback_prefix_root_four_way_self_checks(
     changed_four[2].negative_port = changed_four[2].frontend_port;
     changed_four[2].config = make_exact_loopback_prefix_root_fragment(
         changed_four[2].frontend_port, changed_four[2].backend_port, true, profile);
-    for (size_t i = 3u; i < 5u; i++) {
-        changed_four[2].wires[i] = dated(expected_clean_proxy_location_redirect(
+    for (::safecpp::range_int<3, 6> i; i < 5u; ++i) {
+        changed_four[2].wires[i.index()] = dated(expected_clean_proxy_location_redirect(
             changed_four[2].frontend_port, profile.semantics->location, i == 3u ? "" : "?x=1"));
     }
     std::string shared_sources[2] = {
@@ -49736,20 +50061,20 @@ static bool run_converter_exact_loopback_prefix_root_differential(
         error = std::string(profile.issue) + " could not create isolated generated-side resources";
         return false;
     }
-    for (size_t side = 0u; side < 2u; side++) {
-        const size_t base = rut::test::checked_test_product<size_t>(side, 3u);
-        const size_t port = paired_port_index(side);
-        const std::string identity = std::string(rut_path) + " " + temps[side].source +
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const size_t base = rut::test::checked_test_product<size_t>(side.to_u64(), 3u);
+        const size_t port = paired_port_index(side.to_u64());
+        const std::string identity = std::string(rut_path) + " " + temps[side.index()].source +
                                      " listen:" + std::to_string(ports[port]);
         if (!capture_generated_exact_loopback_prefix_root_side(
                 ports[port],
                 ports[rut::test::checked_test_sum<size_t>(port, 1u)],
-                temps[side],
+                temps[side.index()],
                 identity,
-                side == 0u,
+                side.to_u64() == 0u,
                 rut_path,
-                observations[fixture_position(side, 2u)],
-                generated_sources[side],
+                observations[fixture_position(side.to_u64(), 2u)],
+                generated_sources[side.index()],
                 error,
                 &reservations.fds[base],
                 &reservations.fds[rut::test::checked_test_sum<size_t>(base, 1u)],
@@ -50138,9 +50463,10 @@ static bool run_converter_exact_max_proxy_prefix_differential(
                 " P63 could not hold two .1/.2 frontend pairs and two .1 backends";
         return false;
     }
-    for (size_t i = 0u; i < std::size(ports); i++) {
-        for (size_t j = fixture_position(i); j < std::size(ports); j++) {
-            if (ports[i] == ports[j]) {
+    for (::safecpp::range_int<0, __int128_t{std::size(ports)} + 1> i; i < std::size(ports); ++i) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < std::size(ports);
+             ++j) {
+            if (ports[i.index()] == ports[j.index()]) {
                 error = std::string(profile.issue) +
                         " P63 reservations did not yield four unique port numbers";
                 return false;
@@ -50396,19 +50722,19 @@ static bool run_wildcard_max_no_uri_prefix_self_checks(std::string& error) {
 
     std::string nginx_access;
     std::string rut_access;
-    for (size_t i = 0u; i < 5u; rut::test::add_test_count(i)) {
+    for (::safecpp::range_int<0, 6> i; i < 5u; ++i) {
         const bool forward = i < 3u;
-        nginx_access += "scope raw=\"GET " + values[0].targets[i] +
+        nginx_access += "scope raw=\"GET " + values[0].targets[i.index()] +
                         " HTTP/1.1\" status=" + (forward ? "200" : "301") +
-                        " request_size=" + std::to_string(values[0].request_sizes[i]) +
-                        " response_size=" + std::to_string(values[0].wires[i].size()) +
+                        " request_size=" + std::to_string(values[0].request_sizes[i.index()]) +
+                        " response_size=" + std::to_string(values[0].wires[i.index()].size()) +
                         " host=\"client.example\" upstream_addr=\"" +
                         (forward ? "127.0.0.1:" + std::to_string(kPorts[1]) : "-") +
                         "\" upstream_status=" + (forward ? "200" : "-") + "\n";
-        rut_access += "2026-08-26T21:13:05.248Z GET " + values[1].targets[i] + " " +
+        rut_access += "2026-08-26T21:13:05.248Z GET " + values[1].targets[i.index()] + " " +
                       (forward ? "200" : "301") + " 361us " +
-                      std::to_string(values[1].request_sizes[i]) + " " +
-                      std::to_string(values[1].wires[i].size()) + " 127.0.0.1" +
+                      std::to_string(values[1].request_sizes[i.index()]) + " " +
+                      std::to_string(values[1].wires[i.index()].size()) + " 127.0.0.1" +
                       (forward ? " nginx_upstream 243us s=0\n" : " s=0\n");
     }
     MaxProxyPrefixObservation access_observation = values[1];
@@ -50921,8 +51247,8 @@ static bool capture_generated_exact_loopback_action_side(
         u32 get_routes = 0u;
         u32 any_routes = 0u;
         bool root_routes_owned = true;
-        for (u32 i = 0u; i < program.config.route_count; i++) {
-            const auto& route = program.config.routes[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < program.config.route_count; ++i) {
+            const auto& route = program.config.routes[i.index()];
             root_routes_owned = root_routes_owned && route.path_len == 1u && route.path[0] == '/' &&
                                 route.action == rut::RouteAction::JitHandler &&
                                 !route.needs_req_body;
@@ -51381,8 +51707,8 @@ static bool validate_exact_loopback_conditional_get_structure(const std::string&
     const rut::AstRouteDecl* ast_head = nullptr;
     const rut::AstRouteDecl* ast_get = nullptr;
     const rut::AstRouteDecl* ast_any = nullptr;
-    for (u32 index = 0u; index < ast->items.len; index++) {
-        const auto& item = ast->items[index];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> index; index < ast->items.len; ++index) {
+        const auto& item = ast->items[index.index()];
         if (item.kind != rut::AstItemKind::Route || !item.route.path.eq({"/", 1u})) continue;
         if (item.route.method_is_any) {
             if (ast_any != nullptr) {
@@ -51450,8 +51776,8 @@ static bool validate_exact_loopback_conditional_get_structure(const std::string&
     const rut::HirRoute* hir_head = nullptr;
     const rut::HirRoute* hir_get = nullptr;
     const rut::HirRoute* hir_any = nullptr;
-    for (u32 index = 0u; index < hir->routes.len; index++) {
-        const auto& route = hir->routes[index];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> index; index < hir->routes.len; ++index) {
+        const auto& route = hir->routes[index.index()];
         if (!route.path.eq({"/", 1u})) continue;
         const rut::HirRoute** target = nullptr;
         if (route.method == rut::kRouteMethodHead) target = &hir_head;
@@ -52164,22 +52490,24 @@ static bool validate_wildcard_listen_four_way(
     static constexpr const char* kOrders[] = {
         "listen-first", "location-first", "listen-first", "location-first"};
     u16 ports[8]{};
-    for (size_t side = 0u; side < 4u; side++) {
-        ports[paired_port_index(side)] = observations[side].frontend_port;
-        ports[paired_port_index(side, 1u)] = observations[side].backend_port;
-        if (observations[side].side != kSides[side] || observations[side].order != kOrders[side] ||
+    for (::safecpp::range_int<0, 5> side; side < 4u; ++side) {
+        ports[paired_port_index(side.to_u64())] = observations[side.index()].frontend_port;
+        ports[paired_port_index(side.to_u64(), 1u)] = observations[side.index()].backend_port;
+        if (observations[side.index()].side != kSides[side.index()] ||
+            observations[side.index()].order != kOrders[side.index()] ||
             !(profile.exact_loopback_address
-                  ? validate_exact_loopback_listen_observation(observations[side], error)
-                  : validate_wildcard_listen_observation(observations[side], error, profile.issue)))
+                  ? validate_exact_loopback_listen_observation(observations[side.index()], error)
+                  : validate_wildcard_listen_observation(
+                        observations[side.index()], error, profile.issue)))
             return false;
     }
-    for (size_t i = 0u; i < 8u; i++) {
-        if (ports[i] == 0u) {
+    for (::safecpp::range_int<0, 9> i; i < 8u; ++i) {
+        if (ports[i.index()] == 0u) {
             error = std::string(profile.issue) + " four-side validator received a zero endpoint";
             return false;
         }
-        for (size_t j = fixture_position(i); j < 8u; j++) {
-            if (ports[i] == ports[j]) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 8u; ++j) {
+            if (ports[i.index()] == ports[j.index()]) {
                 error = std::string(profile.issue) +
                         " nginx/generated sides shared a frontend/backend port";
                 return false;
@@ -52203,13 +52531,14 @@ static bool validate_wildcard_listen_four_way(
                                             &observation.access_scope})
             append_fixture_resource(resources, resource_count, resource);
     }
-    for (size_t i = 0u; i < resource_count; i++) {
-        if (resources[i]->empty()) {
+    for (::safecpp::range_int<0> i; i < resource_count; ++i) {
+        if (resources[i.index()]->empty()) {
             error = std::string(profile.issue) + " four-side resource or label identity was empty";
             return false;
         }
-        for (size_t j = fixture_position(i); j < resource_count; j++) {
-            if (*resources[i] == *resources[j]) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < resource_count;
+             ++j) {
+            if (*resources[i.index()] == *resources[j.index()]) {
                 error = std::string(profile.issue) +
                         " nginx/generated sides shared a resource or label identity";
                 return false;
@@ -52218,17 +52547,18 @@ static bool validate_wildcard_listen_four_way(
     }
 
     std::string canonical_sources[2] = {generated_sources[0], generated_sources[1]};
-    for (size_t side = 0u; side < 2u; side++) {
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
         const std::string listener =
             std::string(profile.exact_loopback_address ? "listen 127.0.0.1:" : "listen :") +
-            std::to_string(ports[paired_port_index(side, 4u)]) + "\n";
+            std::to_string(ports[paired_port_index(side.to_u64(), 4u)]) + "\n";
         const std::string canonical_listener =
             profile.exact_loopback_address ? "listen 127.0.0.1:FRONTEND\n" : "listen :FRONTEND\n";
         const std::string upstream = "upstream nginx_upstream at \"127.0.0.1:" +
-                                     std::to_string(ports[paired_port_index(side, 5u)]) + "\"\n";
+                                     std::to_string(ports[paired_port_index(side.to_u64(), 5u)]) +
+                                     "\"\n";
         if (!canonicalize_unique_port(
-                canonical_sources[side], listener, canonical_listener.c_str()) ||
-            !canonicalize_unique_port(canonical_sources[side],
+                canonical_sources[side.index()], listener, canonical_listener.c_str()) ||
+            !canonicalize_unique_port(canonical_sources[side.index()],
                                       upstream,
                                       "upstream nginx_upstream at "
                                       "\"127.0.0.1:BACKEND\"\n")) {
@@ -52245,30 +52575,31 @@ static bool validate_wildcard_listen_four_way(
 
     std::vector<char> canonical_wires[4];
     std::string canonical_histories[4];
-    for (size_t side = 0u; side < 4u; side++) {
-        canonical_wires[side] = observations[side].wire;
-        if (!normalize_date(canonical_wires[side])) {
+    for (::safecpp::range_int<0, 5> side; side < 4u; ++side) {
+        canonical_wires[side.index()] = observations[side.index()].wire;
+        if (!normalize_date(canonical_wires[side.index()])) {
             error = std::string(profile.issue) + " four-side wire lacked one strict Date";
             return false;
         }
-        canonical_histories[side].assign(observations[side].forward_history[0].begin(),
-                                         observations[side].forward_history[0].end());
+        canonical_histories[side.index()].assign(
+            observations[side.index()].forward_history[0].begin(),
+            observations[side.index()].forward_history[0].end());
         if (!canonicalize_unique_port(
-                canonical_histories[side],
-                "127.0.0.1:" + std::to_string(observations[side].backend_port),
+                canonical_histories[side.index()],
+                "127.0.0.1:" + std::to_string(observations[side.index()].backend_port),
                 "127.0.0.1:BACKEND")) {
             error = std::string(profile.issue) +
                     " four-side upstream backend canonicalization was missing or duplicate";
             return false;
         }
     }
-    for (size_t side = 1u; side < 4u; side++) {
-        if (canonical_wires[side] != canonical_wires[0]) {
+    for (::safecpp::range_int<1, 5> side; side < 4u; ++side) {
+        if (canonical_wires[side.index()] != canonical_wires[0]) {
             error = std::string(profile.issue) +
                     " nginx/generated Date-normalized downstream wires differed";
             return false;
         }
-        if (canonical_histories[side] != canonical_histories[0]) {
+        if (canonical_histories[side.index()] != canonical_histories[0]) {
             error = std::string(profile.issue) +
                     " nginx/generated canonical upstream histories differed";
             return false;
@@ -52293,10 +52624,10 @@ static bool run_wildcard_listen_differential_self_checks(
         return wire;
     };
     WildcardListenOracleObservation values[4];
-    for (size_t side = 0u; side < 4u; side++) {
-        auto& value = values[side];
+    for (::safecpp::range_int<0, 5> side; side < 4u; ++side) {
+        auto& value = values[side.index()];
         value.side = side < 2u ? "pinned-nginx" : "converter-generated-rut";
-        value.order = side % 2u == 0u ? "listen-first" : "location-first";
+        value.order = side.to_u64() % 2u == 0u ? "listen-first" : "location-first";
         value.temp_path =
             "/tmp/" + std::string(profile.issue + 1u) + "-" + value.side + "-" + value.order;
         value.config_path = value.temp_path + (side < 2u ? "/nginx.conf" : "/generated.rut");
@@ -52306,8 +52637,8 @@ static bool run_wildcard_listen_differential_self_checks(
             "process-" + std::string(profile.issue + 1u) + "-" + value.side + "-" + value.order;
         value.access_scope =
             "scope-" + std::string(profile.issue + 1u) + "-" + value.side + "-" + value.order;
-        value.frontend_port = kPorts[paired_port_index(side)];
-        value.backend_port = kPorts[paired_port_index(side, 1u)];
+        value.frontend_port = kPorts[paired_port_index(side.to_u64())];
+        value.backend_port = kPorts[paired_port_index(side.to_u64(), 1u)];
         value.client_host = profile.client_host;
         if (profile.exact_loopback_address) {
             value.listen_address = "127.0.0.1";
@@ -52342,15 +52673,16 @@ static bool run_wildcard_listen_differential_self_checks(
     }
 
     std::string sources[2];
-    for (size_t side = 0u; side < 2u; side++) {
-        std::string input = make_wildcard_listen_fragment(kPorts[paired_port_index(side, 4u)],
-                                                          kPorts[paired_port_index(side, 5u)],
-                                                          side == 0u,
-                                                          profile);
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        std::string input =
+            make_wildcard_listen_fragment(kPorts[paired_port_index(side.to_u64(), 4u)],
+                                          kPorts[paired_port_index(side.to_u64(), 5u)],
+                                          side.to_u64() == 0u,
+                                          profile);
         if (!validate_wildcard_listen_config(input,
-                                             kPorts[paired_port_index(side, 4u)],
-                                             kPorts[paired_port_index(side, 5u)],
-                                             side == 0u,
+                                             kPorts[paired_port_index(side.to_u64(), 4u)],
+                                             kPorts[paired_port_index(side.to_u64(), 5u)],
+                                             side.to_u64() == 0u,
                                              error,
                                              profile))
             return false;
@@ -52365,7 +52697,7 @@ static bool run_wildcard_listen_differential_self_checks(
             return false;
         }
         const rut::Str output = lowered.value().view();
-        sources[side].assign(output.ptr, output.len.value());
+        sources[side.index()].assign(output.ptr, output.len.value());
     }
     if (!validate_wildcard_listen_four_way(values, sources, error, profile)) return false;
 
@@ -52457,15 +52789,16 @@ static bool run_wildcard_listen_differential_self_checks(
                         "shared-frontend-port"))
         return false;
     std::string precondition_error;
-    for (size_t side = 0u; side < 4u; side++) {
-        const auto& observation = mutated[side];
-        if (observation.side != values[side].side || observation.order != values[side].order ||
-            observation.temp_path != values[side].temp_path ||
-            observation.config_path != values[side].config_path ||
-            observation.log_path != values[side].log_path ||
-            observation.access_path != values[side].access_path ||
-            observation.process_identity != values[side].process_identity ||
-            observation.access_scope != values[side].access_scope) {
+    for (::safecpp::range_int<0, 5> side; side < 4u; ++side) {
+        const auto& observation = mutated[side.index()];
+        if (observation.side != values[side.index()].side ||
+            observation.order != values[side.index()].order ||
+            observation.temp_path != values[side.index()].temp_path ||
+            observation.config_path != values[side.index()].config_path ||
+            observation.log_path != values[side.index()].log_path ||
+            observation.access_path != values[side.index()].access_path ||
+            observation.process_identity != values[side.index()].process_identity ||
+            observation.access_scope != values[side.index()].access_scope) {
             error = "#342 shared-port mutation changed an unrelated side/order/resource label";
             return false;
         }
@@ -52504,15 +52837,15 @@ static bool run_wildcard_listen_differential_self_checks(
                                  mutated[3].frontend_port,
                                  mutated[3].backend_port};
     u32 duplicate_port_pairs = 0u;
-    for (size_t i = 0u; i < 8u; i++) {
-        if (shared_ports[i] == 0u) {
+    for (::safecpp::range_int<0, 9> i; i < 8u; ++i) {
+        if (shared_ports[i.index()] == 0u) {
             error = "#342 shared-port mutation introduced an unintended zero port";
             return false;
         }
-        for (size_t j = fixture_position(i); j < 8u; j++) {
-            if (shared_ports[i] != shared_ports[j]) continue;
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 8u; ++j) {
+            if (shared_ports[i.index()] != shared_ports[j.index()]) continue;
             rut::test::add_test_count(duplicate_port_pairs);
-            if (i != 0u || j != 6u) {
+            if (i.to_u64() != 0u || j != 6u) {
                 error = "#342 shared-port mutation introduced the wrong duplicate endpoint pair";
                 return false;
             }
@@ -52530,13 +52863,15 @@ static bool run_wildcard_listen_differential_self_checks(
             rut::test::append_test_byte(shared_port_resources, shared_port_resource_count) =
                 resource;
     }
-    for (size_t i = 0u; i < shared_port_resource_count; i++) {
-        if (shared_port_resources[i]->empty()) {
+    for (::safecpp::range_int<0> i; i < shared_port_resource_count; ++i) {
+        if (shared_port_resources[i.index()]->empty()) {
             error = "#342 shared-port mutation emptied an unrelated resource identity";
             return false;
         }
-        for (size_t j = fixture_position(i); j < shared_port_resource_count; j++) {
-            if (*shared_port_resources[i] == *shared_port_resources[j]) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64()));
+             j < shared_port_resource_count;
+             ++j) {
+            if (*shared_port_resources[i.index()] == *shared_port_resources[j.index()]) {
                 error = "#342 shared-port mutation duplicated an unrelated resource identity";
                 return false;
             }
@@ -52549,15 +52884,16 @@ static bool run_wildcard_listen_differential_self_checks(
     std::string shared_canonical_sources[2] = {shared_port_sources[0], shared_port_sources[1]};
     const u16 shared_generated_frontends[2] = {mutated[2].frontend_port, mutated[3].frontend_port};
     const u16 shared_generated_backends[2] = {mutated[2].backend_port, mutated[3].backend_port};
-    for (size_t side = 0u; side < 2u; side++) {
-        const std::string listener = source_listener(shared_generated_frontends[side]);
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const std::string listener = source_listener(shared_generated_frontends[side.index()]);
         const std::string canonical_listener =
             profile.exact_loopback_address ? "listen 127.0.0.1:FRONTEND\n" : "listen :FRONTEND\n";
         const std::string upstream = "upstream nginx_upstream at \"127.0.0.1:" +
-                                     std::to_string(shared_generated_backends[side]) + "\"\n";
+                                     std::to_string(shared_generated_backends[side.index()]) +
+                                     "\"\n";
         if (!canonicalize_unique_port(
-                shared_canonical_sources[side], listener, canonical_listener.c_str()) ||
-            !canonicalize_unique_port(shared_canonical_sources[side],
+                shared_canonical_sources[side.index()], listener, canonical_listener.c_str()) ||
+            !canonicalize_unique_port(shared_canonical_sources[side.index()],
                                       upstream,
                                       "upstream nginx_upstream at "
                                       "\"127.0.0.1:BACKEND\"\n")) {
@@ -52852,16 +53188,16 @@ static bool run_converter_wildcard_listen_differential(
             !validate_exact_loopback_guard_fd(reservations.fds[4], generated_ports[2], error))
             return false;
     } else {
-        for (size_t i = 0u; i < 4u; i++) {
-            if (reservations.reserve(i, generated_ports[i])) continue;
+        for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
+            if (reservations.reserve(i.to_u64(), generated_ports[i.index()])) continue;
             error = std::string(profile.issue) +
                     " could not simultaneously reserve four generated-side ports";
             return false;
         }
     }
-    for (size_t i = 0u; i < 4u; i++) {
-        for (size_t j = fixture_position(i); j < 4u; j++) {
-            if (generated_ports[i] == generated_ports[j]) {
+    for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 4u; ++j) {
+            if (generated_ports[i.index()] == generated_ports[j.index()]) {
                 error = std::string(profile.issue) + " generated sides reserved duplicate ports";
                 return false;
             }
@@ -52886,22 +53222,23 @@ static bool run_converter_wildcard_listen_differential(
                 " could not create independent generated-side resource trees";
         return false;
     }
-    for (size_t side = 0u; side < 2u; side++) {
-        const size_t port = paired_port_index(side);
-        const size_t reservation_base = profile.exact_loopback_address
-                                            ? rut::test::checked_test_product<size_t>(side, 3u)
-                                            : port;
-        const std::string identity = std::string(rut_path) + " " + temps[side].source +
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const size_t port = paired_port_index(side.to_u64());
+        const size_t reservation_base =
+            profile.exact_loopback_address
+                ? rut::test::checked_test_product<size_t>(side.to_u64(), 3u)
+                : port;
+        const std::string identity = std::string(rut_path) + " " + temps[side.index()].source +
                                      " listen:" + std::to_string(generated_ports[port]);
         if (!capture_generated_wildcard_listen_side(
                 generated_ports[port],
                 generated_ports[fixture_position(port)],
-                temps[side],
+                temps[side.index()],
                 identity,
-                side == 0u,
+                side.to_u64() == 0u,
                 rut_path,
-                observations[fixture_position(side, 2u)],
-                generated_sources[side],
+                observations[fixture_position(side.to_u64(), 2u)],
+                generated_sources[side.index()],
                 error,
                 &reservations.fds[reservation_base],
                 &reservations.fds[rut::test::checked_test_sum<size_t>(
@@ -52922,8 +53259,8 @@ static bool run_converter_wildcard_listen_differential(
             return false;
         }
     } else {
-        for (size_t i = 0u; i < 4u; i++) {
-            if (reservations.fds[i] < 0) continue;
+        for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
+            if (reservations.fds[i.index()] < 0) continue;
             error = std::string(profile.issue) +
                     " generated capture did not consume all held reservations";
             return false;
@@ -52943,39 +53280,42 @@ static bool validate_exact_loopback_return204_four_way(
     u16 ports[8]{};
     const std::string* resources[24]{};
     size_t resource_count = 0u;
-    for (size_t side = 0u; side < 4u; side++) {
-        ports[paired_port_index(side)] = observations[side].frontend_port;
-        ports[paired_port_index(side, 1u)] = observations[side].backend_port;
-        if (observations[side].side != kSides[side] || observations[side].order != kOrders[side] ||
-            !validate_exact_loopback_return204_observation(observations[side], error))
+    for (::safecpp::range_int<0, 5> side; side < 4u; ++side) {
+        ports[paired_port_index(side.to_u64())] = observations[side.index()].frontend_port;
+        ports[paired_port_index(side.to_u64(), 1u)] = observations[side.index()].backend_port;
+        if (observations[side.index()].side != kSides[side.index()] ||
+            observations[side.index()].order != kOrders[side.index()] ||
+            !validate_exact_loopback_return204_observation(observations[side.index()], error))
             return false;
-        for (const std::string* resource : {&observations[side].temp_path,
-                                            &observations[side].config_path,
-                                            &observations[side].log_path,
-                                            &observations[side].access_path,
-                                            &observations[side].process_identity,
-                                            &observations[side].access_scope})
+        for (const std::string* resource : {&observations[side.index()].temp_path,
+                                            &observations[side.index()].config_path,
+                                            &observations[side.index()].log_path,
+                                            &observations[side.index()].access_path,
+                                            &observations[side.index()].process_identity,
+                                            &observations[side.index()].access_scope})
             append_fixture_resource(resources, resource_count, resource);
     }
-    for (size_t i = 0u; i < std::size(ports); i++) {
-        if (ports[i] == 0u) {
+    for (::safecpp::range_int<0, __int128_t{std::size(ports)} + 1> i; i < std::size(ports); ++i) {
+        if (ports[i.index()] == 0u) {
             error = "#348 four-side endpoint was zero";
             return false;
         }
-        for (size_t j = fixture_position(i); j < std::size(ports); j++) {
-            if (ports[i] == ports[j]) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < std::size(ports);
+             ++j) {
+            if (ports[i.index()] == ports[j.index()]) {
                 error = "#348 nginx/generated sides shared a frontend/backend port";
                 return false;
             }
         }
     }
-    for (size_t i = 0u; i < resource_count; i++) {
-        if (resources[i]->empty()) {
+    for (::safecpp::range_int<0> i; i < resource_count; ++i) {
+        if (resources[i.index()]->empty()) {
             error = "#348 four-side resource identity was empty";
             return false;
         }
-        for (size_t j = fixture_position(i); j < resource_count; j++) {
-            if (*resources[i] == *resources[j]) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < resource_count;
+             ++j) {
+            if (*resources[i.index()] == *resources[j.index()]) {
                 error = "#348 nginx/generated sides shared a resource identity";
                 return false;
             }
@@ -52987,13 +53327,14 @@ static bool validate_exact_loopback_return204_four_way(
             generated_sources[1], ports[6], ports[7], error))
         return false;
     std::string canonical_sources[2] = {generated_sources[0], generated_sources[1]};
-    for (size_t side = 0u; side < 2u; side++) {
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
         const std::string listener =
-            "listen 127.0.0.1:" + std::to_string(ports[paired_port_index(side, 4u)]);
+            "listen 127.0.0.1:" + std::to_string(ports[paired_port_index(side.to_u64(), 4u)]);
         const std::string upstream =
-            "127.0.0.1:" + std::to_string(ports[paired_port_index(side, 5u)]);
-        if (!canonicalize_unique_port(canonical_sources[side], listener, "listen EXACT:FRONTEND") ||
-            !canonicalize_unique_port(canonical_sources[side], upstream, "EXACT:BACKEND")) {
+            "127.0.0.1:" + std::to_string(ports[paired_port_index(side.to_u64(), 5u)]);
+        if (!canonicalize_unique_port(
+                canonical_sources[side.index()], listener, "listen EXACT:FRONTEND") ||
+            !canonicalize_unique_port(canonical_sources[side.index()], upstream, "EXACT:BACKEND")) {
             error = "#348 generated source endpoint canonicalization was not unique";
             return false;
         }
@@ -53019,11 +53360,12 @@ static bool validate_exact_loopback_return204_four_way(
         return request;
     };
     const std::string canonical_history = canonical_upstream(observations[0]);
-    for (size_t side = 1u; side < 4u; side++) {
-        if (!same_normalized(observations[0].local_wire, observations[side].local_wire) ||
-            !same_normalized(observations[0].fallback_wire, observations[side].fallback_wire) ||
+    for (::safecpp::range_int<1, 5> side; side < 4u; ++side) {
+        if (!same_normalized(observations[0].local_wire, observations[side.index()].local_wire) ||
+            !same_normalized(observations[0].fallback_wire,
+                             observations[side.index()].fallback_wire) ||
             canonical_history.empty() ||
-            canonical_upstream(observations[side]) != canonical_history) {
+            canonical_upstream(observations[side.index()]) != canonical_history) {
             error = "#348 four sides changed a normalized wire or canonical upstream request";
             return false;
         }
@@ -53042,43 +53384,46 @@ static bool validate_exact_loopback_bodyful_four_way(
     u16 ports[8]{};
     const std::string* resources[24]{};
     size_t resource_count = 0u;
-    for (size_t side = 0u; side < 4u; side++) {
-        ports[paired_port_index(side)] = observations[side].frontend_port;
-        ports[paired_port_index(side, 1u)] = observations[side].backend_port;
+    for (::safecpp::range_int<0, 5> side; side < 4u; ++side) {
+        ports[paired_port_index(side.to_u64())] = observations[side.index()].frontend_port;
+        ports[paired_port_index(side.to_u64(), 1u)] = observations[side.index()].backend_port;
         const bool valid_side =
-            side < 2u
-                ? validate_exact_loopback_bodyful_observation(observations[side], error)
-                : validate_exact_loopback_bodyful_generated_observation(observations[side], error);
-        if (observations[side].side != kSides[side] || observations[side].order != kOrders[side] ||
-            !valid_side)
+            side.to_u64() < 2u
+                ? validate_exact_loopback_bodyful_observation(observations[side.index()], error)
+                : validate_exact_loopback_bodyful_generated_observation(observations[side.index()],
+                                                                        error);
+        if (observations[side.index()].side != kSides[side.index()] ||
+            observations[side.index()].order != kOrders[side.index()] || !valid_side)
             return false;
-        for (const std::string* resource : {&observations[side].temp_path,
-                                            &observations[side].config_path,
-                                            &observations[side].log_path,
-                                            &observations[side].access_path,
-                                            &observations[side].process_identity,
-                                            &observations[side].access_scope})
+        for (const std::string* resource : {&observations[side.index()].temp_path,
+                                            &observations[side.index()].config_path,
+                                            &observations[side.index()].log_path,
+                                            &observations[side.index()].access_path,
+                                            &observations[side.index()].process_identity,
+                                            &observations[side.index()].access_scope})
             append_fixture_resource(resources, resource_count, resource);
     }
-    for (size_t i = 0u; i < std::size(ports); i++) {
-        if (ports[i] == 0u) {
+    for (::safecpp::range_int<0, __int128_t{std::size(ports)} + 1> i; i < std::size(ports); ++i) {
+        if (ports[i.index()] == 0u) {
             error = "#349 four-side endpoint was zero";
             return false;
         }
-        for (size_t j = fixture_position(i); j < std::size(ports); j++) {
-            if (ports[i] == ports[j]) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < std::size(ports);
+             ++j) {
+            if (ports[i.index()] == ports[j.index()]) {
                 error = "#349 nginx/generated sides shared a frontend/backend port";
                 return false;
             }
         }
     }
-    for (size_t i = 0u; i < resource_count; i++) {
-        if (resources[i]->empty()) {
+    for (::safecpp::range_int<0> i; i < resource_count; ++i) {
+        if (resources[i.index()]->empty()) {
             error = "#349 four-side resource identity was empty";
             return false;
         }
-        for (size_t j = fixture_position(i); j < resource_count; j++) {
-            if (*resources[i] == *resources[j]) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < resource_count;
+             ++j) {
+            if (*resources[i.index()] == *resources[j.index()]) {
                 error = "#349 nginx/generated sides shared a resource identity";
                 return false;
             }
@@ -53090,13 +53435,14 @@ static bool validate_exact_loopback_bodyful_four_way(
             generated_sources[1], ports[6], ports[7], error))
         return false;
     std::string canonical_sources[2] = {generated_sources[0], generated_sources[1]};
-    for (size_t side = 0u; side < 2u; side++) {
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
         const std::string listener =
-            "listen 127.0.0.1:" + std::to_string(ports[paired_port_index(side, 4u)]);
+            "listen 127.0.0.1:" + std::to_string(ports[paired_port_index(side.to_u64(), 4u)]);
         const std::string upstream =
-            "127.0.0.1:" + std::to_string(ports[paired_port_index(side, 5u)]);
-        if (!canonicalize_unique_port(canonical_sources[side], listener, "listen EXACT:FRONTEND") ||
-            !canonicalize_unique_port(canonical_sources[side], upstream, "EXACT:BACKEND")) {
+            "127.0.0.1:" + std::to_string(ports[paired_port_index(side.to_u64(), 5u)]);
+        if (!canonicalize_unique_port(
+                canonical_sources[side.index()], listener, "listen EXACT:FRONTEND") ||
+            !canonicalize_unique_port(canonical_sources[side.index()], upstream, "EXACT:BACKEND")) {
             error = "#349 generated source endpoint canonicalization was not unique";
             return false;
         }
@@ -53122,11 +53468,12 @@ static bool validate_exact_loopback_bodyful_four_way(
         return request;
     };
     const std::string canonical_history = canonical_upstream(observations[0]);
-    for (size_t side = 1u; side < 4u; side++) {
-        if (!same_normalized(observations[0].local_wire, observations[side].local_wire) ||
-            !same_normalized(observations[0].fallback_wire, observations[side].fallback_wire) ||
+    for (::safecpp::range_int<1, 5> side; side < 4u; ++side) {
+        if (!same_normalized(observations[0].local_wire, observations[side.index()].local_wire) ||
+            !same_normalized(observations[0].fallback_wire,
+                             observations[side.index()].fallback_wire) ||
             canonical_history.empty() ||
-            canonical_upstream(observations[side]) != canonical_history) {
+            canonical_upstream(observations[side.index()]) != canonical_history) {
             error = "#349 four sides changed a normalized wire or canonical upstream request";
             return false;
         }
@@ -53174,20 +53521,20 @@ static bool run_exact_loopback_return204_four_way_self_checks(std::string& error
     };
     ExactLoopbackReturn204Observation valid[4];
     std::string sources[2];
-    for (size_t side = 0u; side < 4u; side++) {
-        auto& value = valid[side];
+    for (::safecpp::range_int<0, 5> side; side < 4u; ++side) {
+        auto& value = valid[side.index()];
         const bool generated = side >= 2u;
-        const bool exact_first = side % 2u == 0u;
+        const bool exact_first = side.to_u64() % 2u == 0u;
         value.side = generated ? "converter-generated-rut" : "pinned-nginx";
         value.order = exact_first ? "exact-before-root" : "root-before-exact";
-        value.temp_path = "/tmp/348-four-" + std::to_string(side);
+        value.temp_path = "/tmp/348-four-" + std::to_string(side.to_u64());
         value.config_path = value.temp_path + (generated ? "/generated.rut" : "/nginx.conf");
         value.log_path = value.temp_path + "/runtime.log";
         value.access_path = value.temp_path + "/access.log";
-        value.process_identity = "348-process-" + std::to_string(side);
-        value.access_scope = "348-scope-" + std::to_string(side);
-        value.frontend_port = kPorts[paired_port_index(side)];
-        value.backend_port = kPorts[paired_port_index(side, 1u)];
+        value.process_identity = "348-process-" + std::to_string(side.to_u64());
+        value.access_scope = "348-scope-" + std::to_string(side.to_u64());
+        value.frontend_port = kPorts[paired_port_index(side.to_u64())];
+        value.backend_port = kPorts[paired_port_index(side.to_u64(), 1u)];
         value.negative_port = value.frontend_port;
         value.config = generated ? make_exact_loopback_return204_fragment(
                                        value.frontend_port, value.backend_port, exact_first)
@@ -53432,20 +53779,20 @@ static bool run_exact_loopback_bodyful_four_way_self_checks(std::string& error) 
     };
     ExactLoopbackBodyfulReturnObservation valid[4];
     std::string sources[2];
-    for (size_t side = 0u; side < 4u; side++) {
-        auto& value = valid[side];
+    for (::safecpp::range_int<0, 5> side; side < 4u; ++side) {
+        auto& value = valid[side.index()];
         const bool generated = side >= 2u;
-        const bool exact_first = side % 2u == 0u;
+        const bool exact_first = side.to_u64() % 2u == 0u;
         value.side = generated ? "converter-generated-rut" : "pinned-nginx";
         value.order = exact_first ? "exact-before-root" : "root-before-exact";
-        value.temp_path = "/tmp/349-four-" + std::to_string(side);
+        value.temp_path = "/tmp/349-four-" + std::to_string(side.to_u64());
         value.config_path = value.temp_path + (generated ? "/source.rut" : "/nginx.conf");
         value.log_path = value.temp_path + "/runtime.log";
         value.access_path = value.temp_path + "/access.log";
-        value.process_identity = "process-349-" + std::to_string(side);
-        value.access_scope = "scope-349-" + std::to_string(side);
-        value.frontend_port = kPorts[paired_port_index(side)];
-        value.backend_port = kPorts[paired_port_index(side, 1u)];
+        value.process_identity = "process-349-" + std::to_string(side.to_u64());
+        value.access_scope = "scope-349-" + std::to_string(side.to_u64());
+        value.frontend_port = kPorts[paired_port_index(side.to_u64())];
+        value.backend_port = kPorts[paired_port_index(side.to_u64(), 1u)];
         value.negative_port = value.frontend_port;
         value.config = generated
                            ? make_exact_loopback_pinned_fragment(value.frontend_port,
@@ -53763,9 +54110,13 @@ static bool run_converter_exact_loopback_return204_differential(
         error = "#348 could not retain generated .1/.2 frontend pairs and .1 backends";
         return false;
     }
-    for (size_t i = 0u; i < std::size(generated_ports); i++) {
-        for (size_t j = fixture_position(i); j < std::size(generated_ports); j++) {
-            if (generated_ports[i] == generated_ports[j]) {
+    for (::safecpp::range_int<0, __int128_t{std::size(generated_ports)} + 1> i;
+         i < std::size(generated_ports);
+         ++i) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64()));
+             j < std::size(generated_ports);
+             ++j) {
+            if (generated_ports[i.index()] == generated_ports[j.index()]) {
                 error = "#348 generated sides reserved duplicate port numbers";
                 return false;
             }
@@ -53782,20 +54133,20 @@ static bool run_converter_exact_loopback_return204_differential(
         error = "#348 could not create isolated generated-side resources";
         return false;
     }
-    for (size_t side = 0u; side < 2u; side++) {
-        const size_t base = rut::test::checked_test_product<size_t>(side, 3u);
-        const size_t port = paired_port_index(side);
-        const std::string identity = std::string(rut_path) + " " + temps[side].source +
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const size_t base = rut::test::checked_test_product<size_t>(side.to_u64(), 3u);
+        const size_t port = paired_port_index(side.to_u64());
+        const std::string identity = std::string(rut_path) + " " + temps[side.index()].source +
                                      " listen:" + std::to_string(generated_ports[port]);
         if (!capture_generated_exact_loopback_return204_side(
                 generated_ports[port],
                 generated_ports[fixture_position(port)],
-                temps[side],
+                temps[side.index()],
                 identity,
-                side == 0u,
+                side.to_u64() == 0u,
                 rut_path,
-                observations[fixture_position(side, 2u)],
-                generated_sources[side],
+                observations[fixture_position(side.to_u64(), 2u)],
+                generated_sources[side.index()],
                 error,
                 &reservations.fds[base],
                 &reservations.fds[rut::test::checked_test_sum<size_t>(base, 1u)],
@@ -53829,9 +54180,13 @@ static bool run_converter_exact_loopback_bodyful_differential(
         error = "#349 could not retain generated .1/.2 frontend pairs and .1 backends";
         return false;
     }
-    for (size_t i = 0u; i < std::size(generated_ports); i++) {
-        for (size_t j = fixture_position(i); j < std::size(generated_ports); j++) {
-            if (generated_ports[i] == generated_ports[j]) {
+    for (::safecpp::range_int<0, __int128_t{std::size(generated_ports)} + 1> i;
+         i < std::size(generated_ports);
+         ++i) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64()));
+             j < std::size(generated_ports);
+             ++j) {
+            if (generated_ports[i.index()] == generated_ports[j.index()]) {
                 error = "#349 generated sides reserved duplicate port numbers";
                 return false;
             }
@@ -53848,26 +54203,26 @@ static bool run_converter_exact_loopback_bodyful_differential(
         error = "#349 could not create isolated generated-side resources";
         return false;
     }
-    for (size_t side = 0u; side < 2u; side++) {
-        const size_t base = rut::test::checked_test_product<size_t>(side, 3u);
-        const size_t port = paired_port_index(side);
-        const std::string identity = std::string(rut_path) + " " + temps[side].source +
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const size_t base = rut::test::checked_test_product<size_t>(side.to_u64(), 3u);
+        const size_t port = paired_port_index(side.to_u64());
+        const std::string identity = std::string(rut_path) + " " + temps[side.index()].source +
                                      " listen:" + std::to_string(generated_ports[port]);
         if (!capture_generated_exact_loopback_bodyful_side(
                 generated_ports[port],
                 generated_ports[fixture_position(port)],
-                temps[side],
+                temps[side.index()],
                 identity,
-                side == 0u,
+                side.to_u64() == 0u,
                 rut_path,
-                observations[fixture_position(side, 2u)],
-                generated_sources[side],
+                observations[fixture_position(side.to_u64(), 2u)],
+                generated_sources[side.index()],
                 error,
                 &reservations.fds[base],
                 &reservations.fds[rut::test::checked_test_sum<size_t>(base, 1u)],
                 &reservations.fds[rut::test::checked_test_sum<size_t>(base, 2u)]) ||
             !validate_exact_loopback_bodyful_generated_observation(
-                observations[fixture_position(side, 2u)], error))
+                observations[fixture_position(side.to_u64(), 2u)], error))
             return false;
     }
     if (reservations.fds[0] >= 0 || reservations.fds[2] >= 0 || reservations.fds[3] >= 0 ||
@@ -56516,8 +56871,8 @@ static bool validate_converter_request_length_source(const std::string& source,
         bool get = false;
         bool any = false;
         u32 route_count = 0u;
-        for (u32 index = 0u; index < ast->items.len; index++) {
-            const auto& item = ast->items[index];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> index; index < ast->items.len; ++index) {
+            const auto& item = ast->items[index.index()];
             if (item.kind != rut::AstItemKind::Route) continue;
             rut::test::add_test_count(route_count);
             if (!item.route.path.eq({"/", 1u}) || item.route.statements.len != 1u ||
@@ -56652,8 +57007,8 @@ static bool validate_converter_retained_off_source(const std::string& source,
     u32 listener_count = 0u;
     u32 upstream_count = 0u;
     const std::string expected_host = "127.0.0.1:" + std::to_string(backend_port);
-    for (u32 index = 0u; index < ast->items.len; index++) {
-        const rut::AstItem& item = ast->items[index];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> index; index < ast->items.len; ++index) {
+        const rut::AstItem& item = ast->items[index.index()];
         if (item.kind == rut::AstItemKind::AccessLog) {
             error = "#591 generated Off RUT parsed an access-log sink";
             return false;
@@ -56801,11 +57156,11 @@ static bool validate_custom_hide_timeout_loaded_program(
         if (policy.head_mode != head || policy.hide_header_count != 4u ||
             !owned(policy.server, config.response_policy_bytes, config.response_policy_bytes_used))
             return false;
-        for (u32 i = 0u; i < 4u; i++)
-            if (!owned(policy.hide_headers[i],
+        for (::safecpp::range_int<0, 5> i; i < 4u; ++i)
+            if (!owned(policy.hide_headers[i.index()],
                        config.response_policy_bytes,
                        config.response_policy_bytes_used) ||
-                !policy.hide_headers[i].eq(names[i]))
+                !policy.hide_headers[i.index()].eq(names[i.index()]))
                 return false;
         return true;
     };
@@ -56879,8 +57234,8 @@ static bool validate_custom_hide_timeout_loaded_program(
     const rut::RouteEntry* head = nullptr;
     const rut::RouteEntry* get = nullptr;
     const rut::RouteEntry* any = nullptr;
-    for (u32 i = 0u; i < program->config.route_count; i++) {
-        const auto& route = program->config.routes[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < program->config.route_count; ++i) {
+        const auto& route = program->config.routes[i.index()];
         if (route.path_len != 1u || route.path[0] != '/' ||
             route.action != rut::RouteAction::JitHandler || route.fn == nullptr)
             return error = "#616 loaded custom-hide timeout route inventory was not exact", false;
@@ -57119,14 +57474,19 @@ static bool validate_custom_hide_timeout_loaded_program(
              ? '1'
              : '0');
     size_t replacement_count = 0u;
-    for (size_t at = mutant_source.find(emitted_hide); at != std::string::npos;
-         at = mutant_source.find(emitted_hide,
-                                 rut::test::checked_test_sum<size_t>(at, emitted_hide.size()))) {
+    rut::range_int<0, rut::kI64ExclusiveEnd> next_match;
+    for (;;) {
+        const size_t found = mutant_source.find(emitted_hide, next_match.index());
+        if (found == std::string::npos) break;
+        rut::range_int<0, rut::kI64ExclusiveEnd> at;
+        if (!at.try_set(found)) RUT_TRAP("fixture match position exceeds range");
         mutant_source.replace(
-            rut::test::checked_test_sum<size_t>(at, emitted_hide.find(custom_name)),
+            rut::test::checked_test_sum<size_t>(at.index(), emitted_hide.find(custom_name)),
             strlen(custom_name),
             mutant_name);
         rut::test::add_test_count(replacement_count);
+        const size_t next = rut::test::checked_test_sum<size_t>(at.index(), emitted_hide.size());
+        if (!next_match.try_set(next)) RUT_TRAP("fixture match position exceeds range");
     }
     if (replacement_count == 0u) {
         error = "#616 loaded custom-hide timeout source lacked emitted hide lists";
@@ -57163,8 +57523,8 @@ static bool validate_custom_hide_timeout_loaded_program(
     }
     const rut::RouteEntry* mutant_get = nullptr;
     u32 mutant_get_count = 0u;
-    for (u32 i = 0u; i < mutant->config.route_count; i++) {
-        const auto& route = mutant->config.routes[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < mutant->config.route_count; ++i) {
+        const auto& route = mutant->config.routes[i.index()];
         if (route.method == rut::kRouteMethodGet && route.path_len == 1u && route.path[0] == '/' &&
             route.fn != nullptr && route.action == rut::RouteAction::JitHandler) {
             mutant_get = &route;
@@ -57449,9 +57809,9 @@ static bool run_converter_request_length_rut_side(
             };
             const auto exact_policy = [&](const rut::ForwardResponsePolicySpec& policy) {
                 if (policy.hide_header_count != 4u) return false;
-                for (u32 hidden = 0u; hidden < 4u; hidden++) {
-                    if (!owned(policy.hide_headers[hidden]) ||
-                        !policy.hide_headers[hidden].eq(expected_names[hidden]))
+                for (::safecpp::range_int<0, 5> hidden; hidden < 4u; ++hidden) {
+                    if (!owned(policy.hide_headers[hidden.index()]) ||
+                        !policy.hide_headers[hidden.index()].eq(expected_names[hidden.index()]))
                         return false;
                 }
                 return owned(policy.server);
@@ -57462,16 +57822,18 @@ static bool run_converter_request_length_rut_side(
             }
             u16 head_policy_id = 0u;
             u16 ordinary_policy_id = 0u;
-            for (u32 index = 0u; index < loaded.value->config.response_policy_count; index++) {
-                const auto& policy = loaded.value->config.response_policies[index];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> index;
+                 index < loaded.value->config.response_policy_count;
+                 ++index) {
+                const auto& policy = loaded.value->config.response_policies[index.index()];
                 if (!exact_policy(policy)) {
                     error = "#600 loaded custom-hide response policy was not exact/owned";
                     return false;
                 }
                 if (policy.head_mode == rut::ResponsePolicyHeadMode::SuppressBody)
-                    head_policy_id = rut::test::checked_test_sum<u16>(index, 1u);
+                    head_policy_id = rut::test::checked_test_sum<u16>(index.to<unsigned>(), 1u);
                 else if (policy.head_mode == rut::ResponsePolicyHeadMode::Reject)
-                    ordinary_policy_id = rut::test::checked_test_sum<u16>(index, 1u);
+                    ordinary_policy_id = rut::test::checked_test_sum<u16>(index.to<unsigned>(), 1u);
                 else {
                     error = "#600 loaded custom-hide response policy had an invalid head mode";
                     return false;
@@ -57504,8 +57866,10 @@ static bool run_converter_request_length_rut_side(
             u32 bound_get = 0u;
             u32 bound_head = 0u;
             u32 bound_any = 0u;
-            for (u32 index = 0u; index < loaded.value->config.route_count; index++) {
-                const rut::RouteEntry& route = loaded.value->config.routes[index];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> index;
+                 index < loaded.value->config.route_count;
+                 ++index) {
+                const rut::RouteEntry& route = loaded.value->config.routes[index.index()];
                 if (route.path_len != 1u || route.path[0] != '/' ||
                     route.action != rut::RouteAction::JitHandler || route.fn == nullptr) {
                     error = "#600 loaded custom-hide RUT contained an unexpected route";
@@ -60536,9 +60900,11 @@ static bool validate_proxy_hide_header_generated_pair(const ProxyHideHeaderGener
                                           &second.access_probe_path,
                                           &first.process_identity,
                                           &second.process_identity};
-    for (size_t i = 0u; i < std::size(strings); i++)
-        for (size_t j = fixture_position(i); j < std::size(strings); j++)
-            if (*strings[i] == *strings[j]) {
+    for (::safecpp::range_int<0, __int128_t{std::size(strings)} + 1> i; i < std::size(strings); ++i)
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64()));
+             j < std::size(strings);
+             ++j)
+            if (*strings[i.index()] == *strings[j.index()]) {
                 error = "#373 generated pair resource/process identities were reused";
                 return false;
             }
@@ -60892,8 +61258,8 @@ static bool capture_proxy_hide_header_generated_pair(const char* rut_path,
     }
     HeldLoopbackPorts reservations;
     u16 ports[4] = {};
-    for (size_t i = 0u; i < 4u; i++) {
-        if (!reservations.reserve_four_digit(i, ports[i])) {
+    for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
+        if (!reservations.reserve_four_digit(i.to_u64(), ports[i.index()])) {
             error =
                 "#373 generated pair could not reserve all four unique four-digit ports before "
                 "launch";
@@ -60953,13 +61319,13 @@ static bool validate_proxy_hide_header_final(const ProxyHideHeaderFinalDifferent
         error = "#373 final differential generated endpoint-array binding failed";
         return false;
     }
-    for (size_t i = 0u; i < 8u; i++) {
-        if (value.ports[i] < 1024u || value.ports[i] > 9999u) {
+    for (::safecpp::range_int<0, 9> i; i < 8u; ++i) {
+        if (value.ports[i.index()] < 1024u || value.ports[i.index()] > 9999u) {
             error = "#373 final differential endpoint was not a four-digit port";
             return false;
         }
-        for (size_t j = fixture_position(i); j < 8u; j++) {
-            if (value.ports[i] == value.ports[j]) {
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64())); j < 8u; ++j) {
+            if (value.ports[i.index()] == value.ports[j.index()]) {
                 error = "#373 final differential reused one of eight held endpoints";
                 return false;
             }
@@ -60991,9 +61357,13 @@ static bool validate_proxy_hide_header_final(const ProxyHideHeaderFinalDifferent
             return false;
         }
     }
-    for (size_t i = 0u; i < std::size(identities); i++)
-        for (size_t j = fixture_position(i); j < std::size(identities); j++)
-            if (*identities[i] == *identities[j]) {
+    for (::safecpp::range_int<0, __int128_t{std::size(identities)} + 1> i;
+         i < std::size(identities);
+         ++i)
+        for (auto j = ::rut::checked_loop_start(fixture_position(i.to_u64()));
+             j < std::size(identities);
+             ++j)
+            if (*identities[i.index()] == *identities[j.index()]) {
                 error = "#373 final differential crossed a resource/process identity";
                 return false;
             }
@@ -61013,8 +61383,8 @@ static bool validate_proxy_hide_header_final(const ProxyHideHeaderFinalDifferent
             return false;
         }
     }
-    for (size_t i = 1u; i < downstream.size(); i++)
-        if (downstream[i] != downstream[0]) {
+    for (::safecpp::range_int<1> i; i < downstream.size(); ++i)
+        if (downstream[i.index()] != downstream[0]) {
             error = "#373 final differential N/R downstream wires differed";
             return false;
         }
@@ -61042,8 +61412,8 @@ static bool validate_proxy_hide_header_final(const ProxyHideHeaderFinalDifferent
                                               error))
         return false;
     upstream.push_back(canonical);
-    for (size_t i = 1u; i < upstream.size(); i++)
-        if (upstream[i] != upstream[0]) {
+    for (::safecpp::range_int<1> i; i < upstream.size(); ++i)
+        if (upstream[i.index()] != upstream[0]) {
             error = "#373 final differential N/R upstream Host/header wires differed";
             return false;
         }
@@ -61296,15 +61666,15 @@ static bool capture_proxy_hide_header_final(const char* rut_path,
                                             ProxyHideHeaderFinalDifferential& value,
                                             std::string& error) {
     TempDir temps[4];
-    for (size_t i = 0u; i < 4u; i++) {
-        if (!temps[i].create()) {
+    for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
+        if (!temps[i.index()].create()) {
             error = "#373 final differential could not create four independent TempDir trees";
             return false;
         }
     }
     HeldLoopbackPorts reservations;
-    for (size_t i = 0u; i < 8u; i++) {
-        if (!reservations.reserve_four_digit(i, value.ports[i])) {
+    for (::safecpp::range_int<0, 9> i; i < 8u; ++i) {
+        if (!reservations.reserve_four_digit(i.to_u64(), value.ports[i.index()])) {
             error = "#373 final differential could not reserve all eight unique ports before N1";
             return false;
         }
@@ -61740,8 +62110,8 @@ static bool validate_explicit_timeout_head_generated_source(const std::string& s
     }
     auto& ast = parsed.value();
     u32 exact_get_forwards = 0u;
-    for (u32 index = 0u; index < ast->items.len; index++) {
-        const auto& item = ast->items[index];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> index; index < ast->items.len; ++index) {
+        const auto& item = ast->items[index.index()];
         if (item.kind != rut::AstItemKind::Route || item.route.method_is_any ||
             item.route.method != static_cast<rut::u8>(rut::TokenType::KwGet) ||
             item.route.path.len.value() != 1u || item.route.path.ptr[0] != '/')
@@ -61793,8 +62163,8 @@ static bool validate_explicit_timeout_head_generated_source(const std::string& s
     }
     auto& hir = hir_result.value();
     const rut::HirRoute* hir_head = nullptr;
-    for (u32 index = 0u; index < hir->routes.len; index++) {
-        const auto& route = hir->routes[index];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> index; index < hir->routes.len; ++index) {
+        const auto& route = hir->routes[index.index()];
         if (route.method != rut::kRouteMethodHead || !route.path.eq({"/", 1u})) continue;
         if (hir_head != nullptr) {
             error = "#270 generated HIR duplicated the exact HEAD root route";
@@ -61835,8 +62205,8 @@ static bool validate_explicit_timeout_head_generated_source(const std::string& s
     }
     auto& mir = mir_result.value();
     const rut::MirFunction* mir_head = nullptr;
-    for (u32 index = 0u; index < mir->functions.len; index++) {
-        const auto& function = mir->functions[index];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> index; index < mir->functions.len; ++index) {
+        const auto& function = mir->functions[index.index()];
         if (function.method != rut::kRouteMethodHead || !function.path.eq({"/", 1u})) continue;
         if (mir_head != nullptr) {
             error = "#270 generated MIR duplicated the exact HEAD root function";
@@ -61881,8 +62251,9 @@ static bool validate_explicit_timeout_head_generated_source(const std::string& s
     }
     const auto verified = rut::rir::verify_module(rir.value.module);
     const rut::rir::Function* rir_head = nullptr;
-    for (u32 index = 0u; index < rir.value.module.func_count; index++) {
-        const auto& function = rir.value.module.functions[index];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> index; index < rir.value.module.func_count;
+         ++index) {
+        const auto& function = rir.value.module.functions[index.index()];
         if (function.http_method != rut::kRouteMethodHead || !function.route_pattern.eq({"/", 1u}))
             continue;
         if (rir_head != nullptr) {
@@ -61970,8 +62341,8 @@ static bool validate_explicit_timeout_head_generated_source(const std::string& s
         return false;
     }
     const rut::RouteEntry* cfg_head = nullptr;
-    for (u32 index = 0u; index < cfg->route_count; index++) {
-        const auto& route = cfg->routes[index];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> index; index < cfg->route_count; ++index) {
+        const auto& route = cfg->routes[index.index()];
         if (route.method != rut::kRouteMethodHead || route.path_len != 1u || route.path[0] != '/')
             continue;
         if (cfg_head != nullptr) {
@@ -62016,8 +62387,8 @@ static bool validate_explicit_timeout_get_generated_provenance(const std::string
     }
     auto& ast = parsed.value();
     const rut::AstRouteDecl* ast_get = nullptr;
-    for (u32 index = 0u; index < ast->items.len; index++) {
-        const auto& item = ast->items[index];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> index; index < ast->items.len; ++index) {
+        const auto& item = ast->items[index.index()];
         if (item.kind != rut::AstItemKind::Route || item.route.method_is_any ||
             item.route.method != static_cast<rut::u8>(rut::TokenType::KwGet) ||
             !item.route.path.eq({"/", 1u}))
@@ -62055,8 +62426,8 @@ static bool validate_explicit_timeout_get_generated_provenance(const std::string
     }
     auto& hir = hir_result.value();
     const rut::HirRoute* hir_get = nullptr;
-    for (u32 index = 0u; index < hir->routes.len; index++) {
-        const auto& route = hir->routes[index];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> index; index < hir->routes.len; ++index) {
+        const auto& route = hir->routes[index.index()];
         if (route.method != rut::kRouteMethodGet || !route.path.eq({"/", 1u})) continue;
         if (hir_get != nullptr) {
             error = "#271 inactivity generated HIR duplicated the exact GET root route";
@@ -62085,8 +62456,8 @@ static bool validate_explicit_timeout_get_generated_provenance(const std::string
     }
     auto& mir = mir_result.value();
     const rut::MirFunction* mir_get = nullptr;
-    for (u32 index = 0u; index < mir->functions.len; index++) {
-        const auto& function = mir->functions[index];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> index; index < mir->functions.len; ++index) {
+        const auto& function = mir->functions[index.index()];
         if (function.method != rut::kRouteMethodGet || !function.path.eq({"/", 1u})) continue;
         if (mir_get != nullptr) {
             error = "#271 inactivity generated MIR duplicated the exact GET root function";
@@ -62118,8 +62489,9 @@ static bool validate_explicit_timeout_get_generated_provenance(const std::string
     }
     const auto verified = rut::rir::verify_module(rir.value.module);
     const rut::rir::Function* rir_get = nullptr;
-    for (u32 index = 0u; index < rir.value.module.func_count; index++) {
-        const auto& function = rir.value.module.functions[index];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> index; index < rir.value.module.func_count;
+         ++index) {
+        const auto& function = rir.value.module.functions[index.index()];
         if (function.http_method != rut::kRouteMethodGet || !function.route_pattern.eq({"/", 1u}))
             continue;
         if (rir_get != nullptr) {
@@ -62187,8 +62559,8 @@ static bool validate_explicit_timeout_get_generated_provenance(const std::string
         return false;
     }
     const rut::RouteEntry* cfg_get = nullptr;
-    for (u32 index = 0u; index < cfg->route_count; index++) {
-        const auto& route = cfg->routes[index];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> index; index < cfg->route_count; ++index) {
+        const auto& route = cfg->routes[index.index()];
         if (route.method != rut::kRouteMethodGet || route.path_len != 1u || route.path[0] != '/')
             continue;
         if (cfg_get != nullptr) {
@@ -63004,39 +63376,43 @@ static bool run_explicit_timeout_head_phase_differential(const char* rut_path, s
         }
         return validate_timeout_head_phase_observation(side, static_cast<u16>(parsed), detail);
     };
-    for (u32 index = 0u; index < std::size(kPhases); index++) {
+    for (::safecpp::range_int<0, __int128_t{std::size(kPhases)} + 1> index;
+         index < std::size(kPhases);
+         ++index) {
         TimeoutHeadPhaseObservation nginx;
         TimeoutHeadPhaseObservation rut;
-        if (!capture_timeout_head_phase_side(rut_path, true, kPhases[index], index, nginx, error)) {
-            error = std::string("pinned nginx ") + timeout_head_phase_name(kPhases[index]) + ": " +
-                    error;
+        if (!capture_timeout_head_phase_side(
+                rut_path, true, kPhases[index.index()], index.to<unsigned>(), nginx, error)) {
+            error = std::string("pinned nginx ") + timeout_head_phase_name(kPhases[index.index()]) +
+                    ": " + error;
             return false;
         }
         if (!validate_side(nginx, error)) {
-            error = std::string("pinned nginx oracle ") + timeout_head_phase_name(kPhases[index]) +
-                    " was unexpected: " + error;
+            error = std::string("pinned nginx oracle ") +
+                    timeout_head_phase_name(kPhases[index.index()]) + " was unexpected: " + error;
             dump_wire("#268 pinned nginx downstream", nginx.downstream);
             dump_wire("#268 pinned nginx upstream", nginx.upstream);
             return false;
         }
-        std::cerr << "PASS: #268 pinned nginx " << timeout_head_phase_name(kPhases[index])
+        std::cerr << "PASS: #268 pinned nginx " << timeout_head_phase_name(kPhases[index.index()])
                   << " oracle matched exact wire/count/timing evidence (request-to-first-byte="
                   << elapsed_seconds(nginx.first_downstream_byte_ns, nginx.request_complete_ns);
-        if (kPhases[index] == TimeoutHeadPhase::DelayedPartialHeaderHold)
+        if (kPhases[index.index()] == TimeoutHeadPhase::DelayedPartialHeaderHold)
             std::cerr << ", fragment-delay="
                       << elapsed_seconds(nginx.last_origin_fragment_ns, nginx.request_complete_ns)
                       << ", fragment-to-first-byte="
                       << elapsed_seconds(nginx.first_downstream_byte_ns,
                                          nginx.last_origin_fragment_ns);
         std::cerr << ")\n";
-        if (!capture_timeout_head_phase_side(rut_path, false, kPhases[index], index, rut, error)) {
-            error = std::string("generated RUT ") + timeout_head_phase_name(kPhases[index]) + ": " +
-                    error;
+        if (!capture_timeout_head_phase_side(
+                rut_path, false, kPhases[index.index()], index.to<unsigned>(), rut, error)) {
+            error = std::string("generated RUT ") +
+                    timeout_head_phase_name(kPhases[index.index()]) + ": " + error;
             return false;
         }
         if (!validate_side(rut, error)) {
-            error = std::string("generated RUT ") + timeout_head_phase_name(kPhases[index]) +
-                    " mismatch: " + error;
+            error = std::string("generated RUT ") +
+                    timeout_head_phase_name(kPhases[index.index()]) + " mismatch: " + error;
             dump_wire("#268 generated RUT downstream", rut.downstream);
             dump_wire("#268 generated RUT upstream", rut.upstream);
             return false;
@@ -63045,11 +63421,11 @@ static bool run_explicit_timeout_head_phase_differential(const char* rut_path, s
         std::vector<char> rut_normalized = rut.downstream;
         if (!normalize_date(nginx_normalized) || !normalize_date(rut_normalized) ||
             nginx_normalized != rut_normalized) {
-            error = std::string("#268 ") + timeout_head_phase_name(kPhases[index]) +
+            error = std::string("#268 ") + timeout_head_phase_name(kPhases[index.index()]) +
                     " Date-normalized nginx/RUT response wires differed";
             return false;
         }
-        if (kPhases[index] != TimeoutHeadPhase::CompleteHeadSuccess) {
+        if (kPhases[index.index()] != TimeoutHeadPhase::CompleteHeadSuccess) {
             const u64 nginx_elapsed = rut::test::checked_test_difference<size_t>(
                 nginx.first_downstream_byte_ns, nginx.last_progress_ns);
             const u64 rut_elapsed = rut::test::checked_test_difference<size_t>(
@@ -63057,18 +63433,18 @@ static bool run_explicit_timeout_head_phase_differential(const char* rut_path, s
             const u64 delta = nginx_elapsed > rut_elapsed ? nginx_elapsed - rut_elapsed
                                                           : rut_elapsed - nginx_elapsed;
             if (delta > 350'000'000ull) {
-                error = std::string("#268 ") + timeout_head_phase_name(kPhases[index]) +
+                error = std::string("#268 ") + timeout_head_phase_name(kPhases[index.index()]) +
                         " nginx/RUT timeout delta exceeded 350ms (nginx_ns=" +
                         std::to_string(nginx_elapsed) + ", rut_ns=" + std::to_string(rut_elapsed) +
                         ", delta_ns=" + std::to_string(delta) + ")";
                 return false;
             }
-            std::cerr << "PASS: #268 " << timeout_head_phase_name(kPhases[index])
+            std::cerr << "PASS: #268 " << timeout_head_phase_name(kPhases[index.index()])
                       << " nginx/RUT inactivity seconds="
                       << static_cast<double>(nginx_elapsed) / 1e9 << "/"
                       << static_cast<double>(rut_elapsed) / 1e9
                       << " delta=" << static_cast<double>(delta) / 1e9 << "\n";
-            if (kPhases[index] == TimeoutHeadPhase::DelayedPartialHeaderHold) {
+            if (kPhases[index.index()] == TimeoutHeadPhase::DelayedPartialHeaderHold) {
                 std::cerr << "PASS: #268 delayed partial-header origin-to-first-byte seconds="
                           << elapsed_seconds(nginx.first_downstream_byte_ns,
                                              nginx.last_origin_fragment_ns)
@@ -63174,9 +63550,9 @@ static bool read_paired_timed_head_responses(const int* fds,
                                              std::string& error) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
     bool complete[2]{};
-    for (u32 side = 0u; side < 2u; side++) {
-        bytes[side].clear();
-        first_byte_ns[side] = 0u;
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        bytes[side.index()].clear();
+        first_byte_ns[side.index()] = 0u;
     }
     while ((!complete[0] || !complete[1]) && std::chrono::steady_clock::now() < deadline) {
         pollfd descriptors[2] = {
@@ -63190,28 +63566,30 @@ static bool read_paired_timed_head_responses(const int* fds,
             return false;
         }
         if (ready == 0) continue;
-        for (u32 side = 0u; side < 2u; side++) {
-            if (complete[side] || descriptors[side].revents == 0) continue;
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            if (complete[side.index()] || descriptors[side.index()].revents == 0) continue;
             char buffer[512];
-            const ssize_t n = recv(fds[side], buffer, sizeof(buffer), 0);
+            const ssize_t n = recv(fds[side.index()], buffer, sizeof(buffer), 0);
             if (n > 0) {
-                if (first_byte_ns[side] == 0u) first_byte_ns[side] = steady_now_ns();
-                bytes[side].insert(bytes[side].end(), buffer, buffer + n);
-                const size_t end = header_end(bytes[side]);
+                if (first_byte_ns[side.index()] == 0u)
+                    first_byte_ns[side.index()] = steady_now_ns();
+                bytes[side.index()].insert(bytes[side.index()].end(), buffer, buffer + n);
+                const size_t end = header_end(bytes[side.index()]);
                 if (end != 0u) {
-                    if (bytes[side].size() != end) {
+                    if (bytes[side.index()].size() != end) {
                         error = "#270 paired HEAD response included body/trailing bytes";
                         return false;
                     }
-                    complete[side] = true;
-                } else if (bytes[side].size() > 4096u) {
+                    complete[side.index()] = true;
+                } else if (bytes[side.index()].size() > 4096u) {
                     error = "#270 paired HEAD response exceeded bounded capacity";
                     return false;
                 }
                 continue;
             }
             if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
-            error = std::string("#270 paired HEAD response side ") + std::to_string(side) +
+            error = std::string("#270 paired HEAD response side ") +
+                    std::to_string(side.to<unsigned>()) +
                     (n == 0 ? " reached EOF before complete headers" : " recv failed");
             return false;
         }
@@ -63570,9 +63948,9 @@ static bool capture_keepalive_timeout_side(const char* rut_path,
     observation.response_send_calls = origin.response_send_calls.load(std::memory_order_acquire);
     observation.response_bytes_sent = origin.response_bytes_sent.load(std::memory_order_acquire);
     if (origin.history.size() == 2u) {
-        for (u32 index = 0u; index < 2u; index++) {
-            observation.connection_id[index] = origin.history[index].connection_id;
-            observation.upstream[index] = origin.history[index].wire;
+        for (::safecpp::range_int<0, 3> index; index < 2u; ++index) {
+            observation.connection_id[index.index()] = origin.history[index.index()].connection_id;
+            observation.upstream[index.index()] = origin.history[index.index()].wire;
         }
     }
     observation.recorder_clean =
@@ -63637,13 +64015,14 @@ static bool run_keepalive_timeout_differential(const char* rut_path,
     }
     HeldLoopbackPorts reservations;
     u16 ports[4]{};
-    for (u32 index = 0u; index < 4u; index++) {
-        if (!reservations.reserve(index, ports[index])) {
+    for (::safecpp::range_int<0, 5> index; index < 4u; ++index) {
+        if (!reservations.reserve(index.to<unsigned>(), ports[index.index()])) {
             error = "#270 keep-alive differential could not reserve four loopback ports";
             return false;
         }
-        for (u32 previous = 0u; previous < index; previous++) {
-            if (ports[index] == ports[previous]) {
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> previous; previous < index.to<unsigned>();
+             ++previous) {
+            if (ports[index.index()] == ports[previous.index()]) {
                 error = "#270 keep-alive differential reservation reused a loopback port";
                 return false;
             }
@@ -63691,12 +64070,15 @@ static bool run_keepalive_timeout_differential(const char* rut_path,
     std::vector<char> rut_downstream[2] = {rut.downstream[0], rut.downstream[1]};
     std::vector<char> nginx_upstream[2] = {nginx.upstream[0], nginx.upstream[1]};
     std::vector<char> rut_upstream[2] = {rut.upstream[0], rut.upstream[1]};
-    for (u32 index = 0u; index < 2u; index++) {
-        if (!normalize_date(nginx_downstream[index]) || !normalize_date(rut_downstream[index]) ||
-            nginx_downstream[index] != rut_downstream[index] ||
-            !canonicalize_keepalive_timeout_upstream(nginx_upstream[index], nginx.backend_port) ||
-            !canonicalize_keepalive_timeout_upstream(rut_upstream[index], rut.backend_port) ||
-            nginx_upstream[index] != rut_upstream[index]) {
+    for (::safecpp::range_int<0, 3> index; index < 2u; ++index) {
+        if (!normalize_date(nginx_downstream[index.index()]) ||
+            !normalize_date(rut_downstream[index.index()]) ||
+            nginx_downstream[index.index()] != rut_downstream[index.index()] ||
+            !canonicalize_keepalive_timeout_upstream(nginx_upstream[index.index()],
+                                                     nginx.backend_port) ||
+            !canonicalize_keepalive_timeout_upstream(rut_upstream[index.index()],
+                                                     rut.backend_port) ||
+            nginx_upstream[index.index()] != rut_upstream[index.index()]) {
             error = "#270 nginx/RUT request or Date-normalized response wires differed";
             return false;
         }
@@ -63811,13 +64193,14 @@ static bool run_fixed_upload_head_success_differential(const char* rut_path, std
     }
     HeldLoopbackPorts reservations;
     u16 ports[4]{};
-    for (u32 index = 0u; index < 4u; index++) {
-        if (!reservations.reserve(index, ports[index])) {
+    for (::safecpp::range_int<0, 5> index; index < 4u; ++index) {
+        if (!reservations.reserve(index.to<unsigned>(), ports[index.index()])) {
             error = "#270 fixed-upload HEAD differential could not reserve four loopback ports";
             return false;
         }
-        for (u32 previous = 0u; previous < index; previous++) {
-            if (ports[index] == ports[previous]) {
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> previous; previous < index.to<unsigned>();
+             ++previous) {
+            if (ports[index.index()] == ports[previous.index()]) {
                 error = "#270 fixed-upload HEAD differential reused a reserved loopback port";
                 return false;
             }
@@ -63847,16 +64230,16 @@ static bool run_fixed_upload_head_success_differential(const char* rut_path, std
     Recorder origins[2];
     configure_fixed_upload_head_origin(origins[0]);
     configure_fixed_upload_head_origin(origins[1]);
-    for (u32 side = 0u; side < 2u; side++) {
-        const auto backend = paired_port_index(side, 1u);
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const auto backend = paired_port_index(side.to<unsigned>(), 1u);
         if (!handoff_held_loopback_port(&reservations.fds[backend],
                                         ports[backend],
                                         "#270 fixed-upload HEAD origin bind",
                                         error) ||
-            !origins[side].setup(ports[backend],
-                                 1u,
-                                 kPositiveClHeadEarlyRetirementOrigin,
-                                 sizeof(kPositiveClHeadEarlyRetirementOrigin) - 1u)) {
+            !origins[side.index()].setup(ports[backend],
+                                         1u,
+                                         kPositiveClHeadEarlyRetirementOrigin,
+                                         sizeof(kPositiveClHeadEarlyRetirementOrigin) - 1u)) {
             if (error.empty()) error = "#270 fixed-upload HEAD origin setup failed";
             return false;
         }
@@ -63991,13 +64374,14 @@ static bool run_fixed_upload_head_success_differential(const char* rut_path, std
         usleep(1000);
     }
     u64 origin_sent_ns[2]{};
-    for (u32 side = 0u; side < 2u; side++) {
-        origin_sent_ns[side] = origins[side].response_sent_ns.load(std::memory_order_acquire);
-        if (origin_sent_ns[side] == 0u ||
-            origins[side].accepted.load(std::memory_order_acquire) != 1u ||
-            origins[side].requests.load(std::memory_order_acquire) != 1u ||
-            origins[side].response_send_all_calls.load(std::memory_order_acquire) != 1u ||
-            !origins[side].response_send_succeeded.load(std::memory_order_acquire)) {
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        origin_sent_ns[side.index()] =
+            origins[side.index()].response_sent_ns.load(std::memory_order_acquire);
+        if (origin_sent_ns[side.index()] == 0u ||
+            origins[side.index()].accepted.load(std::memory_order_acquire) != 1u ||
+            origins[side.index()].requests.load(std::memory_order_acquire) != 1u ||
+            origins[side.index()].response_send_all_calls.load(std::memory_order_acquire) != 1u ||
+            !origins[side.index()].response_send_succeeded.load(std::memory_order_acquire)) {
             error = "#270 fixed-upload HEAD lost exact origin request/send cardinality";
             return false;
         }
@@ -64020,12 +64404,13 @@ static bool run_fixed_upload_head_success_differential(const char* rut_path, std
         }
         usleep(1000);
     }
-    for (u32 side = 0u; side < 2u; side++) {
-        const u64 closed_ns = origins[side].response_peer_closed_ns.load(std::memory_order_acquire);
-        if (closed_ns < origin_sent_ns[side] ||
-            rut::test::checked_test_difference<size_t>(closed_ns, origin_sent_ns[side]) >=
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const u64 closed_ns =
+            origins[side.index()].response_peer_closed_ns.load(std::memory_order_acquire);
+        if (closed_ns < origin_sent_ns[side.index()] ||
+            rut::test::checked_test_difference<size_t>(closed_ns, origin_sent_ns[side.index()]) >=
                 800'000'000ull ||
-            origins[side].response_peer_close_count.load(std::memory_order_acquire) != 1u) {
+            origins[side.index()].response_peer_close_count.load(std::memory_order_acquire) != 1u) {
             error = "#270 fixed-upload HEAD origin retirement escaped the 800ms bound";
             return false;
         }
@@ -64052,14 +64437,15 @@ static bool run_fixed_upload_head_success_differential(const char* rut_path, std
         return false;
     }
 
-    for (u32 side = 0u; side < 2u; side++) {
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
         if (!frontends_live() || !origins_live() ||
-            origins[side].accepted.load(std::memory_order_acquire) != 1u ||
-            origins[side].requests.load(std::memory_order_acquire) != 1u ||
-            origins[side].response_send_all_calls.load(std::memory_order_acquire) != 1u ||
-            origins[side].response_send_failed.load(std::memory_order_acquire) ||
-            origins[side].response_peer_unexpected_data.load(std::memory_order_acquire) ||
-            origins[side].response_peer_observation_failed.load(std::memory_order_acquire)) {
+            origins[side.index()].accepted.load(std::memory_order_acquire) != 1u ||
+            origins[side.index()].requests.load(std::memory_order_acquire) != 1u ||
+            origins[side.index()].response_send_all_calls.load(std::memory_order_acquire) != 1u ||
+            origins[side.index()].response_send_failed.load(std::memory_order_acquire) ||
+            origins[side.index()].response_peer_unexpected_data.load(std::memory_order_acquire) ||
+            origins[side.index()].response_peer_observation_failed.load(
+                std::memory_order_acquire)) {
             error = "#270 fixed-upload HEAD no-retry/lifecycle window failed";
             return false;
         }
@@ -64084,26 +64470,28 @@ static bool run_fixed_upload_head_success_differential(const char* rut_path, std
         return false;
 
     std::vector<char> upstream[2];
-    for (u32 side = 0u; side < 2u; side++) {
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
         const bool live_before_stop =
-            origins[side].running.load(std::memory_order_acquire) &&
-            origins[side].thread_alive.load(std::memory_order_acquire) &&
-            !origins[side].listener_failed.load(std::memory_order_acquire);
-        origins[side].stop();
+            origins[side.index()].running.load(std::memory_order_acquire) &&
+            origins[side.index()].thread_alive.load(std::memory_order_acquire) &&
+            !origins[side.index()].listener_failed.load(std::memory_order_acquire);
+        origins[side.index()].stop();
         const std::vector<char> expected =
-            expected_fixed_upload_head_upstream(ports[paired_port_index(side, 1u)]);
-        if (origins[side].history.size() == 1u) upstream[side] = origins[side].history[0];
-        if (origins[side].history.size() != 1u || upstream[side] != expected ||
-            origins[side].request != expected) {
+            expected_fixed_upload_head_upstream(ports[paired_port_index(side.to<unsigned>(), 1u)]);
+        if (origins[side.index()].history.size() == 1u)
+            upstream[side.index()] = origins[side.index()].history[0];
+        if (origins[side.index()].history.size() != 1u || upstream[side.index()] != expected ||
+            origins[side.index()].request != expected) {
             error = "#270 fixed-upload HEAD exact upstream wire mismatch";
             dump_wire("expected #270 fixed-upload HEAD upstream", expected);
-            dump_wire("actual #270 fixed-upload HEAD upstream", upstream[side]);
+            dump_wire("actual #270 fixed-upload HEAD upstream", upstream[side.index()]);
             return false;
         }
-        if (!live_before_stop || origins[side].thread_alive.load(std::memory_order_acquire) ||
-            origins[side].listen_fd >= 0 ||
-            !origins[side].response_clean_shutdown.load(std::memory_order_acquire) ||
-            !origins[side].response_connection_closed.load(std::memory_order_acquire)) {
+        if (!live_before_stop ||
+            origins[side.index()].thread_alive.load(std::memory_order_acquire) ||
+            origins[side.index()].listen_fd >= 0 ||
+            !origins[side.index()].response_clean_shutdown.load(std::memory_order_acquire) ||
+            !origins[side.index()].response_connection_closed.load(std::memory_order_acquire)) {
             error = "#270 fixed-upload HEAD recorder cleanup mismatch";
             return false;
         }
@@ -64137,13 +64525,14 @@ static bool run_fixed_upload_head_zero_response_timeout_differential(const char*
     }
     HeldLoopbackPorts reservations;
     u16 ports[4]{};
-    for (u32 index = 0u; index < 4u; index++) {
-        if (!reservations.reserve(index, ports[index])) {
+    for (::safecpp::range_int<0, 5> index; index < 4u; ++index) {
+        if (!reservations.reserve(index.to<unsigned>(), ports[index.index()])) {
             error = "#270 fixed-upload HEAD zero-response differential could not hold four ports";
             return false;
         }
-        for (u32 previous = 0u; previous < index; previous++) {
-            if (ports[index] == ports[previous]) {
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> previous; previous < index.to<unsigned>();
+             ++previous) {
+            if (ports[index.index()] == ports[previous.index()]) {
                 error = "#270 fixed-upload HEAD zero-response differential reused a port";
                 return false;
             }
@@ -64175,16 +64564,16 @@ static bool run_fixed_upload_head_zero_response_timeout_differential(const char*
     }
 
     Recorder origins[2];
-    for (u32 side = 0u; side < 2u; side++) {
-        origins[side].read_exact_content_length_12_body = true;
-        origins[side].zero_response_stall_first_only = true;
-        origins[side].observe_extra_requests_until_stop = true;
-        const auto backend = paired_port_index(side, 1u);
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        origins[side.index()].read_exact_content_length_12_body = true;
+        origins[side.index()].zero_response_stall_first_only = true;
+        origins[side.index()].observe_extra_requests_until_stop = true;
+        const auto backend = paired_port_index(side.to<unsigned>(), 1u);
         if (!handoff_held_loopback_port(&reservations.fds[backend],
                                         ports[backend],
                                         "#270 fixed-upload HEAD zero-response origin bind",
                                         error) ||
-            !origins[side].setup(
+            !origins[side.index()].setup(
                 ports[backend], 2u, kHeadBackendResponse, sizeof(kHeadBackendResponse) - 1u - 5u)) {
             if (error.empty()) error = "#270 fixed-upload HEAD zero-response origin setup failed";
             return false;
@@ -64307,19 +64696,20 @@ static bool run_fixed_upload_head_zero_response_timeout_differential(const char*
         usleep(1000);
     }
     u64 request_complete_ns[2]{};
-    for (u32 side = 0u; side < 2u; side++) {
-        request_complete_ns[side] =
-            origins[side].zero_response_stall_started_ns.load(std::memory_order_acquire);
-        const std::vector<char> expected =
-            expected_fixed_upload_head_timeout_upstream(ports[paired_port_index(side, 1u)], false);
-        if (!origins[side].zero_response_stall_ready.load(std::memory_order_acquire) ||
-            request_complete_ns[side] == 0u ||
-            origins[side].accepted.load(std::memory_order_acquire) != 1u ||
-            origins[side].requests.load(std::memory_order_acquire) != 1u ||
-            origins[side].history.size() != 1u || origins[side].history[0] != expected ||
-            origins[side].request != expected ||
-            origins[side].response_send_all_calls.load(std::memory_order_acquire) != 0u ||
-            origins[side].response_send_succeeded.load(std::memory_order_acquire)) {
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        request_complete_ns[side.index()] =
+            origins[side.index()].zero_response_stall_started_ns.load(std::memory_order_acquire);
+        const std::vector<char> expected = expected_fixed_upload_head_timeout_upstream(
+            ports[paired_port_index(side.to<unsigned>(), 1u)], false);
+        if (!origins[side.index()].zero_response_stall_ready.load(std::memory_order_acquire) ||
+            request_complete_ns[side.index()] == 0u ||
+            origins[side.index()].accepted.load(std::memory_order_acquire) != 1u ||
+            origins[side.index()].requests.load(std::memory_order_acquire) != 1u ||
+            origins[side.index()].history.size() != 1u ||
+            origins[side.index()].history[0] != expected ||
+            origins[side.index()].request != expected ||
+            origins[side.index()].response_send_all_calls.load(std::memory_order_acquire) != 0u ||
+            origins[side.index()].response_send_succeeded.load(std::memory_order_acquire)) {
             error = "#270 fixed-upload zero did not reach exact zero-response origin request 1";
             return false;
         }
@@ -64350,21 +64740,23 @@ static bool run_fixed_upload_head_zero_response_timeout_differential(const char*
                                          kKeepAliveTimeoutHeadResponseNormalized +
                                              sizeof(kKeepAliveTimeoutHeadResponseNormalized) - 1u);
     u64 elapsed_ns[2]{};
-    for (u32 side = 0u; side < 2u; side++) {
-        if (first_byte_ns[side] < request_complete_ns[side]) {
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        if (first_byte_ns[side.index()] < request_complete_ns[side.index()]) {
             error = "#270 fixed-upload zero downstream preceded its completed origin request";
             return false;
         }
-        elapsed_ns[side] = rut::test::checked_test_difference<size_t>(first_byte_ns[side],
-                                                                      request_complete_ns[side]);
+        elapsed_ns[side.index()] = rut::test::checked_test_difference<size_t>(
+            first_byte_ns[side.index()], request_complete_ns[side.index()]);
         std::string detail;
-        if (elapsed_ns[side] < 750'000'000ull || elapsed_ns[side] >= 1'700'000'000ull ||
+        if (elapsed_ns[side.index()] < 750'000'000ull ||
+            elapsed_ns[side.index()] >= 1'700'000'000ull ||
             !validate_exact_normalized_response(
-                first_response[side], kKeepAliveTimeoutHeadResponseNormalized, detail) ||
-            !normalize_date(first_normalized[side]) || first_normalized[side] != expected_504 ||
-            origins[side].response_send_all_calls.load(std::memory_order_acquire) != 0u ||
-            origins[side].response_send_succeeded.load(std::memory_order_acquire) ||
-            !observe_client_open_and_quiet_nonconsuming(clients.fds[side], 150, detail)) {
+                first_response[side.index()], kKeepAliveTimeoutHeadResponseNormalized, detail) ||
+            !normalize_date(first_normalized[side.index()]) ||
+            first_normalized[side.index()] != expected_504 ||
+            origins[side.index()].response_send_all_calls.load(std::memory_order_acquire) != 0u ||
+            origins[side.index()].response_send_succeeded.load(std::memory_order_acquire) ||
+            !observe_client_open_and_quiet_nonconsuming(clients.fds[side.index()], 150, detail)) {
             error =
                 "#270 fixed-upload zero timing/exact 162-byte keep-alive 504 mismatch: " + detail;
             return false;
@@ -64393,15 +64785,18 @@ static bool run_fixed_upload_head_zero_response_timeout_differential(const char*
         }
         usleep(1000);
     }
-    for (u32 side = 0u; side < 2u; side++) {
-        const u64 closed_ns =
-            origins[side].zero_response_stall_peer_closed_ns.load(std::memory_order_acquire);
-        if (!origins[side].zero_response_stall_peer_closed.load(std::memory_order_acquire) ||
-            origins[side].zero_response_stall_peer_close_count.load(std::memory_order_acquire) !=
-                1u ||
-            closed_ns < request_complete_ns[side] ||
-            origins[side].zero_response_stall_unexpected_data.load(std::memory_order_acquire) ||
-            origins[side].zero_response_stall_observation_failed.load(std::memory_order_acquire)) {
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const u64 closed_ns = origins[side.index()].zero_response_stall_peer_closed_ns.load(
+            std::memory_order_acquire);
+        if (!origins[side.index()].zero_response_stall_peer_closed.load(
+                std::memory_order_acquire) ||
+            origins[side.index()].zero_response_stall_peer_close_count.load(
+                std::memory_order_acquire) != 1u ||
+            closed_ns < request_complete_ns[side.index()] ||
+            origins[side.index()].zero_response_stall_unexpected_data.load(
+                std::memory_order_acquire) ||
+            origins[side.index()].zero_response_stall_observation_failed.load(
+                std::memory_order_acquire)) {
             error = "#270 fixed-upload zero did not retire exactly one silent origin episode";
             return false;
         }
@@ -64424,12 +64819,12 @@ static bool run_fixed_upload_head_zero_response_timeout_differential(const char*
     std::vector<char> request2 = request2_prefix;
     request2.insert(request2.end(), request_suffix.begin(), request_suffix.end());
     u64 request2_sent_ns[2]{};
-    for (u32 side = 0u; side < 2u; side++) {
-        if (!send_all(clients.fds[side], request2.data(), request2.size())) {
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        if (!send_all(clients.fds[side.index()], request2.data(), request2.size())) {
             error = "#270 fixed-upload zero could not send complete request 2";
             return false;
         }
-        request2_sent_ns[side] = steady_now_ns();
+        request2_sent_ns[side.index()] = steady_now_ns();
     }
     std::vector<char> second_response[2];
     u64 second_first_byte_ns[2]{};
@@ -64443,16 +64838,17 @@ static bool run_fixed_upload_head_zero_response_timeout_differential(const char*
         kHeadKeepAliveResponseNormalized,
         kHeadKeepAliveResponseNormalized + sizeof(kHeadKeepAliveResponseNormalized) - 1u);
     static_assert(sizeof(kHeadKeepAliveResponseNormalized) - 1u == 121u);
-    for (u32 side = 0u; side < 2u; side++) {
-        std::vector<char> normalized = second_response[side];
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        std::vector<char> normalized = second_response[side.index()];
         std::string detail;
-        if (second_first_byte_ns[side] < request2_sent_ns[side] ||
-            rut::test::checked_test_difference<size_t>(second_first_byte_ns[side],
-                                                       request2_sent_ns[side]) >= 750'000'000ull ||
+        if (second_first_byte_ns[side.index()] < request2_sent_ns[side.index()] ||
+            rut::test::checked_test_difference<size_t>(second_first_byte_ns[side.index()],
+                                                       request2_sent_ns[side.index()]) >=
+                750'000'000ull ||
             !validate_exact_normalized_response(
-                second_response[side], kHeadKeepAliveResponseNormalized, detail) ||
+                second_response[side.index()], kHeadKeepAliveResponseNormalized, detail) ||
             !normalize_date(normalized) || normalized != expected_200 ||
-            !observe_client_open_and_quiet_nonconsuming(clients.fds[side], 150, detail)) {
+            !observe_client_open_and_quiet_nonconsuming(clients.fds[side.index()], 150, detail)) {
             error =
                 "#270 fixed-upload zero request-2 exact prompt keep-alive 200 mismatch: " + detail;
             return false;
@@ -64504,40 +64900,45 @@ static bool run_fixed_upload_head_zero_response_timeout_differential(const char*
         return false;
 
     std::vector<char> canonical_upstream[2][2];
-    for (u32 side = 0u; side < 2u; side++) {
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
         const bool live_before_stop =
-            origins[side].running.load(std::memory_order_acquire) &&
-            origins[side].thread_alive.load(std::memory_order_acquire) &&
-            !origins[side].listener_failed.load(std::memory_order_acquire);
-        origins[side].stop();
-        const auto expected_first =
-            expected_fixed_upload_head_timeout_upstream(ports[paired_port_index(side, 1u)], false);
-        const auto expected_second =
-            expected_fixed_upload_head_timeout_upstream(ports[paired_port_index(side, 1u)], true);
-        if (!live_before_stop || origins[side].thread_alive.load(std::memory_order_acquire) ||
-            origins[side].listen_fd >= 0 || origins[side].history.size() != 2u ||
-            origins[side].history[0] != expected_first ||
-            origins[side].history[1] != expected_second ||
-            origins[side].request != expected_first ||
-            origins[side].accepted.load(std::memory_order_acquire) != 2u ||
-            origins[side].requests.load(std::memory_order_acquire) != 2u ||
-            origins[side].response_send_all_calls.load(std::memory_order_acquire) != 1u ||
-            !origins[side].response_send_succeeded.load(std::memory_order_acquire) ||
-            !origins[side].response_clean_shutdown.load(std::memory_order_acquire) ||
-            !origins[side].response_connection_closed.load(std::memory_order_acquire) ||
-            origins[side].zero_response_stall_peer_close_count.load(std::memory_order_acquire) !=
-                1u ||
-            origins[side].zero_response_stall_unexpected_data.load(std::memory_order_acquire) ||
-            origins[side].zero_response_stall_observation_failed.load(std::memory_order_acquire)) {
+            origins[side.index()].running.load(std::memory_order_acquire) &&
+            origins[side.index()].thread_alive.load(std::memory_order_acquire) &&
+            !origins[side.index()].listener_failed.load(std::memory_order_acquire);
+        origins[side.index()].stop();
+        const auto expected_first = expected_fixed_upload_head_timeout_upstream(
+            ports[paired_port_index(side.to<unsigned>(), 1u)], false);
+        const auto expected_second = expected_fixed_upload_head_timeout_upstream(
+            ports[paired_port_index(side.to<unsigned>(), 1u)], true);
+        if (!live_before_stop ||
+            origins[side.index()].thread_alive.load(std::memory_order_acquire) ||
+            origins[side.index()].listen_fd >= 0 || origins[side.index()].history.size() != 2u ||
+            origins[side.index()].history[0] != expected_first ||
+            origins[side.index()].history[1] != expected_second ||
+            origins[side.index()].request != expected_first ||
+            origins[side.index()].accepted.load(std::memory_order_acquire) != 2u ||
+            origins[side.index()].requests.load(std::memory_order_acquire) != 2u ||
+            origins[side.index()].response_send_all_calls.load(std::memory_order_acquire) != 1u ||
+            !origins[side.index()].response_send_succeeded.load(std::memory_order_acquire) ||
+            !origins[side.index()].response_clean_shutdown.load(std::memory_order_acquire) ||
+            !origins[side.index()].response_connection_closed.load(std::memory_order_acquire) ||
+            origins[side.index()].zero_response_stall_peer_close_count.load(
+                std::memory_order_acquire) != 1u ||
+            origins[side.index()].zero_response_stall_unexpected_data.load(
+                std::memory_order_acquire) ||
+            origins[side.index()].zero_response_stall_observation_failed.load(
+                std::memory_order_acquire)) {
             error = "#270 fixed-upload zero final origin wire/count/lifecycle evidence differed";
             return false;
         }
-        canonical_upstream[side][0] = origins[side].history[0];
-        canonical_upstream[side][1] = origins[side].history[1];
-        if (!canonicalize_keepalive_timeout_upstream(canonical_upstream[side][0],
-                                                     ports[paired_port_index(side, 1u)]) ||
-            !canonicalize_keepalive_timeout_upstream(canonical_upstream[side][1],
-                                                     ports[paired_port_index(side, 1u)])) {
+        canonical_upstream[side.index()][0] = origins[side.index()].history[0];
+        canonical_upstream[side.index()][1] = origins[side.index()].history[1];
+        if (!canonicalize_keepalive_timeout_upstream(
+                canonical_upstream[side.index()][0],
+                ports[paired_port_index(side.to<unsigned>(), 1u)]) ||
+            !canonicalize_keepalive_timeout_upstream(
+                canonical_upstream[side.index()][1],
+                ports[paired_port_index(side.to<unsigned>(), 1u)])) {
             error = "#270 fixed-upload zero could not canonicalize exact upstream Host";
             return false;
         }
@@ -64594,14 +64995,15 @@ static bool run_fixed_upload_head_incomplete_fragments_timeout_differential(
     }
     HeldLoopbackPorts reservations;
     u16 ports[4]{};
-    for (u32 index = 0u; index < 4u; index++) {
-        if (!reservations.reserve(index, ports[index])) {
+    for (::safecpp::range_int<0, 5> index; index < 4u; ++index) {
+        if (!reservations.reserve(index.to<unsigned>(), ports[index.index()])) {
             error =
                 "#270 fixed-upload HEAD incomplete-progress differential could not hold four ports";
             return false;
         }
-        for (u32 previous = 0u; previous < index; previous++) {
-            if (ports[index] == ports[previous]) {
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> previous; previous < index.to<unsigned>();
+             ++previous) {
+            if (ports[index.index()] == ports[previous.index()]) {
                 error = "#270 fixed-upload HEAD incomplete-progress differential reused a port";
                 return false;
             }
@@ -64634,21 +65036,21 @@ static bool run_fixed_upload_head_incomplete_fragments_timeout_differential(
     }
 
     Recorder origins[2];
-    for (u32 side = 0u; side < 2u; side++) {
-        origins[side].read_exact_content_length_12_body = true;
-        origins[side].permit_gated_incomplete_first_response = true;
-        origins[side].incomplete_first_response_fragment_count = configured_fragments;
-        origins[side].response_fragment_bytes[0] = kFirstIncompleteHeader;
-        origins[side].response_fragment_lengths[0] = sizeof(kFirstIncompleteHeader) - 1u;
-        origins[side].response_fragment_bytes[1] = kSecondIncompleteHeader;
-        origins[side].response_fragment_lengths[1] = sizeof(kSecondIncompleteHeader) - 1u;
-        origins[side].observe_extra_requests_until_stop = true;
-        const auto backend = paired_port_index(side, 1u);
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        origins[side.index()].read_exact_content_length_12_body = true;
+        origins[side.index()].permit_gated_incomplete_first_response = true;
+        origins[side.index()].incomplete_first_response_fragment_count = configured_fragments;
+        origins[side.index()].response_fragment_bytes[0] = kFirstIncompleteHeader;
+        origins[side.index()].response_fragment_lengths[0] = sizeof(kFirstIncompleteHeader) - 1u;
+        origins[side.index()].response_fragment_bytes[1] = kSecondIncompleteHeader;
+        origins[side.index()].response_fragment_lengths[1] = sizeof(kSecondIncompleteHeader) - 1u;
+        origins[side.index()].observe_extra_requests_until_stop = true;
+        const auto backend = paired_port_index(side.to<unsigned>(), 1u);
         if (!handoff_held_loopback_port(&reservations.fds[backend],
                                         ports[backend],
                                         "#270 fixed-upload HEAD incomplete-progress origin bind",
                                         error) ||
-            !origins[side].setup(
+            !origins[side.index()].setup(
                 ports[backend], 2u, kHeadBackendResponse, sizeof(kHeadBackendResponse) - 1u - 5u)) {
             if (error.empty())
                 error = "#270 fixed-upload HEAD incomplete-progress origin setup failed";
@@ -64736,14 +65138,14 @@ static bool run_fixed_upload_head_incomplete_fragments_timeout_differential(
         return false;
     }
     u64 partial_upload_sent_ns[2]{};
-    for (u32 side = 0u; side < 2u; side++) {
-        if (!send_all(clients.fds[side], request1_prefix.data(), request1_prefix.size())) {
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        if (!send_all(clients.fds[side.index()], request1_prefix.data(), request1_prefix.size())) {
             error =
                 "#270 fixed-upload progress clients could not send request-1 five-byte "
                 "prefixes";
             return false;
         }
-        partial_upload_sent_ns[side] = steady_now_ns();
+        partial_upload_sent_ns[side.index()] = steady_now_ns();
     }
     while (steady_now_ns() <
                rut::test::checked_test_sum<u64>(partial_upload_sent_ns[0], 1'200'000'000ull) ||
@@ -64773,14 +65175,14 @@ static bool run_fixed_upload_head_incomplete_fragments_timeout_differential(
         }
     }
     u64 complete_upload_sent_ns[2]{};
-    for (u32 side = 0u; side < 2u; side++) {
-        if (!send_all(clients.fds[side], request_suffix.data(), request_suffix.size())) {
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        if (!send_all(clients.fds[side.index()], request_suffix.data(), request_suffix.size())) {
             error = "#270 fixed-upload progress could not publish request-1 seven-byte suffixes";
             return false;
         }
-        complete_upload_sent_ns[side] = steady_now_ns();
+        complete_upload_sent_ns[side.index()] = steady_now_ns();
         const u64 upload_gap_ns = rut::test::checked_test_difference<size_t>(
-            complete_upload_sent_ns[side], partial_upload_sent_ns[side]);
+            complete_upload_sent_ns[side.index()], partial_upload_sent_ns[side.index()]);
         if (upload_gap_ns < 1'200'000'000ull || upload_gap_ns >= 1'400'000'000ull) {
             error = "#270 fixed-upload progress split-upload gap escaped [1.2,1.4)s";
             return false;
@@ -64798,20 +65200,22 @@ static bool run_fixed_upload_head_incomplete_fragments_timeout_differential(
         usleep(1000);
     }
     u64 request_complete_ns[2]{};
-    for (u32 side = 0u; side < 2u; side++) {
-        request_complete_ns[side] =
-            origins[side].incomplete_first_request_completed_ns.load(std::memory_order_acquire);
-        const std::vector<char> expected =
-            expected_fixed_upload_head_timeout_upstream(ports[paired_port_index(side, 1u)], false);
-        if (request_complete_ns[side] == 0u ||
-            request_complete_ns[side] < complete_upload_sent_ns[side] ||
-            origins[side].accepted.load(std::memory_order_acquire) != 1u ||
-            origins[side].requests.load(std::memory_order_acquire) != 1u ||
-            origins[side].history.size() != 1u || origins[side].history[0] != expected ||
-            origins[side].request != expected ||
-            origins[side].response_send_all_calls.load(std::memory_order_acquire) != 0u ||
-            origins[side].response_fragments_sent.load(std::memory_order_acquire) != 0u ||
-            origins[side].response_send_succeeded.load(std::memory_order_acquire)) {
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        request_complete_ns[side.index()] =
+            origins[side.index()].incomplete_first_request_completed_ns.load(
+                std::memory_order_acquire);
+        const std::vector<char> expected = expected_fixed_upload_head_timeout_upstream(
+            ports[paired_port_index(side.to<unsigned>(), 1u)], false);
+        if (request_complete_ns[side.index()] == 0u ||
+            request_complete_ns[side.index()] < complete_upload_sent_ns[side.index()] ||
+            origins[side.index()].accepted.load(std::memory_order_acquire) != 1u ||
+            origins[side.index()].requests.load(std::memory_order_acquire) != 1u ||
+            origins[side.index()].history.size() != 1u ||
+            origins[side.index()].history[0] != expected ||
+            origins[side.index()].request != expected ||
+            origins[side.index()].response_send_all_calls.load(std::memory_order_acquire) != 0u ||
+            origins[side.index()].response_fragments_sent.load(std::memory_order_acquire) != 0u ||
+            origins[side.index()].response_send_succeeded.load(std::memory_order_acquire)) {
             error = "#270 fixed-upload progress did not publish exact request 1 before response";
             return false;
         }
@@ -64826,12 +65230,13 @@ static bool run_fixed_upload_head_incomplete_fragments_timeout_differential(
         bool first_released[2]{};
         while (!first_released[0] || !first_released[1]) {
             const u64 now_ns = steady_now_ns();
-            for (u32 side = 0u; side < 2u; side++) {
-                if (!first_released[side] &&
-                    now_ns >= rut::test::checked_test_sum<u64>(request_complete_ns[side],
+            for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+                if (!first_released[side.index()] &&
+                    now_ns >= rut::test::checked_test_sum<u64>(request_complete_ns[side.index()],
                                                                300'000'000ull)) {
-                    origins[side].response_fragment_permit.store(1u, std::memory_order_release);
-                    first_released[side] = true;
+                    origins[side.index()].response_fragment_permit.store(1u,
+                                                                         std::memory_order_release);
+                    first_released[side.index()] = true;
                 }
             }
             if (!frontends_live() || !origins_live()) {
@@ -64853,29 +65258,33 @@ static bool run_fixed_upload_head_incomplete_fragments_timeout_differential(
             }
             usleep(1000);
         }
-        for (u32 side = 0u; side < 2u; side++) {
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
             // This acquire of count==1 is the publication witness for the
             // relaxed F1 timestamp. Terminal success/open must still be false.
-            if (origins[side].response_fragments_sent.load(std::memory_order_acquire) != 1u) {
+            if (origins[side.index()].response_fragments_sent.load(std::memory_order_acquire) !=
+                1u) {
                 error = "#270 fixed-upload two-fragment did not publish exactly F1";
                 return false;
             }
-            fragment_sent_ns[side] =
-                origins[side].response_fragment_sent_ns[0].load(std::memory_order_relaxed);
+            fragment_sent_ns[side.index()] =
+                origins[side.index()].response_fragment_sent_ns[0].load(std::memory_order_relaxed);
             std::string detail;
-            if (fragment_sent_ns[side] < request_complete_ns[side] ||
-                rut::test::checked_test_difference<size_t>(
-                    fragment_sent_ns[side], request_complete_ns[side]) < 250'000'000ull ||
-                rut::test::checked_test_difference<size_t>(
-                    fragment_sent_ns[side], request_complete_ns[side]) >= 500'000'000ull ||
-                origins[side].accepted.load(std::memory_order_acquire) != 1u ||
-                origins[side].requests.load(std::memory_order_acquire) != 1u ||
-                origins[side].response_send_all_calls.load(std::memory_order_acquire) != 0u ||
-                origins[side].response_send_succeeded.load(std::memory_order_acquire) ||
-                origins[side].response_sent_open.load(std::memory_order_acquire) ||
-                origins[side].response_send_failed.load(std::memory_order_acquire) ||
-                origins[side].response_peer_closed.load(std::memory_order_acquire) ||
-                !observe_client_open_and_quiet_nonconsuming(clients.fds[side], 1, detail)) {
+            if (fragment_sent_ns[side.index()] < request_complete_ns[side.index()] ||
+                rut::test::checked_test_difference<size_t>(fragment_sent_ns[side.index()],
+                                                           request_complete_ns[side.index()]) <
+                    250'000'000ull ||
+                rut::test::checked_test_difference<size_t>(fragment_sent_ns[side.index()],
+                                                           request_complete_ns[side.index()]) >=
+                    500'000'000ull ||
+                origins[side.index()].accepted.load(std::memory_order_acquire) != 1u ||
+                origins[side.index()].requests.load(std::memory_order_acquire) != 1u ||
+                origins[side.index()].response_send_all_calls.load(std::memory_order_acquire) !=
+                    0u ||
+                origins[side.index()].response_send_succeeded.load(std::memory_order_acquire) ||
+                origins[side.index()].response_sent_open.load(std::memory_order_acquire) ||
+                origins[side.index()].response_send_failed.load(std::memory_order_acquire) ||
+                origins[side.index()].response_peer_closed.load(std::memory_order_acquire) ||
+                !observe_client_open_and_quiet_nonconsuming(clients.fds[side.index()], 1, detail)) {
                 error = "#270 fixed-upload two-fragment F1 timing/atomic/quiet evidence failed: " +
                         detail;
                 return false;
@@ -64885,30 +65294,35 @@ static bool run_fixed_upload_head_incomplete_fragments_timeout_differential(
         bool second_released[2]{};
         while (!second_released[0] || !second_released[1]) {
             const u64 now_ns = steady_now_ns();
-            for (u32 side = 0u; side < 2u; side++) {
-                if (second_released[side]) continue;
-                if (now_ns >=
-                    rut::test::checked_test_sum<u64>(request_complete_ns[side], 700'000'000ull)) {
-                    origins[side].response_fragment_permit.store(2u, std::memory_order_release);
-                    second_released[side] = true;
+            for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+                if (second_released[side.index()]) continue;
+                if (now_ns >= rut::test::checked_test_sum<u64>(request_complete_ns[side.index()],
+                                                               700'000'000ull)) {
+                    origins[side.index()].response_fragment_permit.store(2u,
+                                                                         std::memory_order_release);
+                    second_released[side.index()] = true;
                     continue;
                 }
                 std::string access_log;
                 std::string detail;
-                if (origins[side].response_fragments_sent.load(std::memory_order_acquire) != 1u ||
-                    origins[side].accepted.load(std::memory_order_acquire) != 1u ||
-                    origins[side].requests.load(std::memory_order_acquire) != 1u ||
-                    origins[side].response_send_all_calls.load(std::memory_order_acquire) != 0u ||
-                    origins[side].response_send_succeeded.load(std::memory_order_acquire) ||
-                    origins[side].response_sent_open.load(std::memory_order_acquire) ||
-                    origins[side].response_send_failed.load(std::memory_order_acquire) ||
-                    origins[side].response_peer_closed.load(std::memory_order_acquire) ||
-                    !read_request_length_access_file(
-                        side == 0u ? temps[0].nginx_access_log : temps[1].rut_access_log,
-                        access_log,
-                        error) ||
+                if (origins[side.index()].response_fragments_sent.load(std::memory_order_acquire) !=
+                        1u ||
+                    origins[side.index()].accepted.load(std::memory_order_acquire) != 1u ||
+                    origins[side.index()].requests.load(std::memory_order_acquire) != 1u ||
+                    origins[side.index()].response_send_all_calls.load(std::memory_order_acquire) !=
+                        0u ||
+                    origins[side.index()].response_send_succeeded.load(std::memory_order_acquire) ||
+                    origins[side.index()].response_sent_open.load(std::memory_order_acquire) ||
+                    origins[side.index()].response_send_failed.load(std::memory_order_acquire) ||
+                    origins[side.index()].response_peer_closed.load(std::memory_order_acquire) ||
+                    !read_request_length_access_file(side.to<unsigned>() == 0u
+                                                         ? temps[0].nginx_access_log
+                                                         : temps[1].rut_access_log,
+                                                     access_log,
+                                                     error) ||
                     !access_log.empty() ||
-                    !observe_client_open_and_quiet_nonconsuming(clients.fds[side], 1, detail)) {
+                    !observe_client_open_and_quiet_nonconsuming(
+                        clients.fds[side.index()], 1, detail)) {
                     if (error.empty())
                         error = "#270 fixed-upload two-fragment observed effects between F1/F2: " +
                                 detail;
@@ -64931,24 +65345,24 @@ static bool run_fixed_upload_head_incomplete_fragments_timeout_differential(
             std::chrono::steady_clock::now() + std::chrono::milliseconds(600);
         while ((!second_terminal[0] || !second_terminal[1]) &&
                std::chrono::steady_clock::now() < second_deadline) {
-            for (u32 side = 0u; side < 2u; side++) {
-                if (origins[side].response_send_failed.load(std::memory_order_acquire)) {
+            for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+                if (origins[side.index()].response_send_failed.load(std::memory_order_acquire)) {
                     error =
                         "#270 fixed-upload two-fragment send failed before F2 terminal "
                         "publication";
                     return false;
                 }
                 const u32 count =
-                    origins[side].response_fragments_sent.load(std::memory_order_acquire);
+                    origins[side.index()].response_fragments_sent.load(std::memory_order_acquire);
                 const bool send_succeeded =
-                    origins[side].response_send_succeeded.load(std::memory_order_acquire);
+                    origins[side.index()].response_send_succeeded.load(std::memory_order_acquire);
                 const bool sent_open =
-                    origins[side].response_sent_open.load(std::memory_order_acquire);
+                    origins[side.index()].response_sent_open.load(std::memory_order_acquire);
                 if (count > 2u || ((send_succeeded || sent_open) && count != 2u)) {
                     error = "#270 fixed-upload two-fragment terminal publication was incoherent";
                     return false;
                 }
-                second_terminal[side] = count == 2u && send_succeeded && sent_open;
+                second_terminal[side.index()] = count == 2u && send_succeeded && sent_open;
             }
             if ((!second_terminal[0] || !second_terminal[1]) &&
                 (!frontends_live() || !origins_live())) {
@@ -64961,24 +65375,30 @@ static bool run_fixed_upload_head_incomplete_fragments_timeout_differential(
             error = "#270 fixed-upload two-fragment lacked F2 terminal conjunction";
             return false;
         }
-        for (u32 side = 0u; side < 2u; side++) {
-            second_fragment_sent_ns[side] =
-                origins[side].response_fragment_sent_ns[1].load(std::memory_order_relaxed);
-            if (second_fragment_sent_ns[side] < request_complete_ns[side] ||
-                rut::test::checked_test_difference<size_t>(
-                    second_fragment_sent_ns[side], request_complete_ns[side]) < 650'000'000ull ||
-                rut::test::checked_test_difference<size_t>(
-                    second_fragment_sent_ns[side], request_complete_ns[side]) >= 850'000'000ull ||
-                second_fragment_sent_ns[side] < fragment_sent_ns[side] ||
-                rut::test::checked_test_difference<size_t>(
-                    second_fragment_sent_ns[side], fragment_sent_ns[side]) < 250'000'000ull ||
-                rut::test::checked_test_difference<size_t>(
-                    second_fragment_sent_ns[side], fragment_sent_ns[side]) >= 600'000'000ull ||
-                origins[side].response_fragments_sent.load(std::memory_order_acquire) != 2u ||
-                origins[side].response_send_all_calls.load(std::memory_order_acquire) != 0u ||
-                !origins[side].response_send_succeeded.load(std::memory_order_acquire) ||
-                !origins[side].response_sent_open.load(std::memory_order_acquire) ||
-                origins[side].response_send_failed.load(std::memory_order_acquire)) {
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            second_fragment_sent_ns[side.index()] =
+                origins[side.index()].response_fragment_sent_ns[1].load(std::memory_order_relaxed);
+            if (second_fragment_sent_ns[side.index()] < request_complete_ns[side.index()] ||
+                rut::test::checked_test_difference<size_t>(second_fragment_sent_ns[side.index()],
+                                                           request_complete_ns[side.index()]) <
+                    650'000'000ull ||
+                rut::test::checked_test_difference<size_t>(second_fragment_sent_ns[side.index()],
+                                                           request_complete_ns[side.index()]) >=
+                    850'000'000ull ||
+                second_fragment_sent_ns[side.index()] < fragment_sent_ns[side.index()] ||
+                rut::test::checked_test_difference<size_t>(second_fragment_sent_ns[side.index()],
+                                                           fragment_sent_ns[side.index()]) <
+                    250'000'000ull ||
+                rut::test::checked_test_difference<size_t>(second_fragment_sent_ns[side.index()],
+                                                           fragment_sent_ns[side.index()]) >=
+                    600'000'000ull ||
+                origins[side.index()].response_fragments_sent.load(std::memory_order_acquire) !=
+                    2u ||
+                origins[side.index()].response_send_all_calls.load(std::memory_order_acquire) !=
+                    0u ||
+                !origins[side.index()].response_send_succeeded.load(std::memory_order_acquire) ||
+                !origins[side.index()].response_sent_open.load(std::memory_order_acquire) ||
+                origins[side.index()].response_send_failed.load(std::memory_order_acquire)) {
                 error = "#270 fixed-upload two-fragment F2 timing/count evidence failed";
                 return false;
             }
@@ -64988,23 +65408,28 @@ static bool run_fixed_upload_head_incomplete_fragments_timeout_differential(
         u64 quiet_finished_ns = quiet_started_ns;
         while (rut::test::checked_test_difference<size_t>(quiet_finished_ns, quiet_started_ns) <
                50'000'000ull) {
-            for (u32 side = 0u; side < 2u; side++) {
+            for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
                 std::string access_log;
                 std::string detail;
-                if (origins[side].accepted.load(std::memory_order_acquire) != 1u ||
-                    origins[side].requests.load(std::memory_order_acquire) != 1u ||
-                    origins[side].response_fragments_sent.load(std::memory_order_acquire) != 2u ||
-                    origins[side].response_send_all_calls.load(std::memory_order_acquire) != 0u ||
-                    !origins[side].response_send_succeeded.load(std::memory_order_acquire) ||
-                    !origins[side].response_sent_open.load(std::memory_order_acquire) ||
-                    origins[side].response_send_failed.load(std::memory_order_acquire) ||
-                    origins[side].response_peer_closed.load(std::memory_order_acquire) ||
-                    !read_request_length_access_file(
-                        side == 0u ? temps[0].nginx_access_log : temps[1].rut_access_log,
-                        access_log,
-                        error) ||
+                if (origins[side.index()].accepted.load(std::memory_order_acquire) != 1u ||
+                    origins[side.index()].requests.load(std::memory_order_acquire) != 1u ||
+                    origins[side.index()].response_fragments_sent.load(std::memory_order_acquire) !=
+                        2u ||
+                    origins[side.index()].response_send_all_calls.load(std::memory_order_acquire) !=
+                        0u ||
+                    !origins[side.index()].response_send_succeeded.load(
+                        std::memory_order_acquire) ||
+                    !origins[side.index()].response_sent_open.load(std::memory_order_acquire) ||
+                    origins[side.index()].response_send_failed.load(std::memory_order_acquire) ||
+                    origins[side.index()].response_peer_closed.load(std::memory_order_acquire) ||
+                    !read_request_length_access_file(side.to<unsigned>() == 0u
+                                                         ? temps[0].nginx_access_log
+                                                         : temps[1].rut_access_log,
+                                                     access_log,
+                                                     error) ||
                     !access_log.empty() ||
-                    !observe_client_open_and_quiet_nonconsuming(clients.fds[side], 1, detail)) {
+                    !observe_client_open_and_quiet_nonconsuming(
+                        clients.fds[side.index()], 1, detail)) {
                     if (error.empty())
                         error =
                             "#270 fixed-upload two-fragment post-F2 quiet gate failed: " + detail;
@@ -65018,9 +65443,9 @@ static bool run_fixed_upload_head_incomplete_fragments_timeout_differential(
             usleep(1000);
             quiet_finished_ns = steady_now_ns();
         }
-        for (u32 side = 0u; side < 2u; side++) {
-            if (quiet_finished_ns >=
-                rut::test::checked_test_sum<u64>(request_complete_ns[side], 900'000'000ull)) {
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            if (quiet_finished_ns >= rut::test::checked_test_sum<u64>(
+                                         request_complete_ns[side.index()], 900'000'000ull)) {
                 error = "#270 fixed-upload two-fragment quiet gate ended at/after request+900ms";
                 return false;
             }
@@ -65034,12 +65459,13 @@ static bool run_fixed_upload_head_incomplete_fragments_timeout_differential(
         bool fragment_released[2]{};
         while (!fragment_released[0] || !fragment_released[1]) {
             const u64 now_ns = steady_now_ns();
-            for (u32 side = 0u; side < 2u; side++) {
-                if (!fragment_released[side] &&
-                    now_ns >= rut::test::checked_test_sum<u64>(request_complete_ns[side],
+            for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+                if (!fragment_released[side.index()] &&
+                    now_ns >= rut::test::checked_test_sum<u64>(request_complete_ns[side.index()],
                                                                400'000'000ull)) {
-                    origins[side].response_fragment_permit.store(1u, std::memory_order_release);
-                    fragment_released[side] = true;
+                    origins[side.index()].response_fragment_permit.store(1u,
+                                                                         std::memory_order_release);
+                    fragment_released[side.index()] = true;
                 }
             }
             if (!frontends_live() || !origins_live()) {
@@ -65064,23 +65490,28 @@ static bool run_fixed_upload_head_incomplete_fragments_timeout_differential(
             }
             usleep(1000);
         }
-        for (u32 side = 0u; side < 2u; side++) {
-            fragment_sent_ns[side] =
-                origins[side].response_fragment_sent_ns[0].load(std::memory_order_acquire);
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            fragment_sent_ns[side.index()] =
+                origins[side.index()].response_fragment_sent_ns[0].load(std::memory_order_acquire);
             std::string detail;
-            if (origins[side].response_fragments_sent.load(std::memory_order_acquire) != 1u ||
-                fragment_sent_ns[side] < request_complete_ns[side] ||
-                rut::test::checked_test_difference<size_t>(
-                    fragment_sent_ns[side], request_complete_ns[side]) < 350'000'000ull ||
-                rut::test::checked_test_difference<size_t>(
-                    fragment_sent_ns[side], request_complete_ns[side]) >= 650'000'000ull ||
-                origins[side].accepted.load(std::memory_order_acquire) != 1u ||
-                origins[side].requests.load(std::memory_order_acquire) != 1u ||
-                origins[side].response_send_all_calls.load(std::memory_order_acquire) != 0u ||
-                !origins[side].response_sent_open.load(std::memory_order_acquire) ||
-                !origins[side].response_send_succeeded.load(std::memory_order_acquire) ||
-                origins[side].response_peer_closed.load(std::memory_order_acquire) ||
-                !observe_client_open_and_quiet_nonconsuming(clients.fds[side], 100, detail)) {
+            if (origins[side.index()].response_fragments_sent.load(std::memory_order_acquire) !=
+                    1u ||
+                fragment_sent_ns[side.index()] < request_complete_ns[side.index()] ||
+                rut::test::checked_test_difference<size_t>(fragment_sent_ns[side.index()],
+                                                           request_complete_ns[side.index()]) <
+                    350'000'000ull ||
+                rut::test::checked_test_difference<size_t>(fragment_sent_ns[side.index()],
+                                                           request_complete_ns[side.index()]) >=
+                    650'000'000ull ||
+                origins[side.index()].accepted.load(std::memory_order_acquire) != 1u ||
+                origins[side.index()].requests.load(std::memory_order_acquire) != 1u ||
+                origins[side.index()].response_send_all_calls.load(std::memory_order_acquire) !=
+                    0u ||
+                !origins[side.index()].response_sent_open.load(std::memory_order_acquire) ||
+                !origins[side.index()].response_send_succeeded.load(std::memory_order_acquire) ||
+                origins[side.index()].response_peer_closed.load(std::memory_order_acquire) ||
+                !observe_client_open_and_quiet_nonconsuming(
+                    clients.fds[side.index()], 100, detail)) {
                 error =
                     "#270 fixed-upload progress fragment timing/quiet evidence failed: " + detail;
                 return false;
@@ -65099,52 +65530,56 @@ static bool run_fixed_upload_head_incomplete_fragments_timeout_differential(
                                          kKeepAliveTimeoutHeadResponseNormalized +
                                              sizeof(kKeepAliveTimeoutHeadResponseNormalized) - 1u);
     u64 elapsed_ns[2]{};
-    for (u32 side = 0u; side < 2u; side++) {
-        if (first_byte_ns[side] < request_complete_ns[side]) {
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        if (first_byte_ns[side.index()] < request_complete_ns[side.index()]) {
             error = "#270 fixed-upload progress downstream preceded its completed origin request";
             return false;
         }
-        elapsed_ns[side] = rut::test::checked_test_difference<size_t>(first_byte_ns[side],
-                                                                      request_complete_ns[side]);
-        if (first_byte_ns[side] < fragment_sent_ns[side]) {
+        elapsed_ns[side.index()] = rut::test::checked_test_difference<size_t>(
+            first_byte_ns[side.index()], request_complete_ns[side.index()]);
+        if (first_byte_ns[side.index()] < fragment_sent_ns[side.index()]) {
             error = "#270 fixed-upload progress downstream preceded its origin fragment";
             return false;
         }
-        if (two_fragments && first_byte_ns[side] < second_fragment_sent_ns[side]) {
+        if (two_fragments && first_byte_ns[side.index()] < second_fragment_sent_ns[side.index()]) {
             error = "#270 fixed-upload two-fragment downstream preceded F2";
             return false;
         }
         std::string detail;
-        const u64 fragment_elapsed_ns =
-            rut::test::checked_test_difference<size_t>(first_byte_ns[side], fragment_sent_ns[side]);
+        const u64 fragment_elapsed_ns = rut::test::checked_test_difference<size_t>(
+            first_byte_ns[side.index()], fragment_sent_ns[side.index()]);
         const u64 second_fragment_elapsed_ns =
             two_fragments ? rut::test::checked_test_difference<size_t>(
-                                first_byte_ns[side], second_fragment_sent_ns[side])
+                                first_byte_ns[side.index()], second_fragment_sent_ns[side.index()])
                           : 0u;
-        const std::string response_text(first_response[side].begin(), first_response[side].end());
+        const std::string response_text(first_response[side.index()].begin(),
+                                        first_response[side.index()].end());
         const bool timing_mismatch =
             two_fragments
-                ? (elapsed_ns[side] < 850'000'000ull || elapsed_ns[side] >= 1'250'000'000ull ||
+                ? (elapsed_ns[side.index()] < 850'000'000ull ||
+                   elapsed_ns[side.index()] >= 1'250'000'000ull ||
                    fragment_elapsed_ns < 350'000'000ull || fragment_elapsed_ns >= 950'000'000ull ||
                    second_fragment_elapsed_ns < 50'000'000ull ||
                    second_fragment_elapsed_ns >= 550'000'000ull)
-                : (elapsed_ns[side] < 750'000'000ull || elapsed_ns[side] >= 1'250'000'000ull ||
+                : (elapsed_ns[side.index()] < 750'000'000ull ||
+                   elapsed_ns[side.index()] >= 1'250'000'000ull ||
                    fragment_elapsed_ns < 100'000'000ull || fragment_elapsed_ns >= 850'000'000ull);
-        if (timing_mismatch || first_response[side].size() != 162u ||
+        if (timing_mismatch || first_response[side.index()].size() != 162u ||
             !validate_exact_normalized_response(
-                first_response[side], kKeepAliveTimeoutHeadResponseNormalized, detail) ||
-            !normalize_date(first_normalized[side]) || first_normalized[side] != expected_504 ||
-            origins[side].response_send_all_calls.load(std::memory_order_acquire) != 0u ||
-            origins[side].response_fragments_sent.load(std::memory_order_acquire) !=
+                first_response[side.index()], kKeepAliveTimeoutHeadResponseNormalized, detail) ||
+            !normalize_date(first_normalized[side.index()]) ||
+            first_normalized[side.index()] != expected_504 ||
+            origins[side.index()].response_send_all_calls.load(std::memory_order_acquire) != 0u ||
+            origins[side.index()].response_fragments_sent.load(std::memory_order_acquire) !=
                 configured_fragments ||
-            !origins[side].response_send_succeeded.load(std::memory_order_acquire) ||
+            !origins[side.index()].response_send_succeeded.load(std::memory_order_acquire) ||
             response_text.find("X-Progress") != std::string::npos ||
             response_text.find("fixed-head") != std::string::npos ||
             response_text.find("X-Second") != std::string::npos ||
             response_text.find("still-incomplete") != std::string::npos ||
             response_text.find("slow") != std::string::npos ||
             response_text.find("502") != std::string::npos ||
-            !observe_client_open_and_quiet_nonconsuming(clients.fds[side], 150, detail)) {
+            !observe_client_open_and_quiet_nonconsuming(clients.fds[side.index()], 150, detail)) {
             error = "#270 fixed-upload progress timing/exact 162-byte keep-alive 504 mismatch: " +
                     detail;
             return false;
@@ -65173,14 +65608,16 @@ static bool run_fixed_upload_head_incomplete_fragments_timeout_differential(
         }
         usleep(1000);
     }
-    for (u32 side = 0u; side < 2u; side++) {
-        const u64 closed_ns = origins[side].response_peer_closed_ns.load(std::memory_order_acquire);
-        if (!origins[side].response_peer_closed.load(std::memory_order_acquire) ||
-            origins[side].response_peer_close_count.load(std::memory_order_acquire) != 1u ||
-            closed_ns < request_complete_ns[side] ||
-            (two_fragments && closed_ns < second_fragment_sent_ns[side]) ||
-            origins[side].response_peer_unexpected_data.load(std::memory_order_acquire) ||
-            origins[side].response_peer_observation_failed.load(std::memory_order_acquire)) {
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const u64 closed_ns =
+            origins[side.index()].response_peer_closed_ns.load(std::memory_order_acquire);
+        if (!origins[side.index()].response_peer_closed.load(std::memory_order_acquire) ||
+            origins[side.index()].response_peer_close_count.load(std::memory_order_acquire) != 1u ||
+            closed_ns < request_complete_ns[side.index()] ||
+            (two_fragments && closed_ns < second_fragment_sent_ns[side.index()]) ||
+            origins[side.index()].response_peer_unexpected_data.load(std::memory_order_acquire) ||
+            origins[side.index()].response_peer_observation_failed.load(
+                std::memory_order_acquire)) {
             error = "#270 fixed-upload progress did not retire exactly one fragmented origin";
             return false;
         }
@@ -65209,12 +65646,12 @@ static bool run_fixed_upload_head_incomplete_fragments_timeout_differential(
         return false;
     }
     u64 request2_sent_ns[2]{};
-    for (u32 side = 0u; side < 2u; side++) {
-        if (!send_all(clients.fds[side], request2.data(), request2.size())) {
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        if (!send_all(clients.fds[side.index()], request2.data(), request2.size())) {
             error = "#270 fixed-upload progress could not send complete request 2";
             return false;
         }
-        request2_sent_ns[side] = steady_now_ns();
+        request2_sent_ns[side.index()] = steady_now_ns();
     }
     std::vector<char> second_response[2];
     u64 second_first_byte_ns[2]{};
@@ -65228,17 +65665,18 @@ static bool run_fixed_upload_head_incomplete_fragments_timeout_differential(
         kHeadKeepAliveResponseNormalized,
         kHeadKeepAliveResponseNormalized + sizeof(kHeadKeepAliveResponseNormalized) - 1u);
     static_assert(sizeof(kHeadKeepAliveResponseNormalized) - 1u == 121u);
-    for (u32 side = 0u; side < 2u; side++) {
-        std::vector<char> normalized = second_response[side];
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        std::vector<char> normalized = second_response[side.index()];
         std::string detail;
-        if (second_first_byte_ns[side] < request2_sent_ns[side] ||
-            rut::test::checked_test_difference<size_t>(second_first_byte_ns[side],
-                                                       request2_sent_ns[side]) >= 750'000'000ull ||
-            second_response[side].size() != 121u ||
+        if (second_first_byte_ns[side.index()] < request2_sent_ns[side.index()] ||
+            rut::test::checked_test_difference<size_t>(second_first_byte_ns[side.index()],
+                                                       request2_sent_ns[side.index()]) >=
+                750'000'000ull ||
+            second_response[side.index()].size() != 121u ||
             !validate_exact_normalized_response(
-                second_response[side], kHeadKeepAliveResponseNormalized, detail) ||
+                second_response[side.index()], kHeadKeepAliveResponseNormalized, detail) ||
             !normalize_date(normalized) || normalized != expected_200 ||
-            !observe_client_open_and_quiet_nonconsuming(clients.fds[side], 150, detail)) {
+            !observe_client_open_and_quiet_nonconsuming(clients.fds[side.index()], 150, detail)) {
             error = "#270 fixed-upload progress request-2 exact prompt keep-alive 200 mismatch: " +
                     detail;
             return false;
@@ -65295,43 +65733,47 @@ static bool run_fixed_upload_head_incomplete_fragments_timeout_differential(
         return false;
 
     std::vector<char> canonical_upstream[2][2];
-    for (u32 side = 0u; side < 2u; side++) {
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
         const bool live_before_stop =
-            origins[side].running.load(std::memory_order_acquire) &&
-            origins[side].thread_alive.load(std::memory_order_acquire) &&
-            !origins[side].listener_failed.load(std::memory_order_acquire);
-        origins[side].stop();
-        const auto expected_first =
-            expected_fixed_upload_head_timeout_upstream(ports[paired_port_index(side, 1u)], false);
-        const auto expected_second =
-            expected_fixed_upload_head_timeout_upstream(ports[paired_port_index(side, 1u)], true);
-        if (!live_before_stop || origins[side].thread_alive.load(std::memory_order_acquire) ||
-            origins[side].listen_fd >= 0 || origins[side].history.size() != 2u ||
-            origins[side].history[0] != expected_first ||
-            origins[side].history[1] != expected_second ||
-            origins[side].request != expected_first ||
-            origins[side].accepted.load(std::memory_order_acquire) != 2u ||
-            origins[side].requests.load(std::memory_order_acquire) != 2u ||
-            origins[side].response_send_all_calls.load(std::memory_order_acquire) != 1u ||
-            origins[side].response_fragments_sent.load(std::memory_order_acquire) !=
+            origins[side.index()].running.load(std::memory_order_acquire) &&
+            origins[side.index()].thread_alive.load(std::memory_order_acquire) &&
+            !origins[side.index()].listener_failed.load(std::memory_order_acquire);
+        origins[side.index()].stop();
+        const auto expected_first = expected_fixed_upload_head_timeout_upstream(
+            ports[paired_port_index(side.to<unsigned>(), 1u)], false);
+        const auto expected_second = expected_fixed_upload_head_timeout_upstream(
+            ports[paired_port_index(side.to<unsigned>(), 1u)], true);
+        if (!live_before_stop ||
+            origins[side.index()].thread_alive.load(std::memory_order_acquire) ||
+            origins[side.index()].listen_fd >= 0 || origins[side.index()].history.size() != 2u ||
+            origins[side.index()].history[0] != expected_first ||
+            origins[side.index()].history[1] != expected_second ||
+            origins[side.index()].request != expected_first ||
+            origins[side.index()].accepted.load(std::memory_order_acquire) != 2u ||
+            origins[side.index()].requests.load(std::memory_order_acquire) != 2u ||
+            origins[side.index()].response_send_all_calls.load(std::memory_order_acquire) != 1u ||
+            origins[side.index()].response_fragments_sent.load(std::memory_order_acquire) !=
                 configured_fragments ||
-            !origins[side].response_send_succeeded.load(std::memory_order_acquire) ||
-            !origins[side].response_clean_shutdown.load(std::memory_order_acquire) ||
-            !origins[side].response_connection_closed.load(std::memory_order_acquire) ||
-            origins[side].response_peer_unexpected_data.load(std::memory_order_acquire) ||
-            origins[side].response_peer_observation_failed.load(std::memory_order_acquire) ||
-            origins[side].zero_response_stall_peer_close_count.load(std::memory_order_acquire) !=
-                0u) {
+            !origins[side.index()].response_send_succeeded.load(std::memory_order_acquire) ||
+            !origins[side.index()].response_clean_shutdown.load(std::memory_order_acquire) ||
+            !origins[side.index()].response_connection_closed.load(std::memory_order_acquire) ||
+            origins[side.index()].response_peer_unexpected_data.load(std::memory_order_acquire) ||
+            origins[side.index()].response_peer_observation_failed.load(
+                std::memory_order_acquire) ||
+            origins[side.index()].zero_response_stall_peer_close_count.load(
+                std::memory_order_acquire) != 0u) {
             error =
                 "#270 fixed-upload progress final origin wire/count/lifecycle evidence differed";
             return false;
         }
-        canonical_upstream[side][0] = origins[side].history[0];
-        canonical_upstream[side][1] = origins[side].history[1];
-        if (!canonicalize_keepalive_timeout_upstream(canonical_upstream[side][0],
-                                                     ports[paired_port_index(side, 1u)]) ||
-            !canonicalize_keepalive_timeout_upstream(canonical_upstream[side][1],
-                                                     ports[paired_port_index(side, 1u)])) {
+        canonical_upstream[side.index()][0] = origins[side.index()].history[0];
+        canonical_upstream[side.index()][1] = origins[side.index()].history[1];
+        if (!canonicalize_keepalive_timeout_upstream(
+                canonical_upstream[side.index()][0],
+                ports[paired_port_index(side.to<unsigned>(), 1u)]) ||
+            !canonicalize_keepalive_timeout_upstream(
+                canonical_upstream[side.index()][1],
+                ports[paired_port_index(side.to<unsigned>(), 1u)])) {
             error = "#270 fixed-upload progress could not canonicalize exact upstream Host";
             return false;
         }
@@ -65379,10 +65821,11 @@ static void configure_positive_get_default_origin(Recorder& origin) {
     origin.wait_response_peer_close = true;
     origin.observe_extra_requests_until_stop = true;
     origin.permit_gated_complete_response = true;
-    for (u32 part = 0u; part < 4u; part++) {
-        origin.response_fragment_bytes[part] =
-            kPositiveGetDefaultOriginResponse + rut::test::checked_test_product(part, 33u);
-        origin.response_fragment_lengths[part] = 33u;
+    for (::safecpp::range_int<0, 5> part; part < 4u; ++part) {
+        origin.response_fragment_bytes[part.index()] =
+            kPositiveGetDefaultOriginResponse +
+            rut::test::checked_test_product(part.to<unsigned>(), 33u);
+        origin.response_fragment_lengths[part.index()] = 33u;
     }
 }
 
@@ -65446,8 +65889,8 @@ static bool run_converter_default_buffering_positive_get_differential(
     }
     HeldLoopbackPorts reservations;
     u16 ports[4]{};
-    for (size_t i = 0u; i < 4u; i++) {
-        if (!reservations.reserve_four_digit(i, ports[i])) {
+    for (::safecpp::range_int<0, 5> i; i < 4u; ++i) {
+        if (!reservations.reserve_four_digit(i.to_u64(), ports[i.index()])) {
             error = "#271 positive-GET differential could not hold four distinct ports";
             return false;
         }
@@ -65478,13 +65921,13 @@ static bool run_converter_default_buffering_positive_get_differential(
     Recorder origins[2];
     configure_positive_get_default_origin(origins[0]);
     configure_positive_get_default_origin(origins[1]);
-    for (size_t side = 0u; side < 2u; side++) {
-        const size_t backend = paired_port_index(side, 1u);
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const size_t backend = paired_port_index(side.to_u64(), 1u);
         if (!handoff_held_loopback_port(&reservations.fds[backend],
                                         ports[backend],
                                         "#271 positive-GET origin bind",
                                         error) ||
-            !origins[side].setup(ports[backend])) {
+            !origins[side.index()].setup(ports[backend])) {
             if (error.empty()) error = "#271 positive-GET origin setup failed";
             return false;
         }
@@ -65616,10 +66059,10 @@ static bool run_converter_default_buffering_positive_get_differential(
 
     const auto fragment_gate_state = [&](u32 expected) {
         std::string state = "expected=" + std::to_string(expected);
-        for (size_t side = 0u; side < 2u; side++) {
-            const auto& origin = origins[side];
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            const auto& origin = origins[side.index()];
             state +=
-                std::string(side == 0u ? ", nginx{" : ", RUT{") +
+                std::string(side.to_u64() == 0u ? ", nginx{" : ", RUT{") +
                 "accepted=" + std::to_string(origin.accepted.load(std::memory_order_acquire)) +
                 ", requests=" + std::to_string(origin.requests.load(std::memory_order_acquire)) +
                 ", fragments=" +
@@ -65643,8 +66086,8 @@ static bool run_converter_default_buffering_positive_get_differential(
                 return false;
             }
             bool complete = true;
-            for (size_t side = 0u; side < 2u; side++) {
-                const auto& origin = origins[side];
+            for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+                const auto& origin = origins[side.index()];
                 const u32 accepted = origin.accepted.load(std::memory_order_acquire);
                 const u32 requests = origin.requests.load(std::memory_order_acquire);
                 const u32 fragments =
@@ -65654,7 +66097,7 @@ static bool run_converter_default_buffering_positive_get_differential(
                     origin.response_peer_observation_failed.load(std::memory_order_acquire) ||
                     fragments > expected) {
                     error = std::string("#271 fragment gate observed invalid ") +
-                            (side == 0u ? "nginx" : "RUT") +
+                            (side.to_u64() == 0u ? "nginx" : "RUT") +
                             " origin state: " + fragment_gate_state(expected);
                     return false;
                 }
@@ -65662,12 +66105,12 @@ static bool run_converter_default_buffering_positive_get_differential(
             }
             if (complete) return true;
             if (require_quiet) {
-                for (size_t side = 0u; side < 2u; side++) {
+                for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
                     std::string quiet_error;
                     if (!observe_client_open_and_quiet_nonconsuming(
-                            clients.fds[side], 10, quiet_error)) {
+                            clients.fds[side.index()], 10, quiet_error)) {
                         error = std::string("#271 fragment gate observed ") +
-                                (side == 0u ? "nginx" : "RUT") +
+                                (side.to_u64() == 0u ? "nginx" : "RUT") +
                                 " downstream before fragment completion: " + quiet_error + "; " +
                                 fragment_gate_state(expected);
                         return false;
@@ -65684,7 +66127,7 @@ static bool run_converter_default_buffering_positive_get_differential(
             error = "#271 origins did not reach the paired first-fragment gate exactly once";
         return false;
     }
-    for (u32 part = 1u; part < 4u; part++) {
+    for (::safecpp::range_int<1, 5> part; part < 4u; ++part) {
         const auto response_gate_deadline =
             std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
         for (;;) {
@@ -65697,20 +66140,20 @@ static bool run_converter_default_buffering_positive_get_differential(
             }
             if (std::chrono::steady_clock::now() >= response_gate_deadline) break;
         }
-        origins[0].response_fragment_permit.store(rut::test::checked_test_sum(part, 1u),
-                                                  std::memory_order_release);
-        origins[1].response_fragment_permit.store(rut::test::checked_test_sum(part, 1u),
-                                                  std::memory_order_release);
+        origins[0].response_fragment_permit.store(
+            rut::test::checked_test_sum(part.to<unsigned>(), 1u), std::memory_order_release);
+        origins[1].response_fragment_permit.store(
+            rut::test::checked_test_sum(part.to<unsigned>(), 1u), std::memory_order_release);
         // Once the fourth application write completes, either frontend may
         // legitimately publish its fully buffered response before its peer.
         // The preceding 400 ms gate already proved that both downstreams were
         // quiet while only the first three fragments were available.
-        if (!wait_both_fragments(rut::test::checked_test_sum(part, 1u),
+        if (!wait_both_fragments(rut::test::checked_test_sum(part.to<unsigned>(), 1u),
                                  500,
-                                 rut::test::checked_test_sum(part, 1u) < 4u)) {
+                                 rut::test::checked_test_sum(part.to<unsigned>(), 1u) < 4u)) {
             if (error.empty())
                 error = "#271 origins did not reach response fragment " +
-                        std::to_string(rut::test::checked_test_sum(part, 1u));
+                        std::to_string(rut::test::checked_test_sum(part.to<unsigned>(), 1u));
             return false;
         }
     }
@@ -65721,12 +66164,13 @@ static bool run_converter_default_buffering_positive_get_differential(
             error = "#271 four positive response fragments did not span more than one second";
             return false;
         }
-        for (u32 part = 1u; part < 4u; part++) {
-            const u64 before =
-                origin.response_fragment_sent_ns[rut::test::checked_test_difference(part, 1u)].load(
-                    std::memory_order_acquire);
+        for (::safecpp::range_int<1, 5> part; part < 4u; ++part) {
+            const u64 before = origin
+                                   .response_fragment_sent_ns[rut::test::checked_test_difference(
+                                       part.to<unsigned>(), 1u)]
+                                   .load(std::memory_order_acquire);
             const u64 after =
-                origin.response_fragment_sent_ns[part].load(std::memory_order_acquire);
+                origin.response_fragment_sent_ns[part.index()].load(std::memory_order_acquire);
             if (after <= before || after - before < 350'000'000ull ||
                 after - before > 650'000'000ull) {
                 error = "#271 response fragment gap left the required 350-650ms window";
@@ -65846,8 +66290,9 @@ static bool run_converter_default_buffering_incomplete_clean_eof_differential(
     }
     HeldLoopbackPorts reservations;
     u16 ports[4]{};
-    for (size_t index = 0u; index < std::size(ports); index++) {
-        if (!reservations.reserve_four_digit(index, ports[index])) {
+    for (::safecpp::range_int<0, __int128_t{std::size(ports)} + 1> index; index < std::size(ports);
+         ++index) {
+        if (!reservations.reserve_four_digit(index.to_u64(), ports[index.index()])) {
             error = "#271 incomplete-clean-EOF differential could not hold four distinct ports";
             return false;
         }
@@ -65882,16 +66327,16 @@ static bool run_converter_default_buffering_incomplete_clean_eof_differential(
         origin.gate_incomplete_response_close = true;
         origin.observe_extra_requests_until_stop = true;
     }
-    for (size_t side = 0u; side < 2u; side++) {
-        const size_t backend = paired_port_index(side, 1u);
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const size_t backend = paired_port_index(side.to_u64(), 1u);
         if (!handoff_held_loopback_port(&reservations.fds[backend],
                                         ports[backend],
                                         "#271 incomplete-clean-EOF origin bind",
                                         error) ||
-            !origins[side].setup(ports[backend],
-                                 1u,
-                                 kDefaultBufferingTimeoutOrigin,
-                                 sizeof(kDefaultBufferingTimeoutOrigin) - 1u)) {
+            !origins[side.index()].setup(ports[backend],
+                                         1u,
+                                         kDefaultBufferingTimeoutOrigin,
+                                         sizeof(kDefaultBufferingTimeoutOrigin) - 1u)) {
             if (error.empty()) error = "#271 incomplete-clean-EOF origin setup failed";
             return false;
         }
@@ -65973,22 +66418,22 @@ static bool run_converter_default_buffering_incomplete_clean_eof_differential(
     clients.fds[0] = connect_once(ports[0]);
     clients.fds[1] = connect_once(ports[2]);
     u64 request_sent_ns[2]{};
-    for (size_t side = 0u; side < 2u; side++) {
-        if (clients.fds[side] < 0 || !send_all(clients.fds[side],
-                                               kDefaultBufferingEofRequest,
-                                               sizeof(kDefaultBufferingEofRequest) - 1u)) {
-            error = std::string("#271 incomplete-clean-EOF ") + (side == 0u ? "nginx" : "RUT") +
-                    " exact request send failed";
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        if (clients.fds[side.index()] < 0 || !send_all(clients.fds[side.index()],
+                                                       kDefaultBufferingEofRequest,
+                                                       sizeof(kDefaultBufferingEofRequest) - 1u)) {
+            error = std::string("#271 incomplete-clean-EOF ") +
+                    (side.to_u64() == 0u ? "nginx" : "RUT") + " exact request send failed";
             return false;
         }
-        request_sent_ns[side] = steady_now_ns();
+        request_sent_ns[side.index()] = steady_now_ns();
     }
 
     const auto publication_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     for (;;) {
         bool published = true;
-        for (size_t side = 0u; side < 2u; side++) {
-            const auto& origin = origins[side];
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            const auto& origin = origins[side.index()];
             if (origin.response_send_failed.load(std::memory_order_acquire) ||
                 origin.response_peer_closed.load(std::memory_order_acquire) ||
                 origin.response_peer_unexpected_data.load(std::memory_order_acquire) ||
@@ -66009,10 +66454,10 @@ static bool run_converter_default_buffering_incomplete_clean_eof_differential(
         usleep(1000);
     }
     u64 origin_sent_ns[2]{};
-    for (size_t side = 0u; side < 2u; side++) {
-        const auto& origin = origins[side];
-        origin_sent_ns[side] = origin.response_sent_ns.load(std::memory_order_acquire);
-        if (origin_sent_ns[side] < request_sent_ns[side] ||
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const auto& origin = origins[side.index()];
+        origin_sent_ns[side.index()] = origin.response_sent_ns.load(std::memory_order_acquire);
+        if (origin_sent_ns[side.index()] < request_sent_ns[side.index()] ||
             origin.accepted.load(std::memory_order_acquire) != 1u ||
             origin.requests.load(std::memory_order_acquire) != 1u ||
             origin.response_send_all_calls.load(std::memory_order_acquire) != 1u ||
@@ -66028,19 +66473,21 @@ static bool run_converter_default_buffering_incomplete_clean_eof_differential(
     // makes no claim about TCP packets, proxy recv calls, or io_uring CQEs.
     bool quiet_complete[2] = {false, false};
     while (!quiet_complete[0] || !quiet_complete[1]) {
-        for (size_t side = 0u; side < 2u; side++) {
-            if (quiet_complete[side]) continue;
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            if (quiet_complete[side.index()]) continue;
             std::string detail;
-            if (!observe_client_open_and_quiet_nonconsuming(clients.fds[side], 5, detail)) {
-                error = std::string("#271 incomplete-clean-EOF ") + (side == 0u ? "nginx" : "RUT") +
+            if (!observe_client_open_and_quiet_nonconsuming(clients.fds[side.index()], 5, detail)) {
+                error = std::string("#271 incomplete-clean-EOF ") +
+                        (side.to_u64() == 0u ? "nginx" : "RUT") +
                         " exposed downstream before authorized EOF: " + detail;
                 return false;
             }
             // Complete a side only after a peek that itself reaches the
             // boundary, so no pre-probe timestamp can skip the final
             // non-consuming observation at 400 ms.
-            quiet_complete[side] = rut::test::checked_test_difference<size_t>(
-                                       steady_now_ns(), origin_sent_ns[side]) >= 400'000'000ull;
+            quiet_complete[side.index()] =
+                rut::test::checked_test_difference<size_t>(
+                    steady_now_ns(), origin_sent_ns[side.index()]) >= 400'000'000ull;
         }
         std::string access[2];
         if (!frontends_live() || !origins_live() ||
@@ -66066,16 +66513,17 @@ static bool run_converter_default_buffering_incomplete_clean_eof_differential(
     }
 
     u64 close_authorized_ns[2]{};
-    for (size_t side = 0u; side < 2u; side++) {
-        close_authorized_ns[side] = steady_now_ns();
-        if (close_authorized_ns[side] <
-                rut::test::checked_test_sum<u64>(origin_sent_ns[side], 400'000'000ull) ||
-            rut::test::checked_test_difference<size_t>(close_authorized_ns[side],
-                                                       origin_sent_ns[side]) >= 800'000'000ull) {
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        close_authorized_ns[side.index()] = steady_now_ns();
+        if (close_authorized_ns[side.index()] <
+                rut::test::checked_test_sum<u64>(origin_sent_ns[side.index()], 400'000'000ull) ||
+            rut::test::checked_test_difference<size_t>(close_authorized_ns[side.index()],
+                                                       origin_sent_ns[side.index()]) >=
+                800'000'000ull) {
             error = "#271 incomplete-clean-EOF authorization left the 400-800ms gate window";
             return false;
         }
-        origins[side].response_close_permit.store(true, std::memory_order_release);
+        origins[side.index()].response_close_permit.store(true, std::memory_order_release);
     }
     const auto close_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
     for (;;) {
@@ -66098,12 +66546,13 @@ static bool run_converter_default_buffering_incomplete_clean_eof_differential(
         usleep(1000);
     }
     u64 origin_released_ns[2]{};
-    for (size_t side = 0u; side < 2u; side++) {
-        origin_released_ns[side] =
-            origins[side].response_close_released_ns.load(std::memory_order_acquire);
-        if (origin_released_ns[side] < close_authorized_ns[side] ||
-            rut::test::checked_test_difference<size_t>(
-                origin_released_ns[side], close_authorized_ns[side]) >= 500'000'000ull) {
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        origin_released_ns[side.index()] =
+            origins[side.index()].response_close_released_ns.load(std::memory_order_acquire);
+        if (origin_released_ns[side.index()] < close_authorized_ns[side.index()] ||
+            rut::test::checked_test_difference<size_t>(origin_released_ns[side.index()],
+                                                       close_authorized_ns[side.index()]) >=
+                500'000'000ull) {
             error = "#271 incomplete-clean-EOF gate release lacked prompt ordered custody";
             return false;
         }
@@ -66114,15 +66563,16 @@ static bool run_converter_default_buffering_incomplete_clean_eof_differential(
     u64 downstream_eof_ns[2]{};
     bool downstream_done[2] = {false, false};
     while (!downstream_done[0] || !downstream_done[1]) {
-        for (size_t side = 0u; side < 2u; side++) {
-            if (downstream_done[side]) continue;
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            if (downstream_done[side.index()]) continue;
             if (rut::test::checked_test_difference<size_t>(
-                    steady_now_ns(), origin_released_ns[side]) >= 500'000'000ull) {
-                error = std::string("#271 incomplete-clean-EOF ") + (side == 0u ? "nginx" : "RUT") +
+                    steady_now_ns(), origin_released_ns[side.index()]) >= 500'000'000ull) {
+                error = std::string("#271 incomplete-clean-EOF ") +
+                        (side.to_u64() == 0u ? "nginx" : "RUT") +
                         " response/EOF missed the 500ms release budget";
                 return false;
             }
-            pollfd poll_state{clients.fds[side], POLLIN | POLLHUP | POLLERR, 0};
+            pollfd poll_state{clients.fds[side.index()], POLLIN | POLLHUP | POLLERR, 0};
             const int ready = poll(&poll_state, 1, 5);
             if (ready < 0) {
                 if (errno == EINTR) continue;
@@ -66131,20 +66581,22 @@ static bool run_converter_default_buffering_incomplete_clean_eof_differential(
             }
             if (ready == 0) continue;
             char bytes[512];
-            const ssize_t count = recv(clients.fds[side], bytes, sizeof(bytes), 0);
+            const ssize_t count = recv(clients.fds[side.index()], bytes, sizeof(bytes), 0);
             const u64 observed_ns = steady_now_ns();
             if (count > 0) {
-                if (first_downstream_ns[side] == 0u) first_downstream_ns[side] = observed_ns;
-                responses[side].insert(responses[side].end(), bytes, bytes + count);
-                if (responses[side].size() > sizeof(kDefaultBufferingEofResponseNormalized) - 1u) {
+                if (first_downstream_ns[side.index()] == 0u)
+                    first_downstream_ns[side.index()] = observed_ns;
+                responses[side.index()].insert(responses[side.index()].end(), bytes, bytes + count);
+                if (responses[side.index()].size() >
+                    sizeof(kDefaultBufferingEofResponseNormalized) - 1u) {
                     error = "#271 incomplete-clean-EOF downstream included trailing bytes";
                     return false;
                 }
                 continue;
             }
             if (count == 0) {
-                downstream_eof_ns[side] = observed_ns;
-                downstream_done[side] = true;
+                downstream_eof_ns[side.index()] = observed_ns;
+                downstream_done[side.index()] = true;
                 continue;
             }
             if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
@@ -66152,15 +66604,17 @@ static bool run_converter_default_buffering_incomplete_clean_eof_differential(
             return false;
         }
     }
-    for (size_t side = 0u; side < 2u; side++) {
-        if (first_downstream_ns[side] < origin_released_ns[side] ||
-            downstream_eof_ns[side] < first_downstream_ns[side] ||
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        if (first_downstream_ns[side.index()] < origin_released_ns[side.index()] ||
+            downstream_eof_ns[side.index()] < first_downstream_ns[side.index()] ||
+            rut::test::checked_test_difference<size_t>(first_downstream_ns[side.index()],
+                                                       origin_released_ns[side.index()]) >=
+                500'000'000ull ||
+            rut::test::checked_test_difference<size_t>(downstream_eof_ns[side.index()],
+                                                       origin_released_ns[side.index()]) >=
+                500'000'000ull ||
             rut::test::checked_test_difference<size_t>(
-                first_downstream_ns[side], origin_released_ns[side]) >= 500'000'000ull ||
-            rut::test::checked_test_difference<size_t>(
-                downstream_eof_ns[side], origin_released_ns[side]) >= 500'000'000ull ||
-            rut::test::checked_test_difference<size_t>(downstream_eof_ns[side],
-                                                       origin_sent_ns[side]) >= 900'000'000ull) {
+                downstream_eof_ns[side.index()], origin_sent_ns[side.index()]) >= 900'000'000ull) {
             error = "#271 incomplete-clean-EOF downstream left the prompt sub-timeout class";
             return false;
         }
@@ -66218,10 +66672,10 @@ static bool run_converter_default_buffering_incomplete_clean_eof_differential(
             "\r\n\r\n",
     };
     std::vector<char> upstream[2];
-    for (size_t side = 0u; side < 2u; side++) {
-        const auto& origin = origins[side];
-        const std::vector<char> expected(expected_upstream_text[side].begin(),
-                                         expected_upstream_text[side].end());
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const auto& origin = origins[side.index()];
+        const std::vector<char> expected(expected_upstream_text[side.index()].begin(),
+                                         expected_upstream_text[side.index()].end());
         if (origin.thread_alive.load(std::memory_order_acquire) || origin.listen_fd >= 0 ||
             origin.listener_failed.load(std::memory_order_acquire) ||
             origin.accepted.load(std::memory_order_acquire) != 1u ||
@@ -66248,7 +66702,7 @@ static bool run_converter_default_buffering_incomplete_clean_eof_differential(
             error = "#271 incomplete-clean-EOF upstream leaked original Host/Connection";
             return false;
         }
-        upstream[side] = origin.history[0];
+        upstream[side.index()] = origin.history[0];
     }
     if (!origins_live_before_stop ||
         !canonicalize_positive_get_default_upstream(upstream[0], ports[1]) ||
@@ -66351,8 +66805,9 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_di
     }
     HeldLoopbackPorts reservations;
     u16 ports[4]{};
-    for (size_t index = 0u; index < std::size(ports); index++) {
-        if (!reservations.reserve_four_digit(index, ports[index])) {
+    for (::safecpp::range_int<0, __int128_t{std::size(ports)} + 1> index; index < std::size(ports);
+         ++index) {
+        if (!reservations.reserve_four_digit(index.to_u64(), ports[index.index()])) {
             error = "#271 inactivity differential could not hold four distinct four-digit ports";
             return false;
         }
@@ -66418,14 +66873,14 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_di
         origin.wait_response_peer_close = true;
         origin.observe_extra_requests_until_stop = true;
     }
-    for (size_t side = 0u; side < 2u; side++) {
-        const size_t backend = paired_port_index(side, 1u);
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const size_t backend = paired_port_index(side.to_u64(), 1u);
         if (!handoff_held_loopback_port(
                 &reservations.fds[backend], ports[backend], "#271 inactivity origin bind", error) ||
-            !origins[side].setup(ports[backend],
-                                 1u,
-                                 kDefaultBufferingTimeoutOrigin,
-                                 sizeof(kDefaultBufferingTimeoutOrigin) - 1u)) {
+            !origins[side.index()].setup(ports[backend],
+                                         1u,
+                                         kDefaultBufferingTimeoutOrigin,
+                                         sizeof(kDefaultBufferingTimeoutOrigin) - 1u)) {
             if (error.empty()) error = "#271 inactivity origin setup failed";
             return false;
         }
@@ -66505,16 +66960,17 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_di
         }
     } clients;
     u64 request_sent_ns[2]{};
-    for (size_t side = 0u; side < 2u; side++) {
-        clients.fds[side] = connect_once(ports[paired_port_index(side)]);
-        if (clients.fds[side] < 0 || !send_all(clients.fds[side],
-                                               kDefaultBufferingTimeoutRequest,
-                                               sizeof(kDefaultBufferingTimeoutRequest) - 1u)) {
-            error = std::string("#271 inactivity ") + (side == 0u ? "nginx" : "RUT") +
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        clients.fds[side.index()] = connect_once(ports[paired_port_index(side.to_u64())]);
+        if (clients.fds[side.index()] < 0 ||
+            !send_all(clients.fds[side.index()],
+                      kDefaultBufferingTimeoutRequest,
+                      sizeof(kDefaultBufferingTimeoutRequest) - 1u)) {
+            error = std::string("#271 inactivity ") + (side.to_u64() == 0u ? "nginx" : "RUT") +
                     " exact request send failed";
             return false;
         }
-        request_sent_ns[side] = steady_now_ns();
+        request_sent_ns[side.index()] = steady_now_ns();
     }
 
     const auto publication_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
@@ -66541,10 +66997,10 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_di
         usleep(1000);
     }
     u64 origin_sent_ns[2]{};
-    for (size_t side = 0u; side < 2u; side++) {
-        const auto& origin = origins[side];
-        origin_sent_ns[side] = origin.response_sent_ns.load(std::memory_order_acquire);
-        if (origin_sent_ns[side] < request_sent_ns[side] ||
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const auto& origin = origins[side.index()];
+        origin_sent_ns[side.index()] = origin.response_sent_ns.load(std::memory_order_acquire);
+        if (origin_sent_ns[side.index()] < request_sent_ns[side.index()] ||
             origin.accepted.load(std::memory_order_acquire) != 1u ||
             origin.requests.load(std::memory_order_acquire) != 1u ||
             origin.response_send_all_calls.load(std::memory_order_acquire) != 1u ||
@@ -66560,18 +67016,18 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_di
     bool quiet_complete[2] = {false, false};
     u64 quiet_probe_ns[2]{};
     while (!quiet_complete[0] || !quiet_complete[1]) {
-        for (size_t side = 0u; side < 2u; side++) {
-            if (quiet_complete[side]) continue;
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            if (quiet_complete[side.index()]) continue;
             std::string detail;
-            if (!observe_client_open_and_quiet_nonconsuming(clients.fds[side], 5, detail)) {
-                error = std::string("#271 inactivity ") + (side == 0u ? "nginx" : "RUT") +
+            if (!observe_client_open_and_quiet_nonconsuming(clients.fds[side.index()], 5, detail)) {
+                error = std::string("#271 inactivity ") + (side.to_u64() == 0u ? "nginx" : "RUT") +
                         " exposed bytes/EOF before 800ms: " + detail;
                 return false;
             }
-            quiet_probe_ns[side] = steady_now_ns();
-            quiet_complete[side] =
-                rut::test::checked_test_difference<size_t>(quiet_probe_ns[side],
-                                                           origin_sent_ns[side]) >= 800'000'000ull;
+            quiet_probe_ns[side.index()] = steady_now_ns();
+            quiet_complete[side.index()] =
+                rut::test::checked_test_difference<size_t>(
+                    quiet_probe_ns[side.index()], origin_sent_ns[side.index()]) >= 800'000'000ull;
         }
         std::string access[2];
         if (!frontends_live() || !origins_live() ||
@@ -66598,15 +67054,15 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_di
     u64 downstream_eof_ns[2]{};
     bool downstream_done[2] = {false, false};
     while (!downstream_done[0] || !downstream_done[1]) {
-        for (size_t side = 0u; side < 2u; side++) {
-            if (downstream_done[side]) continue;
-            if (rut::test::checked_test_difference<size_t>(steady_now_ns(), origin_sent_ns[side]) >=
-                2'000'000'000ull) {
-                error = std::string("#271 inactivity ") + (side == 0u ? "nginx" : "RUT") +
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            if (downstream_done[side.index()]) continue;
+            if (rut::test::checked_test_difference<size_t>(
+                    steady_now_ns(), origin_sent_ns[side.index()]) >= 2'000'000'000ull) {
+                error = std::string("#271 inactivity ") + (side.to_u64() == 0u ? "nginx" : "RUT") +
                         " downstream missed the 2s terminal budget";
                 return false;
             }
-            pollfd poll_state{clients.fds[side], POLLIN | POLLHUP | POLLERR, 0};
+            pollfd poll_state{clients.fds[side.index()], POLLIN | POLLHUP | POLLERR, 0};
             const int ready = poll(&poll_state, 1, 5);
             if (ready < 0) {
                 if (errno == EINTR) continue;
@@ -66615,12 +67071,13 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_di
             }
             if (ready == 0) continue;
             char bytes[512];
-            const ssize_t count = recv(clients.fds[side], bytes, sizeof(bytes), 0);
+            const ssize_t count = recv(clients.fds[side.index()], bytes, sizeof(bytes), 0);
             const u64 observed_ns = steady_now_ns();
             if (count > 0) {
-                if (first_downstream_ns[side] == 0u) first_downstream_ns[side] = observed_ns;
-                responses[side].insert(responses[side].end(), bytes, bytes + count);
-                if (responses[side].size() >
+                if (first_downstream_ns[side.index()] == 0u)
+                    first_downstream_ns[side.index()] = observed_ns;
+                responses[side.index()].insert(responses[side.index()].end(), bytes, bytes + count);
+                if (responses[side.index()].size() >
                     sizeof(kDefaultBufferingTimeoutResponseNormalized) - 1u) {
                     error = "#271 inactivity downstream included body or trailing bytes";
                     return false;
@@ -66628,8 +67085,8 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_di
                 continue;
             }
             if (count == 0) {
-                downstream_eof_ns[side] = observed_ns;
-                downstream_done[side] = true;
+                downstream_eof_ns[side.index()] = observed_ns;
+                downstream_done[side.index()] = true;
                 continue;
             }
             if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
@@ -66658,26 +67115,27 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_di
         usleep(1000);
     }
 
-    for (size_t side = 0u; side < 2u; side++) {
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
         const u64 origin_closed_ns =
-            origins[side].response_peer_closed_ns.load(std::memory_order_acquire);
+            origins[side.index()].response_peer_closed_ns.load(std::memory_order_acquire);
         const u64 first_elapsed = rut::test::checked_test_difference<size_t>(
-            first_downstream_ns[side], origin_sent_ns[side]);
-        const u64 eof_elapsed = rut::test::checked_test_difference<size_t>(downstream_eof_ns[side],
-                                                                           origin_sent_ns[side]);
-        const u64 peer_elapsed =
-            rut::test::checked_test_difference<size_t>(origin_closed_ns, origin_sent_ns[side]);
-        if (rut::test::checked_test_difference<size_t>(quiet_probe_ns[side], origin_sent_ns[side]) <
-                800'000'000ull ||
-            first_downstream_ns[side] < origin_sent_ns[side] || first_elapsed < 750'000'000ull ||
-            first_elapsed >= 1'700'000'000ull ||
-            downstream_eof_ns[side] < first_downstream_ns[side] || eof_elapsed < 750'000'000ull ||
-            eof_elapsed >= 2'000'000'000ull || origin_closed_ns < origin_sent_ns[side] ||
-            peer_elapsed < 750'000'000ull || peer_elapsed >= 2'000'000'000ull) {
-            error = std::string("#271 inactivity ") + (side == 0u ? "nginx" : "RUT") +
+            first_downstream_ns[side.index()], origin_sent_ns[side.index()]);
+        const u64 eof_elapsed = rut::test::checked_test_difference<size_t>(
+            downstream_eof_ns[side.index()], origin_sent_ns[side.index()]);
+        const u64 peer_elapsed = rut::test::checked_test_difference<size_t>(
+            origin_closed_ns, origin_sent_ns[side.index()]);
+        if (rut::test::checked_test_difference<size_t>(
+                quiet_probe_ns[side.index()], origin_sent_ns[side.index()]) < 800'000'000ull ||
+            first_downstream_ns[side.index()] < origin_sent_ns[side.index()] ||
+            first_elapsed < 750'000'000ull || first_elapsed >= 1'700'000'000ull ||
+            downstream_eof_ns[side.index()] < first_downstream_ns[side.index()] ||
+            eof_elapsed < 750'000'000ull || eof_elapsed >= 2'000'000'000ull ||
+            origin_closed_ns < origin_sent_ns[side.index()] || peer_elapsed < 750'000'000ull ||
+            peer_elapsed >= 2'000'000'000ull) {
+            error = std::string("#271 inactivity ") + (side.to_u64() == 0u ? "nginx" : "RUT") +
                     " events left the bounded one-second terminal class: quiet/first/EOF/peer " +
                     std::to_string(rut::test::checked_test_difference<size_t>(
-                        quiet_probe_ns[side], origin_sent_ns[side])) +
+                        quiet_probe_ns[side.index()], origin_sent_ns[side.index()])) +
                     "/" + std::to_string(first_elapsed) + "/" + std::to_string(eof_elapsed) + "/" +
                     std::to_string(peer_elapsed) + "ns";
             return false;
@@ -66781,12 +67239,12 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_di
     origins[0].stop();
     origins[1].stop();
     std::vector<char> upstream[2];
-    for (size_t side = 0u; side < 2u; side++) {
-        const std::string expected_text = "GET /buffered-timeout?q=1 HTTP/1.1\r\nHost: 127.0.0.1:" +
-                                          std::to_string(ports[paired_port_index(side, 1u)]) +
-                                          "\r\n\r\n";
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const std::string expected_text =
+            "GET /buffered-timeout?q=1 HTTP/1.1\r\nHost: 127.0.0.1:" +
+            std::to_string(ports[paired_port_index(side.to_u64(), 1u)]) + "\r\n\r\n";
         const std::vector<char> expected(expected_text.begin(), expected_text.end());
-        const auto& origin = origins[side];
+        const auto& origin = origins[side.index()];
         if (expected.size() != 60u || origin.thread_alive.load(std::memory_order_acquire) ||
             origin.listen_fd >= 0 || origin.listener_failed.load(std::memory_order_acquire) ||
             origin.accepted.load(std::memory_order_acquire) != 1u ||
@@ -66812,7 +67270,7 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_di
             error = "#271 inactivity upstream leaked original Host/Connection";
             return false;
         }
-        upstream[side] = origin.history[0];
+        upstream[side.index()] = origin.history[0];
     }
     const auto canonicalize = [](std::vector<char>& wire, u16 backend_port) {
         const std::string authority = "Host: 127.0.0.1:" + std::to_string(backend_port) + "\r\n";
@@ -66899,8 +67357,9 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_st
     }
     HeldLoopbackPorts reservations;
     u16 ports[4]{};
-    for (size_t index = 0u; index < std::size(ports); index++) {
-        if (!reservations.reserve_four_digit(index, ports[index])) {
+    for (::safecpp::range_int<0, __int128_t{std::size(ports)} + 1> index; index < std::size(ports);
+         ++index) {
+        if (!reservations.reserve_four_digit(index.to_u64(), ports[index.index()])) {
             error = diagnostic + " differential could not hold four distinct four-digit ports";
             return false;
         }
@@ -66942,11 +67401,11 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_st
         origin.wait_response_peer_close = true;
         origin.observe_extra_requests_until_stop = true;
     }
-    for (size_t side = 0u; side < 2u; side++) {
-        const size_t backend = paired_port_index(side, 1u);
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const size_t backend = paired_port_index(side.to_u64(), 1u);
         if (!handoff_held_loopback_port(
                 &reservations.fds[backend], ports[backend], diagnostic.c_str(), error) ||
-            !origins[side].setup(
+            !origins[side.index()].setup(
                 ports[backend], 1u, status_case.origin_wire, status_case.origin_wire_len)) {
             if (error.empty()) error = diagnostic + " origin setup failed";
             return false;
@@ -67043,16 +67502,17 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_st
         }
     } clients;
     u64 request_sent_ns[2]{};
-    for (size_t side = 0u; side < 2u; side++) {
-        clients.fds[side] = connect_once(ports[paired_port_index(side)]);
-        if (clients.fds[side] < 0 || !send_all(clients.fds[side],
-                                               kDefaultBufferingTimeoutRequest,
-                                               sizeof(kDefaultBufferingTimeoutRequest) - 1u)) {
-            error =
-                diagnostic + " " + (side == 0u ? "nginx" : "RUT") + " exact request send failed";
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        clients.fds[side.index()] = connect_once(ports[paired_port_index(side.to_u64())]);
+        if (clients.fds[side.index()] < 0 ||
+            !send_all(clients.fds[side.index()],
+                      kDefaultBufferingTimeoutRequest,
+                      sizeof(kDefaultBufferingTimeoutRequest) - 1u)) {
+            error = diagnostic + " " + (side.to_u64() == 0u ? "nginx" : "RUT") +
+                    " exact request send failed";
             return false;
         }
-        request_sent_ns[side] = steady_now_ns();
+        request_sent_ns[side.index()] = steady_now_ns();
     }
 
     const auto publication_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
@@ -67079,10 +67539,10 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_st
         usleep(1000);
     }
     u64 origin_sent_ns[2]{};
-    for (size_t side = 0u; side < 2u; side++) {
-        const auto& origin = origins[side];
-        origin_sent_ns[side] = origin.response_sent_ns.load(std::memory_order_acquire);
-        if (origin_sent_ns[side] < request_sent_ns[side] ||
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const auto& origin = origins[side.index()];
+        origin_sent_ns[side.index()] = origin.response_sent_ns.load(std::memory_order_acquire);
+        if (origin_sent_ns[side.index()] < request_sent_ns[side.index()] ||
             origin.accepted.load(std::memory_order_acquire) != 1u ||
             origin.requests.load(std::memory_order_acquire) != 1u ||
             origin.response_send_all_calls.load(std::memory_order_acquire) != 1u ||
@@ -67099,18 +67559,18 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_st
     bool quiet_complete[2] = {false, false};
     u64 quiet_probe_ns[2]{};
     while (!quiet_complete[0] || !quiet_complete[1]) {
-        for (size_t side = 0u; side < 2u; side++) {
-            if (quiet_complete[side]) continue;
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            if (quiet_complete[side.index()]) continue;
             std::string detail;
-            if (!observe_client_open_and_quiet_nonconsuming(clients.fds[side], 5, detail)) {
-                error = diagnostic + " " + (side == 0u ? "nginx" : "RUT") +
+            if (!observe_client_open_and_quiet_nonconsuming(clients.fds[side.index()], 5, detail)) {
+                error = diagnostic + " " + (side.to_u64() == 0u ? "nginx" : "RUT") +
                         " exposed bytes/EOF before 800ms: " + detail;
                 return false;
             }
-            quiet_probe_ns[side] = steady_now_ns();
-            quiet_complete[side] =
-                rut::test::checked_test_difference<size_t>(quiet_probe_ns[side],
-                                                           origin_sent_ns[side]) >= 800'000'000ull;
+            quiet_probe_ns[side.index()] = steady_now_ns();
+            quiet_complete[side.index()] =
+                rut::test::checked_test_difference<size_t>(
+                    quiet_probe_ns[side.index()], origin_sent_ns[side.index()]) >= 800'000'000ull;
         }
         std::string access[2];
         if (!frontends_live() || !origins_live() ||
@@ -67137,15 +67597,15 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_st
     u64 downstream_eof_ns[2]{};
     bool downstream_done[2] = {false, false};
     while (!downstream_done[0] || !downstream_done[1]) {
-        for (size_t side = 0u; side < 2u; side++) {
-            if (downstream_done[side]) continue;
-            if (rut::test::checked_test_difference<size_t>(steady_now_ns(), origin_sent_ns[side]) >=
-                2'000'000'000ull) {
-                error = diagnostic + " " + (side == 0u ? "nginx" : "RUT") +
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            if (downstream_done[side.index()]) continue;
+            if (rut::test::checked_test_difference<size_t>(
+                    steady_now_ns(), origin_sent_ns[side.index()]) >= 2'000'000'000ull) {
+                error = diagnostic + " " + (side.to_u64() == 0u ? "nginx" : "RUT") +
                         " downstream missed the 2s terminal budget";
                 return false;
             }
-            pollfd poll_state{clients.fds[side], POLLIN | POLLHUP | POLLERR, 0};
+            pollfd poll_state{clients.fds[side.index()], POLLIN | POLLHUP | POLLERR, 0};
             const int ready = poll(&poll_state, 1, 5);
             if (ready < 0) {
                 if (errno == EINTR) continue;
@@ -67154,20 +67614,21 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_st
             }
             if (ready == 0) continue;
             char bytes[512];
-            const ssize_t count = recv(clients.fds[side], bytes, sizeof(bytes), 0);
+            const ssize_t count = recv(clients.fds[side.index()], bytes, sizeof(bytes), 0);
             const u64 observed_ns = steady_now_ns();
             if (count > 0) {
-                if (first_downstream_ns[side] == 0u) first_downstream_ns[side] = observed_ns;
-                responses[side].insert(responses[side].end(), bytes, bytes + count);
-                if (responses[side].size() > status_case.normalized_wire_len) {
+                if (first_downstream_ns[side.index()] == 0u)
+                    first_downstream_ns[side.index()] = observed_ns;
+                responses[side.index()].insert(responses[side.index()].end(), bytes, bytes + count);
+                if (responses[side.index()].size() > status_case.normalized_wire_len) {
                     error = diagnostic + " downstream included body or trailing bytes";
                     return false;
                 }
                 continue;
             }
             if (count == 0) {
-                downstream_eof_ns[side] = observed_ns;
-                downstream_done[side] = true;
+                downstream_eof_ns[side.index()] = observed_ns;
+                downstream_done[side.index()] = true;
                 continue;
             }
             if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
@@ -67196,26 +67657,27 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_st
         usleep(1000);
     }
 
-    for (size_t side = 0u; side < 2u; side++) {
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
         const u64 origin_closed_ns =
-            origins[side].response_peer_closed_ns.load(std::memory_order_acquire);
+            origins[side.index()].response_peer_closed_ns.load(std::memory_order_acquire);
         const u64 first_elapsed = rut::test::checked_test_difference<size_t>(
-            first_downstream_ns[side], origin_sent_ns[side]);
-        const u64 eof_elapsed = rut::test::checked_test_difference<size_t>(downstream_eof_ns[side],
-                                                                           origin_sent_ns[side]);
-        const u64 peer_elapsed =
-            rut::test::checked_test_difference<size_t>(origin_closed_ns, origin_sent_ns[side]);
-        if (rut::test::checked_test_difference<size_t>(quiet_probe_ns[side], origin_sent_ns[side]) <
-                800'000'000ull ||
-            first_downstream_ns[side] < origin_sent_ns[side] || first_elapsed < 750'000'000ull ||
-            first_elapsed >= 1'700'000'000ull ||
-            downstream_eof_ns[side] < first_downstream_ns[side] || eof_elapsed < 750'000'000ull ||
-            eof_elapsed >= 2'000'000'000ull || origin_closed_ns < origin_sent_ns[side] ||
-            peer_elapsed < 750'000'000ull || peer_elapsed >= 2'000'000'000ull) {
-            error = diagnostic + " " + (side == 0u ? "nginx" : "RUT") +
+            first_downstream_ns[side.index()], origin_sent_ns[side.index()]);
+        const u64 eof_elapsed = rut::test::checked_test_difference<size_t>(
+            downstream_eof_ns[side.index()], origin_sent_ns[side.index()]);
+        const u64 peer_elapsed = rut::test::checked_test_difference<size_t>(
+            origin_closed_ns, origin_sent_ns[side.index()]);
+        if (rut::test::checked_test_difference<size_t>(
+                quiet_probe_ns[side.index()], origin_sent_ns[side.index()]) < 800'000'000ull ||
+            first_downstream_ns[side.index()] < origin_sent_ns[side.index()] ||
+            first_elapsed < 750'000'000ull || first_elapsed >= 1'700'000'000ull ||
+            downstream_eof_ns[side.index()] < first_downstream_ns[side.index()] ||
+            eof_elapsed < 750'000'000ull || eof_elapsed >= 2'000'000'000ull ||
+            origin_closed_ns < origin_sent_ns[side.index()] || peer_elapsed < 750'000'000ull ||
+            peer_elapsed >= 2'000'000'000ull) {
+            error = diagnostic + " " + (side.to_u64() == 0u ? "nginx" : "RUT") +
                     " events left the bounded one-second terminal class: quiet/first/EOF/peer " +
                     std::to_string(rut::test::checked_test_difference<size_t>(
-                        quiet_probe_ns[side], origin_sent_ns[side])) +
+                        quiet_probe_ns[side.index()], origin_sent_ns[side.index()])) +
                     "/" + std::to_string(first_elapsed) + "/" + std::to_string(eof_elapsed) + "/" +
                     std::to_string(peer_elapsed) + "ns";
             return false;
@@ -67327,9 +67789,10 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_st
         }
         const u64 post_read_ns = steady_now_ns();
         bool crossed_both_horizons = true;
-        for (size_t side = 0u; side < 2u; side++)
-            crossed_both_horizons &= post_read_ns >= rut::test::checked_test_sum<u64>(
-                                                         origin_sent_ns[side], 2'100'000'000ull);
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side)
+            crossed_both_horizons &=
+                post_read_ns >=
+                rut::test::checked_test_sum<u64>(origin_sent_ns[side.index()], 2'100'000'000ull);
         if (crossed_both_horizons) break;
         usleep(5000);
     }
@@ -67338,12 +67801,12 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_st
     origins[0].stop();
     origins[1].stop();
     std::vector<char> upstream[2];
-    for (size_t side = 0u; side < 2u; side++) {
-        const std::string expected_text = "GET /buffered-timeout?q=1 HTTP/1.1\r\nHost: 127.0.0.1:" +
-                                          std::to_string(ports[paired_port_index(side, 1u)]) +
-                                          "\r\n\r\n";
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const std::string expected_text =
+            "GET /buffered-timeout?q=1 HTTP/1.1\r\nHost: 127.0.0.1:" +
+            std::to_string(ports[paired_port_index(side.to_u64(), 1u)]) + "\r\n\r\n";
         const std::vector<char> expected(expected_text.begin(), expected_text.end());
-        const auto& origin = origins[side];
+        const auto& origin = origins[side.index()];
         if (expected.size() != 60u || origin.thread_alive.load(std::memory_order_acquire) ||
             origin.listen_fd >= 0 || origin.listener_failed.load(std::memory_order_acquire) ||
             origin.accepted.load(std::memory_order_acquire) != 1u ||
@@ -67371,7 +67834,7 @@ static bool run_converter_default_buffering_incomplete_body_inactivity_expiry_st
             error = diagnostic + " upstream leaked original Host/Connection";
             return false;
         }
-        upstream[side] = origin.history[0];
+        upstream[side.index()] = origin.history[0];
     }
     const auto canonicalize = [](std::vector<char>& wire, u16 backend_port) {
         const std::string authority = "Host: 127.0.0.1:" + std::to_string(backend_port) + "\r\n";
@@ -67472,8 +67935,9 @@ static bool run_pinned_nginx_default_buffering_201_incomplete_body_inactivity_ex
     TempDir& temp, const std::string& container_name, std::string& error) {
     HeldLoopbackPorts reservations;
     u16 ports[2]{};
-    for (size_t index = 0u; index < std::size(ports); index++) {
-        if (!reservations.reserve_four_digit(index, ports[index])) {
+    for (::safecpp::range_int<0, __int128_t{std::size(ports)} + 1> index; index < std::size(ports);
+         ++index) {
+        if (!reservations.reserve_four_digit(index.to_u64(), ports[index.index()])) {
             error = "#271 201 inactivity oracle could not hold two distinct four-digit ports";
             return false;
         }
@@ -67829,8 +68293,9 @@ static bool run_pinned_nginx_explicit_buffering_on_baseline_oracle(
     TempDir& temp, const std::string& container_name, std::string& error) {
     HeldLoopbackPorts reservations;
     u16 ports[4]{};
-    for (size_t index = 0u; index < std::size(ports); index++) {
-        if (!reservations.reserve_four_digit(index, ports[index])) {
+    for (::safecpp::range_int<0, __int128_t{std::size(ports)} + 1> index; index < std::size(ports);
+         ++index) {
+        if (!reservations.reserve_four_digit(index.to_u64(), ports[index.index()])) {
             error = "#271 explicit proxy_buffering on baseline could not reserve four ports";
             return false;
         }
@@ -67933,30 +68398,30 @@ static bool run_pinned_nginx_explicit_buffering_on_baseline_oracle(
         return false;
     }
     Recorder origins[2];
-    for (size_t side = 0u; side < 2u; side++) {
-        origins[side].wait_response_peer_close = true;
-        origins[side].observe_extra_requests_until_stop = true;
-        const size_t backend_index = paired_port_index(side, 1u);
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        origins[side.index()].wait_response_peer_close = true;
+        origins[side.index()].observe_extra_requests_until_stop = true;
+        const size_t backend_index = paired_port_index(side.to_u64(), 1u);
         if (!handoff_held_loopback_port(&reservations.fds[backend_index],
                                         ports[backend_index],
                                         "#271 explicit proxy_buffering on origin bind",
                                         error) ||
-            !origins[side].setup(ports[backend_index],
-                                 1u,
-                                 kDefaultBufferingTimeoutOrigin,
-                                 sizeof(kDefaultBufferingTimeoutOrigin) - 1u)) {
+            !origins[side.index()].setup(ports[backend_index],
+                                         1u,
+                                         kDefaultBufferingTimeoutOrigin,
+                                         sizeof(kDefaultBufferingTimeoutOrigin) - 1u)) {
             if (error.empty()) error = "#271 explicit proxy_buffering on origin setup failed";
             return false;
         }
     }
-    for (size_t side = 0u; side < 2u; side++) {
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
         const auto live_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-        while ((!origins[side].running.load(std::memory_order_acquire) ||
-                !origins[side].thread_alive.load(std::memory_order_acquire)) &&
+        while ((!origins[side.index()].running.load(std::memory_order_acquire) ||
+                !origins[side.index()].thread_alive.load(std::memory_order_acquire)) &&
                std::chrono::steady_clock::now() < live_deadline)
             usleep(1000);
-        if (!origins[side].running.load(std::memory_order_acquire) ||
-            !origins[side].thread_alive.load(std::memory_order_acquire)) {
+        if (!origins[side.index()].running.load(std::memory_order_acquire) ||
+            !origins[side.index()].thread_alive.load(std::memory_order_acquire)) {
             error = "#271 explicit proxy_buffering on origin was not live";
             return false;
         }
@@ -67964,52 +68429,56 @@ static bool run_pinned_nginx_explicit_buffering_on_baseline_oracle(
     const std::string configs[2] = {omitted_config_path, explicit_config_path};
     const std::string logs[2] = {omitted_log_path, explicit_log_path};
     const char* labels[2] = {"omitted", "explicit-on"};
-    for (size_t side = 0u; side < 2u; side++) {
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
         DefaultBufferingTimeoutObservation observation;
-        const std::string& access_path = side == 0u ? omitted_access_path : explicit_access_path;
+        const std::string& access_path =
+            side.to_u64() == 0u ? omitted_access_path : explicit_access_path;
         const std::string access_mount_dir(temp.path);
-        if (!capture_nginx_default_buffering_timeout(ports[paired_port_index(side)],
-                                                     configs[side],
-                                                     logs[side],
-                                                     container_name + "-" + labels[side],
-                                                     origins[side],
-                                                     kDefaultBufferingTimeoutRequest,
-                                                     sizeof(kDefaultBufferingTimeoutRequest) - 1u,
-                                                     kDefaultBufferingTimeoutResponseNormalized,
-                                                     observation,
-                                                     error,
-                                                     &access_path,
-                                                     &access_mount_dir,
-                                                     &reservations.fds[paired_port_index(side)])) {
-            error = std::string("#271 explicit proxy_buffering on ") + labels[side] +
+        if (!capture_nginx_default_buffering_timeout(
+                ports[paired_port_index(side.to_u64())],
+                configs[side.index()],
+                logs[side.index()],
+                container_name + "-" + labels[side.index()],
+                origins[side.index()],
+                kDefaultBufferingTimeoutRequest,
+                sizeof(kDefaultBufferingTimeoutRequest) - 1u,
+                kDefaultBufferingTimeoutResponseNormalized,
+                observation,
+                error,
+                &access_path,
+                &access_mount_dir,
+                &reservations.fds[paired_port_index(side.to_u64())])) {
+            error = std::string("#271 explicit proxy_buffering on ") + labels[side.index()] +
                     " baseline failed: " + error;
             return false;
         }
-        origins[side].stop();
+        origins[side.index()].stop();
         std::string access;
         if (!read_request_length_access_file(access_path, access, error) || access != "60\n") {
-            error = std::string("#271 explicit proxy_buffering on ") + labels[side] +
+            error = std::string("#271 explicit proxy_buffering on ") + labels[side.index()] +
                     " access ledger was not exactly 60\\n";
             return false;
         }
         const std::string expected_upstream =
             "GET /buffered-timeout?q=1 HTTP/1.1\r\nHost: 127.0.0.1:" +
-            std::to_string(ports[paired_port_index(side, 1u)]) + "\r\n\r\n";
+            std::to_string(ports[paired_port_index(side.to_u64(), 1u)]) + "\r\n\r\n";
         const std::vector<char> expected_wire(expected_upstream.begin(), expected_upstream.end());
-        if (origins[side].history.size() != 1u || origins[side].history[0] != expected_wire ||
-            origins[side].request != expected_wire ||
-            origins[side].accepted.load(std::memory_order_acquire) != 1u ||
-            origins[side].requests.load(std::memory_order_acquire) != 1u ||
-            origins[side].response_send_all_calls.load(std::memory_order_acquire) != 1u ||
-            !origins[side].response_send_succeeded.load(std::memory_order_acquire) ||
-            !origins[side].response_peer_closed.load(std::memory_order_acquire) ||
-            origins[side].response_peer_close_count.load(std::memory_order_acquire) != 1u ||
-            origins[side].response_send_failed.load(std::memory_order_acquire) ||
-            origins[side].response_peer_unexpected_data.load(std::memory_order_acquire) ||
-            origins[side].response_peer_observation_failed.load(std::memory_order_acquire) ||
-            !origins[side].response_clean_shutdown.load(std::memory_order_acquire) ||
-            !origins[side].response_connection_closed.load(std::memory_order_acquire)) {
-            error = std::string("#271 explicit proxy_buffering on ") + labels[side] +
+        if (origins[side.index()].history.size() != 1u ||
+            origins[side.index()].history[0] != expected_wire ||
+            origins[side.index()].request != expected_wire ||
+            origins[side.index()].accepted.load(std::memory_order_acquire) != 1u ||
+            origins[side.index()].requests.load(std::memory_order_acquire) != 1u ||
+            origins[side.index()].response_send_all_calls.load(std::memory_order_acquire) != 1u ||
+            !origins[side.index()].response_send_succeeded.load(std::memory_order_acquire) ||
+            !origins[side.index()].response_peer_closed.load(std::memory_order_acquire) ||
+            origins[side.index()].response_peer_close_count.load(std::memory_order_acquire) != 1u ||
+            origins[side.index()].response_send_failed.load(std::memory_order_acquire) ||
+            origins[side.index()].response_peer_unexpected_data.load(std::memory_order_acquire) ||
+            origins[side.index()].response_peer_observation_failed.load(
+                std::memory_order_acquire) ||
+            !origins[side.index()].response_clean_shutdown.load(std::memory_order_acquire) ||
+            !origins[side.index()].response_connection_closed.load(std::memory_order_acquire)) {
+            error = std::string("#271 explicit proxy_buffering on ") + labels[side.index()] +
                     " upstream request/attempt evidence differed";
             return false;
         }
@@ -69222,8 +69691,8 @@ static bool run_pinned_nginx_explicit_buffering_off_oracle(TempDir& temp,
     if (pair != nullptr) pair->captured = false;
     HeldLoopbackPorts reservations;
     u16 ports[2]{};
-    for (size_t i = 0; i < std::size(ports); ++i) {
-        if (!reservations.reserve_four_digit(i, ports[i])) {
+    for (::safecpp::range_int<0, __int128_t{std::size(ports)} + 1> i; i < std::size(ports); ++i) {
+        if (!reservations.reserve_four_digit(i.to_u64(), ports[i.index()])) {
             error = "#638 could not hold distinct four-digit ports";
             return false;
         }
@@ -69422,11 +69891,11 @@ static bool validate_explicit_off_loaded_program(const std::string& source_path,
                    program->config.response_policy_bytes_used) ||
             !policy.server.eq(rut::lit_str("nginx/1.29.7")))
             return false;
-        for (u32 i = 0; i < 3u; i++)
-            if (!owned(policy.hide_headers[i],
+        for (const auto i : ::safecpp::checked_index_range<3>::constant<3>())
+            if (!owned(policy.hide_headers[i.index()],
                        program->config.response_policy_bytes,
                        program->config.response_policy_bytes_used) ||
-                !policy.hide_headers[i].eq(hidden[i]))
+                !policy.hide_headers[i.index()].eq(hidden[i.index()]))
                 return false;
         return true;
     };
@@ -69470,8 +69939,8 @@ static bool validate_explicit_off_loaded_program(const std::string& source_path,
             route.fn(nullptr, nullptr, reinterpret_cast<const rut::u8*>(request), length, nullptr));
     };
     const rut::RouteEntry* get = nullptr;
-    for (u32 i = 0; i < program->config.route_count; i++) {
-        const auto& route = program->config.routes[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < program->config.route_count; ++i) {
+        const auto& route = program->config.routes[i.index()];
         if (route.method == rut::kRouteMethodGet && route.path_len == 1u && route.path[0] == '/' &&
             route.action == rut::RouteAction::JitHandler && route.fn != nullptr) {
             if (get != nullptr) return error = "#638 duplicated explicit-off GET route", false;
@@ -69783,8 +70252,9 @@ static bool run_pinned_nginx_default_buffering_202_incomplete_body_inactivity_ex
     TempDir& temp, const std::string& container_name, std::string& error) {
     HeldLoopbackPorts reservations;
     u16 ports[2]{};
-    for (size_t index = 0u; index < std::size(ports); index++) {
-        if (!reservations.reserve_four_digit(index, ports[index])) {
+    for (::safecpp::range_int<0, __int128_t{std::size(ports)} + 1> index; index < std::size(ports);
+         ++index) {
+        if (!reservations.reserve_four_digit(index.to_u64(), ports[index.index()])) {
             error = "#271 202 inactivity oracle could not hold two distinct four-digit ports";
             return false;
         }
@@ -70144,8 +70614,9 @@ static bool run_pinned_nginx_default_buffering_304_content_length_metadata_oracl
     TempDir& temp, const std::string& container_name, std::string& error) {
     HeldLoopbackPorts reservations;
     u16 ports[2]{};
-    for (size_t index = 0u; index < std::size(ports); index++) {
-        if (!reservations.reserve_four_digit(index, ports[index])) {
+    for (::safecpp::range_int<0, __int128_t{std::size(ports)} + 1> index; index < std::size(ports);
+         ++index) {
+        if (!reservations.reserve_four_digit(index.to_u64(), ports[index.index()])) {
             error = "#253 304 metadata oracle could not hold two distinct four-digit ports";
             return false;
         }
@@ -70467,8 +70938,9 @@ static bool run_pinned_nginx_default_buffering_206_range_completion_oracle(
     TempDir& temp, const std::string& container_name, std::string& error) {
     HeldLoopbackPorts reservations;
     u16 ports[2]{};
-    for (size_t index = 0u; index < std::size(ports); index++) {
-        if (!reservations.reserve_four_digit(index, ports[index])) {
+    for (::safecpp::range_int<0, __int128_t{std::size(ports)} + 1> index; index < std::size(ports);
+         ++index) {
+        if (!reservations.reserve_four_digit(index.to_u64(), ports[index.index()])) {
             error = "#253 206 range completion oracle could not hold two distinct four-digit ports";
             return false;
         }
@@ -70826,8 +71298,9 @@ static bool run_pinned_nginx_default_buffering_206_range_delayed_completion_orac
 
     HeldLoopbackPorts reservations;
     u16 ports[2]{};
-    for (size_t index = 0u; index < std::size(ports); index++) {
-        if (!reservations.reserve_four_digit(index, ports[index])) {
+    for (::safecpp::range_int<0, __int128_t{std::size(ports)} + 1> index; index < std::size(ports);
+         ++index) {
+        if (!reservations.reserve_four_digit(index.to_u64(), ports[index.index()])) {
             error = "#253 delayed 206 range oracle could not hold two distinct four-digit ports";
             return false;
         }
@@ -71323,8 +71796,9 @@ static bool run_pinned_nginx_default_buffering_206_range_three_publication_compl
 
     HeldLoopbackPorts reservations;
     u16 ports[2]{};
-    for (size_t index = 0u; index < std::size(ports); index++) {
-        if (!reservations.reserve_four_digit(index, ports[index])) {
+    for (::safecpp::range_int<0, __int128_t{std::size(ports)} + 1> index; index < std::size(ports);
+         ++index) {
+        if (!reservations.reserve_four_digit(index.to_u64(), ports[index.index()])) {
             error =
                 "#253 three-publication 206 range oracle could not hold two distinct "
                 "four-digit ports";
@@ -71964,8 +72438,9 @@ static bool run_pinned_nginx_default_buffering_206_range_incomplete_clean_eof_or
 
     HeldLoopbackPorts reservations;
     u16 ports[2]{};
-    for (size_t index = 0u; index < std::size(ports); index++) {
-        if (!reservations.reserve_four_digit(index, ports[index])) {
+    for (::safecpp::range_int<0, __int128_t{std::size(ports)} + 1> index; index < std::size(ports);
+         ++index) {
+        if (!reservations.reserve_four_digit(index.to_u64(), ports[index.index()])) {
             error = std::string(kDiagnostic) + " could not hold two distinct four-digit ports";
             return false;
         }
@@ -72504,8 +72979,9 @@ static bool run_pinned_nginx_default_buffering_206_range_incomplete_body_inactiv
 
     HeldLoopbackPorts reservations;
     u16 ports[2]{};
-    for (size_t index = 0u; index < std::size(ports); index++) {
-        if (!reservations.reserve_four_digit(index, ports[index])) {
+    for (::safecpp::range_int<0, __int128_t{std::size(ports)} + 1> index; index < std::size(ports);
+         ++index) {
+        if (!reservations.reserve_four_digit(index.to_u64(), ports[index.index()])) {
             error = std::string(kDiagnostic) + " could not hold two distinct four-digit ports";
             return false;
         }
@@ -72909,8 +73385,9 @@ static bool run_rut_default_buffering_206_range_incomplete_body_inactivity_expir
     }
     HeldLoopbackPorts reservations;
     u16 ports[2]{};
-    for (size_t index = 0; index < std::size(ports); ++index) {
-        if (!reservations.reserve_four_digit(index, ports[index])) {
+    for (::safecpp::range_int<0, __int128_t{std::size(ports)} + 1> index; index < std::size(ports);
+         ++index) {
+        if (!reservations.reserve_four_digit(index.to_u64(), ports[index.index()])) {
             error = std::string(kDiagnostic) + " could not reserve loopback ports";
             return false;
         }
@@ -73421,9 +73898,10 @@ static bool run_rut_issue566_id3_successor_live200_public_gate(const char* rut_p
                 " writes=" + std::to_string(origin.response_send_all_calls.load()) +
                 " closes=" + std::to_string(origin.response_peer_close_count.load()) +
                 " history=" + std::to_string(origin.history.size());
-        for (size_t i = 0; i < origin.history.size(); ++i)
-            dump_wire((std::string(kDiagnostic) + " origin history " + std::to_string(i)).c_str(),
-                      origin.history[i]);
+        for (::safecpp::range_int<0> i; i < origin.history.size(); ++i)
+            dump_wire((std::string(kDiagnostic) + " origin history " + std::to_string(i.to_u64()))
+                          .c_str(),
+                      origin.history[i.index()]);
         return false;
     }
     std::cerr
@@ -73711,8 +74189,9 @@ static bool run_converter_default_buffering_206_range_incomplete_body_inactivity
     }
     HeldLoopbackPorts reservations;
     u16 ports[4]{};
-    for (size_t index = 0u; index < std::size(ports); ++index) {
-        if (!reservations.reserve_four_digit(index, ports[index])) {
+    for (::safecpp::range_int<0, __int128_t{std::size(ports)} + 1> index; index < std::size(ports);
+         ++index) {
+        if (!reservations.reserve_four_digit(index.to_u64(), ports[index.index()])) {
             error = std::string(kDiagnostic) + " could not hold four distinct ports";
             return false;
         }
@@ -73768,17 +74247,17 @@ static bool run_converter_default_buffering_206_range_incomplete_body_inactivity
 
     Recorder origins[2];
     const u32 response_lengths[2] = {141u, asymmetric_negative ? 144u : 141u};
-    for (size_t side = 0u; side < 2u; ++side) {
-        origins[side].wait_response_peer_close = true;
-        origins[side].observe_extra_requests_until_stop = true;
-        if (!handoff_held_loopback_port(&reservations.fds[paired_port_index(side, 1u)],
-                                        ports[paired_port_index(side, 1u)],
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        origins[side.index()].wait_response_peer_close = true;
+        origins[side.index()].observe_extra_requests_until_stop = true;
+        if (!handoff_held_loopback_port(&reservations.fds[paired_port_index(side.to_u64(), 1u)],
+                                        ports[paired_port_index(side.to_u64(), 1u)],
                                         kDiagnostic,
                                         error) ||
-            !origins[side].setup(ports[paired_port_index(side, 1u)],
-                                 1u,
-                                 kDefaultBuffering206RangeOrigin,
-                                 response_lengths[side])) {
+            !origins[side.index()].setup(ports[paired_port_index(side.to_u64(), 1u)],
+                                         1u,
+                                         kDefaultBuffering206RangeOrigin,
+                                         response_lengths[side.index()])) {
             if (error.empty()) error = std::string(kDiagnostic) + " origin setup failed";
             return false;
         }
@@ -73874,9 +74353,9 @@ static bool run_converter_default_buffering_206_range_incomplete_body_inactivity
                 if (fd >= 0) close(fd);
         }
     } clients;
-    for (size_t side = 0u; side < 2u; ++side) {
-        clients.fds[side] = connect_once(ports[paired_port_index(side)]);
-        if (clients.fds[side] < 0) {
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        clients.fds[side.index()] = connect_once(ports[paired_port_index(side.to_u64())]);
+        if (clients.fds[side.index()] < 0) {
             error = std::string(kDiagnostic) + " could not connect both clients";
             return false;
         }
@@ -74175,12 +74654,13 @@ static bool run_converter_default_buffering_206_range_incomplete_body_inactivity
     origins[0].stop();
     origins[1].stop();
     bool exact_histories = origins_live_before_stop;
-    for (size_t side = 0u; side < 2u; ++side) {
-        const std::string expected_text = "GET /buffered-timeout?q=1 HTTP/1.1\r\nHost: 127.0.0.1:" +
-                                          std::to_string(ports[paired_port_index(side, 1u)]) +
-                                          "\r\nRange: bytes=0-4\r\n\r\n";
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const std::string expected_text =
+            "GET /buffered-timeout?q=1 HTTP/1.1\r\nHost: 127.0.0.1:" +
+            std::to_string(ports[paired_port_index(side.to_u64(), 1u)]) +
+            "\r\nRange: bytes=0-4\r\n\r\n";
         const std::vector<char> expected_request(expected_text.begin(), expected_text.end());
-        const auto& origin = origins[side];
+        const auto& origin = origins[side.index()];
         exact_histories =
             exact_histories && expected_request.size() == 78u &&
             !origin.thread_alive.load(std::memory_order_acquire) && origin.listen_fd < 0 &&
@@ -74276,8 +74756,9 @@ static bool run_converter_default_buffering_206_range_incomplete_clean_eof_diffe
 
     HeldLoopbackPorts reservations;
     u16 ports[4]{};
-    for (size_t index = 0u; index < std::size(ports); index++) {
-        if (!reservations.reserve_four_digit(index, ports[index])) {
+    for (::safecpp::range_int<0, __int128_t{std::size(ports)} + 1> index; index < std::size(ports);
+         ++index) {
+        if (!reservations.reserve_four_digit(index.to_u64(), ports[index.index()])) {
             error = std::string(kDiagnostic) + " could not hold four distinct four-digit ports";
             return false;
         }
@@ -74342,11 +74823,11 @@ static bool run_converter_default_buffering_206_range_incomplete_clean_eof_diffe
         origin.response_fragment_lengths[0] = 141u;
         origin.observe_extra_requests_until_stop = true;
     }
-    for (size_t side = 0u; side < 2u; side++) {
-        const size_t backend = paired_port_index(side, 1u);
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const size_t backend = paired_port_index(side.to_u64(), 1u);
         if (!handoff_held_loopback_port(
                 &reservations.fds[backend], ports[backend], kDiagnostic, error) ||
-            !origins[side].setup(ports[backend])) {
+            !origins[side.index()].setup(ports[backend])) {
             if (error.empty()) error = std::string(kDiagnostic) + " origin setup failed";
             return false;
         }
@@ -74440,9 +74921,9 @@ static bool run_converter_default_buffering_206_range_incomplete_clean_eof_diffe
                 if (fd >= 0) close(fd);
         }
     } clients;
-    for (size_t side = 0u; side < 2u; side++) {
-        clients.fds[side] = connect_once(ports[paired_port_index(side)]);
-        if (clients.fds[side] < 0) {
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        clients.fds[side.index()] = connect_once(ports[paired_port_index(side.to_u64())]);
+        if (clients.fds[side.index()] < 0) {
             error = std::string(kDiagnostic) + " could not connect both clients";
             return false;
         }
@@ -74772,9 +75253,9 @@ static bool run_converter_default_buffering_206_range_incomplete_clean_eof_diffe
     if (!side_ok[0] || !side_ok[1]) {
         error = std::string(kDiagnostic) + " " +
                 (!side_errors[0].empty() ? side_errors[0] : side_errors[1]);
-        for (size_t side = 0u; side < 2u; side++)
-            dump_wire(side == 0u ? "#546 nginx downstream" : "#546 RUT downstream",
-                      evidence[side].response);
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side)
+            dump_wire(side.to_u64() == 0u ? "#546 nginx downstream" : "#546 RUT downstream",
+                      evidence[side.index()].response);
         return false;
     }
 
@@ -74878,9 +75359,9 @@ static bool run_converter_default_buffering_206_range_incomplete_clean_eof_diffe
             poll(nullptr, 0, 5);
         }
 
-        for (size_t side = 0u; side < 2u; side++) {
-            close(clients.fds[side]);
-            clients.fds[side] = -1;
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            close(clients.fds[side.index()]);
+            clients.fds[side.index()] = -1;
         }
         const bool origins_live_before_stop = origins_live();
         const bool nginx_stopped = stop_child(frontends[0].child);
@@ -74890,12 +75371,13 @@ static bool run_converter_default_buffering_206_range_incomplete_clean_eof_diffe
         origins[1].stop();
 
         bool exact_histories = origins_live_before_stop;
-        for (size_t side = 0u; side < 2u; side++) {
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
             const std::string expected_text =
                 "GET /buffered-timeout?q=1 HTTP/1.1\r\nHost: 127.0.0.1:" +
-                std::to_string(ports[paired_port_index(side, 1u)]) + "\r\nRange: bytes=0-4\r\n\r\n";
+                std::to_string(ports[paired_port_index(side.to_u64(), 1u)]) +
+                "\r\nRange: bytes=0-4\r\n\r\n";
             const std::vector<char> expected(expected_text.begin(), expected_text.end());
-            const auto& origin = origins[side];
+            const auto& origin = origins[side.index()];
             exact_histories = exact_histories && expected.size() == 78u &&
                               !origin.thread_alive.load(std::memory_order_acquire) &&
                               origin.listen_fd < 0 &&
@@ -74983,44 +75465,44 @@ static bool run_converter_default_buffering_206_range_incomplete_clean_eof_diffe
             error = std::string(kDiagnostic) + " lost process/listener liveness during no-retry";
             return false;
         }
-        for (size_t side = 0u; side < 2u; side++) {
-            const auto& origin = origins[side];
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            const auto& origin = origins[side.index()];
             std::string live_access;
             if (origin.accepted.load(std::memory_order_acquire) != 1u ||
                 origin.requests.load(std::memory_order_acquire) != 1u ||
                 origin.response_fragment_permit.load(std::memory_order_acquire) != 1u ||
                 origin.response_fragments_sent.load(std::memory_order_acquire) != 1u ||
                 origin.response_fragment_sent_ns[0].load(std::memory_order_relaxed) !=
-                    evidence[side].first_write_ns ||
+                    evidence[side.index()].first_write_ns ||
                 origin.response_fragment_sent_ns[1].load(std::memory_order_relaxed) != 0u ||
                 origin.response_fragment_sent_ns[2].load(std::memory_order_relaxed) != 0u ||
                 origin.response_fragment_sent_ns[3].load(std::memory_order_relaxed) != 0u ||
                 origin.gated_fragment_probe_request.load(std::memory_order_acquire) != 2u ||
                 origin.gated_fragment_probe_ack.load(std::memory_order_acquire) != 2u ||
                 origin.gated_fragment_probe_ns.load(std::memory_order_relaxed) !=
-                    evidence[side].origin_probe_ns ||
+                    evidence[side.index()].origin_probe_ns ||
                 origin.gated_fragment_probe_result.load(std::memory_order_relaxed) !=
-                    evidence[side].origin_probe ||
+                    evidence[side.index()].origin_probe ||
                 origin.response_write_eof_reprobe_result.load(std::memory_order_relaxed) !=
-                    evidence[side].reprobe ||
+                    evidence[side.index()].reprobe ||
                 origin.response_write_eof_reprobe_ns.load(std::memory_order_relaxed) !=
-                    evidence[side].reprobe_ns ||
+                    evidence[side.index()].reprobe_ns ||
                 origin.response_write_eof_result.load(std::memory_order_acquire) !=
-                    evidence[side].action ||
+                    evidence[side.index()].action ||
                 origin.response_write_eof_shutdown_calls.load(std::memory_order_acquire) != 1u ||
                 origin.response_write_eof_shutdown_begin_ns.load(std::memory_order_relaxed) !=
-                    evidence[side].shutdown_begin_ns ||
+                    evidence[side.index()].shutdown_begin_ns ||
                 origin.response_write_eof_shutdown_end_ns.load(std::memory_order_relaxed) !=
-                    evidence[side].shutdown_end_ns ||
+                    evidence[side.index()].shutdown_end_ns ||
                 origin.response_write_eof_shutdown_errno.load(std::memory_order_relaxed) != 0 ||
                 origin.response_write_eof_peer_terminal.load(std::memory_order_acquire) !=
                     GatedResponseWriteEofPeerTerminal::Fin ||
                 origin.response_write_eof_peer_terminal_ns.load(std::memory_order_relaxed) !=
-                    evidence[side].origin_terminal_ns ||
+                    evidence[side.index()].origin_terminal_ns ||
                 !origin.response_peer_closed.load(std::memory_order_acquire) ||
                 origin.response_peer_close_count.load(std::memory_order_acquire) != 1u ||
                 origin.response_peer_closed_ns.load(std::memory_order_relaxed) !=
-                    evidence[side].origin_terminal_ns ||
+                    evidence[side.index()].origin_terminal_ns ||
                 origin.response_send_all_calls.load(std::memory_order_acquire) != 0u ||
                 origin.response_send_succeeded.load(std::memory_order_acquire) ||
                 origin.response_sent_open.load(std::memory_order_acquire) ||
@@ -75028,7 +75510,7 @@ static bool run_converter_default_buffering_206_range_incomplete_clean_eof_diffe
                 origin.response_peer_unexpected_data.load(std::memory_order_acquire) ||
                 origin.response_peer_observation_failed.load(std::memory_order_acquire) ||
                 !read_request_length_access_file(
-                    side == 0u ? temps[0].nginx_access_log : temps[1].rut_access_log,
+                    side.to_u64() == 0u ? temps[0].nginx_access_log : temps[1].rut_access_log,
                     live_access,
                     error) ||
                 live_access != "78\n") {
@@ -75040,23 +75522,23 @@ static bool run_converter_default_buffering_206_range_incomplete_clean_eof_diffe
     }
 
     static constexpr char kExpectedAccess[] = "78\n";
-    for (size_t side = 0u; side < 2u; side++) {
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
         std::string live_access;
         if (!read_request_length_access_file(
-                side == 0u ? temps[0].nginx_access_log : temps[1].rut_access_log,
+                side.to_u64() == 0u ? temps[0].nginx_access_log : temps[1].rut_access_log,
                 live_access,
                 error) ||
             live_access != kExpectedAccess) {
             if (error.empty()) error = std::string(kDiagnostic) + " live access ledger changed";
             return false;
         }
-        close(clients.fds[side]);
-        clients.fds[side] = -1;
+        close(clients.fds[side.index()]);
+        clients.fds[side.index()] = -1;
     }
-    for (size_t side = 0u; side < 2u; side++) {
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
         std::string post_client_access;
         if (!read_request_length_access_file(
-                side == 0u ? temps[0].nginx_access_log : temps[1].rut_access_log,
+                side.to_u64() == 0u ? temps[0].nginx_access_log : temps[1].rut_access_log,
                 post_client_access,
                 error) ||
             post_client_access != kExpectedAccess) {
@@ -75070,12 +75552,13 @@ static bool run_converter_default_buffering_206_range_incomplete_clean_eof_diffe
     origins[0].stop();
     origins[1].stop();
     std::vector<char> upstream[2];
-    for (size_t side = 0u; side < 2u; side++) {
-        const std::string expected_text = "GET /buffered-timeout?q=1 HTTP/1.1\r\nHost: 127.0.0.1:" +
-                                          std::to_string(ports[paired_port_index(side, 1u)]) +
-                                          "\r\nRange: bytes=0-4\r\n\r\n";
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const std::string expected_text =
+            "GET /buffered-timeout?q=1 HTTP/1.1\r\nHost: 127.0.0.1:" +
+            std::to_string(ports[paired_port_index(side.to_u64(), 1u)]) +
+            "\r\nRange: bytes=0-4\r\n\r\n";
         const std::vector<char> expected(expected_text.begin(), expected_text.end());
-        const auto& origin = origins[side];
+        const auto& origin = origins[side.index()];
         const std::string observed_upstream(origin.request.begin(), origin.request.end());
         if (!origins_live_before_stop || expected.size() != 78u ||
             origin.thread_alive.load(std::memory_order_acquire) || origin.listen_fd >= 0 ||
@@ -75089,36 +75572,36 @@ static bool run_converter_default_buffering_206_range_incomplete_clean_eof_diffe
             origin.response_fragment_permit.load(std::memory_order_acquire) != 1u ||
             origin.response_fragments_sent.load(std::memory_order_acquire) != 1u ||
             origin.response_fragment_sent_ns[0].load(std::memory_order_relaxed) !=
-                evidence[side].first_write_ns ||
+                evidence[side.index()].first_write_ns ||
             origin.response_fragment_sent_ns[1].load(std::memory_order_relaxed) != 0u ||
             origin.response_fragment_sent_ns[2].load(std::memory_order_relaxed) != 0u ||
             origin.response_fragment_sent_ns[3].load(std::memory_order_relaxed) != 0u ||
             origin.gated_fragment_probe_request.load(std::memory_order_acquire) != 2u ||
             origin.gated_fragment_probe_ack.load(std::memory_order_acquire) != 2u ||
             origin.gated_fragment_probe_ns.load(std::memory_order_relaxed) !=
-                evidence[side].origin_probe_ns ||
+                evidence[side.index()].origin_probe_ns ||
             origin.gated_fragment_probe_result.load(std::memory_order_relaxed) !=
-                evidence[side].origin_probe ||
+                evidence[side.index()].origin_probe ||
             origin.response_write_eof_reprobe_result.load(std::memory_order_relaxed) !=
-                evidence[side].reprobe ||
+                evidence[side.index()].reprobe ||
             origin.response_write_eof_reprobe_ns.load(std::memory_order_relaxed) !=
-                evidence[side].reprobe_ns ||
+                evidence[side.index()].reprobe_ns ||
             origin.response_write_eof_result.load(std::memory_order_acquire) !=
-                evidence[side].action ||
+                evidence[side.index()].action ||
             origin.response_write_eof_shutdown_calls.load(std::memory_order_acquire) != 1u ||
             origin.response_write_eof_shutdown_begin_ns.load(std::memory_order_relaxed) !=
-                evidence[side].shutdown_begin_ns ||
+                evidence[side.index()].shutdown_begin_ns ||
             origin.response_write_eof_shutdown_end_ns.load(std::memory_order_relaxed) !=
-                evidence[side].shutdown_end_ns ||
+                evidence[side.index()].shutdown_end_ns ||
             origin.response_write_eof_shutdown_errno.load(std::memory_order_acquire) != 0 ||
             origin.response_write_eof_peer_terminal.load(std::memory_order_acquire) !=
                 GatedResponseWriteEofPeerTerminal::Fin ||
             origin.response_write_eof_peer_terminal_ns.load(std::memory_order_relaxed) !=
-                evidence[side].origin_terminal_ns ||
+                evidence[side.index()].origin_terminal_ns ||
             !origin.response_peer_closed.load(std::memory_order_acquire) ||
             origin.response_peer_close_count.load(std::memory_order_acquire) != 1u ||
             origin.response_peer_closed_ns.load(std::memory_order_relaxed) !=
-                evidence[side].origin_terminal_ns ||
+                evidence[side.index()].origin_terminal_ns ||
             origin.response_send_all_calls.load(std::memory_order_acquire) != 0u ||
             origin.response_send_succeeded.load(std::memory_order_acquire) ||
             origin.response_sent_open.load(std::memory_order_acquire) ||
@@ -75128,13 +75611,15 @@ static bool run_converter_default_buffering_206_range_incomplete_clean_eof_diffe
             !origin.response_clean_shutdown.load(std::memory_order_acquire) ||
             !origin.response_connection_closed.load(std::memory_order_acquire)) {
             error = std::string(kDiagnostic) + " exact upstream/origin lifecycle mismatch";
-            dump_wire(side == 0u ? "#546 expected nginx upstream" : "#546 expected RUT upstream",
-                      expected);
-            dump_wire(side == 0u ? "#546 observed nginx upstream" : "#546 observed RUT upstream",
-                      origin.request);
+            dump_wire(
+                side.to_u64() == 0u ? "#546 expected nginx upstream" : "#546 expected RUT upstream",
+                expected);
+            dump_wire(
+                side.to_u64() == 0u ? "#546 observed nginx upstream" : "#546 observed RUT upstream",
+                origin.request);
             return false;
         }
-        upstream[side] = origin.request;
+        upstream[side.index()] = origin.request;
     }
     const std::string authority0 = "127.0.0.1:" + std::to_string(ports[1]);
     const std::string authority1 = "127.0.0.1:" + std::to_string(ports[3]);
@@ -75265,8 +75750,9 @@ static bool run_converter_default_buffering_304_content_length_metadata_differen
 
     HeldLoopbackPorts reservations;
     u16 ports[4]{};
-    for (size_t index = 0u; index < std::size(ports); index++) {
-        if (!reservations.reserve_four_digit(index, ports[index])) {
+    for (::safecpp::range_int<0, __int128_t{std::size(ports)} + 1> index; index < std::size(ports);
+         ++index) {
+        if (!reservations.reserve_four_digit(index.to_u64(), ports[index.index()])) {
             error = std::string(kDiagnostic) +
                     " differential could not hold four distinct four-digit ports";
             return false;
@@ -75330,14 +75816,14 @@ static bool run_converter_default_buffering_304_content_length_metadata_differen
         origin.wait_response_peer_close = true;
         origin.observe_extra_requests_until_stop = true;
     }
-    for (size_t side = 0u; side < 2u; side++) {
-        const size_t backend = paired_port_index(side, 1u);
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const size_t backend = paired_port_index(side.to_u64(), 1u);
         if (!handoff_held_loopback_port(
                 &reservations.fds[backend], ports[backend], kDiagnostic, error) ||
-            !origins[side].setup(ports[backend],
-                                 1u,
-                                 kDefaultBuffering304MetadataOrigin,
-                                 sizeof(kDefaultBuffering304MetadataOrigin) - 1u)) {
+            !origins[side.index()].setup(ports[backend],
+                                         1u,
+                                         kDefaultBuffering304MetadataOrigin,
+                                         sizeof(kDefaultBuffering304MetadataOrigin) - 1u)) {
             if (error.empty()) error = std::string(kDiagnostic) + " origin setup failed";
             return false;
         }
@@ -75433,13 +75919,14 @@ static bool run_converter_default_buffering_304_content_length_metadata_differen
         }
     } clients;
     u64 request_sent_ns[2]{};
-    for (size_t side = 0u; side < 2u; side++) {
-        clients.fds[side] = connect_once(ports[paired_port_index(side)]);
-        request_sent_ns[side] = steady_now_ns();
-        if (clients.fds[side] < 0 || !send_all(clients.fds[side],
-                                               kDefaultBuffering304MetadataRequest,
-                                               sizeof(kDefaultBuffering304MetadataRequest) - 1u)) {
-            error = std::string(kDiagnostic) + " " + (side == 0u ? "nginx" : "RUT") +
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        clients.fds[side.index()] = connect_once(ports[paired_port_index(side.to_u64())]);
+        request_sent_ns[side.index()] = steady_now_ns();
+        if (clients.fds[side.index()] < 0 ||
+            !send_all(clients.fds[side.index()],
+                      kDefaultBuffering304MetadataRequest,
+                      sizeof(kDefaultBuffering304MetadataRequest) - 1u)) {
+            error = std::string(kDiagnostic) + " " + (side.to_u64() == 0u ? "nginx" : "RUT") +
                     " could not send the exact 81-byte request";
             return false;
         }
@@ -75468,10 +75955,10 @@ static bool run_converter_default_buffering_304_content_length_metadata_differen
         usleep(1000);
     }
     u64 origin_sent_ns[2]{};
-    for (size_t side = 0u; side < 2u; side++) {
-        const auto& origin = origins[side];
-        origin_sent_ns[side] = origin.response_sent_ns.load(std::memory_order_acquire);
-        if (origin_sent_ns[side] < request_sent_ns[side] ||
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const auto& origin = origins[side.index()];
+        origin_sent_ns[side.index()] = origin.response_sent_ns.load(std::memory_order_acquire);
+        if (origin_sent_ns[side.index()] < request_sent_ns[side.index()] ||
             origin.accepted.load(std::memory_order_acquire) != 1u ||
             origin.requests.load(std::memory_order_acquire) != 1u ||
             origin.response_send_all_calls.load(std::memory_order_acquire) != 1u ||
@@ -75489,16 +75976,16 @@ static bool run_converter_default_buffering_304_content_length_metadata_differen
     u64 first_downstream_ns[2]{};
     bool response_complete[2] = {false, false};
     while (!response_complete[0] || !response_complete[1]) {
-        for (size_t side = 0u; side < 2u; side++) {
-            if (response_complete[side]) continue;
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            if (response_complete[side.index()]) continue;
             if (!frontends_live() || !origins_live() ||
-                steady_now_ns() >=
-                    rut::test::checked_test_sum<u64>(request_sent_ns[side], 750'000'000ull)) {
-                error = std::string(kDiagnostic) + " " + (side == 0u ? "nginx" : "RUT") +
+                steady_now_ns() >= rut::test::checked_test_sum<u64>(request_sent_ns[side.index()],
+                                                                    750'000'000ull)) {
+                error = std::string(kDiagnostic) + " " + (side.to_u64() == 0u ? "nginx" : "RUT") +
                         " response missed its request+750ms prompt budget";
                 return false;
             }
-            pollfd poll_state{clients.fds[side], POLLIN | POLLHUP | POLLERR, 0};
+            pollfd poll_state{clients.fds[side.index()], POLLIN | POLLHUP | POLLERR, 0};
             const int ready = poll(&poll_state, 1, 5);
             if (ready < 0) {
                 if (errno == EINTR) continue;
@@ -75507,17 +75994,18 @@ static bool run_converter_default_buffering_304_content_length_metadata_differen
             }
             if (ready == 0) continue;
             char bytes[512];
-            const ssize_t count = recv(clients.fds[side], bytes, sizeof(bytes), 0);
+            const ssize_t count = recv(clients.fds[side.index()], bytes, sizeof(bytes), 0);
             const u64 observed_ns = steady_now_ns();
             if (count > 0) {
-                if (first_downstream_ns[side] == 0u) first_downstream_ns[side] = observed_ns;
-                responses[side].insert(responses[side].end(), bytes, bytes + count);
-                if (responses[side].size() >
+                if (first_downstream_ns[side.index()] == 0u)
+                    first_downstream_ns[side.index()] = observed_ns;
+                responses[side.index()].insert(responses[side.index()].end(), bytes, bytes + count);
+                if (responses[side.index()].size() >
                     sizeof(kDefaultBuffering304MetadataResponseNormalized) - 1u) {
                     error = std::string(kDiagnostic) + " downstream included body or tail bytes";
                     return false;
                 }
-                response_complete[side] = header_end(responses[side]) != 0u;
+                response_complete[side.index()] = header_end(responses[side.index()]) != 0u;
                 continue;
             }
             if (count == 0) {
@@ -75533,16 +76021,16 @@ static bool run_converter_default_buffering_304_content_length_metadata_differen
 
     for (;;) {
         bool peers_closed = true;
-        for (size_t side = 0u; side < 2u; side++) {
-            const auto& origin = origins[side];
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            const auto& origin = origins[side.index()];
             if (origin.response_peer_unexpected_data.load(std::memory_order_acquire) ||
                 origin.response_peer_observation_failed.load(std::memory_order_acquire)) {
                 error = std::string(kDiagnostic) + " origin peer-close observation failed";
                 return false;
             }
             if (!origin.response_peer_closed.load(std::memory_order_acquire) &&
-                steady_now_ns() >=
-                    rut::test::checked_test_sum<u64>(request_sent_ns[side], 750'000'000ull)) {
+                steady_now_ns() >= rut::test::checked_test_sum<u64>(request_sent_ns[side.index()],
+                                                                    750'000'000ull)) {
                 error = std::string(kDiagnostic) +
                         " origin was not actively retired before request+750ms";
                 return false;
@@ -75559,15 +76047,17 @@ static bool run_converter_default_buffering_304_content_length_metadata_differen
 
     u64 peer_close_ns[2]{};
     u64 first_elapsed[2]{};
-    for (size_t side = 0u; side < 2u; side++) {
-        peer_close_ns[side] = origins[side].response_peer_closed_ns.load(std::memory_order_acquire);
-        first_elapsed[side] = rut::test::checked_test_difference<size_t>(first_downstream_ns[side],
-                                                                         request_sent_ns[side]);
-        if (first_downstream_ns[side] < request_sent_ns[side] ||
-            first_elapsed[side] >= 750'000'000ull || peer_close_ns[side] < origin_sent_ns[side] ||
-            rut::test::checked_test_difference<size_t>(peer_close_ns[side],
-                                                       request_sent_ns[side]) >= 750'000'000ull) {
-            error = std::string(kDiagnostic) + " " + (side == 0u ? "nginx" : "RUT") +
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        peer_close_ns[side.index()] =
+            origins[side.index()].response_peer_closed_ns.load(std::memory_order_acquire);
+        first_elapsed[side.index()] = rut::test::checked_test_difference<size_t>(
+            first_downstream_ns[side.index()], request_sent_ns[side.index()]);
+        if (first_downstream_ns[side.index()] < request_sent_ns[side.index()] ||
+            first_elapsed[side.index()] >= 750'000'000ull ||
+            peer_close_ns[side.index()] < origin_sent_ns[side.index()] ||
+            rut::test::checked_test_difference<size_t>(
+                peer_close_ns[side.index()], request_sent_ns[side.index()]) >= 750'000'000ull) {
+            error = std::string(kDiagnostic) + " " + (side.to_u64() == 0u ? "nginx" : "RUT") +
                     " prompt response/origin-close timing left the request-relative budget";
             return false;
         }
@@ -75634,10 +76124,10 @@ static bool run_converter_default_buffering_304_content_length_metadata_differen
     const auto no_retry_deadline =
         std::chrono::steady_clock::now() + std::chrono::milliseconds(175);
     while (std::chrono::steady_clock::now() < no_retry_deadline) {
-        for (size_t side = 0u; side < 2u; side++) {
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
             std::string detail;
-            if (!observe_client_open_and_quiet_nonconsuming(clients.fds[side], 5, detail)) {
-                error = std::string(kDiagnostic) + " " + (side == 0u ? "nginx" : "RUT") +
+            if (!observe_client_open_and_quiet_nonconsuming(clients.fds[side.index()], 5, detail)) {
+                error = std::string(kDiagnostic) + " " + (side.to_u64() == 0u ? "nginx" : "RUT") +
                         " downstream changed during no-retry gate: " + detail;
                 return false;
             }
@@ -75663,17 +76153,17 @@ static bool run_converter_default_buffering_304_content_length_metadata_differen
 
     bool horizon_complete[2] = {false, false};
     while (!horizon_complete[0] || !horizon_complete[1]) {
-        for (size_t side = 0u; side < 2u; side++) {
-            if (horizon_complete[side]) continue;
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            if (horizon_complete[side.index()]) continue;
             std::string detail;
-            if (!observe_client_open_and_quiet_nonconsuming(clients.fds[side], 5, detail)) {
-                error = std::string(kDiagnostic) + " " + (side == 0u ? "nginx" : "RUT") +
+            if (!observe_client_open_and_quiet_nonconsuming(clients.fds[side.index()], 5, detail)) {
+                error = std::string(kDiagnostic) + " " + (side.to_u64() == 0u ? "nginx" : "RUT") +
                         " downstream changed before request+1.25s: " + detail;
                 return false;
             }
-            horizon_complete[side] =
+            horizon_complete[side.index()] =
                 steady_now_ns() >=
-                rut::test::checked_test_sum<u64>(request_sent_ns[side], 1'250'000'000ull);
+                rut::test::checked_test_sum<u64>(request_sent_ns[side.index()], 1'250'000'000ull);
         }
         std::string access_records[2];
         if (!frontends_live() || !origins_live() ||
@@ -75700,10 +76190,10 @@ static bool run_converter_default_buffering_304_content_length_metadata_differen
         std::max(origin_sent_ns[0], origin_sent_ns[1]), 2'100'000'000ull);
     for (;;) {
         std::string access_records[2];
-        for (size_t side = 0u; side < 2u; side++) {
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
             std::string detail;
-            if (!observe_client_open_and_quiet_nonconsuming(clients.fds[side], 5, detail)) {
-                error = std::string(kDiagnostic) + " " + (side == 0u ? "nginx" : "RUT") +
+            if (!observe_client_open_and_quiet_nonconsuming(clients.fds[side.index()], 5, detail)) {
+                error = std::string(kDiagnostic) + " " + (side.to_u64() == 0u ? "nginx" : "RUT") +
                         " downstream changed before the W1+2.1s ledger horizon: " + detail;
                 return false;
             }
@@ -75735,13 +76225,13 @@ static bool run_converter_default_buffering_304_content_length_metadata_differen
     origins[0].stop();
     origins[1].stop();
     std::vector<char> canonical_upstream[2];
-    for (size_t side = 0u; side < 2u; side++) {
-        const u16 backend_port = ports[paired_port_index(side, 1u)];
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const u16 backend_port = ports[paired_port_index(side.to_u64(), 1u)];
         const std::string expected_text = "GET /buffered-timeout?q=1 HTTP/1.1\r\nHost: 127.0.0.1:" +
                                           std::to_string(backend_port) +
                                           "\r\nIf-None-Match: \"v1\"\r\n\r\n";
         const std::vector<char> expected(expected_text.begin(), expected_text.end());
-        const auto& origin = origins[side];
+        const auto& origin = origins[side.index()];
         if (expected.size() != 81u || origin.thread_alive.load(std::memory_order_acquire) ||
             origin.listen_fd >= 0 || origin.listener_failed.load(std::memory_order_acquire) ||
             origin.accepted.load(std::memory_order_acquire) != 1u ||
@@ -75769,29 +76259,32 @@ static bool run_converter_default_buffering_304_content_length_metadata_differen
             error = std::string(kDiagnostic) + " upstream lost conditional/authority policy";
             return false;
         }
-        canonical_upstream[side] = origin.history[0];
+        canonical_upstream[side.index()] = origin.history[0];
         const std::string authority = "Host: 127.0.0.1:" + std::to_string(backend_port) + "\r\n";
         static constexpr char kCanonicalAuthority[] = "Host: 127.0.0.1:<backend>\r\n";
-        const auto at = std::search(canonical_upstream[side].begin(),
-                                    canonical_upstream[side].end(),
+        const auto at = std::search(canonical_upstream[side.index()].begin(),
+                                    canonical_upstream[side.index()].end(),
                                     authority.begin(),
                                     authority.end());
-        if (at == canonical_upstream[side].end() ||
+        if (at == canonical_upstream[side.index()].end() ||
             std::search(at + authority.size(),
-                        canonical_upstream[side].end(),
+                        canonical_upstream[side.index()].end(),
                         authority.begin(),
-                        authority.end()) != canonical_upstream[side].end()) {
+                        authority.end()) != canonical_upstream[side.index()].end()) {
             error =
                 std::string(kDiagnostic) + " upstream authority was not uniquely canonicalizable";
             return false;
         }
-        const size_t offset = static_cast<size_t>(at - canonical_upstream[side].begin());
-        canonical_upstream[side].erase(
-            canonical_upstream[side].begin() + static_cast<std::ptrdiff_t>(offset),
-            canonical_upstream[side].begin() +
+        const size_t offset = ::rut::test::checked_test_integer<size_t>(
+            at - canonical_upstream[side.index()].begin());
+        canonical_upstream[side.index()].erase(
+            canonical_upstream[side.index()].begin() +
+                ::rut::test::checked_test_integer<std::ptrdiff_t>(offset),
+            canonical_upstream[side.index()].begin() +
                 rut::test::checked_test_sum<ptrdiff_t>(offset, authority.size()));
-        canonical_upstream[side].insert(
-            canonical_upstream[side].begin() + static_cast<std::ptrdiff_t>(offset),
+        canonical_upstream[side.index()].insert(
+            canonical_upstream[side.index()].begin() +
+                ::rut::test::checked_test_integer<std::ptrdiff_t>(offset),
             kCanonicalAuthority,
             kCanonicalAuthority + sizeof(kCanonicalAuthority) - 1u);
     }
@@ -75853,8 +76346,9 @@ static bool run_converter_default_buffering_206_range_completion_differential(
 
     HeldLoopbackPorts reservations;
     u16 ports[4]{};
-    for (size_t index = 0u; index < std::size(ports); index++) {
-        if (!reservations.reserve_four_digit(index, ports[index])) {
+    for (::safecpp::range_int<0, __int128_t{std::size(ports)} + 1> index; index < std::size(ports);
+         ++index) {
+        if (!reservations.reserve_four_digit(index.to_u64(), ports[index.index()])) {
             error = std::string(kDiagnostic) +
                     " differential could not hold four distinct four-digit ports";
             return false;
@@ -75917,14 +76411,14 @@ static bool run_converter_default_buffering_206_range_completion_differential(
         origin.wait_response_peer_close = true;
         origin.observe_extra_requests_until_stop = true;
     }
-    for (size_t side = 0u; side < 2u; side++) {
-        const size_t backend = paired_port_index(side, 1u);
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const size_t backend = paired_port_index(side.to_u64(), 1u);
         if (!handoff_held_loopback_port(
                 &reservations.fds[backend], ports[backend], kDiagnostic, error) ||
-            !origins[side].setup(ports[backend],
-                                 1u,
-                                 kDefaultBuffering206RangeOrigin,
-                                 sizeof(kDefaultBuffering206RangeOrigin) - 1u)) {
+            !origins[side.index()].setup(ports[backend],
+                                         1u,
+                                         kDefaultBuffering206RangeOrigin,
+                                         sizeof(kDefaultBuffering206RangeOrigin) - 1u)) {
             if (error.empty()) error = std::string(kDiagnostic) + " origin setup failed";
             return false;
         }
@@ -76020,13 +76514,14 @@ static bool run_converter_default_buffering_206_range_completion_differential(
         }
     } clients;
     u64 request_sent_ns[2]{};
-    for (size_t side = 0u; side < 2u; side++) {
-        clients.fds[side] = connect_once(ports[paired_port_index(side)]);
-        request_sent_ns[side] = steady_now_ns();
-        if (clients.fds[side] < 0 || !send_all(clients.fds[side],
-                                               kDefaultBuffering206RangeRequest,
-                                               sizeof(kDefaultBuffering206RangeRequest) - 1u)) {
-            error = std::string(kDiagnostic) + " " + (side == 0u ? "nginx" : "RUT") +
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        clients.fds[side.index()] = connect_once(ports[paired_port_index(side.to_u64())]);
+        request_sent_ns[side.index()] = steady_now_ns();
+        if (clients.fds[side.index()] < 0 ||
+            !send_all(clients.fds[side.index()],
+                      kDefaultBuffering206RangeRequest,
+                      sizeof(kDefaultBuffering206RangeRequest) - 1u)) {
+            error = std::string(kDiagnostic) + " " + (side.to_u64() == 0u ? "nginx" : "RUT") +
                     " could not send the exact 78-byte request";
             return false;
         }
@@ -76055,10 +76550,10 @@ static bool run_converter_default_buffering_206_range_completion_differential(
         usleep(1000);
     }
     u64 origin_sent_ns[2]{};
-    for (size_t side = 0u; side < 2u; side++) {
-        const auto& origin = origins[side];
-        origin_sent_ns[side] = origin.response_sent_ns.load(std::memory_order_acquire);
-        if (origin_sent_ns[side] < request_sent_ns[side] ||
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const auto& origin = origins[side.index()];
+        origin_sent_ns[side.index()] = origin.response_sent_ns.load(std::memory_order_acquire);
+        if (origin_sent_ns[side.index()] < request_sent_ns[side.index()] ||
             origin.accepted.load(std::memory_order_acquire) != 1u ||
             origin.requests.load(std::memory_order_acquire) != 1u ||
             origin.response_send_all_calls.load(std::memory_order_acquire) != 1u ||
@@ -76077,16 +76572,16 @@ static bool run_converter_default_buffering_206_range_completion_differential(
     u64 full_downstream_ns[2]{};
     bool response_complete[2] = {false, false};
     while (!response_complete[0] || !response_complete[1]) {
-        for (size_t side = 0u; side < 2u; side++) {
-            if (response_complete[side]) continue;
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            if (response_complete[side.index()]) continue;
             if (!frontends_live() || !origins_live() ||
-                steady_now_ns() >=
-                    rut::test::checked_test_sum<u64>(request_sent_ns[side], 750'000'000ull)) {
-                error = std::string(kDiagnostic) + " " + (side == 0u ? "nginx" : "RUT") +
+                steady_now_ns() >= rut::test::checked_test_sum<u64>(request_sent_ns[side.index()],
+                                                                    750'000'000ull)) {
+                error = std::string(kDiagnostic) + " " + (side.to_u64() == 0u ? "nginx" : "RUT") +
                         " response missed its request+750ms prompt budget";
                 return false;
             }
-            pollfd poll_state{clients.fds[side], POLLIN | POLLHUP | POLLERR, 0};
+            pollfd poll_state{clients.fds[side.index()], POLLIN | POLLHUP | POLLERR, 0};
             const int ready = poll(&poll_state, 1, 5);
             if (ready < 0) {
                 if (errno == EINTR) continue;
@@ -76095,20 +76590,21 @@ static bool run_converter_default_buffering_206_range_completion_differential(
             }
             if (ready == 0) continue;
             char bytes[512];
-            const ssize_t count = recv(clients.fds[side], bytes, sizeof(bytes), 0);
+            const ssize_t count = recv(clients.fds[side.index()], bytes, sizeof(bytes), 0);
             const u64 observed_ns = steady_now_ns();
             if (count > 0) {
-                if (first_downstream_ns[side] == 0u) first_downstream_ns[side] = observed_ns;
-                responses[side].insert(responses[side].end(), bytes, bytes + count);
-                if (responses[side].size() >
+                if (first_downstream_ns[side.index()] == 0u)
+                    first_downstream_ns[side.index()] = observed_ns;
+                responses[side.index()].insert(responses[side.index()].end(), bytes, bytes + count);
+                if (responses[side.index()].size() >
                     sizeof(kDefaultBuffering206RangeResponseNormalized) - 1u) {
                     error = std::string(kDiagnostic) + " downstream included tail bytes";
                     return false;
                 }
-                if (responses[side].size() ==
+                if (responses[side.index()].size() ==
                     sizeof(kDefaultBuffering206RangeResponseNormalized) - 1u) {
-                    full_downstream_ns[side] = observed_ns;
-                    response_complete[side] = true;
+                    full_downstream_ns[side.index()] = observed_ns;
+                    response_complete[side.index()] = true;
                 }
                 continue;
             }
@@ -76125,16 +76621,16 @@ static bool run_converter_default_buffering_206_range_completion_differential(
 
     for (;;) {
         bool peers_closed = true;
-        for (size_t side = 0u; side < 2u; side++) {
-            const auto& origin = origins[side];
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            const auto& origin = origins[side.index()];
             if (origin.response_peer_unexpected_data.load(std::memory_order_acquire) ||
                 origin.response_peer_observation_failed.load(std::memory_order_acquire)) {
                 error = std::string(kDiagnostic) + " origin peer-close observation failed";
                 return false;
             }
             if (!origin.response_peer_closed.load(std::memory_order_acquire) &&
-                steady_now_ns() >=
-                    rut::test::checked_test_sum<u64>(request_sent_ns[side], 750'000'000ull)) {
+                steady_now_ns() >= rut::test::checked_test_sum<u64>(request_sent_ns[side.index()],
+                                                                    750'000'000ull)) {
                 error = std::string(kDiagnostic) +
                         " origin was not actively retired before request+750ms";
                 return false;
@@ -76152,19 +76648,21 @@ static bool run_converter_default_buffering_206_range_completion_differential(
     u64 peer_close_ns[2]{};
     u64 first_elapsed[2]{};
     u64 full_elapsed[2]{};
-    for (size_t side = 0u; side < 2u; side++) {
-        peer_close_ns[side] = origins[side].response_peer_closed_ns.load(std::memory_order_acquire);
-        first_elapsed[side] = rut::test::checked_test_difference<size_t>(first_downstream_ns[side],
-                                                                         request_sent_ns[side]);
-        full_elapsed[side] = rut::test::checked_test_difference<size_t>(full_downstream_ns[side],
-                                                                        request_sent_ns[side]);
-        if (first_downstream_ns[side] < request_sent_ns[side] ||
-            full_downstream_ns[side] < first_downstream_ns[side] ||
-            first_elapsed[side] >= 750'000'000ull || full_elapsed[side] >= 750'000'000ull ||
-            peer_close_ns[side] < origin_sent_ns[side] ||
-            rut::test::checked_test_difference<size_t>(peer_close_ns[side],
-                                                       request_sent_ns[side]) >= 750'000'000ull) {
-            error = std::string(kDiagnostic) + " " + (side == 0u ? "nginx" : "RUT") +
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        peer_close_ns[side.index()] =
+            origins[side.index()].response_peer_closed_ns.load(std::memory_order_acquire);
+        first_elapsed[side.index()] = rut::test::checked_test_difference<size_t>(
+            first_downstream_ns[side.index()], request_sent_ns[side.index()]);
+        full_elapsed[side.index()] = rut::test::checked_test_difference<size_t>(
+            full_downstream_ns[side.index()], request_sent_ns[side.index()]);
+        if (first_downstream_ns[side.index()] < request_sent_ns[side.index()] ||
+            full_downstream_ns[side.index()] < first_downstream_ns[side.index()] ||
+            first_elapsed[side.index()] >= 750'000'000ull ||
+            full_elapsed[side.index()] >= 750'000'000ull ||
+            peer_close_ns[side.index()] < origin_sent_ns[side.index()] ||
+            rut::test::checked_test_difference<size_t>(
+                peer_close_ns[side.index()], request_sent_ns[side.index()]) >= 750'000'000ull) {
+            error = std::string(kDiagnostic) + " " + (side.to_u64() == 0u ? "nginx" : "RUT") +
                     " prompt response/origin-close timing left the request-relative budget";
             return false;
         }
@@ -76236,10 +76734,10 @@ static bool run_converter_default_buffering_206_range_completion_differential(
     const auto no_retry_deadline =
         std::chrono::steady_clock::now() + std::chrono::milliseconds(175);
     while (std::chrono::steady_clock::now() < no_retry_deadline) {
-        for (size_t side = 0u; side < 2u; side++) {
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
             std::string detail;
-            if (!observe_client_open_and_quiet_nonconsuming(clients.fds[side], 5, detail)) {
-                error = std::string(kDiagnostic) + " " + (side == 0u ? "nginx" : "RUT") +
+            if (!observe_client_open_and_quiet_nonconsuming(clients.fds[side.index()], 5, detail)) {
+                error = std::string(kDiagnostic) + " " + (side.to_u64() == 0u ? "nginx" : "RUT") +
                         " downstream changed during no-retry gate: " + detail;
                 return false;
             }
@@ -76265,17 +76763,17 @@ static bool run_converter_default_buffering_206_range_completion_differential(
 
     bool horizon_complete[2] = {false, false};
     while (!horizon_complete[0] || !horizon_complete[1]) {
-        for (size_t side = 0u; side < 2u; side++) {
-            if (horizon_complete[side]) continue;
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            if (horizon_complete[side.index()]) continue;
             std::string detail;
-            if (!observe_client_open_and_quiet_nonconsuming(clients.fds[side], 5, detail)) {
-                error = std::string(kDiagnostic) + " " + (side == 0u ? "nginx" : "RUT") +
+            if (!observe_client_open_and_quiet_nonconsuming(clients.fds[side.index()], 5, detail)) {
+                error = std::string(kDiagnostic) + " " + (side.to_u64() == 0u ? "nginx" : "RUT") +
                         " downstream changed before request+1.25s: " + detail;
                 return false;
             }
-            horizon_complete[side] =
+            horizon_complete[side.index()] =
                 steady_now_ns() >=
-                rut::test::checked_test_sum<u64>(request_sent_ns[side], 1'250'000'000ull);
+                rut::test::checked_test_sum<u64>(request_sent_ns[side.index()], 1'250'000'000ull);
         }
         std::string access_records[2];
         if (!frontends_live() || !origins_live() ||
@@ -76302,13 +76800,13 @@ static bool run_converter_default_buffering_206_range_completion_differential(
     origins[0].stop();
     origins[1].stop();
     std::vector<char> canonical_upstream[2];
-    for (size_t side = 0u; side < 2u; side++) {
-        const u16 backend_port = ports[paired_port_index(side, 1u)];
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const u16 backend_port = ports[paired_port_index(side.to_u64(), 1u)];
         const std::string expected_text = "GET /buffered-timeout?q=1 HTTP/1.1\r\nHost: 127.0.0.1:" +
                                           std::to_string(backend_port) +
                                           "\r\nRange: bytes=0-4\r\n\r\n";
         const std::vector<char> expected(expected_text.begin(), expected_text.end());
-        const auto& origin = origins[side];
+        const auto& origin = origins[side.index()];
         if (expected.size() != 78u || origin.thread_alive.load(std::memory_order_acquire) ||
             origin.listen_fd >= 0 || origin.listener_failed.load(std::memory_order_acquire) ||
             origin.accepted.load(std::memory_order_acquire) != 1u ||
@@ -76336,29 +76834,32 @@ static bool run_converter_default_buffering_206_range_completion_differential(
             error = std::string(kDiagnostic) + " upstream lost Range/authority policy";
             return false;
         }
-        canonical_upstream[side] = origin.history[0];
+        canonical_upstream[side.index()] = origin.history[0];
         const std::string authority = "Host: 127.0.0.1:" + std::to_string(backend_port) + "\r\n";
         static constexpr char kCanonicalAuthority[] = "Host: 127.0.0.1:<backend>\r\n";
-        const auto at = std::search(canonical_upstream[side].begin(),
-                                    canonical_upstream[side].end(),
+        const auto at = std::search(canonical_upstream[side.index()].begin(),
+                                    canonical_upstream[side.index()].end(),
                                     authority.begin(),
                                     authority.end());
-        if (at == canonical_upstream[side].end() ||
+        if (at == canonical_upstream[side.index()].end() ||
             std::search(at + authority.size(),
-                        canonical_upstream[side].end(),
+                        canonical_upstream[side.index()].end(),
                         authority.begin(),
-                        authority.end()) != canonical_upstream[side].end()) {
+                        authority.end()) != canonical_upstream[side.index()].end()) {
             error =
                 std::string(kDiagnostic) + " upstream authority was not uniquely canonicalizable";
             return false;
         }
-        const size_t offset = static_cast<size_t>(at - canonical_upstream[side].begin());
-        canonical_upstream[side].erase(
-            canonical_upstream[side].begin() + static_cast<std::ptrdiff_t>(offset),
-            canonical_upstream[side].begin() +
+        const size_t offset = ::rut::test::checked_test_integer<size_t>(
+            at - canonical_upstream[side.index()].begin());
+        canonical_upstream[side.index()].erase(
+            canonical_upstream[side.index()].begin() +
+                ::rut::test::checked_test_integer<std::ptrdiff_t>(offset),
+            canonical_upstream[side.index()].begin() +
                 rut::test::checked_test_sum<ptrdiff_t>(offset, authority.size()));
-        canonical_upstream[side].insert(
-            canonical_upstream[side].begin() + static_cast<std::ptrdiff_t>(offset),
+        canonical_upstream[side.index()].insert(
+            canonical_upstream[side.index()].begin() +
+                ::rut::test::checked_test_integer<std::ptrdiff_t>(offset),
             kCanonicalAuthority,
             kCanonicalAuthority + sizeof(kCanonicalAuthority) - 1u);
     }
@@ -76423,8 +76924,9 @@ static bool run_converter_default_buffering_206_range_delayed_completion_differe
 
     HeldLoopbackPorts reservations;
     u16 ports[4]{};
-    for (size_t index = 0u; index < std::size(ports); index++) {
-        if (!reservations.reserve_four_digit(index, ports[index])) {
+    for (::safecpp::range_int<0, __int128_t{std::size(ports)} + 1> index; index < std::size(ports);
+         ++index) {
+        if (!reservations.reserve_four_digit(index.to_u64(), ports[index.index()])) {
             error = std::string(kDiagnostic) +
                     " differential could not hold four distinct four-digit ports";
             return false;
@@ -76501,11 +77003,11 @@ static bool run_converter_default_buffering_206_range_delayed_completion_differe
         origin.response_fragment_lengths[1] = 3u;
         origin.observe_extra_requests_until_stop = true;
     }
-    for (size_t side = 0u; side < 2u; side++) {
-        const size_t backend = paired_port_index(side, 1u);
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const size_t backend = paired_port_index(side.to_u64(), 1u);
         if (!handoff_held_loopback_port(
                 &reservations.fds[backend], ports[backend], kDiagnostic, error) ||
-            !origins[side].setup(ports[backend])) {
+            !origins[side.index()].setup(ports[backend])) {
             if (error.empty()) error = std::string(kDiagnostic) + " origin setup failed";
             return false;
         }
@@ -76601,13 +77103,14 @@ static bool run_converter_default_buffering_206_range_delayed_completion_differe
         }
     } clients;
     u64 request_sent_ns[2]{};
-    for (size_t side = 0u; side < 2u; side++) {
-        clients.fds[side] = connect_once(ports[paired_port_index(side)]);
-        request_sent_ns[side] = steady_now_ns();
-        if (clients.fds[side] < 0 || !send_all(clients.fds[side],
-                                               kDefaultBuffering206RangeRequest,
-                                               sizeof(kDefaultBuffering206RangeRequest) - 1u)) {
-            error = std::string(kDiagnostic) + " " + (side == 0u ? "nginx" : "RUT") +
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        clients.fds[side.index()] = connect_once(ports[paired_port_index(side.to_u64())]);
+        request_sent_ns[side.index()] = steady_now_ns();
+        if (clients.fds[side.index()] < 0 ||
+            !send_all(clients.fds[side.index()],
+                      kDefaultBuffering206RangeRequest,
+                      sizeof(kDefaultBuffering206RangeRequest) - 1u)) {
+            error = std::string(kDiagnostic) + " " + (side.to_u64() == 0u ? "nginx" : "RUT") +
                     " could not send the exact 78-byte request";
             return false;
         }
@@ -76616,8 +77119,8 @@ static bool run_converter_default_buffering_206_range_delayed_completion_differe
     const auto request_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     for (;;) {
         bool requests_ready = true;
-        for (size_t side = 0u; side < 2u; side++) {
-            auto& origin = origins[side];
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            auto& origin = origins[side.index()];
             std::string access;
             std::string detail;
             const u32 accepted = origin.accepted.load(std::memory_order_acquire);
@@ -76627,11 +77130,11 @@ static bool run_converter_default_buffering_206_range_delayed_completion_differe
                 origin.response_send_failed.load(std::memory_order_acquire) ||
                 origin.response_peer_closed.load(std::memory_order_acquire) ||
                 !read_request_length_access_file(
-                    side == 0u ? temps[0].nginx_access_log : temps[1].rut_access_log,
+                    side.to_u64() == 0u ? temps[0].nginx_access_log : temps[1].rut_access_log,
                     access,
                     error) ||
                 !access.empty() ||
-                !observe_client_open_and_quiet_nonconsuming(clients.fds[side], 5, detail)) {
+                !observe_client_open_and_quiet_nonconsuming(clients.fds[side.index()], 5, detail)) {
                 if (error.empty())
                     error = std::string(kDiagnostic) + " pre-W1 custody failed: " + detail;
                 return false;
@@ -76672,10 +77175,11 @@ static bool run_converter_default_buffering_206_range_delayed_completion_differe
         usleep(1000);
     }
     u64 first_write_ns[2]{};
-    for (size_t side = 0u; side < 2u; side++) {
-        const auto& origin = origins[side];
-        first_write_ns[side] = origin.response_fragment_sent_ns[0].load(std::memory_order_relaxed);
-        if (first_write_ns[side] < request_sent_ns[side] ||
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const auto& origin = origins[side.index()];
+        first_write_ns[side.index()] =
+            origin.response_fragment_sent_ns[0].load(std::memory_order_relaxed);
+        if (first_write_ns[side.index()] < request_sent_ns[side.index()] ||
             origin.response_fragments_sent.load(std::memory_order_acquire) != 1u ||
             origin.response_fragment_permit.load(std::memory_order_acquire) != 1u ||
             origin.gated_fragment_probe_request.load(std::memory_order_acquire) != 0u ||
@@ -76691,17 +77195,17 @@ static bool run_converter_default_buffering_206_range_delayed_completion_differe
     u64 pre_second_quiet_ns[2]{};
     bool quiet_complete[2] = {false, false};
     while (!quiet_complete[0] || !quiet_complete[1]) {
-        for (size_t side = 0u; side < 2u; side++) {
-            if (quiet_complete[side]) continue;
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            if (quiet_complete[side.index()]) continue;
             std::string detail;
-            if (!observe_client_open_and_quiet_nonconsuming(clients.fds[side], 5, detail)) {
-                error = std::string(kDiagnostic) + " " + (side == 0u ? "nginx" : "RUT") +
+            if (!observe_client_open_and_quiet_nonconsuming(clients.fds[side.index()], 5, detail)) {
+                error = std::string(kDiagnostic) + " " + (side.to_u64() == 0u ? "nginx" : "RUT") +
                         " pre-W2 downstream quiet gate failed: " + detail;
                 return false;
             }
             const u64 post_probe_ns = steady_now_ns();
             std::string access;
-            const auto& origin = origins[side];
+            const auto& origin = origins[side.index()];
             if (!frontends_live() || !origins_live() ||
                 origin.accepted.load(std::memory_order_acquire) != 1u ||
                 origin.requests.load(std::memory_order_acquire) != 1u ||
@@ -76713,7 +77217,7 @@ static bool run_converter_default_buffering_206_range_delayed_completion_differe
                 origin.response_send_failed.load(std::memory_order_acquire) ||
                 origin.response_peer_closed.load(std::memory_order_acquire) ||
                 !read_request_length_access_file(
-                    side == 0u ? temps[0].nginx_access_log : temps[1].rut_access_log,
+                    side.to_u64() == 0u ? temps[0].nginx_access_log : temps[1].rut_access_log,
                     access,
                     error) ||
                 !access.empty()) {
@@ -76721,30 +77225,30 @@ static bool run_converter_default_buffering_206_range_delayed_completion_differe
                 return false;
             }
             if (post_probe_ns >=
-                rut::test::checked_test_sum<u64>(first_write_ns[side], 750'000'000ull)) {
+                rut::test::checked_test_sum<u64>(first_write_ns[side.index()], 750'000'000ull)) {
                 error = std::string(kDiagnostic) + " pre-W2 quiet witness missed its timing window";
                 return false;
             }
             if (post_probe_ns >=
-                rut::test::checked_test_sum<u64>(first_write_ns[side], 600'000'000ull)) {
-                pre_second_quiet_ns[side] = post_probe_ns;
-                quiet_complete[side] = true;
+                rut::test::checked_test_sum<u64>(first_write_ns[side.index()], 600'000'000ull)) {
+                pre_second_quiet_ns[side.index()] = post_probe_ns;
+                quiet_complete[side.index()] = true;
             }
         }
     }
 
     u64 pre_second_origin_probe_ns[2]{};
     u64 post_ack_downstream_probe_ns[2]{};
-    for (size_t side = 0u; side < 2u; side++) {
-        auto& origin = origins[side];
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        auto& origin = origins[side.index()];
         origin.gated_fragment_probe_request.store(2u, std::memory_order_release);
         for (;;) {
             const u32 ack = origin.gated_fragment_probe_ack.load(std::memory_order_acquire);
             if (ack > 2u || origin.response_fragment_permit.load(std::memory_order_acquire) != 1u ||
                 origin.response_fragments_sent.load(std::memory_order_acquire) != 1u ||
                 origin.response_send_failed.load(std::memory_order_acquire) ||
-                steady_now_ns() >=
-                    rut::test::checked_test_sum<u64>(first_write_ns[side], 750'000'000ull)) {
+                steady_now_ns() >= rut::test::checked_test_sum<u64>(first_write_ns[side.index()],
+                                                                    750'000'000ull)) {
                 error =
                     std::string(kDiagnostic) + " pre-W2 worker probe was not acknowledged in time";
                 return false;
@@ -76758,18 +77262,18 @@ static bool run_converter_default_buffering_206_range_delayed_completion_differe
             usleep(1000);
         }
 
-        pre_second_origin_probe_ns[side] =
+        pre_second_origin_probe_ns[side.index()] =
             origin.gated_fragment_probe_ns.load(std::memory_order_relaxed);
         const GatedFragmentPeerProbeResult result =
             origin.gated_fragment_probe_result.load(std::memory_order_relaxed);
         if (result != GatedFragmentPeerProbeResult::Open ||
-            pre_second_origin_probe_ns[side] < pre_second_quiet_ns[side] ||
-            pre_second_origin_probe_ns[side] >=
-                rut::test::checked_test_sum<u64>(first_write_ns[side], 750'000'000ull) ||
+            pre_second_origin_probe_ns[side.index()] < pre_second_quiet_ns[side.index()] ||
+            pre_second_origin_probe_ns[side.index()] >=
+                rut::test::checked_test_sum<u64>(first_write_ns[side.index()], 750'000'000ull) ||
             origin.gated_fragment_probe_request.load(std::memory_order_acquire) != 2u ||
             origin.gated_fragment_probe_ack.load(std::memory_order_acquire) != 2u ||
             origin.gated_fragment_probe_ns.load(std::memory_order_relaxed) !=
-                pre_second_origin_probe_ns[side] ||
+                pre_second_origin_probe_ns[side.index()] ||
             origin.gated_fragment_probe_result.load(std::memory_order_relaxed) !=
                 GatedFragmentPeerProbeResult::Open ||
             origin.response_fragment_permit.load(std::memory_order_acquire) != 1u ||
@@ -76786,24 +77290,26 @@ static bool run_converter_default_buffering_206_range_delayed_completion_differe
         }
 
         std::string detail;
-        if (!observe_client_open_and_quiet_nonconsuming(clients.fds[side], 5, detail)) {
-            error = std::string(kDiagnostic) + " " + (side == 0u ? "nginx" : "RUT") +
+        if (!observe_client_open_and_quiet_nonconsuming(clients.fds[side.index()], 5, detail)) {
+            error = std::string(kDiagnostic) + " " + (side.to_u64() == 0u ? "nginx" : "RUT") +
                     " final post-ack/pre-permit downstream snapshot failed: " + detail;
             return false;
         }
-        post_ack_downstream_probe_ns[side] = steady_now_ns();
+        post_ack_downstream_probe_ns[side.index()] = steady_now_ns();
         std::string access;
-        if (post_ack_downstream_probe_ns[side] < pre_second_origin_probe_ns[side] ||
-            post_ack_downstream_probe_ns[side] >=
-                rut::test::checked_test_sum<u64>(first_write_ns[side], 750'000'000ull) ||
+        if (post_ack_downstream_probe_ns[side.index()] < pre_second_origin_probe_ns[side.index()] ||
+            post_ack_downstream_probe_ns[side.index()] >=
+                rut::test::checked_test_sum<u64>(first_write_ns[side.index()], 750'000'000ull) ||
             !frontends_live() || !origins_live() ||
             !read_request_length_access_file(
-                side == 0u ? temps[0].nginx_access_log : temps[1].rut_access_log, access, error) ||
+                side.to_u64() == 0u ? temps[0].nginx_access_log : temps[1].rut_access_log,
+                access,
+                error) ||
             !access.empty() ||
             origin.gated_fragment_probe_request.load(std::memory_order_acquire) != 2u ||
             origin.gated_fragment_probe_ack.load(std::memory_order_acquire) != 2u ||
             origin.gated_fragment_probe_ns.load(std::memory_order_relaxed) !=
-                pre_second_origin_probe_ns[side] ||
+                pre_second_origin_probe_ns[side.index()] ||
             origin.gated_fragment_probe_result.load(std::memory_order_relaxed) !=
                 GatedFragmentPeerProbeResult::Open ||
             origin.response_fragment_permit.load(std::memory_order_acquire) != 1u ||
@@ -76826,17 +77332,17 @@ static bool run_converter_default_buffering_206_range_delayed_completion_differe
     }
     bool second_published[2] = {false, false};
     while (!second_published[0] || !second_published[1]) {
-        for (size_t side = 0u; side < 2u; side++) {
-            const auto& origin = origins[side];
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            const auto& origin = origins[side.index()];
             const u32 count = origin.response_fragments_sent.load(std::memory_order_acquire);
             if (count > 2u || origin.response_send_failed.load(std::memory_order_acquire) ||
-                (!second_published[side] &&
-                 steady_now_ns() >=
-                     rut::test::checked_test_sum<u64>(first_write_ns[side], 750'000'000ull))) {
+                (!second_published[side.index()] &&
+                 steady_now_ns() >= rut::test::checked_test_sum<u64>(first_write_ns[side.index()],
+                                                                     750'000'000ull))) {
                 error = std::string(kDiagnostic) + " W2 publication state/timing was invalid";
                 return false;
             }
-            second_published[side] =
+            second_published[side.index()] =
                 count == 2u && origin.response_send_succeeded.load(std::memory_order_acquire) &&
                 origin.response_sent_open.load(std::memory_order_acquire);
         }
@@ -76847,19 +77353,20 @@ static bool run_converter_default_buffering_206_range_delayed_completion_differe
         if (!second_published[0] || !second_published[1]) usleep(1000);
     }
     u64 second_write_ns[2]{};
-    for (size_t side = 0u; side < 2u; side++) {
-        const auto& origin = origins[side];
-        second_write_ns[side] = origin.response_fragment_sent_ns[1].load(std::memory_order_relaxed);
-        if (second_write_ns[side] <= first_write_ns[side] ||
-            rut::test::checked_test_difference<size_t>(second_write_ns[side],
-                                                       first_write_ns[side]) < 550'000'000ull ||
-            rut::test::checked_test_difference<size_t>(second_write_ns[side],
-                                                       first_write_ns[side]) >= 750'000'000ull ||
-            rut::test::checked_test_difference<size_t>(pre_second_quiet_ns[side],
-                                                       first_write_ns[side]) < 600'000'000ull ||
-            pre_second_origin_probe_ns[side] < pre_second_quiet_ns[side] ||
-            post_ack_downstream_probe_ns[side] < pre_second_origin_probe_ns[side] ||
-            second_write_ns[side] < post_ack_downstream_probe_ns[side] ||
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const auto& origin = origins[side.index()];
+        second_write_ns[side.index()] =
+            origin.response_fragment_sent_ns[1].load(std::memory_order_relaxed);
+        if (second_write_ns[side.index()] <= first_write_ns[side.index()] ||
+            rut::test::checked_test_difference<size_t>(
+                second_write_ns[side.index()], first_write_ns[side.index()]) < 550'000'000ull ||
+            rut::test::checked_test_difference<size_t>(
+                second_write_ns[side.index()], first_write_ns[side.index()]) >= 750'000'000ull ||
+            rut::test::checked_test_difference<size_t>(
+                pre_second_quiet_ns[side.index()], first_write_ns[side.index()]) < 600'000'000ull ||
+            pre_second_origin_probe_ns[side.index()] < pre_second_quiet_ns[side.index()] ||
+            post_ack_downstream_probe_ns[side.index()] < pre_second_origin_probe_ns[side.index()] ||
+            second_write_ns[side.index()] < post_ack_downstream_probe_ns[side.index()] ||
             origin.response_fragments_sent.load(std::memory_order_acquire) != 2u ||
             origin.response_fragment_permit.load(std::memory_order_acquire) != 2u ||
             origin.response_send_all_calls.load(std::memory_order_acquire) != 0u ||
@@ -76877,16 +77384,16 @@ static bool run_converter_default_buffering_206_range_delayed_completion_differe
     u64 full_downstream_ns[2]{};
     bool response_complete[2] = {false, false};
     while (!response_complete[0] || !response_complete[1]) {
-        for (size_t side = 0u; side < 2u; side++) {
-            if (response_complete[side]) continue;
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            if (response_complete[side.index()]) continue;
             if (!frontends_live() || !origins_live() ||
-                steady_now_ns() >=
-                    rut::test::checked_test_sum<u64>(second_write_ns[side], 750'000'000ull)) {
-                error = std::string(kDiagnostic) + " " + (side == 0u ? "nginx" : "RUT") +
+                steady_now_ns() >= rut::test::checked_test_sum<u64>(second_write_ns[side.index()],
+                                                                    750'000'000ull)) {
+                error = std::string(kDiagnostic) + " " + (side.to_u64() == 0u ? "nginx" : "RUT") +
                         " response missed its W2+750ms prompt budget";
                 return false;
             }
-            pollfd poll_state{clients.fds[side], POLLIN | POLLHUP | POLLERR, 0};
+            pollfd poll_state{clients.fds[side.index()], POLLIN | POLLHUP | POLLERR, 0};
             const int ready = poll(&poll_state, 1, 5);
             if (ready < 0) {
                 if (errno == EINTR) continue;
@@ -76895,20 +77402,21 @@ static bool run_converter_default_buffering_206_range_delayed_completion_differe
             }
             if (ready == 0) continue;
             char bytes[512];
-            const ssize_t count = recv(clients.fds[side], bytes, sizeof(bytes), 0);
+            const ssize_t count = recv(clients.fds[side.index()], bytes, sizeof(bytes), 0);
             const u64 observed_ns = steady_now_ns();
             if (count > 0) {
-                if (first_downstream_ns[side] == 0u) first_downstream_ns[side] = observed_ns;
-                responses[side].insert(responses[side].end(), bytes, bytes + count);
-                if (responses[side].size() >
+                if (first_downstream_ns[side.index()] == 0u)
+                    first_downstream_ns[side.index()] = observed_ns;
+                responses[side.index()].insert(responses[side.index()].end(), bytes, bytes + count);
+                if (responses[side.index()].size() >
                     sizeof(kDefaultBuffering206RangeResponseNormalized) - 1u) {
                     error = std::string(kDiagnostic) + " downstream included tail bytes";
                     return false;
                 }
-                if (responses[side].size() ==
+                if (responses[side.index()].size() ==
                     sizeof(kDefaultBuffering206RangeResponseNormalized) - 1u) {
-                    full_downstream_ns[side] = observed_ns;
-                    response_complete[side] = true;
+                    full_downstream_ns[side.index()] = observed_ns;
+                    response_complete[side.index()] = true;
                 }
                 continue;
             }
@@ -76925,16 +77433,16 @@ static bool run_converter_default_buffering_206_range_delayed_completion_differe
 
     for (;;) {
         bool peers_closed = true;
-        for (size_t side = 0u; side < 2u; side++) {
-            const auto& origin = origins[side];
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            const auto& origin = origins[side.index()];
             if (origin.response_peer_unexpected_data.load(std::memory_order_acquire) ||
                 origin.response_peer_observation_failed.load(std::memory_order_acquire)) {
                 error = std::string(kDiagnostic) + " origin peer-close observation failed";
                 return false;
             }
             if (!origin.response_peer_closed.load(std::memory_order_acquire) &&
-                steady_now_ns() >=
-                    rut::test::checked_test_sum<u64>(second_write_ns[side], 750'000'000ull)) {
+                steady_now_ns() >= rut::test::checked_test_sum<u64>(second_write_ns[side.index()],
+                                                                    750'000'000ull)) {
                 error =
                     std::string(kDiagnostic) + " origin was not actively retired before W2+750ms";
                 return false;
@@ -76952,19 +77460,21 @@ static bool run_converter_default_buffering_206_range_delayed_completion_differe
     u64 peer_close_ns[2]{};
     u64 first_elapsed[2]{};
     u64 full_elapsed[2]{};
-    for (size_t side = 0u; side < 2u; side++) {
-        peer_close_ns[side] = origins[side].response_peer_closed_ns.load(std::memory_order_acquire);
-        first_elapsed[side] = rut::test::checked_test_difference<size_t>(first_downstream_ns[side],
-                                                                         second_write_ns[side]);
-        full_elapsed[side] = rut::test::checked_test_difference<size_t>(full_downstream_ns[side],
-                                                                        second_write_ns[side]);
-        if (first_downstream_ns[side] < second_write_ns[side] ||
-            full_downstream_ns[side] < first_downstream_ns[side] ||
-            first_elapsed[side] >= 750'000'000ull || full_elapsed[side] >= 750'000'000ull ||
-            peer_close_ns[side] < second_write_ns[side] ||
-            rut::test::checked_test_difference<size_t>(peer_close_ns[side],
-                                                       second_write_ns[side]) >= 750'000'000ull) {
-            error = std::string(kDiagnostic) + " " + (side == 0u ? "nginx" : "RUT") +
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        peer_close_ns[side.index()] =
+            origins[side.index()].response_peer_closed_ns.load(std::memory_order_acquire);
+        first_elapsed[side.index()] = rut::test::checked_test_difference<size_t>(
+            first_downstream_ns[side.index()], second_write_ns[side.index()]);
+        full_elapsed[side.index()] = rut::test::checked_test_difference<size_t>(
+            full_downstream_ns[side.index()], second_write_ns[side.index()]);
+        if (first_downstream_ns[side.index()] < second_write_ns[side.index()] ||
+            full_downstream_ns[side.index()] < first_downstream_ns[side.index()] ||
+            first_elapsed[side.index()] >= 750'000'000ull ||
+            full_elapsed[side.index()] >= 750'000'000ull ||
+            peer_close_ns[side.index()] < second_write_ns[side.index()] ||
+            rut::test::checked_test_difference<size_t>(
+                peer_close_ns[side.index()], second_write_ns[side.index()]) >= 750'000'000ull) {
+            error = std::string(kDiagnostic) + " " + (side.to_u64() == 0u ? "nginx" : "RUT") +
                     " prompt response/origin-close timing left the W2-relative budget";
             return false;
         }
@@ -77036,10 +77546,10 @@ static bool run_converter_default_buffering_206_range_delayed_completion_differe
     const auto no_retry_deadline =
         std::chrono::steady_clock::now() + std::chrono::milliseconds(175);
     while (std::chrono::steady_clock::now() < no_retry_deadline) {
-        for (size_t side = 0u; side < 2u; side++) {
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
             std::string detail;
-            if (!observe_client_open_and_quiet_nonconsuming(clients.fds[side], 5, detail)) {
-                error = std::string(kDiagnostic) + " " + (side == 0u ? "nginx" : "RUT") +
+            if (!observe_client_open_and_quiet_nonconsuming(clients.fds[side.index()], 5, detail)) {
+                error = std::string(kDiagnostic) + " " + (side.to_u64() == 0u ? "nginx" : "RUT") +
                         " downstream changed during no-retry gate: " + detail;
                 return false;
             }
@@ -77067,18 +77577,18 @@ static bool run_converter_default_buffering_206_range_delayed_completion_differe
     bool horizon_complete[2] = {false, false};
     u64 horizon_probe_ns[2]{};
     while (!horizon_complete[0] || !horizon_complete[1]) {
-        for (size_t side = 0u; side < 2u; side++) {
-            if (horizon_complete[side]) continue;
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            if (horizon_complete[side.index()]) continue;
             std::string detail;
-            if (!observe_client_open_and_quiet_nonconsuming(clients.fds[side], 5, detail)) {
-                error = std::string(kDiagnostic) + " " + (side == 0u ? "nginx" : "RUT") +
+            if (!observe_client_open_and_quiet_nonconsuming(clients.fds[side.index()], 5, detail)) {
+                error = std::string(kDiagnostic) + " " + (side.to_u64() == 0u ? "nginx" : "RUT") +
                         " downstream changed before W2+1.25s: " + detail;
                 return false;
             }
-            horizon_probe_ns[side] = steady_now_ns();
-            horizon_complete[side] =
-                horizon_probe_ns[side] >=
-                rut::test::checked_test_sum<u64>(second_write_ns[side], 1'250'000'000ull);
+            horizon_probe_ns[side.index()] = steady_now_ns();
+            horizon_complete[side.index()] =
+                horizon_probe_ns[side.index()] >=
+                rut::test::checked_test_sum<u64>(second_write_ns[side.index()], 1'250'000'000ull);
         }
         std::string access_records[2];
         if (!frontends_live() || !origins_live() ||
@@ -77102,16 +77612,16 @@ static bool run_converter_default_buffering_206_range_delayed_completion_differe
         }
     }
     u64 final_quiet_ns[2]{};
-    for (size_t side = 0u; side < 2u; side++) {
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
         std::string detail;
-        if (!observe_client_open_and_quiet_nonconsuming(clients.fds[side], 5, detail)) {
-            error = std::string(kDiagnostic) + " " + (side == 0u ? "nginx" : "RUT") +
+        if (!observe_client_open_and_quiet_nonconsuming(clients.fds[side.index()], 5, detail)) {
+            error = std::string(kDiagnostic) + " " + (side.to_u64() == 0u ? "nginx" : "RUT") +
                     " final keep-alive probe failed: " + detail;
             return false;
         }
-        final_quiet_ns[side] = steady_now_ns();
-        if (final_quiet_ns[side] <
-            rut::test::checked_test_sum<u64>(second_write_ns[side], 1'250'000'000ull)) {
+        final_quiet_ns[side.index()] = steady_now_ns();
+        if (final_quiet_ns[side.index()] <
+            rut::test::checked_test_sum<u64>(second_write_ns[side.index()], 1'250'000'000ull)) {
             error = std::string(kDiagnostic) + " final keep-alive probe preceded its W2 horizon";
             return false;
         }
@@ -77130,13 +77640,13 @@ static bool run_converter_default_buffering_206_range_delayed_completion_differe
     origins[0].stop();
     origins[1].stop();
     std::vector<char> canonical_upstream[2];
-    for (size_t side = 0u; side < 2u; side++) {
-        const u16 backend_port = ports[paired_port_index(side, 1u)];
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const u16 backend_port = ports[paired_port_index(side.to_u64(), 1u)];
         const std::string expected_text = "GET /buffered-timeout?q=1 HTTP/1.1\r\nHost: 127.0.0.1:" +
                                           std::to_string(backend_port) +
                                           "\r\nRange: bytes=0-4\r\n\r\n";
         const std::vector<char> expected(expected_text.begin(), expected_text.end());
-        const auto& origin = origins[side];
+        const auto& origin = origins[side.index()];
         if (expected.size() != 78u || origin.thread_alive.load(std::memory_order_acquire) ||
             origin.listen_fd >= 0 || origin.listener_failed.load(std::memory_order_acquire) ||
             origin.accepted.load(std::memory_order_acquire) != 1u ||
@@ -77169,29 +77679,32 @@ static bool run_converter_default_buffering_206_range_delayed_completion_differe
             error = std::string(kDiagnostic) + " upstream lost Range/authority policy";
             return false;
         }
-        canonical_upstream[side] = origin.history[0];
+        canonical_upstream[side.index()] = origin.history[0];
         const std::string authority = "Host: 127.0.0.1:" + std::to_string(backend_port) + "\r\n";
         static constexpr char kCanonicalAuthority[] = "Host: 127.0.0.1:<backend>\r\n";
-        const auto at = std::search(canonical_upstream[side].begin(),
-                                    canonical_upstream[side].end(),
+        const auto at = std::search(canonical_upstream[side.index()].begin(),
+                                    canonical_upstream[side.index()].end(),
                                     authority.begin(),
                                     authority.end());
-        if (at == canonical_upstream[side].end() ||
+        if (at == canonical_upstream[side.index()].end() ||
             std::search(at + authority.size(),
-                        canonical_upstream[side].end(),
+                        canonical_upstream[side.index()].end(),
                         authority.begin(),
-                        authority.end()) != canonical_upstream[side].end()) {
+                        authority.end()) != canonical_upstream[side.index()].end()) {
             error =
                 std::string(kDiagnostic) + " upstream authority was not uniquely canonicalizable";
             return false;
         }
-        const size_t offset = static_cast<size_t>(at - canonical_upstream[side].begin());
-        canonical_upstream[side].erase(
-            canonical_upstream[side].begin() + static_cast<std::ptrdiff_t>(offset),
-            canonical_upstream[side].begin() +
+        const size_t offset = ::rut::test::checked_test_integer<size_t>(
+            at - canonical_upstream[side.index()].begin());
+        canonical_upstream[side.index()].erase(
+            canonical_upstream[side.index()].begin() +
+                ::rut::test::checked_test_integer<std::ptrdiff_t>(offset),
+            canonical_upstream[side.index()].begin() +
                 rut::test::checked_test_sum<ptrdiff_t>(offset, authority.size()));
-        canonical_upstream[side].insert(
-            canonical_upstream[side].begin() + static_cast<std::ptrdiff_t>(offset),
+        canonical_upstream[side.index()].insert(
+            canonical_upstream[side.index()].begin() +
+                ::rut::test::checked_test_integer<std::ptrdiff_t>(offset),
             kCanonicalAuthority,
             kCanonicalAuthority + sizeof(kCanonicalAuthority) - 1u);
     }
@@ -77258,8 +77771,9 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
 
     HeldLoopbackPorts reservations;
     u16 ports[4]{};
-    for (size_t index = 0u; index < std::size(ports); index++) {
-        if (!reservations.reserve_four_digit(index, ports[index])) {
+    for (::safecpp::range_int<0, __int128_t{std::size(ports)} + 1> index; index < std::size(ports);
+         ++index) {
+        if (!reservations.reserve_four_digit(index.to_u64(), ports[index.index()])) {
             error = std::string(kDiagnostic) +
                     " differential could not hold four distinct four-digit ports";
             return false;
@@ -77350,11 +77864,11 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
                origin.gated_fragment_probe_result.load(std::memory_order_acquire) ==
                    GatedFragmentPeerProbeResult::None;
     };
-    for (size_t side = 0u; side < 2u; side++) {
-        const size_t backend = paired_port_index(side, 1u);
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const size_t backend = paired_port_index(side.to_u64(), 1u);
         if (!handoff_held_loopback_port(
                 &reservations.fds[backend], ports[backend], kDiagnostic, error) ||
-            !origins[side].setup(ports[backend])) {
+            !origins[side.index()].setup(ports[backend])) {
             if (error.empty()) error = std::string(kDiagnostic) + " origin setup failed";
             return false;
         }
@@ -77450,13 +77964,14 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
         }
     } clients;
     u64 request_sent_ns[2]{};
-    for (size_t side = 0u; side < 2u; side++) {
-        clients.fds[side] = connect_once(ports[paired_port_index(side)]);
-        request_sent_ns[side] = steady_now_ns();
-        if (clients.fds[side] < 0 || !send_all(clients.fds[side],
-                                               kDefaultBuffering206RangeRequest,
-                                               sizeof(kDefaultBuffering206RangeRequest) - 1u)) {
-            error = std::string(kDiagnostic) + " " + (side == 0u ? "nginx" : "RUT") +
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        clients.fds[side.index()] = connect_once(ports[paired_port_index(side.to_u64())]);
+        request_sent_ns[side.index()] = steady_now_ns();
+        if (clients.fds[side.index()] < 0 ||
+            !send_all(clients.fds[side.index()],
+                      kDefaultBuffering206RangeRequest,
+                      sizeof(kDefaultBuffering206RangeRequest) - 1u)) {
+            error = std::string(kDiagnostic) + " " + (side.to_u64() == 0u ? "nginx" : "RUT") +
                     " could not send the exact 78-byte request";
             return false;
         }
@@ -77465,8 +77980,8 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
     const auto request_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     for (;;) {
         bool requests_ready = true;
-        for (size_t side = 0u; side < 2u; side++) {
-            auto& origin = origins[side];
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            auto& origin = origins[side.index()];
             std::string access;
             std::string detail;
             const u32 accepted = origin.accepted.load(std::memory_order_acquire);
@@ -77481,11 +77996,11 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
                 origin.response_send_failed.load(std::memory_order_acquire) ||
                 origin.response_peer_closed.load(std::memory_order_acquire) ||
                 !read_request_length_access_file(
-                    side == 0u ? temps[0].nginx_access_log : temps[1].rut_access_log,
+                    side.to_u64() == 0u ? temps[0].nginx_access_log : temps[1].rut_access_log,
                     access,
                     error) ||
                 !access.empty() ||
-                !observe_client_open_and_quiet_nonconsuming(clients.fds[side], 5, detail)) {
+                !observe_client_open_and_quiet_nonconsuming(clients.fds[side.index()], 5, detail)) {
                 if (error.empty())
                     error = std::string(kDiagnostic) + " pre-W1 custody failed: " + detail;
                 return false;
@@ -77526,10 +78041,11 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
         usleep(1000);
     }
     u64 first_write_ns[2]{};
-    for (size_t side = 0u; side < 2u; side++) {
-        const auto& origin = origins[side];
-        first_write_ns[side] = origin.response_fragment_sent_ns[0].load(std::memory_order_relaxed);
-        if (first_write_ns[side] < request_sent_ns[side] ||
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const auto& origin = origins[side.index()];
+        first_write_ns[side.index()] =
+            origin.response_fragment_sent_ns[0].load(std::memory_order_relaxed);
+        if (first_write_ns[side.index()] < request_sent_ns[side.index()] ||
             origin.response_fragments_sent.load(std::memory_order_acquire) != 1u ||
             origin.response_fragment_permit.load(std::memory_order_acquire) != 1u ||
             !probe_is_neutral(origin) ||
@@ -77545,29 +78061,31 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
     u64 origin_probe_ns[2][4]{};
     u64 downstream_probe_ns[2][4]{};
     u64 write_ns[2][4]{};
-    for (size_t side = 0u; side < 2u; side++) write_ns[side][1] = first_write_ns[side];
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side)
+        write_ns[side.index()][1] = first_write_ns[side.index()];
 
     const auto release_followup = [&](u32 ordinal) {
         const auto prior = rut::test::checked_test_difference(ordinal, 1u);
         bool quiet_complete[2] = {false, false};
         while (!quiet_complete[0] || !quiet_complete[1]) {
-            for (size_t side = 0u; side < 2u; side++) {
-                if (quiet_complete[side]) continue;
-                const u64 prior_write_ns = write_ns[side][prior];
+            for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+                if (quiet_complete[side.index()]) continue;
+                const u64 prior_write_ns = write_ns[side.index()][prior];
                 const u64 target_ns =
                     rut::test::checked_test_sum<u64>(prior_write_ns, 600'000'000ull);
                 const u64 deadline_ns =
                     rut::test::checked_test_sum<u64>(prior_write_ns, 750'000'000ull);
                 std::string detail;
-                if (!observe_client_open_and_quiet_nonconsuming(clients.fds[side], 5, detail)) {
-                    error = std::string(kDiagnostic) + " " + (side == 0u ? "nginx" : "RUT") +
-                            " pre-W" + std::to_string(ordinal) +
-                            " downstream quiet gate failed: " + detail;
+                if (!observe_client_open_and_quiet_nonconsuming(
+                        clients.fds[side.index()], 5, detail)) {
+                    error = std::string(kDiagnostic) + " " +
+                            (side.to_u64() == 0u ? "nginx" : "RUT") + " pre-W" +
+                            std::to_string(ordinal) + " downstream quiet gate failed: " + detail;
                     return false;
                 }
-                quiet_ns[side][ordinal] = steady_now_ns();
+                quiet_ns[side.index()][ordinal] = steady_now_ns();
                 std::string access;
-                const auto& origin = origins[side];
+                const auto& origin = origins[side.index()];
                 const u32 expected_ack = ordinal == 2u ? 0u : prior;
                 if (!frontends_live() || !origins_live() ||
                     origin.accepted.load(std::memory_order_acquire) != 1u ||
@@ -77584,7 +78102,7 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
                     origin.response_send_failed.load(std::memory_order_acquire) ||
                     origin.response_peer_closed.load(std::memory_order_acquire) ||
                     !read_request_length_access_file(
-                        side == 0u ? temps[0].nginx_access_log : temps[1].rut_access_log,
+                        side.to_u64() == 0u ? temps[0].nginx_access_log : temps[1].rut_access_log,
                         access,
                         error) ||
                     !access.empty()) {
@@ -77593,24 +78111,24 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
                                 " custody failed";
                     return false;
                 }
-                if (quiet_ns[side][ordinal] >= deadline_ns) {
+                if (quiet_ns[side.index()][ordinal] >= deadline_ns) {
                     error = std::string(kDiagnostic) + " pre-W" + std::to_string(ordinal) +
                             " quiet witness missed its timing window";
                     return false;
                 }
-                const bool crossed_prior_target = quiet_ns[side][ordinal] >= target_ns;
+                const bool crossed_prior_target = quiet_ns[side.index()][ordinal] >= target_ns;
                 const bool crossed_w1_horizon =
-                    ordinal != 3u ||
-                    quiet_ns[side][ordinal] >
-                        rut::test::checked_test_sum<u64>(first_write_ns[side], 1'100'000'000ull);
-                quiet_complete[side] = crossed_prior_target && crossed_w1_horizon;
+                    ordinal != 3u || quiet_ns[side.index()][ordinal] >
+                                         rut::test::checked_test_sum<u64>(
+                                             first_write_ns[side.index()], 1'100'000'000ull);
+                quiet_complete[side.index()] = crossed_prior_target && crossed_w1_horizon;
             }
         }
 
-        for (size_t side = 0u; side < 2u; side++) {
-            auto& origin = origins[side];
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            auto& origin = origins[side.index()];
             const u64 deadline_ns = rut::test::checked_test_sum<unsigned long long>(
-                write_ns[side][prior], 750'000'000ull);
+                write_ns[side.index()][prior], 750'000'000ull);
             origin.gated_fragment_probe_request.store(ordinal, std::memory_order_release);
             for (;;) {
                 const u32 ack = origin.gated_fragment_probe_ack.load(std::memory_order_acquire);
@@ -77620,46 +78138,48 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
                     origin.response_fragments_sent.load(std::memory_order_acquire) != prior ||
                     origin.response_send_failed.load(std::memory_order_acquire) ||
                     steady_now_ns() >= deadline_ns) {
-                    error = std::string(kDiagnostic) + " " + (side == 0u ? "nginx" : "RUT") +
-                            " pre-W" + std::to_string(ordinal) +
-                            " worker probe missed its timing window";
+                    error = std::string(kDiagnostic) + " " +
+                            (side.to_u64() == 0u ? "nginx" : "RUT") + " pre-W" +
+                            std::to_string(ordinal) + " worker probe missed its timing window";
                     return false;
                 }
                 usleep(1000);
             }
             const u32 acquired_ack =
                 origin.gated_fragment_probe_ack.load(std::memory_order_acquire);
-            origin_probe_ns[side][ordinal] =
+            origin_probe_ns[side.index()][ordinal] =
                 origin.gated_fragment_probe_ns.load(std::memory_order_relaxed);
             const GatedFragmentPeerProbeResult result =
                 origin.gated_fragment_probe_result.load(std::memory_order_relaxed);
             if (acquired_ack != ordinal || result != GatedFragmentPeerProbeResult::Open ||
-                origin_probe_ns[side][ordinal] < quiet_ns[side][ordinal] ||
-                origin_probe_ns[side][ordinal] >= deadline_ns ||
-                (ordinal == 3u &&
-                 origin_probe_ns[side][ordinal] <=
-                     rut::test::checked_test_sum<u64>(first_write_ns[side], 1'100'000'000ull)) ||
+                origin_probe_ns[side.index()][ordinal] < quiet_ns[side.index()][ordinal] ||
+                origin_probe_ns[side.index()][ordinal] >= deadline_ns ||
+                (ordinal == 3u && origin_probe_ns[side.index()][ordinal] <=
+                                      rut::test::checked_test_sum<u64>(first_write_ns[side.index()],
+                                                                       1'100'000'000ull)) ||
                 origin.gated_fragment_probe_request.load(std::memory_order_acquire) != ordinal ||
                 origin.gated_fragment_probe_ack.load(std::memory_order_acquire) != ordinal ||
                 origin.response_fragment_permit.load(std::memory_order_acquire) != prior ||
                 origin.response_fragments_sent.load(std::memory_order_acquire) != prior ||
                 origin.response_send_failed.load(std::memory_order_acquire)) {
-                error = std::string(kDiagnostic) + " " + (side == 0u ? "nginx" : "RUT") + " pre-W" +
-                        std::to_string(ordinal) + " worker-owned peer-open evidence failed";
+                error = std::string(kDiagnostic) + " " + (side.to_u64() == 0u ? "nginx" : "RUT") +
+                        " pre-W" + std::to_string(ordinal) +
+                        " worker-owned peer-open evidence failed";
                 return false;
             }
 
             std::string detail;
-            if (!observe_client_open_and_quiet_nonconsuming(clients.fds[side], 5, detail)) {
-                error = std::string(kDiagnostic) + " " + (side == 0u ? "nginx" : "RUT") +
+            if (!observe_client_open_and_quiet_nonconsuming(clients.fds[side.index()], 5, detail)) {
+                error = std::string(kDiagnostic) + " " + (side.to_u64() == 0u ? "nginx" : "RUT") +
                         " post-ack/pre-W" + std::to_string(ordinal) +
                         " downstream gate failed: " + detail;
                 return false;
             }
-            downstream_probe_ns[side][ordinal] = steady_now_ns();
+            downstream_probe_ns[side.index()][ordinal] = steady_now_ns();
             std::string access;
-            if (downstream_probe_ns[side][ordinal] < origin_probe_ns[side][ordinal] ||
-                downstream_probe_ns[side][ordinal] >= deadline_ns || !frontends_live() ||
+            if (downstream_probe_ns[side.index()][ordinal] <
+                    origin_probe_ns[side.index()][ordinal] ||
+                downstream_probe_ns[side.index()][ordinal] >= deadline_ns || !frontends_live() ||
                 !origins_live() || origin.accepted.load(std::memory_order_acquire) != 1u ||
                 origin.requests.load(std::memory_order_acquire) != 1u ||
                 origin.response_fragment_permit.load(std::memory_order_acquire) != prior ||
@@ -77667,7 +78187,7 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
                 origin.gated_fragment_probe_request.load(std::memory_order_acquire) != ordinal ||
                 origin.gated_fragment_probe_ack.load(std::memory_order_acquire) != ordinal ||
                 origin.gated_fragment_probe_ns.load(std::memory_order_relaxed) !=
-                    origin_probe_ns[side][ordinal] ||
+                    origin_probe_ns[side.index()][ordinal] ||
                 origin.gated_fragment_probe_result.load(std::memory_order_relaxed) != result ||
                 origin.response_send_all_calls.load(std::memory_order_acquire) != 0u ||
                 origin.response_send_succeeded.load(std::memory_order_acquire) ||
@@ -77675,14 +78195,14 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
                 origin.response_send_failed.load(std::memory_order_acquire) ||
                 origin.response_peer_closed.load(std::memory_order_acquire) ||
                 !read_request_length_access_file(
-                    side == 0u ? temps[0].nginx_access_log : temps[1].rut_access_log,
+                    side.to_u64() == 0u ? temps[0].nginx_access_log : temps[1].rut_access_log,
                     access,
                     error) ||
                 !access.empty()) {
                 if (error.empty())
-                    error = std::string(kDiagnostic) + " " + (side == 0u ? "nginx" : "RUT") +
-                            " post-ack/pre-W" + std::to_string(ordinal) +
-                            " zero-byte/open custody failed";
+                    error = std::string(kDiagnostic) + " " +
+                            (side.to_u64() == 0u ? "nginx" : "RUT") + " post-ack/pre-W" +
+                            std::to_string(ordinal) + " zero-byte/open custody failed";
                 return false;
             }
             // This final downstream observation follows the immutable Open ack. Release
@@ -77692,19 +78212,19 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
 
         bool published[2] = {false, false};
         while (!published[0] || !published[1]) {
-            for (size_t side = 0u; side < 2u; side++) {
-                const auto& origin = origins[side];
+            for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+                const auto& origin = origins[side.index()];
                 const u32 count = origin.response_fragments_sent.load(std::memory_order_acquire);
                 if (count > ordinal ||
                     origin.response_send_failed.load(std::memory_order_acquire) ||
-                    (!published[side] &&
+                    (!published[side.index()] &&
                      steady_now_ns() >= rut::test::checked_test_sum<unsigned long long>(
-                                            write_ns[side][prior], 750'000'000ull))) {
+                                            write_ns[side.index()][prior], 750'000'000ull))) {
                     error = std::string(kDiagnostic) + " W" + std::to_string(ordinal) +
                             " publication state/timing was invalid";
                     return false;
                 }
-                published[side] = count == ordinal;
+                published[side.index()] = count == ordinal;
             }
             if (!frontends_live() || !origins_live()) {
                 error = std::string(kDiagnostic) + " lost liveness awaiting W" +
@@ -77714,34 +78234,39 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
             if (!published[0] || !published[1]) usleep(1000);
         }
 
-        for (size_t side = 0u; side < 2u; side++) {
-            const auto& origin = origins[side];
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            const auto& origin = origins[side.index()];
             const u32 count = origin.response_fragments_sent.load(std::memory_order_acquire);
-            write_ns[side][ordinal] =
+            write_ns[side.index()][ordinal] =
                 origin.response_fragment_sent_ns[rut::test::checked_test_difference(ordinal, 1u)]
                     .load(std::memory_order_relaxed);
-            if (count != ordinal || write_ns[side][ordinal] <= write_ns[side][prior] ||
-                rut::test::checked_test_difference<size_t>(
-                    write_ns[side][ordinal], write_ns[side][prior]) < 550'000'000ull ||
-                rut::test::checked_test_difference<size_t>(
-                    write_ns[side][ordinal], write_ns[side][prior]) >= 750'000'000ull ||
-                quiet_ns[side][ordinal] < rut::test::checked_test_sum<unsigned long long>(
-                                              write_ns[side][prior], 600'000'000ull) ||
-                origin_probe_ns[side][ordinal] < quiet_ns[side][ordinal] ||
-                downstream_probe_ns[side][ordinal] < origin_probe_ns[side][ordinal] ||
-                downstream_probe_ns[side][ordinal] > write_ns[side][ordinal] ||
+            if (count != ordinal ||
+                write_ns[side.index()][ordinal] <= write_ns[side.index()][prior] ||
+                rut::test::checked_test_difference<size_t>(write_ns[side.index()][ordinal],
+                                                           write_ns[side.index()][prior]) <
+                    550'000'000ull ||
+                rut::test::checked_test_difference<size_t>(write_ns[side.index()][ordinal],
+                                                           write_ns[side.index()][prior]) >=
+                    750'000'000ull ||
+                quiet_ns[side.index()][ordinal] <
+                    rut::test::checked_test_sum<unsigned long long>(write_ns[side.index()][prior],
+                                                                    600'000'000ull) ||
+                origin_probe_ns[side.index()][ordinal] < quiet_ns[side.index()][ordinal] ||
+                downstream_probe_ns[side.index()][ordinal] <
+                    origin_probe_ns[side.index()][ordinal] ||
+                downstream_probe_ns[side.index()][ordinal] > write_ns[side.index()][ordinal] ||
                 origin.gated_fragment_probe_request.load(std::memory_order_acquire) != ordinal ||
                 origin.gated_fragment_probe_ack.load(std::memory_order_acquire) != ordinal ||
                 origin.gated_fragment_probe_ns.load(std::memory_order_relaxed) !=
-                    origin_probe_ns[side][ordinal] ||
+                    origin_probe_ns[side.index()][ordinal] ||
                 origin.gated_fragment_probe_result.load(std::memory_order_relaxed) !=
                     GatedFragmentPeerProbeResult::Open ||
                 origin.response_fragment_permit.load(std::memory_order_acquire) != ordinal ||
                 origin.response_send_all_calls.load(std::memory_order_acquire) != 0u ||
                 (ordinal == 2u && (origin.response_send_succeeded.load(std::memory_order_acquire) ||
                                    origin.response_sent_open.load(std::memory_order_acquire)))) {
-                error = std::string(kDiagnostic) + " " + (side == 0u ? "nginx" : "RUT") + " W" +
-                        std::to_string(prior) + "-to-W" + std::to_string(ordinal) +
+                error = std::string(kDiagnostic) + " " + (side.to_u64() == 0u ? "nginx" : "RUT") +
+                        " W" + std::to_string(prior) + "-to-W" + std::to_string(ordinal) +
                         " timing/publication evidence mismatch";
                 return false;
             }
@@ -77752,15 +78277,15 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
     if (!release_followup(2u) || !release_followup(3u)) return false;
     u64 second_write_ns[2]{};
     u64 third_write_ns[2]{};
-    for (size_t side = 0u; side < 2u; side++) {
-        second_write_ns[side] = write_ns[side][2];
-        third_write_ns[side] = write_ns[side][3];
-        if (!(rut::test::checked_test_sum<u64>(first_write_ns[side], 1'100'000'000ull) <
-                  quiet_ns[side][3] &&
-              quiet_ns[side][3] <= origin_probe_ns[side][3] &&
-              origin_probe_ns[side][3] <= downstream_probe_ns[side][3] &&
-              downstream_probe_ns[side][3] <= third_write_ns[side])) {
-            error = std::string(kDiagnostic) + " " + (side == 0u ? "nginx" : "RUT") +
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        second_write_ns[side.index()] = write_ns[side.index()][2];
+        third_write_ns[side.index()] = write_ns[side.index()][3];
+        if (!(rut::test::checked_test_sum<u64>(first_write_ns[side.index()], 1'100'000'000ull) <
+                  quiet_ns[side.index()][3] &&
+              quiet_ns[side.index()][3] <= origin_probe_ns[side.index()][3] &&
+              origin_probe_ns[side.index()][3] <= downstream_probe_ns[side.index()][3] &&
+              downstream_probe_ns[side.index()][3] <= third_write_ns[side.index()])) {
+            error = std::string(kDiagnostic) + " " + (side.to_u64() == 0u ? "nginx" : "RUT") +
                     " W3 did not cross its W1 original horizon";
             return false;
         }
@@ -77773,16 +78298,16 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
     u64 full_downstream_ns[2]{};
     bool response_complete[2] = {false, false};
     while (!response_complete[0] || !response_complete[1]) {
-        for (size_t side = 0u; side < 2u; side++) {
-            if (response_complete[side]) continue;
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            if (response_complete[side.index()]) continue;
             if (!frontends_live() || !origins_live() ||
-                steady_now_ns() >=
-                    rut::test::checked_test_sum<u64>(third_write_ns[side], 750'000'000ull)) {
-                error = std::string(kDiagnostic) + " " + (side == 0u ? "nginx" : "RUT") +
+                steady_now_ns() >= rut::test::checked_test_sum<u64>(third_write_ns[side.index()],
+                                                                    750'000'000ull)) {
+                error = std::string(kDiagnostic) + " " + (side.to_u64() == 0u ? "nginx" : "RUT") +
                         " response missed its W3+750ms prompt budget";
                 return false;
             }
-            pollfd poll_state{clients.fds[side], POLLIN | POLLHUP | POLLERR, 0};
+            pollfd poll_state{clients.fds[side.index()], POLLIN | POLLHUP | POLLERR, 0};
             const int ready = poll(&poll_state, 1, 5);
             if (ready < 0) {
                 if (errno == EINTR) continue;
@@ -77791,20 +78316,21 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
             }
             if (ready == 0) continue;
             char bytes[512];
-            const ssize_t count = recv(clients.fds[side], bytes, sizeof(bytes), 0);
+            const ssize_t count = recv(clients.fds[side.index()], bytes, sizeof(bytes), 0);
             const u64 observed_ns = steady_now_ns();
             if (count > 0) {
-                if (first_downstream_ns[side] == 0u) first_downstream_ns[side] = observed_ns;
-                responses[side].insert(responses[side].end(), bytes, bytes + count);
-                if (responses[side].size() >
+                if (first_downstream_ns[side.index()] == 0u)
+                    first_downstream_ns[side.index()] = observed_ns;
+                responses[side.index()].insert(responses[side.index()].end(), bytes, bytes + count);
+                if (responses[side.index()].size() >
                     sizeof(kDefaultBuffering206RangeResponseNormalized) - 1u) {
                     error = std::string(kDiagnostic) + " downstream included tail bytes";
                     return false;
                 }
-                if (responses[side].size() ==
+                if (responses[side.index()].size() ==
                     sizeof(kDefaultBuffering206RangeResponseNormalized) - 1u) {
-                    full_downstream_ns[side] = observed_ns;
-                    response_complete[side] = true;
+                    full_downstream_ns[side.index()] = observed_ns;
+                    response_complete[side.index()] = true;
                 }
                 continue;
             }
@@ -77821,16 +78347,16 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
 
     for (;;) {
         bool peers_closed = true;
-        for (size_t side = 0u; side < 2u; side++) {
-            const auto& origin = origins[side];
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            const auto& origin = origins[side.index()];
             if (origin.response_peer_unexpected_data.load(std::memory_order_acquire) ||
                 origin.response_peer_observation_failed.load(std::memory_order_acquire)) {
                 error = std::string(kDiagnostic) + " origin peer-close observation failed";
                 return false;
             }
             if (!origin.response_peer_closed.load(std::memory_order_acquire) &&
-                steady_now_ns() >=
-                    rut::test::checked_test_sum<u64>(third_write_ns[side], 750'000'000ull)) {
+                steady_now_ns() >= rut::test::checked_test_sum<u64>(third_write_ns[side.index()],
+                                                                    750'000'000ull)) {
                 error =
                     std::string(kDiagnostic) + " origin was not actively retired before W3+750ms";
                 return false;
@@ -77848,19 +78374,21 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
     u64 peer_close_ns[2]{};
     u64 first_elapsed[2]{};
     u64 full_elapsed[2]{};
-    for (size_t side = 0u; side < 2u; side++) {
-        peer_close_ns[side] = origins[side].response_peer_closed_ns.load(std::memory_order_acquire);
-        first_elapsed[side] = rut::test::checked_test_difference<size_t>(first_downstream_ns[side],
-                                                                         third_write_ns[side]);
-        full_elapsed[side] = rut::test::checked_test_difference<size_t>(full_downstream_ns[side],
-                                                                        third_write_ns[side]);
-        if (first_downstream_ns[side] < third_write_ns[side] ||
-            full_downstream_ns[side] < first_downstream_ns[side] ||
-            first_elapsed[side] >= 750'000'000ull || full_elapsed[side] >= 750'000'000ull ||
-            peer_close_ns[side] < third_write_ns[side] ||
-            rut::test::checked_test_difference<size_t>(peer_close_ns[side], third_write_ns[side]) >=
-                750'000'000ull) {
-            error = std::string(kDiagnostic) + " " + (side == 0u ? "nginx" : "RUT") +
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        peer_close_ns[side.index()] =
+            origins[side.index()].response_peer_closed_ns.load(std::memory_order_acquire);
+        first_elapsed[side.index()] = rut::test::checked_test_difference<size_t>(
+            first_downstream_ns[side.index()], third_write_ns[side.index()]);
+        full_elapsed[side.index()] = rut::test::checked_test_difference<size_t>(
+            full_downstream_ns[side.index()], third_write_ns[side.index()]);
+        if (first_downstream_ns[side.index()] < third_write_ns[side.index()] ||
+            full_downstream_ns[side.index()] < first_downstream_ns[side.index()] ||
+            first_elapsed[side.index()] >= 750'000'000ull ||
+            full_elapsed[side.index()] >= 750'000'000ull ||
+            peer_close_ns[side.index()] < third_write_ns[side.index()] ||
+            rut::test::checked_test_difference<size_t>(
+                peer_close_ns[side.index()], third_write_ns[side.index()]) >= 750'000'000ull) {
+            error = std::string(kDiagnostic) + " " + (side.to_u64() == 0u ? "nginx" : "RUT") +
                     " prompt response/origin-close timing left the W3-relative budget";
             return false;
         }
@@ -77933,10 +78461,10 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
     const auto no_retry_deadline =
         std::chrono::steady_clock::now() + std::chrono::milliseconds(175);
     while (std::chrono::steady_clock::now() < no_retry_deadline) {
-        for (size_t side = 0u; side < 2u; side++) {
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
             std::string detail;
-            if (!observe_client_open_and_quiet_nonconsuming(clients.fds[side], 5, detail)) {
-                error = std::string(kDiagnostic) + " " + (side == 0u ? "nginx" : "RUT") +
+            if (!observe_client_open_and_quiet_nonconsuming(clients.fds[side.index()], 5, detail)) {
+                error = std::string(kDiagnostic) + " " + (side.to_u64() == 0u ? "nginx" : "RUT") +
                         " downstream changed during no-retry gate: " + detail;
                 return false;
             }
@@ -77946,8 +78474,8 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
                 std::string(kDiagnostic) + " lost listener/process liveness during no-retry gate";
             return false;
         }
-        for (size_t side = 0u; side < 2u; side++) {
-            const auto& origin = origins[side];
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            const auto& origin = origins[side.index()];
             if (origin.accepted.load(std::memory_order_acquire) != 1u ||
                 origin.requests.load(std::memory_order_acquire) != 1u ||
                 origin.response_send_all_calls.load(std::memory_order_acquire) != 0u ||
@@ -77956,7 +78484,7 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
                 origin.gated_fragment_probe_request.load(std::memory_order_acquire) != 3u ||
                 origin.gated_fragment_probe_ack.load(std::memory_order_acquire) != 3u ||
                 origin.gated_fragment_probe_ns.load(std::memory_order_relaxed) !=
-                    origin_probe_ns[side][3] ||
+                    origin_probe_ns[side.index()][3] ||
                 origin.gated_fragment_probe_result.load(std::memory_order_relaxed) !=
                     GatedFragmentPeerProbeResult::Open ||
                 origin.response_peer_close_count.load(std::memory_order_acquire) != 1u ||
@@ -77974,18 +78502,18 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
     bool horizon_complete[2] = {false, false};
     u64 horizon_probe_ns[2]{};
     while (!horizon_complete[0] || !horizon_complete[1]) {
-        for (size_t side = 0u; side < 2u; side++) {
-            if (horizon_complete[side]) continue;
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            if (horizon_complete[side.index()]) continue;
             std::string detail;
-            if (!observe_client_open_and_quiet_nonconsuming(clients.fds[side], 5, detail)) {
-                error = std::string(kDiagnostic) + " " + (side == 0u ? "nginx" : "RUT") +
+            if (!observe_client_open_and_quiet_nonconsuming(clients.fds[side.index()], 5, detail)) {
+                error = std::string(kDiagnostic) + " " + (side.to_u64() == 0u ? "nginx" : "RUT") +
                         " downstream changed before W3+1.25s: " + detail;
                 return false;
             }
-            horizon_probe_ns[side] = steady_now_ns();
-            horizon_complete[side] =
-                horizon_probe_ns[side] >=
-                rut::test::checked_test_sum<u64>(third_write_ns[side], 1'250'000'000ull);
+            horizon_probe_ns[side.index()] = steady_now_ns();
+            horizon_complete[side.index()] =
+                horizon_probe_ns[side.index()] >=
+                rut::test::checked_test_sum<u64>(third_write_ns[side.index()], 1'250'000'000ull);
         }
         std::string access_records[2];
         if (!frontends_live() || !origins_live() ||
@@ -77996,8 +78524,8 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
                 error = std::string(kDiagnostic) + " lost exact access/process custody at horizon";
             return false;
         }
-        for (size_t side = 0u; side < 2u; side++) {
-            const auto& origin = origins[side];
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            const auto& origin = origins[side.index()];
             if (origin.accepted.load(std::memory_order_acquire) != 1u ||
                 origin.requests.load(std::memory_order_acquire) != 1u ||
                 origin.response_send_all_calls.load(std::memory_order_acquire) != 0u ||
@@ -78006,7 +78534,7 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
                 origin.gated_fragment_probe_request.load(std::memory_order_acquire) != 3u ||
                 origin.gated_fragment_probe_ack.load(std::memory_order_acquire) != 3u ||
                 origin.gated_fragment_probe_ns.load(std::memory_order_relaxed) !=
-                    origin_probe_ns[side][3] ||
+                    origin_probe_ns[side.index()][3] ||
                 origin.gated_fragment_probe_result.load(std::memory_order_relaxed) !=
                     GatedFragmentPeerProbeResult::Open ||
                 origin.response_peer_close_count.load(std::memory_order_acquire) != 1u) {
@@ -78017,16 +78545,16 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
         }
     }
     u64 final_quiet_ns[2]{};
-    for (size_t side = 0u; side < 2u; side++) {
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
         std::string detail;
-        if (!observe_client_open_and_quiet_nonconsuming(clients.fds[side], 5, detail)) {
-            error = std::string(kDiagnostic) + " " + (side == 0u ? "nginx" : "RUT") +
+        if (!observe_client_open_and_quiet_nonconsuming(clients.fds[side.index()], 5, detail)) {
+            error = std::string(kDiagnostic) + " " + (side.to_u64() == 0u ? "nginx" : "RUT") +
                     " final keep-alive probe failed: " + detail;
             return false;
         }
-        final_quiet_ns[side] = steady_now_ns();
-        if (final_quiet_ns[side] <
-            rut::test::checked_test_sum<u64>(third_write_ns[side], 1'250'000'000ull)) {
+        final_quiet_ns[side.index()] = steady_now_ns();
+        if (final_quiet_ns[side.index()] <
+            rut::test::checked_test_sum<u64>(third_write_ns[side.index()], 1'250'000'000ull)) {
             error = std::string(kDiagnostic) + " final keep-alive probe preceded its W3 horizon";
             return false;
         }
@@ -78040,14 +78568,14 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
             error = std::string(kDiagnostic) + " final keep-alive/access boundary failed";
         return false;
     }
-    for (size_t side = 0u; side < 2u; side++) {
-        const auto& origin = origins[side];
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const auto& origin = origins[side.index()];
         if (origin.response_fragment_permit.load(std::memory_order_acquire) != 3u ||
             origin.response_fragments_sent.load(std::memory_order_acquire) != 3u ||
             origin.gated_fragment_probe_request.load(std::memory_order_acquire) != 3u ||
             origin.gated_fragment_probe_ack.load(std::memory_order_acquire) != 3u ||
             origin.gated_fragment_probe_ns.load(std::memory_order_relaxed) !=
-                origin_probe_ns[side][3] ||
+                origin_probe_ns[side.index()][3] ||
             origin.gated_fragment_probe_result.load(std::memory_order_relaxed) !=
                 GatedFragmentPeerProbeResult::Open ||
             !origin.response_send_succeeded.load(std::memory_order_acquire) ||
@@ -78062,13 +78590,13 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
     origins[0].stop();
     origins[1].stop();
     std::vector<char> canonical_upstream[2];
-    for (size_t side = 0u; side < 2u; side++) {
-        const u16 backend_port = ports[paired_port_index(side, 1u)];
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const u16 backend_port = ports[paired_port_index(side.to_u64(), 1u)];
         const std::string expected_text = "GET /buffered-timeout?q=1 HTTP/1.1\r\nHost: 127.0.0.1:" +
                                           std::to_string(backend_port) +
                                           "\r\nRange: bytes=0-4\r\n\r\n";
         const std::vector<char> expected(expected_text.begin(), expected_text.end());
-        const auto& origin = origins[side];
+        const auto& origin = origins[side.index()];
         if (expected.size() != 78u || origin.thread_alive.load(std::memory_order_acquire) ||
             origin.listen_fd >= 0 || origin.listener_failed.load(std::memory_order_acquire) ||
             origin.accepted.load(std::memory_order_acquire) != 1u ||
@@ -78082,7 +78610,7 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
             origin.gated_fragment_probe_request.load(std::memory_order_acquire) != 3u ||
             origin.gated_fragment_probe_ack.load(std::memory_order_acquire) != 3u ||
             origin.gated_fragment_probe_ns.load(std::memory_order_relaxed) !=
-                origin_probe_ns[side][3] ||
+                origin_probe_ns[side.index()][3] ||
             origin.gated_fragment_probe_result.load(std::memory_order_relaxed) !=
                 GatedFragmentPeerProbeResult::Open ||
             !origin.response_peer_closed.load(std::memory_order_acquire) ||
@@ -78106,29 +78634,32 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
             error = std::string(kDiagnostic) + " upstream lost Range/authority policy";
             return false;
         }
-        canonical_upstream[side] = origin.history[0];
+        canonical_upstream[side.index()] = origin.history[0];
         const std::string authority = "Host: 127.0.0.1:" + std::to_string(backend_port) + "\r\n";
         static constexpr char kCanonicalAuthority[] = "Host: 127.0.0.1:<backend>\r\n";
-        const auto at = std::search(canonical_upstream[side].begin(),
-                                    canonical_upstream[side].end(),
+        const auto at = std::search(canonical_upstream[side.index()].begin(),
+                                    canonical_upstream[side.index()].end(),
                                     authority.begin(),
                                     authority.end());
-        if (at == canonical_upstream[side].end() ||
+        if (at == canonical_upstream[side.index()].end() ||
             std::search(at + authority.size(),
-                        canonical_upstream[side].end(),
+                        canonical_upstream[side.index()].end(),
                         authority.begin(),
-                        authority.end()) != canonical_upstream[side].end()) {
+                        authority.end()) != canonical_upstream[side.index()].end()) {
             error =
                 std::string(kDiagnostic) + " upstream authority was not uniquely canonicalizable";
             return false;
         }
-        const size_t offset = static_cast<size_t>(at - canonical_upstream[side].begin());
-        canonical_upstream[side].erase(
-            canonical_upstream[side].begin() + static_cast<std::ptrdiff_t>(offset),
-            canonical_upstream[side].begin() +
+        const size_t offset = ::rut::test::checked_test_integer<size_t>(
+            at - canonical_upstream[side.index()].begin());
+        canonical_upstream[side.index()].erase(
+            canonical_upstream[side.index()].begin() +
+                ::rut::test::checked_test_integer<std::ptrdiff_t>(offset),
+            canonical_upstream[side.index()].begin() +
                 rut::test::checked_test_sum<ptrdiff_t>(offset, authority.size()));
-        canonical_upstream[side].insert(
-            canonical_upstream[side].begin() + static_cast<std::ptrdiff_t>(offset),
+        canonical_upstream[side.index()].insert(
+            canonical_upstream[side.index()].begin() +
+                ::rut::test::checked_test_integer<std::ptrdiff_t>(offset),
             kCanonicalAuthority,
             kCanonicalAuthority + sizeof(kCanonicalAuthority) - 1u);
     }
@@ -80757,8 +81288,9 @@ static bool run_pinned_nginx_default_buffering_three_publication_oracle_impl(
     std::string& error) {
     HeldLoopbackPorts reservations;
     u16 ports[2]{};
-    for (size_t index = 0u; index < std::size(ports); index++) {
-        if (!reservations.reserve_four_digit(index, ports[index])) {
+    for (::safecpp::range_int<0, __int128_t{std::size(ports)} + 1> index; index < std::size(ports);
+         ++index) {
+        if (!reservations.reserve_four_digit(index.to_u64(), ports[index.index()])) {
             error = "#271 three-publication oracle could not hold two distinct four-digit ports";
             return false;
         }
@@ -81461,8 +81993,9 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
     }
     HeldLoopbackPorts reservations;
     u16 ports[4]{};
-    for (size_t index = 0u; index < std::size(ports); index++) {
-        if (!reservations.reserve_four_digit(index, ports[index])) {
+    for (::safecpp::range_int<0, __int128_t{std::size(ports)} + 1> index; index < std::size(ports);
+         ++index) {
+        if (!reservations.reserve_four_digit(index.to_u64(), ports[index.index()])) {
             error = "#271 three-publication differential could not hold four distinct ports";
             return false;
         }
@@ -81522,13 +82055,13 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
                                                   : sizeof(kThirdCompleteBodyFragment) - 1u;
         origin.observe_extra_requests_until_stop = true;
     }
-    for (size_t side = 0u; side < 2u; side++) {
-        const size_t backend = paired_port_index(side, 1u);
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const size_t backend = paired_port_index(side.to_u64(), 1u);
         if (!handoff_held_loopback_port(&reservations.fds[backend],
                                         ports[backend],
                                         "#271 three-publication differential origin bind",
                                         error) ||
-            !origins[side].setup(ports[backend])) {
+            !origins[side.index()].setup(ports[backend])) {
             if (error.empty()) error = "#271 three-publication differential origin setup failed";
             return false;
         }
@@ -81621,16 +82154,17 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
         }
     } clients;
     u64 request_sent_ns[2]{};
-    for (size_t side = 0u; side < 2u; side++) {
-        clients.fds[side] = connect_once(ports[paired_port_index(side)]);
-        if (clients.fds[side] < 0 || !send_all(clients.fds[side],
-                                               kDefaultBufferingTimeoutRequest,
-                                               sizeof(kDefaultBufferingTimeoutRequest) - 1u)) {
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        clients.fds[side.index()] = connect_once(ports[paired_port_index(side.to_u64())]);
+        if (clients.fds[side.index()] < 0 ||
+            !send_all(clients.fds[side.index()],
+                      kDefaultBufferingTimeoutRequest,
+                      sizeof(kDefaultBufferingTimeoutRequest) - 1u)) {
             error = std::string("#271 three-publication differential ") +
-                    (side == 0u ? "nginx" : "RUT") + " exact request send failed";
+                    (side.to_u64() == 0u ? "nginx" : "RUT") + " exact request send failed";
             return false;
         }
-        request_sent_ns[side] = steady_now_ns();
+        request_sent_ns[side.index()] = steady_now_ns();
     }
 
     const auto request_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
@@ -81688,11 +82222,12 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
         usleep(1000);
     }
     u64 first_write_ns[2]{};
-    for (size_t side = 0u; side < 2u; side++) {
-        const auto& origin = origins[side];
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const auto& origin = origins[side.index()];
         const u32 count = origin.response_fragments_sent.load(std::memory_order_acquire);
-        first_write_ns[side] = origin.response_fragment_sent_ns[0].load(std::memory_order_relaxed);
-        if (count != 1u || first_write_ns[side] < request_sent_ns[side] ||
+        first_write_ns[side.index()] =
+            origin.response_fragment_sent_ns[0].load(std::memory_order_relaxed);
+        if (count != 1u || first_write_ns[side.index()] < request_sent_ns[side.index()] ||
             origin.response_send_succeeded.load(std::memory_order_acquire) ||
             origin.response_sent_open.load(std::memory_order_acquire) ||
             origin.response_peer_closed.load(std::memory_order_acquire)) {
@@ -81703,33 +82238,35 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
 
     bool second_released[2] = {false, false};
     while (!second_released[0] || !second_released[1]) {
-        for (size_t side = 0u; side < 2u; side++) {
-            if (!second_released[side] &&
-                steady_now_ns() >=
-                    rut::test::checked_test_sum<u64>(first_write_ns[side], 600'000'000ull)) {
-                origins[side].response_fragment_permit.store(2u, std::memory_order_release);
-                second_released[side] = true;
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            if (!second_released[side.index()] &&
+                steady_now_ns() >= rut::test::checked_test_sum<u64>(first_write_ns[side.index()],
+                                                                    600'000'000ull)) {
+                origins[side.index()].response_fragment_permit.store(2u, std::memory_order_release);
+                second_released[side.index()] = true;
             }
         }
         if (!frontends_live() || !origins_live()) {
             error = "#271 three-publication differential lost liveness before W2";
             return false;
         }
-        for (size_t side = 0u; side < 2u; side++) {
-            const u32 count = origins[side].response_fragments_sent.load(std::memory_order_acquire);
-            if (!second_released[side]) {
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            const unsigned count =
+                origins[side.index()].response_fragments_sent.load(std::memory_order_acquire);
+            if (!second_released[side.index()]) {
                 std::string access;
                 std::string detail;
                 if (count != 1u ||
                     !read_request_length_access_file(
-                        side == 0u ? temps[0].nginx_access_log : temps[1].rut_access_log,
+                        side.to_u64() == 0u ? temps[0].nginx_access_log : temps[1].rut_access_log,
                         access,
                         error) ||
                     !access.empty() ||
-                    !observe_client_open_and_quiet_nonconsuming(clients.fds[side], 5, detail)) {
+                    !observe_client_open_and_quiet_nonconsuming(
+                        clients.fds[side.index()], 5, detail)) {
                     if (error.empty())
                         error = std::string("#271 three-publication differential ") +
-                                (side == 0u ? "nginx" : "RUT") +
+                                (side.to_u64() == 0u ? "nginx" : "RUT") +
                                 " observed effects before W2: " + detail;
                     return false;
                 }
@@ -81737,7 +82274,7 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
                 error = "#271 three-publication differential advanced beyond W2";
                 return false;
             }
-            if (origins[side].response_peer_closed.load(std::memory_order_acquire)) {
+            if (origins[side.index()].response_peer_closed.load(std::memory_order_acquire)) {
                 error = "#271 three-publication differential origin closed before W2";
                 return false;
             }
@@ -81766,15 +82303,16 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
         usleep(1000);
     }
     u64 second_write_ns[2]{};
-    for (size_t side = 0u; side < 2u; side++) {
-        const auto& origin = origins[side];
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const auto& origin = origins[side.index()];
         const u32 count = origin.response_fragments_sent.load(std::memory_order_acquire);
-        second_write_ns[side] = origin.response_fragment_sent_ns[1].load(std::memory_order_relaxed);
-        if (count != 2u || second_write_ns[side] <= first_write_ns[side] ||
-            rut::test::checked_test_difference<size_t>(second_write_ns[side],
-                                                       first_write_ns[side]) < 550'000'000ull ||
-            rut::test::checked_test_difference<size_t>(second_write_ns[side],
-                                                       first_write_ns[side]) >= 750'000'000ull ||
+        second_write_ns[side.index()] =
+            origin.response_fragment_sent_ns[1].load(std::memory_order_relaxed);
+        if (count != 2u || second_write_ns[side.index()] <= first_write_ns[side.index()] ||
+            rut::test::checked_test_difference<size_t>(
+                second_write_ns[side.index()], first_write_ns[side.index()]) < 550'000'000ull ||
+            rut::test::checked_test_difference<size_t>(
+                second_write_ns[side.index()], first_write_ns[side.index()]) >= 750'000'000ull ||
             origin.response_send_all_calls.load(std::memory_order_acquire) != 0u ||
             origin.response_send_succeeded.load(std::memory_order_acquire) ||
             origin.response_sent_open.load(std::memory_order_acquire) ||
@@ -81791,35 +82329,40 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
             error = "#271 three-publication differential lost liveness before W3";
             return false;
         }
-        for (size_t side = 0u; side < 2u; side++) {
-            if (third_released[side]) continue;
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            if (third_released[side.index()]) continue;
             std::string access;
             std::string detail;
-            if (origins[side].response_fragments_sent.load(std::memory_order_acquire) != 2u ||
-                origins[side].response_peer_closed.load(std::memory_order_acquire) ||
+            if (origins[side.index()].response_fragments_sent.load(std::memory_order_acquire) !=
+                    2u ||
+                origins[side.index()].response_peer_closed.load(std::memory_order_acquire) ||
                 !read_request_length_access_file(
-                    side == 0u ? temps[0].nginx_access_log : temps[1].rut_access_log,
+                    side.to_u64() == 0u ? temps[0].nginx_access_log : temps[1].rut_access_log,
                     access,
                     error) ||
                 !access.empty() ||
-                !observe_client_open_and_quiet_nonconsuming(clients.fds[side], 5, detail)) {
+                !observe_client_open_and_quiet_nonconsuming(clients.fds[side.index()], 5, detail)) {
                 if (error.empty())
                     error = std::string("#271 three-publication differential ") +
-                            (side == 0u ? "nginx" : "RUT") +
+                            (side.to_u64() == 0u ? "nginx" : "RUT") +
                             " pre-W3 custody/quiet failed: " + detail;
                 return false;
             }
-            pre_third_quiet_ns[side] = steady_now_ns();
-            if (pre_third_quiet_ns[side] >=
-                    rut::test::checked_test_sum<u64>(second_write_ns[side], 600'000'000ull) &&
-                rut::test::checked_test_difference<size_t>(
-                    pre_third_quiet_ns[side], first_write_ns[side]) >= 1'100'000'000ull &&
-                rut::test::checked_test_difference<size_t>(
-                    pre_third_quiet_ns[side], second_write_ns[side]) >= 550'000'000ull) {
-                origins[side].response_fragment_permit.store(3u, std::memory_order_release);
-                third_released[side] = true;
-            } else if (pre_third_quiet_ns[side] >=
-                       rut::test::checked_test_sum<u64>(second_write_ns[side], 750'000'000ull)) {
+            pre_third_quiet_ns[side.index()] = steady_now_ns();
+            if (pre_third_quiet_ns[side.index()] >=
+                    rut::test::checked_test_sum<u64>(second_write_ns[side.index()],
+                                                     600'000'000ull) &&
+                rut::test::checked_test_difference<size_t>(pre_third_quiet_ns[side.index()],
+                                                           first_write_ns[side.index()]) >=
+                    1'100'000'000ull &&
+                rut::test::checked_test_difference<size_t>(pre_third_quiet_ns[side.index()],
+                                                           second_write_ns[side.index()]) >=
+                    550'000'000ull) {
+                origins[side.index()].response_fragment_permit.store(3u, std::memory_order_release);
+                third_released[side.index()] = true;
+            } else if (pre_third_quiet_ns[side.index()] >=
+                       rut::test::checked_test_sum<u64>(second_write_ns[side.index()],
+                                                        750'000'000ull)) {
                 error = "#271 three-publication differential missed the W3 release window";
                 return false;
             }
@@ -81848,19 +82391,21 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
         usleep(1000);
     }
     u64 third_write_ns[2]{};
-    for (size_t side = 0u; side < 2u; side++) {
-        const auto& origin = origins[side];
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const auto& origin = origins[side.index()];
         const u32 count = origin.response_fragments_sent.load(std::memory_order_acquire);
-        third_write_ns[side] = origin.response_fragment_sent_ns[2].load(std::memory_order_relaxed);
-        if (count != 3u || third_write_ns[side] <= second_write_ns[side] ||
-            rut::test::checked_test_difference<size_t>(third_write_ns[side],
-                                                       second_write_ns[side]) < 550'000'000ull ||
-            rut::test::checked_test_difference<size_t>(third_write_ns[side],
-                                                       second_write_ns[side]) >= 750'000'000ull ||
-            rut::test::checked_test_difference<size_t>(pre_third_quiet_ns[side],
-                                                       first_write_ns[side]) < 1'100'000'000ull ||
-            rut::test::checked_test_difference<size_t>(pre_third_quiet_ns[side],
-                                                       second_write_ns[side]) < 550'000'000ull ||
+        third_write_ns[side.index()] =
+            origin.response_fragment_sent_ns[2].load(std::memory_order_relaxed);
+        if (count != 3u || third_write_ns[side.index()] <= second_write_ns[side.index()] ||
+            rut::test::checked_test_difference<size_t>(
+                third_write_ns[side.index()], second_write_ns[side.index()]) < 550'000'000ull ||
+            rut::test::checked_test_difference<size_t>(
+                third_write_ns[side.index()], second_write_ns[side.index()]) >= 750'000'000ull ||
+            rut::test::checked_test_difference<size_t>(pre_third_quiet_ns[side.index()],
+                                                       first_write_ns[side.index()]) <
+                1'100'000'000ull ||
+            rut::test::checked_test_difference<size_t>(
+                pre_third_quiet_ns[side.index()], second_write_ns[side.index()]) < 550'000'000ull ||
             origin.response_send_all_calls.load(std::memory_order_acquire) != 0u ||
             !origin.response_send_succeeded.load(std::memory_order_acquire) ||
             !origin.response_sent_open.load(std::memory_order_acquire)) {
@@ -81875,21 +82420,24 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
         bool quiet_complete[2] = {false, false};
         u64 quiet_probe_ns[2]{};
         while (!quiet_complete[0] || !quiet_complete[1]) {
-            for (size_t side = 0u; side < 2u; side++) {
-                if (quiet_complete[side]) continue;
+            for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+                if (quiet_complete[side.index()]) continue;
                 std::string detail;
-                if (!observe_client_open_and_quiet_nonconsuming(clients.fds[side], 5, detail)) {
+                if (!observe_client_open_and_quiet_nonconsuming(
+                        clients.fds[side.index()], 5, detail)) {
                     error = std::string("#271 third-body-progress differential ") +
-                            (side == 0u ? "nginx" : "RUT") +
+                            (side.to_u64() == 0u ? "nginx" : "RUT") +
                             " post-W3 quiet gate failed: " + detail;
                     return false;
                 }
-                quiet_probe_ns[side] = steady_now_ns();
-                quiet_complete[side] =
-                    rut::test::checked_test_difference<size_t>(
-                        quiet_probe_ns[side], third_write_ns[side]) >= 700'000'000ull &&
-                    rut::test::checked_test_difference<size_t>(
-                        quiet_probe_ns[side], second_write_ns[side]) >= 1'250'000'000ull;
+                quiet_probe_ns[side.index()] = steady_now_ns();
+                quiet_complete[side.index()] =
+                    rut::test::checked_test_difference<size_t>(quiet_probe_ns[side.index()],
+                                                               third_write_ns[side.index()]) >=
+                        700'000'000ull &&
+                    rut::test::checked_test_difference<size_t>(quiet_probe_ns[side.index()],
+                                                               second_write_ns[side.index()]) >=
+                        1'250'000'000ull;
             }
             std::string access[2];
             if (!frontends_live() || !origins_live() ||
@@ -81915,16 +82463,17 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
         u64 downstream_eof_ns[2]{};
         bool downstream_done[2] = {false, false};
         while (!downstream_done[0] || !downstream_done[1]) {
-            for (size_t side = 0u; side < 2u; side++) {
-                if (downstream_done[side]) continue;
+            for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+                if (downstream_done[side.index()]) continue;
                 if (!frontends_live() || !origins_live() ||
                     rut::test::checked_test_difference<size_t>(
-                        steady_now_ns(), third_write_ns[side]) >= 2'000'000'000ull) {
+                        steady_now_ns(), third_write_ns[side.index()]) >= 2'000'000'000ull) {
                     error = std::string("#271 third-body-progress differential ") +
-                            (side == 0u ? "nginx" : "RUT") + " downstream missed W3+2s budget";
+                            (side.to_u64() == 0u ? "nginx" : "RUT") +
+                            " downstream missed W3+2s budget";
                     return false;
                 }
-                pollfd poll_state{clients.fds[side], POLLIN | POLLHUP | POLLERR, 0};
+                pollfd poll_state{clients.fds[side.index()], POLLIN | POLLHUP | POLLERR, 0};
                 const int ready = poll(&poll_state, 1, 5);
                 if (ready < 0) {
                     if (errno == EINTR) continue;
@@ -81933,20 +82482,22 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
                 }
                 if (ready == 0) continue;
                 char bytes[512];
-                const ssize_t count = recv(clients.fds[side], bytes, sizeof(bytes), 0);
+                const ssize_t count = recv(clients.fds[side.index()], bytes, sizeof(bytes), 0);
                 const u64 observed_ns = steady_now_ns();
                 if (count > 0) {
-                    if (first_downstream_ns[side] == 0u) first_downstream_ns[side] = observed_ns;
-                    responses[side].insert(responses[side].end(), bytes, bytes + count);
-                    if (responses[side].size() >
+                    if (first_downstream_ns[side.index()] == 0u)
+                        first_downstream_ns[side.index()] = observed_ns;
+                    responses[side.index()].insert(
+                        responses[side.index()].end(), bytes, bytes + count);
+                    if (responses[side.index()].size() >
                         sizeof(kDefaultBufferingTimeoutResponseNormalized) - 1u) {
                         error =
                             "#271 third-body-progress differential downstream included body/tail";
                         return false;
                     }
                 } else if (count == 0) {
-                    downstream_eof_ns[side] = observed_ns;
-                    downstream_done[side] = true;
+                    downstream_eof_ns[side.index()] = observed_ns;
+                    downstream_done[side.index()] = true;
                 } else if (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) {
                     error = "#271 third-body-progress differential downstream recv failed";
                     return false;
@@ -81977,35 +82528,40 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
         u64 first_elapsed[2]{};
         u64 eof_elapsed[2]{};
         u64 peer_elapsed[2]{};
-        for (size_t side = 0u; side < 2u; side++) {
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
             const u64 origin_closed_ns =
-                origins[side].response_peer_closed_ns.load(std::memory_order_acquire);
-            if (first_downstream_ns[side] < third_write_ns[side] ||
-                downstream_eof_ns[side] < first_downstream_ns[side] ||
-                origin_closed_ns < third_write_ns[side]) {
+                origins[side.index()].response_peer_closed_ns.load(std::memory_order_acquire);
+            if (first_downstream_ns[side.index()] < third_write_ns[side.index()] ||
+                downstream_eof_ns[side.index()] < first_downstream_ns[side.index()] ||
+                origin_closed_ns < third_write_ns[side.index()]) {
                 error = "#271 third-body-progress differential terminal timestamps were invalid";
                 return false;
             }
-            first_elapsed[side] = rut::test::checked_test_difference<size_t>(
-                first_downstream_ns[side], third_write_ns[side]);
-            eof_elapsed[side] = rut::test::checked_test_difference<size_t>(downstream_eof_ns[side],
-                                                                           third_write_ns[side]);
-            peer_elapsed[side] =
-                rut::test::checked_test_difference<size_t>(origin_closed_ns, third_write_ns[side]);
-            if (rut::test::checked_test_difference<size_t>(quiet_probe_ns[side],
-                                                           third_write_ns[side]) < 700'000'000ull ||
-                rut::test::checked_test_difference<size_t>(
-                    quiet_probe_ns[side], second_write_ns[side]) < 1'250'000'000ull ||
-                first_elapsed[side] < 750'000'000ull || first_elapsed[side] >= 1'700'000'000ull ||
-                eof_elapsed[side] < 750'000'000ull || eof_elapsed[side] >= 2'000'000'000ull ||
-                peer_elapsed[side] < 750'000'000ull || peer_elapsed[side] >= 2'000'000'000ull) {
+            first_elapsed[side.index()] = rut::test::checked_test_difference<size_t>(
+                first_downstream_ns[side.index()], third_write_ns[side.index()]);
+            eof_elapsed[side.index()] = rut::test::checked_test_difference<size_t>(
+                downstream_eof_ns[side.index()], third_write_ns[side.index()]);
+            peer_elapsed[side.index()] = rut::test::checked_test_difference<size_t>(
+                origin_closed_ns, third_write_ns[side.index()]);
+            if (rut::test::checked_test_difference<size_t>(
+                    quiet_probe_ns[side.index()], third_write_ns[side.index()]) < 700'000'000ull ||
+                rut::test::checked_test_difference<size_t>(quiet_probe_ns[side.index()],
+                                                           second_write_ns[side.index()]) <
+                    1'250'000'000ull ||
+                first_elapsed[side.index()] < 750'000'000ull ||
+                first_elapsed[side.index()] >= 1'700'000'000ull ||
+                eof_elapsed[side.index()] < 750'000'000ull ||
+                eof_elapsed[side.index()] >= 2'000'000'000ull ||
+                peer_elapsed[side.index()] < 750'000'000ull ||
+                peer_elapsed[side.index()] >= 2'000'000'000ull) {
                 error = std::string("#271 third-body-progress differential ") +
-                        (side == 0u ? "nginx" : "RUT") + " did not prove W3-relative refresh: " +
+                        (side.to_u64() == 0u ? "nginx" : "RUT") +
+                        " did not prove W3-relative refresh: " +
                         std::to_string(rut::test::checked_test_difference<size_t>(
-                            third_write_ns[side], second_write_ns[side])) +
-                        "/" + std::to_string(first_elapsed[side]) + "/" +
-                        std::to_string(eof_elapsed[side]) + "/" +
-                        std::to_string(peer_elapsed[side]) + "ns";
+                            third_write_ns[side.index()], second_write_ns[side.index()])) +
+                        "/" + std::to_string(first_elapsed[side.index()]) + "/" +
+                        std::to_string(eof_elapsed[side.index()]) + "/" +
+                        std::to_string(peer_elapsed[side.index()]) + "ns";
                 return false;
             }
         }
@@ -82119,12 +82675,12 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
         origins[0].stop();
         origins[1].stop();
         std::vector<char> upstream[2];
-        for (size_t side = 0u; side < 2u; side++) {
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
             const std::string expected_text =
                 "GET /buffered-timeout?q=1 HTTP/1.1\r\nHost: 127.0.0.1:" +
-                std::to_string(ports[paired_port_index(side, 1u)]) + "\r\n\r\n";
+                std::to_string(ports[paired_port_index(side.to_u64(), 1u)]) + "\r\n\r\n";
             const std::vector<char> expected(expected_text.begin(), expected_text.end());
-            const auto& origin = origins[side];
+            const auto& origin = origins[side.index()];
             const std::string observed(origin.request.begin(), origin.request.end());
             if (expected.size() != 60u || origin.thread_alive.load(std::memory_order_acquire) ||
                 origin.listen_fd >= 0 || origin.listener_failed.load(std::memory_order_acquire) ||
@@ -82151,7 +82707,7 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
                 dump_wire("#271 actual third-body-progress upstream", origin.request);
                 return false;
             }
-            upstream[side] = origin.history[0];
+            upstream[side.index()] = origin.history[0];
         }
         if (!origins_live_before_stop ||
             !canonicalize_positive_get_default_upstream(upstream[0], ports[1]) ||
@@ -82196,16 +82752,17 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
     u64 full_response_ns[2]{};
     bool response_done[2] = {false, false};
     while (!response_done[0] || !response_done[1]) {
-        for (size_t side = 0u; side < 2u; side++) {
-            if (response_done[side]) continue;
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            if (response_done[side.index()]) continue;
             if (!frontends_live() || !origins_live() ||
-                steady_now_ns() >=
-                    rut::test::checked_test_sum<u64>(third_write_ns[side], 750'000'000ull)) {
+                steady_now_ns() >= rut::test::checked_test_sum<u64>(third_write_ns[side.index()],
+                                                                    750'000'000ull)) {
                 error = std::string("#271 three-publication differential ") +
-                        (side == 0u ? "nginx" : "RUT") + " response missed the W3+750ms budget";
+                        (side.to_u64() == 0u ? "nginx" : "RUT") +
+                        " response missed the W3+750ms budget";
                 return false;
             }
-            pollfd poll_state{clients.fds[side], POLLIN | POLLHUP | POLLERR, 0};
+            pollfd poll_state{clients.fds[side.index()], POLLIN | POLLHUP | POLLERR, 0};
             const int ready = poll(&poll_state, 1, 5);
             if (ready < 0) {
                 if (errno == EINTR) continue;
@@ -82214,20 +82771,21 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
             }
             if (ready == 0) continue;
             char bytes[512];
-            const ssize_t count = recv(clients.fds[side], bytes, sizeof(bytes), 0);
+            const ssize_t count = recv(clients.fds[side.index()], bytes, sizeof(bytes), 0);
             const u64 observed_ns = steady_now_ns();
             if (count > 0) {
-                if (first_downstream_ns[side] == 0u) first_downstream_ns[side] = observed_ns;
-                responses[side].insert(responses[side].end(), bytes, bytes + count);
-                if (responses[side].size() >
+                if (first_downstream_ns[side.index()] == 0u)
+                    first_downstream_ns[side.index()] = observed_ns;
+                responses[side.index()].insert(responses[side.index()].end(), bytes, bytes + count);
+                if (responses[side.index()].size() >
                     sizeof(kDefaultBufferingThreePublicationResponseNormalized) - 1u) {
                     error = "#271 three-publication differential downstream contained a tail";
                     return false;
                 }
-                if (responses[side].size() ==
+                if (responses[side.index()].size() ==
                     sizeof(kDefaultBufferingThreePublicationResponseNormalized) - 1u) {
-                    full_response_ns[side] = observed_ns;
-                    response_done[side] = true;
+                    full_response_ns[side.index()] = observed_ns;
+                    response_done[side.index()] = true;
                 }
             } else if (count == 0) {
                 error = "#271 three-publication differential downstream closed despite keep-alive";
@@ -82241,19 +82799,20 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
 
     u64 first_elapsed[2]{};
     u64 full_elapsed[2]{};
-    for (size_t side = 0u; side < 2u; side++) {
-        if (first_downstream_ns[side] < third_write_ns[side] ||
-            full_response_ns[side] < first_downstream_ns[side]) {
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        if (first_downstream_ns[side.index()] < third_write_ns[side.index()] ||
+            full_response_ns[side.index()] < first_downstream_ns[side.index()]) {
             error = "#271 three-publication differential response timestamp ordering was invalid";
             return false;
         }
-        first_elapsed[side] = rut::test::checked_test_difference<size_t>(first_downstream_ns[side],
-                                                                         third_write_ns[side]);
-        full_elapsed[side] = rut::test::checked_test_difference<size_t>(full_response_ns[side],
-                                                                        third_write_ns[side]);
-        if (first_elapsed[side] >= 750'000'000ull || full_elapsed[side] >= 750'000'000ull) {
+        first_elapsed[side.index()] = rut::test::checked_test_difference<size_t>(
+            first_downstream_ns[side.index()], third_write_ns[side.index()]);
+        full_elapsed[side.index()] = rut::test::checked_test_difference<size_t>(
+            full_response_ns[side.index()], third_write_ns[side.index()]);
+        if (first_elapsed[side.index()] >= 750'000'000ull ||
+            full_elapsed[side.index()] >= 750'000'000ull) {
             error = std::string("#271 three-publication differential ") +
-                    (side == 0u ? "nginx" : "RUT") + " response timing exceeded W3+750ms";
+                    (side.to_u64() == 0u ? "nginx" : "RUT") + " response timing exceeded W3+750ms";
             return false;
         }
     }
@@ -82287,11 +82846,11 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
             return false;
         }
     }
-    for (size_t side = 0u; side < 2u; side++) {
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
         std::string detail;
-        if (!observe_client_open_and_quiet_nonconsuming(clients.fds[side], 200, detail)) {
+        if (!observe_client_open_and_quiet_nonconsuming(clients.fds[side.index()], 200, detail)) {
             error = std::string("#271 three-publication differential ") +
-                    (side == 0u ? "nginx" : "RUT") +
+                    (side.to_u64() == 0u ? "nginx" : "RUT") +
                     " did not preserve downstream keep-alive: " + detail;
             return false;
         }
@@ -82299,8 +82858,8 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
 
     for (;;) {
         bool peers_closed = true;
-        for (size_t side = 0u; side < 2u; side++) {
-            const auto& origin = origins[side];
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            const auto& origin = origins[side.index()];
             if (origin.response_peer_unexpected_data.load(std::memory_order_acquire) ||
                 origin.response_peer_observation_failed.load(std::memory_order_acquire)) {
                 error = "#271 three-publication differential peer-close observation failed";
@@ -82308,10 +82867,10 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
             }
             peers_closed &= origin.response_peer_closed.load(std::memory_order_acquire);
             if (!origin.response_peer_closed.load(std::memory_order_acquire) &&
-                steady_now_ns() >=
-                    rut::test::checked_test_sum<u64>(third_write_ns[side], 750'000'000ull)) {
+                steady_now_ns() >= rut::test::checked_test_sum<u64>(third_write_ns[side.index()],
+                                                                    750'000'000ull)) {
                 error = std::string("#271 three-publication differential ") +
-                        (side == 0u ? "nginx" : "RUT") +
+                        (side.to_u64() == 0u ? "nginx" : "RUT") +
                         " did not actively close the completed origin by W3+750ms";
                 return false;
             }
@@ -82324,18 +82883,18 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
         usleep(1000);
     }
     u64 peer_elapsed[2]{};
-    for (size_t side = 0u; side < 2u; side++) {
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
         const u64 peer_close_ns =
-            origins[side].response_peer_closed_ns.load(std::memory_order_acquire);
-        if (peer_close_ns < third_write_ns[side] ||
-            rut::test::checked_test_difference<size_t>(peer_close_ns, third_write_ns[side]) >=
-                750'000'000ull ||
-            origins[side].response_peer_close_count.load(std::memory_order_acquire) != 1u) {
+            origins[side.index()].response_peer_closed_ns.load(std::memory_order_acquire);
+        if (peer_close_ns < third_write_ns[side.index()] ||
+            rut::test::checked_test_difference<size_t>(
+                peer_close_ns, third_write_ns[side.index()]) >= 750'000'000ull ||
+            origins[side.index()].response_peer_close_count.load(std::memory_order_acquire) != 1u) {
             error = "#271 three-publication differential origin close timing/multiplicity failed";
             return false;
         }
-        peer_elapsed[side] =
-            rut::test::checked_test_difference<size_t>(peer_close_ns, third_write_ns[side]);
+        peer_elapsed[side.index()] =
+            rut::test::checked_test_difference<size_t>(peer_close_ns, third_write_ns[side.index()]);
     }
     const auto no_retry_deadline =
         std::chrono::steady_clock::now() + std::chrono::milliseconds(175);
@@ -82395,12 +82954,12 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
     origins[0].stop();
     origins[1].stop();
     std::vector<char> upstream[2];
-    for (size_t side = 0u; side < 2u; side++) {
-        const std::string expected_text = "GET /buffered-timeout?q=1 HTTP/1.1\r\nHost: 127.0.0.1:" +
-                                          std::to_string(ports[paired_port_index(side, 1u)]) +
-                                          "\r\n\r\n";
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const std::string expected_text =
+            "GET /buffered-timeout?q=1 HTTP/1.1\r\nHost: 127.0.0.1:" +
+            std::to_string(ports[paired_port_index(side.to_u64(), 1u)]) + "\r\n\r\n";
         const std::vector<char> expected(expected_text.begin(), expected_text.end());
-        const auto& origin = origins[side];
+        const auto& origin = origins[side.index()];
         if (expected.size() != 60u || origin.thread_alive.load(std::memory_order_acquire) ||
             origin.listen_fd >= 0 || origin.listener_failed.load(std::memory_order_acquire) ||
             origin.accepted.load(std::memory_order_acquire) != 1u ||
@@ -82422,7 +82981,7 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
             dump_wire("#271 actual three-publication upstream", origin.request);
             return false;
         }
-        upstream[side] = origin.history[0];
+        upstream[side.index()] = origin.history[0];
     }
     if (!origins_live_before_stop ||
         !canonicalize_positive_get_default_upstream(upstream[0], ports[1]) ||
@@ -82490,8 +83049,9 @@ static bool run_converter_default_buffering_second_body_progress_refresh_differe
     }
     HeldLoopbackPorts reservations;
     u16 ports[4]{};
-    for (size_t index = 0u; index < std::size(ports); index++) {
-        if (!reservations.reserve_four_digit(index, ports[index])) {
+    for (::safecpp::range_int<0, __int128_t{std::size(ports)} + 1> index; index < std::size(ports);
+         ++index) {
+        if (!reservations.reserve_four_digit(index.to_u64(), ports[index.index()])) {
             error = "#271 second-body-progress differential could not hold four distinct ports";
             return false;
         }
@@ -82533,13 +83093,13 @@ static bool run_converter_default_buffering_second_body_progress_refresh_differe
         origin.response_fragment_lengths[1] = sizeof(kSecondBodyFragment);
         origin.observe_extra_requests_until_stop = true;
     }
-    for (size_t side = 0u; side < 2u; side++) {
-        const size_t backend = paired_port_index(side, 1u);
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const size_t backend = paired_port_index(side.to_u64(), 1u);
         if (!handoff_held_loopback_port(&reservations.fds[backend],
                                         ports[backend],
                                         "#271 second-body-progress origin bind",
                                         error) ||
-            !origins[side].setup(ports[backend])) {
+            !origins[side.index()].setup(ports[backend])) {
             if (error.empty()) error = "#271 second-body-progress origin setup failed";
             return false;
         }
@@ -82628,16 +83188,17 @@ static bool run_converter_default_buffering_second_body_progress_refresh_differe
         }
     } clients;
     u64 request_sent_ns[2]{};
-    for (size_t side = 0u; side < 2u; side++) {
-        clients.fds[side] = connect_once(ports[paired_port_index(side)]);
-        if (clients.fds[side] < 0 || !send_all(clients.fds[side],
-                                               kDefaultBufferingTimeoutRequest,
-                                               sizeof(kDefaultBufferingTimeoutRequest) - 1u)) {
-            error = std::string("#271 second-body-progress ") + (side == 0u ? "nginx" : "RUT") +
-                    " exact request send failed";
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        clients.fds[side.index()] = connect_once(ports[paired_port_index(side.to_u64())]);
+        if (clients.fds[side.index()] < 0 ||
+            !send_all(clients.fds[side.index()],
+                      kDefaultBufferingTimeoutRequest,
+                      sizeof(kDefaultBufferingTimeoutRequest) - 1u)) {
+            error = std::string("#271 second-body-progress ") +
+                    (side.to_u64() == 0u ? "nginx" : "RUT") + " exact request send failed";
             return false;
         }
-        request_sent_ns[side] = steady_now_ns();
+        request_sent_ns[side.index()] = steady_now_ns();
     }
 
     const auto request_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
@@ -82693,11 +83254,12 @@ static bool run_converter_default_buffering_second_body_progress_refresh_differe
         usleep(1000);
     }
     u64 first_write_ns[2]{};
-    for (size_t side = 0u; side < 2u; side++) {
-        const auto& origin = origins[side];
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const auto& origin = origins[side.index()];
         const u32 count = origin.response_fragments_sent.load(std::memory_order_acquire);
-        first_write_ns[side] = origin.response_fragment_sent_ns[0].load(std::memory_order_relaxed);
-        if (count != 1u || first_write_ns[side] < request_sent_ns[side] ||
+        first_write_ns[side.index()] =
+            origin.response_fragment_sent_ns[0].load(std::memory_order_relaxed);
+        if (count != 1u || first_write_ns[side.index()] < request_sent_ns[side.index()] ||
             origin.response_send_succeeded.load(std::memory_order_acquire) ||
             origin.response_sent_open.load(std::memory_order_acquire) ||
             origin.response_peer_closed.load(std::memory_order_acquire)) {
@@ -82708,12 +83270,12 @@ static bool run_converter_default_buffering_second_body_progress_refresh_differe
 
     bool second_released[2] = {false, false};
     while (!second_released[0] || !second_released[1]) {
-        for (size_t side = 0u; side < 2u; side++) {
-            if (!second_released[side] &&
-                steady_now_ns() >=
-                    rut::test::checked_test_sum<u64>(first_write_ns[side], 600'000'000ull)) {
-                origins[side].response_fragment_permit.store(2u, std::memory_order_release);
-                second_released[side] = true;
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            if (!second_released[side.index()] &&
+                steady_now_ns() >= rut::test::checked_test_sum<u64>(first_write_ns[side.index()],
+                                                                    600'000'000ull)) {
+                origins[side.index()].response_fragment_permit.store(2u, std::memory_order_release);
+                second_released[side.index()] = true;
             }
         }
         std::string access[2];
@@ -82724,13 +83286,15 @@ static bool run_converter_default_buffering_second_body_progress_refresh_differe
             if (error.empty()) error = "#271 second-body-progress pre-W2 custody failed";
             return false;
         }
-        for (size_t side = 0u; side < 2u; side++) {
-            const u32 count = origins[side].response_fragments_sent.load(std::memory_order_acquire);
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            const unsigned count =
+                origins[side.index()].response_fragments_sent.load(std::memory_order_acquire);
             std::string detail;
-            if ((!second_released[side] && count != 1u) || count > 2u ||
-                origins[side].response_peer_closed.load(std::memory_order_acquire) ||
-                !observe_client_open_and_quiet_nonconsuming(clients.fds[side], 5, detail)) {
-                error = std::string("#271 second-body-progress ") + (side == 0u ? "nginx" : "RUT") +
+            if ((!second_released[side.index()] && count != 1u) || count > 2u ||
+                origins[side.index()].response_peer_closed.load(std::memory_order_acquire) ||
+                !observe_client_open_and_quiet_nonconsuming(clients.fds[side.index()], 5, detail)) {
+                error = std::string("#271 second-body-progress ") +
+                        (side.to_u64() == 0u ? "nginx" : "RUT") +
                         " observed effects before W2: " + detail;
                 return false;
             }
@@ -82763,15 +83327,16 @@ static bool run_converter_default_buffering_second_body_progress_refresh_differe
         usleep(1000);
     }
     u64 second_write_ns[2]{};
-    for (size_t side = 0u; side < 2u; side++) {
-        const auto& origin = origins[side];
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const auto& origin = origins[side.index()];
         const u32 count = origin.response_fragments_sent.load(std::memory_order_acquire);
-        second_write_ns[side] = origin.response_fragment_sent_ns[1].load(std::memory_order_relaxed);
-        if (count != 2u || second_write_ns[side] < first_write_ns[side] ||
-            rut::test::checked_test_difference<size_t>(second_write_ns[side],
-                                                       first_write_ns[side]) < 550'000'000ull ||
-            rut::test::checked_test_difference<size_t>(second_write_ns[side],
-                                                       first_write_ns[side]) >= 750'000'000ull ||
+        second_write_ns[side.index()] =
+            origin.response_fragment_sent_ns[1].load(std::memory_order_relaxed);
+        if (count != 2u || second_write_ns[side.index()] < first_write_ns[side.index()] ||
+            rut::test::checked_test_difference<size_t>(
+                second_write_ns[side.index()], first_write_ns[side.index()]) < 550'000'000ull ||
+            rut::test::checked_test_difference<size_t>(
+                second_write_ns[side.index()], first_write_ns[side.index()]) >= 750'000'000ull ||
             origin.response_send_all_calls.load(std::memory_order_acquire) != 0u ||
             !origin.response_send_succeeded.load(std::memory_order_acquire) ||
             !origin.response_sent_open.load(std::memory_order_acquire) ||
@@ -82784,20 +83349,22 @@ static bool run_converter_default_buffering_second_body_progress_refresh_differe
     bool quiet_complete[2] = {false, false};
     u64 quiet_probe_ns[2]{};
     while (!quiet_complete[0] || !quiet_complete[1]) {
-        for (size_t side = 0u; side < 2u; side++) {
-            if (quiet_complete[side]) continue;
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            if (quiet_complete[side.index()]) continue;
             std::string detail;
-            if (!observe_client_open_and_quiet_nonconsuming(clients.fds[side], 5, detail)) {
-                error = std::string("#271 second-body-progress ") + (side == 0u ? "nginx" : "RUT") +
+            if (!observe_client_open_and_quiet_nonconsuming(clients.fds[side.index()], 5, detail)) {
+                error = std::string("#271 second-body-progress ") +
+                        (side.to_u64() == 0u ? "nginx" : "RUT") +
                         " post-W2 quiet gate failed: " + detail;
                 return false;
             }
-            quiet_probe_ns[side] = steady_now_ns();
-            quiet_complete[side] =
+            quiet_probe_ns[side.index()] = steady_now_ns();
+            quiet_complete[side.index()] =
+                rut::test::checked_test_difference<size_t>(quiet_probe_ns[side.index()],
+                                                           second_write_ns[side.index()]) >=
+                    700'000'000ull &&
                 rut::test::checked_test_difference<size_t>(
-                    quiet_probe_ns[side], second_write_ns[side]) >= 700'000'000ull &&
-                rut::test::checked_test_difference<size_t>(
-                    quiet_probe_ns[side], first_write_ns[side]) >= 1'250'000'000ull;
+                    quiet_probe_ns[side.index()], first_write_ns[side.index()]) >= 1'250'000'000ull;
         }
         std::string access[2];
         if (!frontends_live() || !origins_live() ||
@@ -82821,15 +83388,15 @@ static bool run_converter_default_buffering_second_body_progress_refresh_differe
     u64 downstream_eof_ns[2]{};
     bool downstream_done[2] = {false, false};
     while (!downstream_done[0] || !downstream_done[1]) {
-        for (size_t side = 0u; side < 2u; side++) {
-            if (downstream_done[side]) continue;
+        for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+            if (downstream_done[side.index()]) continue;
             if (rut::test::checked_test_difference<size_t>(
-                    steady_now_ns(), second_write_ns[side]) >= 2'000'000'000ull) {
-                error = std::string("#271 second-body-progress ") + (side == 0u ? "nginx" : "RUT") +
-                        " downstream missed W2+2s budget";
+                    steady_now_ns(), second_write_ns[side.index()]) >= 2'000'000'000ull) {
+                error = std::string("#271 second-body-progress ") +
+                        (side.to_u64() == 0u ? "nginx" : "RUT") + " downstream missed W2+2s budget";
                 return false;
             }
-            pollfd poll_state{clients.fds[side], POLLIN | POLLHUP | POLLERR, 0};
+            pollfd poll_state{clients.fds[side.index()], POLLIN | POLLHUP | POLLERR, 0};
             const int ready = poll(&poll_state, 1, 5);
             if (ready < 0) {
                 if (errno == EINTR) continue;
@@ -82838,19 +83405,20 @@ static bool run_converter_default_buffering_second_body_progress_refresh_differe
             }
             if (ready == 0) continue;
             char bytes[512];
-            const ssize_t count = recv(clients.fds[side], bytes, sizeof(bytes), 0);
+            const ssize_t count = recv(clients.fds[side.index()], bytes, sizeof(bytes), 0);
             const u64 observed_ns = steady_now_ns();
             if (count > 0) {
-                if (first_downstream_ns[side] == 0u) first_downstream_ns[side] = observed_ns;
-                responses[side].insert(responses[side].end(), bytes, bytes + count);
-                if (responses[side].size() >
+                if (first_downstream_ns[side.index()] == 0u)
+                    first_downstream_ns[side.index()] = observed_ns;
+                responses[side.index()].insert(responses[side.index()].end(), bytes, bytes + count);
+                if (responses[side.index()].size() >
                     sizeof(kDefaultBufferingTimeoutResponseNormalized) - 1u) {
                     error = "#271 second-body-progress downstream included body/trailing bytes";
                     return false;
                 }
             } else if (count == 0) {
-                downstream_eof_ns[side] = observed_ns;
-                downstream_done[side] = true;
+                downstream_eof_ns[side.index()] = observed_ns;
+                downstream_done[side.index()] = true;
             } else if (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) {
                 error = "#271 second-body-progress downstream recv failed";
                 return false;
@@ -82880,35 +83448,39 @@ static bool run_converter_default_buffering_second_body_progress_refresh_differe
     u64 first_elapsed[2]{};
     u64 eof_elapsed[2]{};
     u64 peer_elapsed[2]{};
-    for (size_t side = 0u; side < 2u; side++) {
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
         const u64 origin_closed_ns =
-            origins[side].response_peer_closed_ns.load(std::memory_order_acquire);
-        if (first_downstream_ns[side] < second_write_ns[side] ||
-            downstream_eof_ns[side] < first_downstream_ns[side] ||
-            origin_closed_ns < second_write_ns[side]) {
+            origins[side.index()].response_peer_closed_ns.load(std::memory_order_acquire);
+        if (first_downstream_ns[side.index()] < second_write_ns[side.index()] ||
+            downstream_eof_ns[side.index()] < first_downstream_ns[side.index()] ||
+            origin_closed_ns < second_write_ns[side.index()]) {
             error = "#271 second-body-progress terminal timestamp ordering was invalid";
             return false;
         }
-        first_elapsed[side] = rut::test::checked_test_difference<size_t>(first_downstream_ns[side],
-                                                                         second_write_ns[side]);
-        eof_elapsed[side] = rut::test::checked_test_difference<size_t>(downstream_eof_ns[side],
-                                                                       second_write_ns[side]);
-        peer_elapsed[side] =
-            rut::test::checked_test_difference<size_t>(origin_closed_ns, second_write_ns[side]);
-        if (rut::test::checked_test_difference<size_t>(quiet_probe_ns[side],
-                                                       second_write_ns[side]) < 700'000'000ull ||
-            rut::test::checked_test_difference<size_t>(quiet_probe_ns[side], first_write_ns[side]) <
-                1'250'000'000ull ||
-            first_elapsed[side] < 750'000'000ull || first_elapsed[side] >= 1'700'000'000ull ||
-            eof_elapsed[side] < 750'000'000ull || eof_elapsed[side] >= 2'000'000'000ull ||
-            peer_elapsed[side] < 750'000'000ull || peer_elapsed[side] >= 2'000'000'000ull) {
-            error = std::string("#271 second-body-progress ") + (side == 0u ? "nginx" : "RUT") +
+        first_elapsed[side.index()] = rut::test::checked_test_difference<size_t>(
+            first_downstream_ns[side.index()], second_write_ns[side.index()]);
+        eof_elapsed[side.index()] = rut::test::checked_test_difference<size_t>(
+            downstream_eof_ns[side.index()], second_write_ns[side.index()]);
+        peer_elapsed[side.index()] = rut::test::checked_test_difference<size_t>(
+            origin_closed_ns, second_write_ns[side.index()]);
+        if (rut::test::checked_test_difference<size_t>(
+                quiet_probe_ns[side.index()], second_write_ns[side.index()]) < 700'000'000ull ||
+            rut::test::checked_test_difference<size_t>(
+                quiet_probe_ns[side.index()], first_write_ns[side.index()]) < 1'250'000'000ull ||
+            first_elapsed[side.index()] < 750'000'000ull ||
+            first_elapsed[side.index()] >= 1'700'000'000ull ||
+            eof_elapsed[side.index()] < 750'000'000ull ||
+            eof_elapsed[side.index()] >= 2'000'000'000ull ||
+            peer_elapsed[side.index()] < 750'000'000ull ||
+            peer_elapsed[side.index()] >= 2'000'000'000ull) {
+            error = std::string("#271 second-body-progress ") +
+                    (side.to_u64() == 0u ? "nginx" : "RUT") +
                     " did not prove W2-relative refresh: " +
                     std::to_string(rut::test::checked_test_difference<size_t>(
-                        second_write_ns[side], first_write_ns[side])) +
-                    "/" + std::to_string(first_elapsed[side]) + "/" +
-                    std::to_string(eof_elapsed[side]) + "/" + std::to_string(peer_elapsed[side]) +
-                    "ns";
+                        second_write_ns[side.index()], first_write_ns[side.index()])) +
+                    "/" + std::to_string(first_elapsed[side.index()]) + "/" +
+                    std::to_string(eof_elapsed[side.index()]) + "/" +
+                    std::to_string(peer_elapsed[side.index()]) + "ns";
             return false;
         }
     }
@@ -83002,12 +83574,12 @@ static bool run_converter_default_buffering_second_body_progress_refresh_differe
     origins[0].stop();
     origins[1].stop();
     std::vector<char> upstream[2];
-    for (size_t side = 0u; side < 2u; side++) {
-        const std::string expected_text = "GET /buffered-timeout?q=1 HTTP/1.1\r\nHost: 127.0.0.1:" +
-                                          std::to_string(ports[paired_port_index(side, 1u)]) +
-                                          "\r\n\r\n";
+    for (::safecpp::range_int<0, 3> side; side < 2u; ++side) {
+        const std::string expected_text =
+            "GET /buffered-timeout?q=1 HTTP/1.1\r\nHost: 127.0.0.1:" +
+            std::to_string(ports[paired_port_index(side.to_u64(), 1u)]) + "\r\n\r\n";
         const std::vector<char> expected(expected_text.begin(), expected_text.end());
-        const auto& origin = origins[side];
+        const auto& origin = origins[side.index()];
         if (expected.size() != 60u || origin.thread_alive.load(std::memory_order_acquire) ||
             origin.listen_fd >= 0 || origin.listener_failed.load(std::memory_order_acquire) ||
             origin.accepted.load(std::memory_order_acquire) != 1u ||
@@ -83028,7 +83600,7 @@ static bool run_converter_default_buffering_second_body_progress_refresh_differe
             dump_wire("#271 actual second-body-progress upstream", origin.request);
             return false;
         }
-        upstream[side] = origin.history[0];
+        upstream[side.index()] = origin.history[0];
     }
     if (!origins_live_before_stop ||
         !canonicalize_positive_get_default_upstream(upstream[0], ports[1]) ||
@@ -89298,9 +89870,9 @@ int main(int argc, char** argv) {
                 container_prefix, argv[2], observations, differential_error)) {
             std::cerr << "FAIL [converter-generated exact-local multiple-space body differential]: "
                       << differential_error << "\n";
-            for (size_t i = 0; i < 8; i++) {
+            for (::safecpp::range_int<0, 9> i; i < 8; ++i) {
                 dump_exact_local_body_multiple_space_oracle_observation(
-                    i % 4u < 2u ? "consecutive" : "separated", observations[i]);
+                    i.to_u64() % 4u < 2u ? "consecutive" : "separated", observations[i.index()]);
             }
             return 1;
         }
@@ -91108,16 +91680,16 @@ int main(int argc, char** argv) {
         std::cerr << "FAIL [gateway compare]: expected exactly two complete responses per side\n";
         return 1;
     }
-    for (size_t i = 0; i < 2; i++) {
-        std::vector<char> normalized_nginx_gateway = nginx_gateway_responses[i];
-        std::vector<char> normalized_rut_gateway = rut_gateway_responses[i];
+    for (::safecpp::range_int<0, 3> i; i < 2; ++i) {
+        std::vector<char> normalized_nginx_gateway = nginx_gateway_responses[i.index()];
+        std::vector<char> normalized_rut_gateway = rut_gateway_responses[i.index()];
         if (!normalize_date(normalized_nginx_gateway) || !normalize_date(normalized_rut_gateway) ||
             normalized_nginx_gateway != normalized_rut_gateway) {
             std::cerr << "FAIL [gateway compare]: response "
-                      << (rut::test::checked_test_sum<size_t>(i, 1))
+                      << (rut::test::checked_test_sum<size_t>(i.to_u64(), 1))
                       << " differs after strict Date normalization\n";
-            dump_wire("nginx sequential gateway response", nginx_gateway_responses[i]);
-            dump_wire("RUT sequential gateway response", rut_gateway_responses[i]);
+            dump_wire("nginx sequential gateway response", nginx_gateway_responses[i.index()]);
+            dump_wire("RUT sequential gateway response", rut_gateway_responses[i.index()]);
             dump_log(temp.nginx_log, "nginx log");
             dump_log(temp.rut_log, "RUT log");
             return 1;
@@ -91209,17 +91781,17 @@ int main(int argc, char** argv) {
         kHeadKeepAliveResponseNormalized,
         kHeadResponseNormalized,
     };
-    for (size_t i = 0; i < 2; i++) {
-        std::vector<char> normalized = keepalive_responses[i];
-        const size_t expected_len = strlen(expected_keepalive_responses[i]);
+    for (::safecpp::range_int<0, 3> i; i < 2; ++i) {
+        std::vector<char> normalized = keepalive_responses[i.index()];
+        const size_t expected_len = strlen(expected_keepalive_responses[i.index()]);
         if (!normalize_date(normalized) || normalized.size() != expected_len ||
-            memcmp(normalized.data(), expected_keepalive_responses[i], expected_len) != 0) {
+            memcmp(normalized.data(), expected_keepalive_responses[i.index()], expected_len) != 0) {
             std::cerr << "FAIL [pinned HEAD keep-alive]: exact response "
-                      << (rut::test::checked_test_sum<size_t>(i, 1)) << " mismatch\n";
+                      << (rut::test::checked_test_sum<size_t>(i.to_u64(), 1)) << " mismatch\n";
             dump_wire("expected pinned HEAD response",
-                      std::vector<char>(expected_keepalive_responses[i],
-                                        expected_keepalive_responses[i] + expected_len));
-            dump_wire("actual pinned HEAD response", keepalive_responses[i]);
+                      std::vector<char>(expected_keepalive_responses[i.index()],
+                                        expected_keepalive_responses[i.index()] + expected_len));
+            dump_wire("actual pinned HEAD response", keepalive_responses[i.index()]);
             dump_pinned_history(keepalive_recorder);
             return 1;
         }
@@ -91227,11 +91799,11 @@ int main(int argc, char** argv) {
             std::string(i == 0 ? "HEAD /head?q=1 HTTP/1.1\r\n" : "HEAD /head?q=2 HTTP/1.1\r\n") +
             "Host: 127.0.0.1:" + std::to_string(backend_port) + "\r\n\r\n";
         const std::vector<char> expected_wire(expected_request.begin(), expected_request.end());
-        if (keepalive_recorder.history[i].wire != expected_wire) {
+        if (keepalive_recorder.history[i.index()].wire != expected_wire) {
             std::cerr << "FAIL [pinned HEAD keep-alive]: exact upstream request "
-                      << (rut::test::checked_test_sum<size_t>(i, 1)) << " mismatch\n";
+                      << (rut::test::checked_test_sum<size_t>(i.to_u64(), 1)) << " mismatch\n";
             dump_wire("expected pinned upstream request", expected_wire);
-            dump_wire("actual pinned upstream request", keepalive_recorder.history[i].wire);
+            dump_wire("actual pinned upstream request", keepalive_recorder.history[i.index()].wire);
             dump_pinned_history(keepalive_recorder);
             return 1;
         }
@@ -91255,10 +91827,11 @@ int main(int argc, char** argv) {
                                             rut_keepalive_responses,
                                             rut_keepalive_error)) {
         std::cerr << "FAIL [reusable HEAD success RUT]: " << rut_keepalive_error << "\n";
-        for (size_t i = 0; i < rut_keepalive_responses.size(); i++) {
-            const std::string label = "RUT reusable HEAD success response " +
-                                      std::to_string(rut::test::checked_test_sum<size_t>(i, 1));
-            dump_wire(label.c_str(), rut_keepalive_responses[i]);
+        for (::safecpp::range_int<0> i; i < rut_keepalive_responses.size(); ++i) {
+            const std::string label =
+                "RUT reusable HEAD success response " +
+                std::to_string(rut::test::checked_test_sum<size_t>(i.to_u64(), 1));
+            dump_wire(label.c_str(), rut_keepalive_responses[i.index()]);
         }
         rut_keepalive_recorder.stop();
         dump_pinned_history(rut_keepalive_recorder, "RUT reusable HEAD success");
@@ -91279,10 +91852,10 @@ int main(int argc, char** argv) {
         dump_pinned_history(rut_keepalive_recorder, "RUT reusable HEAD success");
         return 1;
     }
-    for (size_t i = 0; i < 2; i++) {
-        std::vector<char> normalized_nginx = keepalive_responses[i];
-        std::vector<char> normalized_rut = rut_keepalive_responses[i];
-        const char* expected_response = expected_keepalive_responses[i];
+    for (::safecpp::range_int<0, 3> i; i < 2; ++i) {
+        std::vector<char> normalized_nginx = keepalive_responses[i.index()];
+        std::vector<char> normalized_rut = rut_keepalive_responses[i.index()];
+        const char* expected_response = expected_keepalive_responses[i.index()];
         const size_t expected_len = strlen(expected_response);
         const std::string expected_request =
             std::string(i == 0 ? "HEAD /head?q=1 HTTP/1.1\r\n" : "HEAD /head?q=2 HTTP/1.1\r\n") +
@@ -91291,19 +91864,22 @@ int main(int argc, char** argv) {
         if (!normalize_date(normalized_nginx) || !normalize_date(normalized_rut) ||
             normalized_nginx != normalized_rut || normalized_rut.size() != expected_len ||
             memcmp(normalized_rut.data(), expected_response, expected_len) != 0 ||
-            keepalive_recorder.history[i].wire != expected_wire ||
-            rut_keepalive_recorder.history[i].wire != expected_wire ||
-            keepalive_recorder.history[i].wire != rut_keepalive_recorder.history[i].wire) {
+            keepalive_recorder.history[i.index()].wire != expected_wire ||
+            rut_keepalive_recorder.history[i.index()].wire != expected_wire ||
+            keepalive_recorder.history[i.index()].wire !=
+                rut_keepalive_recorder.history[i.index()].wire) {
             std::cerr << "FAIL [reusable HEAD success differential]: request "
-                      << (rut::test::checked_test_sum<size_t>(i, 1))
+                      << (rut::test::checked_test_sum<size_t>(i.to_u64(), 1))
                       << " nginx/RUT wire mismatch\n";
             dump_wire("expected reusable HEAD response",
                       std::vector<char>(expected_response, expected_response + expected_len));
-            dump_wire("nginx reusable HEAD response", keepalive_responses[i]);
-            dump_wire("RUT reusable HEAD response", rut_keepalive_responses[i]);
+            dump_wire("nginx reusable HEAD response", keepalive_responses[i.index()]);
+            dump_wire("RUT reusable HEAD response", rut_keepalive_responses[i.index()]);
             dump_wire("expected reusable HEAD upstream request", expected_wire);
-            dump_wire("nginx reusable HEAD upstream request", keepalive_recorder.history[i].wire);
-            dump_wire("RUT reusable HEAD upstream request", rut_keepalive_recorder.history[i].wire);
+            dump_wire("nginx reusable HEAD upstream request",
+                      keepalive_recorder.history[i.index()].wire);
+            dump_wire("RUT reusable HEAD upstream request",
+                      rut_keepalive_recorder.history[i.index()].wire);
             dump_pinned_history(keepalive_recorder, "nginx reusable HEAD success");
             dump_pinned_history(rut_keepalive_recorder, "RUT reusable HEAD success");
             dump_log(temp.nginx_log, "nginx reusable HEAD success log");
@@ -91392,10 +91968,10 @@ int main(int argc, char** argv) {
         kHeadGatewayKeepAliveResponseNormalized,
         kHeadResponseNormalized,
     };
-    for (size_t i = 0; i < 2; i++) {
-        std::vector<char> normalized_nginx = nginx_malformed_responses[i];
-        std::vector<char> normalized_rut = rut_malformed_responses[i];
-        const char* expected_response = expected_malformed_responses[i];
+    for (::safecpp::range_int<0, 3> i; i < 2; ++i) {
+        std::vector<char> normalized_nginx = nginx_malformed_responses[i.index()];
+        std::vector<char> normalized_rut = rut_malformed_responses[i.index()];
+        const char* expected_response = expected_malformed_responses[i.index()];
         const size_t expected_len = strlen(expected_response);
         const std::string expected_request =
             std::string(i == 0 ? "HEAD /head?q=1 HTTP/1.1\r\n" : "HEAD /head?q=2 HTTP/1.1\r\n") +
@@ -91406,21 +91982,22 @@ int main(int argc, char** argv) {
             memcmp(normalized_nginx.data(), expected_response, expected_len) != 0 ||
             memcmp(normalized_rut.data(), expected_response, expected_len) != 0 ||
             normalized_nginx != normalized_rut ||
-            nginx_malformed_recorder.history[i].wire != expected_wire ||
-            rut_malformed_recorder.history[i].wire != expected_wire ||
-            nginx_malformed_recorder.history[i].wire != rut_malformed_recorder.history[i].wire) {
+            nginx_malformed_recorder.history[i.index()].wire != expected_wire ||
+            rut_malformed_recorder.history[i.index()].wire != expected_wire ||
+            nginx_malformed_recorder.history[i.index()].wire !=
+                rut_malformed_recorder.history[i.index()].wire) {
             std::cerr << "FAIL [malformed HEAD differential]: request "
-                      << (rut::test::checked_test_sum<size_t>(i, 1))
+                      << (rut::test::checked_test_sum<size_t>(i.to_u64(), 1))
                       << " nginx/generated-RUT observable wire mismatch\n";
             dump_wire("expected malformed HEAD response",
                       std::vector<char>(expected_response, expected_response + expected_len));
-            dump_wire("nginx malformed HEAD response", nginx_malformed_responses[i]);
-            dump_wire("generated-RUT malformed HEAD response", rut_malformed_responses[i]);
+            dump_wire("nginx malformed HEAD response", nginx_malformed_responses[i.index()]);
+            dump_wire("generated-RUT malformed HEAD response", rut_malformed_responses[i.index()]);
             dump_wire("expected malformed HEAD upstream request", expected_wire);
             dump_wire("nginx malformed HEAD upstream request",
-                      nginx_malformed_recorder.history[i].wire);
+                      nginx_malformed_recorder.history[i.index()].wire);
             dump_wire("generated-RUT malformed HEAD upstream request",
-                      rut_malformed_recorder.history[i].wire);
+                      rut_malformed_recorder.history[i.index()].wire);
             dump_pinned_history(nginx_malformed_recorder, "nginx malformed HEAD");
             dump_pinned_history(rut_malformed_recorder, "RUT malformed HEAD");
             dump_log(temp.nginx_log, "pinned nginx malformed HEAD log");
@@ -91508,10 +92085,10 @@ int main(int argc, char** argv) {
         kHeadGatewayKeepAliveResponseNormalized,
         kHeadResponseNormalized,
     };
-    for (size_t i = 0; i < 2; i++) {
-        std::vector<char> normalized_nginx = nginx_incomplete_responses[i];
-        std::vector<char> normalized_rut = rut_incomplete_responses[i];
-        const char* expected_response = expected_incomplete_responses[i];
+    for (::safecpp::range_int<0, 3> i; i < 2; ++i) {
+        std::vector<char> normalized_nginx = nginx_incomplete_responses[i.index()];
+        std::vector<char> normalized_rut = rut_incomplete_responses[i.index()];
+        const char* expected_response = expected_incomplete_responses[i.index()];
         const size_t expected_len = strlen(expected_response);
         const std::string expected_request =
             std::string(i == 0 ? "HEAD /head?q=1 HTTP/1.1\r\n" : "HEAD /head?q=2 HTTP/1.1\r\n") +
@@ -91522,21 +92099,23 @@ int main(int argc, char** argv) {
             memcmp(normalized_nginx.data(), expected_response, expected_len) != 0 ||
             memcmp(normalized_rut.data(), expected_response, expected_len) != 0 ||
             normalized_nginx != normalized_rut ||
-            nginx_incomplete_recorder.history[i].wire != expected_wire ||
-            rut_incomplete_recorder.history[i].wire != expected_wire ||
-            nginx_incomplete_recorder.history[i].wire != rut_incomplete_recorder.history[i].wire) {
+            nginx_incomplete_recorder.history[i.index()].wire != expected_wire ||
+            rut_incomplete_recorder.history[i.index()].wire != expected_wire ||
+            nginx_incomplete_recorder.history[i.index()].wire !=
+                rut_incomplete_recorder.history[i.index()].wire) {
             std::cerr << "FAIL [incomplete-EOF HEAD differential]: request "
-                      << (rut::test::checked_test_sum<size_t>(i, 1))
+                      << (rut::test::checked_test_sum<size_t>(i.to_u64(), 1))
                       << " nginx/generated-RUT observable wire mismatch\n";
             dump_wire("expected incomplete-EOF HEAD response",
                       std::vector<char>(expected_response, expected_response + expected_len));
-            dump_wire("nginx incomplete-EOF HEAD response", nginx_incomplete_responses[i]);
-            dump_wire("generated-RUT incomplete-EOF HEAD response", rut_incomplete_responses[i]);
+            dump_wire("nginx incomplete-EOF HEAD response", nginx_incomplete_responses[i.index()]);
+            dump_wire("generated-RUT incomplete-EOF HEAD response",
+                      rut_incomplete_responses[i.index()]);
             dump_wire("expected incomplete-EOF HEAD upstream request", expected_wire);
             dump_wire("nginx incomplete-EOF HEAD upstream request",
-                      nginx_incomplete_recorder.history[i].wire);
+                      nginx_incomplete_recorder.history[i.index()].wire);
             dump_wire("generated-RUT incomplete-EOF HEAD upstream request",
-                      rut_incomplete_recorder.history[i].wire);
+                      rut_incomplete_recorder.history[i.index()].wire);
             dump_pinned_history(nginx_incomplete_recorder, "nginx incomplete-EOF HEAD");
             dump_pinned_history(rut_incomplete_recorder, "RUT incomplete-EOF HEAD");
             dump_log(temp.nginx_log, "pinned nginx incomplete-EOF HEAD log");
@@ -91583,14 +92162,15 @@ int main(int argc, char** argv) {
         kHeadGatewayKeepAliveResponseNormalized,
         kHeadGatewayResponseNormalized,
     };
-    for (size_t i = 0; i < 2; i++) {
-        std::vector<char> normalized = keepalive_gateway_responses[i];
-        const size_t expected_len = strlen(expected_gateway_responses[i]);
+    for (::safecpp::range_int<0, 3> i; i < 2; ++i) {
+        std::vector<char> normalized = keepalive_gateway_responses[i.index()];
+        const size_t expected_len = strlen(expected_gateway_responses[i.index()]);
         if (!normalize_date(normalized) || normalized.size() != expected_len ||
-            memcmp(normalized.data(), expected_gateway_responses[i], expected_len) != 0) {
+            memcmp(normalized.data(), expected_gateway_responses[i.index()], expected_len) != 0) {
             std::cerr << "FAIL [pinned HEAD gateway keep-alive]: exact response "
-                      << (rut::test::checked_test_sum<size_t>(i, 1)) << " mismatch\n";
-            dump_wire("actual pinned HEAD gateway response", keepalive_gateway_responses[i]);
+                      << (rut::test::checked_test_sum<size_t>(i.to_u64(), 1)) << " mismatch\n";
+            dump_wire("actual pinned HEAD gateway response",
+                      keepalive_gateway_responses[i.index()]);
             dump_log(temp.nginx_log, "pinned nginx HEAD gateway keep-alive log");
             return 1;
         }
@@ -91614,10 +92194,11 @@ int main(int argc, char** argv) {
                                             rut_keepalive_gateway_responses,
                                             rut_keepalive_gateway_error)) {
         std::cerr << "FAIL [reusable HEAD gateway RUT]: " << rut_keepalive_gateway_error << "\n";
-        for (size_t i = 0; i < rut_keepalive_gateway_responses.size(); i++) {
-            const std::string label = "RUT reusable HEAD gateway response " +
-                                      std::to_string(rut::test::checked_test_sum<size_t>(i, 1));
-            dump_wire(label.c_str(), rut_keepalive_gateway_responses[i]);
+        for (::safecpp::range_int<0> i; i < rut_keepalive_gateway_responses.size(); ++i) {
+            const std::string label =
+                "RUT reusable HEAD gateway response " +
+                std::to_string(rut::test::checked_test_sum<size_t>(i.to_u64(), 1));
+            dump_wire(label.c_str(), rut_keepalive_gateway_responses[i.index()]);
         }
         dump_log(temp.nginx_log, "nginx reusable HEAD gateway log");
         dump_log(temp.rut_log, "RUT reusable HEAD gateway log");
@@ -91629,21 +92210,23 @@ int main(int argc, char** argv) {
         dump_log(temp.rut_log, "RUT reusable HEAD gateway log");
         return 1;
     }
-    for (size_t i = 0; i < 2; i++) {
-        std::vector<char> normalized_nginx = keepalive_gateway_responses[i];
-        std::vector<char> normalized_rut = rut_keepalive_gateway_responses[i];
-        const char* expected_response = expected_gateway_responses[i];
+    for (::safecpp::range_int<0, 3> i; i < 2; ++i) {
+        std::vector<char> normalized_nginx = keepalive_gateway_responses[i.index()];
+        std::vector<char> normalized_rut = rut_keepalive_gateway_responses[i.index()];
+        const char* expected_response = expected_gateway_responses[i.index()];
         const size_t expected_len = strlen(expected_response);
         if (!normalize_date(normalized_nginx) || !normalize_date(normalized_rut) ||
             normalized_nginx != normalized_rut || normalized_rut.size() != expected_len ||
             memcmp(normalized_rut.data(), expected_response, expected_len) != 0) {
             std::cerr << "FAIL [reusable HEAD gateway differential]: response "
-                      << (rut::test::checked_test_sum<size_t>(i, 1))
+                      << (rut::test::checked_test_sum<size_t>(i.to_u64(), 1))
                       << " nginx/RUT wire mismatch\n";
             dump_wire("expected reusable HEAD gateway response",
                       std::vector<char>(expected_response, expected_response + expected_len));
-            dump_wire("nginx reusable HEAD gateway response", keepalive_gateway_responses[i]);
-            dump_wire("RUT reusable HEAD gateway response", rut_keepalive_gateway_responses[i]);
+            dump_wire("nginx reusable HEAD gateway response",
+                      keepalive_gateway_responses[i.index()]);
+            dump_wire("RUT reusable HEAD gateway response",
+                      rut_keepalive_gateway_responses[i.index()]);
             dump_log(temp.nginx_log, "nginx reusable HEAD gateway log");
             dump_log(temp.rut_log, "RUT reusable HEAD gateway log");
             return 1;
@@ -91833,61 +92416,66 @@ int main(int argc, char** argv) {
                           rut_api_requests,
                           api_error)) {
         std::cerr << "FAIL [api differential]: " << api_error << "\n";
-        for (size_t i = 0; i < nginx_api_responses.size(); i++)
-            dump_wire(
-                ("nginx API response " + std::to_string(rut::test::checked_test_sum<size_t>(i, 1)))
-                    .c_str(),
-                nginx_api_responses[i]);
-        for (size_t i = 0; i < rut_api_responses.size(); i++)
-            dump_wire(
-                ("RUT API response " + std::to_string(rut::test::checked_test_sum<size_t>(i, 1)))
-                    .c_str(),
-                rut_api_responses[i]);
+        for (::safecpp::range_int<0> i; i < nginx_api_responses.size(); ++i)
+            dump_wire(("nginx API response " +
+                       std::to_string(rut::test::checked_test_sum<size_t>(i.to_u64(), 1)))
+                          .c_str(),
+                      nginx_api_responses[i.index()]);
+        for (::safecpp::range_int<0> i; i < rut_api_responses.size(); ++i)
+            dump_wire(("RUT API response " +
+                       std::to_string(rut::test::checked_test_sum<size_t>(i.to_u64(), 1)))
+                          .c_str(),
+                      rut_api_responses[i.index()]);
         dump_log(temp.nginx_log, "nginx log");
         dump_log(temp.rut_log, "RUT log");
         return 1;
     }
 
     static constexpr const char* kApiTargets[] = {"/", "/x", "/x?y=1"};
-    for (size_t i = 0; i < 3; i++) {
-        if (!starts_with_200(nginx_api_responses[i]) || !starts_with_200(rut_api_responses[i])) {
-            std::cerr << "FAIL [api compare " << (rut::test::checked_test_sum<size_t>(i, 1))
+    for (::safecpp::range_int<0, 4> i; i < 3; ++i) {
+        if (!starts_with_200(nginx_api_responses[i.index()]) ||
+            !starts_with_200(rut_api_responses[i.index()])) {
+            std::cerr << "FAIL [api compare "
+                      << (rut::test::checked_test_sum<size_t>(i.to_u64(), 1))
                       << "]: expected HTTP/1.1 200 response\n";
-            dump_wire("nginx API response", nginx_api_responses[i]);
-            dump_wire("RUT API response", rut_api_responses[i]);
+            dump_wire("nginx API response", nginx_api_responses[i.index()]);
+            dump_wire("RUT API response", rut_api_responses[i.index()]);
             dump_log(temp.nginx_log, "nginx log");
             dump_log(temp.rut_log, "RUT log");
             return 1;
         }
-        std::vector<char> normalized_nginx_api = nginx_api_responses[i];
-        std::vector<char> normalized_rut_api = rut_api_responses[i];
+        std::vector<char> normalized_nginx_api = nginx_api_responses[i.index()];
+        std::vector<char> normalized_rut_api = rut_api_responses[i.index()];
         if (!normalize_date(normalized_nginx_api) || !normalize_date(normalized_rut_api) ||
             normalized_nginx_api != normalized_rut_api ||
             normalized_nginx_api.size() != sizeof(kApiResponseNormalized) - 1 ||
             memcmp(normalized_nginx_api.data(),
                    kApiResponseNormalized,
                    sizeof(kApiResponseNormalized) - 1) != 0) {
-            std::cerr << "FAIL [api compare " << (rut::test::checked_test_sum<size_t>(i, 1))
+            std::cerr << "FAIL [api compare "
+                      << (rut::test::checked_test_sum<size_t>(i.to_u64(), 1))
                       << "]: downstream response mismatch after Date normalization\n";
-            dump_wire("nginx API response", nginx_api_responses[i]);
-            dump_wire("RUT API response", rut_api_responses[i]);
+            dump_wire("nginx API response", nginx_api_responses[i.index()]);
+            dump_wire("RUT API response", rut_api_responses[i.index()]);
             dump_log(temp.nginx_log, "nginx log");
             dump_log(temp.rut_log, "RUT log");
             return 1;
         }
         const std::string expected_request =
-            std::string("GET ") + kApiTargets[i] + " HTTP/1.1\r\n" +
+            std::string("GET ") + kApiTargets[i.index()] + " HTTP/1.1\r\n" +
             "Host: 127.0.0.1:" + std::to_string(api_backend_port) + "\r\n" +
             "X-Dup: one\r\n"
             "X-Dup: two\r\n"
             "\r\n";
         const std::vector<char> expected_wire(expected_request.begin(), expected_request.end());
-        if (nginx_api_requests[i] != expected_wire || rut_api_requests[i] != expected_wire) {
-            std::cerr << "FAIL [api compare " << (rut::test::checked_test_sum<size_t>(i, 1))
+        if (nginx_api_requests[i.index()] != expected_wire ||
+            rut_api_requests[i.index()] != expected_wire) {
+            std::cerr << "FAIL [api compare "
+                      << (rut::test::checked_test_sum<size_t>(i.to_u64(), 1))
                       << "]: exact upstream request wire mismatch\n";
             dump_wire("expected API request", expected_wire);
-            dump_wire("nginx API request", nginx_api_requests[i]);
-            dump_wire("RUT API request", rut_api_requests[i]);
+            dump_wire("nginx API request", nginx_api_requests[i.index()]);
+            dump_wire("RUT API request", rut_api_requests[i.index()]);
             dump_log(temp.nginx_log, "nginx log");
             dump_log(temp.rut_log, "RUT log");
             return 1;
@@ -91911,16 +92499,16 @@ int main(int argc, char** argv) {
                                    rut_api_redirect_responses,
                                    api_redirect_error)) {
         std::cerr << "FAIL [api redirect differential]: " << api_redirect_error << "\n";
-        for (size_t i = 0; i < api_redirect_responses.size(); i++)
+        for (::safecpp::range_int<0> i; i < api_redirect_responses.size(); ++i)
             dump_wire(("nginx API redirect response " +
-                       std::to_string(rut::test::checked_test_sum<size_t>(i, 1)))
+                       std::to_string(rut::test::checked_test_sum<size_t>(i.to_u64(), 1)))
                           .c_str(),
-                      api_redirect_responses[i]);
-        for (size_t i = 0; i < rut_api_redirect_responses.size(); i++)
+                      api_redirect_responses[i.index()]);
+        for (::safecpp::range_int<0> i; i < rut_api_redirect_responses.size(); ++i)
             dump_wire(("RUT API redirect response " +
-                       std::to_string(rut::test::checked_test_sum<size_t>(i, 1)))
+                       std::to_string(rut::test::checked_test_sum<size_t>(i.to_u64(), 1)))
                           .c_str(),
-                      rut_api_redirect_responses[i]);
+                      rut_api_redirect_responses[i.index()]);
         dump_log(temp.nginx_log, "nginx log");
         dump_log(temp.rut_log, "RUT log");
         return 1;
@@ -91938,11 +92526,11 @@ int main(int argc, char** argv) {
                                   invalid_api_responses,
                                   invalid_api_error)) {
         std::cerr << "FAIL [api invalid-target boundary]: " << invalid_api_error << "\n";
-        for (size_t i = 0; i < invalid_api_responses.size(); i++)
+        for (::safecpp::range_int<0> i; i < invalid_api_responses.size(); ++i)
             dump_wire(("RUT invalid-target API response " +
-                       std::to_string(rut::test::checked_test_sum<size_t>(i, 1)))
+                       std::to_string(rut::test::checked_test_sum<size_t>(i.to_u64(), 1)))
                           .c_str(),
-                      invalid_api_responses[i]);
+                      invalid_api_responses[i.index()]);
         dump_log(temp.rut_log, "RUT log");
         return 1;
     }

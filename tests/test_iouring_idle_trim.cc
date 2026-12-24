@@ -13,6 +13,7 @@
 #include "rut/runtime/json.h"
 #include "rut/runtime/route_table.h"
 #include "rut/runtime/slice_pool.h"
+#include "safecpp/checked_index_range.h"
 #include "test_buffer.h"
 #include "test_helpers.h"
 #include <iostream>
@@ -122,8 +123,9 @@ void touch_slice_pages(u8* slice, u32 page_size) {
     range_int<1, SlicePool::kSliceSize + 1> stride;
     if (!stride.try_set(page_size) || bounded_remainder(SlicePool::kSliceSize, stride) != 0)
         test::test_arithmetic_failure();
-    for (size_t offset = 0; offset < SlicePool::kSliceSize; test::add_test_count(offset, page_size))
-        *reinterpret_cast<volatile u8*>(slice + offset) = 1;
+    for (::safecpp::range_int<0> offset; offset < SlicePool::kSliceSize;
+         test::add_test_count(offset, page_size))
+        *reinterpret_cast<volatile u8*>(slice + offset.to_u64()) = 1;
 }
 
 bool slice_pages_are_independent() {
@@ -143,7 +145,7 @@ void drain_client(i32 fd, std::string& out) {
 // of the first `count` (Content-Length framed; header-only when absent).
 bool complete_responses(const std::string& data, u32 count, size_t* total) {
     size_t pos = 0;
-    for (u32 i = 0; i < count; i++) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i) {
         const size_t he = data.find("\r\n\r\n", pos);
         if (he == std::string::npos) return false;
         size_t body = 0;
@@ -207,8 +209,8 @@ struct TrimRig {
         bool inited = false;
         Error init_error{};
         IoUringInitFailureDetail init_detail = IoUringInitFailureDetail::None;
-        for (u32 attempt = 0; attempt < 40 && !inited; attempt++) {
-            if (attempt != 0) {
+        for (::safecpp::range_int<0, 41> attempt; attempt < 40 && !inited; ++attempt) {
+            if (attempt.to<unsigned>() != 0) {
                 usleep(250 * 1000);
                 loop->~IoUringEventLoop();
                 loop = new (storage) IoUringEventLoop();
@@ -250,9 +252,10 @@ struct TrimRig {
     ~TrimRig() {
         if (loop != nullptr) {
             if (up) {
-                for (u32 i = 0; i < loop->slots_initialized; i++)
-                    if (loop->conns[i].fd >= 0 && loop->conns[i].fd < 100000)
-                        ::close(loop->conns[i].fd);
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < loop->slots_initialized; ++i)
+                    if (loop->conns.data()[i.index()].fd >= 0 &&
+                        loop->conns.data()[i.index()].fd < 100000)
+                        ::close(loop->conns.data()[i.index()].fd);
                 loop->shutdown();
             }
             loop->~IoUringEventLoop();
@@ -278,8 +281,8 @@ struct TrimRig {
 
     Connection* live_conn() {
         // Slots at or past slots_initialized were never handed out (zero bytes).
-        for (u32 i = 0; i < loop->slots_initialized; i++)
-            if (loop->conns[i].fd >= 0) return &loop->conns[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < loop->slots_initialized; ++i)
+            if (loop->conns.data()[i.index()].fd >= 0) return &loop->conns.data()[i.index()];
         return nullptr;
     }
 
@@ -328,7 +331,9 @@ constexpr const char kReqWait[] = "GET /wait HTTP/1.1\r\nHost: x\r\n\r\n";
 
 // Register the routes every real-loop test uses.
 bool add_routes(TrimRig& r) {
-    for (u32 i = 0; i < kBigBodyLen; i++) g_big_body[i] = static_cast<char>('a' + (i % 23));
+    for (::safecpp::range_int<0, __int128_t{kBigBodyLen} + 1> i; i < kBigBodyLen; ++i)
+        g_big_body[i.index()] =
+            ::rut::test::checked_test_integer<char>('a' + (i.to<unsigned>() % 23));
     return r.cfg.add_static("/a", kRouteMethodGet, 200) &&
            r.cfg.add_static("/b", kRouteMethodGet, 204) &&
            r.cfg.add_response_body_view(g_big_body, kBigBodyLen) == 1u &&
@@ -355,7 +360,9 @@ TEST(slice_pool_discard, returns_pages_of_a_bound_slice_and_keeps_it_bound) {
     CHECK(pool.bound_slice_valid(s));
     CHECK_EQ(madvise(s, SlicePool::kSliceSize, MADV_DONTNEED), 0);
     CHECK_EQ(resident_pages(s, SlicePool::kSliceSize), 0u);
-    for (u32 i = 0; i < SlicePool::kSliceSize; i += 509) CHECK_EQ(s[i], 0u);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < SlicePool::kSliceSize;
+         ::rut::test::add_test_count(i, 509))
+        CHECK_EQ(s[i.index()], 0u);
     CHECK_EQ(pool.available(), avail);  // still bound: free stack untouched
     CHECK(pool.bound_slice_valid(s));
     // The slice stays fully usable and frees normally.
@@ -503,7 +510,8 @@ TEST(iouring_idle_trim, idle_keepalive_trimmed_once_then_serves_next_request) {
     CHECK_EQ(c->send_buf.capacity(), SlicePool::kSliceSize);
 
     // At most once per idle period: many more idle ticks change nothing.
-    for (u32 i = 0; i < 30; i++) r.tick();
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<30>::constant<30>())
+        r.tick();
     CHECK_EQ(r.loop->idle_trim_conns, 1u);
     CHECK_EQ(r.loop->idle_trim_madvise, 2u);
 
@@ -517,7 +525,8 @@ TEST(iouring_idle_trim, idle_keepalive_trimmed_once_then_serves_next_request) {
     REQUIRE(r.wait_idle());
 
     // A new idle period after that activity is trimmed again (once).
-    for (u32 i = 0; i < 30; i++) r.tick();
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<30>::constant<30>())
+        r.tick();
     CHECK_EQ(r.loop->idle_trim_conns, 2u);
     CHECK_EQ(r.loop->idle_trim_madvise, 4u);
     ::close(cli);
@@ -530,7 +539,7 @@ TEST(iouring_idle_trim, connection_active_every_tick_is_never_trimmed) {
     const i32 cli = r.connect_client();
     REQUIRE_GE(cli, 0);
     std::string resp;
-    for (u32 i = 0; i < 4 * kMinIdleTicks; i++) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < 4 * kMinIdleTicks; ++i) {
         REQUIRE(r.exchange(cli, kReqA, resp));
         REQUIRE(r.wait_idle());
         r.tick();
@@ -557,7 +566,8 @@ TEST(iouring_idle_trim, partial_request_bytes_are_never_trimmed) {
     REQUIRE(c != nullptr);
     REQUIRE(r.pump([&] { return c->recv_buf.len() == part1_len; }));
     CHECK(!r.loop->idle_trim_eligible(*c));
-    for (u32 i = 0; i < 30; i++) r.tick();
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<30>::constant<30>())
+        r.tick();
     CHECK_EQ(r.loop->idle_trim_conns, 0u);
     CHECK_EQ(c->recv_buf.len(), part1_len);
     CHECK_EQ(memcmp(c->recv_buf.data(), part1, part1_len), 0);  // bytes intact
@@ -593,7 +603,8 @@ TEST(iouring_idle_trim, slow_reader_with_pipelined_request_is_not_trimmed_until_
     }));
     const u64 calls_before = g_big_body_calls;
     CHECK(!r.loop->idle_trim_eligible(*c));
-    for (u32 i = 0; i < 30; i++) r.tick();
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<30>::constant<30>())
+        r.tick();
     CHECK_EQ(r.loop->idle_trim_conns, 0u);
     CHECK(c->send_armed || c->local_body_remaining != 0 || c->state == ConnState::Sending);
     CHECK_EQ(g_big_body_calls, calls_before);
@@ -615,7 +626,8 @@ TEST(iouring_idle_trim, slow_reader_with_pipelined_request_is_not_trimmed_until_
 
     // Once fully drained the connection is at rest and then does get trimmed.
     REQUIRE(r.wait_idle());
-    for (u32 i = 0; i < 12; i++) r.tick();
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<12>::constant<12>())
+        r.tick();
     CHECK_EQ(r.loop->idle_trim_conns, 1u);
     ::close(cli);
 }
@@ -633,7 +645,8 @@ TEST(iouring_idle_trim, connection_parked_in_wait_handler_is_not_trimmed) {
         return c != nullptr && c->pending_handler_fn != nullptr;
     }));
     CHECK(!r.loop->idle_trim_eligible(*c));
-    for (u32 i = 0; i < 30; i++) r.tick();
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<30>::constant<30>())
+        r.tick();
     CHECK_EQ(r.loop->idle_trim_conns, 0u);
     std::string resp;
     REQUIRE(r.pump([&] {
@@ -695,10 +708,10 @@ TEST(iouring_idle_trim, burst_larger_than_budget_is_trimmed_exactly_once_over_la
     if (!r.init(kLive + 8, false)) SKIP("io_uring or process_madvise unavailable");
     r.loop->idle_trim_budget_ns = ~0ull >> 1;  // only the count caps apply
     Connection* sample = nullptr;
-    for (u32 i = 0; i < kLive; i++) {
-        Connection* c = stage_idle(r, test::checked_test_sum(100000, i));
+    for (::safecpp::range_int<0, __int128_t{kLive} + 1> i; i < kLive; ++i) {
+        Connection* c = stage_idle(r, test::checked_test_sum(100000, i.to<unsigned>()));
         REQUIRE(c != nullptr);
-        if (i == 0) sample = c;
+        if (i.to<unsigned>() == 0) sample = c;
     }
     // Fault in every host page of both slices. mincore reports all pages that
     // back the range (including any huge-page-backed pages), not only byte zero.
@@ -727,13 +740,13 @@ TEST(iouring_idle_trim, burst_larger_than_budget_is_trimmed_exactly_once_over_la
     u64 max_trimmed = 0;
     u32 first_trim_tick = 0;
     u32 last_trim_tick = 0;
-    for (u32 t = 1; t <= 30; t++) {
+    for (::safecpp::range_int<1, 32> t; t <= 30; ++t) {
         const TickDelta d = tick_delta(r);
         if (d.examined > max_examined) max_examined = d.examined;
         if (d.trimmed > max_trimmed) max_trimmed = d.trimmed;
         if (d.trimmed != 0) {
-            if (first_trim_tick == 0) first_trim_tick = t;
-            last_trim_tick = t;
+            if (first_trim_tick == 0) first_trim_tick = t.to<unsigned>();
+            last_trim_tick = t.to<unsigned>();
         }
         // Nothing is examined before the minimum idle age.
         if (t < kMinIdleTicks) CHECK_EQ(d.examined, 0u);
@@ -753,7 +766,8 @@ TEST(iouring_idle_trim, burst_larger_than_budget_is_trimmed_exactly_once_over_la
     CHECK_EQ(resident_pages(sample->recv_slice.data(), SlicePool::kSliceSize), 0u);
     CHECK_EQ(resident_pages(sample->send_slice.data(), SlicePool::kSliceSize), 0u);
     // Further ticks (well before the 60 s expiry) examine nothing at all.
-    for (u32 t = 0; t < 20; t++) CHECK_EQ(tick_delta(r).examined, 0u);
+    for ([[maybe_unused]] const auto t : ::safecpp::checked_index_range<20>::constant<20>())
+        CHECK_EQ(tick_delta(r).examined, 0u);
 }
 
 TEST(iouring_idle_trim,
@@ -765,9 +779,9 @@ TEST(iouring_idle_trim,
     TrimRig r;
     if (!r.init(kLive + 8, false)) SKIP("io_uring or process_madvise unavailable");
     r.loop->idle_trim_budget_ns = 1;
-    for (size_t i = 0; i < kLive; i++)
-        REQUIRE(stage_idle(r, test::checked_test_sum(100000, i)) != nullptr);
-    for (u32 t = 1; t <= 55; t++) {
+    for (::safecpp::range_int<0, __int128_t{kLive} + 1> i; i < kLive; ++i)
+        REQUIRE(stage_idle(r, test::checked_test_sum(100000, i.to_u64())) != nullptr);
+    for (::safecpp::range_int<1, 57> t; t <= 55; ++t) {
         const TickDelta d = tick_delta(r);
         CHECK_EQ(d.examined,
                  t < kMinIdleTicks || t >= kMinIdleTicks + IoUringEventLoop::kIdleTrimAgeWindow
@@ -784,11 +798,11 @@ TEST(iouring_idle_trim, capacity_does_not_change_when_or_what_the_sweep_touches)
     constexpr u32 kLive = 10;
     u32 trim_tick[2] = {0, 0};
     const u32 caps[2] = {kSmallCap, kBigCap};
-    for (u32 v = 0; v < 2; v++) {
+    for (const auto v : ::safecpp::checked_index_range<2>::constant<2>()) {
         TrimRig r;
-        if (!r.init(caps[v], false)) SKIP("io_uring or process_madvise unavailable");
-        for (size_t i = 0; i < kLive; i++)
-            REQUIRE(stage_idle(r, test::checked_test_sum(100000, i)));
+        if (!r.init(caps[v.index()], false)) SKIP("io_uring or process_madvise unavailable");
+        for (::safecpp::range_int<0, __int128_t{kLive} + 1> i; i < kLive; ++i)
+            REQUIRE(stage_idle(r, test::checked_test_sum(100000, i.to_u64())));
         // Bytes of never-allocated slots must be neither read (counted) nor written.
         const u32 kWatch = 32;
         // alloc_conn hands out ids in ascending order, so the slots past the
@@ -796,9 +810,10 @@ TEST(iouring_idle_trim, capacity_does_not_change_when_or_what_the_sweep_touches)
         Connection* watch = &r.loop->conns[r.loop->slots_initialized];
         u8 snapshot[kWatch * sizeof(Connection)];
         memcpy(snapshot, static_cast<void*>(watch), sizeof(snapshot));
-        for (u32 t = 1; t <= 30; t++) {
+        for (::safecpp::range_int<1, 32> t; t <= 30; ++t) {
             r.tick();
-            if (trim_tick[v] == 0 && r.loop->idle_trim_conns == kLive) trim_tick[v] = t;
+            if (trim_tick[v.index()] == 0 && r.loop->idle_trim_conns == kLive)
+                trim_tick[v.index()] = t.to<unsigned>();
         }
         CHECK_EQ(r.loop->idle_trim_conns, static_cast<u64>(kLive));
         // Only the live aged connections were ever examined.
@@ -819,15 +834,17 @@ TEST(iouring_idle_trim, rearm_gives_a_busy_connection_a_fresh_examination) {
     Connection* c = stage_idle(r, 100000);
     REQUIRE(c != nullptr);
     c->send_armed = true;
-    for (u32 i = 0; i < 8; i++) r.tick();  // ages 1..8: examined (busy) at age 5
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<8>::constant<8>())
+        r.tick();  // ages 1..8: examined (busy) at age 5
     CHECK_EQ(r.loop->idle_trim_examined, 1u);
     CHECK_EQ(r.loop->idle_trim_conns, 0u);
     c->send_armed = false;
-    for (u32 i = 0; i < 10; i++) r.tick();  // same arming: not examined again
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<10>::constant<10>())
+        r.tick();  // same arming: not examined again
     CHECK_EQ(r.loop->idle_trim_examined, 1u);
     CHECK_EQ(r.loop->idle_trim_conns, 0u);
     r.loop->timer.refresh(c, r.loop->keepalive_timeout);  // the completion event
-    for (u32 i = 0; i < kMinIdleTicks - 1; i++) r.tick();
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < kMinIdleTicks - 1; ++i) r.tick();
     CHECK_EQ(r.loop->idle_trim_conns, 0u);
     r.tick();
     CHECK_EQ(r.loop->idle_trim_conns, 1u);
@@ -856,10 +873,13 @@ TEST(iouring_idle_trim, wheel_cursor_wraps_and_each_idle_period_trims_once) {
     if (!r.init(8, false)) SKIP("io_uring or process_madvise unavailable");
     Connection* c = stage_idle(r, 100000);
     REQUIRE(c != nullptr);
-    for (u32 period = 1; period <= 6; period++) {  // 6 x 40 ticks: several wheel laps
-        for (u32 t = 0; t < 40; t++) r.tick();
-        CHECK_EQ(r.loop->idle_trim_conns, static_cast<u64>(period));
-        CHECK_EQ(r.loop->idle_trim_madvise, 2ull * period);
+    for (::safecpp::range_int<1, 8> period; period <= 6;
+         ++period) {  // 6 x 40 ticks: several wheel laps
+        for ([[maybe_unused]] const auto t : ::safecpp::checked_index_range<40>::constant<40>())
+            r.tick();
+        CHECK_EQ(r.loop->idle_trim_conns,
+                 ::rut::test::checked_test_integer<u64>(period.to<unsigned>()));
+        CHECK_EQ(r.loop->idle_trim_madvise, 2ull * period.to<unsigned>());
         c->recv_slice.data()[0] = 1;  // dirty again, as a served request would
         c->send_slice.data()[0] = 1;
         r.loop->timer.refresh(c, r.loop->keepalive_timeout);  // ...and re-arm
@@ -877,19 +897,20 @@ TEST(iouring_idle_trim, clipped_window_scans_oldest_first_across_cursor_wrap) {
     loop.idle_trim_budget_ns = 0;  // Stop after the first unexamined node.
     constexpr u32 kNow = 0xfffffffeu;
     Connection owners[5]{};
-    for (u32 i = 0; i < 5; ++i) {
-        owners[i].fd = -1;
-        owners[i].timer_node.init();
+    for (const auto i : ::safecpp::checked_index_range<5>::constant<5>()) {
+        owners[i.index()].fd = -1;
+        owners[i.index()].timer_node.init();
         // Expiries at now + [0,4]: already due, three eligible, too young.
-        const auto rewind = test::checked_test_difference(loop.keepalive_timeout, i);
+        const auto rewind = test::checked_test_difference(loop.keepalive_timeout, i.to<unsigned>());
         loop.timer.cursor = TimerWheel::Tick{test::checked_test_difference(kNow, rewind)};
-        loop.timer.add(&owners[i], loop.keepalive_timeout);
+        loop.timer.add(&owners[i.index()], loop.keepalive_timeout);
     }
     loop.timer.cursor = TimerWheel::Tick{kNow};
-    for (u32 sweep = 1; sweep <= 4; ++sweep) {
+    for (::safecpp::range_int<1, 6> sweep; sweep <= 4; ++sweep) {
         loop.sweep_idle_trim();
-        for (u32 i = 0; i < 5; ++i)
-            CHECK_EQ(owners[i].idle_trim_examined, i >= 1 && i <= 3 && i <= sweep);
+        for (const auto i : ::safecpp::checked_index_range<5>::constant<5>())
+            CHECK_EQ(owners[i.index()].idle_trim_examined,
+                     i.to<unsigned>() >= 1 && i.to<unsigned>() <= 3 && i.to<unsigned>() <= sweep);
     }
     CHECK_EQ(loop.idle_trim_examined, 3u);
     CHECK_EQ(loop.idle_trim_batches, 0u);
@@ -908,7 +929,8 @@ TEST(iouring_idle_trim, unusable_timeouts_make_the_sweep_a_no_op_and_small_ones_
         loop.upstream_timeout = v;
         Connection* c = stage_idle(r, 100000);
         REQUIRE(c != nullptr);
-        for (u32 t = 0; t < 8; t++) loop.sweep_idle_trim();
+        for ([[maybe_unused]] const auto t : ::safecpp::checked_index_range<8>::constant<8>())
+            loop.sweep_idle_trim();
         CHECK_EQ(loop.idle_trim_examined, 0u);
         loop.timer.remove(c);
         c->fd = -1;
@@ -919,7 +941,7 @@ TEST(iouring_idle_trim, unusable_timeouts_make_the_sweep_a_no_op_and_small_ones_
     loop.upstream_timeout = loop.keepalive_timeout;
     Connection* c = stage_idle(r, 100000);
     REQUIRE(c != nullptr);
-    for (u32 t = 0; t < kMinIdleTicks + 1; t++) r.tick();
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> t; t < kMinIdleTicks + 1; ++t) r.tick();
     CHECK_EQ(loop.idle_trim_conns, 1u);
     loop.timer.remove(c);
     c->fd = -1;
@@ -943,7 +965,7 @@ TEST(iouring_idle_trim, discard_failure_does_not_mark_or_count_the_connection) {
     c->recv_buf.bind(foreign[0], SlicePool::kSliceSize);
     c->send_buf.bind(foreign[1], SlicePool::kSliceSize);
     REQUIRE(loop.idle_trim_eligible(*c));
-    for (u32 t = 0; t < 8; t++) r.tick();
+    for ([[maybe_unused]] const auto t : ::safecpp::checked_index_range<8>::constant<8>()) r.tick();
     CHECK_EQ(loop.idle_trim_examined, 1u);
     CHECK_EQ(loop.idle_trim_madvise, 0u);
     CHECK_EQ(loop.idle_trim_conns, 0u);  // not counted as trimmed
@@ -960,21 +982,22 @@ TEST(iouring_idle_trim, rotation_keeps_expiry_refresh_and_remove_working) {
     REQUIRE(add_routes(r));
     i32 cli[4];
     std::string resp;
-    for (u32 i = 0; i < 4; i++) {
-        cli[i] = r.connect_client();
-        REQUIRE_GE(cli[i], 0);
-        REQUIRE(r.exchange(cli[i], kReqA, resp));
+    for (const auto i : ::safecpp::checked_index_range<4>::constant<4>()) {
+        cli[i.index()] = r.connect_client();
+        REQUIRE_GE(cli[i.index()], 0);
+        REQUIRE(r.exchange(cli[i.index()], kReqA, resp));
     }
     auto live = [&] {
         u32 n = 0;
-        for (size_t i = 0; i < r.loop->slots_initialized; i++)
-            if (r.loop->conns[i].fd >= 0) test::add_test_count(n);
+        for (::safecpp::range_int<0> i; i < r.loop->slots_initialized; ++i)
+            if (r.loop->conns.data()[i.index()].fd >= 0) test::add_test_count(n);
         return n;
     };
     // All four were armed at the same cursor, so they share one wheel list.
     REQUIRE_EQ(live(), 4u);
     const auto c0 = r.loop->timer.cursor;
-    for (u32 t = 0; t < 8; t++) r.tick();  // rotates and trims all four
+    for ([[maybe_unused]] const auto t : ::safecpp::checked_index_range<8>::constant<8>())
+        r.tick();  // rotates and trims all four
     CHECK_EQ(r.loop->idle_trim_conns, 4u);
 
     // Client 0 sends a request on its rotated node (timer.refresh), client 2 hangs
@@ -998,7 +1021,7 @@ TEST(iouring_idle_trim, rotation_keeps_expiry_refresh_and_remove_working) {
     }
     r.tick();
     REQUIRE(r.pump([&] { return live() == 0u; }));
-    for (u32 i = 0; i < 4; i++) ::close(cli[i]);
+    for (const auto i : ::safecpp::checked_index_range<4>::constant<4>()) ::close(cli[i.index()]);
 }
 
 TEST(iouring_idle_trim, every_non_whitelisted_state_is_ineligible) {
@@ -1160,7 +1183,8 @@ TEST(iouring_idle_trim, upstream_recv_slice_is_trimmed_only_when_quiet) {
     // One idle period: re-arm (as the last request event would), then age past 5.
     auto run_period = [&] {
         loop.timer.refresh(c, loop.keepalive_timeout);
-        for (u32 i = 0; i < 8; i++) r.tick();
+        for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<8>::constant<8>())
+            r.tick();
     };
 
     // Buffered upstream bytes: client slices still trim, the upstream slice is left alone.
@@ -1212,7 +1236,8 @@ TEST(iouring_idle_trim, non_empty_send_buffer_keeps_its_slice_untouched) {
     REQUIRE(c != nullptr);
     static const u8 kStale[] = "GET / HTTP/1.1\r\nHost: x\r\n\r\n";
     REQUIRE_EQ(c->send_buf.write(kStale, sizeof(kStale) - 1), sizeof(kStale) - 1);
-    for (u32 i = 0; i < 12; i++) r.tick();
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<12>::constant<12>())
+        r.tick();
     CHECK_EQ(loop.idle_trim_conns, 1u);
     CHECK_EQ(loop.idle_trim_madvise, 1u);  // recv slice only
     CHECK_EQ(resident_pages(c->recv_slice.data(), SlicePool::kSliceSize), 0u);
@@ -1243,7 +1268,7 @@ Connection* stage_idle_with_upstream(TrimRig& r, i32 fake_fd) {
 // Ticks until the first trimming tick has happened (idle age 5), returning how many
 // connections that single tick trimmed.
 u64 tick_to_first_trim(TrimRig& r) {
-    for (u32 t = 0; t < kMinIdleTicks + 2; t++) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> t; t < kMinIdleTicks + 2; ++t) {
         const TickDelta d = tick_delta(r);
         if (d.examined != 0) return d.trimmed;
     }
@@ -1258,11 +1283,11 @@ TEST(iouring_idle_trim, every_arm_clears_the_examined_mark_and_connection_stays_
     Connection* c = stage_idle(r, 100000);
     REQUIRE(c != nullptr);
     CHECK(!c->idle_trim_examined);
-    for (u32 i = 0; i < kMinIdleTicks + 1; i++) r.tick();
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < kMinIdleTicks + 1; ++i) r.tick();
     CHECK(c->idle_trim_examined);  // examined once it aged
     r.loop->timer.refresh(c, 30);  // a re-arm with a different timeout
     CHECK(!c->idle_trim_examined);
-    for (u32 i = 0; i < kMinIdleTicks + 1; i++) r.tick();
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < kMinIdleTicks + 1; ++i) r.tick();
     CHECK(c->idle_trim_examined);
     r.loop->timer.remove(c);
     r.loop->timer.add(c, r.loop->keepalive_timeout);  // a bare add
@@ -1335,18 +1360,23 @@ TEST(iouring_idle_trim,
     TrimRig r;
     if (!r.init(kLive + 8, false)) SKIP("io_uring or process_madvise unavailable");
     r.loop->idle_trim_budget_ns = 1;  // one node per tick
-    for (size_t i = 0; i < kLive; i++)
-        REQUIRE(stage_idle(r, test::checked_test_sum(100000, i)) != nullptr);
-    for (u32 t = 0; t < 30; t++) r.tick();
+    for (::safecpp::range_int<0, __int128_t{kLive} + 1> i; i < kLive; ++i)
+        REQUIRE(stage_idle(r, test::checked_test_sum(100000, i.to_u64())) != nullptr);
+    for ([[maybe_unused]] const auto t : ::safecpp::checked_index_range<30>::constant<30>())
+        r.tick();
     const u64 before = r.loop->idle_trim_examined;
     CHECK_EQ(before, 30u - kMinIdleTicks + 1);  // ticks 5..30, one node each
     Connection* examined = nullptr;
-    for (u32 i = 0; i < r.loop->slots_initialized && examined == nullptr; i++)
-        if (r.loop->conns[i].fd >= 0 && r.loop->conns[i].idle_trim_examined)
-            examined = &r.loop->conns[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i;
+         i < r.loop->slots_initialized && examined == nullptr;
+         ++i)
+        if (r.loop->conns.data()[i.index()].fd >= 0 &&
+            r.loop->conns.data()[i.index()].idle_trim_examined)
+            examined = &r.loop->conns.data()[i.index()];
     REQUIRE(examined != nullptr);
     r.loop->timer.refresh(examined, 30);  // expiry = cursor + 30 = the same list
-    for (u32 t = 0; t < 20; t++) r.tick();
+    for ([[maybe_unused]] const auto t : ::safecpp::checked_index_range<20>::constant<20>())
+        r.tick();
     // The walk kept examining: window ages 5..44, one node per tick.
     CHECK_EQ(r.loop->idle_trim_examined, 40u);
     CHECK(examined->idle_trim_examined);  // and the re-armed node itself was re-examined
@@ -1365,8 +1395,8 @@ TEST(iouring_idle_trim, batched_tick_advises_everything_in_one_call_up_to_the_ch
         r.loop->idle_trim_budget_ns = ~0ull >> 1;
         Connection* first = nullptr;
         Connection* lastc = nullptr;
-        for (u32 i = 0; i < kConns; i++) {
-            lastc = stage_idle(r, test::checked_test_sum(100000, i));
+        for (::safecpp::range_int<0, __int128_t{kConns} + 1> i; i < kConns; ++i) {
+            lastc = stage_idle(r, test::checked_test_sum(100000, i.to<unsigned>()));
             REQUIRE(lastc != nullptr);
             if (first == nullptr) first = lastc;
         }
@@ -1386,8 +1416,9 @@ TEST(iouring_idle_trim, batched_tick_advises_everything_in_one_call_up_to_the_ch
         r.loop->idle_trim_budget_ns = ~0ull >> 1;
         Connection* c0 = nullptr;
         Connection* clast = nullptr;
-        for (u32 i = 0; i < kConns; i++) {
-            Connection* c = stage_idle_with_upstream(r, test::checked_test_sum(100000, i));
+        for (::safecpp::range_int<0, __int128_t{kConns} + 1> i; i < kConns; ++i) {
+            Connection* c =
+                stage_idle_with_upstream(r, test::checked_test_sum(100000, i.to<unsigned>()));
             REQUIRE(c != nullptr);
             if (c0 == nullptr) c0 = c;
             clast = c;
@@ -1419,8 +1450,8 @@ TEST(iouring_idle_trim, short_batch_return_falls_back_to_per_slice_for_the_remai
         r.loop->idle_trim_budget_ns = ~0ull >> 1;
         Connection* first = nullptr;
         Connection* lastc = nullptr;
-        for (u32 i = 0; i < kConns; i++) {
-            lastc = stage_idle(r, test::checked_test_sum(100000, i));
+        for (::safecpp::range_int<0, __int128_t{kConns} + 1> i; i < kConns; ++i) {
+            lastc = stage_idle(r, test::checked_test_sum(100000, i.to<unsigned>()));
             REQUIRE(lastc != nullptr);
             if (first == nullptr) first = lastc;
         }
@@ -1450,8 +1481,8 @@ TEST(iouring_idle_trim, short_return_inside_the_second_chunk_advises_the_tail_pe
     r.loop->idle_trim_budget_ns = ~0ull >> 1;
     Connection* c0 = nullptr;
     Connection* clast = nullptr;
-    for (u32 i = 0; i < kConns; i++) {
-        clast = stage_idle_with_upstream(r, test::checked_test_sum(100000, i));
+    for (::safecpp::range_int<0, __int128_t{kConns} + 1> i; i < kConns; ++i) {
+        clast = stage_idle_with_upstream(r, test::checked_test_sum(100000, i.to<unsigned>()));
         REQUIRE(clast != nullptr);
         if (c0 == nullptr) c0 = clast;
     }
@@ -1477,9 +1508,9 @@ TEST(iouring_idle_trim, hard_batch_failure_finishes_the_tick_then_turns_the_feat
     if (!r.init(kConns + 8, false)) SKIP("io_uring or process_madvise unavailable");
     auto& loop = *r.loop;
     Connection* c[kConns];
-    for (u32 i = 0; i < kConns; i++) {
-        c[i] = stage_idle(r, test::checked_test_sum(100000, i));
-        REQUIRE(c[i] != nullptr);
+    for (::safecpp::range_int<0, __int128_t{kConns} + 1> i; i < kConns; ++i) {
+        c[i.index()] = stage_idle(r, test::checked_test_sum(100000, i.to<unsigned>()));
+        REQUIRE(c[i.index()] != nullptr);
     }
     g_batch_allowed = 0;  // process_madvise fails hard (EPERM)
     tick_to_first_trim(r);
@@ -1495,7 +1526,8 @@ TEST(iouring_idle_trim, hard_batch_failure_finishes_the_tick_then_turns_the_feat
     const u64 examined = loop.idle_trim_examined;
     loop.timer.refresh(c[0], loop.keepalive_timeout);
     c[0]->recv_slice.data()[0] = 1;
-    for (u32 t = 0; t < 12; t++) r.tick();
+    for ([[maybe_unused]] const auto t : ::safecpp::checked_index_range<12>::constant<12>())
+        r.tick();
     CHECK_EQ(loop.idle_trim_examined, examined);
     CHECK_EQ(loop.idle_trim_batches, batches);
     CHECK(!c[0]->idle_trim_examined);
@@ -1512,7 +1544,7 @@ TEST(iouring_idle_trim, hard_batch_failure_finishes_the_tick_then_turns_the_feat
     r2.loop->timer.refresh(d, r2.loop->keepalive_timeout);
     d->recv_slice.data()[0] = 1;
     const u64 b2 = r2.loop->idle_trim_batches;
-    for (u32 t = 0; t < kMinIdleTicks + 1; t++) r2.tick();
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> t; t < kMinIdleTicks + 1; ++t) r2.tick();
     CHECK_EQ(r2.loop->idle_trim_batches, test::checked_test_sum<u64>(b2, 1u));
     CHECK_EQ(resident_pages(d->recv_slice.data(), SlicePool::kSliceSize), 0u);
 }
@@ -1523,9 +1555,9 @@ TEST(iouring_idle_trim, connection_counts_only_if_a_slice_was_really_advised) {
     constexpr u32 kConns = 6;
     if (!r.init(kConns + 8, false)) SKIP("io_uring or process_madvise unavailable");
     Connection* c[kConns];
-    for (u32 i = 0; i < kConns; i++) {
-        c[i] = stage_idle(r, test::checked_test_sum(100000, i));
-        REQUIRE(c[i] != nullptr);
+    for (::safecpp::range_int<0, __int128_t{kConns} + 1> i; i < kConns; ++i) {
+        c[i.index()] = stage_idle(r, test::checked_test_sum(100000, i.to<unsigned>()));
+        REQUIRE(c[i.index()] != nullptr);
     }
     // The batch fails softly; connection 1 loses both slices to a failing per-slice
     // madvise (not counted, its pages stay), connection 4 only its send slice (still
@@ -1547,7 +1579,7 @@ TEST(iouring_idle_trim, connection_counts_only_if_a_slice_was_really_advised) {
     c[4]->send_slice.data()[0] = 1;
     const u64 conns_before = r.loop->idle_trim_conns;
     const u64 madvise_before = r.loop->idle_trim_madvise;
-    for (u32 t = 0; t < kMinIdleTicks + 1; t++) r.tick();
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> t; t < kMinIdleTicks + 1; ++t) r.tick();
     CHECK_EQ(r.loop->idle_trim_conns, test::checked_test_sum<u64>(conns_before, 1u));
     CHECK_EQ(r.loop->idle_trim_madvise, test::checked_test_sum<u64>(madvise_before, 1u));
     CHECK_EQ(resident_pages(c[4]->recv_slice.data(), SlicePool::kSliceSize), 0u);
@@ -1567,7 +1599,8 @@ TEST(iouring_idle_trim, probe_failure_turns_the_feature_off_entirely) {
         Connection* c = stage_idle(r, 100000);
         REQUIRE(c != nullptr);
         const auto start_tick = loop.timer.cursor;
-        for (u32 t = 0; t < 30; t++) r.tick();
+        for ([[maybe_unused]] const auto t : ::safecpp::checked_index_range<30>::constant<30>())
+            r.tick();
         CHECK_EQ(TimerWheel::elapsed_ticks(start_tick, loop.timer.cursor), 30u);  // ticks still run
         CHECK_EQ(loop.idle_trim_examined, 0u);
         CHECK_EQ(loop.idle_trim_conns, 0u);
@@ -1582,7 +1615,7 @@ TEST(iouring_idle_trim, probe_failure_turns_the_feature_off_entirely) {
         CHECK_EQ(can, loop.idle_trim_pidfd >= 0);
         if (can) {
             loop.timer.refresh(c, loop.keepalive_timeout);
-            for (u32 t = 0; t < kMinIdleTicks + 1; t++) r.tick();
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> t; t < kMinIdleTicks + 1; ++t) r.tick();
             CHECK_EQ(loop.idle_trim_conns, 1u);
         }
     }
@@ -1631,38 +1664,44 @@ struct TestUpstream {
         while (!__atomic_load_n(&u->stop, __ATOMIC_ACQUIRE)) {
             pollfd pfds[9];
             pfds[0] = {u->lfd, POLLIN, 0};
-            for (size_t i = 0; i < n; i++)
-                pfds[test::checked_test_sum(1u, i)] = {conns[i], POLLIN, 0};
+            for (::safecpp::range_int<0> i; i < n; ++i)
+                pfds[test::checked_test_sum(1u, i.to_u64())] = {conns[i.index()], POLLIN, 0};
             const u32 polled = n;
             if (poll(pfds, test::checked_test_sum<nfds_t>(1u, polled), 50) <= 0) continue;
             // Service the connections that were polled (their revents are valid),
             // newest index first so dropping one does not shift an unserviced one.
-            for (auto i = polled; i != 0;) {
-                if (!try_subtract_from(&i, 1u)) test::test_arithmetic_failure();
+            for (auto i = range_int{polled}; i != 0;) {
+                --i;
                 bool drop = false;
-                if ((pfds[test::checked_test_sum(1u, i)].revents & (POLLIN | POLLHUP)) != 0) {
+                if ((pfds[test::checked_test_sum(1u, i.to<unsigned>())].revents &
+                     (POLLIN | POLLHUP)) != 0) {
                     char buf[4096];
-                    const ssize_t got = recv(conns[i], buf, sizeof(buf), MSG_DONTWAIT);
+                    const ssize_t got = recv(conns[i.index()], buf, sizeof(buf), MSG_DONTWAIT);
                     if (got <= 0) {
                         drop = true;
                     } else {
-                        u->request_buffers[i].append(buf, static_cast<size_t>(got));
+                        u->request_buffers[i.index()].append(
+                            buf, ::rut::test::checked_test_integer<size_t>(got));
                         for (;;) {
-                            const size_t end = u->request_buffers[i].find("\r\n\r\n");
+                            const size_t end = u->request_buffers[i.index()].find("\r\n\r\n");
                             if (end == std::string::npos) break;
-                            u->request_buffers[i].erase(0, test::checked_test_sum<size_t>(end, 4u));
+                            u->request_buffers[i.index()].erase(
+                                0, test::checked_test_sum<size_t>(end, 4u));
                             __atomic_add_fetch(&u->requests, 1u, __ATOMIC_SEQ_CST);
-                            send(conns[i], kResp, sizeof(kResp) - 1, MSG_NOSIGNAL);
-                            send(conns[i], kUpstreamBody, sizeof(kUpstreamBody) - 1, MSG_NOSIGNAL);
+                            send(conns[i.index()], kResp, sizeof(kResp) - 1, MSG_NOSIGNAL);
+                            send(conns[i.index()],
+                                 kUpstreamBody,
+                                 sizeof(kUpstreamBody) - 1,
+                                 MSG_NOSIGNAL);
                         }
                     }
                 }
                 if (drop) {
-                    ::close(conns[i]);
+                    ::close(conns[i.index()]);
                     if (!try_subtract_from(&n, 1u)) test::test_arithmetic_failure();
                     const auto last = n;
-                    conns[i] = conns[last];
-                    u->request_buffers[i].swap(u->request_buffers[last]);
+                    conns[i.index()] = conns[last];
+                    u->request_buffers[i.index()].swap(u->request_buffers[last]);
                     u->request_buffers[last].clear();
                 }
             }
@@ -1674,7 +1713,7 @@ struct TestUpstream {
                 }
             }
         }
-        for (u32 i = 0; i < n; i++) ::close(conns[i]);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < n; ++i) ::close(conns[i.index()]);
         return nullptr;
     }
 
@@ -1721,7 +1760,7 @@ TEST(iouring_idle_trim, proxied_connection_is_trimmed_and_serves_the_next_proxie
     u8* const recv_slice = c->recv_slice.data();
     u8* const send_slice = c->send_slice.data();
     CHECK_GE(resident_pages(recv_slice, SlicePool::kSliceSize), 1u);
-    for (u32 t = 0; t < 12 && r.loop->idle_trim_conns == 0; t++) r.tick();
+    for (::safecpp::range_int<0, 13> t; t < 12 && r.loop->idle_trim_conns == 0; ++t) r.tick();
     CHECK_EQ(r.loop->idle_trim_conns, 1u);
     CHECK_EQ(resident_pages(recv_slice, SlicePool::kSliceSize), 0u);
     CHECK_EQ(resident_pages(send_slice, SlicePool::kSliceSize), 0u);

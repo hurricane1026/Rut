@@ -5,6 +5,7 @@
 #include "rut/common/http_header_validation.h"
 #include "rut/common/range_int.h"
 #include "rut/platform/socket.h"
+#include "safecpp/checked_index_range.h"
 #include <new>
 
 #include <arpa/inet.h>
@@ -166,15 +167,13 @@ HttpsEndpoint dns_https_endpoint(const RemoteJwks& policy) {
     RemoteJwks next;
     if (document.nodes[node].kind != json::Kind::Object) return false;
     u32 fields = 0;
-    for (i64 entry = document.nodes[node].child; entry != json::kNone;
-         entry = document.nodes[entry].next) {
+    for (auto entry : document.children(node)) {
         json::Writer name{document.scratch};
-        if (!document.string(document.nodes[entry].key, name)) return false;
+        if (!document.string(document.nodes[entry.index()].key, name)) return false;
         const Str kKey{document.scratch, name.len};
         if (kKey.eq(lit_str("allowedAddresses"))) {
-            if (document.nodes[entry].kind != json::Kind::Array) return false;
-            for (i64 n = document.nodes[entry].child; n != json::kNone;
-                 n = document.nodes[n].next) {
+            if (document.nodes[entry.index()].kind != json::Kind::Array) return false;
+            for (auto n : document.children(entry.index())) {
                 AllowedAddressSlots::index_type slot;
                 if (!slot.try_set(next.allowed_count)) return false;
                 auto& address = slot.at(next.allowed_addresses);
@@ -182,7 +181,8 @@ HttpsEndpoint dns_https_endpoint(const RemoteJwks& policy) {
                     (slot + range_constant<1>()).to<decltype(next.allowed_count)>();
                 json::Writer value{address, sizeof(address) - 1};
                 range_int<1, sizeof(address)> value_length;
-                if (!document.string(n, value) || !value.ok || !value_length.try_set(value.len))
+                if (!document.string(n.value(), value) || !value.ok ||
+                    !value_length.try_set(value.len))
                     return false;
                 address[value_length.index()] = 0;
                 if (strlen(address) != value_length.to_u64()) return false;
@@ -192,7 +192,7 @@ HttpsEndpoint dns_https_endpoint(const RemoteJwks& policy) {
         }
         if (kKey.eq(lit_str("dnsRecordType"))) {
             json::Writer value{document.other};
-            if (!document.string(entry, value)) return false;
+            if (!document.string(entry.value(), value)) return false;
             const Str type{document.other, value.len};
             next.dns_aaaa = type.eq(lit_str("AAAA"));
             next.dns_dual_stack = type.eq(lit_str("A+AAAA"));
@@ -202,7 +202,7 @@ HttpsEndpoint dns_https_endpoint(const RemoteJwks& policy) {
         }
         if (kKey.eq(lit_str("dnsTransport"))) {
             json::Writer value{document.other};
-            if (!document.string(entry, value)) return false;
+            if (!document.string(entry.value(), value)) return false;
             const Str transport{document.other, value.len};
             if (transport.eq(lit_str("udp")))
                 next.dns_transport = DnsTransport::Udp;
@@ -218,23 +218,23 @@ HttpsEndpoint dns_https_endpoint(const RemoteJwks& policy) {
             continue;
         }
         if (kKey.eq(lit_str("requireNonEmptyKeys"))) {
-            if (document.nodes[entry].kind != json::Kind::Boolean) return false;
-            next.require_non_empty_keys = document.raw(entry).eq(lit_str("true"));
+            if (document.nodes[entry.index()].kind != json::Kind::Boolean) return false;
+            next.require_non_empty_keys = document.raw(entry.value()).eq(lit_str("true"));
             continue;
         }
         if (kKey.eq(lit_str("admitNewKids"))) {
-            if (document.nodes[entry].kind != json::Kind::Boolean) return false;
-            next.admit_new_kids = document.raw(entry).eq(lit_str("true"));
+            if (document.nodes[entry.index()].kind != json::Kind::Boolean) return false;
+            next.admit_new_kids = document.raw(entry.value()).eq(lit_str("true"));
             continue;
         }
         if (kKey.eq(lit_str("conditionalRequests"))) {
-            if (document.nodes[entry].kind != json::Kind::Boolean) return false;
-            next.conditional_requests = document.raw(entry).eq(lit_str("true"));
+            if (document.nodes[entry.index()].kind != json::Kind::Boolean) return false;
+            next.conditional_requests = document.raw(entry.value()).eq(lit_str("true"));
             continue;
         }
         if (kKey.eq(lit_str("conditionalDiscovery"))) {
-            if (document.nodes[entry].kind != json::Kind::Boolean) return false;
-            next.conditional_discovery = document.raw(entry).eq(lit_str("true"));
+            if (document.nodes[entry.index()].kind != json::Kind::Boolean) return false;
+            next.conditional_discovery = document.raw(entry.value()).eq(lit_str("true"));
             continue;
         }
         char* target = nullptr;
@@ -295,15 +295,15 @@ HttpsEndpoint dns_https_endpoint(const RemoteJwks& policy) {
         if (target) {
             if (capacity <= 0) return false;
             json::Writer value{target, capacity - 1};
-            if (!document.string(entry, value) || !value.ok || !value.len) return false;
-            for (i64 i = 0; i < value.len; ++i)
-                if (!target[i]) return false;
+            if (!document.string(entry.value(), value) || !value.ok || !value.len) return false;
+            for (::safecpp::range_int<0> i; i < value.len; ++i)
+                if (!target[i.index()]) return false;
             target[value.len] = 0;
             continue;
         }
         i64 value = 0;
-        if (document.nodes[entry].kind != json::Kind::Number ||
-            !json::integer(document.raw(entry), value))
+        if (document.nodes[entry.index()].kind != json::Kind::Number ||
+            !json::integer(document.raw(entry.value()), value))
             return false;
         if (kKey.eq(lit_str("port"))) {
             if (!positive_value<UINT16_MAX>(value, &next.endpoint.port)) return false;
@@ -546,7 +546,8 @@ u16 read16(const u8* data) {
     u8* output = kOutput;
     const u8* compressed_end = nullptr;
     range_int<0, 17> jumps;
-    for (i64 labels = 0; labels < 128; ++labels) {
+    for ([[maybe_unused]] const auto labels :
+         ::safecpp::checked_index_range<128>::constant<128>()) {
         if (cursor >= limit) return false;
         PacketSlot start;
         if (!start.try_set(cursor - packet)) return false;
@@ -661,15 +662,15 @@ bool jwks_discovery_valid(json::Document& document, Str body, const RemoteJwks& 
                               configuration.endpoint.path);
     UriLength expected_length;
     if (!expected_length.try_set(size)) return false;
-    for (i64 n = document.nodes[0].child; n != json::kNone; n = document.nodes[n].next) {
+    for (auto n : document.children(0)) {
         json::Writer key{document.scratch};
-        if (!document.string(document.nodes[n].key, key)) return false;
+        if (!document.string(document.nodes[n.index()].key, key)) return false;
         const Str name{document.scratch, key.len};
         const bool is_issuer = name.eq(lit_str("issuer"));
         const bool is_uri = name.eq(lit_str("jwks_uri"));
         if (!is_issuer && !is_uri) continue;
         json::Writer value{document.other};
-        if (!document.string(n, value)) return false;
+        if (!document.string(n.value(), value)) return false;
         const Str text{document.other, value.len};
         if (is_issuer)
             issuer = text.eq(configured_issuer);
@@ -786,7 +787,7 @@ bool jwks_dns_answer(Str packet,
         }
     }
     if (offset != packet.len.value()) return false;
-    for (i64 depth = 0; depth < 5; ++depth) {
+    for (const auto depth : ::safecpp::checked_index_range<5>::constant<5>()) {
         Record* alias = nullptr;
         JwksDnsAddresses selected;
         auto* selected_end = selected.values;
@@ -819,7 +820,7 @@ bool jwks_dns_answer(Str packet,
             addresses = selected;
             return true;
         }
-        if (!alias || depth == 4) return false;
+        if (!alias || depth.value() == 4) return false;
         __builtin_memcpy(current, alias->target, sizeof(current));
     }
     return false;
@@ -1126,7 +1127,7 @@ bool JwksFetch::advance_dns_datagram(u64 now) {
     return accept_dns_result(result, now);
 }
 bool JwksFetch::advance_dns_stream(u64 now) {
-    for (u32 i = 0; i < 16 && dns_step_ != DnsStep::None; ++i) {
+    for (::safecpp::range_int<0, 17> i; i < 16 && dns_step_ != DnsStep::None; ++i) {
         if (dns_step_ == DnsStep::Connect) {
             pollfd ready{dns_fd_, POLLOUT, 0};
             const int kReady = poll(&ready, 1, 0);

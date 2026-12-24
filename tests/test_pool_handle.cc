@@ -3,6 +3,7 @@
 #include "rut/runtime/pool_handle.h"
 #include "rut/runtime/slab_pool.h"
 #include "rut/runtime/timer_wheel.h"
+#include "safecpp/checked_index_range.h"
 #include "test_buffer.h"
 
 using namespace rut;
@@ -255,7 +256,7 @@ TEST(pool_handle, timer_wheel_advance_reentrancy_close_and_refresh_peers) {
     CHECK(!c3->timer_node.empty());
 
     // Advance 4 intermediate ticks (buckets 1..4 are empty), then tick bucket 5.
-    for (i64 step = 0; step < 4; ++step) {
+    for ([[maybe_unused]] const auto step : ::safecpp::checked_index_range<4>::constant<4>()) {
         i64 empty_count = 0;
         wheel.advance([&](Connection*) { test::add_test_count(empty_count); });
         CHECK_EQ(empty_count, 0);

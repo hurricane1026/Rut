@@ -5,6 +5,7 @@
 #include "rut/common/modular_int.h"
 #include "rut/common/range_int.h"
 #include "rut/platform/write.h"
+#include "safecpp/checked_index_range.h"
 #include <utility>
 
 #include <errno.h>
@@ -93,7 +94,8 @@ core::Expected<void, SourceLiveAccessLogStartError> SourceLiveAccessLogSession::
     SourceAccessLogFd&& output, LiveAccessLogRing* const* rings, u32 ring_count) {
     SourceLiveAccessLogRingBinding bindings[kMaxRings]{};
     if (rings != nullptr && ring_count <= kMaxRings)
-        for (u32 i = 0; i < ring_count; i++) bindings[i].ring = rings[i];
+        for (::safecpp::range_int<0, __int128_t{kMaxRings} + 1> i; i < ring_count; ++i)
+            bindings[i.index()].ring = rings[i.index()];
     return start_impl(static_cast<SourceAccessLogFd&&>(output),
                       rings != nullptr ? bindings : nullptr,
                       ring_count,
@@ -112,9 +114,9 @@ core::Expected<void, SourceLiveAccessLogStartError> SourceLiveAccessLogSession::
     SourceLiveAccessLogRingBinding base_bindings[kMaxRings]{};
     SourceLiveAccessLogHostRing* host_rings[kMaxRings]{};
     if (bindings != nullptr && ring_count <= kMaxRings) {
-        for (u32 i = 0; i < ring_count; i++) {
-            base_bindings[i] = {bindings[i].ring, bindings[i].lease};
-            host_rings[i] = bindings[i].host_ring;
+        for (::safecpp::range_int<0, __int128_t{kMaxRings} + 1> i; i < ring_count; ++i) {
+            base_bindings[i.index()] = {bindings[i.index()].ring, bindings[i.index()].lease};
+            host_rings[i.index()] = bindings[i.index()].host_ring;
         }
     }
     return start_impl(static_cast<SourceAccessLogFd&&>(output),
@@ -140,75 +142,78 @@ core::Expected<void, SourceLiveAccessLogStartError> SourceLiveAccessLogSession::
         return core::make_unexpected(SourceLiveAccessLogStartError{
             SourceLiveAccessLogStartErrorKind::InvalidRingCount, kSourceLiveAccessLogNoRing, 0});
 
-    for (u32 i = 0; i < ring_count; i++) {
-        if (bindings[i].ring == nullptr)
+    for (::safecpp::range_int<0, __int128_t{kMaxRings} + 1> i; i < ring_count; ++i) {
+        if (bindings[i.index()].ring == nullptr)
             return core::make_unexpected(
                 SourceLiveAccessLogStartError{SourceLiveAccessLogStartErrorKind::NullRing,
-                                              bounded_remainder<256>(i).to<u8>(),
+                                              bounded_remainder<256>(i.to<unsigned>()).to<u8>(),
                                               0});
-        for (u32 j = 0; j < i; j++) {
-            if (bindings[i].ring == bindings[j].ring)
+        for (::safecpp::range_int<0, __int128_t{kMaxRings} + 1> j; j < i.to<unsigned>(); ++j) {
+            if (bindings[i.index()].ring == bindings[j.index()].ring)
                 return core::make_unexpected(
                     SourceLiveAccessLogStartError{SourceLiveAccessLogStartErrorKind::DuplicateRing,
-                                                  bounded_remainder<256>(i).to<u8>(),
+                                                  bounded_remainder<256>(i.to<unsigned>()).to<u8>(),
                                                   0});
         }
-        if (!allow_unleased && bindings[i].lease == nullptr)
+        if (!allow_unleased && bindings[i.index()].lease == nullptr)
             return core::make_unexpected(
                 SourceLiveAccessLogStartError{SourceLiveAccessLogStartErrorKind::NullLease,
-                                              bounded_remainder<256>(i).to<u8>(),
+                                              bounded_remainder<256>(i.to<unsigned>()).to<u8>(),
                                               0});
-        if (bindings[i].lease != nullptr) {
-            for (u32 j = 0; j < i; j++) {
-                if (bindings[i].lease == bindings[j].lease)
+        if (bindings[i.index()].lease != nullptr) {
+            for (::safecpp::range_int<0, __int128_t{kMaxRings} + 1> j; j < i.to<unsigned>(); ++j) {
+                if (bindings[i.index()].lease == bindings[j.index()].lease)
                     return core::make_unexpected(SourceLiveAccessLogStartError{
                         SourceLiveAccessLogStartErrorKind::DuplicateLease,
-                        bounded_remainder<256>(i).to<u8>(),
+                        bounded_remainder<256>(i.to<unsigned>()).to<u8>(),
                         0});
             }
         }
         if (host_rings != nullptr) {
-            if (host_rings[i] == nullptr ||
-                !host_rings[i]->binding_valid(bindings[i].ring, bindings[i].lease))
+            if (host_rings[i.index()] == nullptr ||
+                !host_rings[i.index()]->binding_valid(bindings[i.index()].ring,
+                                                      bindings[i.index()].lease))
                 return core::make_unexpected(SourceLiveAccessLogStartError{
                     SourceLiveAccessLogStartErrorKind::InvalidRingState,
-                    bounded_remainder<256>(i).to<u8>(),
+                    bounded_remainder<256>(i.to<unsigned>()).to<u8>(),
                     0});
-            for (u32 j = 0; j < i; j++) {
-                if (host_rings[i] == host_rings[j])
+            for (::safecpp::range_int<0, __int128_t{kMaxRings} + 1> j; j < i.to<unsigned>(); ++j) {
+                if (host_rings[i.index()] == host_rings[j.index()])
                     return core::make_unexpected(SourceLiveAccessLogStartError{
                         SourceLiveAccessLogStartErrorKind::InvalidRingState,
-                        bounded_remainder<256>(i).to<u8>(),
+                        bounded_remainder<256>(i.to<unsigned>()).to<u8>(),
                         0});
             }
         }
-        const u64 published = bindings[i].ring->published_pos.load(std::memory_order_acquire);
-        const u64 committed = bindings[i].ring->committed_pos.load(std::memory_order_acquire);
+        const u64 published =
+            bindings[i.index()].ring->published_pos.load(std::memory_order_acquire);
+        const u64 committed =
+            bindings[i.index()].ring->committed_pos.load(std::memory_order_acquire);
         const u64 pending =
             wrap_seq<RingSeqTag>(published).distance_since(wrap_seq<RingSeqTag>(committed));
         if (pending > LiveAccessLogRing::kCapacity)
             return core::make_unexpected(
                 SourceLiveAccessLogStartError{SourceLiveAccessLogStartErrorKind::InvalidRingState,
-                                              bounded_remainder<256>(i).to<u8>(),
+                                              bounded_remainder<256>(i.to<unsigned>()).to<u8>(),
                                               0});
     }
 
     ring_count_ = ring_count;
-    for (u32 i = 0; i < ring_count_; i++) {
-        rings_[i] = bindings[i].ring;
-        host_rings_[i] = host_rings != nullptr ? host_rings[i] : nullptr;
-        if (bindings[i].lease == nullptr) continue;
+    for (::safecpp::range_int<0, __int128_t{kMaxRings} + 1> i; i < ring_count_; ++i) {
+        rings_[i.index()] = bindings[i.index()].ring;
+        host_rings_[i.index()] = host_rings != nullptr ? host_rings[i.index()] : nullptr;
+        if (bindings[i.index()].lease == nullptr) continue;
         SourceLiveAccessLogSession* expected = nullptr;
-        if (!bindings[i].lease->compare_exchange_strong(
+        if (!bindings[i.index()].lease->compare_exchange_strong(
                 expected, this, std::memory_order_acq_rel, std::memory_order_acquire)) {
             const SourceLiveAccessLogStartError error{
                 SourceLiveAccessLogStartErrorKind::LeaseConflict,
-                bounded_remainder<256>(i).to<u8>(),
+                bounded_remainder<256>(i.to<unsigned>()).to<u8>(),
                 0};
             release_ring_borrows();
             return core::make_unexpected(error);
         }
-        leases_[i] = bindings[i].lease;
+        leases_[i.index()] = bindings[i.index()].lease;
     }
 
     const i32 data_fd = create_notification(data_signal_fd_);
@@ -601,18 +606,18 @@ void SourceLiveAccessLogSession::close_owned() {
 }
 
 void SourceLiveAccessLogSession::release_ring_borrows() {
-    for (u32 i = 0; i < ring_count_; i++) {
-        if (leases_[i] != nullptr) {
+    for (::safecpp::range_int<0, __int128_t{kMaxRings} + 1> i; i < ring_count_; ++i) {
+        if (leases_[i.index()] != nullptr) {
             SourceLiveAccessLogSession* expected = this;
-            if (!leases_[i]->compare_exchange_strong(
+            if (!leases_[i.index()]->compare_exchange_strong(
                     expected, nullptr, std::memory_order_release, std::memory_order_relaxed))
                 publish_fatal(SourceLiveAccessLogFatalKind::Protocol,
-                              bounded_remainder<256>(i).to<u8>(),
+                              bounded_remainder<256>(i.to<unsigned>()).to<u8>(),
                               EPROTO);
         }
-        leases_[i] = nullptr;
-        rings_[i] = nullptr;
-        host_rings_[i] = nullptr;
+        leases_[i.index()] = nullptr;
+        rings_[i.index()] = nullptr;
+        host_rings_[i.index()] = nullptr;
     }
     ring_count_ = 0u;
 }

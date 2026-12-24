@@ -4,6 +4,7 @@
 #include "rut/compiler/rir.h"
 #include "rut/runtime/compile_to_config.h"
 #include "rut/runtime/route_table.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 
 using namespace rut;
@@ -75,9 +76,9 @@ void make_full_transform(char (&strip)[129], char (&replace)[129], u32 n) {
     replace[0] = '/';
     strip[127] = '/';
     replace[127] = '/';
-    for (u32 i = 1; i < 127; i++) {
-        strip[i] = 'a';
-        replace[i] = 'b';
+    for (::safecpp::range_int<1, 128> i; i < 127; ++i) {
+        strip[i.index()] = 'a';
+        replace[i.index()] = 'b';
     }
     strip[1] = test::checked_test_sum<char>('a', n);
     replace[1] = test::checked_test_sum<char>('A', n);
@@ -86,12 +87,12 @@ void make_full_transform(char (&strip)[129], char (&replace)[129], u32 n) {
 void make_full_query_transform(char (&strip)[129], char (&replace)[129], u32 n) {
     strip[0] = '/';
     strip[127] = '/';
-    for (u32 i = 1; i < 127; i++) strip[i] = 'a';
+    for (::safecpp::range_int<1, 128> i; i < 127; ++i) strip[i.index()] = 'a';
     strip[1] = test::checked_test_sum<char>('a', n);
 
     replace[0] = '/';
     replace[1] = '?';
-    for (u32 i = 2; i < 128; i++) replace[i] = 'b';
+    for (::safecpp::range_int<2, 129> i; i < 128; ++i) replace[i.index()] = 'b';
     replace[2] = test::checked_test_sum<char>('A', n);
 }
 
@@ -103,13 +104,13 @@ TEST(target_transform, forward_target_hex_validation_exhaustive) {
         return (value >= '0' && value <= '9') || (value >= 'a' && value <= 'f') ||
                (value >= 'A' && value <= 'F');
     };
-    for (u32 high = 0; high < 256; high++) {
+    for (const auto high : ::safecpp::checked_index_range<256>::constant<256>()) {
         range_int<0, 256> high_value;
-        REQUIRE(high_value.try_set(high));
+        REQUIRE(high_value.try_set(high.to<unsigned>()));
         const u8 kHigh = high_value.to<u8>();
-        for (u32 low = 0; low < 256; low++) {
+        for (const auto low : ::safecpp::checked_index_range<256>::constant<256>()) {
             range_int<0, 256> low_value;
-            REQUIRE(low_value.try_set(low));
+            REQUIRE(low_value.try_set(low.to<unsigned>()));
             const u8 kLow = low_value.to<u8>();
             __builtin_memcpy(target + 2, &kHigh, 1);
             __builtin_memcpy(target + 3, &kLow, 1);
@@ -209,19 +210,23 @@ TEST(target_transform, replacement_prefix_static_query_grammar_is_bounded_and_fa
     char maximum[128];
     maximum[0] = '/';
     maximum[1] = '?';
-    for (u32 i = 2; i < sizeof(maximum); i++) maximum[i] = 'a';
+    for (::safecpp::range_int<2, __int128_t{sizeof(maximum)} + 1> i; i < sizeof(maximum); ++i)
+        maximum[i.index()] = 'a';
     char overlong[129];
     overlong[0] = '/';
     overlong[1] = '?';
-    for (u32 i = 2; i < sizeof(overlong); i++) overlong[i] = 'a';
+    for (::safecpp::range_int<2, __int128_t{sizeof(overlong)} + 1> i; i < sizeof(overlong); ++i)
+        overlong[i.index()] = 'a';
     char terminal_maximum[128];
     terminal_maximum[0] = '/';
-    for (u32 i = 1; i < sizeof(terminal_maximum) - 2; i++) terminal_maximum[i] = 'a';
+    for (::safecpp::range_int<1, UINT32_MAX + 1LL> i; i < sizeof(terminal_maximum) - 2; ++i)
+        terminal_maximum[i.index()] = 'a';
     terminal_maximum[126] = '/';
     terminal_maximum[127] = '?';
     char terminal_overlong[129];
     terminal_overlong[0] = '/';
-    for (u32 i = 1; i < sizeof(terminal_overlong) - 2; i++) terminal_overlong[i] = 'a';
+    for (::safecpp::range_int<1, UINT32_MAX + 1LL> i; i < sizeof(terminal_overlong) - 2; ++i)
+        terminal_overlong[i.index()] = 'a';
     terminal_overlong[127] = '/';
     terminal_overlong[128] = '?';
 
@@ -342,10 +347,13 @@ TEST(target_transform, count_and_aggregate_caps_are_bounded) {
     char strips[kMaxForwardTargetTransforms][8];
     char replaces[kMaxForwardTargetTransforms][8];
     RouteConfig count_cfg{};
-    for (u32 i = 0; i < kMaxForwardTargetTransforms; i++) {
-        make_short_transform(strips[i], replaces[i], i);
-        REQUIRE_EQ(count_cfg.add_target_transform(transform({strips[i], 4}, {replaces[i], 4})),
-                   (range_int{i} + range_constant<1>()).value());
+    for (::safecpp::range_int<0, __int128_t{kMaxForwardTargetTransforms} + 1> i;
+         i < kMaxForwardTargetTransforms;
+         ++i) {
+        make_short_transform(strips[i.index()], replaces[i.index()], i.to<unsigned>());
+        REQUIRE_EQ(count_cfg.add_target_transform(
+                       transform({strips[i.index()], 4}, {replaces[i.index()], 4})),
+                   (range_int{i.to<unsigned>()} + range_constant<1>()).value());
     }
     CHECK_EQ(count_cfg.target_transform_count, kMaxForwardTargetTransforms);
     char extra_strip[] = "/extra/";
@@ -355,9 +363,10 @@ TEST(target_transform, count_and_aggregate_caps_are_bounded) {
     char full_strips[9][129];
     char full_replaces[9][129];
     ForwardTargetTransformSpec exact[kMaxForwardTargetTransforms];
-    for (u32 i = 0; i < 9; i++) {
-        make_full_transform(full_strips[i], full_replaces[i], i);
-        exact[i] = transform({full_strips[i], 128}, {full_replaces[i], 128});
+    for (const auto i : ::safecpp::checked_index_range<9>::constant<9>()) {
+        make_full_transform(full_strips[i.index()], full_replaces[i.index()], i.to<unsigned>());
+        exact[i.index()] =
+            transform({full_strips[i.index()], 128}, {full_replaces[i.index()], 128});
     }
     CHECK(forward_target_transform_table_valid(exact, 8));
     CHECK_FALSE(forward_target_transform_table_valid(exact, 9));
@@ -374,9 +383,9 @@ TEST(target_transform, query_bearing_table_and_aggregate_caps_are_bounded) {
     char strips[9][129];
     char replaces[9][129];
     ForwardTargetTransformSpec specs[9];
-    for (u32 i = 0; i < 9; i++) {
-        make_full_query_transform(strips[i], replaces[i], i);
-        specs[i] = transform({strips[i], 128}, {replaces[i], 128});
+    for (const auto i : ::safecpp::checked_index_range<9>::constant<9>()) {
+        make_full_query_transform(strips[i.index()], replaces[i.index()], i.to<unsigned>());
+        specs[i.index()] = transform({strips[i.index()], 128}, {replaces[i.index()], 128});
     }
     CHECK(forward_target_transform_table_valid(specs, 8));
     CHECK_FALSE(forward_target_transform_table_valid(specs, 9));
@@ -393,9 +402,9 @@ TEST(target_transform, adjacent_aggregate_overflow_is_rejected_atomically) {
     char strips[9][129];
     char replaces[9][129];
     ForwardTargetTransformSpec specs[9];
-    for (u32 i = 0; i < 8; i++) {
-        make_full_transform(strips[i], replaces[i], i);
-        specs[i] = transform({strips[i], 128}, {replaces[i], 128});
+    for (const auto i : ::safecpp::checked_index_range<8>::constant<8>()) {
+        make_full_transform(strips[i.index()], replaces[i.index()], i.to<unsigned>());
+        specs[i.index()] = transform({strips[i.index()], 128}, {replaces[i.index()], 128});
     }
     // Reduce one valid prefix by one byte, then append the valid one-byte
     // prefixes. The complete table is exactly 2049 bytes, adjacent to the
@@ -410,7 +419,8 @@ TEST(target_transform, adjacent_aggregate_overflow_is_rejected_atomically) {
 
     rir::Module mod{};
     mod.target_transform_count = 9;
-    for (u32 i = 0; i < 9; i++) mod.target_transforms[i] = specs[i];
+    for (const auto i : ::safecpp::checked_index_range<9>::constant<9>())
+        mod.target_transforms[i.index()] = specs[i.index()];
     RouteConfig cfg{};
     CHECK_FALSE(populate_route_config(cfg, mod));
     CHECK_EQ(cfg.target_transform_count, 0u);

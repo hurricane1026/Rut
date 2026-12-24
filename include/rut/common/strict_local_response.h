@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/checked_index_range.h"
 #include "rut/common/exact_path_view.h"
 #include "rut/common/http_header_validation.h"
 #include "rut/common/linear_type.h"
@@ -64,10 +65,12 @@ inline bool exact_strict_local_response_binding_shape_valid(
         binding.policy_id == 0 || binding.reserved1 != 0)
         return false;
     const i64 path_len = range_int{binding.path_len}.value();
-    for (i64 i = 0; i < path_len; i++)
-        if (!exact_strict_local_response_path_byte_valid(binding.path[i])) return false;
-    for (i64 i = path_len; i <= ExactStrictLocalResponseBinding::kMaxPathLength; i++)
-        if (binding.path[i] != 0) return false;
+    for (::safecpp::range_int<0> i; i < path_len; ++i)
+        if (!exact_strict_local_response_path_byte_valid(binding.path[i.index()])) return false;
+    for (auto i = ::rut::checked_loop_start(path_len);
+         i <= ExactStrictLocalResponseBinding::kMaxPathLength;
+         ++i)
+        if (binding.path[i.index()] != 0) return false;
     if (binding.path_view == ExactPathView::SlashNormalized) {
         if (binding.path_len == 1) return false;
         char normalized[kMaxExactPathViewLen]{};
@@ -80,8 +83,8 @@ inline bool exact_strict_local_response_binding_shape_valid(
             normalized_len != binding.path_len)
             return false;
         const i64 normalized_count = range_int{normalized_len}.value();
-        for (i64 i = 0; i < normalized_count; i++)
-            if (normalized[i] != binding.path[i]) return false;
+        for (::safecpp::range_int<0> i; i < normalized_count; ++i)
+            if (normalized[i.index()] != binding.path[i.index()]) return false;
     }
     return true;
 }
@@ -97,8 +100,8 @@ inline bool exact_strict_local_response_binding_shape_valid(
         return __builtin_memcmp(
                    bindings, kNeutral, count.scaled_by<sizeof(*bindings)>().to_u64()) == 0;
     }
-    for (i64 i = 0; i < binding_count; i++)
-        if (!exact_strict_local_response_binding_is_neutral(bindings[i])) return false;
+    for (::safecpp::range_int<0> i; i < binding_count; ++i)
+        if (!exact_strict_local_response_binding_is_neutral(bindings[i.index()])) return false;
     return true;
 }
 
@@ -167,8 +170,8 @@ static_assert(offsetof(StrictLocalResponsePolicySpec, body) == 56);
 [[nodiscard]] inline bool strict_local_response_safe_text(Str value, i64 cap) {
     if (cap < 0 || value.ptr == nullptr || value.len.value() <= 0 || value.len.value() > cap)
         return false;
-    for (i64 i = 0; i < value.len.value(); i++) {
-        const u8 c = byte_value(value.ptr[i]);
+    for (::safecpp::range_int<0> i; i < value.len.value(); ++i) {
+        const u8 c = byte_value(value.ptr[i.index()]);
         if (c < 0x20 || c == 0x7f) return false;
     }
     return true;
@@ -291,8 +294,8 @@ namespace detail {
         return false;
 
     range_int<0, __int128_t{kMaxStrictLocalResponsePolicyBytes} + 1> total_bytes;
-    for (i64 i = 0; i < policy_count; i++) {
-        const auto& policy = policies[i];
+    for (::safecpp::range_int<0> i; i < policy_count; ++i) {
+        const auto& policy = policies[i.index()];
         if (internal_propagation
                 ? !strict_local_response_policy_spec_valid_for_internal_propagation(policy)
                 : !strict_local_response_policy_spec_valid(policy))
@@ -309,8 +312,8 @@ namespace detail {
 
     bool referenced[kMaxStrictLocalResponsePolicies]{};
     range_int<0, __int128_t{kStrictLocalResponseMethodSlots} + 1> reference_count;
-    for (i64 slot = 0; slot < method_slot_count; slot++) {
-        const u16 id = method_policy_ids[slot];
+    for (::safecpp::range_int<0> slot; slot < method_slot_count; ++slot) {
+        const u16 id = method_policy_ids[slot.index()];
         if (id == 0) continue;
         range_int<1, __int128_t{kMaxStrictLocalResponsePolicies} + 1> policy_id;
         if (!policy_id.try_set(id) || policy_id.value() > policy_count) return false;
@@ -321,8 +324,8 @@ namespace detail {
         kIndex.at(referenced) = true;
     }
     if (reference_count.value() != policy_count) return false;
-    for (i64 i = 0; i < policy_count; i++)
-        if (!referenced[i]) return false;
+    for (::safecpp::range_int<0> i; i < policy_count; ++i)
+        if (!referenced[i.index()]) return false;
     return true;
 }
 
@@ -370,8 +373,8 @@ namespace detail {
         return false;
 
     range_int<0, __int128_t{kMaxStrictLocalResponsePolicyBytes} + 1> total_bytes;
-    for (i64 i = 0; i < policy_count; i++) {
-        const auto& policy = policies[i];
+    for (::safecpp::range_int<0> i; i < policy_count; ++i) {
+        const auto& policy = policies[i.index()];
         if (internal_propagation
                 ? !strict_local_response_policy_spec_valid_for_internal_propagation(policy)
                 : !strict_local_response_policy_spec_valid(policy))
@@ -405,8 +408,10 @@ namespace detail {
         return true;
     };
     if (pre_route_policy_ids[kStrictLocalResponseAnyMethodSlot] != 0) return false;
-    for (i64 slot = 1; slot < range_constant<kStrictLocalResponseMethodSlots>().value(); slot++) {
-        const u16 id = pre_route_policy_ids[slot];
+    for (::safecpp::range_int<1> slot;
+         slot < range_constant<kStrictLocalResponseMethodSlots>().value();
+         ++slot) {
+        const u16 id = pre_route_policy_ids[slot.index()];
         if (id == 0) continue;
         range_int<0, kMaxStrictLocalResponsePolicies> index;
         if (!add_reference(id, &index)) return false;
@@ -414,19 +419,21 @@ namespace detail {
             policies[index.index()].head_mode != StrictLocalResponseHeadMode::SuppressBody)
             return false;
     }
-    for (i64 slot = 0; slot < range_constant<kStrictLocalResponseMethodSlots>().value(); slot++) {
-        const u16 id = unmatched_policy_ids[slot];
+    for (::safecpp::range_int<0> slot;
+         slot < range_constant<kStrictLocalResponseMethodSlots>().value();
+         ++slot) {
+        const u16 id = unmatched_policy_ids[slot.index()];
         if (id == 0) continue;
         range_int<0, kMaxStrictLocalResponsePolicies> index;
         if (!add_reference(id, &index)) return false;
-        if ((slot == range_constant<kStrictLocalResponseAnyMethodSlot>().value() ||
-             slot == range_constant<kStrictLocalResponseHeadMethodSlot>().value()) &&
+        if ((slot.value() == range_constant<kStrictLocalResponseAnyMethodSlot>().value() ||
+             slot.value() == range_constant<kStrictLocalResponseHeadMethodSlot>().value()) &&
             policies[index.index()].head_mode != StrictLocalResponseHeadMode::SuppressBody)
             return false;
     }
-    for (i64 i = 0; i < exact_binding_capacity; i++) {
-        const auto binding = exact_bindings[i];
-        if (i >= exact_binding_count) {
+    for (::safecpp::range_int<0> i; i < exact_binding_capacity; ++i) {
+        const auto binding = exact_bindings[i.index()];
+        if (i.value() >= exact_binding_count) {
             if (!exact_strict_local_response_binding_is_neutral(binding)) return false;
             continue;
         }
@@ -438,14 +445,14 @@ namespace detail {
              binding.method == kStrictLocalResponseHeadMethodSlot) &&
             policies[index.index()].head_mode != StrictLocalResponseHeadMode::SuppressBody)
             return false;
-        for (i64 prior = 0; prior < i; prior++) {
-            const auto& earlier = exact_bindings[prior];
+        for (::safecpp::range_int<0> prior; prior < i.value(); ++prior) {
+            const auto& earlier = exact_bindings[prior.index()];
             if (earlier.method != binding.method || earlier.path_view != binding.path_view ||
                 earlier.path_len != binding.path_len)
                 continue;
             bool equal = true;
-            for (i64 byte = 0; byte < range_int{binding.path_len}.value(); byte++)
-                equal &= earlier.path[byte] == binding.path[byte];
+            for (::safecpp::range_int<0> byte; byte < range_int{binding.path_len}.value(); ++byte)
+                equal &= earlier.path[byte.index()] == binding.path[byte.index()];
             if (equal) return false;
         }
     }

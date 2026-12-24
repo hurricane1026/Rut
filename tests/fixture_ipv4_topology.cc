@@ -6,6 +6,7 @@
 #include "fixture_exact_input_mount_owner.h"
 #include "fixture_private_directory_lease.h"
 #include "fixture_privileged_listener.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/modular_int.h"
 #include "rut/common/types.h"
 #include "safecpp/checked_arithmetic.h"
@@ -516,9 +517,9 @@ static bool run_command_impl(const std::vector<std::string>& arguments,
 // callers already log or check `result.output` themselves on failure.
 static std::string summarize_argv(const std::vector<std::string>& arguments) {
     std::string summary;
-    for (size_t i = 0; i < arguments.size(); ++i) {
+    for (::safecpp::range_int<0> i; i < arguments.size(); ++i) {
         if (i != 0) summary += ' ';
-        summary += arguments[i];
+        summary += arguments[i.index()];
     }
     return summary;
 }
@@ -712,13 +713,14 @@ static bool mark_child_descriptors_cloexec(int open_max) {
     if (errno != ENOSYS && errno != EINVAL) return false;
 #endif
     if (open_max < 3) return false;
-    for (int fd = 3; fd < open_max; ++fd) {
-        const int flags = fcntl(fd, F_GETFD);
+    for (::safecpp::range_int<3, INT32_MAX + 1LL> fd; fd < open_max; ++fd) {
+        const int flags = fcntl(fd.to<int>(), F_GETFD);
         if (flags < 0) {
             if (errno == EBADF) continue;
             return false;
         }
-        if ((flags & FD_CLOEXEC) == 0 && fcntl(fd, F_SETFD, flags | FD_CLOEXEC) != 0) return false;
+        if ((flags & FD_CLOEXEC) == 0 && fcntl(fd.to<int>(), F_SETFD, flags | FD_CLOEXEC) != 0)
+            return false;
     }
     return true;
 }
@@ -1216,8 +1218,8 @@ static bool exact_read_send_receipt(int fd, const ExactReadSupervisorReceipt& re
     std::int64_t grace_end = 0;
     if (command_deadline_after_ms(exact_read_monotonic_ns(), 50, &grace_end)) {
         grace_end = std::min(start.final_deadline_ns, grace_end);
-        for (auto now = exact_read_monotonic_ns(); now > 0 && now < grace_end;
-             now = exact_read_monotonic_ns())
+        for (auto now = rut::range_int{exact_read_monotonic_ns()}; now > 0 && now < grace_end;
+             now = rut::range_int{exact_read_monotonic_ns()})
             poll(nullptr, 0, 2);
     }
     kill(group_wait_target(worker), SIGKILL);
@@ -1870,7 +1872,7 @@ private:
     bool unicode_escape(unsigned& code_unit) {
         if (!bytes_available(4u)) return false;
         code_unit = 0;
-        for (size_t count = 0; count < 4; ++count) {
+        for ([[maybe_unused]] const auto count : ::safecpp::checked_index_range<4>::constant<4>()) {
             const char digit = take_char();
             if (!hex_digit(digit)) return false;
             if (safecpp::mul_overflow(code_unit, 16u, &code_unit) ||
@@ -1903,7 +1905,7 @@ private:
         const size_t length = rut::test::checked_test_sum<size_t>(continuation_count, 1u);
         if (!bytes_available(length)) return false;
         rut::test::add_test_count(position_);
-        for (size_t count = 0; count < continuation_count; ++count) {
+        for (::safecpp::range_int<0> count; count < continuation_count; ++count) {
             const unsigned char next = rut::byte_value(take_char());
             if ((next & 0xc0) != 0x80) return false;
             if (safecpp::mul_overflow(code_point, 64u, &code_point)) return false;
@@ -2191,9 +2193,9 @@ static bool parse_sidecar_inspect_record(const std::string& record,
     }
     std::array<JsonValue, 5> json_fields;
     const std::array<size_t, 5> json_indices{11, 13, 14, 15, 16};
-    for (size_t offset = 0; offset < json_indices.size(); ++offset) {
-        const size_t index = json_indices[offset];
-        if (!parse_json(fields[index], json_fields[offset])) {
+    for (::safecpp::range_int<0> offset; offset < json_indices.size(); ++offset) {
+        const size_t index = json_indices[offset.index()];
+        if (!parse_json(fields[index], json_fields[offset.index()])) {
             error = "sidecar inspection JSON was malformed at field " + std::to_string(index);
             return false;
         }
@@ -2276,7 +2278,7 @@ static bool proc_identity(pid_t pid, ProcIdentity& identity, bool require_netns 
     char state = 0;
     long ignored = 0;
     if (!(fields >> state >> ignored >> ignored)) return false;
-    for (int field = 6; field <= 22; field++) {
+    for (::safecpp::range_int<6, 24> field; field <= 22; ++field) {
         std::string value;
         if (!(fields >> value)) return false;
         if (field == 22) {
@@ -2647,12 +2649,15 @@ static bool choose_address(const std::string& subnet,
     if (!parse_cidr(subnet, low, high) || !valid_gateway(subnet, gateway) ||
         !parse_ipv4(gateway, gateway_value))
         return false;
-    for (auto candidate = rut::test::checked_test_sum(low, 1u); candidate < high;
-         rut::test::add_test_count(candidate)) {
-        if (candidate == gateway_value || ((candidate >> 24) & 0xffu) == 127u ||
-            ((candidate >> 24) & 0xffu) == 0u || candidate == low || candidate == high)
+    for (auto candidate =
+             ::rut::checked_loop_start<UINT32_MAX + 1LL>(rut::test::checked_test_sum(low, 1u));
+         candidate < high;
+         ++candidate) {
+        if (candidate == gateway_value || ((candidate.to<unsigned>() >> 24) & 0xffu) == 127u ||
+            ((candidate.to<unsigned>() >> 24) & 0xffu) == 0u || candidate == low ||
+            candidate == high)
             continue;
-        in_addr value{htonl(candidate)};
+        in_addr value{htonl(candidate.to<unsigned>())};
         char printed[INET_ADDRSTRLEN]{};
         if (inet_ntop(AF_INET, &value, printed, sizeof(printed)) != nullptr) {
             address = printed;
@@ -4469,9 +4474,9 @@ private:
                     break;
             }
             record.clear();
-            for (size_t index = 0; index < fields.size(); ++index) {
+            for (::safecpp::range_int<0> index; index < fields.size(); ++index) {
                 if (index != 0) record += '|';
-                record += fields[index];
+                record += fields[index.index()];
             }
         }
         if (!parse_sidecar_inspect_record(record, snapshot, error)) return false;
@@ -6751,9 +6756,9 @@ static bool exact_input_mount_argv(const std::vector<std::string>& argv,
                               ",readonly,bind-propagation=rprivate";
     const auto exact_pair = [&](const std::string& option, const std::string& value) {
         size_t count = 0;
-        for (size_t index = 1; index < argv.size(); rut::test::add_test_count(index))
-            if (argv[rut::test::checked_test_difference<size_t>(index, 1u)] == option &&
-                argv[index] == value)
+        for (::safecpp::range_int<1> index; index < argv.size(); ++index)
+            if (argv[rut::test::checked_test_difference<size_t>(index.to_u64(), 1u)] == option &&
+                argv[index.index()] == value)
                 rut::test::add_test_count(count);
         return count == 1u;
     };
@@ -7171,14 +7176,14 @@ static bool parse_nginx_proc_net_tcp(const std::string& contents,
 static bool strict_tcp6_port_absent(const std::string& contents, u16 port) {
     NginxProcTcpTable table;
     if (!parse_nginx_proc_net_tcp(contents, 32u, table)) return false;
-    for (std::size_t index = 0u; index < table.count; ++index)
-        if (table.rows[index].local_port == port) return false;
+    for (::safecpp::range_int<0> index; index < table.count; ++index)
+        if (table.rows[index.index()].local_port == port) return false;
     return true;
 }
 
 static bool strict_tcp_port_absent(const NginxProcTcpTable& table, u16 port) {
-    for (std::size_t index = 0u; index < table.count; ++index)
-        if (table.rows[index].local_port == port) return false;
+    for (::safecpp::range_int<0> index; index < table.count; ++index)
+        if (table.rows[index.index()].local_port == port) return false;
     return true;
 }
 
@@ -7190,8 +7195,8 @@ static bool strict_exact_nginx_listener(const NginxProcTcpTable& table,
                                         fixture_privileged_listener::Diagnostic& diagnostic) {
     std::size_t selected_rows = 0u;
     u64 selected_inode = 0u;
-    for (std::size_t index = 0u; index < table.count; ++index) {
-        const auto& row = table.rows[index];
+    for (::safecpp::range_int<0> index; index < table.count; ++index) {
+        const auto& row = table.rows[index.index()];
         if (row.local_port != kExactInputTopologyBuilderPort) continue;
         rut::test::add_test_count(selected_rows);
         if (row.local_ipv4 != positive || row.state != 0x0au || row.inode == 0u ||
@@ -7333,9 +7338,10 @@ static bool validate_pinned_nginx_http_observation(ExactInputNginxLifecycleObser
                                           {"Content-Type", "text/html"},
                                           {"Content-Length", "157"},
                                           {"Connection", "close"}}};
-    for (std::size_t i = 0; i < expected.size(); ++i) {
-        if (observation.http.parsed.headers[i].name != expected[i].name ||
-            (i != 1u && observation.http.parsed.headers[i].value != expected[i].value)) {
+    for (::safecpp::range_int<0> i; i < expected.size(); ++i) {
+        if (observation.http.parsed.headers[i.index()].name != expected[i.index()].name ||
+            (i != 1u &&
+             observation.http.parsed.headers[i.index()].value != expected[i.index()].value)) {
             error = "pinned nginx 502 response header order/value mismatch";
             return false;
         }
@@ -7603,8 +7609,8 @@ static bool capture_rotation_terminal_tcp(ExactInputMountOwner& owner,
     std::size_t listeners = 0u;
     std::size_t time_wait = 0u;
     fixture_privileged_listener::ProcTcpRecord terminal;
-    for (std::size_t index = 0u; index < table.count; ++index) {
-        const auto& row = table.rows[index];
+    for (::safecpp::range_int<0> index; index < table.count; ++index) {
+        const auto& row = table.rows[index.index()];
         if (row.local_port != kExactInputTopologyBuilderPort) continue;
         if (row.state == 0x0au) {
             rut::test::add_test_count(listeners);
@@ -10417,9 +10423,9 @@ bool exact_input_mount_test_read_runner_case(ExactInputReadRunnerTestCase test_c
         case ExactInputReadRunnerTestCase::MaxSizeExact:
             name = "max";
             expected.resize(fixture_exact_input_file_lease::kMaximumInputBytes);
-            for (size_t index = 0; index < expected.size(); ++index)
-                reinterpret_cast<unsigned char*>(expected.data())[index] =
-                    (safecpp::bounded_remainder<251>(index) + safecpp::range_constant<1>())
+            for (::safecpp::range_int<0> index; index < expected.size(); ++index)
+                reinterpret_cast<unsigned char*>(expected.data())[index.index()] =
+                    (safecpp::bounded_remainder<251>(index.to_u64()) + safecpp::range_constant<1>())
                         .to<u8>();
             break;
         case ExactInputReadRunnerTestCase::EmbeddedNulExact:
@@ -11761,12 +11767,13 @@ bool validate_held_namespace_generation_rotation_receipt(
     const std::array<std::string, 4> container_ids{
         old_topology.holder_id, old_sidecar.id, new_topology.holder_id, new_sidecar.id};
     bool pairwise_distinct_ids = true;
-    for (size_t left = 0; left < container_ids.size(); ++left)
-        for (size_t right = rut::test::checked_test_sum<size_t>(left, 1u);
+    for (::safecpp::range_int<0> left; left < container_ids.size(); ++left)
+        for (auto right =
+                 ::rut::checked_loop_start(rut::test::checked_test_sum<size_t>(left.to_u64(), 1u));
              right < container_ids.size();
              ++right)
-            pairwise_distinct_ids =
-                pairwise_distinct_ids && container_ids[left] != container_ids[right];
+            pairwise_distinct_ids = pairwise_distinct_ids &&
+                                    container_ids[left.index()] != container_ids[right.index()];
     if (!require(retained_rotation_topology_equal(old_topology, new_topology),
                  "retained network/IPAM/probe evidence") ||
         !require(stable_rotation_sidecar_equal(old_sidecar, new_sidecar),
@@ -12106,8 +12113,9 @@ static bool rotation_write_observation_equal(const ExactInputReadObservation& le
 static bool nginx_headers_equal(const std::vector<bounded_http_exchange::Header>& left,
                                 const std::vector<bounded_http_exchange::Header>& right) {
     if (left.size() != right.size()) return false;
-    for (std::size_t index = 0u; index < left.size(); ++index)
-        if (left[index].name != right[index].name || left[index].value != right[index].value)
+    for (::safecpp::range_int<0> index; index < left.size(); ++index)
+        if (left[index.index()].name != right[index.index()].name ||
+            left[index.index()].value != right[index.index()].value)
             return false;
     return true;
 }
@@ -12355,10 +12363,13 @@ bool validate_exact_input_rotation_live_evidence(const ExactInputRotationLiveEvi
                                          generation.new_generation.sidecar.id,
                                          evidence.old_mounted.id,
                                          evidence.fresh_mounted.id};
-    for (std::size_t left = 0; left < ids.size(); ++left)
-        for (std::size_t right = rut::test::checked_test_sum<size_t>(left, 1u); right < ids.size();
+    for (::safecpp::range_int<0> left; left < ids.size(); ++left)
+        for (auto right =
+                 ::rut::checked_loop_start(rut::test::checked_test_sum<size_t>(left.to_u64(), 1u));
+             right < ids.size();
              ++right)
-            if (ids[left] == ids[right]) return reject("pairwise distinct container IDs");
+            if (ids[left.index()] == ids[right.index()])
+                return reject("pairwise distinct container IDs");
     const auto tuple_distinct =
         [](pid_t left_pid, std::uint64_t left_start, pid_t right_pid, std::uint64_t right_start) {
             return left_pid != right_pid || left_start != right_start;
@@ -13099,9 +13110,9 @@ bool pure_validation_self_checks(std::string& error) {
     };
     const auto raw_record = [](const std::vector<std::string>& fields) {
         std::string record;
-        for (size_t index = 0; index < fields.size(); ++index) {
+        for (::safecpp::range_int<0> index; index < fields.size(); ++index) {
             if (index != 0) record += '|';
-            record += fields[index];
+            record += fields[index.index()];
         }
         return record;
     };
@@ -13130,15 +13141,15 @@ bool pure_validation_self_checks(std::string& error) {
         "[]",
         "[]",
     };
-    for (size_t index = 0; index < raw_sidecar_fields.size(); ++index) {
+    for (::safecpp::range_int<0> index; index < raw_sidecar_fields.size(); ++index) {
         std::vector<std::string> changed_fields = raw_sidecar_fields;
-        changed_fields[index] = raw_mutations[index];
+        changed_fields[index.index()] = raw_mutations[index.index()];
         HeldNamespaceSidecarSnapshot changed;
         raw_error.clear();
         if (!parse_sidecar_inspect_record(raw_record(changed_fields), changed, raw_error) ||
             sidecar_snapshot_equal(parsed_raw, changed)) {
-            error =
-                "raw sidecar inspect field mutation was hidden at field " + std::to_string(index);
+            error = "raw sidecar inspect field mutation was hidden at field " +
+                    std::to_string(index.to_u64());
             return false;
         }
     }

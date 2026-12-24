@@ -2,6 +2,7 @@
 #include "completion_dispatch_fixture.h"
 #include "rut/runtime/event_loop.h"
 #include "rut/runtime/flight_ledger.h"
+#include "safecpp/checked_index_range.h"
 #ifdef __linux__
 #include "iouring_storage_fixture.h"
 #include "rut/common/mapped_unique.h"
@@ -640,6 +641,16 @@ static void check_storage_trap(rut::test::TestCase* _tc,
     CHECK(WTERMSIG(status) == SIGILL || WTERMSIG(status) == SIGTRAP);
 }
 
+TEST(flight_ledger, submission_cursor_wraps_across_zero) {
+    IoUringPosition cursor{UINT32_MAX};
+    CHECK_EQ(cursor.distance_to(1), 2u);
+    CHECK_EQ(cursor.slot(63), 63u);
+    ++cursor;
+    CHECK_EQ(cursor.slot(63), 0u);
+    ++cursor;
+    CHECK(cursor == IoUringPosition{1});
+}
+
 TEST(flight_ledger, scheduler_inspects_a_bounded_cq_prefix_without_consuming_it) {
     IoUringPosition head{UINT32_MAX};
     auto tail = head.advanced_by(32);
@@ -1124,7 +1135,8 @@ TEST(flight_ledger, handler_wait_rejects_replacement_and_retires_once) {
 
 TEST(flight_ledger, handler_timer_window_never_evicts_an_outstanding_target) {
     HandlerTimerOwners owners;
-    for (i64 i = 0; i < 31; ++i) REQUIRE(owners.record_target());
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<31>::constant<31>())
+        REQUIRE(owners.record_target());
     CHECK_FALSE(owners.record_target());
     CHECK(owners.owns(31, 1, false));
     CHECK_FALSE(owners.owns(31, 32, false));
@@ -2550,24 +2562,27 @@ int main(int argc, char** argv) {
 TEST(flight_ledger, state_encoding_is_bounded_unique_and_rejects_invalid_lanes) {
     bool seen[1000]{};
     i64 count = 0;
-    for (u8 a = 0; a < 5; ++a)
-        for (u8 b = 0; b < 5; ++b)
-            for (u8 c = 0; c < 5; ++c)
-                for (u8 flags = 0; flags < 8; ++flags) {
+    for (const auto a : ::safecpp::checked_index_range<5>::constant<5>())
+        for (const auto b : ::safecpp::checked_index_range<5>::constant<5>())
+            for (const auto c : ::safecpp::checked_index_range<5>::constant<5>())
+                for (::safecpp::range_int<0, 9> flags; flags < 8; ++flags) {
                     FlightStateModel model;
-                    const u8 codes[] = {a, b, c};
+                    const u8 codes[] = {
+                        a.to<::safecpp::u8>(), b.to<::safecpp::u8>(), c.to<::safecpp::u8>()};
                     const u8 bits[] = {FlightStateModel::kRecvBit,
                                        FlightStateModel::kSendBit,
                                        FlightStateModel::kUpstreamBit};
-                    for (u8 lane = 0; lane < 3; ++lane) {
-                        if (codes[lane] == 1 || codes[lane] == 2 || codes[lane] == 3)
-                            model.target_mask |= bits[lane];
-                        if (codes[lane] == 2 || codes[lane] == 4) model.cancel_mask |= bits[lane];
-                        if (codes[lane] == 3) model.cancel_retry_mask |= bits[lane];
+                    for (const auto lane : ::safecpp::checked_index_range<3>::constant<3>()) {
+                        if (codes[lane.index()] == 1 || codes[lane.index()] == 2 ||
+                            codes[lane.index()] == 3)
+                            model.target_mask |= bits[lane.index()];
+                        if (codes[lane.index()] == 2 || codes[lane.index()] == 4)
+                            model.cancel_mask |= bits[lane.index()];
+                        if (codes[lane.index()] == 3) model.cancel_retry_mask |= bits[lane.index()];
                     }
-                    model.timer_owned = (flags & 4) != 0;
-                    model.batch_pinned = (flags & 2) != 0;
-                    model.closing = (flags & 1) != 0;
+                    model.timer_owned = (flags.to<unsigned char>() & 4) != 0;
+                    model.batch_pinned = (flags.to<unsigned char>() & 2) != 0;
+                    model.closing = (flags.to<unsigned char>() & 1) != 0;
                     range_int<0, 1000> id;
                     REQUIRE(id.try_set(model.encode_valid_state().value()));
                     CHECK_FALSE(id.at(seen));

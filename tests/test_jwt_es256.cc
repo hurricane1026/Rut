@@ -3,6 +3,7 @@
 #include "rut/runtime/es256_policy.h"
 #include "rut/runtime/json.h"
 #include "rut/runtime/jwt_es256.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 
 #include <openssl/crypto.h>
@@ -40,9 +41,9 @@ TEST(jwt_es256, published_rfc_decode_and_failure_publication) {
     CHECK(document.source.ptr == payload);
     char token[1024];
     __builtin_memcpy(token, kEs256Token.ptr, kEs256Token.len.value());
-    for (i64 i = 0; i < kEs256Token.len.value(); test::add_test_count(i)) {
-        const char original = token[i];
-        token[i] = original == 'A' ? 'B' : 'A';
+    for (::safecpp::range_int<0> i; i < kEs256Token.len.value(); ++i) {
+        const char original = token[i.index()];
+        token[i.index()] = original == 'A' ? 'B' : 'A';
         CHECK(!jwt_es256_decode(verifier,
                                 document,
                                 {token, kEs256Token.len.value()},
@@ -53,7 +54,7 @@ TEST(jwt_es256, published_rfc_decode_and_failure_publication) {
         CHECK(!document.valid);
         CHECK_EQ(document.count, 0u);
         CHECK(document.source.ptr == nullptr);
-        token[i] = original;
+        token[i.index()] = original;
     }
     payload[0] = 'z';
     length = 42;
@@ -168,19 +169,19 @@ TEST(jwt_es256, shard_activation_configuration_ownership_and_revocation) {
                          lit_str(R"(,"jti":"live","iat":100})"),
                          lit_str(R"(,"jti":"live"})"),
                          lit_str(R"(,"iat":101})")};
-    for (u32 i = 0; i < sizeof(tails) / sizeof(tails[0]); ++i) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < sizeof(tails) / sizeof(tails[0]); ++i) {
         char claim_bytes[1024];
         json::Writer claims{claim_bytes, sizeof(claim_bytes)};
         claims.text({test::Es256Fixture::claims.ptr, test::Es256Fixture::claims.len.value() - 1});
-        claims.text(tails[i]);
+        claims.text(tails[i.index()]);
         REQUIRE(claims.ok);
         signed_token = fixture.sign(test::Es256Fixture::header, {claim_bytes, claims.len}, token);
         REQUIRE(!signed_token.empty());
         CHECK_EQ(
             policies.verify(
                 2, policy, document, signed_token, 1700000000, payload, sizeof(payload), &length),
-            i == 0);
-        if (i != 0) {
+            i.to<unsigned>() == 0);
+        if (i.to<unsigned>() != 0) {
             CHECK_EQ(length, 0u);
             CHECK(!document.valid);
         }
@@ -219,31 +220,37 @@ int main(int argc, char** argv) {
                              lit_str("missing_type"),
                              lit_str("wrong_type"),
                              lit_str("duplicate_type")};
-        for (u32 i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < sizeof(names) / sizeof(names[0]);
+             ++i) {
             char claims_bytes[1024];
             json::Writer claims{claims_bytes, sizeof(claims_bytes)};
             claims.text(lit_str(R"({"sub":"alice","aud":"gateway","iat":101,"iss":)"));
-            if (!json::quote(i == 2 ? lit_str("wrong") : lit_str("issuer"), claims)) return 1;
+            if (!json::quote(i.to<unsigned>() == 2 ? lit_str("wrong") : lit_str("issuer"), claims))
+                return 1;
             claims.text(lit_str(R"(,"exp":)"));
-            claims.text(i == 3 ? lit_str("1") : lit_str("4102444800"));
+            claims.text(i.to<unsigned>() == 3 ? lit_str("1") : lit_str("4102444800"));
             claims.text(lit_str(R"(,"scope":)"));
-            if (!json::quote(i == 1 ? lit_str("other") : lit_str("orders:read"), claims)) return 1;
+            if (!json::quote(i.to<unsigned>() == 1 ? lit_str("other") : lit_str("orders:read"),
+                             claims))
+                return 1;
             claims.text(lit_str(R"(,"jti":)"));
-            if (!json::quote(i == 4 ? lit_str("revoked") : lit_str("live"), claims)) return 1;
+            if (!json::quote(i.to<unsigned>() == 4 ? lit_str("revoked") : lit_str("live"), claims))
+                return 1;
             claims.put('}');
             const Str header =
-                i == 5   ? lit_str(R"({"alg":"RS256","kid":"current","typ":"at+jwt"})")
-                : i == 6 ? lit_str(R"({"alg":"ES256","kid":"unknown","typ":"at+jwt"})")
-                : i == 7 ? test::Es256Fixture::header
-                : i == 8 ? lit_str(R"({"alg":"ES256","kid":"current","typ":"JWT"})")
-                : i == 9
+                i.to<unsigned>() == 5 ? lit_str(R"({"alg":"RS256","kid":"current","typ":"at+jwt"})")
+                : i.to<unsigned>() == 6
+                    ? lit_str(R"({"alg":"ES256","kid":"unknown","typ":"at+jwt"})")
+                : i.to<unsigned>() == 7 ? test::Es256Fixture::header
+                : i.to<unsigned>() == 8 ? lit_str(R"({"alg":"ES256","kid":"current","typ":"JWT"})")
+                : i.to<unsigned>() == 9
                     ? lit_str(
                           R"({"alg":"ES256","kid":"current","typ":"at+jwt","t\u0079p":"at+jwt"})")
                     : lit_str(R"({"alg":"ES256","kid":"current","typ":"at+jwt"})");
             const Str signed_token = fixture.sign(header, {claims_bytes, claims.len}, token);
             if (!claims.ok || signed_token.empty()) return 1;
             result.put(',');
-            if (!json::quote(names[i], result)) return 1;
+            if (!json::quote(names[i.index()], result)) return 1;
             result.put(':');
             if (!json::quote(signed_token, result)) return 1;
         }
@@ -301,23 +308,24 @@ TEST(jwt_es256, explicit_type_binds_protected_header_before_identity_publication
         {lit_str(R"({"alg":"ES256","kid":"current","cty":"at+jwt"})"), false, true},
         {lit_str(R"({"alg":"ES256","kid":"current","typ":"at+jwt"})"), true, true},
     };
-    for (u32 index = 0; index < sizeof(cases) / sizeof(cases[0]); ++index) {
-        const auto& item = cases[index];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> index; index < sizeof(cases) / sizeof(cases[0]);
+         ++index) {
+        const auto& item = cases[index.index()];
         char token[4096], payload[8192];
         const Str value = fixture.sign(
             item.header,
             lit_str(R"({"sub":"alice","iss":"issuer","aud":"gateway","exp":200,"typ":"at+jwt"})"),
             token);
         REQUIRE(value.len.value());
-        for (u32 shard = 0; shard < 2; ++shard) {
-            for (u32 policy = 0; policy < 2; ++policy) {
+        for (const auto shard : ::safecpp::checked_index_range<2>::constant<2>()) {
+            for (const auto policy : ::safecpp::checked_index_range<2>::constant<2>()) {
                 json::Document document;
                 REQUIRE(document.parse(lit_str("{}")));
                 i64 length = 99;
                 allocations = 0;
                 tracking = true;
-                const bool accepted = policies.verify(shard,
-                                                      configurations[policy],
+                const bool accepted = policies.verify(shard.to<unsigned>(),
+                                                      configurations[policy.index()],
                                                       document,
                                                       value,
                                                       100,
@@ -326,7 +334,7 @@ TEST(jwt_es256, explicit_type_binds_protected_header_before_identity_publication
                                                       &length);
                 tracking = false;
                 CHECK_EQ(allocations, 0u);
-                CHECK_EQ(accepted, policy ? item.typed : item.plain);
+                CHECK_EQ(accepted, policy.to<unsigned>() ? item.typed : item.plain);
                 CHECK_EQ(document.valid, accepted);
                 if (!accepted) {
                     CHECK_EQ(length, 0u);
@@ -374,11 +382,11 @@ TEST(jwt_es256, explicit_type_configuration_is_bounded_owned_and_strict) {
         CHECK(!policy.load(text));
         CHECK(!policy.keys().valid());
     }
-    for (u32 size = 128; size <= 129; ++size) {
+    for (::safecpp::range_int<128, 131> size; size <= 129; ++size) {
         char options[256];
         json::Writer writer{options};
         writer.text(lit_str(R"(,"requiredType":")"));
-        for (u32 i = 0; i < size; ++i) writer.put('a');
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < size.value(); ++i) writer.put('a');
         writer.put('"');
         REQUIRE(writer.ok);
         const Str text = policy_with_type_options(fixture, {options, writer.len}, bytes);
@@ -387,7 +395,8 @@ TEST(jwt_es256, explicit_type_configuration_is_bounded_owned_and_strict) {
         if (size != 128) continue;
         __builtin_memset(bytes, '!', text.len.value());
         CHECK_EQ(policy.required_type().len.value(), 128u);
-        for (u32 i = 0; i < 128; ++i) CHECK_EQ(policy.required_type().ptr[i], 'a');
+        for (const auto i : ::safecpp::checked_index_range<128>::constant<128>())
+            CHECK_EQ(policy.required_type().ptr[i.index()], 'a');
         // The bound applies to decoded bytes; actual token verification must agree.
         char header[512], token[4096], payload[8192];
         json::Writer head{header};
@@ -465,11 +474,10 @@ TEST(jwt_es256, failed_type_policy_does_not_leak_into_separately_trusted_jwks_im
     json::Document document;
     REQUIRE(document.parse(fixture.policy));
     Str jwks;
-    for (i64 node = document.nodes[0].child; node != json::kNone;
-         node = document.nodes[node].next) {
+    for (auto node : document.children(0)) {
         json::Writer name{document.scratch};
-        REQUIRE(document.string(document.nodes[node].key, name));
-        if (Str{document.scratch, name.len}.eq(lit_str("jwks"))) jwks = document.raw(node);
+        REQUIRE(document.string(document.nodes[node.index()].key, name));
+        if (Str{document.scratch, name.len}.eq(lit_str("jwks"))) jwks = document.raw(node.value());
     }
     REQUIRE(jwks.len.value());
     const Str ids[] = {lit_str("current")};

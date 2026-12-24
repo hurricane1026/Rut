@@ -13,6 +13,7 @@
 #include "rut/compiler/verifier.h"
 #include "rut/envoy/converter.h"
 #include "rut/envoy/parser.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 #include <algorithm>
 #include <cctype>
@@ -477,9 +478,9 @@ std::string cluster_json(const std::string& name, int port) {
 
 std::string json_array(const std::vector<std::string>& items) {
     std::string out = "[";
-    for (size_t i = 0; i < items.size(); i++) {
+    for (::safecpp::range_int<0> i; i < items.size(); ++i) {
         if (i != 0u) out += ", ";
-        out += items[i];
+        out += items[i.index()];
     }
     out += "]";
     return out;
@@ -723,11 +724,11 @@ std::string sim_dispatch(const std::vector<SimRoute>& routes, const std::string&
 // already escape-free, so this only guards against a fixture growing one.
 std::string rut_unescape(const std::string& s) {
     std::string out;
-    for (size_t i = 0; i < s.size(); test::add_test_count(i)) {
-        if (s[i] == '\\' && test::checked_test_sum<size_t>(i, 1u) < s.size()) {
-            test::add_test_count(i);
+    for (::safecpp::range_int<0> i; i < s.size(); ++i) {
+        if (s[i.index()] == '\\' && test::checked_test_sum<size_t>(i.to_u64(), 1u) < s.size()) {
+            ++i;
         }
-        out += s[i];
+        out += s[i.index()];
     }
     return out;
 }
@@ -766,18 +767,19 @@ std::vector<RutNode> parse_rut_route_nodes(const std::string& rut_text) {
 
         const size_t body_start =
             test::checked_test_sum<size_t>(text_end, std::string("\" {\n").size());
-        size_t i = body_start;
+        range_int<0, kI64ExclusiveEnd> i;
+        if (!i.try_set(body_start) || rut_text.size() > INT64_MAX) return nodes;
         int depth = 1;
-        for (; i < rut_text.size() && depth > 0; i++) {
-            if (rut_text[i] == '{')
+        for (; i.to_u64() < rut_text.size() && depth > 0; ++i) {
+            if (rut_text[i.index()] == '{')
                 test::add_test_count(depth);
-            else if (rut_text[i] == '}')
+            else if (rut_text[i.index()] == '}')
                 test::subtract_test_count(depth);
         }
         const std::string body =
             rut_text.substr(body_start,
                             test::checked_test_difference<size_t>(
-                                test::checked_test_difference<size_t>(i, 1u), body_start));
+                                test::checked_test_difference<size_t>(i.to_u64(), 1u), body_start));
 
         std::vector<std::pair<bool, std::string>> conditions;
         size_t cpos = 0;
@@ -810,18 +812,18 @@ std::vector<RutNode> parse_rut_route_nodes(const std::string& rut_text) {
                 num_start, test::checked_test_difference<size_t>(num_end, num_start)))));
             fpos = num_end;
         }
-        for (size_t k = 0; k < conditions.size(); k++) {
+        for (::safecpp::range_int<0> k; k < conditions.size(); ++k) {
             RutArm arm;
-            arm.is_exact = conditions[k].first;
-            arm.compare_text = conditions[k].second;
-            arm.cluster_index = k < clusters.size() ? clusters[k] : 0u;
+            arm.is_exact = conditions[k.index()].first;
+            arm.compare_text = conditions[k.index()].second;
+            arm.cluster_index = k < clusters.size() ? clusters[k.index()] : 0u;
             node.arms.push_back(arm);
         }
         RutArm terminal;
         terminal.cluster_index = clusters.empty() ? 0u : clusters.back();
         node.arms.push_back(terminal);
         nodes.push_back(node);
-        pos = i;
+        pos = i.to_u64();
     }
     return nodes;
 }
@@ -849,9 +851,9 @@ std::string rut_dispatch(const std::vector<RutNode>& nodes,
         }
     }
     if (node == nullptr || node->arms.empty()) return "<404>";  // no emitted node applies
-    for (size_t i = 0; i < node->arms.size(); i++) {
-        const RutArm& arm = node->arms[i];
-        if (test::checked_test_sum<size_t>(i, 1u) == node->arms.size())
+    for (::safecpp::range_int<0> i; i < node->arms.size(); ++i) {
+        const RutArm& arm = node->arms[i.index()];
+        if (test::checked_test_sum<size_t>(i.to_u64(), 1u) == node->arms.size())
             return rut_cluster_name(cluster_names, arm.cluster_index);
         const bool matches =
             arm.is_exact ? (probe == arm.compare_text) : (probe != arm.compare_text);
@@ -1319,7 +1321,7 @@ TEST(envoy_convert, cli_input_rewrite_during_read_is_detected) {
          1u,
          &clean_a},
     };
-    for (int iteration = 0; iteration < 5; iteration++) {
+    for (const auto iteration : ::safecpp::checked_index_range<5>::constant<5>()) {
         for (const Case& c : cases) {
             REQUIRE(write_file(path, fixture.content_a));
             const TracedRun traced = run_converter_with_rewrites(g_executable, path, c.rewrites);
@@ -1327,7 +1329,7 @@ TEST(envoy_convert, cli_input_rewrite_during_read_is_detected) {
                 fprintf(stderr,
                         "case '%s' (iteration %d, %zu rewrite(s) done): unexpected stderr: %s\n",
                         c.name,
-                        iteration,
+                        iteration.to<int>(),
                         traced.rewrites_done,
                         traced.run.err.c_str());
             CHECK(traced.rewrites_done >= c.min_rewrites);
@@ -1367,7 +1369,7 @@ TEST(envoy_convert, cli_input_rename_during_read_is_detected) {
     CliOutcome changed;
     changed.err = path + ":1:1: input changed while it was being read\n";
 
-    for (int iteration = 0; iteration < 5; iteration++) {
+    for ([[maybe_unused]] const auto iteration : ::safecpp::checked_index_range<5>::constant<5>()) {
         // A publisher's atomic rename lands exactly while the converter is
         // stopped at its own `close(fd)` entry, after both reads have
         // already agreed on the pre-rename content.
@@ -2682,8 +2684,10 @@ TEST(envoy_convert, token_budget_goldens_match_the_real_lexer) {
 TEST(envoy_convert, capacity_covers_worst_case_node_arm_duplication) {
     std::vector<std::string> prefixes;
     std::string cumulative;
-    for (u32 depth = 1u; depth < envoy::kMaxEnvoyRoutes; depth++) {
-        cumulative += "seg" + std::to_string(depth) + "/";
+    for (::safecpp::range_int<1, __int128_t{envoy::kMaxEnvoyRoutes} + 1> depth;
+         depth < envoy::kMaxEnvoyRoutes;
+         ++depth) {
+        cumulative += "seg" + std::to_string(depth.to<unsigned>()) + "/";
         prefixes.push_back("/" + cumulative);
     }
     // Narrowest (most segments) first, broadest non-root prefix last.
@@ -2693,11 +2697,12 @@ TEST(envoy_convert, capacity_covers_worst_case_node_arm_duplication) {
 
     std::vector<std::string> routes;
     std::vector<std::string> clusters;
-    for (size_t i = 0; i < prefixes.size(); i++) {
-        const std::string cluster_name = "backend" + std::to_string(i);
-        routes.push_back(prefix_route_json(prefixes[i], cluster_name));
+    for (::safecpp::range_int<0> i; i < prefixes.size(); ++i) {
+        const std::string cluster_name = "backend" + std::to_string(i.to_u64());
+        routes.push_back(prefix_route_json(prefixes[i.index()], cluster_name));
         clusters.push_back(cluster_json(
-            cluster_name, test::checked_test_sum<int>(9000, test::checked_test_integer<int>(i))));
+            cluster_name,
+            test::checked_test_sum<int>(9000, test::checked_test_integer<int>(i.to_u64()))));
     }
 
     const std::string text = route_list_json(json_array(routes), json_array(clusters));
@@ -3145,8 +3150,8 @@ TEST(envoy_convert, brute_force_equivalence_ordered_route_list) {
         parse_rut_route_nodes(to_string((*lowered).value().view()));
     REQUIRE_EQ(rut_nodes.size(), 2u);
     std::vector<std::string> cluster_names;
-    for (u32 i = 0; i < parsed.value().clusters.len; i++)
-        cluster_names.push_back(to_string(parsed.value().clusters[i].name));
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < parsed.value().clusters.len; ++i)
+        cluster_names.push_back(to_string(parsed.value().clusters[i.index()].name));
 
     const std::vector<std::string> probes = {
         "/",          "/healthz",    "/healthzz",   "/health",     "/api",
@@ -3199,8 +3204,8 @@ TEST(envoy_convert, brute_force_equivalence_exact_before_own_prefix_no_catch_all
         parse_rut_route_nodes(to_string((*lowered).value().view()));
     REQUIRE_EQ(rut_nodes.size(), 1u);  // "/api" (no root declared)
     std::vector<std::string> cluster_names;
-    for (u32 i = 0; i < parsed.value().clusters.len; i++)
-        cluster_names.push_back(to_string(parsed.value().clusters[i].name));
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < parsed.value().clusters.len; ++i)
+        cluster_names.push_back(to_string(parsed.value().clusters[i.index()].name));
 
     const std::vector<std::string> probes = {
         "/",
@@ -3261,8 +3266,10 @@ TEST(envoy_convert, golden_compiles) {
     CHECK_EQ(rir.module.func_count, 2u);  // route HEAD "/" and route "/"
 
     u32 unmatched_count = 0;
-    for (u32 i = 0; i < kStrictLocalResponseMethodSlots; i++)
-        if (rir.module.unmatched_policy_ids[i] != 0) test::add_test_count(unmatched_count);
+    for (::safecpp::range_int<0, __int128_t{kStrictLocalResponseMethodSlots} + 1> i;
+         i < kStrictLocalResponseMethodSlots;
+         ++i)
+        if (rir.module.unmatched_policy_ids[i.index()] != 0) test::add_test_count(unmatched_count);
     CHECK_EQ(unmatched_count, 1u);
 
     rir.destroy();

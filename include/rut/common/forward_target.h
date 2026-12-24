@@ -2,6 +2,7 @@
 
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
+#include "safecpp/checked_index_range.h"
 
 namespace rut {
 
@@ -11,9 +12,12 @@ struct ForwardTargetHexTable {
     u8 values[256]{};
 
     constexpr ForwardTargetHexTable() {
-        for (i64 value = '0'; value <= '9'; value++) values[value] = 1;
-        for (i64 value = 'a'; value <= 'f'; value++) values[value] = 1;
-        for (i64 value = 'A'; value <= 'F'; value++) values[value] = 1;
+        for (::safecpp::range_int<48, 59> value; value.value() <= '9'; ++value)
+            values[value.index()] = 1;
+        for (::safecpp::range_int<97, 104> value; value.value() <= 'f'; ++value)
+            values[value.index()] = 1;
+        for (::safecpp::range_int<65, 72> value; value.value() <= 'F'; ++value)
+            values[value.index()] = 1;
     }
 
     [[nodiscard]] constexpr bool contains(u8 value) const { return values[value] != 0; }

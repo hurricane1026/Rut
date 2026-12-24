@@ -1,6 +1,7 @@
 #include "../testing/test_buffer.h"
 #include "fixture_identity_bundle.h"
 #include "fixture_wire.h"
+#include "safecpp/checked_index_range.h"
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -416,9 +417,9 @@ static bool receive_fails(const std::vector<unsigned char>& wire,
 }
 
 static bool compare_manifests(const IdentityBundle& expected, const IdentityBundle& actual) {
-    for (size_t i = 0; i < kRoleCount; arithmetic::add_test_count(i)) {
-        const RoleManifest& a = expected.roles[i].manifest;
-        const RoleManifest& b = actual.roles[i].manifest;
+    for (::safecpp::range_int<0, __int128_t{kRoleCount} + 1> i; i < kRoleCount; ++i) {
+        const RoleManifest& a = expected.roles[i.index()].manifest;
+        const RoleManifest& b = actual.roles[i.index()].manifest;
         if (a.role != b.role || a.pid != b.pid || a.start != b.start || a.ppid != b.ppid ||
             a.pgid != b.pgid || a.sid != b.sid || a.uid != b.uid || a.gid != b.gid ||
             a.netns != b.netns || a.exe_dev != b.exe_dev || a.exe_ino != b.exe_ino ||

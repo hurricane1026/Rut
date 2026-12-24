@@ -6,6 +6,7 @@
 #include "rut/runtime/connection.h"
 #include "rut/runtime/io_event.h"
 #include "rut/runtime/traffic_capture.h"
+#include "safecpp/checked_index_range.h"
 
 namespace rut {
 
@@ -404,8 +405,8 @@ inline u8 ascii_lower(u8 c) {
 
 [[nodiscard]] inline bool ascii_ci_eq(const u8* data, const char* lit, i64 len) {
     if (len < 0 || (len > 0 && (!data || !lit))) return false;
-    for (i64 i = 0; i < len; i++) {
-        if (ascii_lower(data[i]) != ascii_lower(byte_value(lit[i]))) return false;
+    for (::safecpp::range_int<0> i; i < len; ++i) {
+        if (ascii_lower(data[i.index()]) != ascii_lower(byte_value(lit[i.index()]))) return false;
     }
     return true;
 }

@@ -8,6 +8,7 @@
 #include "rut/compiler/rir_printer.h"
 #include "rut/runtime/compile_to_config.h"
 #include "rut/runtime/route_table.h"
+#include "safecpp/checked_index_range.h"
 #include "test_buffer.h"
 
 using namespace rut;
@@ -46,8 +47,8 @@ RedirectPolicySpec fixed_policy(Str body = lit_str("ok")) {
 
 bool equal_bytes(const char* actual, u32 actual_len, const char* expected, u32 expected_len) {
     if (actual_len != expected_len) return false;
-    for (u32 i = 0; i < actual_len; i++)
-        if (actual[i] != expected[i]) return false;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < actual_len; ++i)
+        if (actual[i.index()] != expected[i.index()]) return false;
     return true;
 }
 
@@ -312,9 +313,9 @@ TEST(redirect_policy, static_authority_foundation_accepts_only_bounded_dns_ipv4_
     char max_total[kMaxRedirectStaticAuthorityLen];
     u32 at = 0;
     const u32 max_total_labels[] = {63, 63, 63, 61};
-    for (u32 label = 0; label < 4; label++) {
-        if (label != 0) test::append_test_byte(max_total, at) = '.';
-        for (size_t i = 0; i < max_total_labels[label]; i++)
+    for (const auto label : ::safecpp::checked_index_range<4>::constant<4>()) {
+        if (label.to<unsigned>() != 0) test::append_test_byte(max_total, at) = '.';
+        for (::safecpp::range_int<0> i; i < max_total_labels[label.index()]; ++i)
             test::append_test_byte(max_total, at) = 'a';
     }
     REQUIRE_EQ(at, kMaxRedirectStaticAuthorityLen);
@@ -323,9 +324,9 @@ TEST(redirect_policy, static_authority_foundation_accepts_only_bounded_dns_ipv4_
     char too_long_total[kMaxRedirectStaticAuthorityLen + 1];
     at = 0;
     const u32 too_long_labels[] = {63, 63, 63, 62};
-    for (u32 label = 0; label < 4; label++) {
-        if (label != 0) test::append_test_byte(too_long_total, at) = '.';
-        for (size_t i = 0; i < too_long_labels[label]; i++)
+    for (const auto label : ::safecpp::checked_index_range<4>::constant<4>()) {
+        if (label.to<unsigned>() != 0) test::append_test_byte(too_long_total, at) = '.';
+        for (::safecpp::range_int<0> i; i < too_long_labels[label.index()]; ++i)
             test::append_test_byte(too_long_total, at) = 'a';
     }
     REQUIRE_EQ(at, kMaxRedirectStaticAuthorityLen + 1);
@@ -333,8 +334,12 @@ TEST(redirect_policy, static_authority_foundation_accepts_only_bounded_dns_ipv4_
 
     char max_label[63];
     char too_long_label[64];
-    for (u32 i = 0; i < sizeof(max_label); i++) max_label[i] = 'a';
-    for (u32 i = 0; i < sizeof(too_long_label); i++) too_long_label[i] = 'a';
+    for (::safecpp::range_int<0, __int128_t{sizeof(max_label)} + 1> i; i < sizeof(max_label); ++i)
+        max_label[i.index()] = 'a';
+    for (::safecpp::range_int<0, __int128_t{sizeof(too_long_label)} + 1> i;
+         i < sizeof(too_long_label);
+         ++i)
+        too_long_label[i.index()] = 'a';
     CHECK(redirect_policy_safe_static_authority({max_label, sizeof(max_label)}));
     CHECK_FALSE(redirect_policy_safe_static_authority({too_long_label, sizeof(too_long_label)}));
 
@@ -373,7 +378,9 @@ TEST(redirect_policy, new_metadata_participates_in_equality) {
 
 TEST(redirect_policy, exact_field_count_and_aggregate_boundaries_are_bounded) {
     char max_body[kMaxRedirectBodyLen];
-    for (u32 i = 0; i < kMaxRedirectBodyLen; i++) max_body[i] = static_cast<char>(i);
+    for (::safecpp::range_int<0, __int128_t{kMaxRedirectBodyLen} + 1> i; i < kMaxRedirectBodyLen;
+         ++i)
+        max_body[i.index()] = ::rut::test::pattern_char(i.to<unsigned>());
     CHECK(redirect_policy_spec_valid(policy({max_body, kMaxRedirectBodyLen})));
 
     char too_large_body[kMaxRedirectBodyLen + 1];
@@ -384,10 +391,22 @@ TEST(redirect_policy, exact_field_count_and_aggregate_boundaries_are_bounded) {
     char max_server[kMaxRedirectServerLen];
     char max_content_type[kMaxRedirectContentTypeLen];
     char max_path[kMaxRedirectTargetPathLen];
-    for (u32 i = 0; i < kMaxRedirectReasonLen; i++) max_reason[i] = 'r';
-    for (u32 i = 0; i < kMaxRedirectServerLen; i++) max_server[i] = 's';
-    for (u32 i = 0; i < kMaxRedirectContentTypeLen; i++) max_content_type[i] = 'x';
-    for (u32 i = 0; i < kMaxRedirectTargetPathLen; i++) max_path[i] = 'a';
+    for (::safecpp::range_int<0, __int128_t{kMaxRedirectReasonLen} + 1> i;
+         i < kMaxRedirectReasonLen;
+         ++i)
+        max_reason[i.index()] = 'r';
+    for (::safecpp::range_int<0, __int128_t{kMaxRedirectServerLen} + 1> i;
+         i < kMaxRedirectServerLen;
+         ++i)
+        max_server[i.index()] = 's';
+    for (::safecpp::range_int<0, __int128_t{kMaxRedirectContentTypeLen} + 1> i;
+         i < kMaxRedirectContentTypeLen;
+         ++i)
+        max_content_type[i.index()] = 'x';
+    for (::safecpp::range_int<0, __int128_t{kMaxRedirectTargetPathLen} + 1> i;
+         i < kMaxRedirectTargetPathLen;
+         ++i)
+        max_path[i.index()] = 'a';
     max_path[0] = '/';
     auto exact_fields = policy({nullptr, 0});
     exact_fields.reason = {max_reason, kMaxRedirectReasonLen};
@@ -398,20 +417,27 @@ TEST(redirect_policy, exact_field_count_and_aggregate_boundaries_are_bounded) {
 
     char bodies[4][kMaxRedirectBodyLen];
     RedirectPolicySpec exact[kMaxRedirectPolicies];
-    for (u32 i = 0; i < 4; i++) {
-        for (u32 j = 0; j < kMaxRedirectBodyLen; j++) bodies[i][j] = 'x';
-        exact[i] = policy({bodies[i], kMaxRedirectBodyLen});
-        exact[i].status_code = test::checked_test_sum<u16>(300, i);
-        exact[i].target_path =
-            i == 0 ? lit_str("/a/")
-                   : (i == 1 ? lit_str("/b/") : (i == 2 ? lit_str("/c/") : lit_str("/d/")));
+    for (const auto i : ::safecpp::checked_index_range<4>::constant<4>()) {
+        for (::safecpp::range_int<0, __int128_t{kMaxRedirectBodyLen} + 1> j;
+             j < kMaxRedirectBodyLen;
+             ++j)
+            bodies[i.index()][j.index()] = 'x';
+        exact[i.index()] = policy({bodies[i.index()], kMaxRedirectBodyLen});
+        exact[i.index()].status_code = test::checked_test_sum<u16>(300, i.to<unsigned>());
+        exact[i.index()].target_path =
+            i.to<unsigned>() == 0
+                ? lit_str("/a/")
+                : (i.to<unsigned>() == 1
+                       ? lit_str("/b/")
+                       : (i.to<unsigned>() == 2 ? lit_str("/c/") : lit_str("/d/")));
     }
     REQUIRE(exact[3].body.try_set_len(3932));
     CHECK(redirect_policy_table_valid(exact, 4));
 
     rir::Module mod{};
     mod.redirect_policy_count = 4;
-    for (u32 i = 0; i < 4; i++) mod.redirect_policies[i] = exact[i];
+    for (const auto i : ::safecpp::checked_index_range<4>::constant<4>())
+        mod.redirect_policies[i.index()] = exact[i.index()];
     test::RouteConfigFixture cfg_owner;
     REQUIRE(cfg_owner.config != nullptr);
     RouteConfig& cfg = *cfg_owner.config;
@@ -424,7 +450,8 @@ TEST(redirect_policy, exact_field_count_and_aggregate_boundaries_are_bounded) {
     CHECK_FALSE(redirect_policy_table_valid(exact, 4));
     rir::Module overflow_mod{};
     overflow_mod.redirect_policy_count = 4;
-    for (u32 i = 0; i < 4; i++) overflow_mod.redirect_policies[i] = exact[i];
+    for (const auto i : ::safecpp::checked_index_range<4>::constant<4>())
+        overflow_mod.redirect_policies[i.index()] = exact[i.index()];
     test::RouteConfigFixture overflow_cfg_owner;
     REQUIRE(overflow_cfg_owner.config != nullptr);
     RouteConfig& overflow_cfg = *overflow_cfg_owner.config;
@@ -437,10 +464,12 @@ TEST(redirect_policy, exact_field_count_and_aggregate_boundaries_are_bounded) {
     test::RouteConfigFixture count_cfg_owner;
     REQUIRE(count_cfg_owner.config != nullptr);
     RouteConfig& count_cfg = *count_cfg_owner.config;
-    for (u32 i = 0; i < kMaxRedirectPolicies; i++) {
+    for (::safecpp::range_int<0, __int128_t{kMaxRedirectPolicies} + 1> i; i < kMaxRedirectPolicies;
+         ++i) {
         auto count_spec = policy({count_body, 0});
-        count_spec.status_code = test::checked_test_sum<u16>(300, i);
-        REQUIRE_EQ(count_cfg.add_redirect_policy(count_spec), test::checked_test_sum(i, 1));
+        count_spec.status_code = test::checked_test_sum<u16>(300, i.to<unsigned>());
+        REQUIRE_EQ(count_cfg.add_redirect_policy(count_spec),
+                   test::checked_test_sum(i.to<unsigned>(), 1));
     }
     CHECK_EQ(count_cfg.redirect_policy_count, kMaxRedirectPolicies);
     CHECK(count_cfg.redirect_policy_id_is_valid(kMaxRedirectPolicies));
@@ -475,11 +504,12 @@ TEST(redirect_policy, each_text_cap_plus_one_and_last_duplicate_are_rejected) {
     CHECK_FALSE(redirect_policy_spec_valid(invalid));
 
     RedirectPolicySpec specs[kMaxRedirectPolicies];
-    for (i64 i = 0; i < kMaxRedirectPolicies; ++i) {
-        specs[i] = policy();
+    for (::safecpp::range_int<0, __int128_t{kMaxRedirectPolicies} + 1> i; i < kMaxRedirectPolicies;
+         ++i) {
+        specs[i.index()] = policy();
         range_int<0, kMaxRedirectPolicies> slot;
-        REQUIRE(slot.try_set(i));
-        specs[i].status_code =
+        REQUIRE(slot.try_set(i.value()));
+        specs[i.index()].status_code =
             (range_constant<300>() + slot).to<decltype(RedirectPolicySpec::status_code)>();
     }
     CHECK(redirect_policy_table_valid(specs, kMaxRedirectPolicies));

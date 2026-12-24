@@ -130,9 +130,11 @@ struct Parser {
               body_len(f->strict_local_response_body_pool.len),
               policy_len(f->strict_local_response_policies.len),
               exact_binding_len(f->exact_strict_local_response_bindings.len) {
-            for (u32 slot = 0; slot < kStrictLocalResponseMethodSlots; slot++) {
-                pre_route_policy_ids[slot] = f->pre_route_policy_ids[slot];
-                method_policy_ids[slot] = f->unmatched_policy_ids[slot];
+            for (::safecpp::range_int<0, __int128_t{kStrictLocalResponseMethodSlots} + 1> slot;
+                 slot < kStrictLocalResponseMethodSlots;
+                 ++slot) {
+                pre_route_policy_ids[slot.index()] = f->pre_route_policy_ids[slot.index()];
+                method_policy_ids[slot.index()] = f->unmatched_policy_ids[slot.index()];
             }
         }
         ~StrictLocalResponseParseTransaction() {
@@ -140,9 +142,11 @@ struct Parser {
                 file->strict_local_response_body_pool.len = body_len;
                 file->strict_local_response_policies.len = policy_len;
                 file->exact_strict_local_response_bindings.len = exact_binding_len;
-                for (u32 slot = 0; slot < kStrictLocalResponseMethodSlots; slot++) {
-                    file->pre_route_policy_ids[slot] = pre_route_policy_ids[slot];
-                    file->unmatched_policy_ids[slot] = method_policy_ids[slot];
+                for (::safecpp::range_int<0, __int128_t{kStrictLocalResponseMethodSlots} + 1> slot;
+                     slot < kStrictLocalResponseMethodSlots;
+                     ++slot) {
+                    file->pre_route_policy_ids[slot.index()] = pre_route_policy_ids[slot.index()];
+                    file->unmatched_policy_ids[slot.index()] = method_policy_ids[slot.index()];
                 }
             }
         }
@@ -293,8 +297,8 @@ struct Parser {
         if (begin == kText.len.value() || kText.ptr[begin] == '_')
             return frontend_error(FrontendError::InvalidInteger, span_from(token), kText);
         UInt value = 0;
-        for (i64 i = begin; i < kText.len.value(); ++i) {
-            const char kC = kText.ptr[i];
+        for (auto i = ::rut::checked_loop_start(begin); i < kText.len.value(); ++i) {
+            const char kC = kText.ptr[i.index()];
             if (kC == '_') continue;
             HexDigit digit;
             if (!decode_hex_digit(kC, &digit))
@@ -855,9 +859,9 @@ struct Parser {
                    ws_lifecycle_exits(*stmt.else_stmt, depth + 1);
         if (stmt.kind == AstStmtKind::Match) {
             if (!stmt.match_arms.len) return false;
-            for (u32 i = 0; i < stmt.match_arms.len; ++i)
-                if (!stmt.match_arms[i].stmt ||
-                    !ws_lifecycle_exits(*stmt.match_arms[i].stmt, depth + 1))
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < stmt.match_arms.len; ++i)
+                if (!stmt.match_arms[i.index()].stmt ||
+                    !ws_lifecycle_exits(*stmt.match_arms[i.index()].stmt, depth + 1))
                     return false;
             return true;
         }
@@ -1529,8 +1533,9 @@ struct Parser {
                 bool plain_decimal = slot_token.start == prev().end &&
                                      slot_token.text.len.value() != 0 &&
                                      slot_token.text.len.value() <= 2;
-                for (i64 i = 0; plain_decimal && i < slot_token.text.len.value(); i++) {
-                    const char c = slot_token.text.ptr[i];
+                for (::safecpp::range_int<0> i; plain_decimal && i < slot_token.text.len.value();
+                     ++i) {
+                    const char c = slot_token.text.ptr[i.index()];
                     if (c < '0' || c > '9') plain_decimal = false;
                 }
                 if (plain_decimal) {
@@ -2789,9 +2794,9 @@ struct Parser {
                                                 ".proxyConnection"));
                                     if (!item) return core::make_unexpected(item.error());
                                     u32 match = 6;
-                                    for (u32 si = 0; si < 6; si++) {
-                                        if (item.value()->text.eq(kStrip[si])) {
-                                            match = si;
+                                    for (::safecpp::range_int<0, 7> si; si < 6; ++si) {
+                                        if (item.value()->text.eq(kStrip[si.index()])) {
+                                            match = si.to<unsigned>();
                                             break;
                                         }
                                     }
@@ -3387,10 +3392,12 @@ struct Parser {
                                 return frontend_error(
                                     FrontendError::UnsupportedSyntax, span_from(where), detail);
                             }
-                            for (u32 i = 0; i < stmt.forward_set_headers.len; i++) {
+                            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i;
+                                 i < stmt.forward_set_headers.len;
+                                 ++i) {
                                 if (http_header_name_eq_ci(
-                                        stmt.forward_set_headers[i].key.ptr,
-                                        stmt.forward_set_headers[i].key.len.value(),
+                                        stmt.forward_set_headers[i.index()].key.ptr,
+                                        stmt.forward_set_headers[i.index()].key.len.value(),
                                         pair.key.ptr,
                                         pair.key.len.value())) {
                                     return frontend_error(FrontendError::UnexpectedToken,
@@ -3762,11 +3769,14 @@ struct Parser {
                             // per HTTP) so { "X": "1", "x": "2" } is a
                             // parse error instead of emitting two
                             // contradictory singletons.
-                            for (u32 i = 0; i < stmt.response_headers.len; i++) {
-                                if (http_header_name_eq_ci(stmt.response_headers[i].key.ptr,
-                                                           stmt.response_headers[i].key.len.value(),
-                                                           pair.key.ptr,
-                                                           pair.key.len.value())) {
+                            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i;
+                                 i < stmt.response_headers.len;
+                                 ++i) {
+                                if (http_header_name_eq_ci(
+                                        stmt.response_headers[i.index()].key.ptr,
+                                        stmt.response_headers[i.index()].key.len.value(),
+                                        pair.key.ptr,
+                                        pair.key.len.value())) {
                                     return frontend_error(FrontendError::UnexpectedToken,
                                                           span_from(key_span_tok),
                                                           pair.key);
@@ -4624,8 +4634,8 @@ struct Parser {
                                                           span_from(*name.value()),
                                                           hc_key);
                                 const i64 name_len = range_int{entry.name_len}.value();
-                                for (i64 i = 0; i < name_len; ++i)
-                                    entry.name[i] = name.value()->text.ptr[i];
+                                for (::safecpp::range_int<0> i; i < name_len; ++i)
+                                    entry.name[i.index()] = name.value()->text.ptr[i.index()];
                                 if (!headers.valid())
                                     return frontend_error(FrontendError::UnsupportedSyntax,
                                                           span_from(*name.value()),
@@ -4685,8 +4695,8 @@ struct Parser {
                                 return frontend_error(FrontendError::UnsupportedSyntax,
                                                       span_from(*lit.value()),
                                                       path_text);
-                            for (i64 i = 0; i < path_text.len.value(); i++) {
-                                const unsigned char ch = byte_value(path_text.ptr[i]);
+                            for (::safecpp::range_int<0> i; i < path_text.len.value(); ++i) {
+                                const unsigned char ch = byte_value(path_text.ptr[i.index()]);
                                 if (ch <= 0x20 || ch == 0x7f)
                                     return frontend_error(FrontendError::UnsupportedSyntax,
                                                           span_from(*lit.value()),
@@ -4703,8 +4713,9 @@ struct Parser {
                             if (!dur) return core::make_unexpected(dur.error());
                             const u32 kIntervalMs = dur_lit_to_ms(dur.value()->text);
                             bool zero_literal = true;
-                            for (i64 i = 0; i < dur.value()->text.len.value(); ++i) {
-                                const char kCh = dur.value()->text.ptr[i];
+                            for (::safecpp::range_int<0> i; i < dur.value()->text.len.value();
+                                 ++i) {
+                                const char kCh = dur.value()->text.ptr[i.index()];
                                 if (kCh < '0' || kCh > '9') break;
                                 if (kCh != '0') zero_literal = false;
                             }
@@ -4882,8 +4893,11 @@ struct Parser {
                             return frontend_error(FrontendError::UnsupportedSyntax,
                                                   span_from(*field.value()),
                                                   {"unhealthy_statuses", 18});
-                        for (u32 i = 0; i < ActiveHealthStatuses::kWords; ++i)
-                            if (healthy.words[i] & unhealthy.words[i])
+                        for (::safecpp::range_int<0, __int128_t{ActiveHealthStatuses::kWords} + 1>
+                                 i;
+                             i < ActiveHealthStatuses::kWords;
+                             ++i)
+                            if (healthy.words[i.index()] & unhealthy.words[i.index()])
                                 return frontend_error(FrontendError::UnsupportedSyntax,
                                                       span_from(*field.value()),
                                                       {"unhealthy_statuses", 18});
@@ -5042,8 +5056,8 @@ struct Parser {
         if (!path_colon) return core::make_unexpected(path_colon.error());
         auto path = expect(TokenType::StringLit);
         if (!path) return core::make_unexpected(path.error());
-        for (i64 i = 0; i < path.value()->text.len.value(); i++) {
-            if (path.value()->text.ptr[i] == '\\')
+        for (::safecpp::range_int<0> i; i < path.value()->text.len.value(); ++i) {
+            if (path.value()->text.ptr[i.index()] == '\\')
                 return frontend_error(
                     FrontendError::UnsupportedSyntax, span_from(*path.value()), path.value()->text);
         }
@@ -5678,9 +5692,10 @@ struct Parser {
                 if (!rparen) return core::make_unexpected(rparen.error());
 
                 AstFunctionDecl::TypeParamDecl* target = nullptr;
-                for (u32 ti = 0; ti < out.func.type_params.len; ti++) {
-                    if (out.func.type_params[ti].name.eq(type_param.value()->text)) {
-                        target = &out.func.type_params[ti];
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> ti; ti < out.func.type_params.len;
+                     ++ti) {
+                    if (out.func.type_params[ti.index()].name.eq(type_param.value()->text)) {
+                        target = &out.func.type_params[ti.index()];
                         break;
                     }
                 }
@@ -6771,8 +6786,8 @@ struct Parser {
     static bool binding_matches(Str pattern, bool is_wildcard, Str path) {
         if (is_wildcard) return true;
         if (path.len.value() < pattern.len.value()) return false;
-        for (i64 i = 0; i < pattern.len.value(); i++) {
-            if (path.ptr[i] != pattern.ptr[i]) return false;
+        for (::safecpp::range_int<0> i; i < pattern.len.value(); ++i) {
+            if (path.ptr[i.index()] != pattern.ptr[i.index()]) return false;
         }
         return true;
     }
@@ -7233,11 +7248,11 @@ struct Parser {
             return frontend_error(
                 FrontendError::UnsupportedSyntax, span_from(*path.value()), path.value()->text);
         binding.path_len = path_len.to<u8>();
-        for (i64 i = 0; i < path_len.value(); i++) {
-            if (!exact_strict_local_response_path_byte_valid(path.value()->text.ptr[i]))
+        for (::safecpp::range_int<0> i; i < path_len.value(); ++i) {
+            if (!exact_strict_local_response_path_byte_valid(path.value()->text.ptr[i.index()]))
                 return frontend_error(
                     FrontendError::UnsupportedSyntax, span_from(*path.value()), path.value()->text);
-            binding.path[i] = path.value()->text.ptr[i];
+            binding.path[i.index()] = path.value()->text.ptr[i.index()];
         }
         if (binding.path[0] != '/')
             return frontend_error(
@@ -7255,21 +7270,23 @@ struct Parser {
                 return frontend_error(
                     FrontendError::UnsupportedSyntax, span_from(*path.value()), path.value()->text);
             const i64 normalized_count = range_int{normalized_len}.value();
-            for (i64 i = 0; i < normalized_count; i++) {
-                if (normalized[i] != binding.path[i])
+            for (::safecpp::range_int<0> i; i < normalized_count; ++i) {
+                if (normalized[i.index()] != binding.path[i.index()])
                     return frontend_error(FrontendError::UnsupportedSyntax,
                                           span_from(*path.value()),
                                           path.value()->text);
             }
         }
-        for (u32 i = 0; i < file->exact_strict_local_response_bindings.len; i++) {
-            const auto& existing = file->exact_strict_local_response_bindings[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i;
+             i < file->exact_strict_local_response_bindings.len;
+             ++i) {
+            const auto& existing = file->exact_strict_local_response_bindings[i.index()];
             if (existing.method != binding.method || existing.path_view != binding.path_view ||
                 existing.path_len != binding.path_len)
                 continue;
             bool same = true;
-            for (i64 k = 0; k < path_len.value(); k++)
-                if (existing.path[k] != binding.path[k]) same = false;
+            for (::safecpp::range_int<0> k; k < path_len.value(); ++k)
+                if (existing.path[k.index()] != binding.path[k.index()]) same = false;
             if (same)
                 return frontend_error(FrontendError::UnsupportedSyntax,
                                       span_from(*path.value()),
@@ -7457,25 +7474,27 @@ struct Parser {
             if (!entry) return core::make_unexpected(entry.error());
             FixedVec<AstChainUse, AstRouteDecl::kMaxChains> entry_chains = entry->route.chains;
             entry->route.chains.len = 0;
-            for (u32 i = 0; i < group_chains.len; i++) {
-                if (!entry->route.chains.push(group_chains[i]))
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < group_chains.len; ++i) {
+                if (!entry->route.chains.push(group_chains[i.index()]))
                     return frontend_error(FrontendError::TooManyItems, entry->span);
             }
-            for (u32 i = 0; i < entry_chains.len; i++) {
-                if (!entry->route.chains.push(entry_chains[i]))
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < entry_chains.len; ++i) {
+                if (!entry->route.chains.push(entry_chains[i.index()]))
                     return frontend_error(FrontendError::TooManyItems, entry->span);
             }
-            for (u32 i = 0; i < bindings.len; i++) {
-                if (binding_matches(
-                        bindings[i].pattern, bindings[i].is_wildcard, entry->route.path)) {
-                    if (!entry->route.decorators.push(bindings[i].decorator))
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < bindings.len; ++i) {
+                if (binding_matches(bindings[i.index()].pattern,
+                                    bindings[i.index()].is_wildcard,
+                                    entry->route.path)) {
+                    if (!entry->route.decorators.push(bindings[i.index()].decorator))
                         return frontend_error(FrontendError::TooManyItems,
-                                              bindings[i].decorator.span);
+                                              bindings[i.index()].decorator.span);
                 }
             }
-            for (u32 i = 0; i < entry_decorators.len; i++) {
-                if (!entry->route.decorators.push(entry_decorators[i]))
-                    return frontend_error(FrontendError::TooManyItems, entry_decorators[i].span);
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < entry_decorators.len; ++i) {
+                if (!entry->route.decorators.push(entry_decorators[i.index()]))
+                    return frontend_error(FrontendError::TooManyItems,
+                                          entry_decorators[i.index()].span);
             }
             if (!push_file_item(entry.value()))
                 return frontend_error(FrontendError::TooManyItems, entry->span);
@@ -7602,9 +7621,9 @@ struct Parser {
                 auto r = p.parse_route();
                 if (!r) return core::make_unexpected(r.error());
                 AstItem route_item = r.value();
-                for (u32 k = 0; k < decos.len; k++) {
-                    if (!route_item.route.decorators.push(decos[k]))
-                        return frontend_error(FrontendError::TooManyItems, decos[k].span);
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> k; k < decos.len; ++k) {
+                    if (!route_item.route.decorators.push(decos[k.index()]))
+                        return frontend_error(FrontendError::TooManyItems, decos[k.index()].span);
                 }
                 item = route_item;
                 break;

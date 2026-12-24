@@ -4,6 +4,7 @@
 #include "rut/common/http_header_validation.h"
 #include "rut/common/range_int.h"
 #include "rut/platform/socket.h"
+#include "safecpp/checked_index_range.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -98,8 +99,8 @@ bool strong_etag_valid(Str value) {
     if (!value.ptr || !length.try_set(value.len.value()) || value.ptr[0] != '"') return false;
     const auto last = length - range_int<1, 2>{};
     if (value.ptr[last.index()] != '"') return false;
-    for (i64 i = 1; i < last.value(); ++i) {
-        const auto kByte = byte_value(value.ptr[i]);
+    for (::safecpp::range_int<1> i; i < last.value(); ++i) {
+        const auto kByte = byte_value(value.ptr[i.index()]);
         if (kByte != 0x21 && (kByte < 0x23 || kByte > 0x7e)) return false;
     }
     return true;
@@ -145,8 +146,8 @@ BoundedJsonResponse::Result BoundedJsonResponse::consume() {
              !((callout_ || conditional_jwks_) && response.status_code == 304)))
             return Result::Error;
         range_int<0, 3> transfer_count, type_count, encoding_count;
-        for (u32 i = 0; i < response.header_count; ++i) {
-            const auto& header = response.headers[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < response.header_count; ++i) {
+            const auto& header = response.headers[i.index()];
             if (authorization_ && equal_ci(header.name, lit_str("Connection")) &&
                 !equal_ci(header.value, lit_str("close")) &&
                 !equal_ci(header.value, lit_str("keep-alive")))
@@ -197,7 +198,7 @@ BoundedJsonResponse::Result BoundedJsonResponse::consume() {
     const auto wire_size = range_int{wire_len_};
     if (chunked_) {
         // A zero-input step is needed to recognize a just-finished data region.
-        for (u32 steps = 0; steps <= kMaxWire; ++steps) {
+        for (::safecpp::range_int<0, __int128_t{kMaxWire} + 2> steps; steps <= kMaxWire; ++steps) {
             const auto cursor = range_int{offset_};
             u32 available;
             if (!(wire_size - cursor).to(&available)) return Result::Error;
@@ -276,9 +277,9 @@ Str BoundedJsonResponse::unique_header(Str name) const {
         return {};
     Str value{};
     range_int<0, __int128_t{UINT32_MAX} + 1> count;
-    for (u32 i = 0; i < response.header_count; ++i) {
-        if (!equal_ci(response.headers[i].name, name)) continue;
-        value = response.headers[i].value;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < response.header_count; ++i) {
+        if (!equal_ci(response.headers[i.index()].name, name)) continue;
+        value = response.headers[i.index()].value;
         ++count;
     }
     return count == 1 ? value : Str{};
@@ -415,8 +416,8 @@ bool HttpsFetch::set_address(Str address) {
         return false;
     range_int<1, sizeof(endpoint_.address)> address_length;
     if (!address_length.try_set(address.len.value())) return false;
-    for (i64 i = 0; i < address_length.value(); ++i)
-        if (!address.ptr[i]) return false;
+    for (::safecpp::range_int<0> i; i < address_length.value(); ++i)
+        if (!address.ptr[i.index()]) return false;
     HttpsEndpoint candidate = endpoint_;
     __builtin_memcpy(candidate.address, address.ptr, address_length.to<u32>());
     candidate.address[address_length.index()] = 0;
@@ -460,7 +461,7 @@ void HttpsFetch::advance(u64 monotonic_ms) {
         fail();
         return;
     }
-    for (u32 i = 0; i < 16 && step_; ++i)
+    for (::safecpp::range_int<0, 17> i; i < 16 && step_; ++i)
         if (!step_(*this)) break;
 }
 bool HttpsFetch::connected(HttpsFetch& self) {

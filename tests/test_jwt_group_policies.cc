@@ -13,6 +13,7 @@
 #include "rut/native_program.h"
 #include "rut/runtime/arena.h"
 #include "rut/runtime/slice_pool.h"
+#include "safecpp/checked_index_range.h"
 #include "test_buffer.h"
 
 #include <fcntl.h>
@@ -90,9 +91,11 @@ struct Text {
         return x;
     }
     u32 find_last_of(char c) const {
-        for (auto i = len; i; test::subtract_test_count(i))
-            if (value[test::checked_test_difference(i, 1)] == c)
-                return test::checked_test_difference(i, 1);
+        for (auto i = range_int{len}; i != 0;
+             i = i.max(range_constant<1>()) - range_constant<1>()) {
+            const auto index = i.max(range_constant<1>()) - range_constant<1>();
+            if (value[index.index()] == c) return index.to<unsigned>();
+        }
         return len;
     }
 };
@@ -111,11 +114,11 @@ Text base64url(const unsigned char* p, u32 n) {
     if (kEncoded <= 0 || static_cast<u32>(kEncoded) != kRequired) return Text::invalid();
     out.len = static_cast<u32>(kEncoded);
     out.value[out.len] = 0;
-    for (u32 i = 0; i < out.len; i++) {
-        if (out.value[i] == '+')
-            out.value[i] = '-';
-        else if (out.value[i] == '/')
-            out.value[i] = '_';
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < out.len; ++i) {
+        if (out.value[i.index()] == '+')
+            out.value[i.index()] = '-';
+        else if (out.value[i.index()] == '/')
+            out.value[i.index()] = '_';
     }
     while (out.len && out.value[test::checked_test_difference(out.len, 1)] == '=') {
         test::subtract_test_count(out.len);
@@ -195,15 +198,16 @@ Text policy_source(const Text& module, const Text& groups) {
         "requireExcept(claims, \"\", \"suspended\")",
         "requireExcept(claims, \"readers\", \"\")",
     };
-    for (u32 i = 0; i < sizeof(kPolicies) / sizeof(kPolicies[0]); ++i) {
-        source += "route GET \"/" + num(i) +
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < sizeof(kPolicies) / sizeof(kPolicies[0]);
+         ++i) {
+        source += "route GET \"/" + num(i.to<unsigned>()) +
                   "\" {\n"
                   "let claims = auth.jwtDocumentHs256(req.authorization.or(\"\"), \"";
         source += kSecret;
         source +=
             "\")\nlet identity = auth.jwtIdentity(claims, \"issuer\", \"gateway\", "
             "\"groups-policy\")\nlet authorized = groups.";
-        source += kPolicies[i];
+        source += kPolicies[i.index()];
         source += "\nreturn 204\n}\n";
     }
     return source;
@@ -279,24 +283,24 @@ void matrix(test::TestCase* _tc, Invoke invoke) {
         401);
     const Text kToken = token(claims(",\"groups\":[\"readers\",\"auditors\"]"));
     const Text kHeaders = "Authorization: Bearer " + kToken + "\r\n";
-    for (size_t i = 0; i < 4; test::add_test_count(i)) {
-        check_headers(i, kHeaders, 204);
-        check_headers(i, "", 401);
-        check_headers(i, "X-Consumer-Groups: readers auditors\r\n", 401);
-        check_headers(i, kHeaders + kHeaders, 401);
+    for (::safecpp::range_int<0, 5> i; i < 4; ++i) {
+        check_headers(i.to_u64(), kHeaders, 204);
+        check_headers(i.to_u64(), "", 401);
+        check_headers(i.to_u64(), "X-Consumer-Groups: readers auditors\r\n", 401);
+        check_headers(i.to_u64(), kHeaders + kHeaders, 401);
         Text forged = kToken;
         const u32 kDot = forged.find_last_of('.');
         forged.value[test::checked_test_sum(kDot, 1)] =
             kToken.value[test::checked_test_sum(kDot, 1)] == 'A' ? 'B' : 'A';
-        check_headers(i, "Authorization: Bearer " + forged + "\r\n", 401);
+        check_headers(i.to_u64(), "Authorization: Bearer " + forged + "\r\n", 401);
     }
     const Text kAuditorToken = token(claims(",\"groups\":[\"auditors\"]"));
     const Text kAuditor = "Authorization: Bearer " + kAuditorToken + "\r\n";
     check_headers(2, kAuditor, 403);
     check_headers(3, kAuditor, 403);
-    for (size_t i = 4; i < 8; test::add_test_count(i)) {
-        check_headers(i, kHeaders, 503);
-        check_headers(i, "", 401);
+    for (::safecpp::range_int<4, 9> i; i < 8; ++i) {
+        check_headers(i.to_u64(), kHeaders, 503);
+        check_headers(i.to_u64(), "", 401);
     }
     auto check_except = [&](const Text& document, u16 expected) {
         const Text kSigned = token(document);
@@ -340,13 +344,13 @@ void matrix(test::TestCase* _tc, Invoke invoke) {
     Text forged_reader = kReader;
     const auto kSignature = test::checked_test_sum(forged_reader.find_last_of('.'), 1);
     forged_reader.value[kSignature] = kReader.value[kSignature] == 'A' ? 'B' : 'A';
-    for (size_t route = 8; route < 12; test::add_test_count(route)) {
-        check_headers(route, "", 401);
-        check_headers(route, "X-Consumer-Groups: readers\r\n", 401);
-        check_headers(route, "Authorization: Bearer " + forged_reader + "\r\n", 401);
+    for (::safecpp::range_int<8, 13> route; route < 12; ++route) {
+        check_headers(route.to_u64(), "", 401);
+        check_headers(route.to_u64(), "X-Consumer-Groups: readers\r\n", 401);
+        check_headers(route.to_u64(), "Authorization: Bearer " + forged_reader + "\r\n", 401);
         const Text kReaderHeaders = "Authorization: Bearer " + kReader + "\r\n";
-        check_headers(route, kReaderHeaders + kReaderHeaders, 401);
-        check_headers(route, kReaderHeaders, route == 8 ? 204 : route == 9 ? 403 : 503);
+        check_headers(route.to_u64(), kReaderHeaders + kReaderHeaders, 401);
+        check_headers(route.to_u64(), kReaderHeaders, route == 8 ? 204 : route == 9 ? 403 : 503);
     }
 }
 

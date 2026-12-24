@@ -17,6 +17,7 @@
 #include "rut/compiler/integer_type.h"
 #include "rut/runtime/arena.h"
 #include "rut/runtime/http_compress.h"
+#include "safecpp/checked_index_range.h"
 
 namespace rut {
 namespace rir {
@@ -190,9 +191,10 @@ inline bool collected_element_layout(const Type* type, CollectedElementLayout* o
             const auto padded = width + mask;
             return result->try_set(padded.to_u64() & ~mask.to_u64());
         };
-    for (u32 i = 0; i < type->struct_def->field_count; ++i) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < type->struct_def->field_count; ++i) {
         CollectedElementLayout field{};
-        if (!collected_element_layout(type->struct_def->fields()[i].type, &field, depth + 1))
+        if (!collected_element_layout(
+                type->struct_def->fields()[i.index()].type, &field, depth + 1))
             return false;
         range_int<0, 513> width, field_width;
         range_int<0, 17> strings, field_strings;

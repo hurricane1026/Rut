@@ -3,6 +3,7 @@
 #include "rut/runtime/epoll_event_loop.h"
 #include "rut/runtime/iouring_event_loop.h"
 #include "rut/runtime/upstream_pool.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 #include "test_helpers.h"
 
@@ -124,19 +125,20 @@ bool pump_once(IoUringEventLoop& loop) {
 
 template <typename Done>
 bool pump_until(IoUringEventLoop& loop, Done done, u32 max_waits = 32) {
-    for (u32 i = 0; i < max_waits && !done(); ++i) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < max_waits && !done(); ++i) {
         if (!pump_once(loop)) return false;
     }
     return done();
 }
 
 void fill_pattern(u8* buf, u32 len) {
-    for (u32 i = 0; i < len; ++i) buf[i] = pattern(i);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < len; ++i)
+        buf[i.index()] = pattern(i.to<unsigned>());
 }
 
 bool exact_pattern(const u8* buf, u32 len) {
-    for (u32 i = 0; i < len; ++i) {
-        if (buf[i] != pattern(i)) return false;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < len; ++i) {
+        if (buf[i.index()] != pattern(i.to<unsigned>())) return false;
     }
     return true;
 }
@@ -160,16 +162,20 @@ TEST(iouring_splice, shared_budget_yields_and_finishes_exact_body) {
     i32 downstream[2][2] = {{-1, -1}, {-1, -1}};
     int sndbuf = 1024 * 1024;
     Connection* conns[2]{};
-    for (u32 i = 0; i < 2; ++i) {
-        REQUIRE_EQ(test::stream_socketpair(upstream[i]), 0);
-        REQUIRE_EQ(test::stream_socketpair(downstream[i]), 0);
-        REQUIRE_EQ(setsockopt(upstream[i][1], SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf)), 0);
-        REQUIRE_EQ(setsockopt(downstream[i][0], SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf)), 0);
-        const u8* initial = i == 0 ? expected0 : expected1;
-        REQUIRE(send_all(upstream[i][1], initial, kFirstTurn));
-        conns[i] = make_eligible(loop, upstream[i][0], downstream[i][0], kBody);
-        REQUIRE(conns[i] != nullptr);
-        upstream[i][0] = downstream[i][0] = -1;
+    for (const auto i : ::safecpp::checked_index_range<2>::constant<2>()) {
+        REQUIRE_EQ(test::stream_socketpair(upstream[i.index()]), 0);
+        REQUIRE_EQ(test::stream_socketpair(downstream[i.index()]), 0);
+        REQUIRE_EQ(
+            setsockopt(upstream[i.index()][1], SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf)), 0);
+        REQUIRE_EQ(
+            setsockopt(downstream[i.index()][0], SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf)),
+            0);
+        const u8* initial = i.to<unsigned>() == 0 ? expected0 : expected1;
+        REQUIRE(send_all(upstream[i.index()][1], initial, kFirstTurn));
+        conns[i.index()] =
+            make_eligible(loop, upstream[i.index()][0], downstream[i.index()][0], kBody);
+        REQUIRE(conns[i.index()] != nullptr);
+        upstream[i.index()][0] = downstream[i.index()][0] = -1;
     }
     REQUIRE(loop.test_start_response_splice(*conns[0]));
     REQUIRE(loop.test_start_response_splice(*conns[1]));
@@ -189,9 +195,10 @@ TEST(iouring_splice, shared_budget_yields_and_finishes_exact_body) {
         CHECK(c->relay_owner.read_armed);
         CHECK_EQ(c->pending_ops, 1u);
     }
-    for (u32 i = 0; i < 2; ++i)
-        REQUIRE(send_all(
-            upstream[i][1], (i == 0 ? expected0 : expected1) + kFirstTurn, kBody - kFirstTurn));
+    for (const auto i : ::safecpp::checked_index_range<2>::constant<2>())
+        REQUIRE(send_all(upstream[i.index()][1],
+                         (i.to<unsigned>() == 0 ? expected0 : expected1) + kFirstTurn,
+                         kBody - kFirstTurn));
     constexpr u64 kTotalBody = static_cast<u64>(kBody) * 2;
     REQUIRE(pump_until(
         loop,
@@ -200,14 +207,15 @@ TEST(iouring_splice, shared_budget_yields_and_finishes_exact_body) {
                    !conns[1]->relay_owner.active();
         },
         32));
-    for (u32 i = 0; i < 2; ++i) {
+    for (const auto i : ::safecpp::checked_index_range<2>::constant<2>()) {
         const u32 body_len = kBody;
-        const u8* expected = i == 0 ? expected0 : expected1;
-        REQUIRE(read_exact(downstream[i][1], received, body_len));
+        const u8* expected = i.to<unsigned>() == 0 ? expected0 : expected1;
+        REQUIRE(read_exact(downstream[i.index()][1], received, body_len));
         CHECK_EQ(memcmp(received, expected, body_len), 0);
-        close(upstream[i][1]);
-        close(downstream[i][1]);
-        if (conns[i]->fd >= 0 || conns[i]->upstream_fd >= 0) loop.close_conn(*conns[i]);
+        close(upstream[i.index()][1]);
+        close(downstream[i.index()][1]);
+        if (conns[i.index()]->fd >= 0 || conns[i.index()]->upstream_fd >= 0)
+            loop.close_conn(*conns[i.index()]);
     }
     CHECK_EQ(loop.relay_pulled_bytes, kTotalBody);
     CHECK_EQ(loop.relay_written_bytes, kTotalBody);
@@ -389,7 +397,7 @@ TEST(iouring_splice, wide_logical_counters_survive_one_segment) {
     c->resp_body_sent = kSeed;
     upstream[0] = downstream[0] = -1;
     REQUIRE(loop.test_start_response_splice(*c));
-    for (i64 i = 0; i < 8 && c->resp_body_sent == kSeed; ++i) {
+    for (::safecpp::range_int<0, 9> i; i < 8 && c->resp_body_sent == kSeed; ++i) {
         pump_once(loop);
     }
     u8 received[kSegment];
@@ -441,18 +449,22 @@ TEST(iouring_splice, large_owner_set_shares_budget_before_batch_flush) {
     i32 downstream[kOwnerCount][2];
     Connection* conns[kOwnerCount]{};
     int sndbuf = 1024 * 1024;
-    for (u32 i = 0; i < kOwnerCount; ++i) {
-        fill_pattern(expected[i], kBody);
-        upstream[i][0] = upstream[i][1] = -1;
-        downstream[i][0] = downstream[i][1] = -1;
-        REQUIRE_EQ(test::stream_socketpair(upstream[i]), 0);
-        REQUIRE_EQ(test::stream_socketpair(downstream[i]), 0);
-        REQUIRE_EQ(setsockopt(upstream[i][1], SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf)), 0);
-        REQUIRE_EQ(setsockopt(downstream[i][0], SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf)), 0);
-        REQUIRE(send_all(upstream[i][1], expected[i], kFirstTurn));
-        conns[i] = make_eligible(loop, upstream[i][0], downstream[i][0], kBody);
-        REQUIRE(conns[i] != nullptr);
-        upstream[i][0] = downstream[i][0] = -1;
+    for (::safecpp::range_int<0, __int128_t{kOwnerCount} + 1> i; i < kOwnerCount; ++i) {
+        fill_pattern(expected[i.index()], kBody);
+        upstream[i.index()][0] = upstream[i.index()][1] = -1;
+        downstream[i.index()][0] = downstream[i.index()][1] = -1;
+        REQUIRE_EQ(test::stream_socketpair(upstream[i.index()]), 0);
+        REQUIRE_EQ(test::stream_socketpair(downstream[i.index()]), 0);
+        REQUIRE_EQ(
+            setsockopt(upstream[i.index()][1], SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf)), 0);
+        REQUIRE_EQ(
+            setsockopt(downstream[i.index()][0], SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf)),
+            0);
+        REQUIRE(send_all(upstream[i.index()][1], expected[i.index()], kFirstTurn));
+        conns[i.index()] =
+            make_eligible(loop, upstream[i.index()][0], downstream[i.index()][0], kBody);
+        REQUIRE(conns[i.index()] != nullptr);
+        upstream[i.index()][0] = downstream[i.index()][0] = -1;
     }
 
     for (Connection* c : conns) REQUIRE(loop.test_start_response_splice(*c));
@@ -462,12 +474,12 @@ TEST(iouring_splice, large_owner_set_shares_budget_before_batch_flush) {
     CHECK_EQ(loop.relay_budget_calls, 0u);
     CHECK_EQ(loop.relay_budget_bytes, 0u);
     CHECK_EQ(loop.deferred_relay_read_count, kOwnerCount);
-    for (u32 i = 0; i < kOwnerCount - 1; ++i) {
-        CHECK(conns[i]->relay_owner.active());
-        CHECK_FALSE(conns[i]->relay_owner.read_armed);
-        CHECK_FALSE(conns[i]->relay_owner.write_armed);
-        CHECK_EQ(conns[i]->relay_owner.body_bytes, kFirstTurn);
-        CHECK_EQ(conns[i]->pending_ops, 0u);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < kOwnerCount - 1; ++i) {
+        CHECK(conns[i.index()]->relay_owner.active());
+        CHECK_FALSE(conns[i.index()]->relay_owner.read_armed);
+        CHECK_FALSE(conns[i.index()]->relay_owner.write_armed);
+        CHECK_EQ(conns[i.index()]->relay_owner.body_bytes, kFirstTurn);
+        CHECK_EQ(conns[i.index()]->pending_ops, 0u);
     }
     CHECK_FALSE(conns[kOwnerCount - 1]->relay_owner.read_armed);
     CHECK_EQ(conns[kOwnerCount - 1]->relay_owner.body_bytes, 0u);
@@ -481,8 +493,9 @@ TEST(iouring_splice, large_owner_set_shares_budget_before_batch_flush) {
         CHECK_FALSE(c->relay_owner.read_armed);
         CHECK_EQ(c->pending_ops, 0u);
     }
-    for (u32 i = 0; i < kOwnerCount; ++i)
-        REQUIRE(send_all(upstream[i][1], expected[i] + kFirstTurn, kBody - kFirstTurn));
+    for (::safecpp::range_int<0, __int128_t{kOwnerCount} + 1> i; i < kOwnerCount; ++i)
+        REQUIRE(
+            send_all(upstream[i.index()][1], expected[i.index()] + kFirstTurn, kBody - kFirstTurn));
 
     constexpr u64 kTotalBody = static_cast<u64>(kOwnerCount) * kBody;
     REQUIRE(pump_until(
@@ -494,12 +507,13 @@ TEST(iouring_splice, large_owner_set_shares_budget_before_batch_flush) {
             return loop.relay_written_bytes == kTotalBody;
         },
         64));
-    for (u32 i = 0; i < kOwnerCount; ++i) {
-        REQUIRE(read_exact(downstream[i][1], received, kBody));
-        CHECK_EQ(memcmp(received, expected[i], kBody), 0);
-        close(upstream[i][1]);
-        close(downstream[i][1]);
-        if (conns[i]->fd >= 0 || conns[i]->upstream_fd >= 0) loop.close_conn(*conns[i]);
+    for (::safecpp::range_int<0, __int128_t{kOwnerCount} + 1> i; i < kOwnerCount; ++i) {
+        REQUIRE(read_exact(downstream[i.index()][1], received, kBody));
+        CHECK_EQ(memcmp(received, expected[i.index()], kBody), 0);
+        close(upstream[i.index()][1]);
+        close(downstream[i.index()][1]);
+        if (conns[i.index()]->fd >= 0 || conns[i.index()]->upstream_fd >= 0)
+            loop.close_conn(*conns[i.index()]);
     }
     CHECK_EQ(loop.relay_pulled_bytes, kTotalBody);
     CHECK_EQ(loop.relay_written_bytes, kTotalBody);
@@ -625,7 +639,7 @@ TEST(iouring_splice, slow_downstream_arms_real_pollout_and_completes) {
     }
     REQUIRE_EQ(discarded, filler_len);
     u32 body_read = 0;
-    for (u32 i = 0; i < 16 && loop.relay_written_bytes < kBody; ++i) {
+    for (::safecpp::range_int<0, 17> i; i < 16 && loop.relay_written_bytes < kBody; ++i) {
         REQUIRE(pump_once(loop));
         if (body_read < kBody) {
             size_t remaining = 0;
@@ -767,7 +781,8 @@ TEST(iouring_splice, close_drains_real_read_poll_before_reclaim) {
     REQUIRE(c->relay_owner.read_armed);
     REQUIRE_EQ(c->pending_ops, 1u);
     loop.close_conn(*c);
-    for (u32 i = 0; i < 8 && loop.pending_free_count != 0; ++i) REQUIRE(pump_once(loop));
+    for (::safecpp::range_int<0, 9> i; i < 8 && loop.pending_free_count != 0; ++i)
+        REQUIRE(pump_once(loop));
     CHECK_EQ(loop.pending_free_count, 0u);
     CHECK_EQ(loop.free_top, free_before);
     CHECK_EQ(c->relay_owner.pipe_read, -1);
@@ -872,7 +887,7 @@ TEST(iouring_splice, sq_full_close_retries_or_drains_real_relay_polls) {
 }
 
 TEST(iouring_splice, stale_episode_and_cancel_target_orders_preserve_owner) {
-    for (u32 order = 0; order < 2; ++order) {
+    for (const auto order : ::safecpp::checked_index_range<2>::constant<2>()) {
         ScopedIoUringLoop guard;
         if (!guard.init()) SKIP("io_uring unavailable");
         auto& loop = *guard.loop;
@@ -908,7 +923,8 @@ TEST(iouring_splice, stale_episode_and_cancel_target_orders_preserve_owner) {
         const IoEvent target{c->id, POLLIN, 0, 0, IoEventType::RelayRead, 0, 0, 41};
         const IoEvent cancel{
             c->id, 0, 0, 0, IoEventType::RelayRead, 0, kUpstreamRetirementCancelAux, 41};
-        const IoEvent in_order[2] = {order == 0 ? target : cancel, order == 0 ? cancel : target};
+        const IoEvent in_order[2] = {order.to<unsigned>() == 0 ? target : cancel,
+                                     order.to<unsigned>() == 0 ? cancel : target};
         loop.dispatch_batch(in_order, 2);
         CHECK_EQ(loop.pending_free_count, 0u);
         CHECK_EQ(loop.free_top, free_before);

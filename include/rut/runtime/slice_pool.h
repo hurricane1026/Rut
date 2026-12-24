@@ -8,6 +8,7 @@
 #include "rut/runtime/error.h"
 #include "rut/runtime/pool_handle.h"
 #include "rut/runtime/slice_lease.h"
+#include "safecpp/checked_index_range.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -284,7 +285,7 @@ struct SlicePool {
             const auto steps =
                 (range_int{prealloc} + range_int<__int128_t{kGrowStep} - 1, kGrowStep>{})
                     .divided_by<kGrowStep>();
-            for (i64 s = 0; s < steps.value() && count < max_count; s++) {
+            for (::safecpp::range_int<0> s; s < steps.value() && count < max_count; ++s) {
                 if (!grow()) {
                     destroy();
                     return core::make_unexpected(Error::from_errno(Error::Source::SlicePool));

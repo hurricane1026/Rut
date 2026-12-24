@@ -1,5 +1,6 @@
 #include "rut/nginx/converter.h"
 #include "rut/nginx/parser.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 #include <algorithm>
 #include <cerrno>
@@ -587,7 +588,7 @@ TEST(nginx_convert_issue621, converts_explicit_buffering_custom_hide_timeout_cli
                                       size_t occurrence = 0u) {
         size_t offset = std::string::npos;
         size_t search = 0u;
-        for (size_t index = 0u; index <= occurrence; rut::test::add_test_count(index)) {
+        for (::safecpp::range_int<0> index; index <= occurrence; ++index) {
             offset = input.find(token, search);
             if (offset == std::string::npos) return std::string{};
             search = rut::test::checked_test_sum<size_t>(offset, token.size());

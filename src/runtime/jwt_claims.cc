@@ -5,16 +5,16 @@
 #include "rut/runtime/auth.h"
 #include "rut/runtime/crypto_c.h"
 #include "rut/runtime/json.h"
+#include "safecpp/checked_index_range.h"
 
 namespace rut {
 namespace {
 
 [[nodiscard]] i64 member(json::Document& document, Str name) {
-    for (i64 node = document.nodes[0].child; node != json::kNone;
-         node = document.nodes[node].next) {
+    for (auto node : document.children(0)) {
         json::Writer key{document.scratch};
-        if (!document.string(document.nodes[node].key, key)) return json::kNone;
-        if (Str{document.scratch, key.len}.eq(name)) return node;
+        if (!document.string(document.nodes[node.index()].key, key)) return json::kNone;
+        if (Str{document.scratch, key.len}.eq(name)) return node.value();
     }
     return json::kNone;
 }
@@ -86,10 +86,9 @@ bool jwt_claims_valid(
     if (document.nodes[kAudience].kind == json::Kind::String) {
         matches = string_matches(document, kAudience, audience);
     } else if (document.nodes[kAudience].kind == json::Kind::Array) {
-        for (i64 node = document.nodes[kAudience].child; node != json::kNone;
-             node = document.nodes[node].next) {
+        for (auto node : document.children(kAudience)) {
             json::Writer value{document.scratch};
-            if (!document.string(node, value) || value.len == 0) return false;
+            if (!document.string(node.value(), value) || value.len == 0) return false;
             matches |= Str{document.scratch, value.len}.eq(audience);
         }
     } else {
@@ -138,8 +137,8 @@ bool jwt_claims_valid_with_lifetime(json::Document& document,
 bool jwt_scope_token_valid(Str token) {
     if (token.ptr == nullptr || token.len.value() <= 0 || token.len.value() > json::kMaxBytes)
         return false;
-    for (i64 i = 0; i < token.len.value(); ++i) {
-        const auto kByte = byte_value(token.ptr[i]);
+    for (::safecpp::range_int<0> i; i < token.len.value(); ++i) {
+        const auto kByte = byte_value(token.ptr[i.index()]);
         if (!scope_token_byte(kByte)) return false;
     }
     return true;
@@ -251,10 +250,10 @@ bool jwt_certificate_bound(json::Document& document, Str claims, Str certificate
         return bounded_remainder<16>(kRaw).to<u8>();
     };
     const char* hex = certificate_sha256.ptr;
-    for (i64 i = 0; i < 32; ++i) {
+    for (const auto i : ::safecpp::checked_index_range<32>::constant<32>()) {
         const u8 kHigh = kNibble(*hex++);
         const u8 kLow = kNibble(*hex++);
-        digest[i] =
+        digest[i.index()] =
             bounded_remainder<256>((range_int{kHigh}.to_u64() << 4u) | range_int{kLow}.to_u64())
                 .to<u8>();
     }
@@ -263,9 +262,9 @@ bool jwt_certificate_bound(json::Document& document, Str claims, Str certificate
     if (!rut_crypto_base64_encode_v1(digest, sizeof(digest), encoded, sizeof(encoded), &length) ||
         length != 44 || encoded[43] != '=')
         return false;
-    for (i64 i = 0; i < 43; ++i) {
-        if (encoded[i] == '+') encoded[i] = '-';
-        if (encoded[i] == '/') encoded[i] = '_';
+    for (const auto i : ::safecpp::checked_index_range<43>::constant<43>()) {
+        if (encoded[i.index()] == '+') encoded[i.index()] = '-';
+        if (encoded[i.index()] == '/') encoded[i.index()] = '_';
     }
     // Comparing the canonical encoding also rejects nonzero unused padding
     // bits, standard Base64 alphabet, padding, whitespace and truncation.
@@ -286,10 +285,9 @@ bool jwt_has_group(json::Document& document, Str claims, Str required) {
     // Membership is exact, but validate every entry even after a match so a
     // malformed suffix cannot turn an invalid policy document into success.
     bool found = false;
-    for (i64 node = document.nodes[kGroups].child; node != json::kNone;
-         node = document.nodes[node].next) {
+    for (auto node : document.children(kGroups)) {
         json::Writer value{document.scratch};
-        if (!document.string(node, value) || value.len == 0) return false;
+        if (!document.string(node.value(), value) || value.len == 0) return false;
         found |= Str{document.scratch, value.len}.eq(required);
     }
     return found;

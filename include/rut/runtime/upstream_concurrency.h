@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rut/common/types.h"
+#include "safecpp/checked_index_range.h"
 #include <atomic>
 
 // Per-upstream in-flight request limiter (concurrency cap). One instance shared
@@ -22,7 +23,8 @@ struct UpstreamConcurrency {
     std::atomic<u32> inflight[kMaxUpstreams];
 
     void reset() {
-        for (u32 i = 0; i < kMaxUpstreams; i++) inflight[i].store(0, std::memory_order_relaxed);
+        for (::safecpp::range_int<0, __int128_t{kMaxUpstreams} + 1> i; i < kMaxUpstreams; ++i)
+            inflight[i.index()].store(0, std::memory_order_relaxed);
     }
 
     // Try to take one in-flight slot for upstream `uid` (cap `max`, 0 = unlimited).

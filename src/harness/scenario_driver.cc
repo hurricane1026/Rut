@@ -7,6 +7,7 @@
 #include "rut/runtime/rate_limit_enforce.h"
 #include "rut/runtime/route_canon.h"
 #include "rut/runtime/route_method.h"
+#include "safecpp/checked_index_range.h"
 #include <utility>
 
 namespace rut::harness {
@@ -18,8 +19,8 @@ bool declared(CapabilitySet declared_set, Capability capability) {
 
 bool str_equal(Str lhs, Str rhs) {
     if (lhs.len.value() != rhs.len.value()) return false;
-    for (i64 i = 0; i < lhs.len.value(); i++) {
-        if (lhs.ptr[i] != rhs.ptr[i]) return false;
+    for (::safecpp::range_int<0> i; i < lhs.len.value(); ++i) {
+        if (lhs.ptr[i.index()] != rhs.ptr[i.index()]) return false;
     }
     return true;
 }
@@ -498,8 +499,8 @@ ScenarioResult drive_scenario(const ScenarioSpec& scenario, const HarnessSpec& h
         execution.init(
             route->fn, &connection.connection, scenario.request_data, scenario.request_len);
         execution.frame.context.route_param_count = route_param_count;
-        for (u32 i = 0; i < route_param_count; i++)
-            execution.frame.context.route_params[i] = route_params[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < route_param_count; ++i)
+            execution.frame.context.route_params[i.index()] = route_params[i.index()];
         DeterministicHandlerSpec driver{};
         driver.execution = execution;
         driver.environment = runtime_environment;

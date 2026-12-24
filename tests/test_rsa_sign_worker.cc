@@ -9,6 +9,7 @@
 #include "rut/runtime/public_key.h"
 #include "rut/runtime/rs256_policy.h"
 #include "rut/runtime/rsa_sign_worker.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 
 #include <fcntl.h>
@@ -41,7 +42,7 @@ struct Fixture {
     ~Fixture() { unlink(path); }
 };
 RsaSignStatus await(RsaSignWorker& worker, RsaSignTask task, u8* result, i64& length) {
-    for (int i = 0; i < 5000; ++i) {
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<5000>::constant<5000>()) {
         const auto status = worker.poll(task, result, RsaSignWorker::kMaxSignatureBytes, &length);
         if (status != RsaSignStatus::Pending) return status;
         const timespec pause{0, 1000000};
@@ -125,15 +126,17 @@ TEST(rsa_sign_worker, admission_cancel_and_key_permissions) {
     REQUIRE(unlink(link_path) == 0);
     REQUIRE(worker.start(fixture.path));
     RsaSignTask tasks[RsaSignWorker::kCapacity];
-    for (i64 i = 0; i < RsaSignWorker::kCapacity; ++i) {
-        tasks[i] = worker.submit(lit_str("message"));
-        REQUIRE(tasks[i].owner);
+    for (::safecpp::range_int<0, __int128_t{RsaSignWorker::kCapacity} + 1> i;
+         i < RsaSignWorker::kCapacity;
+         ++i) {
+        tasks[i.index()] = worker.submit(lit_str("message"));
+        REQUIRE(tasks[i.index()].owner);
     }
     CHECK(!worker.submit(lit_str("overflow")).owner);
     CHECK(!worker.submit({}).owner);
     for (auto task : tasks) CHECK(worker.cancel(task));
     RsaSignTask next;
-    for (int i = 0; i < 5000 && !next.owner; ++i) {
+    for (::safecpp::range_int<0, 5001> i; i < 5000 && !next.owner; ++i) {
         next = worker.submit(lit_str("recovered"));
         const timespec pause{0, 1000000};
         if (!next.owner) nanosleep(&pause, nullptr);
@@ -165,7 +168,7 @@ TEST(jwt_rs256_issue, fixed_profile_and_deadlines) {
     i64 length = 0;
     REQUIRE(request.begin(worker, policy, lit_str("alice"), 1700000000, 100, 1000));
     JwtRs256IssueStatus status = JwtRs256IssueStatus::Pending;
-    for (int i = 0; i < 5000 && status == JwtRs256IssueStatus::Pending; ++i) {
+    for (::safecpp::range_int<0, 5001> i; i < 5000 && status == JwtRs256IssueStatus::Pending; ++i) {
         status = request.poll(1700000000, 100, token, sizeof(token), &length);
         if (status == JwtRs256IssueStatus::Pending) {
             const timespec wait{0, 1000000};
@@ -195,9 +198,9 @@ TEST(jwt_rs256_issue, fixed_profile_and_deadlines) {
     while (encoded_len > 0 &&
            encoded_modulus[test::checked_test_difference<size_t>(encoded_len, 1)] == '=')
         --encoded_len;
-    for (size_t i = 0; i < encoded_len; ++i) {
-        if (encoded_modulus[i] == '+') encoded_modulus[i] = '-';
-        if (encoded_modulus[i] == '/') encoded_modulus[i] = '_';
+    for (::safecpp::range_int<0> i; i < encoded_len; ++i) {
+        if (encoded_modulus[i.index()] == '+') encoded_modulus[i.index()] = '-';
+        if (encoded_modulus[i.index()] == '/') encoded_modulus[i.index()] = '_';
     }
     encoded_modulus[encoded_len] = 0;
     char jwks[1024];
@@ -341,7 +344,7 @@ TEST(jwt_rs256_issue, fixed_profile_and_deadlines) {
     char target_token[JwtRs256IssueRequest::kMaxTokenBytes];
     i64 target_length = 0;
     status = JwtRs256IssueStatus::Pending;
-    for (int i = 0; i < 5000 && status == JwtRs256IssueStatus::Pending; ++i) {
+    for (::safecpp::range_int<0, 5001> i; i < 5000 && status == JwtRs256IssueStatus::Pending; ++i) {
         status = resign.poll(1700000010, 200, target_token, sizeof(target_token), &target_length);
         if (status == JwtRs256IssueStatus::Pending) {
             const timespec wait{0, 1000000};
@@ -397,7 +400,7 @@ TEST(jwt_rs256_issue, fixed_profile_and_deadlines) {
                                 200,
                                 1000));
     status = JwtRs256IssueStatus::Pending;
-    for (int i = 0; i < 5000 && status == JwtRs256IssueStatus::Pending; ++i) {
+    for (::safecpp::range_int<0, 5001> i; i < 5000 && status == JwtRs256IssueStatus::Pending; ++i) {
         status = resign.poll(1700000010, 200, target_token, sizeof(target_token), &target_length);
         if (status == JwtRs256IssueStatus::Pending) {
             const timespec wait{0, 1000000};
@@ -415,13 +418,12 @@ TEST(jwt_rs256_issue, fixed_profile_and_deadlines) {
                                sizeof(payload),
                                &payload_len));
     bool found_id = false;
-    for (i64 node = document.nodes[0].child; node != json::kNone;
-         node = document.nodes[node].next) {
+    for (auto node : document.children(0)) {
         json::Writer key_name{document.scratch};
-        REQUIRE(document.string(document.nodes[node].key, key_name));
+        REQUIRE(document.string(document.nodes[node.index()].key, key_name));
         if (!Str{document.scratch, key_name.len}.eq(lit_str("jti"))) continue;
         json::Writer id{document.other};
-        REQUIRE(document.string(node, id));
+        REQUIRE(document.string(node.value(), id));
         CHECK_EQ(id.len, 36);
         CHECK((!Str{document.other, id.len}.eq(lit_str("source-id"))));
         found_id = true;
@@ -474,7 +476,7 @@ TEST(jwt_sign_gateway, owns_independent_streams_and_cancels) {
     auto second = gateway.issue(
         5, 2, policy, lit_str("bob"), 1700000000, 100, 1000, output, sizeof(output), &length);
     gateway.cancel(5, 1);
-    for (int i = 0; i < 5000 && second == JwtRs256IssueStatus::Pending; ++i) {
+    for (::safecpp::range_int<0, 5001> i; i < 5000 && second == JwtRs256IssueStatus::Pending; ++i) {
         const timespec wait{0, 1000000};
         nanosleep(&wait, nullptr);
         second = gateway.issue(5,
@@ -583,8 +585,8 @@ TEST(jwt_sign_gateway, polls_within_short_and_remaining_deadlines) {
     char token[JwtRs256IssueRequest::kMaxTokenBytes];
     i64 length = 0;
     JwtRs256IssueStatus status = JwtRs256IssueStatus::Pending;
-    for (int i = 0; i < 5000 && status == JwtRs256IssueStatus::Pending; ++i) {
-        const u64 sample_ms = i == 0 ? 100 : 101;
+    for (::safecpp::range_int<0, 5001> i; i < 5000 && status == JwtRs256IssueStatus::Pending; ++i) {
+        const u64 sample_ms = i.to<int>() == 0 ? 100 : 101;
         status = request.poll(1700000000, sample_ms, token, sizeof(token), &length);
         if (status == JwtRs256IssueStatus::Pending) {
             CHECK_EQ(request.retry_delay_ms(sample_ms), 1);
@@ -609,7 +611,8 @@ TEST(jwt_sign_gateway, polls_within_short_and_remaining_deadlines) {
         7, 1, policy, lit_str("alice"), 1700000000, 100, 5, token, sizeof(token), &length);
     if (status == JwtRs256IssueStatus::Pending) {
         CHECK_EQ(gateway.last_retry_ms(), 1);
-        for (int i = 0; i < 5000 && status == JwtRs256IssueStatus::Pending; ++i) {
+        for (::safecpp::range_int<0, 5001> i; i < 5000 && status == JwtRs256IssueStatus::Pending;
+             ++i) {
             const timespec wait{0, 1000000};
             nanosleep(&wait, nullptr);
             status = gateway.issue(7,
@@ -634,8 +637,9 @@ TEST(jwt_sign_gateway, polls_within_short_and_remaining_deadlines) {
         7, 2, policy, lit_str("bob"), 1700000000, 100, 15, token, sizeof(token), &length);
     if (status == JwtRs256IssueStatus::Pending) {
         CHECK_EQ(gateway.last_retry_ms(), 1);
-        for (int i = 0; i < 5000 && status == JwtRs256IssueStatus::Pending; ++i) {
-            const u64 sample_ms = i == 0 ? 113 : 114;
+        for (::safecpp::range_int<0, 5001> i; i < 5000 && status == JwtRs256IssueStatus::Pending;
+             ++i) {
+            const u64 sample_ms = i.to<int>() == 0 ? 113 : 114;
             const timespec wait{0, 1000000};
             nanosleep(&wait, nullptr);
             status = gateway.issue(7,

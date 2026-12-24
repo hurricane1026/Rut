@@ -194,6 +194,28 @@ struct Result {
     return ratio;
 }
 
+template <typename Fn>
+inline void run_iterations(u64 count, Fn& fn) {
+    constexpr i64 kBatch = INT64_MAX;
+    const auto batches = bounded_quotient<kBatch>(count);
+    checked_index_range<3> batch_count;
+    if (!decltype(batch_count)::try_make(batches.value(), &batch_count))
+        RUT_TRAP("benchmark batch count exceeds storage");
+    constexpr auto full = checked_index_range<kBatch>::constant<kBatch>();
+    for ([[maybe_unused]] const auto batch : batch_count)
+        for ([[maybe_unused]] const auto iteration : full) {
+            fn();
+            clobber();
+        }
+    checked_index_range<kBatch> tail;
+    if (!decltype(tail)::try_make(bounded_remainder<kBatch>(count).value(), &tail))
+        RUT_TRAP("benchmark tail count exceeds storage");
+    for ([[maybe_unused]] const auto iteration : tail) {
+        fn();
+        clobber();
+    }
+}
+
 struct Bench {
     const char* title_ = "Benchmark";
     u64 min_iters_ = 100000;
@@ -233,11 +255,7 @@ struct Bench {
             RUT_TRAP("benchmark iteration count overflow");
 
         // Warmup
-        for (auto remaining = warmup_iters_; remaining != 0;) {
-            fn();
-            clobber();
-            if (!try_subtract_from(&remaining, 1)) RUT_TRAP("benchmark warmup count underflow");
-        }
+        run_iterations(warmup_iters_, fn);
 
         // Collect epoch timings
         u64 epoch_ns[kMaxEpochs];
@@ -245,12 +263,7 @@ struct Bench {
 
         for (const auto epoch : epochs) {
             u64 t0 = now_ns();
-            for (auto remaining = iters_per_epoch; remaining != 0;) {
-                fn();
-                clobber();
-                if (!try_subtract_from(&remaining, 1))
-                    RUT_TRAP("benchmark iteration count underflow");
-            }
+            run_iterations(iters_per_epoch, fn);
             const u64 t1 = now_ns();
             u64 elapsed = 0;
             if (sub_overflow(t1, t0, &elapsed) || !try_add_to(&total_ns, elapsed) ||
@@ -277,7 +290,7 @@ struct Bench {
         // Pad name to 24 chars
         const size_t name_len = __builtin_strlen(name);
         out(name);
-        for (size_t i = name_len; i < 24; i++) out(" ");
+        for (auto i = ::rut::checked_loop_start(name_len); i < 24; ++i) out(" ");
 
         out("  median: ");
         out_duration_ns(r.median_ns);
@@ -316,16 +329,16 @@ struct Bench {
         if (base_ns == 0) base_ns = 1;  // guard against div-by-zero
         const char* base_name = results_[0].name;
 
-        for (u32 i = 0; i < result_count_; i++) {
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < result_count_; ++i) {
             out("  ");
-            const size_t name_len = __builtin_strlen(results_[i].name);
-            out(results_[i].name);
-            for (size_t j = name_len; j < 24; j++) out(" ");
+            const size_t name_len = __builtin_strlen(results_[i.index()].name);
+            out(results_[i.index()].name);
+            for (auto j = ::rut::checked_loop_start(name_len); j < 24; ++j) out(" ");
 
-            if (i == 0) {
+            if (i.to<unsigned>() == 0) {
                 out("  baseline\n");
             } else {
-                u64 other_ns = results_[i].median_ns;
+                u64 other_ns = results_[i.index()].median_ns;
                 if (other_ns == 0) other_ns = 1;  // guard against div-by-zero
                 if (other_ns <= base_ns) {
                     const u64 ratio = scaled_ratio(base_ns, 100u, other_ns);

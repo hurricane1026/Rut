@@ -1,6 +1,7 @@
 #include "rut/runtime/http_call.h"
 
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/http_header_validation.h"
 #include "rut/common/range_int.h"
 #include "rut/common/trap.h"
@@ -20,10 +21,14 @@ namespace {
         reservation.count > HttpCallWorker::kMaxBatchArms || reservation.generation == 0 ||
         reservation.race_epoch == 0)
         return false;
-    for (u8 i = 0; i < reservation.count; ++i) {
-        if (reservation.slots[i] >= HttpCallWorker::kCapacity) return false;
-        for (u8 j = 0; j < i; ++j)
-            if (reservation.slots[i] == reservation.slots[j]) return false;
+    for (::safecpp::range_int<0, __int128_t{HttpCallWorker::kMaxBatchArms} + 1> i{};
+         i.to<::safecpp::u8>() < reservation.count;
+         ++i) {
+        if (reservation.slots[i.index()] >= HttpCallWorker::kCapacity) return false;
+        for (::safecpp::range_int<0, __int128_t{HttpCallWorker::kMaxBatchArms} + 1> j;
+             j < i.to<::safecpp::u8>();
+             ++j)
+            if (reservation.slots[i.index()] == reservation.slots[j.index()]) return false;
     }
     return true;
 }
@@ -70,7 +75,7 @@ bool header_allowed(Str name) {
 }
 bool response_document(HttpsFetch& fetch, HttpCallReply& reply) {
     ParsedResponse response{};
-    if (!fetch.headers(response)) return false;
+    if (!fetch.headers(response) || response.header_count > kMaxHeaders) return false;
     json::Writer out{reply.document, sizeof(reply.document)};
     char status[4];
     const int size = snprintf(status, sizeof(status), "%u", fetch.status());
@@ -79,33 +84,35 @@ bool response_document(HttpsFetch& fetch, HttpCallReply& reply) {
     out.text({status, 3});
     out.text(lit_str(",\"headers\":{"));
     bool first = true;
-    for (u32 i = 0; i < response.header_count; ++i) {
-        const auto name = response.headers[i].name;
+    for (::safecpp::range_int<0, __int128_t{kMaxHeaders} + 1> i; i < response.header_count; ++i) {
+        const auto name = response.headers[i.index()].name;
         bool seen = false;
-        for (u32 j = 0; j < i; ++j)
-            if (same(name, response.headers[j].name)) seen = true;
+        for (::safecpp::range_int<0, __int128_t{kMaxHeaders} + 1> j; j < i.to<unsigned>(); ++j)
+            if (same(name, response.headers[j.index()].name)) seen = true;
         if (seen) continue;
         if (!first) out.put(',');
         first = false;
         u8 lower[128];
         if (name.len.value() > range_constant<sizeof(lower)>().value()) return false;
-        for (i64 j = 0; j < name.len.value(); ++j) {
-            const u8 byte = byte_value(name.ptr[j]);
+        for (::safecpp::range_int<0, sizeof(lower) + 1> j; j < name.len.value(); ++j) {
+            const u8 byte = byte_value(name.ptr[j.index()]);
             using Uppercase = range_int<'A', 'Z' + 1>;
             Uppercase upper;
-            lower[j] = upper.try_set(byte)
-                           ? (upper + range_int<'a' - 'A', 'a' - 'A' + 1>{}).to<u8>()
-                           : byte;
+            lower[j.index()] = upper.try_set(byte)
+                                   ? (upper + range_int<'a' - 'A', 'a' - 'A' + 1>{}).to<u8>()
+                                   : byte;
         }
         if (!json::quote({reinterpret_cast<const char*>(lower), name.len.value()}, out))
             return false;
         out.text(lit_str(":["));
         bool value_first = true;
-        for (u32 j = i; j < response.header_count; ++j) {
-            if (!same(name, response.headers[j].name)) continue;
+        for (auto j = ::rut::checked_loop_start<__int128_t{kMaxHeaders} + 1>(i.to<unsigned>());
+             j < response.header_count;
+             ++j) {
+            if (!same(name, response.headers[j.index()].name)) continue;
             if (!value_first) out.put(',');
             value_first = false;
-            if (!json::quote(response.headers[j].value, out)) return false;
+            if (!json::quote(response.headers[j.index()].value, out)) return false;
         }
         out.put(']');
     }
@@ -127,9 +134,9 @@ bool http_call_policy(Str configuration, HttpsEndpoint& endpoint) {
     thread_local json::Document doc;
     if (!doc.parse(configuration) || doc.nodes[0].kind != json::Kind::Object) return false;
     u32 seen = 0;
-    for (i64 n = doc.nodes[0].child; n != json::kNone; n = doc.nodes[n].next) {
+    for (auto n : doc.children(0)) {
         json::Writer key{doc.scratch};
-        if (!doc.string(doc.nodes[n].key, key)) return false;
+        if (!doc.string(doc.nodes[n.index()].key, key)) return false;
         const Str name{doc.scratch, key.len};
         u32 bit = 0, cap = 0;
         char* value = nullptr;
@@ -151,8 +158,8 @@ bool http_call_policy(Str configuration, HttpsEndpoint& endpoint) {
             cap = sizeof(endpoint.path);
         } else if (name.eq(lit_str("port"))) {
             i64 port = 0;
-            if ((seen & 16u) || doc.nodes[n].kind != json::Kind::Number ||
-                !json::integer(doc.raw(n), port) || port == 0 ||
+            if ((seen & 16u) || doc.nodes[n.index()].kind != json::Kind::Number ||
+                !json::integer(doc.raw(n.value()), port) || port == 0 ||
                 !range_int{port}.to(&endpoint.port))
                 return false;
             seen |= 16u;
@@ -161,12 +168,16 @@ bool http_call_policy(Str configuration, HttpsEndpoint& endpoint) {
             return false;
         i64 length = 0;
         u32 value_capacity;
-        if ((seen & bit) || !(range_int{cap} - range_int<1, 2>{}).to(&value_capacity) ||
-            !decoded(doc, n, value, value_capacity, &length) || !length)
+        if ((seen & bit) || cap > sizeof(endpoint.path) ||
+            !(range_int{cap} - range_int<1, 2>{}).to(&value_capacity) ||
+            !decoded(doc, n.value(), value, value_capacity, &length) || length <= 0 ||
+            length >= range_int{cap}.value())
             return false;
-        for (i64 i = 0; i < length; ++i)
-            if (!value[i]) return false;
-        value[length] = 0;
+        for (::safecpp::range_int<0, sizeof(endpoint.path) + 1> i; i < length; ++i)
+            if (!value[i.index()]) return false;
+        range_int<0, sizeof(endpoint.path)> terminator;
+        if (!terminator.try_set(length)) return false;
+        value[terminator.index()] = 0;
         seen |= bit;
     }
     return (seen & 15u) == 15u && endpoint.valid();
@@ -182,21 +193,21 @@ bool http_call_request(const HttpsEndpoint& endpoint, Str input, char* out, u32 
     char method[8]{}, body[4096];
     i64 method_len = 0, body_len = 0, headers = json::kNone;
     u32 seen = 0;
-    for (i64 n = doc.nodes[0].child; n != json::kNone; n = doc.nodes[n].next) {
+    for (auto n : doc.children(0)) {
         json::Writer key{doc.scratch};
-        if (!doc.string(doc.nodes[n].key, key)) return false;
+        if (!doc.string(doc.nodes[n.index()].key, key)) return false;
         const Str name{doc.scratch, key.len};
         u32 bit = 0;
         if (name.eq(lit_str("method"))) {
             bit = 1;
-            if (!decoded(doc, n, method, sizeof(method), &method_len)) return false;
+            if (!decoded(doc, n.value(), method, sizeof(method), &method_len)) return false;
         } else if (name.eq(lit_str("headers"))) {
             bit = 2;
-            headers = n;
-            if (doc.nodes[n].kind != json::Kind::Object) return false;
+            headers = n.value();
+            if (doc.nodes[n.index()].kind != json::Kind::Object) return false;
         } else if (name.eq(lit_str("body"))) {
             bit = 4;
-            if (!decoded(doc, n, body, sizeof(body), &body_len)) return false;
+            if (!decoded(doc, n.value(), body, sizeof(body), &body_len)) return false;
         } else
             return false;
         if (seen & bit) return false;
@@ -234,20 +245,20 @@ bool http_call_request(const HttpsEndpoint& endpoint, Str input, char* out, u32 
         char names[16][128]{};
         i64 sizes[16]{};
         range_int<0, 17> count;
-        for (i64 n = doc.nodes[headers].child; n != json::kNone; n = doc.nodes[n].next) {
+        for (auto n : doc.children(headers)) {
             range_int<0, 16> slot;
             if (!slot.try_set(count.value())) return false;
             json::Writer key{names[slot.index()], 128};
-            if (!doc.string(doc.nodes[n].key, key)) return false;
+            if (!doc.string(doc.nodes[n.index()].key, key)) return false;
             sizes[slot.index()] = key.len;
             const Str name{names[slot.index()], sizes[slot.index()]};
             if (!header_allowed(name)) return false;
-            for (i64 i = 0; i < count.value(); ++i)
-                if (same(name, {names[i], sizes[i]})) return false;
+            for (::safecpp::range_int<0, 17> i; i < count.value(); ++i)
+                if (same(name, {names[i.index()], sizes[i.index()]})) return false;
             char value[2048];
             i64 size = 0;
             StrLength checked_value_length;
-            if (!decoded(doc, n, value, sizeof(value), &size) ||
+            if (!decoded(doc, n.value(), value, sizeof(value), &size) ||
                 !checked_value_length.try_set(size) ||
                 validate_response_header(name.ptr, name.len, value, checked_value_length) !=
                     HttpHeaderValidation::Ok)
@@ -276,7 +287,8 @@ core::Expected<void, Error> HttpCallWorker::start() {
         storage.destroy();
         return core::make_unexpected(Error::make(ENOMEM, Error::Source::Mmap));
     }
-    for (u32 i = 0; i < kCapacity; ++i) ::new (&slots[i]) Slot();
+    for (::safecpp::range_int<0, __int128_t{kCapacity} + 1> i; i < kCapacity; ++i)
+        ::new (&slots[i.index()]) Slot();
     __atomic_store_n(&stopping, 0u, __ATOMIC_RELEASE);
     const int code = pthread_create(&thread, nullptr, entry, this);
     if (code) {
@@ -299,8 +311,10 @@ void HttpCallWorker::stop() {
 }
 void HttpCallWorker::cancel(ConnectionId connection_id, u64 generation) {
     if (!started) return;
-    for (i64 i = 0; i < range_constant<kCapacity>().value(); ++i) {
-        auto& slot = slots[i];
+    for (::safecpp::range_int<0, __int128_t{kCapacity} + 1> i;
+         i < range_constant<kCapacity>().value();
+         ++i) {
+        auto& slot = slots[i.index()];
         i64 state = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
         if (state == kEmpty || state == kReserved || state == kConsuming ||
             slot.connection_id.value() != connection_id.value() ||
@@ -336,7 +350,8 @@ HttpCallWorker::BatchReservation HttpCallWorker::reserve_batch(ConnectionId conn
         slot.race_epoch = race_epoch;
         slot.arm = arm.to<decltype(slot.arm)>();
         slot.batch_count = 0;
-        for (u8 k = 0; k < kMaxBatchArms; ++k) slot.batch_slots[k] = 0xff;
+        for (::safecpp::range_int<0, __int128_t{kMaxBatchArms} + 1> k; k < kMaxBatchArms; ++k)
+            slot.batch_slots[k.index()] = 0xff;
         if (!worker_slot.to(&reservation.slots[arm.index()])) break;
         count = arm + range_constant<1>();
         reservation.count = count.to<decltype(reservation.count)>();
@@ -347,22 +362,30 @@ HttpCallWorker::BatchReservation HttpCallWorker::reserve_batch(ConnectionId conn
 }
 bool HttpCallWorker::release_batch(BatchReservation reservation) {
     if (!reservation.valid() || reservation.owner != this) return false;
-    for (u8 n = 0; n < reservation.count; ++n) {
-        if (reservation.slots[n] >= kCapacity) return false;
-        for (u8 prev = 0; prev < n; ++prev)
-            if (reservation.slots[n] == reservation.slots[prev]) return false;
+    for (::safecpp::range_int<0, __int128_t{HttpCallWorker::kMaxBatchArms} + 1> n{};
+         n.to<::safecpp::u8>() < reservation.count;
+         ++n) {
+        if (reservation.slots[n.index()] >= kCapacity) return false;
+        for (::safecpp::range_int<0, __int128_t{HttpCallWorker::kMaxBatchArms} + 1> prev;
+             prev < n.to<::safecpp::u8>();
+             ++prev)
+            if (reservation.slots[n.index()] == reservation.slots[prev.index()]) return false;
     }
-    for (u8 n = 0; n < reservation.count; ++n) {
-        auto& slot = slots[reservation.slots[n]];
+    for (::safecpp::range_int<0, __int128_t{HttpCallWorker::kMaxBatchArms} + 1> n{};
+         n.to<::safecpp::u8>() < reservation.count;
+         ++n) {
+        auto& slot = slots[reservation.slots[n.index()]];
         const auto state = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
         if (state != kReserved || slot.connection_id.value() != reservation.connection_id.value() ||
             slot.generation != reservation.generation ||
-            slot.race_epoch != reservation.race_epoch || slot.arm != n)
+            slot.race_epoch != reservation.race_epoch || slot.arm != n.to<::safecpp::u8>())
             return false;
     }
     bool released = true;
-    for (u8 n = 0; n < reservation.count; ++n) {
-        auto& slot = slots[reservation.slots[n]];
+    for (::safecpp::range_int<0, __int128_t{HttpCallWorker::kMaxBatchArms} + 1> n{};
+         n.to<::safecpp::u8>() < reservation.count;
+         ++n) {
+        auto& slot = slots[reservation.slots[n.index()]];
         i64 expected = kReserved;
         if (!__atomic_compare_exchange_n(
                 &slot.state, &expected, kEmpty, false, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE))
@@ -377,36 +400,48 @@ bool HttpCallWorker::publish_batch(BatchReservation reservation,
                                    const TimeoutMs* timeout_ms) {
     if (!batch_shape(reservation, this) || !endpoints || !requests || !timeout_ms || !now)
         return false;
-    for (u8 n = 0; n < reservation.count; ++n) {
-        auto& slot = slots[reservation.slots[n]];
+    for (::safecpp::range_int<0, __int128_t{HttpCallWorker::kMaxBatchArms} + 1> n{};
+         n.to<::safecpp::u8>() < reservation.count;
+         ++n) {
+        auto& slot = slots[reservation.slots[n.index()]];
         if (__atomic_load_n(&slot.state, __ATOMIC_ACQUIRE) != kReserved ||
             slot.connection_id.value() != reservation.connection_id.value() ||
             slot.generation != reservation.generation ||
-            slot.race_epoch != reservation.race_epoch || slot.arm != n)
+            slot.race_epoch != reservation.race_epoch || slot.arm != n.to<::safecpp::u8>())
             return false;
     }
     // Validate and serialize both arms before publishing either one.
-    for (u8 n = 0; n < reservation.count; ++n) {
-        auto& slot = slots[reservation.slots[n]];
-        if (!http_call_request(
-                endpoints[n], requests[n], slot.request, sizeof(slot.request), slot.length)) {
-            for (u8 clear = 0; clear < reservation.count; ++clear) {
-                auto& abandoned = slots[reservation.slots[clear]];
+    for (::safecpp::range_int<0, __int128_t{HttpCallWorker::kMaxBatchArms} + 1> n{};
+         n.to<::safecpp::u8>() < reservation.count;
+         ++n) {
+        auto& slot = slots[reservation.slots[n.index()]];
+        if (!http_call_request(endpoints[n.index()],
+                               requests[n.index()],
+                               slot.request,
+                               sizeof(slot.request),
+                               slot.length)) {
+            for (::safecpp::range_int<0, __int128_t{HttpCallWorker::kMaxBatchArms} + 1> clear{};
+                 clear.to<::safecpp::u8>() < reservation.count;
+                 ++clear) {
+                auto& abandoned = slots[reservation.slots[clear.index()]];
                 OPENSSL_cleanse(abandoned.request, sizeof(abandoned.request));
                 __atomic_store_n(&abandoned.state, kEmpty, __ATOMIC_RELEASE);
             }
             return false;
         }
-        slot.endpoint = endpoints[n];
+        slot.endpoint = endpoints[n.index()];
         slot.started = now;
-        slot.timeout_ms = timeout_ms[n];
+        slot.timeout_ms = timeout_ms[n.index()];
         slot.reply = {};
         slot.batch_count = reservation.count;
-        for (u8 k = 0; k < kMaxBatchArms; ++k)
-            slot.batch_slots[k] = k < reservation.count ? reservation.slots[k] : u8{0xff};
+        for (::safecpp::range_int<0, __int128_t{kMaxBatchArms} + 1> k; k < kMaxBatchArms; ++k)
+            slot.batch_slots[k.index()] =
+                k.to<::safecpp::u8>() < reservation.count ? reservation.slots[k.index()] : u8{0xff};
     }
-    for (u8 n = 0; n < reservation.count; ++n)
-        __atomic_store_n(&slots[reservation.slots[n]].state, kQueued, __ATOMIC_RELEASE);
+    for (::safecpp::range_int<0, __int128_t{HttpCallWorker::kMaxBatchArms} + 1> n{};
+         n.to<::safecpp::u8>() < reservation.count;
+         ++n)
+        __atomic_store_n(&slots[reservation.slots[n.index()]].state, kQueued, __ATOMIC_RELEASE);
     return true;
 }
 bool HttpCallWorker::publish_batch(BatchReservation reservation,
@@ -462,29 +497,31 @@ HttpCallWorker::BatchPoll HttpCallWorker::poll_race(BatchReservation reservation
     bool expired[2]{};
     bool cancelled = false;
     bool retired_cancel = false;
-    for (u8 arm = 0; arm < 2; ++arm) {
-        auto& slot = slots[reservation.slots[arm]];
-        states[arm] = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
-        if (states[arm] == kCancelled) cancelled = true;
-        if (states[arm] == kEmpty) retired_cancel = true;
+    for (const auto arm : ::safecpp::checked_index_range<2>::constant<2>()) {
+        auto& slot = slots[reservation.slots[arm.index()]];
+        states[arm.index()] = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
+        if (states[arm.index()] == kCancelled) cancelled = true;
+        if (states[arm.index()] == kEmpty) retired_cancel = true;
         if (slot.connection_id.value() != reservation.connection_id.value() ||
             slot.generation != reservation.generation ||
-            slot.race_epoch != reservation.race_epoch || slot.arm != arm)
+            slot.race_epoch != reservation.race_epoch || slot.arm != arm.to<::safecpp::u8>())
             return BatchPoll::Invalid;
-        if (states[arm] == kQueued || states[arm] == kRunning || states[arm] == kDone)
-            expired[arm] = !slot_within_timeout(now, slot.started, slot.timeout_ms);
+        if (states[arm.index()] == kQueued || states[arm.index()] == kRunning ||
+            states[arm.index()] == kDone)
+            expired[arm.index()] = !slot_within_timeout(now, slot.started, slot.timeout_ms);
     }
     if (cancelled || retired_cancel) {
-        for (u8 arm = 0; arm < 2; ++arm) {
-            if (states[arm] != kCancelled && states[arm] != kEmpty) {
-                [[maybe_unused]] const bool kCancelledArm = cancel_batch_arm(reservation, arm);
+        for (const auto arm : ::safecpp::checked_index_range<2>::constant<2>()) {
+            if (states[arm.index()] != kCancelled && states[arm.index()] != kEmpty) {
+                [[maybe_unused]] const bool kCancelledArm =
+                    cancel_batch_arm(reservation, arm.to<::safecpp::u8>());
             }
         }
         return BatchPoll::Cancelled;
     }
-    for (u8 arm = 0; arm < 2; ++arm) {
-        if (expired[arm] || states[arm] == kDone) {
-            *winner = arm;
+    for (::safecpp::range_int<0, 3> arm; arm < 2; ++arm) {
+        if (expired[arm.index()] || states[arm.index()] == kDone) {
+            *winner = arm.to<unsigned char>();
             break;
         }
     }
@@ -525,22 +562,25 @@ HttpCallWorker::BatchPoll HttpCallWorker::poll_all(BatchReservation reservation,
     bool cancelled = false;
     bool all_terminal = true;
     i64 min_remaining = 10;
-    for (u8 arm = 0; arm < reservation.count; ++arm) {
-        const u8 bit = batch_arm_bit(arm);
+    for (::safecpp::range_int<0, __int128_t{HttpCallWorker::kMaxBatchArms} + 1> arm{};
+         arm.to<::safecpp::u8>() < reservation.count;
+         ++arm) {
+        const u8 bit = batch_arm_bit(arm.to<::safecpp::u8>());
         if ((*timed_out_mask & bit) != 0) continue;
-        auto& slot = slots[reservation.slots[arm]];
-        states[arm] = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
+        auto& slot = slots[reservation.slots[arm.index()]];
+        states[arm.index()] = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
         if (slot.connection_id.value() != reservation.connection_id.value() ||
             slot.generation != reservation.generation ||
-            slot.race_epoch != reservation.race_epoch || slot.arm != arm)
+            slot.race_epoch != reservation.race_epoch || slot.arm != arm.to<::safecpp::u8>())
             return BatchPoll::Invalid;
-        if (states[arm] == kCancelled || states[arm] == kEmpty) {
+        if (states[arm.index()] == kCancelled || states[arm.index()] == kEmpty) {
             cancelled = true;
             continue;
         }
-        if (states[arm] == kDone) continue;
+        if (states[arm.index()] == kDone) continue;
         if (!slot_within_timeout(now, slot.started, slot.timeout_ms)) {
-            [[maybe_unused]] const bool kCancelledArm = cancel_batch_arm(reservation, arm);
+            [[maybe_unused]] const bool kCancelledArm =
+                cancel_batch_arm(reservation, arm.to<::safecpp::u8>());
             *timed_out_mask |= bit;
             continue;
         }
@@ -556,11 +596,14 @@ HttpCallWorker::BatchPoll HttpCallWorker::poll_all(BatchReservation reservation,
         }
     }
     if (cancelled) {
-        for (u8 arm = 0; arm < reservation.count; ++arm) {
-            const u8 bit = batch_arm_bit(arm);
+        for (::safecpp::range_int<0, __int128_t{HttpCallWorker::kMaxBatchArms} + 1> arm{};
+             arm.to<::safecpp::u8>() < reservation.count;
+             ++arm) {
+            const u8 bit = batch_arm_bit(arm.to<::safecpp::u8>());
             if ((*timed_out_mask & bit) != 0) continue;
-            if (states[arm] != kCancelled && states[arm] != kEmpty) {
-                [[maybe_unused]] const bool kCancelledArm = cancel_batch_arm(reservation, arm);
+            if (states[arm.index()] != kCancelled && states[arm.index()] != kEmpty) {
+                [[maybe_unused]] const bool kCancelledArm =
+                    cancel_batch_arm(reservation, arm.to<::safecpp::u8>());
             }
         }
         return BatchPoll::Cancelled;
@@ -569,14 +612,16 @@ HttpCallWorker::BatchPoll HttpCallWorker::poll_all(BatchReservation reservation,
         *retry_ms = min_remaining;
         return BatchPoll::Pending;
     }
-    for (u8 arm = 0; arm < reservation.count; ++arm) {
-        replies[arm] = {};
-        const u8 bit = batch_arm_bit(arm);
+    for (::safecpp::range_int<0, __int128_t{HttpCallWorker::kMaxBatchArms} + 1> arm{};
+         arm.to<::safecpp::u8>() < reservation.count;
+         ++arm) {
+        replies[arm.index()] = {};
+        const u8 bit = batch_arm_bit(arm.to<::safecpp::u8>());
         if ((*timed_out_mask & bit) != 0) {
-            replies[arm].status = -2;
+            replies[arm.index()].status = -2;
             continue;
         }
-        auto& slot = slots[reservation.slots[arm]];
+        auto& slot = slots[reservation.slots[arm.index()]];
         i64 expected_done = kDone;
         if (!__atomic_compare_exchange_n(&slot.state,
                                          &expected_done,
@@ -584,10 +629,10 @@ HttpCallWorker::BatchPoll HttpCallWorker::poll_all(BatchReservation reservation,
                                          false,
                                          __ATOMIC_ACQ_REL,
                                          __ATOMIC_ACQUIRE)) {
-            replies[arm].status = -1;
+            replies[arm.index()].status = -1;
             continue;
         }
-        replies[arm] = slot.reply;
+        replies[arm.index()] = slot.reply;
         OPENSSL_cleanse(&slot.reply, sizeof(slot.reply));
         __atomic_store_n(&slot.state, kEmpty, __ATOMIC_RELEASE);
     }
@@ -625,17 +670,22 @@ bool HttpCallWorker::cancel_batch_arm(BatchReservation reservation, u8 arm) {
 bool HttpCallWorker::cancel_batch(BatchReservation reservation) {
     if (!batch_shape(reservation, this)) return false;
     bool result = true;
-    for (u8 arm = 0; arm < reservation.count; ++arm) result &= cancel_batch_arm(reservation, arm);
+    for (::safecpp::range_int<0, __int128_t{HttpCallWorker::kMaxBatchArms} + 1> arm{};
+         arm.to<::safecpp::u8>() < reservation.count;
+         ++arm)
+        result &= cancel_batch_arm(reservation, arm.to<::safecpp::u8>());
     return result;
 }
 bool HttpCallWorker::retire_batch(BatchReservation reservation) {
     if (!batch_shape(reservation, this)) return false;
-    for (u8 arm = 0; arm < reservation.count; ++arm) {
-        auto& slot = slots[reservation.slots[arm]];
+    for (::safecpp::range_int<0, __int128_t{HttpCallWorker::kMaxBatchArms} + 1> arm{};
+         arm.to<::safecpp::u8>() < reservation.count;
+         ++arm) {
+        auto& slot = slots[reservation.slots[arm.index()]];
         const auto state = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
         if (state != kEmpty || slot.connection_id.value() != reservation.connection_id.value() ||
             slot.generation != reservation.generation ||
-            slot.race_epoch != reservation.race_epoch || slot.arm != arm)
+            slot.race_epoch != reservation.race_epoch || slot.arm != arm.to<::safecpp::u8>())
             return false;
     }
     return true;
@@ -649,8 +699,8 @@ bool HttpCallWorker::retire_batch(BatchReservation reservation) {
     HttpCallReply reply;
     if (!started || !generation || !now) return reply;
     Slot* found = nullptr;
-    for (u32 i = 0; i < kCapacity; ++i) {
-        auto& slot = slots[i];
+    for (::safecpp::range_int<0, __int128_t{kCapacity} + 1> i; i < kCapacity; ++i) {
+        auto& slot = slots[i.index()];
         const auto state = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
         if (state == kEmpty || state == kReserved || state == kCancelled || slot.race_epoch != 0 ||
             slot.connection_id.value() != connection_id.value())
@@ -676,8 +726,8 @@ bool HttpCallWorker::retire_batch(BatchReservation reservation) {
             return reply;
         }
     } else {
-        for (u32 i = 0; i < kCapacity; ++i) {
-            auto& slot = slots[i];
+        for (::safecpp::range_int<0, __int128_t{kCapacity} + 1> i; i < kCapacity; ++i) {
+            auto& slot = slots[i.index()];
             if (__atomic_load_n(&slot.state, __ATOMIC_ACQUIRE) != kEmpty) continue;
             if (!http_call_request(
                     endpoint, request, slot.request, sizeof(slot.request), slot.length)) {
@@ -691,7 +741,8 @@ bool HttpCallWorker::retire_batch(BatchReservation reservation) {
             slot.race_epoch = 0;
             slot.arm = 0;
             slot.batch_count = 0;
-            for (u8 k = 0; k < kMaxBatchArms; ++k) slot.batch_slots[k] = 0xff;
+            for (::safecpp::range_int<0, __int128_t{kMaxBatchArms} + 1> k; k < kMaxBatchArms; ++k)
+                slot.batch_slots[k.index()] = 0xff;
             slot.started = now;
             slot.timeout_ms = timeout_ms;
             slot.reply = {};
@@ -718,9 +769,9 @@ void HttpCallWorker::run() {
     HttpsFetch fetches[kCapacity];
     const timespec idle{0, 1000000};
     while (!__atomic_load_n(&stopping, __ATOMIC_ACQUIRE)) {
-        for (u32 i = 0; i < kCapacity; ++i) {
-            auto& slot = slots[i];
-            auto& fetch = fetches[i];
+        for (::safecpp::range_int<0, __int128_t{kCapacity} + 1> i; i < kCapacity; ++i) {
+            auto& slot = slots[i.index()];
+            auto& fetch = fetches[i.index()];
             auto state = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
             bool batch_claimed = false;
             if (state == kEmpty || state == kReserved || state == kDone || state == kConsuming)
@@ -735,7 +786,7 @@ void HttpCallWorker::run() {
             }
             if (state == kQueued && slot.race_epoch != 0) {
                 if (slot.batch_count < 2 || slot.batch_count > kMaxBatchArms ||
-                    slot.arm >= slot.batch_count || slot.batch_slots[slot.arm] != i)
+                    slot.arm >= slot.batch_count || slot.batch_slots[slot.arm] != i.to<unsigned>())
                     continue;
                 i64 expected = kQueued;
                 if (!__atomic_compare_exchange_n(&slot.state,
@@ -747,16 +798,19 @@ void HttpCallWorker::run() {
                     continue;
                 // Claim any surviving queued peers; expired/cancelled or already-claimed
                 // siblings must not prevent this arm from starting.
-                for (u8 a = 0; a < slot.batch_count; ++a) {
-                    if (a == slot.arm) continue;
-                    const u8 peer_idx = slot.batch_slots[a];
-                    if (peer_idx >= kCapacity || peer_idx == i) continue;
+                for (::safecpp::range_int<0, __int128_t{HttpCallWorker::kMaxBatchArms} + 1> a{};
+                     a.to<::safecpp::u8>() < slot.batch_count;
+                     ++a) {
+                    if (a.to<::safecpp::u8>() == slot.arm) continue;
+                    const u8 peer_idx = slot.batch_slots[a.index()];
+                    if (peer_idx >= kCapacity || peer_idx == i.to<unsigned>()) continue;
                     auto& peer = slots[peer_idx];
                     if (__atomic_load_n(&peer.state, __ATOMIC_ACQUIRE) != kQueued) continue;
-                    if (peer.batch_count != slot.batch_count || peer.batch_slots[slot.arm] != i ||
+                    if (peer.batch_count != slot.batch_count ||
+                        peer.batch_slots[slot.arm] != i.to<unsigned>() ||
                         peer.connection_id.value() != slot.connection_id.value() ||
                         peer.generation != slot.generation || peer.race_epoch != slot.race_epoch ||
-                        peer.arm != a)
+                        peer.arm != a.to<::safecpp::u8>())
                         continue;
                     expected = kQueued;
                     [[maybe_unused]] const bool kClaimedPeer =

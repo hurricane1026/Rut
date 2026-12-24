@@ -6,6 +6,7 @@
 #include "rut/runtime/json.h"
 #include "rut/runtime/jwt_claims.h"
 #include "rut/runtime/public_key.h"
+#include "safecpp/checked_index_range.h"
 
 namespace rut {
 namespace {
@@ -23,8 +24,8 @@ constexpr i64 kMaxEncodedTokenBytes = 3LL * json::kMaxBytes;
     const i64 input_len = input_size.value();
     range_int<0, __int128_t{UINT32_MAX} + 1> accumulator;
     range_int<0, 8> bits;
-    for (i64 i = 0; i < input_len; ++i) {
-        const char c = in.ptr[i];
+    for (::safecpp::range_int<0> i; i < input_len; ++i) {
+        const char c = in.ptr[i.index()];
         range_int<0, 64> value;
         const i64 ch = range_int{c}.value();
         range_int<'A', 'Z' + 1> upper;
@@ -92,8 +93,9 @@ struct Publication {
     if (required_type.len.value() > range_constant<kMaxJwtTypeBytes>().value() ||
         (required_type.len.value() && !required_type.ptr))
         return false;
-    for (i64 i = 0; i < required_type.len.value(); ++i)
-        if (required_type.ptr[i] < 0x21 || required_type.ptr[i] > 0x7e) return false;
+    for (::safecpp::range_int<0> i; i < required_type.len.value(); ++i)
+        if (required_type.ptr[i.index()] < 0x21 || required_type.ptr[i.index()] > 0x7e)
+            return false;
     if (capacity < 0 || (verifier == nullptr) == (keys == nullptr) ||
         (verifier && !verifier->valid()) || (keys && !keys->valid()) || !token.ptr ||
         !payload_out || token.len.value() > kMaxEncodedTokenBytes)
@@ -127,30 +129,30 @@ struct Publication {
     bool has_type = false;
     char kid[Rs256KeySet::kMaxKidBytes];
     i64 kid_length = 0;
-    for (i64 node = document.nodes[0].child; node != json::kNone;
-         node = document.nodes[node].next) {
+    for (auto node : document.children(0)) {
         json::Writer key{document.scratch};
-        if (!document.string(document.nodes[node].key, key)) return false;
+        if (!document.string(document.nodes[node.index()].key, key)) return false;
         const Str kName{document.scratch, key.len};
         if (kName.eq(lit_str("crit")) || kName.eq(lit_str("b64"))) return false;
         if (required_type.len.value() && kName.eq(lit_str("typ"))) {
             json::Writer value{document.other, kMaxJwtTypeBytes};
-            if (!document.string(node, value) || !value.ok ||
+            if (!document.string(node.value(), value) || !value.ok ||
                 !Str{document.other, value.len}.eq(required_type))
                 return false;
             has_type = true;
         }
         if (keys && kName.eq(lit_str("kid"))) {
-            if (has_kid || document.nodes[node].kind != json::Kind::String) return false;
+            if (has_kid || document.nodes[node.index()].kind != json::Kind::String) return false;
             json::Writer value{kid, sizeof(kid)};
-            if (!document.string(node, value) || value.len == 0) return false;
+            if (!document.string(node.value(), value) || value.len == 0) return false;
             kid_length = value.len;
             has_kid = true;
         }
         if (!kName.eq(lit_str("alg"))) continue;
-        if (has_algorithm || document.nodes[node].kind != json::Kind::String) return false;
+        if (has_algorithm || document.nodes[node.index()].kind != json::Kind::String) return false;
         json::Writer value{document.other};
-        if (!document.string(node, value) || !Str{document.other, value.len}.eq(lit_str("RS256")))
+        if (!document.string(node.value(), value) ||
+            !Str{document.other, value.len}.eq(lit_str("RS256")))
             return false;
         has_algorithm = true;
     }

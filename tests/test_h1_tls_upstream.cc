@@ -1,4 +1,5 @@
 #include "iouring_storage_fixture.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/runtime/callbacks_h2.h"
 #include "rut/runtime/callbacks_impl.h"
 #include "rut/runtime/epoll_event_loop.h"
@@ -130,15 +131,19 @@ struct Origin {
                         if (SSL_write(ssl, header, length) > 0) {
                             char body[16384];
                             memset(body, 'x', sizeof(body));
-                            for (u32 offset = 0; offset < s.body_size;) {
+                            for (range_int<0, __int128_t{UINT32_MAX} + 1> offset;
+                                 offset < s.body_size;) {
                                 const size_t n =
-                                    test::checked_test_difference(s.body_size, offset) <
-                                            sizeof(body)
-                                        ? test::checked_test_difference(s.body_size, offset)
+                                    test::checked_test_difference(
+                                        s.body_size, offset.to<unsigned>()) < sizeof(body)
+                                        ? test::checked_test_difference(s.body_size,
+                                                                        offset.to<unsigned>())
                                         : sizeof(body);
                                 const i32 written = SSL_write(ssl, body, static_cast<int>(n));
                                 if (written <= 0) break;
-                                test::add_test_count(offset, written);
+                                if (!offset.try_set(test::checked_test_sum<unsigned>(
+                                        offset.to<unsigned>(), written)))
+                                    test::test_arithmetic_failure();
                                 __atomic_store_n(&s.response_started, 1u, __ATOMIC_RELEASE);
                             }
                             if (s.hold_after_response) {
@@ -198,7 +203,9 @@ bool finish_memory_tls_handshake(TlsEngine& engine, SSL* client) {
     u8 client_to_server[16384];
     u8 server_to_client[16384];
     bool client_done = false;
-    for (u32 attempt = 0; attempt < 64 && !(client_done && engine.handshake_done); ++attempt) {
+    for (::safecpp::range_int<0, 65> attempt;
+         attempt < 64 && !(client_done && engine.handshake_done);
+         ++attempt) {
         if (!client_done) {
             const int rc = SSL_do_handshake(client);
             if (rc == 1) {
@@ -324,13 +331,15 @@ void exercise(rut::test::TestCase* _tc,
         CHECK((ssl ? SSL_write(ssl, header, static_cast<int>(length))
                    : send(client, header, length, MSG_NOSIGNAL)) > 0);
         if (hold_after_response) {
-            for (u32 i = 0; i < 500 && !__atomic_load_n(&origin.response_started, __ATOMIC_ACQUIRE);
+            for (::safecpp::range_int<0, 501> i;
+                 i < 500 && !__atomic_load_n(&origin.response_started, __ATOMIC_ACQUIRE);
                  ++i)
                 usleep(1000);
             CHECK_EQ(__atomic_load_n(&origin.response_started, __ATOMIC_ACQUIRE), 1u);
         }
         if (slow_client) {
-            for (u32 i = 0; i < 500 && !__atomic_load_n(&origin.response_started, __ATOMIC_ACQUIRE);
+            for (::safecpp::range_int<0, 501> i;
+                 i < 500 && !__atomic_load_n(&origin.response_started, __ATOMIC_ACQUIRE);
                  ++i)
                 usleep(1000);
             CHECK_EQ(__atomic_load_n(&origin.response_started, __ATOMIC_ACQUIRE), 1u);
@@ -339,28 +348,34 @@ void exercise(rut::test::TestCase* _tc,
         if (upload) {
             // Deliberately exercise streaming after header admission; request
             // admission overflow is covered by the existing HTTP tests.
-            for (u32 i = 0; i < 200 && __atomic_load_n(&origin.headers, __ATOMIC_ACQUIRE) == 0; ++i)
+            for (::safecpp::range_int<0, 201> i;
+                 i < 200 && __atomic_load_n(&origin.headers, __ATOMIC_ACQUIRE) == 0;
+                 ++i)
                 usleep(10000);
             CHECK_EQ(__atomic_load_n(&origin.headers, __ATOMIC_ACQUIRE), 1u);
         }
         char body[4096];
         memset(body, 'b', sizeof(body));
-        for (u32 sent = 0; sent < upload;) {
-            const size_t n = test::checked_test_difference(upload, sent) < sizeof(body)
-                                 ? test::checked_test_difference(upload, sent)
-                                 : sizeof(body);
+        for (range_int<0, __int128_t{UINT32_MAX} + 1> sent; sent < upload;) {
+            const size_t n =
+                test::checked_test_difference(upload, sent.to<unsigned>()) < sizeof(body)
+                    ? test::checked_test_difference(upload, sent.to<unsigned>())
+                    : sizeof(body);
             const auto written = ssl ? SSL_write(ssl, body, static_cast<int>(n))
                                      : send(client, body, n, MSG_NOSIGNAL);
             if (written <= 0) {
                 if (!reject_early) CHECK(false);
                 break;
             }
-            test::add_test_count(sent, written);
+            if (!sent.try_set(test::checked_test_sum<unsigned>(sent.to<unsigned>(), written)))
+                test::test_arithmetic_failure();
             usleep(2000);  // Stream beyond one receive slice without overflowing request admission.
         }
     }
     if (cancel) {
-        for (u32 i = 0; i < 200 && __atomic_load_n(&origin.requests, __ATOMIC_ACQUIRE) == 0; i++)
+        for (::safecpp::range_int<0, 201> i;
+             i < 200 && __atomic_load_n(&origin.requests, __ATOMIC_ACQUIRE) == 0;
+             ++i)
             usleep(10000);
         CHECK_EQ(__atomic_load_n(&origin.requests, __ATOMIC_ACQUIRE), 1u);
     } else {
@@ -379,10 +394,11 @@ void exercise(rut::test::TestCase* _tc,
             if (take) memcpy(prefix + total, block, take);
             if (const char* start = strstr(prefix, "\r\n\r\n")) {
                 const auto offset = test::checked_test_byte_distance<size_t>(start + 4, prefix);
-                for (auto i = total < offset ? test::checked_test_difference(offset, total) : 0;
+                for (auto i = ::rut::checked_loop_start(
+                         total < offset ? test::checked_test_difference(offset, total) : 0);
                      i < read_size;
                      ++i)
-                    if (block[i] != 'x') body_valid = false;
+                    if (block[i.index()] != 'x') body_valid = false;
             }
             test::add_test_count(total, n);
             if (hold_after_response) {
@@ -436,7 +452,8 @@ void exercise(rut::test::TestCase* _tc,
     if constexpr (requires { shard->loop->backend.failure_code(); }) {
         auto& loop = *shard->loop;
         typename Loop::CompletionBatch batch(loop);
-        for (u32 attempt = 0; attempt < 100 && loop.free_top < loop.connection_capacity;
+        for (::safecpp::range_int<0, 101> attempt;
+             attempt < 100 && loop.free_top < loop.connection_capacity;
              ++attempt) {
             [[maybe_unused]] const auto count = batch.wait(false, 0);
             if (loop.backend.failure_code()) {
@@ -447,14 +464,14 @@ void exercise(rut::test::TestCase* _tc,
             batch.dispatch();
             usleep(1000);
         }
-        for (size_t i = 0; i < loop.slots_initialized; test::add_test_count(i))
-            if (loop.conns[i].pending_ops)
+        for (::safecpp::range_int<0> i; i < loop.slots_initialized; ++i)
+            if (loop.conns.data()[i.index()].pending_ops)
                 fprintf(stderr,
                         "retained conn %zu pending %u fd %d upstream %d\n",
-                        i,
-                        loop.conns[i].pending_ops,
-                        loop.conns[i].fd,
-                        loop.conns[i].upstream_fd);
+                        i.to_u64(),
+                        loop.conns.data()[i.index()].pending_ops,
+                        loop.conns.data()[i.index()].fd,
+                        loop.conns.data()[i.index()].upstream_fd);
     }
     // Both the accepted client and dedicated TLS transport must be retired.
     CHECK_EQ(shard->loop->free_top, shard->loop->connection_capacity);
@@ -704,8 +721,9 @@ TEST(h1_tls_upstream, reentrant_owner_close_during_recv_does_not_uaf_state) {
     CHECK_EQ(range_int{loop.free_top}.value(), test::checked_test_sum<i64>(free_before, 2));
     REQUIRE(g_reused_slice_after_detach != nullptr);
     // Verify not a single byte of the reallocated slice was clobbered after free.
-    for (i64 i = 0; i < range_constant<sizeof(H1TlsUpstream)>().value(); ++i)
-        CHECK_EQ(g_reused_slice_after_detach[i], u8{0xA5});
+    for (const auto i :
+         ::safecpp::checked_index_range<sizeof(H1TlsUpstream)>::constant<sizeof(H1TlsUpstream)>())
+        CHECK_EQ(g_reused_slice_after_detach[i.index()], u8{0xA5});
 
     loop.pool.free(g_reused_slice_after_detach);
     g_reused_slice_after_detach = nullptr;
@@ -821,7 +839,8 @@ TEST(h1_tls_upstream, iouring_ssl_pending_resume_drains_plaintext_without_cipher
     static constexpr u32 kPayloadLen = 256;
     static constexpr u32 kFirstReadLen = 156;
     u8 source[kPayloadLen];
-    for (u32 i = 0; i < kPayloadLen; ++i) source[i] = static_cast<u8>(i ^ 0xA5u);
+    for (::safecpp::range_int<0, __int128_t{kPayloadLen} + 1> i; i < kPayloadLen; ++i)
+        source[i.index()] = ::rut::test::checked_test_integer<u8>(i.to<unsigned>() ^ 0xA5u);
     REQUIRE_EQ(SSL_write(client, source, sizeof(source)), static_cast<int>(sizeof(source)));
     u8 ciphertext[1024];
     const int ciphertext_len = BIO_read(SSL_get_wbio(client), ciphertext, sizeof(ciphertext));

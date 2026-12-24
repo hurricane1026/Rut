@@ -4,6 +4,7 @@
 #include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
+#include "safecpp/checked_index_range.h"
 
 #include <stdint.h>
 
@@ -91,8 +92,10 @@ namespace {
 
 static_assert(
     [] {
-        for (i64 request = 0; request < 7; ++request)
-            if (!consume_contract(request, true) || !consume_contract(request, false)) return false;
+        for (const auto request : ::safecpp::checked_index_range<7>::constant<7>())
+            if (!consume_contract(request.value(), true) ||
+                !consume_contract(request.value(), false))
+                return false;
         return true;
     }(),
     "Response body consumption violates prefix or tail ownership");
@@ -142,11 +145,13 @@ static_assert(
 
 static_assert(
     [] {
-        for (i64 sent = 0; sent < 5; ++sent)
-            for (i64 received = 0; received < 3; ++received)
-                for (i64 dirty = 2; dirty < 6; ++dirty)
-                    if (!pinned_commit_contract(false, sent, received, dirty) ||
-                        !pinned_commit_contract(true, sent, received, dirty))
+        for (const auto sent : ::safecpp::checked_index_range<5>::constant<5>())
+            for (const auto received : ::safecpp::checked_index_range<3>::constant<3>())
+                for (::safecpp::range_int<2, 7> dirty; dirty < 6; ++dirty)
+                    if (!pinned_commit_contract(
+                            false, sent.value(), received.value(), dirty.value()) ||
+                        !pinned_commit_contract(
+                            true, sent.value(), received.value(), dirty.value()))
                         return false;
         return true;
     }(),

@@ -277,8 +277,9 @@ static u64 wildcard_live_mode(const char* scenario) {
                                                "listener-wildcard-wrong-address",
                                                "listener-wildcard-wrong-inode",
                                                "listener-wildcard-false-success"};
-    for (std::size_t i = 0; i < names.size(); ++i)
-        if (strcmp(scenario, names[i]) == 0) return rut::test::checked_test_sum<size_t>(i, 1u);
+    for (::safecpp::range_int<0> i; i < names.size(); ++i)
+        if (strcmp(scenario, names[i.index()]) == 0)
+            return rut::test::checked_test_sum<size_t>(i.to_u64(), 1u);
     return 0u;
 }
 
@@ -473,13 +474,17 @@ static MutationDiagnostic dropped_identity_mutation_checks(
     gid_t caller_gid);
 
 static void close_launcher_bundle_handoff() {
-    for (size_t i = 0; i < identity_bundle::kFdsPerRole; rut::test::add_test_count(i))
-        close(rut::test::checked_test_sum<int>(kLauncherBundleFdBase, i));
+    for (::safecpp::range_int<0, __int128_t{identity_bundle::kFdsPerRole} + 1> i;
+         i < identity_bundle::kFdsPerRole;
+         ++i)
+        close(rut::test::checked_test_sum<int>(kLauncherBundleFdBase, i.to_u64()));
 }
 
 static bool install_launcher_bundle_handoff(const identity_bundle::RoleBundle& launcher_role) {
-    for (size_t i = 0; i < identity_bundle::kFdsPerRole; rut::test::add_test_count(i)) {
-        const int destination = rut::test::checked_test_sum<int>(kLauncherBundleFdBase, i);
+    for (::safecpp::range_int<0, __int128_t{identity_bundle::kFdsPerRole} + 1> i;
+         i < identity_bundle::kFdsPerRole;
+         ++i) {
+        const int destination = rut::test::checked_test_sum<int>(kLauncherBundleFdBase, i.to_u64());
         errno = 0;
         const int flags = fcntl(destination, F_GETFD);
         if (flags >= 0) {
@@ -492,21 +497,21 @@ static bool install_launcher_bundle_handoff(const identity_bundle::RoleBundle& l
     }
     std::array<int, identity_bundle::kFdsPerRole> temporary{};
     temporary.fill(-1);
-    for (size_t i = 0; i < temporary.size(); rut::test::add_test_count(i)) {
-        temporary[i] =
-            fcntl(launcher_role.fds[i],
+    for (::safecpp::range_int<0> i; i < temporary.size(); ++i) {
+        temporary[i.index()] =
+            fcntl(launcher_role.fds[i.index()],
                   F_DUPFD_CLOEXEC,
                   kLauncherBundleFdBase + static_cast<int>(identity_bundle::kFdsPerRole));
-        if (temporary[i] < 0) {
+        if (temporary[i.index()] < 0) {
             for (int fd : temporary)
                 if (fd >= 0) close(fd);
             return false;
         }
     }
     bool installed = true;
-    for (size_t i = 0; i < temporary.size(); rut::test::add_test_count(i)) {
-        const int destination = rut::test::checked_test_sum<int>(kLauncherBundleFdBase, i);
-        if (dup3(temporary[i], destination, 0) != destination) installed = false;
+    for (::safecpp::range_int<0> i; i < temporary.size(); ++i) {
+        const int destination = rut::test::checked_test_sum<int>(kLauncherBundleFdBase, i.to_u64());
+        if (dup3(temporary[i.index()], destination, 0) != destination) installed = false;
     }
     for (int fd : temporary) close(fd);
     if (!installed) close_launcher_bundle_handoff();
@@ -517,18 +522,18 @@ static bool take_launcher_bundle_handoff(identity_bundle::RoleBundle& launcher_r
                                          std::string& error) {
     std::array<int, identity_bundle::kFdsPerRole> inherited{};
     inherited.fill(-1);
-    for (size_t i = 0; i < inherited.size(); rut::test::add_test_count(i)) {
-        const int fd = rut::test::checked_test_sum<int>(kLauncherBundleFdBase, i);
+    for (::safecpp::range_int<0> i; i < inherited.size(); ++i) {
+        const int fd = rut::test::checked_test_sum<int>(kLauncherBundleFdBase, i.to_u64());
         const int flags = fcntl(fd, F_GETFD);
         if (flags < 0 || fcntl(fd, F_SETFD, flags | FD_CLOEXEC) != 0) {
             for (int owned : inherited)
                 if (owned >= 0) close(owned);
-            for (size_t rest = i; rest < inherited.size(); rut::test::add_test_count(rest))
-                close(rut::test::checked_test_sum<int>(kLauncherBundleFdBase, rest));
+            for (auto rest = ::rut::checked_loop_start(i.to_u64()); rest < inherited.size(); ++rest)
+                close(rut::test::checked_test_sum<int>(kLauncherBundleFdBase, rest.to_u64()));
             error = "launcher identity handoff slot was missing or not restorable CLOEXEC";
             return false;
         }
-        inherited[i] = fd;
+        inherited[i.index()] = fd;
     }
     return identity_bundle::adopt_role(
         identity_bundle::Role::Launcher, inherited, launcher_role, error);
@@ -596,7 +601,7 @@ static bool parse_exact_proc_stat(const std::string& text, ExactProcStat& result
     char state = '\0';
     long long ignored = 0;
     if (!(fields >> state >> ignored >> ignored >> ignored)) return false;
-    for (int field = 7; field <= 21; ++field)
+    for (::safecpp::range_int<7, 23> field; field <= 21; ++field)
         if (!(fields >> ignored)) return false;
     unsigned long long start = 0;
     if (!(fields >> start) || start == 0) return false;
@@ -841,7 +846,7 @@ static bool parse_probe_stat(const std::string& text, pid_t& sid, std::uint64_t&
     long pgid = 0;
     long session = 0;
     if (!(fields >> state >> ppid >> pgid >> session)) return false;
-    for (int field = 7; field <= 22; ++field) {
+    for (::safecpp::range_int<7, 24> field; field <= 22; ++field) {
         if (field == 22) {
             unsigned long long value = 0;
             if (!(fields >> value)) return false;
@@ -4743,8 +4748,8 @@ static bool canonical_parent_cleanup_residue(const collision_evidence::Reservati
         error = "Target cleanup residue could not be independently observed";
         return false;
     }
-    for (std::size_t index = 0u; index < table.count; rut::test::add_test_count(index))
-        if (table.rows[index].local_port == source.port) {
+    for (::safecpp::range_int<0> index; index < table.count; ++index)
+        if (table.rows[index.index()].local_port == source.port) {
             error = "selected B:P remained after canonical cleanup";
             return false;
         }
@@ -5848,8 +5853,8 @@ static bool valid_http_date(const std::string& value) {
     const auto is_digit = [](char c) { return c >= '0' && c <= '9'; };
     const auto token_is_one_of =
         [](const char* text, const char* const* tokens, std::size_t count) {
-            for (std::size_t i = 0u; i < count; ++i)
-                if (memcmp(text, tokens[i], 3u) == 0) return true;
+            for (::safecpp::range_int<0> i; i < count; ++i)
+                if (memcmp(text, tokens[i.index()], 3u) == 0) return true;
             return false;
         };
     static constexpr const char* weekdays[] = {"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"};
@@ -5870,8 +5875,8 @@ static bool valid_http_date(const std::string& value) {
         date[16] != ' ' || date[19] != ':' || date[22] != ':' || date[25] != ' ' ||
         memcmp(date + 26u, "GMT", 3u) != 0)
         return false;
-    for (std::size_t i = 12u; i < 16u; ++i)
-        if (!is_digit(date[i])) return false;
+    for (::safecpp::range_int<12, 17> i; i < 16u; ++i)
+        if (!is_digit(date[i.index()])) return false;
     return two_digits(5u) >= 1u && two_digits(5u) <= 31u && two_digits(17u) <= 23u &&
            two_digits(20u) <= 59u && two_digits(23u) <= 59u;
 }
@@ -5998,9 +6003,9 @@ static bool compare_generated_proxy_observation(
         error = "nginx/RUT status, reason, body, or header cardinality differed";
         return false;
     }
-    for (std::size_t i = 0u; i < nginx_response.headers.size(); ++i) {
-        const auto& left = nginx_response.headers[i];
-        const auto& right = generated_response.headers[i];
+    for (::safecpp::range_int<0> i; i < nginx_response.headers.size(); ++i) {
+        const auto& left = nginx_response.headers[i.index()];
+        const auto& right = generated_response.headers[i.index()];
         if (left.name != right.name || (left.name != "Date" && left.value != right.value)) {
             error = "nginx/RUT ordered response headers differed";
             return false;
@@ -7106,8 +7111,8 @@ static bool start_exact_child(const Frame& command,
 #else
         const long limit = sysconf(_SC_OPEN_MAX);
         if (limit <= 0 || limit > std::numeric_limits<int>::max()) _exit(125);
-        for (int fd = 3; fd < limit; ++fd)
-            if (fd != executable_fd) close(fd);
+        for (::safecpp::range_int<3, INT32_MAX + 1LL> fd; fd.to<int>() < limit; ++fd)
+            if (fd.to<int>() != executable_fd) close(fd.to<int>());
 #endif
         std::array<char*, 10> argv{
             const_cast<char*>(executable.c_str()),
@@ -7457,8 +7462,8 @@ static bool prepare_wildcard_attempt(const ExactChildState& exact_owner,
 #else
         const long limit = sysconf(_SC_OPEN_MAX);
         if (limit <= 0 || limit > std::numeric_limits<int>::max()) _exit(125);
-        for (int fd = 3; fd < limit; ++fd)
-            if (fd != executable_fd) close(fd);
+        for (::safecpp::range_int<3, INT32_MAX + 1LL> fd; fd.to<int>() < limit; ++fd)
+            if (fd.to<int>() != executable_fd) close(fd.to<int>());
 #endif
         std::array<char*, 10> argv{
             const_cast<char*>(exact_owner.executable.c_str()),
@@ -7537,8 +7542,8 @@ static bool wildcard_observe_ready(ExactChildState& child, const GuardReport& he
             exact_log_ready(log, child.source_path, static_cast<u16>(held.plan.port), backend)) {
             u64 inode = 0;
             unsigned count = 0;
-            for (std::size_t i = 0; i < table.count; ++i) {
-                const auto& row = table.rows[i];
+            for (::safecpp::range_int<0> i; i < table.count; ++i) {
+                const auto& row = table.rows[i.index()];
                 if (row.local_port == held.plan.port && row.state == 0x0au &&
                     std::find(inodes.begin(), inodes.end(), row.inode) != inodes.end()) {
                     inode = row.inode;
@@ -9274,9 +9279,12 @@ static int root_broker_main(const char* executable,
         !bundle_ack.payload.empty())
         return 24;
     bundle.close();
-    for (size_t i = 0; i < identity_bundle::kFdsPerRole; rut::test::add_test_count(i)) {
+    for (::safecpp::range_int<0, __int128_t{identity_bundle::kFdsPerRole} + 1> i;
+         i < identity_bundle::kFdsPerRole;
+         ++i) {
         errno = 0;
-        if (fcntl(rut::test::checked_test_sum<int>(kLauncherBundleFdBase, i), F_GETFD) >= 0 ||
+        if (fcntl(rut::test::checked_test_sum<int>(kLauncherBundleFdBase, i.to_u64()), F_GETFD) >=
+                0 ||
             errno != EBADF)
             return 24;
     }
@@ -10123,7 +10131,7 @@ static GroupScanResult scan_group_stat(pid_t pgid,
             break;
         }
         std::uint64_t start = 0;
-        for (int field = 6; field <= 22; ++field) {
+        for (::safecpp::range_int<6, 24> field; field <= 22; ++field) {
             if (field == 22) {
                 unsigned long long value = 0;
                 if (!(fields >> value)) {
@@ -10993,17 +11001,15 @@ static MutationDiagnostic dropped_identity_mutation_checks(
     if (!result.success) return result;
     changed = evidence;
 
-    for (size_t slot = 0; slot < evidence.status.uid_values.size();
-         rut::test::add_test_count(slot)) {
+    for (::safecpp::range_int<0> slot; slot < evidence.status.uid_values.size(); ++slot) {
         auto changed = evidence;
-        changed.status.uid_values[slot] = distinct_uid();
+        changed.status.uid_values[slot.index()] = distinct_uid();
         result = check("status.uid.slot", !accepted(changed, report, peer, root_peer));
         if (!result.success) return result;
     }
-    for (size_t slot = 0; slot < evidence.status.gid_values.size();
-         rut::test::add_test_count(slot)) {
+    for (::safecpp::range_int<0> slot; slot < evidence.status.gid_values.size(); ++slot) {
         auto changed = evidence;
-        changed.status.gid_values[slot] = distinct_gid();
+        changed.status.gid_values[slot.index()] = distinct_gid();
         result = check("status.gid.slot", !accepted(changed, report, peer, root_peer));
         if (!result.success) return result;
     }
@@ -11207,13 +11213,13 @@ static bool identity_bundle_integration_self_check(std::string& error) {
     const std::array<const char*, 3> first_labels{
         "mutation.first", "mutation.second", "mutation.third"};
     bool every_first_label = true;
-    for (size_t first = 0; first < first_labels.size(); rut::test::add_test_count(first)) {
+    for (::safecpp::range_int<0> first; first < first_labels.size(); ++first) {
         std::vector<std::pair<const char*, bool>> checks;
-        for (size_t index = 0; index < first_labels.size(); rut::test::add_test_count(index))
-            checks.emplace_back(first_labels[index], index != first);
+        for (::safecpp::range_int<0> index; index < first_labels.size(); ++index)
+            checks.emplace_back(first_labels[index.index()], index != first.value());
         const MutationDiagnostic selected = first_failed_mutation(checks);
-        every_first_label =
-            every_first_label && !selected.success && selected.failed_label == first_labels[first];
+        every_first_label = every_first_label && !selected.success &&
+                            selected.failed_label == first_labels[first.index()];
     }
     const Peer equal_start_peer{321, 0, 0};
     const Peer equal_start_root{320, 0, 0};
@@ -11282,10 +11288,13 @@ static bool identity_bundle_integration_self_check(std::string& error) {
              adopted_handoff.manifest.argv_length == source.roles[0].manifest.argv_length &&
              adopted_handoff.manifest.argv_hash == source.roles[0].manifest.argv_hash;
         adopted_handoff.close();
-        for (size_t i = 0; i < identity_bundle::kFdsPerRole; rut::test::add_test_count(i)) {
+        for (::safecpp::range_int<0, __int128_t{identity_bundle::kFdsPerRole} + 1> i;
+             i < identity_bundle::kFdsPerRole;
+             ++i) {
             errno = 0;
             ok = ok &&
-                 fcntl(rut::test::checked_test_sum<int>(kLauncherBundleFdBase, i), F_GETFD) < 0 &&
+                 fcntl(rut::test::checked_test_sum<int>(kLauncherBundleFdBase, i.to_u64()),
+                       F_GETFD) < 0 &&
                  errno == EBADF;
         }
     }
@@ -12687,8 +12696,8 @@ static bool observe_guard_released(const ProcIdentity& target,
 static bool exact_listener_absent(const privileged_listener::ProcTcpTable& table,
                                   const privileged_listener::ListenerPlan& plan,
                                   u64 listener_inode) {
-    for (std::size_t i = 0u; i < table.count; ++i) {
-        const auto& row = table.rows[i];
+    for (::safecpp::range_int<0> i; i < table.count; ++i) {
+        const auto& row = table.rows[i.index()];
         if (row.state == 0x0au && row.local_ipv4 == plan.positive_ipv4 &&
             row.local_port == plan.port)
             return false;
@@ -12974,8 +12983,9 @@ static bool run_wildcard_live_parent(int control,
                 target_gone_or_reused(exact_child) && absent_files("exact-listener") &&
                 absent_files("wildcard-collision") &&
                 target_socket_inode(target.pid, static_cast<int>(held.guard_fd), held.socket_inode);
-            for (std::size_t i = 0; i < table.count; ++i)
-                if (table.rows[i].local_port == held.plan.port && table.rows[i].state == 0x0au)
+            for (::safecpp::range_int<0> i; i < table.count; ++i)
+                if (table.rows[i.index()].local_port == held.plan.port &&
+                    table.rows[i.index()].state == 0x0au)
                     valid = false;
         } else if (phase == 3u || phase == 6u) {
             valid = target_fd_absent(target.pid, static_cast<int>(held.guard_fd)) &&
@@ -13452,9 +13462,9 @@ static bool wildcard_decoder_atomic_failure_self_check(std::string& error) {
 
     const std::array<u64, 4u> command_fields{
         kWildcardAttemptVersion, 0x377u, static_cast<u64>(WildcardAttemptMode::Canonical), 0u};
-    for (std::size_t field = 0u; field < command_fields.size(); rut::test::add_test_count(field)) {
+    for (::safecpp::range_int<0> field; field < command_fields.size(); ++field) {
         std::array<u64, 4u> invalid = command_fields;
-        invalid[field] = field == 0u ? 2u : (field == 1u ? 0u : (field == 2u ? 8u : 1u));
+        invalid[field.index()] = field == 0u ? 2u : (field == 1u ? 0u : (field == 2u ? 8u : 1u));
         if (!rejects_without_mutating(encode_wildcard_fields(invalid),
                                       kWildcardCommandDecodeSentinel,
                                       decode_wildcard_command,
@@ -13469,9 +13479,9 @@ static bool wildcard_decoder_atomic_failure_self_check(std::string& error) {
                                            static_cast<u64>(WildcardAttemptMode::Canonical),
                                            static_cast<u64>(WildcardAttemptPhase::GuardHeld),
                                            1u};
-    for (std::size_t field = 0u; field < phase_fields.size(); rut::test::add_test_count(field)) {
+    for (::safecpp::range_int<0> field; field < phase_fields.size(); ++field) {
         std::array<u64, 5u> invalid = phase_fields;
-        invalid[field] =
+        invalid[field.index()] =
             field == 0u ? 2u : (field == 1u ? 0u : (field == 2u ? 8u : (field == 3u ? 8u : 0u)));
         if (!rejects_without_mutating(encode_wildcard_fields(invalid),
                                       kWildcardPhaseDecodeSentinel,
@@ -13489,9 +13499,9 @@ static bool wildcard_decoder_atomic_failure_self_check(std::string& error) {
         static_cast<u64>(WildcardAttemptDecisionKind::AuthorizeCollisionExec),
         static_cast<u64>(WildcardAttemptPhase::CollisionPrepared),
         4u};
-    for (std::size_t field = 0u; field < decision_fields.size(); rut::test::add_test_count(field)) {
+    for (::safecpp::range_int<0> field; field < decision_fields.size(); ++field) {
         std::array<u64, 6u> invalid = decision_fields;
-        invalid[field] =
+        invalid[field.index()] =
             field == 0u
                 ? 2u
                 : (field == 1u ? 0u
@@ -13512,10 +13522,9 @@ static bool wildcard_decoder_atomic_failure_self_check(std::string& error) {
         static_cast<u64>(WildcardAttemptSettlementKind::AttemptSettled),
         static_cast<u64>(WildcardAttemptPhase::WildcardLive),
         13u};
-    for (std::size_t field = 0u; field < settlement_fields.size();
-         rut::test::add_test_count(field)) {
+    for (::safecpp::range_int<0> field; field < settlement_fields.size(); ++field) {
         std::array<u64, 6u> invalid = settlement_fields;
-        invalid[field] =
+        invalid[field.index()] =
             field == 0u
                 ? 2u
                 : (field == 1u ? 0u
@@ -13663,7 +13672,7 @@ static bool wildcard_attempt_codec_self_check(std::string& error) {
         error = "trailing wildcard command bytes were accepted or mutated decoder output";
         return false;
     }
-    for (unsigned mutation = 0u; mutation < 4u; rut::test::add_test_count(mutation)) {
+    for (::safecpp::range_int<0, 5> mutation; mutation < 4u; ++mutation) {
         WildcardAttemptCommandV1 invalid = command;
         if (mutation == 0u)
             rut::test::add_test_count(invalid.version);
@@ -13698,7 +13707,7 @@ static bool wildcard_attempt_codec_self_check(std::string& error) {
         error = "trailing wildcard phase bytes were accepted or mutated decoder output";
         return false;
     }
-    for (unsigned mutation = 0u; mutation < 5u; rut::test::add_test_count(mutation)) {
+    for (::safecpp::range_int<0, 6> mutation; mutation < 5u; ++mutation) {
         WildcardAttemptPhaseV1 invalid = witness;
         if (mutation == 0u)
             rut::test::add_test_count(invalid.version);
@@ -13738,7 +13747,7 @@ static bool wildcard_attempt_codec_self_check(std::string& error) {
         error = "trailing wildcard decision bytes were accepted or mutated decoder output";
         return false;
     }
-    for (unsigned mutation = 0u; mutation < 7u; rut::test::add_test_count(mutation)) {
+    for (::safecpp::range_int<0, 8> mutation; mutation < 7u; ++mutation) {
         WildcardAttemptDecisionV1 invalid = decision;
         if (mutation == 0u)
             rut::test::add_test_count(invalid.version);
@@ -13781,7 +13790,7 @@ static bool wildcard_attempt_codec_self_check(std::string& error) {
         error = "trailing wildcard settlement bytes were accepted or mutated decoder output";
         return false;
     }
-    for (unsigned mutation = 0u; mutation < 7u; rut::test::add_test_count(mutation)) {
+    for (::safecpp::range_int<0, 8> mutation; mutation < 7u; ++mutation) {
         WildcardAttemptSettlementV1 invalid = canonical_settlement;
         if (mutation == 0u)
             rut::test::add_test_count(invalid.version);
@@ -14014,7 +14023,7 @@ static bool wildcard_attempt_state_self_check(std::string& error) {
         error = "skipped/out-of-order wildcard phase did not fail closed";
         return false;
     }
-    for (unsigned mutation = 0u; mutation < 4u; rut::test::add_test_count(mutation)) {
+    for (::safecpp::range_int<0, 5> mutation; mutation < 4u; ++mutation) {
         WildcardAttemptStateMachine bound;
         const WildcardAttemptMode mode = WildcardAttemptMode::Canonical;
         if (!bound.begin({kWildcardAttemptVersion, 0x377u, mode, 0u})) return false;
@@ -14419,8 +14428,7 @@ static bool guard_protocol_self_check(std::string& error) {
         error = "canonical injected cleanup failure binding was rejected";
         return false;
     }
-    for (unsigned mutation_index = 0u; mutation_index < 5u;
-         rut::test::add_test_count(mutation_index)) {
+    for (::safecpp::range_int<0, 6> mutation_index; mutation_index < 5u; ++mutation_index) {
         ExactFailureReport mutation = injected_failure;
         if (mutation_index == 0u)
             mutation.phase = ExactFailurePhase::ListenerLog;
@@ -14566,10 +14574,9 @@ static bool guard_protocol_self_check(std::string& error) {
         error = "complete exact failure settlement was rejected";
         return false;
     }
-    for (unsigned mutation_index = 0u; mutation_index < 7u;
-         rut::test::add_test_count(mutation_index)) {
+    for (::safecpp::range_int<0, 8> mutation_index; mutation_index < 7u; ++mutation_index) {
         ExactSettledRecord mutation = settled;
-        switch (mutation_index) {
+        switch (mutation_index.to<unsigned>()) {
             case 0u:
                 rut::test::add_test_count(mutation.target_pid);
                 break;

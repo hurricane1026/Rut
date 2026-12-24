@@ -164,13 +164,13 @@ bool contains(const char* haystack, const char* needle) {
 std::string make_eighty_route_source() {
     std::string source;
     source.reserve(80u * 40u);
-    for (u32 i = 0; i < 80; i++) {
+    for (::safecpp::range_int<0, 81> i; i < 80; ++i) {
         source += "route ";
-        source += (i % 2u == 0u) ? "GET" : "POST";
+        source += (i.to<unsigned>() % 2u == 0u) ? "GET" : "POST";
         source += " \"/capacity/";
-        source += std::to_string(i);
+        source += std::to_string(i.to<unsigned>());
         source += "\" { return ";
-        source += (i % 2u == 0u) ? "200" : "201";
+        source += (i.to<unsigned>() % 2u == 0u) ? "200" : "201";
         source += " }\n";
     }
     return source;
@@ -179,18 +179,18 @@ std::string make_eighty_route_source() {
 std::string make_653_slot_route_source() {
     std::string source = "listen :0\n";
     source.reserve(4u * 1024u);
-    for (u32 i = 0; i < 91; i++) {
+    for (::safecpp::range_int<0, 92> i; i < 91; ++i) {
         source += "route ";
-        source += (i % 2u == 0u) ? "GET" : "POST";
+        source += (i.to<unsigned>() % 2u == 0u) ? "GET" : "POST";
         source += " \"/capacity/";
-        source += std::to_string(i);
+        source += std::to_string(i.to<unsigned>());
         source += "\" { return ";
-        source += (i % 2u == 0u) ? "200" : "201";
+        source += (i.to<unsigned>() % 2u == 0u) ? "200" : "201";
         source += " }\n";
     }
-    for (u32 i = 91; i < 93; i++) {
+    for (::safecpp::range_int<91, 94> i; i < 93; ++i) {
         source += "route \"/capacity/";
-        source += std::to_string(i);
+        source += std::to_string(i.to<unsigned>());
         source += "\" { return 202 }\n";
     }
     return source;
@@ -199,18 +199,18 @@ std::string make_653_slot_route_source() {
 std::string make_above_legacy_token_bound_source() {
     std::string source;
     source.reserve(8u * 1024u);
-    for (u32 i = 0; i < 92u; ++i) {
+    for (::safecpp::range_int<0, 93> i; i < 92u; ++i) {
         source += "route ";
-        source += (i % 2u == 0u) ? "GET" : "POST";
+        source += (i.to<unsigned>() % 2u == 0u) ? "GET" : "POST";
         source += " \"/capacity/";
-        source += std::to_string(i);
+        source += std::to_string(i.to<unsigned>());
         source += "\" { return ";
-        source += (i % 2u == 0u) ? "200" : "201";
+        source += (i.to<unsigned>() % 2u == 0u) ? "200" : "201";
         source += " }\n";
     }
-    for (u32 i = 92u; i < 96u; ++i) {
+    for (::safecpp::range_int<92, 97> i; i < 96u; ++i) {
         source += "route exact GET \"/capacity/";
-        source += std::to_string(i);
+        source += std::to_string(i.to<unsigned>());
         source += "\" { return local_response({ version: .http11, status: 204, ";
         source += "reason: \"No Content\", server: \"nginx/1.29.7\", date: .current, ";
         source += "content_type: \"\", connection: .request, ";
@@ -222,8 +222,8 @@ std::string make_above_legacy_token_bound_source() {
 std::string make_ident_stream(u32 count) {
     std::string source;
     source.reserve(test::checked_test_product<size_t>(count, 2u));
-    for (u32 i = 0; i < count; ++i) {
-        if (i != 0u) source.push_back(' ');
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i) {
+        if (i.to<unsigned>() != 0u) source.push_back(' ');
         source.push_back('a');
     }
     return source;
@@ -420,8 +420,8 @@ unmatched POST { return local_response({
     CHECK_EQ(program.config.unmatched_policy_ids[kRouteMethodPost], 3u);
     CHECK(program.config.has_exact_strict_local_response_inventory());
     CHECK_EQ(program.config.match_exact_strict_local_response({"/static", 7}, kRouteMethodGet), 2u);
-    for (u32 i = 0; i < 3; i++) {
-        const auto& loaded = program.config.strict_local_response_policies[i];
+    for (const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
+        const auto& loaded = program.config.strict_local_response_policies[i.index()];
         CHECK_EQ(strict_local_response_policy_profile(loaded),
                  StrictLocalResponseProfile::NoContent204);
         CHECK(loaded.content_type.ptr != nullptr);
@@ -436,11 +436,11 @@ unmatched POST { return local_response({
     CHECK(program.config.strict_local_response_policies[0].server.eq({"pre", 3}));
     CHECK(program.config.strict_local_response_policies[1].server.eq({"nginx/1.29.7", 12}));
     CHECK(program.config.strict_local_response_policies[2].server.eq({"unmatched", 9}));
-    for (u32 i = 0; i < 3; i++) {
+    for (const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
         CHECK(program.config.strict_local_response_bytes_owned(
-            program.config.strict_local_response_policies[i].content_type));
+            program.config.strict_local_response_policies[i.index()].content_type));
         CHECK(program.config.strict_local_response_bytes_owned(
-            program.config.strict_local_response_policies[i].body));
+            program.config.strict_local_response_policies[i.index()].body));
     }
     program.destroy();
     std::filesystem::remove(path);
@@ -911,9 +911,9 @@ TEST(serve_loader, nginx_http_profile_lowering_loads_owned_access_log_and_proxy_
     REQUIRE_EQ(program.config.upstreams[0].addr_count, 1u);
     CHECK_EQ(ntohs(program.config.upstreams[0].addrs[0].sin_port), 9002u);
     REQUIRE_EQ(program.config.route_count, 3u);
-    for (u32 i = 0u; i < program.config.route_count; i++) {
-        CHECK_EQ(program.config.routes[i].path_len, 1u);
-        CHECK_EQ(program.config.routes[i].path[0], '/');
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < program.config.route_count; ++i) {
+        CHECK_EQ(program.config.routes[i.index()].path_len, 1u);
+        CHECK_EQ(program.config.routes[i.index()].path[0], '/');
     }
     REQUIRE(program.access_log.present);
     CHECK(program.access_log.format == AccessLogFormatProfile::DownstreamRequestBytesLine);
@@ -1275,8 +1275,8 @@ TEST(serve_loader, nginx_exact_loopback_no_content_output_is_owned_and_reuses_cl
         u32 head_count = 0u;
         u32 get_count = 0u;
         u32 any_count = 0u;
-        for (u32 i = 0u; i < program.config.route_count; i++) {
-            const RouteEntry& route = program.config.routes[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < program.config.route_count; ++i) {
+            const RouteEntry& route = program.config.routes[i.index()];
             CHECK_EQ(route.path_len, 1u);
             CHECK_EQ(route.path[0], '/');
             CHECK(route.action == RouteAction::JitHandler);
@@ -1434,8 +1434,8 @@ TEST(serve_loader, nginx_exact_loopback_max_body_output_is_owned_and_reuses_clea
         u32 head_count = 0u;
         u32 get_count = 0u;
         u32 any_count = 0u;
-        for (u32 i = 0u; i < program.config.route_count; i++) {
-            const RouteEntry& route = program.config.routes[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < program.config.route_count; ++i) {
+            const RouteEntry& route = program.config.routes[i.index()];
             CHECK_EQ(route.path_len, 1u);
             CHECK_EQ(route.path[0], '/');
             CHECK(route.action == RouteAction::JitHandler);
@@ -1570,8 +1570,10 @@ TEST(serve_loader, nginx_exact_loopback_max_body_output_is_owned_and_reuses_clea
     // method-omitted fallback own the two distinct 400 profiles.
     REQUIRE_EQ(program.config.strict_local_response_policy_count, 3u);
     REQUIRE(program.config.strict_local_response_table_is_valid());
-    for (u32 i = 0u; i < program.config.strict_local_response_policy_count; i++) {
-        const auto& policy = program.config.strict_local_response_policies[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i;
+         i < program.config.strict_local_response_policy_count;
+         ++i) {
+        const auto& policy = program.config.strict_local_response_policies[i.index()];
         CHECK_NE(strict_local_response_policy_profile(policy),
                  StrictLocalResponseProfile::Representation200);
         CHECK_FALSE(policy.body.eq(lit_str("successor-static")));
@@ -1617,8 +1619,8 @@ TEST(serve_loader, nginx_exact_loopback_fixed_302_output_is_owned_and_reuses_cle
         u32 head_count = 0u;
         u32 get_count = 0u;
         u32 any_count = 0u;
-        for (u32 i = 0u; i < program.config.route_count; i++) {
-            const RouteEntry& route = program.config.routes[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < program.config.route_count; ++i) {
+            const RouteEntry& route = program.config.routes[i.index()];
             CHECK_EQ(route.path_len, 1u);
             CHECK_EQ(route.path[0], '/');
             CHECK(route.action == RouteAction::JitHandler);
@@ -1655,14 +1657,16 @@ TEST(serve_loader, nginx_exact_loopback_fixed_302_output_is_owned_and_reuses_cle
     const auto find_linked_redirect_policy_id = [&](u16& policy_id) {
         policy_id = 0u;
         u32 redirect_returns = 0u;
-        for (u32 i = 0u; i < program.rir.module.func_count; i++) {
-            const auto& function = program.rir.module.functions[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < program.rir.module.func_count; ++i) {
+            const auto& function = program.rir.module.functions[i.index()];
             if (function.http_method != kRouteMethodGet || !function.route_pattern.eq(lit_str("/")))
                 continue;
-            for (u32 block = 0u; block < function.block_count; block++) {
-                for (u32 instruction = 0u; instruction < function.blocks[block].inst_count;
-                     instruction++) {
-                    const auto& inst = function.blocks[block].insts[instruction];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> block; block < function.block_count;
+                 ++block) {
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> instruction;
+                     instruction < function.blocks[block.index()].inst_count;
+                     ++instruction) {
+                    const auto& inst = function.blocks[block.index()].insts[instruction.index()];
                     if (inst.op != rir::Opcode::RetRedirect) continue;
                     test::add_test_count(redirect_returns);
                     REQUIRE_GT(inst.imm.i32_val, 0);
@@ -1828,8 +1832,8 @@ TEST(serve_loader, issue351_exact_5945_byte_redirect_output_is_owned_and_reuses_
         u32 head_count = 0u;
         u32 get_count = 0u;
         u32 any_count = 0u;
-        for (u32 i = 0u; i < program.config.route_count; i++) {
-            const RouteEntry& route = program.config.routes[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < program.config.route_count; ++i) {
+            const RouteEntry& route = program.config.routes[i.index()];
             CHECK_EQ(route.path_len, 1u);
             CHECK_EQ(route.path[0], '/');
             CHECK(route.action == RouteAction::JitHandler);
@@ -1861,12 +1865,16 @@ TEST(serve_loader, issue351_exact_5945_byte_redirect_output_is_owned_and_reuses_
 
     u16 redirect_id = 0u;
     u32 redirect_returns = 0u;
-    for (u32 function = 0u; function < program.rir.module.func_count; function++) {
-        const auto& rir_function = program.rir.module.functions[function];
-        for (u32 block = 0u; block < rir_function.block_count; block++) {
-            for (u32 instruction = 0u; instruction < rir_function.blocks[block].inst_count;
-                 instruction++) {
-                const auto& inst = rir_function.blocks[block].insts[instruction];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> function;
+         function < program.rir.module.func_count;
+         ++function) {
+        const auto& rir_function = program.rir.module.functions[function.index()];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> block; block < rir_function.block_count;
+             ++block) {
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> instruction;
+                 instruction < rir_function.blocks[block.index()].inst_count;
+                 ++instruction) {
+                const auto& inst = rir_function.blocks[block.index()].insts[instruction.index()];
                 if (inst.op != rir::Opcode::RetRedirect) continue;
                 REQUIRE_GT(inst.imm.i32_val, 0);
                 test::add_test_count(redirect_returns);
@@ -2068,10 +2076,14 @@ TEST(serve_loader,
     u32 redirect_count = 0u;
     REQUIRE_EQ(program.rir.module.func_count, 1u);
     CHECK(program.rir.module.functions[0].route_pattern.eq(lit_str("/service")));
-    for (u32 block = 0u; block < program.rir.module.functions[0].block_count; block++) {
-        const auto& rir_block = program.rir.module.functions[0].blocks[block];
-        for (u32 instruction = 0u; instruction < rir_block.inst_count; instruction++) {
-            const auto& inst = rir_block.insts[instruction];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> block;
+         block < program.rir.module.functions[0].block_count;
+         ++block) {
+        const auto& rir_block = program.rir.module.functions[0].blocks[block.index()];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> instruction;
+             instruction < rir_block.inst_count;
+             ++instruction) {
+            const auto& inst = rir_block.insts[instruction.index()];
             if (inst.op == rir::Opcode::RetRedirect) {
                 test::add_test_count(redirect_count);
                 REQUIRE_GT(inst.imm.i32_val, 0);
@@ -2081,8 +2093,9 @@ TEST(serve_loader,
             }
             if (inst.op != rir::Opcode::RetForwardBundle) continue;
             test::add_test_count(forward_count);
-            REQUIRE_GT(instruction, 0u);
-            const auto& transform = rir_block.insts[test::checked_test_difference(instruction, 1u)];
+            REQUIRE_GT(instruction.to<unsigned>(), 0u);
+            const auto& transform =
+                rir_block.insts[test::checked_test_difference(instruction.to<unsigned>(), 1u)];
             REQUIRE(transform.op == rir::Opcode::ReqSetTargetTransform);
             REQUIRE_GT(transform.imm.i32_val, 0);
             REQUIRE_LE(static_cast<u32>(transform.imm.i32_val),
@@ -2145,9 +2158,9 @@ TEST(serve_loader,
     CHECK_EQ(program.listener.port, 8087u);
     CHECK_EQ(program.listener.ipv4_host, 0u);
     REQUIRE_EQ(program.config.route_count, 3u);
-    for (u32 i = 0u; i < program.config.route_count; i++) {
-        CHECK_EQ(program.config.routes[i].path_len, 1u);
-        CHECK_EQ(program.config.routes[i].path[0], '/');
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < program.config.route_count; ++i) {
+        CHECK_EQ(program.config.routes[i.index()].path_len, 1u);
+        CHECK_EQ(program.config.routes[i.index()].path[0], '/');
     }
     check_upstream(9001u);
     CHECK_EQ(program.rir.module.target_transform_count, 0u);
@@ -2292,15 +2305,17 @@ TEST(serve_loader, nginx_exact_loopback_fixed_replacement_output_is_owned_and_re
                                         program.config.response_policy_bytes_used));
         REQUIRE_EQ(response.hide_header_count, 3u);
         static constexpr Str kHidden[] = {lit_str("Date"), lit_str("Server"), lit_str("X-Pad")};
-        for (u32 i = 0u; i < response.hide_header_count; i++) {
-            CHECK(response.hide_headers[i].eq(kHidden[i]));
-            CHECK(fixture_owns_nonempty_str(response.hide_headers[i],
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < response.hide_header_count; ++i) {
+            CHECK(response.hide_headers[i.index()].eq(kHidden[i.index()]));
+            CHECK(fixture_owns_nonempty_str(response.hide_headers[i.index()],
                                             program.config.response_policy_bytes,
                                             program.config.response_policy_bytes_used));
         }
-        for (u32 i = response.hide_header_count; i < kMaxResponsePolicyHideHeaders; i++) {
-            CHECK(response.hide_headers[i].ptr == nullptr);
-            CHECK_EQ(response.hide_headers[i].len.value(), 0u);
+        for (auto i = ::rut::checked_loop_start<UINT32_MAX + 1LL>(response.hide_header_count);
+             i < kMaxResponsePolicyHideHeaders;
+             ++i) {
+            CHECK(response.hide_headers[i.index()].ptr == nullptr);
+            CHECK_EQ(response.hide_headers[i.index()].len.value(), 0u);
         }
 
         const auto& failure =
@@ -2345,10 +2360,14 @@ TEST(serve_loader, nginx_exact_loopback_fixed_replacement_output_is_owned_and_re
     u32 redirect_count = 0u;
     REQUIRE_EQ(program.rir.module.func_count, 1u);
     CHECK(program.rir.module.functions[0].route_pattern.eq(lit_str("/api")));
-    for (u32 block = 0u; block < program.rir.module.functions[0].block_count; block++) {
-        const auto& rir_block = program.rir.module.functions[0].blocks[block];
-        for (u32 instruction = 0u; instruction < rir_block.inst_count; instruction++) {
-            const auto& inst = rir_block.insts[instruction];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> block;
+         block < program.rir.module.functions[0].block_count;
+         ++block) {
+        const auto& rir_block = program.rir.module.functions[0].blocks[block.index()];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> instruction;
+             instruction < rir_block.inst_count;
+             ++instruction) {
+            const auto& inst = rir_block.insts[instruction.index()];
             if (inst.op == rir::Opcode::RetRedirect) {
                 test::add_test_count(redirect_count);
                 REQUIRE_GT(inst.imm.i32_val, 0);
@@ -2360,14 +2379,15 @@ TEST(serve_loader, nginx_exact_loopback_fixed_replacement_output_is_owned_and_re
             test::add_test_count(forward_count);
             REQUIRE_EQ(inst.operand_count, 3u);
             const auto find_const_i32 = [&](rir::ValueId value, i32& result) {
-                for (u32 candidate_block = 0u;
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> candidate_block;
                      candidate_block < program.rir.module.functions[0].block_count;
-                     candidate_block++) {
+                     ++candidate_block) {
                     const auto& block_to_search =
-                        program.rir.module.functions[0].blocks[candidate_block];
-                    for (u32 candidate_inst = 0u; candidate_inst < block_to_search.inst_count;
-                         candidate_inst++) {
-                        const auto& candidate = block_to_search.insts[candidate_inst];
+                        program.rir.module.functions[0].blocks[candidate_block.index()];
+                    for (::safecpp::range_int<0, UINT32_MAX + 1LL> candidate_inst;
+                         candidate_inst < block_to_search.inst_count;
+                         ++candidate_inst) {
+                        const auto& candidate = block_to_search.insts[candidate_inst.index()];
                         if (candidate.op != rir::Opcode::ConstI32 || candidate.result != value)
                             continue;
                         result = candidate.imm.i32_val;
@@ -2389,8 +2409,9 @@ TEST(serve_loader, nginx_exact_loopback_fixed_replacement_output_is_owned_and_re
             REQUIRE_LE(static_cast<u32>(actual_bundle_id), program.rir.module.policy_bundle_count);
             request_policy_id = static_cast<u16>(request_id);
             bundle_id = static_cast<u16>(actual_bundle_id);
-            REQUIRE_GT(instruction, 0u);
-            const auto& transform = rir_block.insts[test::checked_test_difference(instruction, 1u)];
+            REQUIRE_GT(instruction.to<unsigned>(), 0u);
+            const auto& transform =
+                rir_block.insts[test::checked_test_difference(instruction.to<unsigned>(), 1u)];
             REQUIRE(transform.op == rir::Opcode::ReqSetTargetTransform);
             REQUIRE_GT(transform.imm.i32_val, 0);
             REQUIRE_LE(static_cast<u32>(transform.imm.i32_val),
@@ -2457,9 +2478,9 @@ TEST(serve_loader, nginx_exact_loopback_fixed_replacement_output_is_owned_and_re
     CHECK_EQ(program.listener.port, 8089u);
     CHECK_EQ(program.listener.ipv4_host, 0u);
     REQUIRE_EQ(program.config.route_count, 3u);
-    for (u32 i = 0u; i < program.config.route_count; i++) {
-        CHECK_EQ(program.config.routes[i].path_len, 1u);
-        CHECK_EQ(program.config.routes[i].path[0], '/');
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < program.config.route_count; ++i) {
+        CHECK_EQ(program.config.routes[i.index()].path_len, 1u);
+        CHECK_EQ(program.config.routes[i.index()].path[0], '/');
     }
     check_upstream(9003u);
     CHECK_EQ(program.rir.module.target_transform_count, 0u);
@@ -2535,14 +2556,18 @@ TEST(serve_loader, issue372_root_empty_query_transform_is_owned_and_reload_clear
     u16 transform_id = 0u;
     u32 forwards = 0u;
     REQUIRE_EQ(program.rir.module.func_count, 1u);
-    for (u32 block = 0u; block < program.rir.module.functions[0].block_count; block++) {
-        const auto& rir_block = program.rir.module.functions[0].blocks[block];
-        for (u32 instruction = 0u; instruction < rir_block.inst_count; instruction++) {
-            if (rir_block.insts[instruction].op != rir::Opcode::RetForwardBundle) continue;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> block;
+         block < program.rir.module.functions[0].block_count;
+         ++block) {
+        const auto& rir_block = program.rir.module.functions[0].blocks[block.index()];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> instruction;
+             instruction < rir_block.inst_count;
+             ++instruction) {
+            if (rir_block.insts[instruction.index()].op != rir::Opcode::RetForwardBundle) continue;
             test::add_test_count(forwards);
-            REQUIRE_GT(instruction, 0u);
+            REQUIRE_GT(instruction.to<unsigned>(), 0u);
             const auto& set_transform =
-                rir_block.insts[test::checked_test_difference(instruction, 1u)];
+                rir_block.insts[test::checked_test_difference(instruction.to<unsigned>(), 1u)];
             REQUIRE(set_transform.op == rir::Opcode::ReqSetTargetTransform);
             REQUIRE_GT(set_transform.imm.i32_val, 0);
             transform_id = static_cast<u16>(set_transform.imm.i32_val);
@@ -2641,23 +2666,26 @@ TEST(serve_loader, issue373_hide_headers_are_owned_and_same_owner_reload_clears_
         REQUIRE_EQ(program.config.failure_policy_count, 3u);
         REQUIRE_EQ(program.config.policy_bundle_count, 3u);
         REQUIRE_EQ(program.config.response_policy_bytes_used, expected_bytes);
-        for (u32 policy_id = 0u; policy_id < 2u; policy_id++) {
-            const auto& policy = program.config.response_policies[policy_id];
+        for (::safecpp::range_int<0, 3> policy_id; policy_id < 2u; ++policy_id) {
+            const auto& policy = program.config.response_policies[policy_id.index()];
             REQUIRE_EQ(policy.hide_header_count, expected_count);
             CHECK(fixture_owns_nonempty_str(policy.server,
                                             program.config.response_policy_bytes,
                                             program.config.response_policy_bytes_used));
             static constexpr Str kHeaders[] = {
                 lit_str("Date"), lit_str("Server"), lit_str("X-Pad"), lit_str("X-Compat-Hidden")};
-            for (u32 header = 0u; header < expected_count; header++) {
-                CHECK(policy.hide_headers[header].eq(kHeaders[header]));
-                CHECK(fixture_owns_nonempty_str(policy.hide_headers[header],
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> header; header < expected_count;
+                 ++header) {
+                CHECK(policy.hide_headers[header.index()].eq(kHeaders[header.index()]));
+                CHECK(fixture_owns_nonempty_str(policy.hide_headers[header.index()],
                                                 program.config.response_policy_bytes,
                                                 program.config.response_policy_bytes_used));
             }
-            for (u32 header = expected_count; header < kMaxResponsePolicyHideHeaders; header++) {
-                CHECK(policy.hide_headers[header].ptr == nullptr);
-                CHECK_EQ(policy.hide_headers[header].len.value(), 0u);
+            for (auto header = ::rut::checked_loop_start<UINT32_MAX + 1LL>(expected_count);
+                 header < kMaxResponsePolicyHideHeaders;
+                 ++header) {
+                CHECK(policy.hide_headers[header.index()].ptr == nullptr);
+                CHECK_EQ(policy.hide_headers[header.index()].len.value(), 0u);
             }
         }
     };
@@ -2671,9 +2699,10 @@ TEST(serve_loader, issue373_hide_headers_are_owned_and_same_owner_reload_clears_
                 i32 bundle = -1;
             } ids[2]{};
         } methods[3]{};
-        for (u32 function_index = 0u; function_index < program.rir.module.func_count;
-             function_index++) {
-            const auto& rir_function = program.rir.module.functions[function_index];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> function_index;
+             function_index < program.rir.module.func_count;
+             ++function_index) {
+            const auto& rir_function = program.rir.module.functions[function_index.index()];
             MethodMapping* mapping = nullptr;
             if (rir_function.http_method == kRouteMethodHead) mapping = &methods[0];
             if (rir_function.http_method == kRouteMethodGet) mapping = &methods[1];
@@ -2681,19 +2710,26 @@ TEST(serve_loader, issue373_hide_headers_are_owned_and_same_owner_reload_clears_
             REQUIRE(mapping != nullptr);
             REQUIRE(rir_function.route_pattern.eq(lit_str("/")));
             test::add_test_count(mapping->functions);
-            for (u32 block = 0u; block < rir_function.block_count; block++) {
-                const auto& rir_block = rir_function.blocks[block];
-                for (u32 instruction = 0u; instruction < rir_block.inst_count; instruction++) {
-                    const auto& inst = rir_block.insts[instruction];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> block; block < rir_function.block_count;
+                 ++block) {
+                const auto& rir_block = rir_function.blocks[block.index()];
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> instruction;
+                     instruction < rir_block.inst_count;
+                     ++instruction) {
+                    const auto& inst = rir_block.insts[instruction.index()];
                     if (inst.op != rir::Opcode::RetForwardBundle) continue;
                     REQUIRE_LT(mapping->forwards, 2u);
                     const auto forward_index = mapping->forwards;
                     test::add_test_count(mapping->forwards);
                     REQUIRE_EQ(inst.operand_count, 3u);
-                    for (u32 scan_block = 0u; scan_block < rir_function.block_count; scan_block++) {
-                        const auto& constants = rir_function.blocks[scan_block];
-                        for (u32 scan = 0u; scan < constants.inst_count; scan++) {
-                            const auto& candidate = constants.insts[scan];
+                    for (::safecpp::range_int<0, UINT32_MAX + 1LL> scan_block;
+                         scan_block < rir_function.block_count;
+                         ++scan_block) {
+                        const auto& constants = rir_function.blocks[scan_block.index()];
+                        for (::safecpp::range_int<0, UINT32_MAX + 1LL> scan;
+                             scan < constants.inst_count;
+                             ++scan) {
+                            const auto& candidate = constants.insts[scan.index()];
                             if (candidate.op != rir::Opcode::ConstI32) continue;
                             if (candidate.result == inst.operand(1))
                                 mapping->ids[forward_index].request = candidate.imm.i32_val;
@@ -2835,8 +2871,8 @@ TEST(serve_loader, nginx_exact_loopback_api_no_uri_output_is_owned_and_reuses_cl
         u32 head_count = 0u;
         u32 get_count = 0u;
         u32 any_count = 0u;
-        for (u32 i = 0u; i < program.config.route_count; i++) {
-            const RouteEntry& route = program.config.routes[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < program.config.route_count; ++i) {
+            const RouteEntry& route = program.config.routes[i.index()];
             CHECK_EQ(route.path_len, 1u);
             CHECK_EQ(route.path[0], '/');
             CHECK(route.action == RouteAction::JitHandler);
@@ -2925,9 +2961,9 @@ TEST(serve_loader, nginx_exact_loopback_api_no_uri_output_is_owned_and_reuses_cl
                                         program.config.response_policy_bytes_used));
         REQUIRE_EQ(response.hide_header_count, 3u);
         static constexpr Str kHidden[] = {lit_str("Date"), lit_str("Server"), lit_str("X-Pad")};
-        for (u32 i = 0u; i < response.hide_header_count; i++) {
-            CHECK(response.hide_headers[i].eq(kHidden[i]));
-            CHECK(fixture_owns_nonempty_str(response.hide_headers[i],
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < response.hide_header_count; ++i) {
+            CHECK(response.hide_headers[i.index()].eq(kHidden[i.index()]));
+            CHECK(fixture_owns_nonempty_str(response.hide_headers[i.index()],
                                             program.config.response_policy_bytes,
                                             program.config.response_policy_bytes_used));
         }
@@ -2959,17 +2995,22 @@ TEST(serve_loader, nginx_exact_loopback_api_no_uri_output_is_owned_and_reuses_cl
         REQUIRE_EQ(program.config.failure_policy_count, expected_failure_count);
         REQUIRE_EQ(program.config.policy_bundle_count, expected_bundle_count);
         u32 expected_response_bytes = 0u;
-        for (u32 policy = 0u; policy < program.config.response_policy_count; policy++) {
-            const auto& active_response = program.config.response_policies[policy];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> policy;
+             policy < program.config.response_policy_count;
+             ++policy) {
+            const auto& active_response = program.config.response_policies[policy.index()];
             test::add_test_count(expected_response_bytes, active_response.server.len.value());
-            for (u32 i = 0u; i < active_response.hide_header_count; i++)
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < active_response.hide_header_count;
+                 ++i)
                 test::add_test_count(expected_response_bytes,
-                                     active_response.hide_headers[i].len.value());
+                                     active_response.hide_headers[i.index()].len.value());
         }
         CHECK_EQ(program.config.response_policy_bytes_used, expected_response_bytes);
         u32 expected_failure_bytes = 0u;
-        for (u32 policy = 0u; policy < program.config.failure_policy_count; policy++) {
-            const auto& active_failure = program.config.failure_policies[policy];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> policy;
+             policy < program.config.failure_policy_count;
+             ++policy) {
+            const auto& active_failure = program.config.failure_policies[policy.index()];
             test::add_test_count(expected_failure_bytes, active_failure.reason.len.value());
             test::add_test_count(expected_failure_bytes, active_failure.content_type.len.value());
             test::add_test_count(expected_failure_bytes, active_failure.server.len.value());
@@ -2977,8 +3018,11 @@ TEST(serve_loader, nginx_exact_loopback_api_no_uri_output_is_owned_and_reuses_cl
         }
         CHECK_EQ(program.config.failure_policy_bytes_used, expected_failure_bytes);
 
-        for (u32 i = program.config.response_policy_count; i < kMaxResponsePolicies; i++) {
-            const auto& stale = program.config.response_policies[i];
+        for (auto i =
+                 ::rut::checked_loop_start<UINT32_MAX + 1LL>(program.config.response_policy_count);
+             i < kMaxResponsePolicies;
+             ++i) {
+            const auto& stale = program.config.response_policies[i.index()];
             CHECK(stale.version == ResponsePolicyVersion::Invalid);
             CHECK(stale.framing == ResponsePolicyFraming::Invalid);
             CHECK(stale.connection == ResponsePolicyConnection::Invalid);
@@ -2992,8 +3036,11 @@ TEST(serve_loader, nginx_exact_loopback_api_no_uri_output_is_owned_and_reuses_cl
                 CHECK_EQ(value.len.value(), 0u);
             }
         }
-        for (u32 i = program.config.failure_policy_count; i < kMaxForwardFailurePolicies; i++) {
-            const auto& stale = program.config.failure_policies[i];
+        for (auto i =
+                 ::rut::checked_loop_start<UINT32_MAX + 1LL>(program.config.failure_policy_count);
+             i < kMaxForwardFailurePolicies;
+             ++i) {
+            const auto& stale = program.config.failure_policies[i.index()];
             CHECK(stale.version == ForwardFailurePolicyVersion::Invalid);
             CHECK_EQ(stale.status_code, 0u);
             CHECK(stale.date == ForwardFailurePolicyDate::Invalid);
@@ -3004,9 +3051,11 @@ TEST(serve_loader, nginx_exact_loopback_api_no_uri_output_is_owned_and_reuses_cl
                 CHECK_EQ(value.len.value(), 0u);
             }
         }
-        for (u32 i = program.config.policy_bundle_count; i < RouteConfig::kMaxForwardPolicyBundles;
-             i++) {
-            const auto& stale = program.config.policy_bundles[i];
+        for (auto i =
+                 ::rut::checked_loop_start<UINT32_MAX + 1LL>(program.config.policy_bundle_count);
+             i < RouteConfig::kMaxForwardPolicyBundles;
+             ++i) {
+            const auto& stale = program.config.policy_bundles[i.index()];
             CHECK_EQ(stale.response_policy_id, 0u);
             CHECK_EQ(stale.failure_policy_id, 0u);
             CHECK_EQ(stale.timeout_failure_policy_id, 0u);
@@ -3045,9 +3094,9 @@ TEST(serve_loader, nginx_exact_loopback_api_no_uri_output_is_owned_and_reuses_cl
                                         program.config.response_policy_bytes_used));
         REQUIRE_EQ(response.hide_header_count, 3u);
         static constexpr Str kHidden[] = {lit_str("Date"), lit_str("Server"), lit_str("X-Pad")};
-        for (u32 i = 0u; i < response.hide_header_count; i++) {
-            CHECK(response.hide_headers[i].eq(kHidden[i]));
-            CHECK(fixture_owns_nonempty_str(response.hide_headers[i],
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < response.hide_header_count; ++i) {
+            CHECK(response.hide_headers[i.index()].eq(kHidden[i.index()]));
+            CHECK(fixture_owns_nonempty_str(response.hide_headers[i.index()],
                                             program.config.response_policy_bytes,
                                             program.config.response_policy_bytes_used));
         }
@@ -3124,10 +3173,13 @@ TEST(serve_loader, nginx_exact_loopback_api_no_uri_output_is_owned_and_reuses_cl
     CHECK(program.rir.module.functions[0].route_pattern.eq(lit_str("/api")));
     const auto find_const_i32 = [&](rir::ValueId value, i32& result) {
         const auto& function = program.rir.module.functions[0];
-        for (u32 block = 0u; block < function.block_count; block++) {
-            const auto& candidate_block = function.blocks[block];
-            for (u32 instruction = 0u; instruction < candidate_block.inst_count; instruction++) {
-                const auto& candidate = candidate_block.insts[instruction];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> block; block < function.block_count;
+             ++block) {
+            const auto& candidate_block = function.blocks[block.index()];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> instruction;
+                 instruction < candidate_block.inst_count;
+                 ++instruction) {
+                const auto& candidate = candidate_block.insts[instruction.index()];
                 if (candidate.op == rir::Opcode::ConstI32 && candidate.result == value) {
                     result = candidate.imm.i32_val;
                     return true;
@@ -3136,10 +3188,14 @@ TEST(serve_loader, nginx_exact_loopback_api_no_uri_output_is_owned_and_reuses_cl
         }
         return false;
     };
-    for (u32 block = 0u; block < program.rir.module.functions[0].block_count; block++) {
-        const auto& rir_block = program.rir.module.functions[0].blocks[block];
-        for (u32 instruction = 0u; instruction < rir_block.inst_count; instruction++) {
-            const auto& inst = rir_block.insts[instruction];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> block;
+         block < program.rir.module.functions[0].block_count;
+         ++block) {
+        const auto& rir_block = program.rir.module.functions[0].blocks[block.index()];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> instruction;
+             instruction < rir_block.inst_count;
+             ++instruction) {
+            const auto& inst = rir_block.insts[instruction.index()];
             if (inst.op == rir::Opcode::ReqSetTargetTransform) saw_transform = true;
             if (inst.op == rir::Opcode::RetRedirect) {
                 test::add_test_count(redirect_count);
@@ -3244,9 +3300,11 @@ TEST(serve_loader, nginx_exact_loopback_api_no_uri_output_is_owned_and_reuses_cl
             CHECK_EQ(value.len.value(), 0u);
         }
     }
-    for (u32 i = program.config.route_count; i < RouteConfig::kMaxRoutes; i++) {
-        CHECK_EQ(program.config.routes[i].path_len, 0u);
-        CHECK_EQ(program.config.routes[i].path[0], '\0');
+    for (auto i = ::rut::checked_loop_start<UINT32_MAX + 1LL>(program.config.route_count);
+         i < RouteConfig::kMaxRoutes;
+         ++i) {
+        CHECK_EQ(program.config.routes[i.index()].path_len, 0u);
+        CHECK_EQ(program.config.routes[i.index()].path[0], '\0');
     }
 
     REQUIRE_EQ(program.rir.module.func_count, 3u);
@@ -3258,19 +3316,22 @@ TEST(serve_loader, nginx_exact_loopback_api_no_uri_output_is_owned_and_reuses_cl
     u16 root_head_bundle_id = 0u;
     u16 root_get_bundle_id = 0u;
     u16 root_any_bundle_id = 0u;
-    for (u32 function_index = 0u; function_index < program.rir.module.func_count;
-         function_index++) {
-        const auto& function = program.rir.module.functions[function_index];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> function_index;
+         function_index < program.rir.module.func_count;
+         ++function_index) {
+        const auto& function = program.rir.module.functions[function_index.index()];
         CHECK(function.route_pattern.eq(lit_str("/")));
         if (function.http_method == kRouteMethodHead) test::add_test_count(root_head_count);
         if (function.http_method == kRouteMethodGet) test::add_test_count(root_get_count);
         if (function.http_method == kRouteMethodAny) test::add_test_count(root_any_count);
         const auto find_root_const_i32 = [&](rir::ValueId value, i32& result) {
-            for (u32 block = 0u; block < function.block_count; block++) {
-                const auto& candidate_block = function.blocks[block];
-                for (u32 instruction = 0u; instruction < candidate_block.inst_count;
-                     instruction++) {
-                    const auto& candidate = candidate_block.insts[instruction];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> block; block < function.block_count;
+                 ++block) {
+                const auto& candidate_block = function.blocks[block.index()];
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> instruction;
+                     instruction < candidate_block.inst_count;
+                     ++instruction) {
+                    const auto& candidate = candidate_block.insts[instruction.index()];
                     if (candidate.op == rir::Opcode::ConstI32 && candidate.result == value) {
                         result = candidate.imm.i32_val;
                         return true;
@@ -3280,10 +3341,13 @@ TEST(serve_loader, nginx_exact_loopback_api_no_uri_output_is_owned_and_reuses_cl
             return false;
         };
         u32 function_forward_count = 0u;
-        for (u32 block = 0u; block < function.block_count; block++) {
-            const auto& rir_block = function.blocks[block];
-            for (u32 instruction = 0u; instruction < rir_block.inst_count; instruction++) {
-                const auto& inst = rir_block.insts[instruction];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> block; block < function.block_count;
+             ++block) {
+            const auto& rir_block = function.blocks[block.index()];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> instruction;
+                 instruction < rir_block.inst_count;
+                 ++instruction) {
+                const auto& inst = rir_block.insts[instruction.index()];
                 CHECK(inst.op != rir::Opcode::ReqSetTargetTransform);
                 if (inst.op != rir::Opcode::RetForwardBundle) continue;
                 test::add_test_count(function_forward_count);
@@ -3416,10 +3480,13 @@ TEST(serve_loader, nginx_issue356_p63_no_uri_output_is_owned_and_reuses_cleanly)
 
     const auto find_const = [&](rir::ValueId value, i32& result) {
         const auto& function = program.rir.module.functions[0];
-        for (u32 block = 0u; block < function.block_count; block++) {
-            const auto& candidate_block = function.blocks[block];
-            for (u32 instruction = 0u; instruction < candidate_block.inst_count; instruction++) {
-                const auto& candidate = candidate_block.insts[instruction];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> block; block < function.block_count;
+             ++block) {
+            const auto& candidate_block = function.blocks[block.index()];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> instruction;
+                 instruction < candidate_block.inst_count;
+                 ++instruction) {
+                const auto& candidate = candidate_block.insts[instruction.index()];
                 if (candidate.op == rir::Opcode::ConstI32 && candidate.result == value) {
                     result = candidate.imm.i32_val;
                     return true;
@@ -3433,10 +3500,14 @@ TEST(serve_loader, nginx_issue356_p63_no_uri_output_is_owned_and_reuses_cleanly)
     u16 bundle_id = 0u;
     u32 redirect_count = 0u;
     u32 forward_count = 0u;
-    for (u32 block = 0u; block < program.rir.module.functions[0].block_count; block++) {
-        const auto& rir_block = program.rir.module.functions[0].blocks[block];
-        for (u32 instruction = 0u; instruction < rir_block.inst_count; instruction++) {
-            const auto& inst = rir_block.insts[instruction];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> block;
+         block < program.rir.module.functions[0].block_count;
+         ++block) {
+        const auto& rir_block = program.rir.module.functions[0].blocks[block.index()];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> instruction;
+             instruction < rir_block.inst_count;
+             ++instruction) {
+            const auto& inst = rir_block.insts[instruction.index()];
             CHECK(inst.op != rir::Opcode::ReqSetTargetTransform);
             if (inst.op == rir::Opcode::RetRedirect) {
                 test::add_test_count(redirect_count);
@@ -3540,9 +3611,9 @@ TEST(serve_loader, nginx_issue356_p63_no_uri_output_is_owned_and_reuses_cleanly)
                                         program.config.response_policy_bytes_used));
         REQUIRE_EQ(response.hide_header_count, 3u);
         static constexpr Str kHidden[] = {lit_str("Date"), lit_str("Server"), lit_str("X-Pad")};
-        for (u32 i = 0u; i < response.hide_header_count; i++) {
-            CHECK(response.hide_headers[i].eq(kHidden[i]));
-            CHECK(fixture_owns_nonempty_str(response.hide_headers[i],
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < response.hide_header_count; ++i) {
+            CHECK(response.hide_headers[i.index()].eq(kHidden[i.index()]));
+            CHECK(fixture_owns_nonempty_str(response.hide_headers[i.index()],
                                             program.config.response_policy_bytes,
                                             program.config.response_policy_bytes_used));
         }
@@ -3599,12 +3670,14 @@ TEST(serve_loader, nginx_issue356_p63_no_uri_output_is_owned_and_reuses_cleanly)
     u32 root_head_routes = 0u;
     u32 root_get_routes = 0u;
     u32 root_any_routes = 0u;
-    for (u32 i = 0u; i < program.config.route_count; i++) {
-        const RouteEntry& loaded_route = program.config.routes[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < program.config.route_count; ++i) {
+        const RouteEntry& loaded_route = program.config.routes[i.index()];
         CHECK_EQ(loaded_route.path_len, 1u);
         CHECK_EQ(loaded_route.path[0], '/');
-        for (u32 byte = 1u; byte < RouteEntry::kMaxPathLen; byte++)
-            CHECK_EQ(loaded_route.path[byte], '\0');
+        for (::safecpp::range_int<1, __int128_t{RouteEntry::kMaxPathLen} + 1> byte;
+             byte < RouteEntry::kMaxPathLen;
+             ++byte)
+            CHECK_EQ(loaded_route.path[byte.index()], '\0');
         CHECK(loaded_route.action == RouteAction::JitHandler);
         CHECK_FALSE(loaded_route.needs_req_body);
         if (loaded_route.method == kRouteMethodHead) test::add_test_count(root_head_routes);
@@ -3614,9 +3687,11 @@ TEST(serve_loader, nginx_issue356_p63_no_uri_output_is_owned_and_reuses_cleanly)
     CHECK_EQ(root_head_routes, 1u);
     CHECK_EQ(root_get_routes, 1u);
     CHECK_EQ(root_any_routes, 1u);
-    for (u32 i = program.config.route_count; i < RouteConfig::kMaxRoutes; i++) {
-        CHECK_EQ(program.config.routes[i].path_len, 0u);
-        for (char byte : program.config.routes[i].path) CHECK_EQ(byte, '\0');
+    for (auto i = ::rut::checked_loop_start<UINT32_MAX + 1LL>(program.config.route_count);
+         i < RouteConfig::kMaxRoutes;
+         ++i) {
+        CHECK_EQ(program.config.routes[i.index()].path_len, 0u);
+        for (char byte : program.config.routes[i.index()].path) CHECK_EQ(byte, '\0');
     }
     CHECK_EQ(program.config.redirect_policy_count, 0u);
     CHECK_EQ(program.config.redirect_policy_bytes_used, 0u);
@@ -3658,19 +3733,22 @@ TEST(serve_loader, nginx_issue356_p63_no_uri_output_is_owned_and_reuses_cleanly)
     u16 root_get_bundle = 0u;
     u16 root_any_bundle = 0u;
     u16 root_request_policy = 0u;
-    for (u32 function_index = 0u; function_index < program.rir.module.func_count;
-         function_index++) {
-        const auto& function = program.rir.module.functions[function_index];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> function_index;
+         function_index < program.rir.module.func_count;
+         ++function_index) {
+        const auto& function = program.rir.module.functions[function_index.index()];
         CHECK(function.route_pattern.eq(lit_str("/")));
         if (function.http_method == kRouteMethodHead) test::add_test_count(root_head_functions);
         if (function.http_method == kRouteMethodGet) test::add_test_count(root_get_functions);
         if (function.http_method == kRouteMethodAny) test::add_test_count(root_any_functions);
         const auto find_root_const = [&](rir::ValueId value, i32& result) {
-            for (u32 block = 0u; block < function.block_count; block++) {
-                const auto& candidate_block = function.blocks[block];
-                for (u32 instruction = 0u; instruction < candidate_block.inst_count;
-                     instruction++) {
-                    const auto& candidate = candidate_block.insts[instruction];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> block; block < function.block_count;
+                 ++block) {
+                const auto& candidate_block = function.blocks[block.index()];
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> instruction;
+                     instruction < candidate_block.inst_count;
+                     ++instruction) {
+                    const auto& candidate = candidate_block.insts[instruction.index()];
                     if (candidate.op == rir::Opcode::ConstI32 && candidate.result == value) {
                         result = candidate.imm.i32_val;
                         return true;
@@ -3679,10 +3757,13 @@ TEST(serve_loader, nginx_issue356_p63_no_uri_output_is_owned_and_reuses_cleanly)
             }
             return false;
         };
-        for (u32 block = 0u; block < function.block_count; block++) {
-            const auto& rir_block = function.blocks[block];
-            for (u32 instruction = 0u; instruction < rir_block.inst_count; instruction++) {
-                const auto& inst = rir_block.insts[instruction];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> block; block < function.block_count;
+             ++block) {
+            const auto& rir_block = function.blocks[block.index()];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> instruction;
+                 instruction < rir_block.inst_count;
+                 ++instruction) {
+                const auto& inst = rir_block.insts[instruction.index()];
                 CHECK(inst.op != rir::Opcode::ReqSetTargetTransform);
                 if (inst.op != rir::Opcode::RetForwardBundle) continue;
                 test::add_test_count(root_forward_count);
@@ -3751,9 +3832,10 @@ TEST(serve_loader, nginx_issue356_p63_no_uri_output_is_owned_and_reuses_cleanly)
                                         program.config.response_policy_bytes_used));
         REQUIRE_EQ(root_response.hide_header_count, 3u);
         static constexpr Str kHidden[] = {lit_str("Date"), lit_str("Server"), lit_str("X-Pad")};
-        for (u32 i = 0u; i < root_response.hide_header_count; i++) {
-            CHECK(root_response.hide_headers[i].eq(kHidden[i]));
-            CHECK(fixture_owns_nonempty_str(root_response.hide_headers[i],
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < root_response.hide_header_count;
+             ++i) {
+            CHECK(root_response.hide_headers[i.index()].eq(kHidden[i.index()]));
+            CHECK(fixture_owns_nonempty_str(root_response.hide_headers[i.index()],
                                             program.config.response_policy_bytes,
                                             program.config.response_policy_bytes_used));
         }
@@ -3801,24 +3883,31 @@ TEST(serve_loader, nginx_issue356_p63_no_uri_output_is_owned_and_reuses_cleanly)
     check_root_bundle(root_any_bundle, false, false);
 
     u32 expected_response_bytes = 0u;
-    for (u32 policy = 0u; policy < program.config.response_policy_count; policy++) {
-        const auto& active = program.config.response_policies[policy];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> policy;
+         policy < program.config.response_policy_count;
+         ++policy) {
+        const auto& active = program.config.response_policies[policy.index()];
         test::add_test_count(expected_response_bytes, active.server.len.value());
-        for (u32 i = 0u; i < active.hide_header_count; i++)
-            test::add_test_count(expected_response_bytes, active.hide_headers[i].len.value());
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < active.hide_header_count; ++i)
+            test::add_test_count(expected_response_bytes,
+                                 active.hide_headers[i.index()].len.value());
     }
     CHECK_EQ(program.config.response_policy_bytes_used, expected_response_bytes);
     u32 expected_failure_bytes = 0u;
-    for (u32 policy = 0u; policy < program.config.failure_policy_count; policy++) {
-        const auto& active = program.config.failure_policies[policy];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> policy;
+         policy < program.config.failure_policy_count;
+         ++policy) {
+        const auto& active = program.config.failure_policies[policy.index()];
         test::add_test_count(expected_failure_bytes, active.reason.len.value());
         test::add_test_count(expected_failure_bytes, active.content_type.len.value());
         test::add_test_count(expected_failure_bytes, active.server.len.value());
         test::add_test_count(expected_failure_bytes, active.body.len.value());
     }
     CHECK_EQ(program.config.failure_policy_bytes_used, expected_failure_bytes);
-    for (u32 i = program.config.response_policy_count; i < kMaxResponsePolicies; i++) {
-        const auto& stale = program.config.response_policies[i];
+    for (auto i = ::rut::checked_loop_start<UINT32_MAX + 1LL>(program.config.response_policy_count);
+         i < kMaxResponsePolicies;
+         ++i) {
+        const auto& stale = program.config.response_policies[i.index()];
         CHECK(stale.version == ResponsePolicyVersion::Invalid);
         CHECK(stale.framing == ResponsePolicyFraming::Invalid);
         CHECK(stale.connection == ResponsePolicyConnection::Invalid);
@@ -3832,8 +3921,10 @@ TEST(serve_loader, nginx_issue356_p63_no_uri_output_is_owned_and_reuses_cleanly)
             CHECK_EQ(value.len.value(), 0u);
         }
     }
-    for (u32 i = program.config.failure_policy_count; i < kMaxForwardFailurePolicies; i++) {
-        const auto& stale = program.config.failure_policies[i];
+    for (auto i = ::rut::checked_loop_start<UINT32_MAX + 1LL>(program.config.failure_policy_count);
+         i < kMaxForwardFailurePolicies;
+         ++i) {
+        const auto& stale = program.config.failure_policies[i.index()];
         CHECK(stale.version == ForwardFailurePolicyVersion::Invalid);
         CHECK_EQ(stale.status_code, 0u);
         CHECK(stale.date == ForwardFailurePolicyDate::Invalid);
@@ -3844,9 +3935,10 @@ TEST(serve_loader, nginx_issue356_p63_no_uri_output_is_owned_and_reuses_cleanly)
             CHECK_EQ(value.len.value(), 0u);
         }
     }
-    for (u32 i = program.config.policy_bundle_count; i < RouteConfig::kMaxForwardPolicyBundles;
-         i++) {
-        const auto& stale = program.config.policy_bundles[i];
+    for (auto i = ::rut::checked_loop_start<UINT32_MAX + 1LL>(program.config.policy_bundle_count);
+         i < RouteConfig::kMaxForwardPolicyBundles;
+         ++i) {
+        const auto& stale = program.config.policy_bundles[i.index()];
         CHECK_EQ(stale.response_policy_id, 0u);
         CHECK_EQ(stale.failure_policy_id, 0u);
         CHECK_EQ(stale.timeout_failure_policy_id, 0u);
@@ -3947,10 +4039,13 @@ TEST(serve_loader, nginx_issue357_wildcard_p63_no_uri_output_is_owned_and_reuses
 
     const auto find_const = [&](rir::ValueId value, i32& result) {
         const auto& function = program.rir.module.functions[0];
-        for (u32 block = 0u; block < function.block_count; block++) {
-            const auto& candidate_block = function.blocks[block];
-            for (u32 instruction = 0u; instruction < candidate_block.inst_count; instruction++) {
-                const auto& candidate = candidate_block.insts[instruction];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> block; block < function.block_count;
+             ++block) {
+            const auto& candidate_block = function.blocks[block.index()];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> instruction;
+                 instruction < candidate_block.inst_count;
+                 ++instruction) {
+                const auto& candidate = candidate_block.insts[instruction.index()];
                 if (candidate.op == rir::Opcode::ConstI32 && candidate.result == value) {
                     result = candidate.imm.i32_val;
                     return true;
@@ -3964,10 +4059,14 @@ TEST(serve_loader, nginx_issue357_wildcard_p63_no_uri_output_is_owned_and_reuses
     u16 bundle_id = 0u;
     u32 redirect_count = 0u;
     u32 forward_count = 0u;
-    for (u32 block = 0u; block < program.rir.module.functions[0].block_count; block++) {
-        const auto& rir_block = program.rir.module.functions[0].blocks[block];
-        for (u32 instruction = 0u; instruction < rir_block.inst_count; instruction++) {
-            const auto& inst = rir_block.insts[instruction];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> block;
+         block < program.rir.module.functions[0].block_count;
+         ++block) {
+        const auto& rir_block = program.rir.module.functions[0].blocks[block.index()];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> instruction;
+             instruction < rir_block.inst_count;
+             ++instruction) {
+            const auto& inst = rir_block.insts[instruction.index()];
             CHECK(inst.op != rir::Opcode::ReqSetTargetTransform);
             if (inst.op == rir::Opcode::RetRedirect) {
                 test::add_test_count(redirect_count);
@@ -4069,9 +4168,9 @@ TEST(serve_loader, nginx_issue357_wildcard_p63_no_uri_output_is_owned_and_reuses
                                         program.config.response_policy_bytes_used));
         REQUIRE_EQ(response.hide_header_count, 3u);
         static constexpr Str kHidden[] = {lit_str("Date"), lit_str("Server"), lit_str("X-Pad")};
-        for (u32 i = 0u; i < response.hide_header_count; i++) {
-            CHECK(response.hide_headers[i].eq(kHidden[i]));
-            CHECK(fixture_owns_nonempty_str(response.hide_headers[i],
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < response.hide_header_count; ++i) {
+            CHECK(response.hide_headers[i.index()].eq(kHidden[i.index()]));
+            CHECK(fixture_owns_nonempty_str(response.hide_headers[i.index()],
                                             program.config.response_policy_bytes,
                                             program.config.response_policy_bytes_used));
         }
@@ -4125,12 +4224,14 @@ TEST(serve_loader, nginx_issue357_wildcard_p63_no_uri_output_is_owned_and_reuses
     u32 root_head_routes = 0u;
     u32 root_get_routes = 0u;
     u32 root_any_routes = 0u;
-    for (u32 i = 0u; i < program.config.route_count; i++) {
-        const RouteEntry& root_route = program.config.routes[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < program.config.route_count; ++i) {
+        const RouteEntry& root_route = program.config.routes[i.index()];
         CHECK_EQ(root_route.path_len, 1u);
         CHECK_EQ(root_route.path[0], '/');
-        for (u32 byte = 1u; byte < RouteEntry::kMaxPathLen; byte++)
-            CHECK_EQ(root_route.path[byte], '\0');
+        for (::safecpp::range_int<1, __int128_t{RouteEntry::kMaxPathLen} + 1> byte;
+             byte < RouteEntry::kMaxPathLen;
+             ++byte)
+            CHECK_EQ(root_route.path[byte.index()], '\0');
         CHECK(root_route.action == RouteAction::JitHandler);
         CHECK_FALSE(root_route.needs_req_body);
         if (root_route.method == kRouteMethodHead) test::add_test_count(root_head_routes);
@@ -4140,12 +4241,14 @@ TEST(serve_loader, nginx_issue357_wildcard_p63_no_uri_output_is_owned_and_reuses
     CHECK_EQ(root_head_routes, 1u);
     CHECK_EQ(root_get_routes, 1u);
     CHECK_EQ(root_any_routes, 1u);
-    for (u32 i = program.config.route_count; i < RouteConfig::kMaxRoutes; i++) {
-        CHECK_EQ(program.config.routes[i].method, 0u);
-        CHECK(program.config.routes[i].action == RouteAction::Static);
-        CHECK_FALSE(program.config.routes[i].needs_req_body);
-        CHECK_EQ(program.config.routes[i].path_len, 0u);
-        for (char byte : program.config.routes[i].path) CHECK_EQ(byte, '\0');
+    for (auto i = ::rut::checked_loop_start<UINT32_MAX + 1LL>(program.config.route_count);
+         i < RouteConfig::kMaxRoutes;
+         ++i) {
+        CHECK_EQ(program.config.routes[i.index()].method, 0u);
+        CHECK(program.config.routes[i.index()].action == RouteAction::Static);
+        CHECK_FALSE(program.config.routes[i.index()].needs_req_body);
+        CHECK_EQ(program.config.routes[i.index()].path_len, 0u);
+        for (char byte : program.config.routes[i.index()].path) CHECK_EQ(byte, '\0');
     }
     CHECK_EQ(program.config.redirect_policy_count, 0u);
     CHECK_EQ(program.config.redirect_policy_bytes_used, 0u);
@@ -4191,19 +4294,22 @@ TEST(serve_loader, nginx_issue357_wildcard_p63_no_uri_output_is_owned_and_reuses
     u32 root_get_forwards = 0u;
     i32 root_get_request_ids[2] = {-1, -1};
     i32 root_get_bundle_ids[2] = {-1, -1};
-    for (u32 function_index = 0u; function_index < program.rir.module.func_count;
-         function_index++) {
-        const auto& function = program.rir.module.functions[function_index];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> function_index;
+         function_index < program.rir.module.func_count;
+         ++function_index) {
+        const auto& function = program.rir.module.functions[function_index.index()];
         REQUIRE(function.route_pattern.eq(lit_str("/")));
         if (function.http_method == kRouteMethodHead) test::add_test_count(root_head_functions);
         if (function.http_method == kRouteMethodGet) test::add_test_count(root_get_functions);
         if (function.http_method == kRouteMethodAny) test::add_test_count(root_any_functions);
         const auto find_root_const = [&](rir::ValueId value, i32& result) {
-            for (u32 block = 0u; block < function.block_count; block++) {
-                const auto& candidate_block = function.blocks[block];
-                for (u32 instruction = 0u; instruction < candidate_block.inst_count;
-                     instruction++) {
-                    const auto& candidate = candidate_block.insts[instruction];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> block; block < function.block_count;
+                 ++block) {
+                const auto& candidate_block = function.blocks[block.index()];
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> instruction;
+                     instruction < candidate_block.inst_count;
+                     ++instruction) {
+                    const auto& candidate = candidate_block.insts[instruction.index()];
                     if (candidate.op == rir::Opcode::ConstI32 && candidate.result == value) {
                         result = candidate.imm.i32_val;
                         return true;
@@ -4212,10 +4318,13 @@ TEST(serve_loader, nginx_issue357_wildcard_p63_no_uri_output_is_owned_and_reuses
             }
             return false;
         };
-        for (u32 block = 0u; block < function.block_count; block++) {
-            const auto& rir_block = function.blocks[block];
-            for (u32 instruction = 0u; instruction < rir_block.inst_count; instruction++) {
-                const auto& inst = rir_block.insts[instruction];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> block; block < function.block_count;
+             ++block) {
+            const auto& rir_block = function.blocks[block.index()];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> instruction;
+                 instruction < rir_block.inst_count;
+                 ++instruction) {
+                const auto& inst = rir_block.insts[instruction.index()];
                 CHECK(inst.op != rir::Opcode::ReqSetTargetTransform);
                 if (inst.op == rir::Opcode::RetRedirect) test::add_test_count(root_redirect_count);
                 if (inst.op != rir::Opcode::RetForwardBundle) continue;
@@ -4294,9 +4403,10 @@ TEST(serve_loader, nginx_issue357_wildcard_p63_no_uri_output_is_owned_and_reuses
                                         program.config.response_policy_bytes_used));
         REQUIRE_EQ(root_response.hide_header_count, 3u);
         static constexpr Str kHidden[] = {lit_str("Date"), lit_str("Server"), lit_str("X-Pad")};
-        for (u32 i = 0u; i < root_response.hide_header_count; i++) {
-            CHECK(root_response.hide_headers[i].eq(kHidden[i]));
-            CHECK(fixture_owns_nonempty_str(root_response.hide_headers[i],
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < root_response.hide_header_count;
+             ++i) {
+            CHECK(root_response.hide_headers[i.index()].eq(kHidden[i.index()]));
+            CHECK(fixture_owns_nonempty_str(root_response.hide_headers[i.index()],
                                             program.config.response_policy_bytes,
                                             program.config.response_policy_bytes_used));
         }
@@ -4344,24 +4454,31 @@ TEST(serve_loader, nginx_issue357_wildcard_p63_no_uri_output_is_owned_and_reuses
     check_root_bundle(root_any_bundle, false, false);
 
     u32 expected_response_bytes = 0u;
-    for (u32 policy = 0u; policy < program.config.response_policy_count; policy++) {
-        const auto& active = program.config.response_policies[policy];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> policy;
+         policy < program.config.response_policy_count;
+         ++policy) {
+        const auto& active = program.config.response_policies[policy.index()];
         test::add_test_count(expected_response_bytes, active.server.len.value());
-        for (u32 i = 0u; i < active.hide_header_count; i++)
-            test::add_test_count(expected_response_bytes, active.hide_headers[i].len.value());
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < active.hide_header_count; ++i)
+            test::add_test_count(expected_response_bytes,
+                                 active.hide_headers[i.index()].len.value());
     }
     CHECK_EQ(program.config.response_policy_bytes_used, expected_response_bytes);
     u32 expected_failure_bytes = 0u;
-    for (u32 policy = 0u; policy < program.config.failure_policy_count; policy++) {
-        const auto& active = program.config.failure_policies[policy];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> policy;
+         policy < program.config.failure_policy_count;
+         ++policy) {
+        const auto& active = program.config.failure_policies[policy.index()];
         test::add_test_count(expected_failure_bytes, active.reason.len.value());
         test::add_test_count(expected_failure_bytes, active.content_type.len.value());
         test::add_test_count(expected_failure_bytes, active.server.len.value());
         test::add_test_count(expected_failure_bytes, active.body.len.value());
     }
     CHECK_EQ(program.config.failure_policy_bytes_used, expected_failure_bytes);
-    for (u32 i = program.config.response_policy_count; i < kMaxResponsePolicies; i++) {
-        const auto& stale = program.config.response_policies[i];
+    for (auto i = ::rut::checked_loop_start<UINT32_MAX + 1LL>(program.config.response_policy_count);
+         i < kMaxResponsePolicies;
+         ++i) {
+        const auto& stale = program.config.response_policies[i.index()];
         CHECK(stale.version == ResponsePolicyVersion::Invalid);
         CHECK(stale.framing == ResponsePolicyFraming::Invalid);
         CHECK(stale.connection == ResponsePolicyConnection::Invalid);
@@ -4375,8 +4492,10 @@ TEST(serve_loader, nginx_issue357_wildcard_p63_no_uri_output_is_owned_and_reuses
             CHECK_EQ(value.len.value(), 0u);
         }
     }
-    for (u32 i = program.config.failure_policy_count; i < kMaxForwardFailurePolicies; i++) {
-        const auto& stale = program.config.failure_policies[i];
+    for (auto i = ::rut::checked_loop_start<UINT32_MAX + 1LL>(program.config.failure_policy_count);
+         i < kMaxForwardFailurePolicies;
+         ++i) {
+        const auto& stale = program.config.failure_policies[i.index()];
         CHECK(stale.version == ForwardFailurePolicyVersion::Invalid);
         CHECK_EQ(stale.status_code, 0u);
         CHECK(stale.date == ForwardFailurePolicyDate::Invalid);
@@ -4387,9 +4506,10 @@ TEST(serve_loader, nginx_issue357_wildcard_p63_no_uri_output_is_owned_and_reuses
             CHECK_EQ(value.len.value(), 0u);
         }
     }
-    for (u32 i = program.config.policy_bundle_count; i < RouteConfig::kMaxForwardPolicyBundles;
-         i++) {
-        const auto& stale = program.config.policy_bundles[i];
+    for (auto i = ::rut::checked_loop_start<UINT32_MAX + 1LL>(program.config.policy_bundle_count);
+         i < RouteConfig::kMaxForwardPolicyBundles;
+         ++i) {
+        const auto& stale = program.config.policy_bundles[i.index()];
         CHECK_EQ(stale.response_policy_id, 0u);
         CHECK_EQ(stale.failure_policy_id, 0u);
         CHECK_EQ(stale.timeout_failure_policy_id, 0u);
@@ -4532,8 +4652,8 @@ TEST(serve_loader, websocket_terminate_route_registers_and_runs) {
     REQUIRE(load_rut_program(path.c_str(), program, err));
 
     bool found = false;
-    for (u32 i = 0; i < program.config.route_count; i++) {
-        const auto& r = program.config.routes[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < program.config.route_count; ++i) {
+        const auto& r = program.config.routes[i.index()];
         if (!r.ws_terminate) continue;
         found = true;
         REQUIRE(r.ws_frame_handler != nullptr);
@@ -4565,9 +4685,9 @@ TEST(serve_loader, websocket_terminate_len_guard_branches_on_length) {
     REQUIRE(load_rut_program(path.c_str(), program, err));
 
     WsMessageHandlerFn h = nullptr;
-    for (u32 i = 0; i < program.config.route_count; i++) {
-        if (program.config.routes[i].ws_terminate) {
-            h = program.config.routes[i].ws_frame_handler;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < program.config.route_count; ++i) {
+        if (program.config.routes[i.index()].ws_terminate) {
+            h = program.config.routes[i.index()].ws_frame_handler;
             break;
         }
     }
@@ -4600,9 +4720,9 @@ TEST(serve_loader, websocket_terminate_opcode_guard_drops_binary) {
     REQUIRE(load_rut_program(path.c_str(), program, err));
 
     WsMessageHandlerFn h = nullptr;
-    for (u32 i = 0; i < program.config.route_count; i++) {
-        if (program.config.routes[i].ws_terminate) {
-            h = program.config.routes[i].ws_frame_handler;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < program.config.route_count; ++i) {
+        if (program.config.routes[i.index()].ws_terminate) {
+            h = program.config.routes[i.index()].ws_frame_handler;
             break;
         }
     }
@@ -4632,9 +4752,9 @@ TEST(serve_loader, websocket_terminate_direction_guard_polices_client_leg) {
     REQUIRE(load_rut_program(path.c_str(), program, err));
 
     WsMessageHandlerFn h = nullptr;
-    for (u32 i = 0; i < program.config.route_count; i++) {
-        if (program.config.routes[i].ws_terminate) {
-            h = program.config.routes[i].ws_frame_handler;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < program.config.route_count; ++i) {
+        if (program.config.routes[i.index()].ws_terminate) {
+            h = program.config.routes[i.index()].ws_frame_handler;
             break;
         }
     }
@@ -4648,28 +4768,29 @@ TEST(serve_loader, websocket_terminate_direction_guard_polices_client_leg) {
 
 TEST(serve_loader, websocket_terminate_negated_boolean_guards) {
     const char* conditions[] = {"!message.fromClient", "!message.isText", "!message.isBinary"};
-    for (u32 c = 0; c < 3; c++) {
+    for (const auto c : ::safecpp::checked_index_range<3>::constant<3>()) {
         const std::string source =
             std::string(
                 "upstream backend at \"127.0.0.1:9999\"\n"
                 "route GET \"/ws\" { return websocket(backend) { message in\n  guard ") +
-            conditions[c] + " else { message.drop() }\n  message.forward()\n} }\n";
+            conditions[c.index()] + " else { message.drop() }\n  message.forward()\n} }\n";
         const std::string path =
             write_file("/tmp/rut_serve_loader_ws_negated", "app.rut", source.c_str());
         LoadedProgram program;
         LoadError err;
         REQUIRE(load_rut_program(path.c_str(), program, err));
         WsMessageHandlerFn handler = nullptr;
-        for (u32 i = 0; i < program.config.route_count; i++) {
-            if (program.config.routes[i].ws_terminate)
-                handler = program.config.routes[i].ws_frame_handler;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < program.config.route_count; ++i) {
+            if (program.config.routes[i.index()].ws_terminate)
+                handler = program.config.routes[i.index()].ws_frame_handler;
         }
         REQUIRE(handler != nullptr);
         for (bool from_client : {false, true}) {
             for (WsOpcode opcode : {WsOpcode::Text, WsOpcode::Binary}) {
-                const bool passes =
-                    c == 0 ? !from_client
-                           : (c == 1 ? opcode == WsOpcode::Binary : opcode == WsOpcode::Text);
+                const bool passes = c.to<unsigned>() == 0
+                                        ? !from_client
+                                        : (c.to<unsigned>() == 1 ? opcode == WsOpcode::Binary
+                                                                 : opcode == WsOpcode::Text);
                 CHECK(handler(nullptr, opcode, nullptr, 0, from_client) ==
                       (passes ? WsFrameAction::Forward : WsFrameAction::Drop));
             }
@@ -4688,11 +4809,11 @@ TEST(serve_loader, websocket_terminate_compound_guard_truth_tables) {
         "3 <= message.len && message.len <= 4",
     };
     const u64 lengths[] = {0, 2, 3, 4, 5, 0xffffffffULL, 0x100000000ULL};
-    for (u32 c = 0; c < 6; c++) {
+    for (const auto c : ::safecpp::checked_index_range<6>::constant<6>()) {
         std::string source =
             "upstream backend at \"127.0.0.1:9999\"\n"
             "route GET \"/ws\" { return websocket(backend) { message in\n guard ";
-        source += conditions[c];
+        source += conditions[c.index()];
         source += " else { message.drop() }\n message.forward()\n} }\n";
         const auto path =
             write_file("/tmp/rut_serve_loader_ws_compound", "app.rut", source.c_str());
@@ -4713,7 +4834,7 @@ TEST(serve_loader, websocket_terminate_compound_guard_truth_tables) {
                                              len != 3,
                                              3 <= len && len <= 4};
                     CHECK(handler(nullptr, op, nullptr, len, client) ==
-                          (expected[c] ? WsFrameAction::Forward : WsFrameAction::Drop));
+                          (expected[c.index()] ? WsFrameAction::Forward : WsFrameAction::Drop));
                 }
             }
         }
@@ -4848,12 +4969,14 @@ route GET "/ws" { return websocket(backend, maxMessageSize: 5b) { message in
     REQUIRE_EQ(route.ws_forward_text_count, 3u);
     CHECK(route.ws_forward_text.source == WsTextSource::LiteralBinary);
     const Str expected[] = {{"\0\xff", 2}, {"text", 4}, {"c", 1}, {}, {"\x80\0end", 5}};
-    for (u32 i = 0; i < 5; ++i) {
+    for (::safecpp::range_int<0, 6> i; i < 5; ++i) {
         WsInspector st;
         st.forward_text = route.ws_forward_text;
         st.max_message_size = route.ws_max_message_size;
         // Both Text and Binary inputs can be replaced by either output type.
-        const u8 input[] = {i % 2 ? u8{0x82} : u8{0x81}, 1, test::checked_test_sum<u8>('a', i)};
+        const u8 input[] = {i.to<unsigned>() % 2 ? u8{0x82} : u8{0x81},
+                            1,
+                            test::checked_test_sum<u8>('a', i.to<unsigned>())};
         u8 out[32], msg[32];
         i64 used = 0, produced = 0;
         REQUIRE(ws_inspect(st,
@@ -4870,10 +4993,10 @@ route GET "/ws" { return websocket(backend, maxMessageSize: 5b) { message in
                            route.ws_forward_texts,
                            route.ws_forward_text_count) == WsInspectStatus::Ok);
         CHECK_EQ(used, sizeof(input));
-        REQUIRE_EQ(produced, test::checked_test_sum<i64>(2u, expected[i].len.value()));
+        REQUIRE_EQ(produced, test::checked_test_sum<i64>(2u, expected[i.index()].len.value()));
         CHECK_EQ(out[0], i == 1 || i == 2 ? 0x81u : 0x82u);
-        if (expected[i].len.value())
-            CHECK(memcmp(out + 2, expected[i].ptr, expected[i].len.value()) == 0);
+        if (expected[i.index()].len.value())
+            CHECK(memcmp(out + 2, expected[i.index()].ptr, expected[i.index()].len.value()) == 0);
     }
     program->destroy();
 }
@@ -4900,11 +5023,11 @@ TEST(serve_loader, websocket_affix_rewrites_retain_independent_branch_and_defaul
     REQUIRE_EQ(route.ws_forward_text_count, 4u);
     const Str expected[] = {
         {"one\0a\xe2\x82\xac", 8}, {"bend", 4}, {"prec", 4}, {"fixed", 5}, {"[e]", 3}};
-    for (u32 i = 0; i < 5; i++) {
+    for (const auto i : ::safecpp::checked_index_range<5>::constant<5>()) {
         WsInspector st;
         st.forward_text = route.ws_forward_text;
         st.max_message_size = route.ws_max_message_size;
-        const u8 input[] = {0x81, 1, test::checked_test_sum<u8>('a', i)};
+        const u8 input[] = {0x81, 1, test::checked_test_sum<u8>('a', i.to<unsigned>())};
         u8 out[128], msg[32];
         i64 used = 0, produced = 0;
         REQUIRE(ws_inspect(st,
@@ -4920,9 +5043,9 @@ TEST(serve_loader, websocket_affix_rewrites_retain_independent_branch_and_defaul
                            &produced,
                            route.ws_forward_texts,
                            route.ws_forward_text_count) == WsInspectStatus::Ok);
-        REQUIRE_EQ(produced, test::checked_test_sum<i64>(2u, expected[i].len.value()));
+        REQUIRE_EQ(produced, test::checked_test_sum<i64>(2u, expected[i.index()].len.value()));
         CHECK_EQ(out[0], 0x81u);
-        CHECK(memcmp(out + 2, expected[i].ptr, expected[i].len.value()) == 0);
+        CHECK(memcmp(out + 2, expected[i.index()].ptr, expected[i.index()].len.value()) == 0);
     }
 
     RouteConfig config;
@@ -5064,7 +5187,7 @@ TEST(serve_loader, websocket_json_string_regex_matches_decoded_whole_values) {
                             "false",
                             "12"};
     for (bool selected : {false, true}) {
-        for (u32 c = 0; c < 3; ++c) {
+        for (const auto c : ::safecpp::checked_index_range<3>::constant<3>()) {
             std::string source =
                 "upstream ws at \"127.0.0.1:9999\"\nroute GET \"/ws\" { return websocket(ws) { "
                 "message in\n"
@@ -5077,7 +5200,7 @@ TEST(serve_loader, websocket_json_string_regex_matches_decoded_whole_values) {
                           ? "guard let text = json.string(field) else { message.close(1003) }\n"
                           : "guard let text = json.string(document) else { message.close(1003) }\n";
             source += "guard ";
-            source += conditions[c];
+            source += conditions[c.index()];
             source += " else { message.drop() }\nmessage.forward() } }\n";
             const auto path =
                 write_file((std::filesystem::temp_directory_path() / "rut_ws_json_regex").string(),
@@ -5089,18 +5212,19 @@ TEST(serve_loader, websocket_json_string_regex_matches_decoded_whole_values) {
             REQUIRE_EQ(unlink(path.c_str()), 0);
             const auto handler = program.config.routes[0].ws_frame_handler;
             REQUIRE(handler);
-            for (u32 i = 0; i < 8; ++i) {
+            for (const auto i : ::safecpp::checked_index_range<8>::constant<8>()) {
                 const std::string payload =
-                    selected ? std::string("{\"a/b\":{\"\\u0000\":") + values[i] + "}}"
-                             : std::string(values[i]);
+                    selected ? std::string("{\"a/b\":{\"\\u0000\":") + values[i.index()] + "}}"
+                             : std::string(values[i.index()]);
                 for (bool client : {false, true}) {
                     for (WsOpcode op : {WsOpcode::Text, WsOpcode::Binary}) {
-                        const bool matches = i < 2;
-                        const bool accepts = c == 0   ? matches
-                                             : c == 1 ? !matches
-                                                      : !client || matches;
-                        const auto expected = i >= 5    ? (selected ? WsFrameAction::ClosePolicy2
-                                                                    : WsFrameAction::ClosePolicy1)
+                        const bool matches = i.to<unsigned>() < 2;
+                        const bool accepts = c.to<unsigned>() == 0   ? matches
+                                             : c.to<unsigned>() == 1 ? !matches
+                                                                     : !client || matches;
+                        const auto expected = i.to<unsigned>() >= 5
+                                                  ? (selected ? WsFrameAction::ClosePolicy2
+                                                              : WsFrameAction::ClosePolicy1)
                                               : accepts ? WsFrameAction::Forward
                                                         : WsFrameAction::Drop;
                         CHECK(handler(nullptr,
@@ -5356,14 +5480,14 @@ TEST(serve_loader, websocket_nested_json_typed_rewrites_retain_composed_paths) {
                               R"({"a/b":{"\u0000":{"x":true,"n":null}}})"};
     const Str expected[] = {
         {"[x\0\xe2\x82\xac]", 7}, lit_str("[-0.1200e+03]"), lit_str(R"([{"x":true,"n":null}])")};
-    for (u32 i = 0; i < 3; ++i) {
+    for (const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
         std::string source = R"rut(upstream ws at "127.0.0.1:9999"
 route GET "/ws" { return websocket(ws) { message in
  guard let document = json.parse(message.text) else { message.close(1007) }
  guard let parent = json.get(document, "/a~1b") else { message.close(1008) }
  guard let child = json.get(parent, "/\0") else { message.close(1008) }
  guard let text = json.)rut";
-        source += accessors[i];
+        source += accessors[i.index()];
         source +=
             "(child) else { message.close(1003) }\nmessage.forward(\"[\" + text + \"]\") } }\n";
         const auto path = write_file(
@@ -5377,13 +5501,13 @@ route GET "/ws" { return websocket(ws) { message in
         const auto& route = program.config.routes[0];
         CHECK(route.ws_forward_text.source_path.eq({"/a~1b/\0", 7}));
         for (WsOpcode op : {WsOpcode::Text, WsOpcode::Binary}) {
-            const auto len = strlen(payloads[i]);
+            const auto len = strlen(payloads[i.index()]);
             const auto frame_len = test::checked_test_sum(len, 2u);
             u8 input[128]{}, output[128]{}, message[128]{};
             input[0] = 0x80 | static_cast<u8>(op);
             REQUIRE_LE(frame_len, sizeof(input));
             input[1] = test::checked_test_integer<u8>(len);
-            memcpy(input + 2, payloads[i], len);
+            memcpy(input + 2, payloads[i.index()], len);
             WsInspector inspector;
             inspector.forward_text = route.ws_forward_text;
             i64 used = 0, produced = 0;
@@ -5403,10 +5527,11 @@ route GET "/ws" { return websocket(ws) { message in
                              route.ws_close_policies,
                              route.ws_close_policy_count) == WsInspectStatus::Ok);
             CHECK_EQ(used, frame_len);
-            REQUIRE_EQ(produced, test::checked_test_sum<i64>(expected[i].len.value(), 2u));
+            REQUIRE_EQ(produced, test::checked_test_sum<i64>(expected[i.index()].len.value(), 2u));
             CHECK_EQ(output[0], 0x81u);
-            CHECK_EQ(output[1], expected[i].len.value());
-            CHECK(memcmp(output + 2, expected[i].ptr, expected[i].len.value()) == 0);
+            CHECK_EQ(output[1], expected[i.index()].len.value());
+            CHECK(memcmp(output + 2, expected[i.index()].ptr, expected[i.index()].len.value()) ==
+                  0);
         }
         program.destroy();
     }
@@ -5430,12 +5555,12 @@ TEST(serve_loader, websocket_json_fields_use_bound_document_and_pointer) {
                               "[]",
                               "{",
                               "{}x"};
-    for (u32 c = 0; c < 8; ++c) {
+    for (const auto c : ::safecpp::checked_index_range<8>::constant<8>()) {
         std::string source = R"rut(upstream backend at "127.0.0.1:9999"
 route GET "/ws" { return websocket(backend) { message in
  guard let document = json.parse(message.text) else { message.close(1007) }
  guard )rut";
-        source += conditions[c];
+        source += conditions[c.index()];
         source += " else { message.close(1008) }\nmessage.forward() } }\n";
         auto path = write_file("/tmp/rut_ws_json_fields", "app.rut", source.c_str());
         auto program = rut::make_mapped<LoadedProgram>();
@@ -5444,21 +5569,22 @@ route GET "/ws" { return websocket(backend) { message in
         const auto& route = program->config.routes[0];
         const auto handler = route.ws_frame_handler;
         REQUIRE(handler);
-        for (u32 i = 0; i < 8; ++i) {
+        for (const auto i : ::safecpp::checked_index_range<8>::constant<8>()) {
             for (bool client : {false, true}) {
                 for (WsOpcode opcode : {WsOpcode::Text, WsOpcode::Binary}) {
-                    const bool present = c < 3              ? i < 3
-                                         : c == 3           ? i >= 3
-                                         : c == 4 || c == 7 ? i == 0
-                                         : c == 5           ? true
-                                                            : !client || i == 0;
-                    const auto expected = i >= 6    ? WsFrameAction::ClosePolicy0
-                                          : present ? WsFrameAction::Forward
-                                                    : WsFrameAction::ClosePolicy1;
+                    const bool present = c.to<unsigned>() < 3    ? i.to<unsigned>() < 3
+                                         : c.to<unsigned>() == 3 ? i.to<unsigned>() >= 3
+                                         : c.to<unsigned>() == 4 || c.to<unsigned>() == 7
+                                             ? i.to<unsigned>() == 0
+                                         : c.to<unsigned>() == 5 ? true
+                                                                 : !client || i.to<unsigned>() == 0;
+                    const auto expected = i.to<unsigned>() >= 6 ? WsFrameAction::ClosePolicy0
+                                          : present             ? WsFrameAction::Forward
+                                                                : WsFrameAction::ClosePolicy1;
                     CHECK(handler(nullptr,
                                   opcode,
-                                  reinterpret_cast<const u8*>(payloads[i]),
-                                  strlen(payloads[i]),
+                                  reinterpret_cast<const u8*>(payloads[i.index()]),
+                                  strlen(payloads[i.index()]),
                                   client) == expected);
                 }
             }
@@ -5468,7 +5594,7 @@ route GET "/ws" { return websocket(backend) { message in
         REQUIRE_EQ(route.ws_close_policy_count, 2u);
         CHECK_EQ(route.ws_close_policies[0].code, 1007u);
         CHECK_EQ(route.ws_close_policies[1].code, 1008u);
-        if (c == 0) {
+        if (c.to<unsigned>() == 0) {
             for (const char* payload : {"{\"name\":null}", "{}"}) {
                 WsInspector st;
                 u8 frames[64], out[64], message[64];
@@ -5562,15 +5688,17 @@ route GET "/ws" { return websocket(backend) { message in
                                              WsFrameAction::ClosePolicy1,
                                              WsFrameAction::ClosePolicy0,
                                              WsFrameAction::ClosePolicy0};
-    for (u32 i = 0; i < sizeof(payloads) / sizeof(payloads[0]); ++i) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < sizeof(payloads) / sizeof(payloads[0]);
+         ++i) {
         for (bool from_client : {false, true}) {
             for (WsOpcode opcode : {WsOpcode::Text, WsOpcode::Binary}) {
                 CHECK(handler(nullptr,
                               opcode,
-                              reinterpret_cast<const u8*>(payloads[i]),
-                              strlen(payloads[i]),
-                              from_client) ==
-                      (i == 3 && !from_client ? WsFrameAction::Forward : kExpectedClient[i]));
+                              reinterpret_cast<const u8*>(payloads[i.index()]),
+                              strlen(payloads[i.index()]),
+                              from_client) == (i.to<unsigned>() == 3 && !from_client
+                                                   ? WsFrameAction::Forward
+                                                   : kExpectedClient[i.index()]));
             }
         }
     }
@@ -5693,14 +5821,15 @@ route GET "/ws" { return websocket(backend) { message in
                                        WsFrameAction::Drop,
                                        WsFrameAction::ClosePolicy2,
                                        WsFrameAction::ClosePolicy1};
-    for (u32 i = 0; i < sizeof(kPayloads) / sizeof(kPayloads[0]); ++i) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < sizeof(kPayloads) / sizeof(kPayloads[0]);
+         ++i) {
         for (bool from_client : {false, true}) {
             for (WsOpcode opcode : {WsOpcode::Text, WsOpcode::Binary}) {
                 CHECK(handler(nullptr,
                               opcode,
-                              reinterpret_cast<const u8*>(kPayloads[i]),
-                              strlen(kPayloads[i]),
-                              from_client) == kExpected[i]);
+                              reinterpret_cast<const u8*>(kPayloads[i.index()]),
+                              strlen(kPayloads[i.index()]),
+                              from_client) == kExpected[i.index()]);
             }
         }
     }
@@ -5754,14 +5883,14 @@ TEST(serve_loader, websocket_json_bool_alias_comparison_truth_table) {
                            {"!(enabled == true)", false, true},
                            {"enabled && !enabled", false, false},
                            {"enabled || !enabled", true, true}};
-    for (u32 i = 0; i < sizeof(kCases) / sizeof(kCases[0]); ++i) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < sizeof(kCases) / sizeof(kCases[0]); ++i) {
         std::string source =
             "upstream backend at \"127.0.0.1:9999\"\nroute GET \"/ws\" { return websocket(backend) "
             "{ message in\nguard let document = json.parse(message.text) else { "
             "message.close(1007) }\n"
             "guard let field = json.get(document, \"/enabled\") else { message.close(1008) }\n"
             "guard let enabled = json.bool(field) else { message.close(1003) }\nguard ";
-        source += kCases[i].condition;
+        source += kCases[i.index()].condition;
         source += " else { message.drop() }\nmessage.forward() } }\n";
         auto path = write_file("/tmp/rut_ws_json_bool_truth_table", "app.rut", source.c_str());
         auto program = rut::make_mapped<LoadedProgram>();
@@ -5771,8 +5900,8 @@ TEST(serve_loader, websocket_json_bool_alias_comparison_truth_table) {
         const auto handler = route.ws_frame_handler;
         REQUIRE(handler);
         for (const auto& [payload, expected] :
-             {std::pair{"{\"enabled\":true}", kCases[i].accepts_true},
-              std::pair{"{\"enabled\":false}", kCases[i].accepts_false}}) {
+             {std::pair{"{\"enabled\":true}", kCases[i.index()].accepts_true},
+              std::pair{"{\"enabled\":false}", kCases[i.index()].accepts_false}}) {
             CHECK(handler(nullptr,
                           WsOpcode::Text,
                           reinterpret_cast<const u8*>(payload),
@@ -5847,14 +5976,14 @@ TEST(serve_loader, websocket_json_int_alias_uses_exact_signed64_comparisons) {
                                      R"({"count":-0})",
                                      R"({"count":1})",
                                      R"({"count":9223372036854775807})"};
-    for (u32 c = 0; c < sizeof(kCases) / sizeof(kCases[0]); ++c) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> c; c < sizeof(kCases) / sizeof(kCases[0]); ++c) {
         std::string source =
             "upstream backend at \"127.0.0.1:9999\"\nroute GET \"/ws\" { return websocket(backend) "
             "{ message in\nguard let document = json.parse(message.text) else { "
             "message.close(1007) }\n"
             "guard let field = json.get(document, \"/count\") else { message.close(1008) }\n"
             "guard let count = json.int(field) else { message.close(1003) }\nguard ";
-        source += kCases[c].condition;
+        source += kCases[c.index()].condition;
         source += " else { message.drop() }\nmessage.forward() } }\n";
         auto path = write_file("/tmp/rut_ws_json_int_comparisons", "app.rut", source.c_str());
         auto program = rut::make_mapped<LoadedProgram>();
@@ -5863,20 +5992,22 @@ TEST(serve_loader, websocket_json_int_alias_uses_exact_signed64_comparisons) {
         const auto& route = program->config.routes[0];
         const auto handler = route.ws_frame_handler;
         REQUIRE(handler);
-        const bool expected[] = {kCases[c].accepts_min,
-                                 kCases[c].accepts_negative,
-                                 kCases[c].accepts_zero,
-                                 kCases[c].accepts_positive,
-                                 kCases[c].accepts_max};
-        for (u32 i = 0; i < sizeof(kPayloads) / sizeof(kPayloads[0]); ++i) {
+        const bool expected[] = {kCases[c.index()].accepts_min,
+                                 kCases[c.index()].accepts_negative,
+                                 kCases[c.index()].accepts_zero,
+                                 kCases[c.index()].accepts_positive,
+                                 kCases[c.index()].accepts_max};
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i;
+             i < sizeof(kPayloads) / sizeof(kPayloads[0]);
+             ++i) {
             for (bool from_client : {false, true}) {
                 for (WsOpcode opcode : {WsOpcode::Text, WsOpcode::Binary}) {
                     CHECK(handler(nullptr,
                                   opcode,
-                                  reinterpret_cast<const u8*>(kPayloads[i]),
-                                  strlen(kPayloads[i]),
+                                  reinterpret_cast<const u8*>(kPayloads[i.index()]),
+                                  strlen(kPayloads[i.index()]),
                                   from_client) ==
-                          (expected[i] ? WsFrameAction::Forward : WsFrameAction::Drop));
+                          (expected[i.index()] ? WsFrameAction::Forward : WsFrameAction::Drop));
                 }
             }
         }
@@ -5928,12 +6059,14 @@ route GET "/ws" { return websocket(backend) { message in
                                             WsFrameAction::Drop,
                                             WsFrameAction::Drop,
                                             WsFrameAction::Drop};
-    for (u32 i = 0; i < sizeof(kRangePayloads) / sizeof(kRangePayloads[0]); ++i) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i;
+         i < sizeof(kRangePayloads) / sizeof(kRangePayloads[0]);
+         ++i) {
         CHECK(handler(nullptr,
                       WsOpcode::Text,
-                      reinterpret_cast<const u8*>(kRangePayloads[i]),
-                      strlen(kRangePayloads[i]),
-                      true) == kRangeExpected[i]);
+                      reinterpret_cast<const u8*>(kRangePayloads[i.index()]),
+                      strlen(kRangePayloads[i.index()]),
+                      true) == kRangeExpected[i.index()]);
     }
     char reused[] = R"({"count":1 })";
     const u32 kReusedLen = static_cast<u32>(strlen(reused));
@@ -6010,11 +6143,11 @@ TEST(serve_loader, websocket_json_kind_and_count_guards_use_exact_types) {
     for (const KindCase& test : kKinds) {
         const char* const kConditions[] = {
             "tag == \"TARGET\"", "\"TARGET\" == tag", "tag != \"TARGET\"", "\"TARGET\" != tag"};
-        for (u32 condition_index = 0;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> condition_index;
              condition_index < sizeof(kConditions) / sizeof(kConditions[0]);
              ++condition_index) {
-            const char* condition = kConditions[condition_index];
-            const bool invert = condition_index >= 2;
+            const char* condition = kConditions[condition_index.index()];
+            const bool invert = condition_index.to<unsigned>() >= 2;
             std::string source =
                 "upstream backend at \"127.0.0.1:9999\"\nroute GET \"/ws\" { "
                 "return websocket(backend) { message in\n"
@@ -6129,15 +6262,17 @@ route GET "/ws" { return websocket(backend) { message in
         const auto handler = program->config.routes[0].ws_frame_handler;
         REQUIRE(handler);
         const bool expected[] = {test.zero, test.one, test.two, test.zero, test.two};
-        for (u32 i = 0; i < sizeof(kPayloads) / sizeof(kPayloads[0]); ++i) {
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i;
+             i < sizeof(kPayloads) / sizeof(kPayloads[0]);
+             ++i) {
             for (bool from_client : kDirections) {
                 for (WsOpcode opcode : kOpcodes) {
                     CHECK(handler(nullptr,
                                   opcode,
-                                  reinterpret_cast<const u8*>(kPayloads[i]),
-                                  strlen(kPayloads[i]),
+                                  reinterpret_cast<const u8*>(kPayloads[i.index()]),
+                                  strlen(kPayloads[i.index()]),
                                   from_client) ==
-                          (expected[i] ? WsFrameAction::Forward : WsFrameAction::Drop));
+                          (expected[i.index()] ? WsFrameAction::Forward : WsFrameAction::Drop));
                 }
             }
         }
@@ -6203,9 +6338,9 @@ route GET "/ws" { return websocket(backend) { message in
     const WsOpcode opcodes[] = {WsOpcode::Text, WsOpcode::Binary};
     for (bool client : flags) {
         for (WsOpcode op : opcodes) {
-            for (u32 i = 0; i < 5; ++i) {
-                const auto payload = payloads[i];
-                const bool pass = !client || (op == WsOpcode::Text && i < 2);
+            for (const auto i : ::safecpp::checked_index_range<5>::constant<5>()) {
+                const auto payload = payloads[i.index()];
+                const bool pass = !client || (op == WsOpcode::Text && i.to<unsigned>() < 2);
                 CHECK(handler(nullptr,
                               op,
                               reinterpret_cast<const u8*>(payload.ptr),
@@ -6231,11 +6366,11 @@ TEST(serve_loader, websocket_typed_boolean_comparisons_and_constants) {
                                 "(message.isBinary || message.fromClient)"};
     const bool flags[] = {false, true};
     const WsOpcode opcodes[] = {WsOpcode::Text, WsOpcode::Binary};
-    for (u32 i = 0; i < 10; ++i) {
+    for (const auto i : ::safecpp::checked_index_range<10>::constant<10>()) {
         std::string source =
             "upstream backend at \"127.0.0.1:9999\"\nroute GET \"/ws\" { return "
             "websocket(backend) { message in\nguard ";
-        source += conditions[i];
+        source += conditions[i.index()];
         source += " else { message.drop() }\nmessage.forward() } }\n";
         auto path = write_file("/tmp/rut_ws_typed_bools", "app.rut", source.c_str());
         auto program = rut::make_mapped<LoadedProgram>();
@@ -6246,10 +6381,11 @@ TEST(serve_loader, websocket_typed_boolean_comparisons_and_constants) {
         for (bool client : flags) {
             for (WsOpcode op : opcodes) {
                 const bool text = op == WsOpcode::Text;
-                const bool pass = i < 4    ? text
-                                  : i == 4 ? text == client
-                                  : i == 9 ? (client && text) == (!text || client)
-                                           : i == 5 || i == 7;
+                const bool pass = i.to<unsigned>() < 4    ? text
+                                  : i.to<unsigned>() == 4 ? text == client
+                                  : i.to<unsigned>() == 9
+                                      ? (client && text) == (!text || client)
+                                      : i.to<unsigned>() == 5 || i.to<unsigned>() == 7;
                 CHECK(handler(nullptr, op, nullptr, 0, client) ==
                       (pass ? WsFrameAction::Forward : WsFrameAction::Drop));
             }
@@ -6289,14 +6425,14 @@ route GET "/ws" { return websocket(backend) { message in
     REQUIRE(message);
     const char* requests[] = {"GET /text HTTP/1.1\r\nHost: test\r\n\r\n",
                               "GET /binary HTTP/1.1\r\nHost: test\r\n\r\n"};
-    for (u32 i = 0; i < 2; ++i) {
-        const auto result =
-            jit::HandlerResult::unpack(http(nullptr,
-                                            nullptr,
-                                            reinterpret_cast<const u8*>(requests[i]),
-                                            static_cast<u32>(strlen(requests[i])),
-                                            nullptr));
-        CHECK_EQ(result.status_code, i == 0 ? 200u : 403u);
+    for (const auto i : ::safecpp::checked_index_range<2>::constant<2>()) {
+        const auto result = jit::HandlerResult::unpack(
+            http(nullptr,
+                 nullptr,
+                 reinterpret_cast<const u8*>(requests[i.index()]),
+                 ::rut::test::checked_test_integer<unsigned>(strlen(requests[i.index()])),
+                 nullptr));
+        CHECK_EQ(result.status_code, i.to<unsigned>() == 0 ? 200u : 403u);
     }
     for (bool client : {false, true}) {
         for (WsOpcode op : {WsOpcode::Text, WsOpcode::Binary}) {
@@ -6317,11 +6453,11 @@ TEST(serve_loader, websocket_domain_types_compare_cases_in_both_operand_orders) 
                                 "WebSocketMessageKind.text != WebSocketMessageKind.binary",
                                 "WebSocketDirection.clientToUpstream == "
                                 "WebSocketDirection.upstreamToClient"};
-    for (u32 i = 0; i < 8; ++i) {
+    for (const auto i : ::safecpp::checked_index_range<8>::constant<8>()) {
         std::string source =
             "upstream backend at \"127.0.0.1:9999\"\nroute GET \"/ws\" { return "
             "websocket(backend) { message in guard ";
-        source += conditions[i];
+        source += conditions[i.index()];
         source += " else { message.drop() }\nmessage.forward() } }\n";
         auto path = write_file("/tmp/rut_ws_domain_cases", "app.rut", source.c_str());
         LoadedProgram program;
@@ -6331,10 +6467,11 @@ TEST(serve_loader, websocket_domain_types_compare_cases_in_both_operand_orders) 
         REQUIRE(handler);
         for (bool client : {false, true}) {
             for (WsOpcode op : {WsOpcode::Text, WsOpcode::Binary}) {
-                const bool pass = i < 2    ? op == WsOpcode::Text
-                                  : i == 2 ? client
-                                  : i == 3 ? !client
-                                           : i == 4 || i == 6;
+                const bool pass = i.to<unsigned>() < 2    ? op == WsOpcode::Text
+                                  : i.to<unsigned>() == 2 ? client
+                                  : i.to<unsigned>() == 3
+                                      ? !client
+                                      : i.to<unsigned>() == 4 || i.to<unsigned>() == 6;
                 CHECK(handler(nullptr, op, nullptr, 0, client) ==
                       (pass ? WsFrameAction::Forward : WsFrameAction::Drop));
             }
@@ -6404,28 +6541,28 @@ route GET "/root-iflet" { return websocket(backend) { msg in
     for (bool client : {false, true}) {
         const char* documents[] = {
             "{\"name\":\"ok\"}", "{\"name\":\"\"}", "{}", "{\"name\":false}", "broken"};
-        for (u32 i = 0; i < 5; ++i)
+        for (const auto i : ::safecpp::checked_index_range<5>::constant<5>())
             CHECK(guarded(nullptr,
                           WsOpcode::Text,
-                          reinterpret_cast<const u8*>(documents[i]),
-                          static_cast<u32>(strlen(documents[i])),
-                          client) == (!client  ? WsFrameAction::Forward
-                                      : i < 2  ? WsFrameAction::ForwardTextPolicy0
-                                      : i == 2 ? WsFrameAction::ClosePolicy1
-                                      : i == 3 ? WsFrameAction::ClosePolicy2
-                                               : WsFrameAction::ClosePolicy0));
+                          reinterpret_cast<const u8*>(documents[i.index()]),
+                          ::rut::test::checked_test_integer<unsigned>(strlen(documents[i.index()])),
+                          client) == (!client                 ? WsFrameAction::Forward
+                                      : i.to<unsigned>() < 2  ? WsFrameAction::ForwardTextPolicy0
+                                      : i.to<unsigned>() == 2 ? WsFrameAction::ClosePolicy1
+                                      : i.to<unsigned>() == 3 ? WsFrameAction::ClosePolicy2
+                                                              : WsFrameAction::ClosePolicy0));
         const char* flags[] = {
             "{\"flag\":false}", "{\"flag\":true}", "{\"flag\":null}", "{}", "broken"};
-        for (u32 i = 0; i < 5; ++i)
+        for (const auto i : ::safecpp::checked_index_range<5>::constant<5>())
             CHECK(optional(nullptr,
                            WsOpcode::Text,
-                           reinterpret_cast<const u8*>(flags[i]),
-                           static_cast<u32>(strlen(flags[i])),
-                           client) == (i == 0   ? WsFrameAction::ForwardTextPolicy1
-                                       : i == 1 ? WsFrameAction::ForwardTextPolicy0
-                                       : i == 2 ? WsFrameAction::ForwardTextPolicy2
-                                       : i == 3 ? WsFrameAction::ForwardTextPolicy3
-                                                : WsFrameAction::Close));
+                           reinterpret_cast<const u8*>(flags[i.index()]),
+                           ::rut::test::checked_test_integer<unsigned>(strlen(flags[i.index()])),
+                           client) == (i.to<unsigned>() == 0   ? WsFrameAction::ForwardTextPolicy1
+                                       : i.to<unsigned>() == 1 ? WsFrameAction::ForwardTextPolicy0
+                                       : i.to<unsigned>() == 2 ? WsFrameAction::ForwardTextPolicy2
+                                       : i.to<unsigned>() == 3 ? WsFrameAction::ForwardTextPolicy3
+                                                               : WsFrameAction::Close));
         const u8 bad[] = {0xff, 0};
         const char* json = "null";
         const char* broken = "broken";
@@ -6442,14 +6579,14 @@ route GET "/root-iflet" { return websocket(backend) { msg in
             fallthrough(nullptr, WsOpcode::Text, reinterpret_cast<const u8*>(broken), 6, client) ==
             (client ? WsFrameAction::Drop : WsFrameAction::ForwardText));
         const char* strings[] = {"\"\"", "null", "broken"};
-        for (u32 i = 0; i < 3; ++i)
+        for (const auto i : ::safecpp::checked_index_range<3>::constant<3>())
             CHECK(root(nullptr,
                        WsOpcode::Text,
-                       reinterpret_cast<const u8*>(strings[i]),
-                       static_cast<u32>(strlen(strings[i])),
-                       client) == (i == 0   ? WsFrameAction::ForwardTextPolicy0
-                                   : i == 1 ? WsFrameAction::Drop
-                                            : WsFrameAction::ForwardText));
+                       reinterpret_cast<const u8*>(strings[i.index()]),
+                       ::rut::test::checked_test_integer<unsigned>(strlen(strings[i.index()])),
+                       client) == (i.to<unsigned>() == 0   ? WsFrameAction::ForwardTextPolicy0
+                                   : i.to<unsigned>() == 1 ? WsFrameAction::Drop
+                                                           : WsFrameAction::ForwardText));
     }
     REQUIRE_EQ(program.config.routes[1].ws_forward_text_count, 4u);
     CHECK_EQ(program.config.routes[1].ws_close_code, 1007u);
@@ -6596,12 +6733,14 @@ route POST "/http" { guard scalar.allowed(req.body) else { return 403 } return 2
         "{\"a/b\":{\"~\":\"o\\u006b\"}}", "{\"a/b\":{\"~\":\"no\"}}", "{}", "broken"};
     for (bool client : {false, true}) {
         for (WsOpcode op : {WsOpcode::Text, WsOpcode::Binary}) {
-            for (u32 i = 0; i < 4; ++i)
-                CHECK(handler(nullptr,
-                              op,
-                              reinterpret_cast<const u8*>(payloads[i]),
-                              static_cast<u32>(strlen(payloads[i])),
-                              client) == (i == 0 ? WsFrameAction::Forward : WsFrameAction::Drop));
+            for (const auto i : ::safecpp::checked_index_range<4>::constant<4>())
+                CHECK(handler(
+                          nullptr,
+                          op,
+                          reinterpret_cast<const u8*>(payloads[i.index()]),
+                          ::rut::test::checked_test_integer<unsigned>(strlen(payloads[i.index()])),
+                          client) ==
+                      (i.to<unsigned>() == 0 ? WsFrameAction::Forward : WsFrameAction::Drop));
         }
     }
 }
@@ -6814,27 +6953,30 @@ route GET "/scalar" { return websocket(ws) { msg in
         "{\"name\":\"a\\u0000b\"}", "{\"name\":\"\"}", "{}", "{\"name\":false}", "broken"};
     for (bool client : {false, true}) {
         for (WsOpcode op : {WsOpcode::Text, WsOpcode::Binary}) {
-            for (u32 j = 0; j < 5; ++j) {
-                const auto* data = reinterpret_cast<const u8*>(names[j]);
-                const u32 size = static_cast<u32>(strlen(names[j]));
+            for (const auto j : ::safecpp::checked_index_range<5>::constant<5>()) {
+                const auto* data = reinterpret_cast<const u8*>(names[j.index()]);
+                const unsigned size =
+                    ::rut::test::checked_test_integer<unsigned>(strlen(names[j.index()]));
                 CHECK(client_doc(nullptr, op, data, size, client) ==
-                      (!client || op == WsOpcode::Binary || j == 4 ? WsFrameAction::Forward
-                       : j < 2  ? WsFrameAction::ForwardTextPolicy0
-                       : j == 2 ? WsFrameAction::ClosePolicy0
-                                : WsFrameAction::ClosePolicy1));
+                      (!client || op == WsOpcode::Binary || j.to<unsigned>() == 4
+                           ? WsFrameAction::Forward
+                       : j.to<unsigned>() < 2  ? WsFrameAction::ForwardTextPolicy0
+                       : j.to<unsigned>() == 2 ? WsFrameAction::ClosePolicy0
+                                               : WsFrameAction::ClosePolicy1));
                 CHECK(server_doc(nullptr, op, data, size, client) ==
-                      (!client && j != 4 ? WsFrameAction::ForwardTextPolicy0
-                                         : WsFrameAction::ForwardText));
+                      (!client && j.to<unsigned>() != 4 ? WsFrameAction::ForwardTextPolicy0
+                                                        : WsFrameAction::ForwardText));
             }
             const char* values[] = {"\"\"", "\"a\\u0000b\"", "null", "false", "broken"};
-            for (u32 j = 0; j < 5; ++j)
+            for (const auto j : ::safecpp::checked_index_range<5>::constant<5>())
                 CHECK(scalar(nullptr,
                              op,
-                             reinterpret_cast<const u8*>(values[j]),
-                             static_cast<u32>(strlen(values[j])),
-                             client) == (j == 4            ? WsFrameAction::ClosePolicy0
-                                         : client && j < 2 ? WsFrameAction::ForwardTextPolicy0
-                                                           : WsFrameAction::ForwardText));
+                             reinterpret_cast<const u8*>(values[j.index()]),
+                             ::rut::test::checked_test_integer<unsigned>(strlen(values[j.index()])),
+                             client) == (j.to<unsigned>() == 4 ? WsFrameAction::ClosePolicy0
+                                         : client && j.to<unsigned>() < 2
+                                             ? WsFrameAction::ForwardTextPolicy0
+                                             : WsFrameAction::ForwardText));
         }
     }
     CHECK(program.config.routes[0].ws_forward_texts[0].source_path.eq(lit_str("/name")));
@@ -6905,13 +7047,14 @@ route GET "/ws" { return websocket(ws) { msg in
                               client) == (test.present ? WsFrameAction::ForwardTextPolicy0
                                                        : WsFrameAction::ForwardText));
                 const char* invalid[] = {"broken", "{}", "{\"a/b\":{}}"};
-                for (u32 j = 0; j < 3; ++j)
+                for (const auto j : ::safecpp::checked_index_range<3>::constant<3>())
                     CHECK(handler(nullptr,
                                   op,
-                                  reinterpret_cast<const u8*>(invalid[j]),
-                                  static_cast<u32>(strlen(invalid[j])),
-                                  client) ==
-                          (j == 0 ? WsFrameAction::ClosePolicy0 : WsFrameAction::Drop));
+                                  reinterpret_cast<const u8*>(invalid[j.index()]),
+                                  ::rut::test::checked_test_integer<unsigned>(
+                                      strlen(invalid[j.index()])),
+                                  client) == (j.to<unsigned>() == 0 ? WsFrameAction::ClosePolicy0
+                                                                    : WsFrameAction::Drop));
             }
         }
         program.destroy();
@@ -7173,16 +7316,16 @@ route GET "/close" { return websocket(backend) { msg in
         CHECK(close(nullptr, WsOpcode::Text, nullptr, 0, client) ==
               (client ? WsFrameAction::ClosePolicy1 : WsFrameAction::Close));
         const char* values[] = {"false", "true", "null", "{}", "broken"};
-        for (u32 i = 0; i < 5; ++i)
+        for (const auto i : ::safecpp::checked_index_range<5>::constant<5>())
             CHECK(json(nullptr,
                        WsOpcode::Text,
-                       reinterpret_cast<const u8*>(values[i]),
-                       static_cast<u32>(strlen(values[i])),
-                       client) == (i == 4    ? WsFrameAction::ClosePolicy0
-                                   : !client ? WsFrameAction::Close
-                                   : i == 0  ? WsFrameAction::ForwardTextPolicy0
-                                   : i == 1  ? WsFrameAction::ForwardTextPolicy1
-                                             : WsFrameAction::Drop));
+                       reinterpret_cast<const u8*>(values[i.index()]),
+                       ::rut::test::checked_test_integer<unsigned>(strlen(values[i.index()])),
+                       client) == (i.to<unsigned>() == 4   ? WsFrameAction::ClosePolicy0
+                                   : !client               ? WsFrameAction::Close
+                                   : i.to<unsigned>() == 0 ? WsFrameAction::ForwardTextPolicy0
+                                   : i.to<unsigned>() == 1 ? WsFrameAction::ForwardTextPolicy1
+                                                           : WsFrameAction::Drop));
     }
     const char* allowed = "\"allow\"";
     const char* broken = "broken";
@@ -7259,44 +7402,47 @@ route GET "/optional" { return websocket(backend) { msg in
     REQUIRE_EQ(program.config.routes[0].ws_forward_text_count, 2u);
     const Str payloads[] = {{"\0\xff", 2}, {"\xff\0", 2}, {"", 0}, {"ok", 2}};
     for (bool client : {false, true}) {
-        for (u32 i = 0; i < 4; ++i) {
+        for (const auto i : ::safecpp::checked_index_range<4>::constant<4>()) {
             const auto action = branches(nullptr,
                                          WsOpcode::Binary,
-                                         reinterpret_cast<const u8*>(payloads[i].ptr),
-                                         payloads[i].len.value(),
+                                         reinterpret_cast<const u8*>(payloads[i.index()].ptr),
+                                         payloads[i.index()].len.value(),
                                          client);
-            CHECK(action == (i == 0   ? WsFrameAction::ForwardTextPolicy1
-                             : client ? WsFrameAction::Drop
-                                      : WsFrameAction::Close));
+            CHECK(action == (i.to<unsigned>() == 0 ? WsFrameAction::ForwardTextPolicy1
+                             : client              ? WsFrameAction::Drop
+                                                   : WsFrameAction::Close));
         }
         const char* text = "hello";
         CHECK(branches(nullptr, WsOpcode::Text, reinterpret_cast<const u8*>(text), 5, client) ==
               (client ? WsFrameAction::Drop : WsFrameAction::ForwardTextPolicy0));
         const char* documents[] = {
             "{\"name\":\"ok\"}", "{\"name\":\"deny\"}", "{}", "{\"name\":false}", "broken"};
-        for (u32 i = 0; i < 5; ++i) {
-            const auto action = json(nullptr,
-                                     WsOpcode::Text,
-                                     reinterpret_cast<const u8*>(documents[i]),
-                                     static_cast<u32>(strlen(documents[i])),
-                                     client);
-            CHECK(action == (i == 0 || (i == 1 && !client) ? WsFrameAction::ForwardText
-                             : i == 1                      ? WsFrameAction::Drop
-                             : i == 2                      ? WsFrameAction::ClosePolicy1
-                             : i == 3                      ? WsFrameAction::ClosePolicy2
-                                                           : WsFrameAction::ClosePolicy0));
+        for (const auto i : ::safecpp::checked_index_range<5>::constant<5>()) {
+            const auto action =
+                json(nullptr,
+                     WsOpcode::Text,
+                     reinterpret_cast<const u8*>(documents[i.index()]),
+                     ::rut::test::checked_test_integer<unsigned>(strlen(documents[i.index()])),
+                     client);
+            CHECK(action == (i.to<unsigned>() == 0 || (i.to<unsigned>() == 1 && !client)
+                                 ? WsFrameAction::ForwardText
+                             : i.to<unsigned>() == 1 ? WsFrameAction::Drop
+                             : i.to<unsigned>() == 2 ? WsFrameAction::ClosePolicy1
+                             : i.to<unsigned>() == 3 ? WsFrameAction::ClosePolicy2
+                                                     : WsFrameAction::ClosePolicy0));
         }
         CHECK(close(nullptr, WsOpcode::Binary, nullptr, 0, client) ==
               (client ? WsFrameAction::ClosePolicy0 : WsFrameAction::Close));
         const char* values[] = {"false", "true", "null", "0", "{}", "[]"};
-        for (u32 i = 0; i < 6; ++i)
+        for (const auto i : ::safecpp::checked_index_range<6>::constant<6>())
             CHECK(optional(nullptr,
                            WsOpcode::Text,
-                           reinterpret_cast<const u8*>(values[i]),
-                           static_cast<u32>(strlen(values[i])),
-                           client) == (i == 0   ? WsFrameAction::ForwardTextPolicy0
-                                       : i == 1 ? WsFrameAction::ForwardTextPolicy1
-                                                : WsFrameAction::ForwardTextPolicy2));
+                           reinterpret_cast<const u8*>(values[i.index()]),
+                           ::rut::test::checked_test_integer<unsigned>(strlen(values[i.index()])),
+                           client) == (i.to<unsigned>() == 0 ? WsFrameAction::ForwardTextPolicy0
+                                       : i.to<unsigned>() == 1
+                                           ? WsFrameAction::ForwardTextPolicy1
+                                           : WsFrameAction::ForwardTextPolicy2));
     }
     REQUIRE_EQ(program.config.routes[2].ws_close_policy_count, 1u);
     CHECK_EQ(program.config.routes[2].ws_close_policies[0].code, 1000u);
@@ -7345,24 +7491,26 @@ route GET "/json" { return websocket(backend) { event in
     REQUIRE(json);
     const Str payloads[] = {{"\0\xff", 2}, {"\xff\0", 2}, {"", 0}, {"\0\xff\0", 3}};
     for (bool client : {true, false}) {
-        for (u32 i = 0; i < 4; ++i)
+        for (const auto i : ::safecpp::checked_index_range<4>::constant<4>())
             CHECK(binary(nullptr,
                          WsOpcode::Binary,
-                         reinterpret_cast<const u8*>(payloads[i].ptr),
-                         payloads[i].len.value(),
-                         client) ==
-                  (!client || i == 0 ? WsFrameAction::Forward : WsFrameAction::Drop));
+                         reinterpret_cast<const u8*>(payloads[i.index()].ptr),
+                         payloads[i.index()].len.value(),
+                         client) == (!client || i.to<unsigned>() == 0 ? WsFrameAction::Forward
+                                                                      : WsFrameAction::Drop));
         const char* documents[] = {
             "{\"name\":\"ok\"}", "{\"name\":\"no\"}", "{}", "{\"name\":1}", "broken"};
-        for (u32 i = 0; i < 5; ++i) {
-            const auto verdict = json(nullptr,
-                                      WsOpcode::Text,
-                                      reinterpret_cast<const u8*>(documents[i]),
-                                      static_cast<u32>(strlen(documents[i])),
-                                      client);
-            CHECK(verdict == (i == 4                            ? WsFrameAction::ClosePolicy0
-                              : (i == 0 || (i == 1 && !client)) ? WsFrameAction::ForwardText
-                                                                : WsFrameAction::Drop));
+        for (const auto i : ::safecpp::checked_index_range<5>::constant<5>()) {
+            const auto verdict =
+                json(nullptr,
+                     WsOpcode::Text,
+                     reinterpret_cast<const u8*>(documents[i.index()]),
+                     ::rut::test::checked_test_integer<unsigned>(strlen(documents[i.index()])),
+                     client);
+            CHECK(verdict == (i.to<unsigned>() == 4 ? WsFrameAction::ClosePolicy0
+                              : (i.to<unsigned>() == 0 || (i.to<unsigned>() == 1 && !client))
+                                  ? WsFrameAction::ForwardText
+                                  : WsFrameAction::Drop));
         }
     }
     CHECK_EQ(program.config.routes[0].needs_req_body, false);
@@ -7400,14 +7548,14 @@ route GET "/ws" { return websocket(backend) { message in
     REQUIRE(http);
     const char* requests[] = {"GET /yes HTTP/1.1\r\nHost: test\r\n\r\n",
                               "GET /no HTTP/1.1\r\nHost: test\r\n\r\n"};
-    for (u32 i = 0; i < 2; ++i) {
-        const auto result =
-            jit::HandlerResult::unpack(http(nullptr,
-                                            nullptr,
-                                            reinterpret_cast<const u8*>(requests[i]),
-                                            static_cast<u32>(strlen(requests[i])),
-                                            nullptr));
-        CHECK_EQ(result.status_code, i == 0 ? 200u : 403u);
+    for (const auto i : ::safecpp::checked_index_range<2>::constant<2>()) {
+        const auto result = jit::HandlerResult::unpack(
+            http(nullptr,
+                 nullptr,
+                 reinterpret_cast<const u8*>(requests[i.index()]),
+                 ::rut::test::checked_test_integer<unsigned>(strlen(requests[i.index()])),
+                 nullptr));
+        CHECK_EQ(result.status_code, i.to<unsigned>() == 0 ? 200u : 403u);
     }
     REQUIRE(program.config.routes[1].needs_req_body);
     const auto body = program.config.routes[1].fn;
@@ -7455,11 +7603,11 @@ TEST(serve_loader, websocket_payload_bytes_count_and_equality_cover_empty_and_la
     char large[16370];
     memset(large, 0xff, sizeof(large));
     const Str payloads[] = {{"", 0}, {"\0\xff", 2}, {large, sizeof(large)}};
-    for (u32 i = 0; i < 5; ++i) {
+    for (const auto i : ::safecpp::checked_index_range<5>::constant<5>()) {
         std::string source =
             "upstream backend at \"127.0.0.1:9999\"\nroute GET \"/ws\" { return websocket(backend) "
             "{ message in guard ";
-        source += conditions[i];
+        source += conditions[i.index()];
         source += " else { message.drop() }\nmessage.forward() } }\n";
         auto path = write_file("/tmp/rut_ws_payload_bytes_count", "app.rut", source.c_str());
         LoadedProgram program;
@@ -7467,9 +7615,11 @@ TEST(serve_loader, websocket_payload_bytes_count_and_equality_cover_empty_and_la
         REQUIRE(load_rut_program(path.c_str(), program, err));
         const auto handler = program.config.routes[0].ws_frame_handler;
         REQUIRE(handler);
-        for (u32 j = 0; j < 3; ++j) {
-            const bool pass = i < 2 ? j == 0 : i < 4 ? j == 2 : j != 1;
-            const auto payload = payloads[j];
+        for (const auto j : ::safecpp::checked_index_range<3>::constant<3>()) {
+            const bool pass = i.to<unsigned>() < 2   ? j.to<unsigned>() == 0
+                              : i.to<unsigned>() < 4 ? j.to<unsigned>() == 2
+                                                     : j.to<unsigned>() != 1;
+            const auto payload = payloads[j.index()];
             CHECK(handler(nullptr,
                           WsOpcode::Binary,
                           reinterpret_cast<const u8*>(payload.ptr),
@@ -7522,11 +7672,11 @@ TEST(serve_loader, websocket_json_validation_uses_complete_payloads) {
                                 "json.parse(message.text) == nil"};
     const char* payloads[] = {
         "{}", "null", "[1,true,\"x\"]", "{\"name\":", "{} trailing", "", "{\"x\":1,\"x\":2}"};
-    for (u32 c = 0; c < 4; ++c) {
+    for (const auto c : ::safecpp::checked_index_range<4>::constant<4>()) {
         std::string source =
             "upstream backend at \"127.0.0.1:9999\"\nroute GET \"/ws\" { return websocket(backend) "
             "{ message in\nguard ";
-        source += conditions[c];
+        source += conditions[c.index()];
         source += " else { message.drop() }\nmessage.forward() } }\n";
         auto path = write_file("/tmp/rut_ws_json", "app.rut", source.c_str());
         LoadedProgram program;
@@ -7534,21 +7684,21 @@ TEST(serve_loader, websocket_json_validation_uses_complete_payloads) {
         REQUIRE(load_rut_program(path.c_str(), program, err));
         const auto handler = program.config.routes[0].ws_frame_handler;
         REQUIRE(handler);
-        for (u32 i = 0; i < 7; ++i) {
-            const bool valid = i < 3;
+        for (const auto i : ::safecpp::checked_index_range<7>::constant<7>()) {
+            const bool valid = i.to<unsigned>() < 3;
             for (WsOpcode opcode : {WsOpcode::Text, WsOpcode::Binary}) {
                 const auto result = handler(nullptr,
                                             opcode,
-                                            reinterpret_cast<const u8*>(payloads[i]),
-                                            strlen(payloads[i]),
+                                            reinterpret_cast<const u8*>(payloads[i.index()]),
+                                            strlen(payloads[i.index()]),
                                             true);
-                CHECK(result ==
-                      ((valid != (c == 3)) ? WsFrameAction::Forward : WsFrameAction::Drop));
+                CHECK(result == ((valid != (c.to<unsigned>() == 3)) ? WsFrameAction::Forward
+                                                                    : WsFrameAction::Drop));
             }
         }
         CHECK(handler(nullptr, WsOpcode::Text, nullptr, 0x100000002ULL, true) ==
-              (c == 3 ? WsFrameAction::Forward : WsFrameAction::Drop));
-        if (c == 0) {
+              (c.to<unsigned>() == 3 ? WsFrameAction::Forward : WsFrameAction::Drop));
+        if (c.to<unsigned>() == 0) {
             WsInspector st;
             u8 out[64], message[64];
             const u8 frames[] = {0x01, 1, '{', 0x89, 1, 'p', 0x80, 1, '}'};
@@ -7584,11 +7734,11 @@ TEST(serve_loader, websocket_message_type_comparisons_execute_for_both_direction
                                 "!message.isText",
                                 "message.isBinary",
                                 "!message.isText"};
-    for (u32 i = 0; i < 10; i++) {
+    for (const auto i : ::safecpp::checked_index_range<10>::constant<10>()) {
         std::string source =
             "upstream backend at \"127.0.0.1:9999\"\n"
             "route GET \"/ws\" { return websocket(backend) { message in\n guard ";
-        source += conditions[i];
+        source += conditions[i.index()];
         source += " else { message.drop() }\n message.forward() } }\n";
         const auto path = write_file("/tmp/rut_ws_opcode_guards", "app.rut", source.c_str());
         LoadedProgram program;
@@ -7598,7 +7748,7 @@ TEST(serve_loader, websocket_message_type_comparisons_execute_for_both_direction
         REQUIRE(handler != nullptr);
         for (bool client : {false, true}) {
             for (WsOpcode op : {WsOpcode::Text, WsOpcode::Binary}) {
-                const bool pass = (op == WsOpcode::Text) == (i < 6);
+                const bool pass = (op == WsOpcode::Text) == (i.to<unsigned>() < 6);
                 CHECK(handler(nullptr, op, nullptr, 0, client) ==
                       (pass ? WsFrameAction::Forward : WsFrameAction::Drop));
             }
@@ -7694,11 +7844,11 @@ TEST(serve_loader, websocket_terminate_text_literal_conditions) {
                             other,
                             unicode};
     const u64 lengths[] = {0, 4, 5, 4, 4, 3};
-    for (u32 c = 0; c < 8; c++) {
+    for (const auto c : ::safecpp::checked_index_range<8>::constant<8>()) {
         std::string source =
             "upstream backend at \"127.0.0.1:9999\"\n"
             "route GET \"/ws\" { return websocket(backend) { message in\n guard ";
-        source += conditions[c];
+        source += conditions[c.index()];
         source += " else { message.drop() }\n message.forward()\n} }\n";
         const auto path = write_file("/tmp/rut_serve_loader_ws_literal", "app.rut", source.c_str());
         LoadedProgram program;
@@ -7706,22 +7856,23 @@ TEST(serve_loader, websocket_terminate_text_literal_conditions) {
         REQUIRE(load_rut_program(path.c_str(), program, err));
         const auto handler = program.config.routes[0].ws_frame_handler;
         REQUIRE(handler != nullptr);
-        for (u32 p = 0; p < 6; p++) {
-            const bool pass = c == 0 || c == 6 ? p == 1
-                              : c == 1         ? p != 1
-                              : c == 2         ? p == 3
-                              : c == 5         ? p != 0
-                              : c == 7         ? p == 5
-                                               : p == 0;
+        for (const auto p : ::safecpp::checked_index_range<6>::constant<6>()) {
+            const bool pass = c.to<unsigned>() == 0 || c.to<unsigned>() == 6 ? p.to<unsigned>() == 1
+                              : c.to<unsigned>() == 1                        ? p.to<unsigned>() != 1
+                              : c.to<unsigned>() == 2                        ? p.to<unsigned>() == 3
+                              : c.to<unsigned>() == 5                        ? p.to<unsigned>() != 0
+                              : c.to<unsigned>() == 7 ? p.to<unsigned>() == 5
+                                                      : p.to<unsigned>() == 0;
             // Like text.matches(), raw payload predicates do not imply opcode gating.
             for (WsOpcode op : {WsOpcode::Text, WsOpcode::Binary}) {
-                CHECK(handler(nullptr, op, payloads[p], lengths[p], true) ==
+                CHECK(handler(nullptr, op, payloads[p.index()], lengths[p.index()], true) ==
                       (pass ? WsFrameAction::Forward : WsFrameAction::Drop));
             }
         }
         // No u64 -> u32 truncation may turn a huge length into a matching literal.
         CHECK(handler(nullptr, WsOpcode::Text, nullptr, 0x100000004ULL, false) ==
-              ((c == 1 || c == 5) ? WsFrameAction::Forward : WsFrameAction::Drop));
+              ((c.to<unsigned>() == 1 || c.to<unsigned>() == 5) ? WsFrameAction::Forward
+                                                                : WsFrameAction::Drop));
         program.destroy();
     }
 }
@@ -7750,13 +7901,19 @@ TEST(serve_loader, websocket_terminate_text_prefix_suffix) {
                 REQUIRE(load_rut_program(path.c_str(), program, err));
                 const auto handler = program.config.routes[0].ws_frame_handler;
                 REQUIRE(handler);
-                for (u32 i = 0; i < 6; i++) {
-                    const bool matches = empty || i == 1 || (method[3] == 'P' ? i == 3 : i == 4);
+                for (const auto i : ::safecpp::checked_index_range<6>::constant<6>()) {
+                    const bool matches =
+                        empty || i.to<unsigned>() == 1 ||
+                        (method[3] == 'P' ? i.to<unsigned>() == 3 : i.to<unsigned>() == 4);
                     for (WsOpcode op : {WsOpcode::Text, WsOpcode::Binary}) {
                         for (bool from_client : {false, true}) {
-                            CHECK(handler(nullptr, op, payloads[i], lengths[i], from_client) ==
-                                  ((matches != negate) ? WsFrameAction::Forward
-                                                       : WsFrameAction::Drop));
+                            CHECK(handler(nullptr,
+                                          op,
+                                          payloads[i.index()],
+                                          lengths[i.index()],
+                                          from_client) == ((matches != negate)
+                                                               ? WsFrameAction::Forward
+                                                               : WsFrameAction::Drop));
                         }
                     }
                 }
@@ -7791,11 +7948,15 @@ TEST(serve_loader, websocket_terminate_text_contains) {
             REQUIRE(load_rut_program(path.c_str(), program, err));
             const auto handler = program.config.routes[0].ws_frame_handler;
             REQUIRE(handler);
-            for (u32 i = 0; i < 6; i++) {
-                const bool matches = empty || (i >= 1 && i <= 3);
+            for (const auto i : ::safecpp::checked_index_range<6>::constant<6>()) {
+                const bool matches = empty || (i.to<unsigned>() >= 1 && i.to<unsigned>() <= 3);
                 for (WsOpcode op : {WsOpcode::Text, WsOpcode::Binary}) {
                     for (bool from_client : {false, true}) {
-                        CHECK(handler(nullptr, op, payloads[i], lengths[i], from_client) ==
+                        CHECK(handler(nullptr,
+                                      op,
+                                      payloads[i.index()],
+                                      lengths[i.index()],
+                                      from_client) ==
                               ((matches != negate) ? WsFrameAction::Forward : WsFrameAction::Drop));
                     }
                 }
@@ -7858,8 +8019,8 @@ TEST(serve_loader, websocket_terminate_close_code_reaches_route) {
     REQUIRE(load_rut_program(path.c_str(), program, err));
 
     bool found = false;
-    for (u32 i = 0; i < program.config.route_count; i++) {
-        const auto& r = program.config.routes[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < program.config.route_count; ++i) {
+        const auto& r = program.config.routes[i.index()];
         if (!r.ws_terminate) continue;
         found = true;
         CHECK_EQ(r.ws_close_code, 1008u);
@@ -7941,12 +8102,12 @@ TEST(serve_loader, websocket_guard_close_policies_reach_wire) {
     const Str reasons[] = {
         {"one\0\xe2\x82\xac", 7}, {}, {"third", 5}, {"fourth", 6}, {"default", 7}};
     for (bool from_client : {false, true}) {
-        for (u32 i = 0; i < 5; i++) {
+        for (const auto i : ::safecpp::checked_index_range<5>::constant<5>()) {
             WsInspector st;
             st.from_client = from_client;
             st.close_code = route.ws_close_code;
             st.close_reason = route.ws_close_reason;
-            const u8 input[] = {0x81, 1, test::checked_test_sum<u8>('a', i)};
+            const u8 input[] = {0x81, 1, test::checked_test_sum<u8>('a', i.to<unsigned>())};
             u8 out[128], msg[32];
             i64 used = 0, produced = 0;
             REQUIRE(ws_inspect(st,
@@ -7964,7 +8125,7 @@ TEST(serve_loader, websocket_guard_close_policies_reach_wire) {
                                0,
                                route.ws_close_policies,
                                route.ws_close_policy_count) == WsInspectStatus::Close);
-            const u32 policy = from_client ? i : 4;
+            const unsigned policy = from_client ? i.to<unsigned>() : 4;
             CHECK_EQ(st.echo_close_code, codes[policy]);
             CHECK(st.echo_close_reason().eq(reasons[policy]));
             CHECK_EQ(produced, test::checked_test_sum<i64>(4u, reasons[policy].len.value()));
@@ -8082,10 +8243,10 @@ TEST(serve_loader, websocket_terminate_default_close_code_is_1000) {
     REQUIRE(load_rut_program(path.c_str(), program, err));
 
     bool found = false;
-    for (u32 i = 0; i < program.config.route_count; i++) {
-        if (!program.config.routes[i].ws_terminate) continue;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < program.config.route_count; ++i) {
+        if (!program.config.routes[i.index()].ws_terminate) continue;
         found = true;
-        CHECK_EQ(program.config.routes[i].ws_close_code, 1000u);
+        CHECK_EQ(program.config.routes[i.index()].ws_close_code, 1000u);
     }
     CHECK(found);
     program.destroy();
@@ -8107,10 +8268,10 @@ TEST(serve_loader, websocket_terminate_max_message_size_kwarg_reaches_route) {
     LoadError err;
     REQUIRE(load_rut_program(path.c_str(), program, err));
     bool found = false;
-    for (u32 i = 0; i < program.config.route_count; i++) {
-        if (!program.config.routes[i].ws_terminate) continue;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < program.config.route_count; ++i) {
+        if (!program.config.routes[i.index()].ws_terminate) continue;
         found = true;
-        CHECK_EQ(program.config.routes[i].ws_max_message_size, 4096u);
+        CHECK_EQ(program.config.routes[i.index()].ws_max_message_size, 4096u);
     }
     CHECK(found);
     program.destroy();
@@ -8130,10 +8291,10 @@ TEST(serve_loader, websocket_terminate_default_max_message_size) {
     LoadError err;
     REQUIRE(load_rut_program(path.c_str(), program, err));
     bool found = false;
-    for (u32 i = 0; i < program.config.route_count; i++) {
-        if (!program.config.routes[i].ws_terminate) continue;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < program.config.route_count; ++i) {
+        if (!program.config.routes[i.index()].ws_terminate) continue;
         found = true;
-        CHECK_EQ(program.config.routes[i].ws_max_message_size, kWsTerminateMessageCapacity);
+        CHECK_EQ(program.config.routes[i.index()].ws_max_message_size, kWsTerminateMessageCapacity);
     }
     CHECK(found);
     program.destroy();
@@ -8144,24 +8305,25 @@ TEST(serve_loader, websocket_terminate_max_message_size_capacity_boundaries_load
     const char* dirs[] = {"/tmp/rut_serve_loader_ws_maxmsg_boundary_one",
                           "/tmp/rut_serve_loader_ws_maxmsg_boundary_max"};
     const u32 expected[] = {1, kWsTerminateMessageCapacity};
-    for (u32 i = 0; i < 2; i++) {
+    for (const auto i : ::safecpp::checked_index_range<2>::constant<2>()) {
         char contents[256];
         const int length = snprintf(contents,
                                     sizeof(contents),
                                     "upstream backend at \"127.0.0.1:9999\"\n"
                                     "route GET \"/ws\" { return websocket(backend, "
                                     "maxMessageSize: %s) { message in message.forward() } }\n",
-                                    values[i]);
+                                    values[i.index()]);
         REQUIRE(length > 0 && static_cast<u32>(length) < sizeof(contents));
-        const std::string path = write_file(dirs[i], "app.rut", contents);
+        const std::string path = write_file(dirs[i.index()], "app.rut", contents);
         LoadedProgram program;
         LoadError err;
         REQUIRE(load_rut_program(path.c_str(), program, err));
         bool found = false;
-        for (u32 route = 0; route < program.config.route_count; route++) {
-            if (!program.config.routes[route].ws_terminate) continue;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> route; route < program.config.route_count;
+             ++route) {
+            if (!program.config.routes[route.index()].ws_terminate) continue;
             found = true;
-            CHECK_EQ(program.config.routes[route].ws_max_message_size, expected[i]);
+            CHECK_EQ(program.config.routes[route.index()].ws_max_message_size, expected[i.index()]);
         }
         CHECK(found);
         program.destroy();
@@ -8236,9 +8398,9 @@ TEST(serve_loader, websocket_terminate_text_match_guard_filters_content) {
     REQUIRE(load_rut_program(path.c_str(), program, err));
 
     WsMessageHandlerFn h = nullptr;
-    for (u32 i = 0; i < program.config.route_count; i++) {
-        if (program.config.routes[i].ws_terminate) {
-            h = program.config.routes[i].ws_frame_handler;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < program.config.route_count; ++i) {
+        if (program.config.routes[i.index()].ws_terminate) {
+            h = program.config.routes[i.index()].ws_frame_handler;
             break;
         }
     }
@@ -8893,9 +9055,11 @@ TEST(serve_loader, no_pre_route_source_keeps_pre_route_table_neutral) {
     LoadedProgram program;
     LoadError err;
     REQUIRE(load_rut_program(path.c_str(), program, err));
-    for (u32 slot = 0; slot < kStrictLocalResponseMethodSlots; slot++) {
-        CHECK_EQ(program.rir.module.pre_route_policy_ids[slot], 0u);
-        CHECK_EQ(program.config.pre_route_policy_ids[slot], 0u);
+    for (::safecpp::range_int<0, __int128_t{kStrictLocalResponseMethodSlots} + 1> slot;
+         slot < kStrictLocalResponseMethodSlots;
+         ++slot) {
+        CHECK_EQ(program.rir.module.pre_route_policy_ids[slot.index()], 0u);
+        CHECK_EQ(program.config.pre_route_policy_ids[slot.index()], 0u);
     }
     CHECK_FALSE(program.config.has_pre_route_metadata());
     REQUIRE(program.config.strict_local_response_table_is_valid());
@@ -9413,12 +9577,17 @@ TEST(serve_loader, public_fixed_upload_head_jit_reaches_normal_dispatch) {
 
         i32 request_policy = -1;
         const auto& function = program.rir.module.functions[0];
-        for (u32 block = 0; block < function.block_count; block++) {
-            for (u32 i = 0; i < function.blocks[block].inst_count; i++) {
-                const auto& inst = function.blocks[block].insts[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> block; block < function.block_count;
+             ++block) {
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i;
+                 i < function.blocks[block.index()].inst_count;
+                 ++i) {
+                const auto& inst = function.blocks[block.index()].insts[i.index()];
                 if (inst.op != rir::Opcode::RetForwardBundle || inst.operand_count < 2) continue;
-                for (u32 j = 0; j < function.blocks[block].inst_count; j++) {
-                    const auto& candidate = function.blocks[block].insts[j];
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> j;
+                     j < function.blocks[block.index()].inst_count;
+                     ++j) {
+                    const auto& candidate = function.blocks[block.index()].insts[j.index()];
                     if (candidate.op == rir::Opcode::ConstI32 &&
                         candidate.result == inst.operand(1))
                         request_policy = candidate.imm.i32_val;
@@ -9606,11 +9775,11 @@ TEST(serve_loader, websocket_guard_text_policies_reach_wire) {
 
     REQUIRE_EQ(route.ws_forward_text_count, 4u);
     const Str texts[] = {{"one\0\xe2\x82\xac", 7}, {}, {"third", 5}, {"fourth", 6}, {"default", 7}};
-    for (u32 i = 0; i < 5; i++) {
+    for (const auto i : ::safecpp::checked_index_range<5>::constant<5>()) {
         WsInspector st;
         st.forward_text = route.ws_forward_text;
         st.max_message_size = route.ws_max_message_size;
-        const u8 input[] = {0x82, 1, test::checked_test_sum<u8>('a', i)};
+        const u8 input[] = {0x82, 1, test::checked_test_sum<u8>('a', i.to<unsigned>())};
         u8 out[128], msg[32];
         i64 used = 0, produced = 0;
         REQUIRE(ws_inspect(st,
@@ -9627,9 +9796,10 @@ TEST(serve_loader, websocket_guard_text_policies_reach_wire) {
                            route.ws_forward_texts,
                            route.ws_forward_text_count) == WsInspectStatus::Ok);
         CHECK_EQ(used, sizeof(input));
-        REQUIRE_EQ(produced, test::checked_test_sum<i64>(2u, texts[i].len.value()));
+        REQUIRE_EQ(produced, test::checked_test_sum<i64>(2u, texts[i.index()].len.value()));
         CHECK_EQ(out[0], 0x81u);
-        if (texts[i].len.value()) CHECK(memcmp(out + 2, texts[i].ptr, texts[i].len.value()) == 0);
+        if (texts[i.index()].len.value())
+            CHECK(memcmp(out + 2, texts[i.index()].ptr, texts[i.index()].len.value()) == 0);
     }
 
     RouteConfig cfg;
@@ -9771,8 +9941,8 @@ TEST(serve_loader, websocket_general_expressions_share_http_helpers_and_own_code
 TEST(serve_loader, websocket_general_branches_grow_ir_maps_without_route_slots) {
     std::string source = "upstream backend at \"127.0.0.1:9999\"\nroute GET \"/ws\" { ";
     source += "return websocket(backend) { msg in guard msg.len + 0 == 1 && (";
-    for (u32 i = 0; i < 40; ++i) {
-        if (i != 0) source += " || ";
+    for (const auto i : ::safecpp::checked_index_range<40>::constant<40>()) {
+        if (i.to<unsigned>() != 0) source += " || ";
         source += "msg.fromClient";
     }
     source += ") else { msg.drop() } msg.forward() } }";

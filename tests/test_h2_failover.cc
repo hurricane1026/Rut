@@ -12,6 +12,7 @@
 #include "rut/runtime/route_table.h"
 #include "rut/runtime/upstream_concurrency.h"
 #include "rut/runtime/upstream_pool.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 #include "test_helpers.h"
 #include <atomic>
@@ -34,11 +35,12 @@ struct RetryRig {
         if (!conn) return false;
         auto& cfg = *owner.config;
         if (!cfg.add_upstream("api", 0x7f000001, 9000)) return false;
-        for (u32 i = 1; i < count; ++i)
+        for (::safecpp::range_int<1, UINT32_MAX + 1LL> i; i < count; ++i)
             if (!cfg.add_upstream_backend(
-                    0, 0x7f000001, rut::test::checked_test_sum<rut::u16>(9000, i)))
+                    0, 0x7f000001, rut::test::checked_test_sum<rut::u16>(9000, i.to<unsigned>())))
                 return false;
-        for (u32 i = 0; i < count; ++i) *backend_health(0, i) = {};
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i)
+            *backend_health(0, i.to<unsigned>()) = {};
         active = PinnedConfigSlot::borrowed(&cfg);
         loop.config_ptr = &active;
         h2.init();
@@ -79,7 +81,8 @@ struct RetryRig {
             (void)detach_upstream_close(&loop, *conn);
             loop.unbind_h2(*conn);
         }
-        for (u32 i = 0; i < 4; ++i) *backend_health(0, i) = {};
+        for (const auto i : ::safecpp::checked_index_range<4>::constant<4>())
+            *backend_health(0, i.to<unsigned>()) = {};
     }
 };
 }  // namespace
@@ -123,7 +126,8 @@ TEST(h2_failover, distinct_targets_and_three_attempt_limit) {
     CHECK_EQ(rig.h2.async_stream, 0u);
     CHECK_FALSE(rig.conn->epoch_held);
     CHECK_GT(rig.conn->send_buf.len(), 0u);
-    for (u32 i = 0; i < 4; ++i) CHECK_EQ(rig.owner.config->backend_selection[0].active[0][i], 0u);
+    for (const auto i : ::safecpp::checked_index_range<4>::constant<4>())
+        CHECK_EQ(rig.owner.config->backend_selection[0].active[0][i.index()], 0u);
 }
 
 TEST(h2_failover, configured_budget_releases_each_backend) {
@@ -132,21 +136,22 @@ TEST(h2_failover, configured_budget_releases_each_backend) {
         RetryRig rig;
         REQUIRE(rig.init(4));
         rig.owner.config->upstreams[0].connect_attempts = static_cast<u8>(budget);
-        for (u32 attempt = 0; attempt < budget; ++attempt) rig.fail();
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> attempt; attempt < budget; ++attempt)
+            rig.fail();
         CHECK_EQ(rig.loop.backend.count_ops(MockOp::Connect),
                  rut::test::checked_test_difference(budget, 1));
         CHECK_EQ(rig.conn->upstream_fd, -1);
         CHECK_EQ(rig.h2.async_stream, 0u);
         CHECK_FALSE(rig.conn->epoch_held);
-        for (u32 i = 0; i < 4; ++i)
-            CHECK_EQ(rig.owner.config->backend_selection[0].active[0][i], 0u);
+        for (const auto i : ::safecpp::checked_index_range<4>::constant<4>())
+            CHECK_EQ(rig.owner.config->backend_selection[0].active[0][i.index()], 0u);
     }
 }
 
 TEST(h2_failover, exhausted_or_disabled_targets_do_not_reconnect) {
-    for (u32 count = 1; count <= 2; ++count) {
+    for (::safecpp::range_int<1, 4> count; count <= 2; ++count) {
         RetryRig rig;
-        REQUIRE(rig.init(count));
+        REQUIRE(rig.init(count.to<unsigned>()));
         if (count == 2) rig.owner.config->upstreams[0].weights[1] = 0;
         rig.fail();
         CHECK_EQ(rig.loop.backend.count_ops(MockOp::Connect), 0u);
@@ -156,10 +161,10 @@ TEST(h2_failover, exhausted_or_disabled_targets_do_not_reconnect) {
 }
 
 TEST(h2_failover, rejects_retired_config_cancel_local_error_and_started_request) {
-    for (u32 scenario = 0; scenario < 7; ++scenario) {
+    for (const auto scenario : ::safecpp::checked_index_range<7>::constant<7>()) {
         RetryRig rig;
         REQUIRE(rig.init());
-        switch (scenario) {
+        switch (scenario.to<unsigned>()) {
             case 0:
                 rig.active = PinnedConfigSlot::borrowed(nullptr);
                 break;
@@ -178,8 +183,8 @@ TEST(h2_failover, rejects_retired_config_cancel_local_error_and_started_request)
             default:
                 break;
         }
-        rig.fail(scenario == 5 ? -ECANCELED : -ECONNREFUSED,
-                 scenario == 6 ? kLocalSubmitFailureAux : 0);
+        rig.fail(scenario.to<unsigned>() == 5 ? -ECANCELED : -ECONNREFUSED,
+                 scenario.to<unsigned>() == 6 ? kLocalSubmitFailureAux : 0);
         CHECK_EQ(rig.loop.backend.count_ops(MockOp::Connect), 0u);
         CHECK_EQ(rig.conn->upstream_fd, -1);
     }

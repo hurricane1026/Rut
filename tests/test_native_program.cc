@@ -46,6 +46,7 @@
 #include "rut/runtime/mapped_array.h"
 #include "rut/runtime/password_gateway.h"
 #include "rut/runtime/slice_pool.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 #include <filesystem>
 #include <string>
@@ -82,9 +83,11 @@ TEST(native_program, helper_resolver_rejects_unlisted_symbols) {
     const auto* symbols = native_helper_symbols(count);
     REQUIRE(symbols);
     REQUIRE(count > 0);
-    for (u32 i = 0; i < count; ++i) {
-        const Str name{symbols[i].name, static_cast<u32>(strlen(symbols[i].name))};
-        CHECK(find_native_helper(name) == symbols[i].address);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i) {
+        const Str name{
+            symbols[i.index()].name,
+            ::rut::test::checked_test_integer<unsigned>(strlen(symbols[i.index()].name))};
+        CHECK(find_native_helper(name) == symbols[i.index()].address);
     }
     CHECK(find_native_helper(lit_str("malloc")) == nullptr);
     CHECK(find_native_helper(lit_str("rut_helper_hash_extra")) == nullptr);
@@ -189,20 +192,21 @@ TEST(native_program, mtls_pin_and_request_property_execute_after_source_removal)
     const bool had_values[] = {
         getenv(names[0]) != nullptr, getenv(names[1]) != nullptr, getenv(names[2]) != nullptr};
     std::string old_values[3];
-    for (u32 i = 0; i < 3; ++i) {
-        if (had_values[i]) old_values[i] = getenv(names[i]);
-        REQUIRE_EQ(setenv(names[i], values[i], 1), 0);
+    for (const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
+        if (had_values[i.index()]) old_values[i.index()] = getenv(names[i.index()]);
+        REQUIRE_EQ(setenv(names[i.index()], values[i.index()], 1), 0);
     }
     struct RestoreEnv {
         const char** names;
         const bool* had_values;
         const std::string* old_values;
         ~RestoreEnv() {
-            for (u32 i = 0; i < 3; ++i) {
-                if (had_values[i])
-                    (void)setenv(names[i], old_values[i].c_str(), 1);
-                else
-                    (void)unsetenv(names[i]);
+            for (const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
+                if (had_values[i.index()]) [[maybe_unused]]
+                    const auto ignored_result =
+                        setenv(names[i.index()], old_values[i.index()].c_str(), 1);
+                else [[maybe_unused]]
+                    const auto ignored_result = unsetenv(names[i.index()]);
             }
         }
     } restore{names, had_values, old_values};
@@ -260,21 +264,23 @@ TEST(native_program, mtls_pin_and_request_property_execute_after_source_removal)
     memset(conn.tls_client_cert_sha256, 'a', sizeof(conn.tls_client_cert_sha256));
     const char* paths[] = {"/private", "/wrong-pin", "/bad-config"};
     const u16 statuses[] = {200, 403, 503};
-    for (u32 i = 0; i < 3; ++i) {
-        REQUIRE(config.routes[i].fn != nullptr);
+    for (const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
+        REQUIRE(config.routes[i.index()].fn != nullptr);
         char request[128];
-        const int request_len = snprintf(
-            request, sizeof(request), "GET %s HTTP/1.1\r\nHost: localhost\r\n\r\n", paths[i]);
+        const int request_len = snprintf(request,
+                                         sizeof(request),
+                                         "GET %s HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                                         paths[i.index()]);
         REQUIRE_GT(request_len, 0);
         jit::HandlerCtx ctx{};
-        const auto result =
-            jit::HandlerResult::unpack(config.routes[i].fn(&conn,
-                                                           &ctx,
-                                                           reinterpret_cast<const u8*>(request),
-                                                           static_cast<u32>(request_len),
-                                                           nullptr));
-        CHECK_EQ(result.status_code, statuses[i]);
-        if (i == 0) {
+        const auto result = jit::HandlerResult::unpack(
+            config.routes[i.index()].fn(&conn,
+                                        &ctx,
+                                        reinterpret_cast<const u8*>(request),
+                                        ::rut::test::checked_test_integer<unsigned>(request_len),
+                                        nullptr));
+        CHECK_EQ(result.status_code, statuses[i.index()]);
+        if (i.to<unsigned>() == 0) {
             CHECK(conn.jit_response_body_valid);
             CHECK(conn.jit_response_body.eq(lit_str("test-client")));
         }
@@ -461,7 +467,8 @@ TEST(native_program, code_and_views_survive_compiler_exit_and_source_removal) {
     REQUIRE_EQ(count, 1u);
     // The request helper obtains captures from HandlerCtx rather than reparsing the route.
     jit::HandlerCtx ctx{};
-    for (u32 i = 0; i < count; i++) ctx.route_params[i] = params[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i)
+        ctx.route_params[i.index()] = params[i.index()];
     ctx.route_param_count = count;
     const char* req = "GET /users/42 HTTP/1.1\r\nHost: test\r\n\r\n";
     auto result = jit::HandlerResult::unpack(
@@ -851,7 +858,8 @@ TEST(native_program, large_body_file_is_owned_by_server) {
     REQUIRE(source.append("route GET \"/large\" { return response(200, body: \""));
     char chunk[4096];
     memset(chunk, 'x', sizeof(chunk));
-    for (u32 i = 0; i < 256; i++) REQUIRE(source.append(chunk, sizeof(chunk)));
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<256>::constant<256>())
+        REQUIRE(source.append(chunk, sizeof(chunk)));
     REQUIRE(source.append("\") }\n"));
     Program owner;
     REQUIRE(owner.p);
@@ -1488,12 +1496,13 @@ route GET "/ws" { return websocket(backend) { message in
                                       WsFrameAction::ClosePolicy2,
                                       WsFrameAction::ClosePolicy1,
                                       WsFrameAction::ClosePolicy0};
-    for (u32 i = 0; i < sizeof(payloads) / sizeof(payloads[0]); ++i) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < sizeof(payloads) / sizeof(payloads[0]);
+         ++i) {
         CHECK(handler(nullptr,
                       WsOpcode::Text,
-                      reinterpret_cast<const u8*>(payloads[i]),
-                      strlen(payloads[i]),
-                      true) == expected[i]);
+                      reinterpret_cast<const u8*>(payloads[i.index()]),
+                      strlen(payloads[i.index()]),
+                      true) == expected[i.index()]);
     }
     REQUIRE_EQ(owner.p->config.routes[0].ws_close_policy_count, 3u);
 }
@@ -1524,12 +1533,13 @@ route GET "/ws" { return websocket(backend) { message in
                                       WsFrameAction::Drop,
                                       WsFrameAction::ClosePolicy2,
                                       WsFrameAction::ClosePolicy2};
-    for (u32 i = 0; i < sizeof(payloads) / sizeof(payloads[0]); ++i) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < sizeof(payloads) / sizeof(payloads[0]);
+         ++i) {
         CHECK(handler(nullptr,
                       WsOpcode::Text,
-                      reinterpret_cast<const u8*>(payloads[i]),
-                      strlen(payloads[i]),
-                      i % 2 == 0) == expected[i]);
+                      reinterpret_cast<const u8*>(payloads[i.index()]),
+                      strlen(payloads[i.index()]),
+                      i.to<unsigned>() % 2 == 0) == expected[i.index()]);
     }
     REQUIRE_EQ(owner.p->config.routes[0].ws_close_policy_count, 3u);
 }
@@ -1670,11 +1680,11 @@ route GET "/ws" { return websocket(backend) { message in
     const auto& route = owner.p->config.routes[0];
     REQUIRE_EQ(route.ws_forward_text_count, 3u);
     const Str expected[] = {{"\0\xff", 2}, {"text", 4}, {"c", 1}, {}, {"\x80\0end", 5}};
-    for (u32 i = 0; i < 5; ++i) {
+    for (const auto i : ::safecpp::checked_index_range<5>::constant<5>()) {
         WsInspector st;
         st.forward_text = route.ws_forward_text;
         st.max_message_size = route.ws_max_message_size;
-        const u8 input[] = {0x82, 1, test::checked_test_sum<u8>('a', i)};
+        const u8 input[] = {0x82, 1, test::checked_test_sum<u8>('a', i.to<unsigned>())};
         u8 out[32], msg[32];
         i64 used = 0, produced = 0;
         REQUIRE(ws_inspect(st,
@@ -1691,10 +1701,10 @@ route GET "/ws" { return websocket(backend) { message in
                            route.ws_forward_texts,
                            route.ws_forward_text_count) == WsInspectStatus::Ok);
         CHECK_EQ(used, sizeof(input));
-        REQUIRE_EQ(produced, test::checked_test_sum<i64>(2u, expected[i].len.value()));
-        CHECK_EQ(out[0], i == 1 ? 0x81u : 0x82u);
-        if (expected[i].len.value())
-            CHECK(memcmp(out + 2, expected[i].ptr, expected[i].len.value()) == 0);
+        REQUIRE_EQ(produced, test::checked_test_sum<i64>(2u, expected[i.index()].len.value()));
+        CHECK_EQ(out[0], i.to<unsigned>() == 1 ? 0x81u : 0x82u);
+        if (expected[i.index()].len.value())
+            CHECK(memcmp(out + 2, expected[i.index()].ptr, expected[i.index()].len.value()) == 0);
     }
 }
 
@@ -1720,11 +1730,11 @@ TEST(native_program, websocket_affix_rewrites_survive_source_removal) {
     REQUIRE_EQ(route.ws_forward_text_count, 4u);
     const Str expected[] = {
         {"one\0a\xe2\x82\xac", 8}, {"bend", 4}, {"prec", 4}, {"fixed", 5}, {"[e]", 3}};
-    for (u32 i = 0; i < 5; i++) {
+    for (const auto i : ::safecpp::checked_index_range<5>::constant<5>()) {
         WsInspector st;
         st.forward_text = route.ws_forward_text;
         st.max_message_size = route.ws_max_message_size;
-        const u8 input[] = {0x81, 1, test::checked_test_sum<u8>('a', i)};
+        const u8 input[] = {0x81, 1, test::checked_test_sum<u8>('a', i.to<unsigned>())};
         u8 out[128], msg[32];
         i64 used = 0, produced = 0;
         REQUIRE(ws_inspect(st,
@@ -1740,9 +1750,9 @@ TEST(native_program, websocket_affix_rewrites_survive_source_removal) {
                            &produced,
                            route.ws_forward_texts,
                            route.ws_forward_text_count) == WsInspectStatus::Ok);
-        REQUIRE_EQ(produced, test::checked_test_sum<i64>(2u, expected[i].len.value()));
+        REQUIRE_EQ(produced, test::checked_test_sum<i64>(2u, expected[i.index()].len.value()));
         CHECK_EQ(out[0], 0x81u);
-        CHECK(memcmp(out + 2, expected[i].ptr, expected[i].len.value()) == 0);
+        CHECK(memcmp(out + 2, expected[i.index()].ptr, expected[i.index()].len.value()) == 0);
     }
 }
 
@@ -1848,11 +1858,11 @@ TEST(native_program, websocket_guard_close_policies_survive_source_removal) {
     REQUIRE_EQ(route.ws_close_policy_count, 4u);
     const u16 codes[] = {1008, 1009, 1011, 4001, 1000};
     const Str reasons[] = {{"a\0\xe2\x82\xac", 5}, {}, {"third", 5}, {"fourth", 6}, {"default", 7}};
-    for (u32 i = 0; i < 5; i++) {
+    for (const auto i : ::safecpp::checked_index_range<5>::constant<5>()) {
         WsInspector st;
         st.close_code = route.ws_close_code;
         st.close_reason = route.ws_close_reason;
-        const u8 input[] = {0x81, 1, test::checked_test_sum<u8>('a', i)};
+        const u8 input[] = {0x81, 1, test::checked_test_sum<u8>('a', i.to<unsigned>())};
         u8 out[128], msg[32];
         i64 used = 0, produced = 0;
         REQUIRE(ws_inspect(st,
@@ -1870,11 +1880,11 @@ TEST(native_program, websocket_guard_close_policies_survive_source_removal) {
                            0,
                            route.ws_close_policies,
                            route.ws_close_policy_count) == WsInspectStatus::Close);
-        CHECK_EQ(st.echo_close_code, codes[i]);
-        CHECK(st.echo_close_reason().eq(reasons[i]));
-        CHECK_EQ(produced, test::checked_test_sum<i64>(4u, reasons[i].len.value()));
-        if (!reasons[i].empty())
-            CHECK(memcmp(out + 4, reasons[i].ptr, reasons[i].len.value()) == 0);
+        CHECK_EQ(st.echo_close_code, codes[i.index()]);
+        CHECK(st.echo_close_reason().eq(reasons[i.index()]));
+        CHECK_EQ(produced, test::checked_test_sum<i64>(4u, reasons[i.index()].len.value()));
+        if (!reasons[i.index()].empty())
+            CHECK(memcmp(out + 4, reasons[i.index()].ptr, reasons[i.index()].len.value()) == 0);
     }
 }
 
@@ -1902,9 +1912,9 @@ route GET "/ws" { return websocket(backend) { message in
     const WsOpcode opcodes[] = {WsOpcode::Text, WsOpcode::Binary};
     for (bool client : flags) {
         for (WsOpcode op : opcodes) {
-            for (u32 i = 0; i < 5; ++i) {
-                const auto payload = payloads[i];
-                const bool pass = !client || (op == WsOpcode::Text && i < 2);
+            for (const auto i : ::safecpp::checked_index_range<5>::constant<5>()) {
+                const auto payload = payloads[i.index()];
+                const bool pass = !client || (op == WsOpcode::Text && i.to<unsigned>() < 2);
                 CHECK(handler(nullptr,
                               op,
                               reinterpret_cast<const u8*>(payload.ptr),
@@ -1943,14 +1953,14 @@ route GET "/ws" { return websocket(backend) { message in
                               "GET /binary HTTP/1.1\r\nHost: test\r\n\r\n"};
     const auto http = owner.p->config.routes[0].fn;
     REQUIRE(http);
-    for (u32 i = 0; i < 2; ++i) {
-        const auto result =
-            jit::HandlerResult::unpack(http(nullptr,
-                                            nullptr,
-                                            reinterpret_cast<const u8*>(requests[i]),
-                                            static_cast<u32>(strlen(requests[i])),
-                                            nullptr));
-        CHECK_EQ(result.status_code, i == 0 ? 200u : 403u);
+    for (const auto i : ::safecpp::checked_index_range<2>::constant<2>()) {
+        const auto result = jit::HandlerResult::unpack(
+            http(nullptr,
+                 nullptr,
+                 reinterpret_cast<const u8*>(requests[i.index()]),
+                 ::rut::test::checked_test_integer<unsigned>(strlen(requests[i.index()])),
+                 nullptr));
+        CHECK_EQ(result.status_code, i.to<unsigned>() == 0 ? 200u : 403u);
     }
     const auto handler = owner.p->config.routes[1].ws_frame_handler;
     REQUIRE(handler);
@@ -2170,27 +2180,31 @@ route GET "/scalar" { return websocket(ws) { msg in
     for (bool client : {false, true}) {
         for (WsOpcode op : {WsOpcode::Text, WsOpcode::Binary}) {
             const char* values[] = {"{\"name\":\"\"}", "{\"name\":null}", "{}", "broken"};
-            for (u32 j = 0; j < 4; ++j) {
-                const auto* data = reinterpret_cast<const u8*>(values[j]);
-                const u32 size = static_cast<u32>(strlen(values[j]));
+            for (const auto j : ::safecpp::checked_index_range<4>::constant<4>()) {
+                const auto* data = reinterpret_cast<const u8*>(values[j.index()]);
+                const unsigned size =
+                    ::rut::test::checked_test_integer<unsigned>(strlen(values[j.index()]));
                 CHECK(handler(nullptr, op, data, size, client) ==
-                      (!client || op == WsOpcode::Binary || j == 3 ? WsFrameAction::Forward
-                       : j == 0 ? WsFrameAction::ForwardTextPolicy0
-                       : j == 1 ? WsFrameAction::ClosePolicy1
-                                : WsFrameAction::ClosePolicy0));
+                      (!client || op == WsOpcode::Binary || j.to<unsigned>() == 3
+                           ? WsFrameAction::Forward
+                       : j.to<unsigned>() == 0 ? WsFrameAction::ForwardTextPolicy0
+                       : j.to<unsigned>() == 1 ? WsFrameAction::ClosePolicy1
+                                               : WsFrameAction::ClosePolicy0));
                 CHECK(server(nullptr, op, data, size, client) ==
-                      (!client && j != 3 ? WsFrameAction::ForwardTextPolicy0
-                                         : WsFrameAction::ForwardText));
+                      (!client && j.to<unsigned>() != 3 ? WsFrameAction::ForwardTextPolicy0
+                                                        : WsFrameAction::ForwardText));
             }
             const char* values2[] = {"\"\"", "\"ok\"", "null", "broken"};
-            for (u32 j = 0; j < 4; ++j)
-                CHECK(scalar(nullptr,
-                             op,
-                             reinterpret_cast<const u8*>(values2[j]),
-                             static_cast<u32>(strlen(values2[j])),
-                             client) == (j == 3            ? WsFrameAction::ClosePolicy0
-                                         : client && j < 2 ? WsFrameAction::ForwardTextPolicy0
-                                                           : WsFrameAction::ForwardText));
+            for (const auto j : ::safecpp::checked_index_range<4>::constant<4>())
+                CHECK(
+                    scalar(nullptr,
+                           op,
+                           reinterpret_cast<const u8*>(values2[j.index()]),
+                           ::rut::test::checked_test_integer<unsigned>(strlen(values2[j.index()])),
+                           client) == (j.to<unsigned>() == 3 ? WsFrameAction::ClosePolicy0
+                                       : client && j.to<unsigned>() < 2
+                                           ? WsFrameAction::ForwardTextPolicy0
+                                           : WsFrameAction::ForwardText));
         }
     }
 }
@@ -2235,15 +2249,15 @@ route GET "/flag" { return websocket(backend) { msg in
         for (WsOpcode op : {WsOpcode::Text, WsOpcode::Binary}) {
             const char* strings[] = {
                 "{\"a/b\":\"a\\u0000b\"}", "{\"a/b\":\"\"}", "{\"a/b\":false}", "{}", "broken"};
-            for (u32 j = 0; j < 5; ++j)
+            for (const auto j : ::safecpp::checked_index_range<5>::constant<5>())
                 CHECK(names(nullptr,
                             op,
-                            reinterpret_cast<const u8*>(strings[j]),
-                            static_cast<u32>(strlen(strings[j])),
-                            client) == (!client ? WsFrameAction::Forward
-                                        : j < 2 ? WsFrameAction::ForwardTextPolicy0
-                                        : j < 4 ? WsFrameAction::Drop
-                                                : WsFrameAction::ClosePolicy0));
+                            reinterpret_cast<const u8*>(strings[j.index()]),
+                            ::rut::test::checked_test_integer<unsigned>(strlen(strings[j.index()])),
+                            client) == (!client                ? WsFrameAction::Forward
+                                        : j.to<unsigned>() < 2 ? WsFrameAction::ForwardTextPolicy0
+                                        : j.to<unsigned>() < 4 ? WsFrameAction::Drop
+                                                               : WsFrameAction::ClosePolicy0));
             const char* values[] = {
                 "{\"flag\":false}", "{\"flag\":true}", "{\"flag\":null}", "{}", "broken"};
             const WsFrameAction actions[] = {WsFrameAction::ForwardTextPolicy1,
@@ -2251,12 +2265,12 @@ route GET "/flag" { return websocket(backend) { msg in
                                              WsFrameAction::ForwardTextPolicy2,
                                              WsFrameAction::ForwardTextPolicy3,
                                              WsFrameAction::Close};
-            for (u32 j = 0; j < 5; ++j)
+            for (const auto j : ::safecpp::checked_index_range<5>::constant<5>())
                 CHECK(flags(nullptr,
                             op,
-                            reinterpret_cast<const u8*>(values[j]),
-                            static_cast<u32>(strlen(values[j])),
-                            client) == actions[j]);
+                            reinterpret_cast<const u8*>(values[j.index()]),
+                            ::rut::test::checked_test_integer<unsigned>(strlen(values[j.index()])),
+                            client) == actions[j.index()]);
         }
     }
     const auto& route = owner.p->config.routes[0];
@@ -2324,28 +2338,28 @@ route GET "/root-iflet" { return websocket(backend) { msg in
     for (bool client : {false, true}) {
         const char* documents[] = {
             "{\"name\":\"ok\"}", "{\"name\":\"\"}", "{}", "{\"name\":false}", "broken"};
-        for (u32 i = 0; i < 5; ++i)
+        for (const auto i : ::safecpp::checked_index_range<5>::constant<5>())
             CHECK(guarded(nullptr,
                           WsOpcode::Text,
-                          reinterpret_cast<const u8*>(documents[i]),
-                          static_cast<u32>(strlen(documents[i])),
-                          client) == (!client  ? WsFrameAction::Forward
-                                      : i < 2  ? WsFrameAction::ForwardTextPolicy0
-                                      : i == 2 ? WsFrameAction::ClosePolicy1
-                                      : i == 3 ? WsFrameAction::ClosePolicy2
-                                               : WsFrameAction::ClosePolicy0));
+                          reinterpret_cast<const u8*>(documents[i.index()]),
+                          ::rut::test::checked_test_integer<unsigned>(strlen(documents[i.index()])),
+                          client) == (!client                 ? WsFrameAction::Forward
+                                      : i.to<unsigned>() < 2  ? WsFrameAction::ForwardTextPolicy0
+                                      : i.to<unsigned>() == 2 ? WsFrameAction::ClosePolicy1
+                                      : i.to<unsigned>() == 3 ? WsFrameAction::ClosePolicy2
+                                                              : WsFrameAction::ClosePolicy0));
         const char* flags[] = {
             "{\"flag\":false}", "{\"flag\":true}", "{\"flag\":null}", "{}", "broken"};
-        for (u32 i = 0; i < 5; ++i)
+        for (const auto i : ::safecpp::checked_index_range<5>::constant<5>())
             CHECK(optional(nullptr,
                            WsOpcode::Text,
-                           reinterpret_cast<const u8*>(flags[i]),
-                           static_cast<u32>(strlen(flags[i])),
-                           client) == (i == 0   ? WsFrameAction::ForwardTextPolicy1
-                                       : i == 1 ? WsFrameAction::ForwardTextPolicy0
-                                       : i == 2 ? WsFrameAction::ForwardTextPolicy2
-                                       : i == 3 ? WsFrameAction::ForwardTextPolicy3
-                                                : WsFrameAction::Close));
+                           reinterpret_cast<const u8*>(flags[i.index()]),
+                           ::rut::test::checked_test_integer<unsigned>(strlen(flags[i.index()])),
+                           client) == (i.to<unsigned>() == 0   ? WsFrameAction::ForwardTextPolicy1
+                                       : i.to<unsigned>() == 1 ? WsFrameAction::ForwardTextPolicy0
+                                       : i.to<unsigned>() == 2 ? WsFrameAction::ForwardTextPolicy2
+                                       : i.to<unsigned>() == 3 ? WsFrameAction::ForwardTextPolicy3
+                                                               : WsFrameAction::Close));
         const u8 bad[] = {0xff, 0};
         const char* json = "null";
         const char* broken = "broken";
@@ -2362,14 +2376,14 @@ route GET "/root-iflet" { return websocket(backend) { msg in
             fallthrough(nullptr, WsOpcode::Text, reinterpret_cast<const u8*>(broken), 6, client) ==
             (client ? WsFrameAction::Drop : WsFrameAction::ForwardText));
         const char* strings[] = {"\"\"", "null", "broken"};
-        for (u32 i = 0; i < 3; ++i)
+        for (const auto i : ::safecpp::checked_index_range<3>::constant<3>())
             CHECK(root(nullptr,
                        WsOpcode::Text,
-                       reinterpret_cast<const u8*>(strings[i]),
-                       static_cast<u32>(strlen(strings[i])),
-                       client) == (i == 0   ? WsFrameAction::ForwardTextPolicy0
-                                   : i == 1 ? WsFrameAction::Drop
-                                            : WsFrameAction::ForwardText));
+                       reinterpret_cast<const u8*>(strings[i.index()]),
+                       ::rut::test::checked_test_integer<unsigned>(strlen(strings[i.index()])),
+                       client) == (i.to<unsigned>() == 0   ? WsFrameAction::ForwardTextPolicy0
+                                   : i.to<unsigned>() == 1 ? WsFrameAction::Drop
+                                                           : WsFrameAction::ForwardText));
     }
     REQUIRE_EQ(program.config.routes[1].ws_forward_text_count, 4u);
     CHECK_EQ(program.config.routes[1].ws_close_code, 1007u);
@@ -2446,16 +2460,16 @@ route GET "/close" { return websocket(backend) { msg in
         CHECK(close(nullptr, WsOpcode::Text, nullptr, 0, client) ==
               (client ? WsFrameAction::ClosePolicy1 : WsFrameAction::Close));
         const char* values[] = {"false", "true", "null", "{}", "broken"};
-        for (u32 i = 0; i < 5; ++i)
+        for (const auto i : ::safecpp::checked_index_range<5>::constant<5>())
             CHECK(json(nullptr,
                        WsOpcode::Text,
-                       reinterpret_cast<const u8*>(values[i]),
-                       static_cast<u32>(strlen(values[i])),
-                       client) == (i == 4    ? WsFrameAction::ClosePolicy0
-                                   : !client ? WsFrameAction::Close
-                                   : i == 0  ? WsFrameAction::ForwardTextPolicy0
-                                   : i == 1  ? WsFrameAction::ForwardTextPolicy1
-                                             : WsFrameAction::Drop));
+                       reinterpret_cast<const u8*>(values[i.index()]),
+                       ::rut::test::checked_test_integer<unsigned>(strlen(values[i.index()])),
+                       client) == (i.to<unsigned>() == 4   ? WsFrameAction::ClosePolicy0
+                                   : !client               ? WsFrameAction::Close
+                                   : i.to<unsigned>() == 0 ? WsFrameAction::ForwardTextPolicy0
+                                   : i.to<unsigned>() == 1 ? WsFrameAction::ForwardTextPolicy1
+                                                           : WsFrameAction::Drop));
     }
     const char* allowed = "\"allow\"";
     const char* broken = "broken";
@@ -2531,44 +2545,47 @@ route GET "/optional" { return websocket(backend) { msg in
     REQUIRE_EQ(program.config.routes[0].ws_forward_text_count, 2u);
     const Str payloads[] = {{"\0\xff", 2}, {"\xff\0", 2}, {"", 0}, {"ok", 2}};
     for (bool client : {false, true}) {
-        for (u32 i = 0; i < 4; ++i) {
+        for (const auto i : ::safecpp::checked_index_range<4>::constant<4>()) {
             const auto action = branches(nullptr,
                                          WsOpcode::Binary,
-                                         reinterpret_cast<const u8*>(payloads[i].ptr),
-                                         payloads[i].len.value(),
+                                         reinterpret_cast<const u8*>(payloads[i.index()].ptr),
+                                         payloads[i.index()].len.value(),
                                          client);
-            CHECK(action == (i == 0   ? WsFrameAction::ForwardTextPolicy1
-                             : client ? WsFrameAction::Drop
-                                      : WsFrameAction::Close));
+            CHECK(action == (i.to<unsigned>() == 0 ? WsFrameAction::ForwardTextPolicy1
+                             : client              ? WsFrameAction::Drop
+                                                   : WsFrameAction::Close));
         }
         const char* text = "hello";
         CHECK(branches(nullptr, WsOpcode::Text, reinterpret_cast<const u8*>(text), 5, client) ==
               (client ? WsFrameAction::Drop : WsFrameAction::ForwardTextPolicy0));
         const char* documents[] = {
             "{\"name\":\"ok\"}", "{\"name\":\"deny\"}", "{}", "{\"name\":false}", "broken"};
-        for (u32 i = 0; i < 5; ++i) {
-            const auto action = json(nullptr,
-                                     WsOpcode::Text,
-                                     reinterpret_cast<const u8*>(documents[i]),
-                                     static_cast<u32>(strlen(documents[i])),
-                                     client);
-            CHECK(action == (i == 0 || (i == 1 && !client) ? WsFrameAction::ForwardText
-                             : i == 1                      ? WsFrameAction::Drop
-                             : i == 2                      ? WsFrameAction::ClosePolicy1
-                             : i == 3                      ? WsFrameAction::ClosePolicy2
-                                                           : WsFrameAction::ClosePolicy0));
+        for (const auto i : ::safecpp::checked_index_range<5>::constant<5>()) {
+            const auto action =
+                json(nullptr,
+                     WsOpcode::Text,
+                     reinterpret_cast<const u8*>(documents[i.index()]),
+                     ::rut::test::checked_test_integer<unsigned>(strlen(documents[i.index()])),
+                     client);
+            CHECK(action == (i.to<unsigned>() == 0 || (i.to<unsigned>() == 1 && !client)
+                                 ? WsFrameAction::ForwardText
+                             : i.to<unsigned>() == 1 ? WsFrameAction::Drop
+                             : i.to<unsigned>() == 2 ? WsFrameAction::ClosePolicy1
+                             : i.to<unsigned>() == 3 ? WsFrameAction::ClosePolicy2
+                                                     : WsFrameAction::ClosePolicy0));
         }
         CHECK(close(nullptr, WsOpcode::Binary, nullptr, 0, client) ==
               (client ? WsFrameAction::ClosePolicy0 : WsFrameAction::Close));
         const char* values[] = {"false", "true", "null", "0", "{}", "[]"};
-        for (u32 i = 0; i < 6; ++i)
+        for (const auto i : ::safecpp::checked_index_range<6>::constant<6>())
             CHECK(optional(nullptr,
                            WsOpcode::Text,
-                           reinterpret_cast<const u8*>(values[i]),
-                           static_cast<u32>(strlen(values[i])),
-                           client) == (i == 0   ? WsFrameAction::ForwardTextPolicy0
-                                       : i == 1 ? WsFrameAction::ForwardTextPolicy1
-                                                : WsFrameAction::ForwardTextPolicy2));
+                           reinterpret_cast<const u8*>(values[i.index()]),
+                           ::rut::test::checked_test_integer<unsigned>(strlen(values[i.index()])),
+                           client) == (i.to<unsigned>() == 0 ? WsFrameAction::ForwardTextPolicy0
+                                       : i.to<unsigned>() == 1
+                                           ? WsFrameAction::ForwardTextPolicy1
+                                           : WsFrameAction::ForwardTextPolicy2));
     }
     REQUIRE_EQ(program.config.routes[2].ws_close_policy_count, 1u);
     CHECK_EQ(program.config.routes[2].ws_close_policies[0].code, 1000u);
@@ -2615,22 +2632,23 @@ route GET "/json" { return websocket(backend) { event in
     REQUIRE(json);
     const Str payloads[] = {{"\0\xff", 2}, {"\xff\0", 2}, {"", 0}};
     for (bool client : {true, false}) {
-        for (u32 i = 0; i < 3; ++i)
+        for (const auto i : ::safecpp::checked_index_range<3>::constant<3>())
             CHECK(binary(nullptr,
                          WsOpcode::Binary,
-                         reinterpret_cast<const u8*>(payloads[i].ptr),
-                         payloads[i].len.value(),
-                         client) ==
-                  (!client || i == 0 ? WsFrameAction::Forward : WsFrameAction::Drop));
+                         reinterpret_cast<const u8*>(payloads[i.index()].ptr),
+                         payloads[i.index()].len.value(),
+                         client) == (!client || i.to<unsigned>() == 0 ? WsFrameAction::Forward
+                                                                      : WsFrameAction::Drop));
         const char* documents[] = {"{\"name\":\"ok\"}", "{\"name\":\"no\"}", "{}", "broken"};
-        for (u32 i = 0; i < 4; ++i)
+        for (const auto i : ::safecpp::checked_index_range<4>::constant<4>())
             CHECK(json(nullptr,
                        WsOpcode::Text,
-                       reinterpret_cast<const u8*>(documents[i]),
-                       static_cast<u32>(strlen(documents[i])),
-                       client) == (i == 3                            ? WsFrameAction::ClosePolicy0
-                                   : (i == 0 || (i == 1 && !client)) ? WsFrameAction::ForwardText
-                                                                     : WsFrameAction::Drop));
+                       reinterpret_cast<const u8*>(documents[i.index()]),
+                       ::rut::test::checked_test_integer<unsigned>(strlen(documents[i.index()])),
+                       client) == (i.to<unsigned>() == 3 ? WsFrameAction::ClosePolicy0
+                                   : (i.to<unsigned>() == 0 || (i.to<unsigned>() == 1 && !client))
+                                       ? WsFrameAction::ForwardText
+                                       : WsFrameAction::Drop));
     }
 }
 
@@ -2665,14 +2683,14 @@ route GET "/ws" { return websocket(backend) { message in
     REQUIRE(http);
     const char* requests[] = {"GET /yes HTTP/1.1\r\nHost: test\r\n\r\n",
                               "GET /no HTTP/1.1\r\nHost: test\r\n\r\n"};
-    for (u32 i = 0; i < 2; ++i) {
-        const auto result =
-            jit::HandlerResult::unpack(http(nullptr,
-                                            nullptr,
-                                            reinterpret_cast<const u8*>(requests[i]),
-                                            static_cast<u32>(strlen(requests[i])),
-                                            nullptr));
-        CHECK_EQ(result.status_code, i == 0 ? 200u : 403u);
+    for (const auto i : ::safecpp::checked_index_range<2>::constant<2>()) {
+        const auto result = jit::HandlerResult::unpack(
+            http(nullptr,
+                 nullptr,
+                 reinterpret_cast<const u8*>(requests[i.index()]),
+                 ::rut::test::checked_test_integer<unsigned>(strlen(requests[i.index()])),
+                 nullptr));
+        CHECK_EQ(result.status_code, i.to<unsigned>() == 0 ? 200u : 403u);
     }
     REQUIRE(owner.p->config.routes[1].needs_req_body);
     const auto body = owner.p->config.routes[1].fn;
@@ -2688,12 +2706,13 @@ route GET "/ws" { return websocket(backend) { message in
     const auto handler = owner.p->config.routes[2].ws_frame_handler;
     REQUIRE(handler);
     const Str payloads[] = {{"\0\xff", 2}, {"\xff\0", 2}, {"", 0}};
-    for (u32 i = 0; i < 3; ++i)
+    for (const auto i : ::safecpp::checked_index_range<3>::constant<3>())
         CHECK(handler(nullptr,
                       WsOpcode::Binary,
-                      reinterpret_cast<const u8*>(payloads[i].ptr),
-                      payloads[i].len.value(),
-                      true) == (i == 0 ? WsFrameAction::Forward : WsFrameAction::Drop));
+                      reinterpret_cast<const u8*>(payloads[i.index()].ptr),
+                      payloads[i.index()].len.value(),
+                      true) ==
+              (i.to<unsigned>() == 0 ? WsFrameAction::Forward : WsFrameAction::Drop));
 }
 
 TEST(native_program, bytes_subscripts_preserve_octets_bounds_and_native_lifetimes) {
@@ -2744,12 +2763,13 @@ route GET "/ws" { return websocket(backend) { message in
         const auto handler = owner.p->config.routes[2].ws_frame_handler;
         REQUIRE(handler);
         const Str payloads[] = {{"\xff", 1}, {"\0", 1}, {nullptr, 0}};
-        for (u32 i = 0; i < 3; ++i)
+        for (const auto i : ::safecpp::checked_index_range<3>::constant<3>())
             CHECK(handler(nullptr,
                           WsOpcode::Binary,
-                          reinterpret_cast<const u8*>(payloads[i].ptr),
-                          payloads[i].len.value(),
-                          true) == (i == 0 ? WsFrameAction::Forward : WsFrameAction::Drop));
+                          reinterpret_cast<const u8*>(payloads[i.index()].ptr),
+                          payloads[i.index()].len.value(),
+                          true) ==
+                  (i.to<unsigned>() == 0 ? WsFrameAction::Forward : WsFrameAction::Drop));
     }
 }
 
@@ -2806,12 +2826,13 @@ route GET "/ws" { return websocket(backend) { message in
         const auto handler = owner.p->config.routes[2].ws_frame_handler;
         REQUIRE(handler);
         const Str payloads[] = {{"\xff\0", 2}, {"\xff", 1}, {"\0", 1}, {nullptr, 0}};
-        for (u32 i = 0; i < 4; ++i)
+        for (const auto i : ::safecpp::checked_index_range<4>::constant<4>())
             CHECK(handler(nullptr,
                           WsOpcode::Binary,
-                          reinterpret_cast<const u8*>(payloads[i].ptr),
-                          payloads[i].len.value(),
-                          true) == (i == 0 ? WsFrameAction::Forward : WsFrameAction::Drop));
+                          reinterpret_cast<const u8*>(payloads[i.index()].ptr),
+                          payloads[i.index()].len.value(),
+                          true) ==
+                  (i.to<unsigned>() == 0 ? WsFrameAction::Forward : WsFrameAction::Drop));
     }
 }
 
@@ -2936,9 +2957,9 @@ TEST(native_program, websocket_regex_handler_survives_compiler_exit) {
     REQUIRE(owner.p);
     REQUIRE(load(source, *owner.p));
     WsMessageHandlerFn handler = nullptr;
-    for (u32 i = 0; i < owner.p->config.route_count; i++)
-        if (owner.p->config.routes[i].ws_terminate)
-            handler = owner.p->config.routes[i].ws_frame_handler;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < owner.p->config.route_count; ++i)
+        if (owner.p->config.routes[i.index()].ws_terminate)
+            handler = owner.p->config.routes[i.index()].ws_frame_handler;
     REQUIRE(handler);
     CHECK(handler(nullptr, WsOpcode::Text, reinterpret_cast<const u8*>("badword"), 7, true) ==
           WsFrameAction::Drop);
@@ -2949,9 +2970,9 @@ TEST(native_program, websocket_regex_handler_survives_compiler_exit) {
 
 TEST(native_program, forward_policies_and_deferred_preflight_survive_relocation) {
     const char* fixtures[] = {kDeferredPreflightSource, kFramingSelectionPreflightSource};
-    for (u32 i = 0; i < 2; i++) {
+    for (const auto i : ::safecpp::checked_index_range<2>::constant<2>()) {
         Source source;
-        REQUIRE(source.append(fixtures[i]));
+        REQUIRE(source.append(fixtures[i.index()]));
         Program owner;
         REQUIRE(owner.p);
         REQUIRE(load(source, *owner.p));
@@ -2959,18 +2980,19 @@ TEST(native_program, forward_policies_and_deferred_preflight_survive_relocation)
         auto& c = owner.p->config;
         REQUIRE_EQ(c.route_count, 1u);
         CHECK(c.routes[0].forward_preflight_mode ==
-              (i == 0 ? ForwardPreflightMode::AfterCanonicalSelection
-                      : ForwardPreflightMode::AfterRequestFramingSelection));
+              (i.to<unsigned>() == 0 ? ForwardPreflightMode::AfterCanonicalSelection
+                                     : ForwardPreflightMode::AfterRequestFramingSelection));
         REQUIRE_EQ(c.policy_bundle_count, 1u);
         CHECK_EQ(c.policy_bundles[0].response_read_timeout_seconds, 1u);
         CHECK(c.response_policies[0].server.eq(lit_str("rut")));
         CHECK(c.failure_policies[0].body.eq(lit_str("bad")));
         CHECK(c.failure_policies[1].body.eq(lit_str("slow")));
-        auto result = invoke(c.routes[0],
-                             i == 0 ? "GET /old HTTP/1.1\r\n\r\n" : "HEAD /one HTTP/1.1\r\n\r\n");
-        CHECK(result.action ==
-              (i == 0 ? jit::HandlerAction::Redirect : jit::HandlerAction::ForwardBundle));
-        if (i == 0) {
+        auto result = invoke(
+            c.routes[0],
+            i.to<unsigned>() == 0 ? "GET /old HTTP/1.1\r\n\r\n" : "HEAD /one HTTP/1.1\r\n\r\n");
+        CHECK(result.action == (i.to<unsigned>() == 0 ? jit::HandlerAction::Redirect
+                                                      : jit::HandlerAction::ForwardBundle));
+        if (i.to<unsigned>() == 0) {
             REQUIRE_EQ(c.redirect_policy_count, 1u);
             CHECK(c.redirect_policies[0].target_path.eq(lit_str("/new")));
             CHECK(c.redirect_policies[0].body.eq(lit_str("fixed")));
@@ -3031,15 +3053,17 @@ TEST(native_program, preserves_sigchld_disposition) {
         SIG_DFL,
 #endif
     };
-    for (u32 i = 0; i < sizeof(dispositions) / sizeof(dispositions[0]); i++) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i;
+         i < sizeof(dispositions) / sizeof(dispositions[0]);
+         ++i) {
         SigchldRestore restore;
         REQUIRE(restore.active);
         struct sigaction requested{};
-        requested.sa_handler = dispositions[i];
+        requested.sa_handler = dispositions[i.index()];
         sigemptyset(&requested.sa_mask);
         sigaddset(&requested.sa_mask, SIGUSR1);
 #ifdef SA_NOCLDWAIT
-        if (i == 1) requested.sa_flags = SA_NOCLDWAIT;
+        if (i.to<unsigned>() == 1) requested.sa_flags = SA_NOCLDWAIT;
 #endif
         REQUIRE_EQ(sigaction(SIGCHLD, &requested, nullptr), 0);
         struct sigaction baseline{};
@@ -3216,10 +3240,10 @@ TEST(native_program, digest_uses_c_crypto_after_compiler_exit) {
     arena.destroy();
     REQUIRE(arena.init(&pool));
     char* preserved = nullptr;
-    for (u32 i = 0; i < 16; ++i) {
+    for (const auto i : ::safecpp::checked_index_range<16>::constant<16>()) {
         auto* bytes = static_cast<char*>(arena.alloc(16000));
         REQUIRE(bytes);
-        if (i == 0) {
+        if (i.to<unsigned>() == 0) {
             preserved = bytes;
             preserved[0] = 'x';
         }
@@ -3252,15 +3276,16 @@ TEST(native_program, forward_load_balance_survives_relocation_without_live_gauge
     jit::HandlerCtx ctx{};
     auto& cfg = owner.p->config;
     REQUIRE_EQ(cfg.route_count, 2u);
-    for (u32 i = 0; i < 2; ++i) {
+    for (const auto i : ::safecpp::checked_index_range<2>::constant<2>()) {
         const auto result =
-            jit::HandlerResult::unpack(cfg.routes[i].fn(&conn, &ctx, nullptr, 0, nullptr));
+            jit::HandlerResult::unpack(cfg.routes[i.index()].fn(&conn, &ctx, nullptr, 0, nullptr));
         CHECK_EQ(result.action, jit::HandlerAction::Forward);
-        CHECK_EQ(conn.forward_load_balance.site, test::checked_test_sum(i, 1));
+        CHECK_EQ(conn.forward_load_balance.site, test::checked_test_sum(i.to<unsigned>(), 1));
         CHECK_EQ(conn.forward_load_balance.policy,
-                 i == 0 ? LoadBalancePolicy::RoundRobin : LoadBalancePolicy::LeastRequests);
+                 i.to<unsigned>() == 0 ? LoadBalancePolicy::RoundRobin
+                                       : LoadBalancePolicy::LeastRequests);
         CHECK_EQ(cfg.backend_selection[0].active[0][0], 0u);
-        CHECK_EQ(cfg.backend_selection[0].cursor[i], 0u);
+        CHECK_EQ(cfg.backend_selection[0].cursor[i.index()], 0u);
     }
 }
 
@@ -3365,17 +3390,17 @@ route GET "/" {
         lit_str(R"(,"jti":"live")"),
         lit_str(R"(,"iat":51)"),
     };
-    for (u32 i = 0; i < sizeof(extras) / sizeof(extras[0]); ++i) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < sizeof(extras) / sizeof(extras[0]); ++i) {
         char claims_bytes[1024];
         json::Writer claims{claims_bytes, sizeof(claims_bytes)};
         claims.text({member_claims.ptr, member_claims.len.value() - 1});
-        claims.text(extras[i]);
+        claims.text(extras[i.index()]);
         claims.put('}');
         REQUIRE(claims.ok);
         signed_token = fixture.sign(test::Rs256Fixture::header, {claims_bytes, claims.len}, token);
         REQUIRE(signed_token.len.value());
         CHECK_EQ(run(), 200u);  // The original policy has no revocation requirements.
-        CHECK_EQ(run(1), i == 0 ? 200u : 401u);
+        CHECK_EQ(run(1), i.to<unsigned>() == 0 ? 200u : 401u);
     }
     const Str types[] = {
         test::Rs256Fixture::header,
@@ -3383,11 +3408,11 @@ route GET "/" {
         lit_str(R"({"alg":"RS256","kid":"current","typ":"at+jwt"})"),
         lit_str(R"({"alg":"RS256","kid":"current","t\u0079p":"at\u002bjwt"})"),
     };
-    for (u32 i = 0; i < 4; ++i) {
-        signed_token = fixture.sign(types[i], member_claims, token);
+    for (const auto i : ::safecpp::checked_index_range<4>::constant<4>()) {
+        signed_token = fixture.sign(types[i.index()], member_claims, token);
         REQUIRE(signed_token.len.value());
         CHECK_EQ(run(), 200u);
-        CHECK_EQ(run(2), i >= 2 ? 200u : 401u);
+        CHECK_EQ(run(2), i.to<unsigned>() >= 2 ? 200u : 401u);
     }
     connection->json_arena.destroy();
     pool.destroy();
@@ -3411,11 +3436,11 @@ TEST(native_program, websocket_guard_text_policies_survive_source_removal) {
 
     REQUIRE_EQ(route.ws_forward_text_count, 4u);
     const Str texts[] = {{"one\0\xe2\x82\xac", 7}, {}, {"third", 5}, {"fourth", 6}, {"default", 7}};
-    for (u32 i = 0; i < 5; i++) {
+    for (const auto i : ::safecpp::checked_index_range<5>::constant<5>()) {
         WsInspector st;
         st.forward_text = route.ws_forward_text;
         st.max_message_size = route.ws_max_message_size;
-        const u8 input[] = {0x82, 1, test::checked_test_sum<u8>('a', i)};
+        const u8 input[] = {0x82, 1, test::checked_test_sum<u8>('a', i.to<unsigned>())};
         u8 out[128], msg[32];
         i64 used = 0, produced = 0;
         REQUIRE(ws_inspect(st,
@@ -3432,9 +3457,10 @@ TEST(native_program, websocket_guard_text_policies_survive_source_removal) {
                            route.ws_forward_texts,
                            route.ws_forward_text_count) == WsInspectStatus::Ok);
         CHECK_EQ(used, sizeof(input));
-        REQUIRE_EQ(produced, test::checked_test_sum<i64>(2u, texts[i].len.value()));
+        REQUIRE_EQ(produced, test::checked_test_sum<i64>(2u, texts[i.index()].len.value()));
         CHECK_EQ(out[0], 0x81u);
-        if (texts[i].len.value()) CHECK(memcmp(out + 2, texts[i].ptr, texts[i].len.value()) == 0);
+        if (texts[i.index()].len.value())
+            CHECK(memcmp(out + 2, texts[i.index()].ptr, texts[i.index()].len.value()) == 0);
     }
 }
 
@@ -3539,17 +3565,17 @@ route GET "/" {
         lit_str(R"(,"jti":"live")"),
         lit_str(R"(,"iat":51)"),
     };
-    for (u32 i = 0; i < sizeof(extras) / sizeof(extras[0]); ++i) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < sizeof(extras) / sizeof(extras[0]); ++i) {
         char claims_bytes[1024];
         json::Writer claims{claims_bytes, sizeof(claims_bytes)};
         claims.text({member_claims.ptr, member_claims.len.value() - 1});
-        claims.text(extras[i]);
+        claims.text(extras[i.index()]);
         claims.put('}');
         REQUIRE(claims.ok);
         signed_token = fixture.sign(test::Es256Fixture::header, {claims_bytes, claims.len}, token);
         REQUIRE(signed_token.len.value());
         CHECK_EQ(run(), 200u);  // The original policy has no revocation requirements.
-        CHECK_EQ(run(1), i == 0 ? 200u : 401u);
+        CHECK_EQ(run(1), i.to<unsigned>() == 0 ? 200u : 401u);
     }
     const Str types[] = {
         test::Es256Fixture::header,
@@ -3557,11 +3583,11 @@ route GET "/" {
         lit_str(R"({"alg":"ES256","kid":"current","typ":"at+jwt"})"),
         lit_str(R"({"alg":"ES256","kid":"current","t\u0079p":"at\u002bjwt"})"),
     };
-    for (u32 i = 0; i < 4; ++i) {
-        signed_token = fixture.sign(types[i], member_claims, token);
+    for (const auto i : ::safecpp::checked_index_range<4>::constant<4>()) {
+        signed_token = fixture.sign(types[i.index()], member_claims, token);
         REQUIRE(signed_token.len.value());
         CHECK_EQ(run(), 200u);
-        CHECK_EQ(run(2), i >= 2 ? 200u : 401u);
+        CHECK_EQ(run(2), i.to<unsigned>() >= 2 ? 200u : 401u);
     }
     connection->json_arena.destroy();
     pool.destroy();
@@ -4270,12 +4296,13 @@ route GET "/ws" { return websocket(backend) { message in
                                 lit_str("$13"),
                                 lit_str(""),
                                 lit_str("$\0\xff")};
-        for (u32 i = 0; i < 6; ++i)
+        for (const auto i : ::safecpp::checked_index_range<6>::constant<6>())
             CHECK(handler(nullptr,
                           WsOpcode::Text,
-                          reinterpret_cast<const u8*>(payloads[i].ptr),
-                          payloads[i].len.value(),
-                          true) == (i < 2 ? WsFrameAction::Forward : WsFrameAction::Drop));
+                          reinterpret_cast<const u8*>(payloads[i.index()].ptr),
+                          payloads[i.index()].len.value(),
+                          true) ==
+                  (i.to<unsigned>() < 2 ? WsFrameAction::Forward : WsFrameAction::Drop));
     }
 }
 
@@ -4366,12 +4393,13 @@ route GET "/ws" { return websocket(backend) { message in
                                 lit_str(":12"),
                                 lit_str(""),
                                 lit_str(":\0\xff:")};
-        for (u32 i = 0; i < 7; ++i)
+        for (const auto i : ::safecpp::checked_index_range<7>::constant<7>())
             CHECK(handler(nullptr,
                           WsOpcode::Text,
-                          reinterpret_cast<const u8*>(payloads[i].ptr),
-                          payloads[i].len.value(),
-                          true) == (i < 2 ? WsFrameAction::Forward : WsFrameAction::Drop));
+                          reinterpret_cast<const u8*>(payloads[i.index()].ptr),
+                          payloads[i.index()].len.value(),
+                          true) ==
+                  (i.to<unsigned>() < 2 ? WsFrameAction::Forward : WsFrameAction::Drop));
     }
 }
 #endif
@@ -4500,12 +4528,13 @@ route GET "/ws" { return websocket(backend) { message in
                                 lit_str(" \0a "),
                                 lit_str("\xc2\xa0"
                                         "a")};
-        for (u32 i = 0; i < 5; ++i)
+        for (const auto i : ::safecpp::checked_index_range<5>::constant<5>())
             CHECK(handler(nullptr,
                           WsOpcode::Text,
-                          reinterpret_cast<const u8*>(payloads[i].ptr),
-                          payloads[i].len.value(),
-                          true) == (i < 2 ? WsFrameAction::Forward : WsFrameAction::Drop));
+                          reinterpret_cast<const u8*>(payloads[i.index()].ptr),
+                          payloads[i.index()].len.value(),
+                          true) ==
+                  (i.to<unsigned>() < 2 ? WsFrameAction::Forward : WsFrameAction::Drop));
     }
 }
 #endif

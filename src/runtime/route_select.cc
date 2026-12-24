@@ -5,6 +5,7 @@
 #include "rut/runtime/route_select.h"
 
 #include "rut/runtime/route_canon.h"
+#include "safecpp/checked_index_range.h"
 
 namespace rut {
 
@@ -14,8 +15,8 @@ namespace {
 // the first a.len bytes are equal).
 bool is_strict_byte_prefix(Str a, Str b) {
     if (a.len.value() >= b.len.value()) return false;
-    for (i64 i = 0; i < a.len.value(); i++) {
-        if (a.ptr[i] != b.ptr[i]) return false;
+    for (::safecpp::range_int<0> i; i < a.len.value(); ++i) {
+        if (a.ptr[i.index()] != b.ptr[i.index()]) return false;
     }
     return true;
 }
@@ -40,8 +41,8 @@ bool boundary_sensitive_after_prefix(Str shorter, Str longer) {
 
 bool path_has_param_segment(Str path) {
     bool at_segment_start = true;
-    for (i64 i = 0; i < path.len.value(); i++) {
-        const char c = path.ptr[i];
+    for (::safecpp::range_int<0> i; i < path.len.value(); ++i) {
+        const char c = path.ptr[i.index()];
         if (c == '/') {
             at_segment_start = true;
             continue;
@@ -53,11 +54,13 @@ bool path_has_param_segment(Str path) {
 }
 
 [[nodiscard]] bool has_boundary_sensitive_overlap(const Str* paths, i64 n) {
-    for (i64 i = 0; i < n; i++) {
-        for (i64 j = 0; j < n; j++) {
-            if (j <= i) continue;
-            const Str a = finalize_path_canonical(paths[i].ptr, paths[i].len.value());
-            const Str b = finalize_path_canonical(paths[j].ptr, paths[j].len.value());
+    for (::safecpp::range_int<0> i; i < n; ++i) {
+        for (::safecpp::range_int<0> j; j < n; ++j) {
+            if (j.value() <= i.value()) continue;
+            const Str a =
+                finalize_path_canonical(paths[i.index()].ptr, paths[i.index()].len.value());
+            const Str b =
+                finalize_path_canonical(paths[j.index()].ptr, paths[j.index()].len.value());
             Str shorter;
             Str longer;
             if (is_strict_byte_prefix(a, b)) {
@@ -76,8 +79,8 @@ bool path_has_param_segment(Str path) {
 }
 
 [[nodiscard]] bool needs_segment_aware(const Str* paths, i64 n) {
-    for (i64 i = 0; i < n; i++) {
-        if (path_has_param_segment(paths[i])) return true;
+    for (::safecpp::range_int<0> i; i < n; ++i) {
+        if (path_has_param_segment(paths[i.index()])) return true;
     }
     // Both scalar ART and specialized ART enforce segment boundaries.
     // Literal prefix collisions no longer require parameter-aware dispatch.

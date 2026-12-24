@@ -116,8 +116,8 @@ static i64 count_reachable_bindings(const MirFunction& function, i64 start, i64 
     while (used != 0) {
         if (!try_subtract_from(&used, 1)) test::test_arithmetic_failure();
         const auto& block = function.blocks[work[used]];
-        for (i64 ai = 0; ai < block.actions.len; ++ai) {
-            const auto& action = block.actions[ai];
+        for (::safecpp::range_int<0> ai; ai < block.actions.len; ++ai) {
+            const auto& action = block.actions[ai.index()];
             if (action.kind == MirBlock::Action::Kind::Bind && action.local_ref_index == ref_index)
                 test::add_test_count(count);
         }
@@ -132,30 +132,31 @@ static i64 count_reachable_bindings(const MirFunction& function, i64 start, i64 
 }
 
 static bool block_has_op(const rir::Block& block, rir::Opcode op) {
-    for (u32 i = 0; i < block.inst_count; i++) {
-        if (block.insts[i].op == op) return true;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < block.inst_count; ++i) {
+        if (block.insts[i.index()].op == op) return true;
     }
     return false;
 }
 static u32 block_op_count(const rir::Block& block, rir::Opcode op) {
     u32 count = 0;
-    for (u32 i = 0; i < block.inst_count; i++) {
-        if (block.insts[i].op == op) test::add_test_count(count);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < block.inst_count; ++i) {
+        if (block.insts[i.index()].op == op) test::add_test_count(count);
     }
     return count;
 }
 static bool function_has_op(const rir::Function& fn, rir::Opcode op) {
-    for (u32 bi = 0; bi < fn.block_count; bi++) {
-        if (block_has_op(fn.blocks[bi], op)) return true;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < fn.block_count; ++bi) {
+        if (block_has_op(fn.blocks[bi.index()], op)) return true;
     }
     return false;
 }
 
 static bool replace_first_op(rir::Function& fn, rir::Opcode from, rir::Opcode to) {
-    for (u32 bi = 0; bi < fn.block_count; bi++) {
-        for (u32 ii = 0; ii < fn.blocks[bi].inst_count; ii++) {
-            if (fn.blocks[bi].insts[ii].op == from) {
-                fn.blocks[bi].insts[ii].op = to;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < fn.block_count; ++bi) {
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> ii; ii < fn.blocks[bi.index()].inst_count;
+             ++ii) {
+            if (fn.blocks[bi.index()].insts[ii.index()].op == from) {
+                fn.blocks[bi.index()].insts[ii.index()].op = to;
                 return true;
             }
         }
@@ -165,10 +166,11 @@ static bool replace_first_op(rir::Function& fn, rir::Opcode from, rir::Opcode to
 
 static rir::Instruction* find_nth_op(rir::Function& fn, rir::Opcode op, u32 ordinal) {
     u32 seen = 0;
-    for (u32 bi = 0; bi < fn.block_count; bi++) {
-        for (u32 ii = 0; ii < fn.blocks[bi].inst_count; ii++) {
-            if (fn.blocks[bi].insts[ii].op == op) {
-                if (seen == ordinal) return &fn.blocks[bi].insts[ii];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < fn.block_count; ++bi) {
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> ii; ii < fn.blocks[bi.index()].inst_count;
+             ++ii) {
+            if (fn.blocks[bi.index()].insts[ii.index()].op == op) {
+                if (seen == ordinal) return &fn.blocks[bi.index()].insts[ii.index()];
                 test::add_test_count(seen);
             }
         }
@@ -459,15 +461,17 @@ func score(_ msg: WebSocketMessage) -> i64 {
     CHECK(rir::verify_module(rir.module).ok);
     u32 message_reads = 0;
     const auto& function = rir.module.functions[0];
-    for (u32 bi = 0; bi < function.block_count; ++bi)
-        for (u32 ii = 0; ii < function.blocks[bi].inst_count; ++ii)
-            if (function.blocks[bi].insts[ii].op == rir::Opcode::WsMessageField)
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < function.block_count; ++bi)
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> ii;
+             ii < function.blocks[bi.index()].inst_count;
+             ++ii)
+            if (function.blocks[bi.index()].insts[ii.index()].op == rir::Opcode::WsMessageField)
                 test::add_test_count(message_reads);
     CHECK_EQ(message_reads, 2u);
     rir.destroy();
     MirValue* payload = nullptr;
-    for (u32 i = 0; i < mir->functions[0].values.len; ++i) {
-        auto& value = mir->functions[0].values[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < mir->functions[0].values.len; ++i) {
+        auto& value = mir->functions[0].values[i.index()];
         if (value.kind == MirValueKind::WsMessageField && value.str_value.eq(lit("payload")))
             payload = &value;
     }
@@ -481,8 +485,8 @@ func score(_ msg: WebSocketMessage) -> i64 {
     // Type and receiver validation remain at the MIR boundary too, rather than
     // accepting a forged view or manufacturing a stored message carrier.
     std::vector<HirExpr*> payload_fields;
-    for (i64 i = 0; i < score.exprs.len; ++i) {
-        auto& field = hir->functions[0].exprs[i];
+    for (::safecpp::range_int<0> i; i < score.exprs.len; ++i) {
+        auto& field = hir->functions[0].exprs[i.index()];
         if (field.kind == HirExprKind::WsMessageField && field.str_value.eq(lit("payload")))
             payload_fields.push_back(&field);
     }
@@ -914,9 +918,10 @@ TEST(frontend, range_guard_allocating_initializer_materializes_once) {
     CHECK(rir::verify_module(rir.module).ok);
     i64 json_ops = 0;
     const auto& fn = rir.module.functions[0];
-    for (i64 bi = 0; bi < fn.block_count; bi++)
-        for (i64 ii = 0; ii < fn.blocks[bi].inst_count; ii++)
-            if (fn.blocks[bi].insts[ii].op == rir::Opcode::JsonOp) test::add_test_count(json_ops);
+    for (::safecpp::range_int<0> bi; bi < fn.block_count; ++bi)
+        for (::safecpp::range_int<0> ii; ii < fn.blocks[bi.index()].inst_count; ++ii)
+            if (fn.blocks[bi.index()].insts[ii.index()].op == rir::Opcode::JsonOp)
+                test::add_test_count(json_ops);
     // One JSON construction sequence has four bounded JsonOp instructions;
     // the guard condition and successful ValueOf must share it.
     CHECK_EQ(json_ops, 4);
@@ -958,9 +963,9 @@ TEST(frontend, range_named_tuple_projection_materializes_clock_once) {
     CHECK(rir::verify_module(rir.module).ok);
     i64 clock_reads = 0;
     const auto& fn = rir.module.functions[0];
-    for (i64 bi = 0; bi < fn.block_count; bi++)
-        for (i64 ii = 0; ii < fn.blocks[bi].inst_count; ii++)
-            if (fn.blocks[bi].insts[ii].op == rir::Opcode::TimeNowMicros)
+    for (::safecpp::range_int<0> bi; bi < fn.block_count; ++bi)
+        for (::safecpp::range_int<0> ii; ii < fn.blocks[bi.index()].inst_count; ++ii)
+            if (fn.blocks[bi.index()].insts[ii.index()].op == rir::Opcode::TimeNowMicros)
                 test::add_test_count(clock_reads);
     CHECK_EQ(clock_reads, 1);
     rir.destroy();
@@ -1004,9 +1009,11 @@ TEST(frontend, dynamic_timer_wait_preserves_scalar_locals_and_separate_slots) {
         const auto& fn = rir.module.functions[1];
         CHECK(fn.has_explicit_resume_blocks);
         i32 saves = 0;
-        for (u32 bi = 0; bi < fn.block_count; ++bi)
-            for (u32 ii = 0; ii < fn.blocks[bi].inst_count; ++ii) {
-                const auto& instruction = fn.blocks[bi].insts[ii];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < fn.block_count; ++bi)
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> ii;
+                 ii < fn.blocks[bi.index()].inst_count;
+                 ++ii) {
+                const auto& instruction = fn.blocks[bi.index()].insts[ii.index()];
                 if (instruction.op != rir::Opcode::CtxStoreSlotScalar) continue;
                 test::add_test_count(saves);
                 CHECK(instruction.imm.i32_val >= static_cast<i32>(kPersistentLocalSlotBase));
@@ -2135,7 +2142,8 @@ TEST(frontend, downstream_host_access_log_profile_is_named_and_round_trips) {
     spec.publication = AccessLogPublicationProfile::LiveEachRecord;
     static constexpr char kPath[] = "/var/log/rut/host.log";
     spec.path_len = sizeof(kPath) - 1u;
-    for (u32 i = 0u; i < sizeof(kPath); i++) spec.path[i] = kPath[i];
+    for (::safecpp::range_int<0, __int128_t{sizeof(kPath)} + 1> i; i < sizeof(kPath); ++i)
+        spec.path[i.index()] = kPath[i.index()];
     CHECK(access_log_sink_spec_valid(spec));
 }
 
@@ -2381,10 +2389,10 @@ static bool lower_src_to_rir(const char* src, FrontendRirModule& rir) {
 }
 
 static bool rir_has_prelude_block(const FrontendRirModule& rir) {
-    for (u32 f = 0; f < rir.module.func_count; f++) {
-        const auto& fn = rir.module.functions[f];
-        for (u32 b = 0; b < fn.block_count; b++) {
-            if (fn.blocks[b].label.eq(lit("prelude"))) return true;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> f; f < rir.module.func_count; ++f) {
+        const auto& fn = rir.module.functions[f.index()];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> b; b < fn.block_count; ++b) {
+            if (fn.blocks[b.index()].label.eq(lit("prelude"))) return true;
         }
     }
     return false;
@@ -2759,8 +2767,8 @@ TEST(frontend, lex_recognizes_wait_keyword) {
 static std::string make_ident_stream(u32 count) {
     std::string source;
     source.reserve(test::checked_test_product<size_t>(count, 2u));
-    for (u32 i = 0; i < count; i++) {
-        if (i != 0) source.push_back(' ');
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i) {
+        if (i.to<unsigned>() != 0) source.push_back(' ');
         source.push_back('a');
     }
     return source;
@@ -2797,7 +2805,8 @@ TEST(frontend, parser_validates_token_storage_and_eof_before_access) {
 TEST(frontend, parser_reaches_eof_at_the_full_token_capacity) {
     constexpr i64 kTerms = (LexedTokens::kMaxTokens - 8) / 2;
     std::string source = "func capacity() -> Int { 1";
-    for (i64 term = 1; term < kTerms; ++term) source += "+1";
+    for (::safecpp::range_int<1, __int128_t{kTerms} + 1> term; term < kTerms; ++term)
+        source += "+1";
     source += " }";
     auto tokens = lex(Str{source.data(), source.size()});
     REQUIRE(tokens);
@@ -2901,13 +2910,13 @@ TEST(frontend, lex_token_capacity_boundaries_are_exact) {
 static std::string make_eighty_route_source() {
     std::string source;
     source.reserve(80u * 40u);
-    for (u32 i = 0; i < 80; i++) {
+    for (::safecpp::range_int<0, 81> i; i < 80; ++i) {
         source += "route ";
-        source += (i % 2u == 0u) ? "GET" : "POST";
+        source += (i.to<unsigned>() % 2u == 0u) ? "GET" : "POST";
         source += " \"/capacity/";
-        source += std::to_string(i);
+        source += std::to_string(i.to<unsigned>());
         source += "\" { return ";
-        source += (i % 2u == 0u) ? "200" : "201";
+        source += (i.to<unsigned>() % 2u == 0u) ? "200" : "201";
         source += " }\n";
     }
     return source;
@@ -2916,18 +2925,18 @@ static std::string make_eighty_route_source() {
 static std::string make_653_slot_route_source() {
     std::string source = "listen :0\n";
     source.reserve(4u * 1024u);
-    for (u32 i = 0; i < 91; i++) {
+    for (::safecpp::range_int<0, 92> i; i < 91; ++i) {
         source += "route ";
-        source += (i % 2u == 0u) ? "GET" : "POST";
+        source += (i.to<unsigned>() % 2u == 0u) ? "GET" : "POST";
         source += " \"/capacity/";
-        source += std::to_string(i);
+        source += std::to_string(i.to<unsigned>());
         source += "\" { return ";
-        source += (i % 2u == 0u) ? "200" : "201";
+        source += (i.to<unsigned>() % 2u == 0u) ? "200" : "201";
         source += " }\n";
     }
-    for (u32 i = 91; i < 93; i++) {
+    for (::safecpp::range_int<91, 94> i; i < 93; ++i) {
         source += "route \"/capacity/";
-        source += std::to_string(i);
+        source += std::to_string(i.to<unsigned>());
         source += "\" { return 202 }\n";
     }
     return source;
@@ -2953,10 +2962,10 @@ TEST(frontend, eighty_route_source_reaches_verified_rir_without_token_overflow) 
     REQUIRE_EQ(rir.module.func_count, 80u);
     const auto verified = rir::verify_module(rir.module);
     REQUIRE(verified.ok);
-    for (u32 i = 0; i < 80; i++) {
-        const auto& fn = rir.module.functions[i];
-        CHECK_EQ(fn.http_method, i % 2u == 0u ? kRouteMethodGet : kRouteMethodPost);
-        const std::string expected_path = "/capacity/" + std::to_string(i);
+    for (::safecpp::range_int<0, 81> i; i < 80; ++i) {
+        const auto& fn = rir.module.functions[i.index()];
+        CHECK_EQ(fn.http_method, i.to<unsigned>() % 2u == 0u ? kRouteMethodGet : kRouteMethodPost);
+        const std::string expected_path = "/capacity/" + std::to_string(i.to<unsigned>());
         CHECK(fn.route_pattern.eq({expected_path.data(), static_cast<u32>(expected_path.size())}));
     }
     rir.destroy();
@@ -3002,9 +3011,9 @@ TEST(frontend, six_hundred_fifty_three_slot_source_reaches_verified_rir) {
 // pattern), so this stays independent of any not-yet-landed vocabulary.
 static std::string make_policy_heavy_route_source(u32 route_count) {
     std::string source = "listen 127.0.0.1:8080\nupstream nginx_upstream at \"127.0.0.1:9000\"\n";
-    for (u32 i = 0; i < route_count; i++) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < route_count; ++i) {
         source +=
-            "route GET \"/route" + std::to_string(i) +
+            "route GET \"/route" + std::to_string(i.to<unsigned>()) +
             "\" {\n"
             "    return forward(nginx_upstream, load_balance: .roundRobin, request_policy: {\n"
             "            version: .http11,\n"
@@ -3059,14 +3068,14 @@ TEST(frontend, lex_mapped_matches_lex_and_reuses_mapped_storage) {
     auto expected = lex(lit(source));
     REQUIRE(expected);
     MappedArray<LexedTokens> storage;
-    for (u32 round = 0; round < 2; round++) {
+    for ([[maybe_unused]] const auto round : ::safecpp::checked_index_range<2>::constant<2>()) {
         auto mapped = lex_mapped(lit(source), storage);
         REQUIRE(mapped);
         CHECK(mapped.value() == storage.data());
         REQUIRE_EQ(mapped.value()->tokens.len, expected->tokens.len);
-        for (u32 i = 0; i < expected->tokens.len; i++) {
-            CHECK(mapped.value()->tokens[i].type == expected->tokens[i].type);
-            CHECK(mapped.value()->tokens[i].text.eq(expected->tokens[i].text));
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < expected->tokens.len; ++i) {
+            CHECK(mapped.value()->tokens[i.index()].type == expected->tokens[i.index()].type);
+            CHECK(mapped.value()->tokens[i.index()].text.eq(expected->tokens[i.index()].text));
         }
     }
     auto bad = lex_mapped(lit("route GET \"/a"), storage);
@@ -3157,20 +3166,22 @@ static u64 write_import_chain(const std::string& dir, u32 depth, bool cycle) {
     std::filesystem::remove_all(dir);
     std::filesystem::create_directories(dir);
     u64 bytes_before_last = 0;
-    for (u64 i = 1; i <= depth; test::add_test_count(i)) {
+    for (::safecpp::range_int<1> i; i <= depth; ++i) {
         std::string body = "\n";
         if (i < depth)
-            body += "import \"m" + std::to_string(test::checked_test_sum(i, 1)) + ".rut\"\n";
+            body +=
+                "import \"m" + std::to_string(test::checked_test_sum(i.to_u64(), 1)) + ".rut\"\n";
         else if (cycle)
             body += "import \"m1.rut\"\n";
-        body += "func f" + std::to_string(i) + "() -> i32 => " + std::to_string(i) + "\n";
-        std::ofstream out(dir + "/m" + std::to_string(i) + ".rut", std::ios::binary);
+        body += "func f" + std::to_string(i.to_u64()) + "() -> i32 => " +
+                std::to_string(i.to_u64()) + "\n";
+        std::ofstream out(dir + "/m" + std::to_string(i.to_u64()) + ".rut", std::ios::binary);
         out << body;
         out.flush();
         if (!out.good()) return ~u64{0};
         out.close();
         std::error_code ec;
-        if (std::filesystem::file_size(dir + "/m" + std::to_string(i) + ".rut", ec) !=
+        if (std::filesystem::file_size(dir + "/m" + std::to_string(i.to_u64()) + ".rut", ec) !=
                 body.size() ||
             ec)
             return ~u64{0};
@@ -3200,8 +3211,10 @@ TEST(frontend, nested_import_cycle_is_diagnosed_on_default_linux_stack) {
     const std::string dir = std::filesystem::temp_directory_path().string() +
                             "/rut_frontend_import_cycle_stack_" +
                             std::to_string(static_cast<unsigned long long>(::getpid()));
-    for (u32 depth = 1; depth <= kImportChainDepth; ++depth) {
-        REQUIRE(write_import_chain(dir, depth, true) != ~u64{0});
+    for (::safecpp::range_int<1, __int128_t{kImportChainDepth} + 2> depth;
+         depth <= kImportChainDepth;
+         ++depth) {
+        REQUIRE(write_import_chain(dir, depth.to<unsigned>(), true) != ~u64{0});
         ImportChainRun run;
         run.main_path = dir + "/main.rut";
         // Copy after analyze_file has destroyed failed module/source storage, then
@@ -3236,9 +3249,9 @@ route GET "/" { guard req.http11 == true else { return 400 } return 200 }
     REQUIRE(ast);
 
     AstItem* route_item = nullptr;
-    for (u32 i = 0; i < ast->items.len; i++) {
-        if (ast->items[i].kind == AstItemKind::Route) {
-            route_item = &ast->items[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < ast->items.len; ++i) {
+        if (ast->items[i.index()].kind == AstItemKind::Route) {
+            route_item = &ast->items[i.index()];
             break;
         }
     }
@@ -3257,8 +3270,8 @@ route GET "/" { guard req.http11 == true else { return 400 } return 200 }
     REQUIRE_EQ(route.decorators.len, 1u);
 
     const auto expr_is_in_route_pool = [&route](const HirExpr* expr) {
-        for (u32 i = 0; i < route.exprs.len; i++) {
-            if (&route.exprs[i] == expr) return true;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < route.exprs.len; ++i) {
+            if (&route.exprs[i.index()] == expr) return true;
         }
         return false;
     };
@@ -3867,9 +3880,11 @@ route GET "/users" {
     REQUIRE(mir);
 
     bool saw_or = false;
-    for (u32 fi = 0; fi < mir->functions.len; fi++) {
-        for (u32 li = 0; li < mir->functions[fi].locals.len; li++) {
-            if (mir->functions[fi].locals[li].init.kind == MirValueKind::Or) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> fi; fi < mir->functions.len; ++fi) {
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> li;
+             li < mir->functions[fi.index()].locals.len;
+             ++li) {
+            if (mir->functions[fi.index()].locals[li.index()].init.kind == MirValueKind::Or) {
                 saw_or = true;
                 break;
             }
@@ -4075,10 +4090,10 @@ TEST(frontend, analyze_constant_folds_bitwise_literals) {
     REQUIRE(hir);
     REQUIRE_EQ(hir->routes[0].locals.len, 6u);
     const i64 expected[6] = {2, 7, 5, -1, 32, -1};
-    for (u32 i = 0; i < 6; i++) {
-        CHECK_EQ(static_cast<u8>(hir->routes[0].locals[i].init.kind),
+    for (::safecpp::range_int<0, 7> i; i < 6; ++i) {
+        CHECK_EQ(std::to_underlying(hir->routes[0].locals[i.index()].init.kind),
                  static_cast<u8>(HirExprKind::IntLit));
-        CHECK_EQ(hir->routes[0].locals[i].init.int_value, expected[i]);
+        CHECK_EQ(hir->routes[0].locals[i.index()].init.int_value, expected[i.index()]);
     }
 }
 
@@ -4253,11 +4268,11 @@ TEST(frontend, analyze_constant_folds_arith_literals) {
     REQUIRE(hir);
     REQUIRE_EQ(hir->routes[0].locals.len, 5u);
     const i64 expected[5] = {5, -3, 42, 3, 1};
-    for (u32 i = 0; i < 5; i++) {
-        const auto& init = hir->routes[0].locals[i].init;
+    for (::safecpp::range_int<0, 6> i; i < 5; ++i) {
+        const auto& init = hir->routes[0].locals[i.index()].init;
         CHECK(init.kind == HirExprKind::Tuple && init.checked_arithmetic);
         REQUIRE(init.args[0] != nullptr);
-        CHECK_EQ(init.args[0]->int_value, expected[i]);
+        CHECK_EQ(init.args[0]->int_value, expected[i.index()]);
         REQUIRE(init.args[1] != nullptr);
         CHECK_FALSE(init.args[1]->bool_value);
     }
@@ -4346,9 +4361,9 @@ TEST(frontend, int_literal_widening_thresholds) {
                                     -2147483648LL,
                                     -2147483649LL,
                                     static_cast<i64>(0x8000000000000000ull)};
-    for (u32 i = 0; i < 6; i++) {
-        CHECK(hir->routes[0].locals[i].init.type == HirTypeKind::Int);
-        CHECK_EQ(hir->routes[0].locals[i].init.int_value, expected_values[i]);
+    for (::safecpp::range_int<0, 7> i; i < 6; ++i) {
+        CHECK(hir->routes[0].locals[i.index()].init.type == HirTypeKind::Int);
+        CHECK_EQ(hir->routes[0].locals[i.index()].init.int_value, expected_values[i.index()]);
     }
 
     const char* over =
@@ -4379,12 +4394,12 @@ TEST(frontend, analyze_i64_builtin_folds_literals_and_identity) {
     REQUIRE(hir);
     REQUIRE_EQ(hir->routes[0].locals.len, 3u);
     const i64 expected[3] = {5, -3, 7};
-    for (u32 i = 0; i < 3; i++) {
-        CHECK_EQ(static_cast<u8>(hir->routes[0].locals[i].init.kind),
+    for (::safecpp::range_int<0, 4> i; i < 3; ++i) {
+        CHECK_EQ(std::to_underlying(hir->routes[0].locals[i.index()].init.kind),
                  static_cast<u8>(HirExprKind::IntLit));
-        CHECK_EQ(static_cast<u8>(hir->routes[0].locals[i].init.type),
+        CHECK_EQ(std::to_underlying(hir->routes[0].locals[i.index()].init.type),
                  static_cast<u8>(HirTypeKind::I64));
-        CHECK_EQ(hir->routes[0].locals[i].init.int_value, expected[i]);
+        CHECK_EQ(hir->routes[0].locals[i.index()].init.int_value, expected[i.index()]);
     }
 }
 
@@ -5037,12 +5052,13 @@ route GET "/x" {
     REQUIRE(mir);
     REQUIRE_EQ(mir->functions.len, 1u);
     u32 effect_count = 0;
-    for (u32 bi = 0; bi < mir->functions[0].blocks.len; bi++) {
-        const auto& block = mir->functions[0].blocks[bi];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < mir->functions[0].blocks.len; ++bi) {
+        const auto& block = mir->functions[0].blocks[bi.index()];
         test::add_test_count(effect_count, block.effects.len);
-        for (u32 ei = 0; ei < block.effects.len; ei++) {
-            REQUIRE_LT(block.effects[ei].value_index, mir->functions[0].values.len);
-            CHECK_EQ(static_cast<u8>(mir->functions[0].values[block.effects[ei].value_index].kind),
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> ei; ei < block.effects.len; ++ei) {
+            REQUIRE_LT(block.effects[ei.index()].value_index, mir->functions[0].values.len);
+            CHECK_EQ(std::to_underlying(
+                         mir->functions[0].values[block.effects[ei.index()].value_index].kind),
                      static_cast<u8>(MirValueKind::CacheSet));
         }
     }
@@ -5383,17 +5399,17 @@ TEST(frontend, rate_limit_invalid_limit_and_window_have_actionable_diagnostics) 
         "rate-limit limit must be greater than zero",
         "rate-limit window must round up to between 1 and 9223372036854775807 seconds",
     };
-    for (u32 i = 0; i < 2; i++) {
-        auto lexed = lex(lit(sources[i]));
+    for (const auto i : ::safecpp::checked_index_range<2>::constant<2>()) {
+        auto lexed = lex(lit(sources[i.index()]));
         REQUIRE(lexed);
         auto ast = parse_file_heap(lexed.value());
         REQUIRE_FALSE(ast.has_value());
         CHECK_EQ(ast.error().code, FrontendError::UnsupportedSyntax);
         CHECK_EQ(ast.error().span.line, 1u);
-        CHECK_EQ(ast.error().span.col, i == 0 ? 19u : 30u);
+        CHECK_EQ(ast.error().span.col, i.to<unsigned>() == 0 ? 19u : 30u);
         CHECK_EQ(test::checked_test_difference(ast.error().span.end, ast.error().span.start),
-                 i == 0 ? 1u : 2u);
-        CHECK(ast.error().detail.eq(lit(details[i])));
+                 i.to<unsigned>() == 0 ? 1u : 2u);
+        CHECK(ast.error().detail.eq(lit(details[i.index()])));
     }
 }
 
@@ -5500,11 +5516,11 @@ TEST(frontend, rate_limit_preserves_four_rules_per_route) {
     REQUIRE_EQ(hir.value().routes.len, 2u);
     const auto& rules = hir.value().routes[0].rate_limit;
     REQUIRE_EQ(rules.count, 4u);
-    for (u32 i = 0; i < rules.count; ++i) {
-        CHECK_EQ(rules.rules[i].max,
-                 test::checked_test_product(test::checked_test_sum(i, 1u), 10u));
-        CHECK_EQ(rules.rules[i].window_sec, 60u);
-        CHECK_EQ(rules.rules[i].key.count, 1u);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < rules.count; ++i) {
+        CHECK_EQ(rules.rules[i.index()].max,
+                 test::checked_test_product(test::checked_test_sum(i.to<unsigned>(), 1u), 10u));
+        CHECK_EQ(rules.rules[i.index()].window_sec, 60u);
+        CHECK_EQ(rules.rules[i.index()].key.count, 1u);
     }
     CHECK_EQ(rules.rules[0].key.comps[0].kind, RateLimitKeyKind::Ip);
     CHECK_EQ(rules.rules[1].key.comps[0].kind, RateLimitKeyKind::Header);
@@ -5626,12 +5642,12 @@ TEST(frontend, analyze_bitwise_i64_folds_and_adopts_literals) {
     REQUIRE(hir);
     REQUIRE_EQ(hir->routes[0].locals.len, 5u);
     const i64 expected[5] = {2, 1099511627776LL, -1, (7LL << 32) | 9, -1 /* shr >= 64 sign fill */};
-    for (u32 i = 0; i < 5; i++) {
-        CHECK_EQ(static_cast<u8>(hir->routes[0].locals[i].init.kind),
+    for (::safecpp::range_int<0, 6> i; i < 5; ++i) {
+        CHECK_EQ(std::to_underlying(hir->routes[0].locals[i.index()].init.kind),
                  static_cast<u8>(HirExprKind::IntLit));
-        CHECK_EQ(static_cast<u8>(hir->routes[0].locals[i].init.type),
+        CHECK_EQ(std::to_underlying(hir->routes[0].locals[i.index()].init.type),
                  static_cast<u8>(HirTypeKind::I64));
-        CHECK_EQ(hir->routes[0].locals[i].init.int_value, expected[i]);
+        CHECK_EQ(hir->routes[0].locals[i.index()].init.int_value, expected[i.index()]);
     }
 }
 
@@ -6695,9 +6711,9 @@ route GET "/x" {
     auto hir = analyze_file_heap_with_path(ast.value(), dir + "/main.rut");
     REQUIRE(hir);
     const HirFunction* imported_fn = nullptr;
-    for (u32 i = 0; i < hir->functions.len; i++) {
-        if (hir->functions[i].name.eq(lit("require_box"))) {
-            imported_fn = &hir->functions[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < hir->functions.len; ++i) {
+        if (hir->functions[i.index()].name.eq(lit("require_box"))) {
+            imported_fn = &hir->functions[i.index()];
             break;
         }
     }
@@ -7061,9 +7077,9 @@ route GET "/x" {
     REQUIRE(field->kind == HirExprKind::RespondGuardThen);
     CHECK_EQ(field->respond_status_code, 401);
     i64 embedded_guards = 0;
-    for (i64 index = 0; index < route.exprs.len; ++index)
+    for (::safecpp::range_int<0> index; index < route.exprs.len; ++index)
         test::add_test_count(embedded_guards,
-                             route.exprs[index].kind == HirExprKind::RespondGuardThen);
+                             route.exprs[index.index()].kind == HirExprKind::RespondGuardThen);
     CHECK_EQ(embedded_guards, 1);
 }
 
@@ -7270,7 +7286,8 @@ TEST(frontend, parse_return_response_byte_body_rejects_bad_escapes) {
 TEST(frontend, ordinary_byte_body_decoded_capacity_boundary) {
     for (u32 length : {4096u, 4097u}) {
         std::string source = "route GET \"/x\" { return response(200, body: b\"";
-        for (u32 i = 0; i < length; ++i) source += i % 2 == 0 ? "\\x00" : "\\xff";
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < length; ++i)
+            source += i.to<unsigned>() % 2 == 0 ? "\\x00" : "\\xff";
         source += "\") }\n";
         auto tokens = lex({source.data(), static_cast<u32>(source.size())});
         REQUIRE(tokens);
@@ -7292,8 +7309,8 @@ TEST(frontend, ordinary_byte_body_decoded_capacity_boundary) {
         if (rir.module.response_body_count == 1u) {
             const auto body = rir.module.response_bodies[0];
             CHECK_EQ(body.len.value(), 4096u);
-            for (i64 i = 0; i < body.len.value(); ++i)
-                CHECK_EQ(static_cast<u8>(body.ptr[i]), i % 2 == 0 ? 0u : 255u);
+            for (::safecpp::range_int<0> i; i < body.len.value(); ++i)
+                CHECK_EQ(::rut::byte_value(body.ptr[i.index()]), i.value() % 2 == 0 ? 0u : 255u);
         }
         rir.destroy();
     }
@@ -7343,9 +7360,9 @@ route GET "/x" { let code = require(req.http11) if code == 7 { return 200 } else
     REQUIRE(lowered);
     static const unsigned char kExpected[] = {'a', 0x00, 'b'};
     bool found = false;
-    for (u32 i = 0; i < rir.module.response_body_count; i++) {
-        if (rir.module.response_bodies[i].len.value() == sizeof(kExpected) &&
-            memcmp(rir.module.response_bodies[i].ptr, kExpected, sizeof(kExpected)) == 0)
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < rir.module.response_body_count; ++i) {
+        if (rir.module.response_bodies[i.index()].len.value() == sizeof(kExpected) &&
+            memcmp(rir.module.response_bodies[i.index()].ptr, kExpected, sizeof(kExpected)) == 0)
             found = true;
     }
     CHECK(found);
@@ -7419,9 +7436,9 @@ TEST(frontend, copied_hir_keeps_byte_body_after_original_destroyed) {
     REQUIRE(lowered);
     static const unsigned char kExpected[] = {'a', 0x00, 'b'};
     bool found = false;
-    for (u32 i = 0; i < rir.module.response_body_count; i++) {
-        if (rir.module.response_bodies[i].len.value() == sizeof(kExpected) &&
-            memcmp(rir.module.response_bodies[i].ptr, kExpected, sizeof(kExpected)) == 0)
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < rir.module.response_body_count; ++i) {
+        if (rir.module.response_bodies[i.index()].len.value() == sizeof(kExpected) &&
+            memcmp(rir.module.response_bodies[i.index()].ptr, kExpected, sizeof(kExpected)) == 0)
             found = true;
     }
     CHECK(found);
@@ -7521,10 +7538,10 @@ TEST(frontend, websocket_message_rejects_wire_opcode_access) {
                            ".binary != message.opcode",
                            "!(message.opcode == .binary)",
                            "!!(message.opcode != .binary)"};
-    for (u32 i = 0; i < 6; i++) {
+    for (const auto i : ::safecpp::checked_index_range<6>::constant<6>()) {
         std::string source =
             "upstream ws\nroute GET \"/ws\" { return websocket(ws) { message in\n guard ";
-        source += cases[i];
+        source += cases[i.index()];
         source += " else { message.drop() }\n message.forward() } }\n";
         auto tokens = lex({source.data(), static_cast<u32>(source.size())});
         REQUIRE(tokens);
@@ -7788,9 +7805,9 @@ static void check_general_ws_rir(const HirModule& module,
                                  test::TestCase* _tc,
                                  u32 only_route = 0xffffffffu) {
     REQUIRE(module.routes.len != 0);
-    for (u32 index = 0; index < module.routes.len; ++index) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> index; index < module.routes.len; ++index) {
         if (only_route != 0xffffffffu && index != only_route) continue;
-        const auto& route = module.routes[index];
+        const auto& route = module.routes[index.index()];
         REQUIRE(route.ws_handler.general_body_expr < route.exprs.len);
         auto callback = rut::make_mapped<HirRoute>();
         callback->is_ws_callback = true;
@@ -7871,8 +7888,8 @@ route GET "/ws" { return websocket(ws) { msg in
     guard let root = json.parse(msg.text) else { msg.drop() }
     guard let text = json.string(root) else { msg.drop() }
     guard )rut";
-        for (u32 i = 0; i < terms; ++i) {
-            if (i) source += " && ";
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < terms; ++i) {
+            if (i.to<unsigned>()) source += " && ";
             source += "same(text, \"ok\")";
         }
         source += " else { msg.drop() } msg.forward() } }";
@@ -7900,10 +7917,10 @@ TEST(frontend, websocket_bool_select_uses_ordinary_helpers_lets_and_optional_sel
     REQUIRE(hir);
     copied.reset();
     REQUIRE_EQ(hir->routes.len, 6u);
-    for (u32 i = 0; i < 5; ++i) {
-        CHECK_EQ(hir->routes[i].locals.len, 0u);
+    for (::safecpp::range_int<0, 6> i; i < 5; ++i) {
+        CHECK_EQ(hir->routes[i.index()].locals.len, 0u);
         bool selected = false;
-        for (const auto& node : hir->routes[i].ws_handler.len_guards)
+        for (const auto& node : hir->routes[i.index()].ws_handler.len_guards)
             selected |= node.accessor == WsLenGuard::Accessor::BoolSelect;
         CHECK(selected);
     }
@@ -7922,8 +7939,8 @@ func choose(_ msg: WebSocketMessage) -> bool {
     if msg.fromClient { msg.isText } else { msg.isBinary }
 }
 route GET "/ws" { return websocket(ws) { msg in guard )rut";
-        for (u32 i = 0; i < terms; ++i) {
-            if (i) source += " && ";
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < terms; ++i) {
+            if (i.to<unsigned>()) source += " && ";
             source += "choose(msg)";
         }
         source += " else { msg.drop() } msg.forward() } }";
@@ -7984,8 +8001,8 @@ TEST(frontend, websocket_borrowed_binary_uses_message_values_and_owned_recipes) 
     REQUIRE(hir);
     copied.reset();
     REQUIRE_EQ(hir->routes.len, 5u);
-    for (u32 i = 0; i < 4; ++i) {
-        const auto& route = hir->routes[i];
+    for (::safecpp::range_int<0, 5> i; i < 4; ++i) {
+        const auto& route = hir->routes[i.index()];
         CHECK_EQ(route.locals.len, 0u);
         CHECK(route.ws_handler.forward_payload.source == HirWsTextSource::MessageBytes);
         CHECK_EQ(route.exprs[route.ws_handler.forward_payload.prefix_expr].str_value.len.value(),
@@ -8095,7 +8112,8 @@ func maybeText(_ msg: WebSocketMessage) -> str { if msg.fromClient { msg.text } 
 route GET "/ws" { return websocket(ws) { msg in
     guard let text = maybeText(msg) else { msg.drop() }
 )rut";
-        for (u32 i = 0; i < count; ++i) source += "guard text == \"ok\" else { msg.drop() }\n";
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i)
+            source += "guard text == \"ok\" else { msg.drop() }\n";
         source += "msg.forward(text) } }";
         auto tokens = lex({source.data(), static_cast<u32>(source.size())});
         REQUIRE(tokens);
@@ -8177,8 +8195,8 @@ TEST(frontend, websocket_value_choices_use_general_ir_beyond_recipe_limits) {
     for (u32 terms : {14u, 15u}) {
         std::string source =
             "upstream ws\nfunc pick(_ msg: WebSocketMessage, _ root: Json) -> Json { if ";
-        for (u32 i = 0; i < terms; ++i) {
-            if (i) source += " && ";
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < terms; ++i) {
+            if (i.to<unsigned>()) source += " && ";
             source += "msg.fromClient";
         }
         source += R"rut( { json.get(root, "/a") } else { json.get(root, "/b") } }
@@ -8207,7 +8225,8 @@ func readChoice(_ msg: WebSocketMessage) -> Json {
 route GET "/ws" { return websocket(ws) { msg in
     guard let value = readChoice(msg) else { msg.drop() }
 )rut";
-        for (u32 i = 0; i < guards; ++i) source += "guard msg.isText else { msg.drop() }\n";
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < guards; ++i)
+            source += "guard msg.isText else { msg.drop() }\n";
         source += "msg.forward() } }";
         auto tokens = lex({source.data(), static_cast<u32>(source.size())});
         REQUIRE(tokens);
@@ -8353,8 +8372,8 @@ TEST(frontend, websocket_helper_bindings_use_general_ir_beyond_recipe_node_budge
         std::string source =
             "upstream ws\nfunc readValue(_ msg: WebSocketMessage) -> Json {\n"
             "guard let root = json.parse(msg.text) else { nil }\nif ";
-        for (u32 i = 0; i < terms; ++i) {
-            if (i != 0) source += " && ";
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < terms; ++i) {
+            if (i.to<unsigned>() != 0) source += " && ";
             source += "msg.fromClient";
         }
         source += R"rut( { root } else { nil } }
@@ -8445,8 +8464,8 @@ route GET "/scalar" { return websocket(ws) { msg in
     const auto& nodes = hir->routes[0].ws_handler.len_guards;
     REQUIRE_EQ(nodes.len, 7u);
     u32 roots = 0;
-    for (u32 i = 0; i < nodes.len; ++i)
-        if (!nodes[i].is_operand) test::add_test_count(roots);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < nodes.len; ++i)
+        if (!nodes[i.index()].is_operand) test::add_test_count(roots);
     CHECK_EQ(roots, 3u);
     CHECK(nodes[0].accessor == WsLenGuard::Accessor::FromClient);
     CHECK(nodes[1].accessor == WsLenGuard::Accessor::Opcode);
@@ -8469,8 +8488,8 @@ route GET "/scalar" { return websocket(ws) { msg in
 TEST(frontend, websocket_optional_conditions_use_general_ir_beyond_recipe_limits) {
     for (u32 terms : {15u, 16u}) {
         std::string source = "upstream ws\nfunc conditional(_ msg: WebSocketMessage) -> Json { if ";
-        for (u32 i = 0; i < terms; ++i) {
-            if (i != 0) source += " && ";
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < terms; ++i) {
+            if (i.to<unsigned>() != 0) source += " && ";
             source += "msg.fromClient";
         }
         source += R"rut( { json.parse(msg.text) } else { nil } }
@@ -8577,14 +8596,14 @@ TEST(frontend, websocket_json_helpers_share_all_scalar_and_pointer_projections) 
     const char* operations[] = {
         "string", "numberText", "stringify", "bool", "int", "kind", "count"};
     const char* types[] = {"str", "str", "str", "bool", "", "str", "i32"};
-    for (u32 i = 0; i < 7; ++i) {
+    for (const auto i : ::safecpp::checked_index_range<7>::constant<7>()) {
         std::string source = "upstream ws\nfunc extract(_ value: Json)";
-        if (types[i][0] != '\0') {
+        if (types[i.index()][0] != '\0') {
             source += " -> ";
-            source += types[i];
+            source += types[i.index()];
         }
         source += " => json.";
-        source += operations[i];
+        source += operations[i.index()];
         source += R"rut((value)
 func child(_ value: Json) -> Json => json.get(value, "/n\u{0}~0")
 route GET "/ws" { return websocket(ws) { msg in
@@ -8701,7 +8720,8 @@ route GET "/root-iflet" { return websocket(backend) { msg in
     REQUIRE(hir);
     copied.reset();
     REQUIRE_EQ(hir->routes.len, 5u);
-    for (u32 i = 0; i < hir->routes.len; ++i) CHECK_EQ(hir->routes[i].locals.len, 0u);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < hir->routes.len; ++i)
+        CHECK_EQ(hir->routes[i.index()].locals.len, 0u);
     auto mir = build_mir_heap(hir.value());
     REQUIRE(mir);
     FrontendRirModule rir{};
@@ -8774,8 +8794,8 @@ TEST(frontend, websocket_branch_bindings_use_general_ir_beyond_recipe_limits) {
     for (u32 count : {3u, 4u}) {
         std::string source =
             "upstream ws\nroute GET \"/ws\" { return websocket(ws) { msg in if msg.fromClient {\n";
-        for (u32 i = 0; i < count; ++i)
-            source += "guard let document" + std::to_string(i) +
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i)
+            source += "guard let document" + std::to_string(i.to<unsigned>()) +
                       " = json.parse(msg.text) else { msg.drop() }\n";
         source += "msg.forward() } else { msg.drop() } } }\n";
         auto tokens = lex({source.data(), static_cast<u32>(source.size())});
@@ -8791,7 +8811,8 @@ TEST(frontend, websocket_branch_bindings_use_general_ir_beyond_recipe_limits) {
             "upstream ws\nroute GET \"/ws\" { return websocket(ws) { msg in if let document = "
             "json.parse(msg.text) {\n"
             "guard msg.fromClient else { msg.drop() } guard msg.isText";
-        for (u32 i = 1; i < leaves; ++i) source += " || msg.isBinary";
+        for (::safecpp::range_int<1, UINT32_MAX + 1LL> i; i < leaves; ++i)
+            source += " || msg.isBinary";
         source +=
             " else { msg.drop() } guard json.get(document, \"/name\") != nil else { msg.drop() } "
             "msg.forward() } else { msg.drop() } } }\n";
@@ -8857,12 +8878,13 @@ route GET "/close" { return websocket(backend) { msg in
     REQUIRE(hir);
     copied.reset();
     REQUIRE_EQ(hir->routes.len, 4u);
-    for (u32 ri = 0; ri < hir->routes.len; ++ri) {
-        const auto& route = hir->routes[ri];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> ri; ri < hir->routes.len; ++ri) {
+        const auto& route = hir->routes[ri.index()];
         CHECK_EQ(route.locals.len, 0u);
         u32 roots = 0;
-        for (u32 i = 0; i < route.ws_handler.len_guards.len; ++i) {
-            const auto& node = route.ws_handler.len_guards[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < route.ws_handler.len_guards.len;
+             ++i) {
+            const auto& node = route.ws_handler.len_guards[i.index()];
             if (node.is_operand) continue;
             test::add_test_count(roots);
             for (u32 target : {node.pass_target, node.fail_target}) {
@@ -8887,16 +8909,18 @@ route GET "/close" { return websocket(backend) { msg in
 TEST(frontend, websocket_nested_if_bindings_keep_admission_capacity_at_four_levels) {
     std::string source =
         "upstream ws\nfunc identity<T>(_ value: T) -> T => value\nroute GET \"/ws\" {\n";
-    for (u32 i = 0; i < 16; ++i) source += "let captured" + std::to_string(i) + " = true\n";
+    for (const auto i : ::safecpp::checked_index_range<16>::constant<16>())
+        source += "let captured" + std::to_string(i.to<unsigned>()) + " = true\n";
     source += "return websocket(ws) { msg in\n";
-    for (u32 level = 0; level < 4; ++level) {
-        for (u32 i = 0; i < 6; ++i)
-            source += "let value" + std::to_string(level) + "_" + std::to_string(i) +
-                      " = identity(msg)\n";
+    for (const auto level : ::safecpp::checked_index_range<4>::constant<4>()) {
+        for (const auto i : ::safecpp::checked_index_range<6>::constant<6>())
+            source += "let value" + std::to_string(level.to<unsigned>()) + "_" +
+                      std::to_string(i.to<unsigned>()) + " = identity(msg)\n";
         source += "if msg.isText {\n";
     }
     source += "msg.forward()\n";
-    for (u32 level = 0; level < 4; ++level) source += "} else { msg.drop() }\n";
+    for ([[maybe_unused]] const auto level : ::safecpp::checked_index_range<4>::constant<4>())
+        source += "} else { msg.drop() }\n";
     source += "} }\n";
     auto tokens = lex({source.data(), static_cast<u32>(source.size())});
     REQUIRE(tokens);
@@ -8936,9 +8960,11 @@ TEST(frontend, websocket_nested_if_rejects_incomplete_paths_effects_and_scope_le
 TEST(frontend, websocket_nested_if_uses_shared_entry_after_fast_path_budgets) {
     for (u32 count : {4u, 5u}) {
         std::string source = "upstream ws\nroute GET \"/ws\" { return websocket(ws) { msg in ";
-        for (u32 i = 0; i < count; ++i) source += "if msg.isText { ";
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i)
+            source += "if msg.isText { ";
         source += "msg.forward() ";
-        for (u32 i = 0; i < count; ++i) source += "} else { msg.drop() } ";
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i)
+            source += "} else { msg.drop() } ";
         source += "} }\n";
         auto tokens = lex({source.data(), static_cast<u32>(source.size())});
         REQUIRE(tokens);
@@ -8951,7 +8977,8 @@ TEST(frontend, websocket_nested_if_uses_shared_entry_after_fast_path_budgets) {
     for (u32 leaves : {15u, 16u}) {
         std::string source = "upstream ws\nroute GET \"/ws\" { return websocket(ws) { msg in ";
         source += "guard msg.len == 2 else { msg.drop() } if msg.fromClient { if msg.isText";
-        for (u32 i = 1; i < leaves; ++i) source += " || msg.isBinary";
+        for (::safecpp::range_int<1, UINT32_MAX + 1LL> i; i < leaves; ++i)
+            source += " || msg.isBinary";
         source +=
             " { msg.forward() } else { msg.drop() } } else { if msg.isBinary { msg.drop() } else { "
             "msg.forward() } } } }\n";
@@ -9023,13 +9050,17 @@ route GET "/close" { return websocket(backend) { msg in
 TEST(frontend, websocket_if_branch_bindings_keep_full_admission_capacity) {
     std::string source =
         "upstream ws\nfunc identity<T>(_ value: T) -> T => value\nroute GET \"/ws\" {\n";
-    for (u32 i = 0; i < 16; ++i) source += "let captured" + std::to_string(i) + " = true\n";
+    for (const auto i : ::safecpp::checked_index_range<16>::constant<16>())
+        source += "let captured" + std::to_string(i.to<unsigned>()) + " = true\n";
     source += "return websocket(ws) { msg in\n";
-    for (u32 i = 0; i < 6; ++i) source += "let local" + std::to_string(i) + " = msg.fromClient\n";
+    for (const auto i : ::safecpp::checked_index_range<6>::constant<6>())
+        source += "let local" + std::to_string(i.to<unsigned>()) + " = msg.fromClient\n";
     source += "if msg.isText {\n";
-    for (u32 i = 0; i < 7; ++i) source += "let value" + std::to_string(i) + " = identity(msg)\n";
+    for (const auto i : ::safecpp::checked_index_range<7>::constant<7>())
+        source += "let value" + std::to_string(i.to<unsigned>()) + " = identity(msg)\n";
     source += "value6.forward() } else {\n";
-    for (u32 i = 0; i < 7; ++i) source += "let value" + std::to_string(i) + " = identity(msg)\n";
+    for (const auto i : ::safecpp::checked_index_range<7>::constant<7>())
+        source += "let value" + std::to_string(i.to<unsigned>()) + " = identity(msg)\n";
     source += "value6.drop() } } }\n";
     auto tokens = lex({source.data(), static_cast<u32>(source.size())});
     REQUIRE(tokens);
@@ -9097,8 +9128,8 @@ TEST(frontend, websocket_if_rejects_scope_leaks_bad_types_and_incomplete_paths) 
 TEST(frontend, websocket_if_conditions_share_guard_node_and_parser_bounds) {
     for (u32 count : {4u, 5u, 8u, 9u}) {
         std::string source = "upstream ws\nroute GET \"/ws\" { return websocket(ws) { msg in ";
-        for (u32 i = 0; i < count; ++i) {
-            if (i != 0) source += "else ";
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i) {
+            if (i.to<unsigned>() != 0) source += "else ";
             source += "if msg.isText { msg.drop() } ";
         }
         source += "else { msg.forward() } } }\n";
@@ -9118,7 +9149,8 @@ TEST(frontend, websocket_if_conditions_share_guard_node_and_parser_bounds) {
         std::string source =
             "upstream ws\nroute GET \"/ws\" { return websocket(ws) { msg in\n"
             "guard msg.isText else { msg.drop() }\nif msg.fromClient";
-        for (u32 i = 1; i < leaves; ++i) source += " || msg.isBinary";
+        for (::safecpp::range_int<1, UINT32_MAX + 1LL> i; i < leaves; ++i)
+            source += " || msg.isBinary";
         source += " { msg.forward() } else { msg.drop() } } }\n";
         auto tokens = lex({source.data(), static_cast<u32>(source.size())});
         REQUIRE(tokens);
@@ -9294,10 +9326,11 @@ TEST(frontend, websocket_callback_bindings_retain_capacity_and_share_general_gua
     for (u32 count : {0u, 16u}) {
         std::string source =
             "upstream ws\nfunc identity<T>(_ value: T) -> T => value\nroute GET \"/ws\" {\n";
-        for (u32 i = 0; i < count; ++i) source += "let captured" + std::to_string(i) + " = true\n";
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i)
+            source += "let captured" + std::to_string(i.to<unsigned>()) + " = true\n";
         source += "return websocket(ws) { msg in\n";
-        for (u32 i = 0; i < 7; ++i)
-            source += "let value" + std::to_string(i) + " = identity(msg).isText\n";
+        for (const auto i : ::safecpp::checked_index_range<7>::constant<7>())
+            source += "let value" + std::to_string(i.to<unsigned>()) + " = identity(msg).isText\n";
         source += "msg.forward() } }\n";
         auto tokens = lex({source.data(), static_cast<u32>(source.size())});
         REQUIRE(tokens);
@@ -9311,7 +9344,7 @@ TEST(frontend, websocket_callback_bindings_retain_capacity_and_share_general_gua
         std::string source =
             "upstream ws\nroute GET \"/ws\" { return websocket(ws) { msg in\n"
             "let client = msg.fromClient\nguard client";
-        for (u32 i = 1; i < leaves; ++i) source += " || client";
+        for (::safecpp::range_int<1, UINT32_MAX + 1LL> i; i < leaves; ++i) source += " || client";
         source += " else { msg.drop() }\nmsg.forward() } }\n";
         auto tokens = lex({source.data(), static_cast<u32>(source.size())});
         REQUIRE(tokens);
@@ -9325,7 +9358,8 @@ TEST(frontend, websocket_callback_bindings_retain_capacity_and_share_general_gua
     std::string source =
         "upstream ws\nroute GET \"/ws\" { return websocket(ws) { msg in\n"
         "let client = msg.fromClient\n";
-    for (u32 i = 0; i < 5; ++i) source += "guard client else { msg.drop() }\n";
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<5>::constant<5>())
+        source += "guard client else { msg.drop() }\n";
     source += "msg.forward() } }\n";
     auto tokens = lex({source.data(), static_cast<u32>(source.size())});
     REQUIRE(tokens);
@@ -9361,8 +9395,8 @@ route GET "/ws" { return websocket(ws) { message in
         CHECK(nodes[0].accessor == WsLenGuard::Accessor::JsonValid);
         CHECK_FALSE(nodes[0].negate);
         bool found = false;
-        for (u32 i = 0; i < nodes.len; ++i) {
-            if (nodes[i].accessor == WsLenGuard::Accessor::JsonHasPath) found = true;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < nodes.len; ++i) {
+            if (nodes[i.index()].accessor == WsLenGuard::Accessor::JsonHasPath) found = true;
         }
         CHECK(found);
         if (strstr(condition, "u{540d}")) {
@@ -9490,8 +9524,8 @@ TEST(frontend, websocket_nested_json_presence_and_guard_branch_paths) {
         REQUIRE(hir);
         bool found = false;
         const auto& nodes = hir->routes[0].ws_handler.len_guards;
-        for (u32 n = 0; n < nodes.len; ++n) {
-            const auto& node = nodes[n];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> n; n < nodes.len; ++n) {
+            const auto& node = nodes[n.index()];
             if (node.accessor == WsLenGuard::Accessor::JsonHasPath &&
                 node.pattern.eq(lit("/payload/name")))
                 found = true;
@@ -9721,12 +9755,12 @@ TEST(frontend, websocket_json_string_regex_uses_decoded_alias_path) {
         REQUIRE(hir);
         const auto& nodes = hir->routes[0].ws_handler.len_guards;
         bool found = false;
-        for (u32 i = 0; i < nodes.len; ++i) {
-            if (nodes[i].accessor != WsLenGuard::Accessor::JsonStringRegex) continue;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < nodes.len; ++i) {
+            if (nodes[i.index()].accessor != WsLenGuard::Accessor::JsonStringRegex) continue;
             found = true;
-            CHECK(nodes[i].pattern.eq(nested ? Str{"/a~1b/\0", 7} : Str{}));
-            CHECK(nodes[i].value.eq(lit("sub[0-9]+")));
-            CHECK(nodes[i].negate);
+            CHECK(nodes[i.index()].pattern.eq(nested ? Str{"/a~1b/\0", 7} : Str{}));
+            CHECK(nodes[i.index()].value.eq(lit("sub[0-9]+")));
+            CHECK(nodes[i.index()].negate);
         }
         CHECK(found);
     }
@@ -9972,8 +10006,8 @@ route GET "/ws" { return websocket(ws) { message in
     bool found_equal = false;
     bool found_suffix = false;
     bool found_contains = false;
-    for (u32 i = 0; i < handler.len_guards.len; i++) {
-        const auto& node = handler.len_guards[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < handler.len_guards.len; ++i) {
+        const auto& node = handler.len_guards[i.index()];
         found_valid |= node.accessor == WsLenGuard::Accessor::JsonNumberTextValid;
         found_prefix |= node.accessor == WsLenGuard::Accessor::JsonNumberTextPrefix;
         found_equal |= node.accessor == WsLenGuard::Accessor::JsonNumberTextEqual;
@@ -10060,8 +10094,8 @@ route GET "/ws" { return websocket(ws) { message in
     bool found_prefix = false;
     bool found_suffix = false;
     bool found_contains = false;
-    for (u32 i = 0; i < handler.len_guards.len; i++) {
-        const auto& node = handler.len_guards[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < handler.len_guards.len; ++i) {
+        const auto& node = handler.len_guards[i.index()];
         found_valid |= node.accessor == WsLenGuard::Accessor::JsonStringifyValid;
         found_equal |= node.accessor == WsLenGuard::Accessor::JsonStringifyEqual;
         found_prefix |= node.accessor == WsLenGuard::Accessor::JsonStringifyPrefix;
@@ -10196,8 +10230,8 @@ route GET "/ws" { return websocket(ws) { message in
     CHECK(nodes[2].accessor == WsLenGuard::Accessor::JsonBoolValid);
     u32 literal_checks = 0;
     u32 variants[2][2]{};
-    for (u32 i = 0; i < nodes.len; ++i) {
-        const auto& node = nodes[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < nodes.len; ++i) {
+        const auto& node = nodes[i.index()];
         if (node.accessor != WsLenGuard::Accessor::JsonBoolEqual) continue;
         CHECK(node.pattern.eq(lit("/enabled")));
         CHECK(node.bound <= 1);
@@ -10678,10 +10712,10 @@ TEST(frontend, websocket_max_message_size_accepts_slice_and_bulk_boundaries) {
     const char* values[] = {"1b", "16370b", "16kb", "64kb", "262130b"};
     const i64 expected_sizes[] = {
         1, kWsTerminateMessageCapacity, 16384, 65536, kWsMaxMessageCapacity};
-    for (u32 i = 0; i < 5; i++) {
+    for (const auto i : ::safecpp::checked_index_range<5>::constant<5>()) {
         std::string source = "upstream ws\nroute GET \"/ws\" { return websocket(ws, ";
         source += "maxMessageSize: ";
-        source += values[i];
+        source += values[i.index()];
         source += ") { message in message.forward() } }\n";
         auto lexed = lex({source.data(), static_cast<u32>(source.size())});
         REQUIRE(lexed);
@@ -10689,7 +10723,7 @@ TEST(frontend, websocket_max_message_size_accepts_slice_and_bulk_boundaries) {
         REQUIRE(ast);
         auto hir = analyze_file_heap(ast.value());
         REQUIRE(hir);
-        CHECK_EQ(hir->routes[0].ws_handler.max_message_size, expected_sizes[i]);
+        CHECK_EQ(hir->routes[0].ws_handler.max_message_size, expected_sizes[i.index()]);
     }
 }
 
@@ -10816,7 +10850,7 @@ TEST(frontend, analyze_websocket_close_reason_literal_and_byte_limit) {
         std::string source =
             "upstream ws\nroute GET \"/ws\" { return websocket(ws) { message in "
             "message.close(1008, \"";
-        for (u32 i = 0; i < count; i++) source += "\\u{20ac}";
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i) source += "\\u{20ac}";
         source += "\") } }\n";
         auto lexed = lex({source.data(), static_cast<u32>(source.size())});
         REQUIRE(lexed);
@@ -10878,9 +10912,9 @@ TEST(frontend, analyze_websocket_guard_close_policies) {
     const auto& route = hir->routes[0];
     REQUIRE_EQ(route.ws_handler.close_policies.len, 4u);
     REQUIRE_EQ(route.ws_handler.len_guards.len, 4u);
-    for (u32 i = 0; i < 4; i++)
-        CHECK_EQ(std::to_underlying(route.ws_handler.len_guards[i].verdict),
-                 test::checked_test_sum(i, 4u));
+    for (::safecpp::range_int<0, 5> i; i < 4; ++i)
+        CHECK_EQ(std::to_underlying(route.ws_handler.len_guards[i.index()].verdict),
+                 test::checked_test_sum(i.to<unsigned>(), 4u));
     CHECK_EQ(route.ws_handler.close_policies[0].code, 1008u);
     CHECK_EQ(route.ws_handler.close_policies[1].code, 1009u);
     CHECK_EQ(route.ws_handler.close_policies[1].reason_expr, 0xffffffffu);
@@ -11109,8 +11143,8 @@ route GET "/ws" { return websocket(ws) { message in
     CHECK(hir->routes[1].is_ws_terminate);
     u32 roots = 0;
     const auto& nodes = hir->routes[1].ws_handler.len_guards;
-    for (u32 i = 0; i < nodes.len; ++i)
-        if (!nodes[i].is_operand) test::add_test_count(roots);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < nodes.len; ++i)
+        if (!nodes[i.index()].is_operand) test::add_test_count(roots);
     CHECK_EQ(roots, 2u);
 }
 
@@ -11456,9 +11490,9 @@ TEST(frontend, decimal_integer_builtins_preserve_optional_width_and_accept_bytes
                                  "parseInt64(req.bodyBytes)",
                                  "\"42\" | parseInt(_)",
                                  "b\"42\" | parseInt64(_)"};
-    for (u32 i = 0; i < 6; ++i) {
+    for (const auto i : ::safecpp::checked_index_range<6>::constant<6>()) {
         std::string source = "route POST \"/\" { let value = ";
-        source += expressions[i];
+        source += expressions[i.index()];
         source += " guard let number = value else { return 400 } return 204 }";
         auto lexed = lex(lit(source.c_str()));
         REQUIRE(lexed);
@@ -11468,7 +11502,10 @@ TEST(frontend, decimal_integer_builtins_preserve_optional_width_and_accept_bytes
         REQUIRE(hir);
         const auto& result = hir->routes[0].locals[0];
         CHECK(result.may_nil);
-        CHECK(result.type == (i == 2 || i == 3 || i == 5 ? HirTypeKind::I64 : HirTypeKind::I32));
+        CHECK(result.type ==
+              (i.to<unsigned>() == 2 || i.to<unsigned>() == 3 || i.to<unsigned>() == 5
+                   ? HirTypeKind::I64
+                   : HirTypeKind::I32));
         ast.reset();
         auto mir = build_mir_heap(hir.value());
         REQUIRE(mir);
@@ -11524,9 +11561,9 @@ TEST(frontend, bytes_integer_methods_are_builtin_and_keep_exact_scalar_types) {
                            "readI32LE",
                            "readI64BE",
                            "readI64LE"};
-    for (u32 i = 0; i < 10; ++i) {
+    for (const auto i : ::safecpp::checked_index_range<10>::constant<10>()) {
         std::string source = "route POST \"/\" { let value = req.bodyBytes.";
-        source += names[i];
+        source += names[i.index()];
         source += "(0) guard let number = value else { return 400 } return 204 }";
         auto lexed = lex(lit(source.c_str()));
         REQUIRE(lexed);
@@ -11536,7 +11573,10 @@ TEST(frontend, bytes_integer_methods_are_builtin_and_keep_exact_scalar_types) {
         REQUIRE(hir);
         REQUIRE(hir->routes[0].locals.len > 0);
         const auto& result = hir->routes[0].locals[0];
-        CHECK(result.type == (i == 4 || i == 5 || i >= 8 ? HirTypeKind::I64 : HirTypeKind::I32));
+        CHECK(result.type ==
+              (i.to<unsigned>() == 4 || i.to<unsigned>() == 5 || i.to<unsigned>() >= 8
+                   ? HirTypeKind::I64
+                   : HirTypeKind::I32));
         CHECK(result.may_nil);
         ast.reset();
         auto mir = build_mir_heap(hir.value());
@@ -11732,10 +11772,10 @@ TEST(frontend, analyze_websocket_text_literal_conditions) {
                                 "message.text.isEmpty",
                                 "!message.text.isEmpty",
                                 "message.isText && message.text == \"a\\0b\\n\""};
-    for (u32 i = 0; i < 5; i++) {
+    for (const auto i : ::safecpp::checked_index_range<5>::constant<5>()) {
         std::string source =
             "upstream ws\nroute GET \"/ws\" { return websocket(ws) { message in\n guard ";
-        source += conditions[i];
+        source += conditions[i.index()];
         source += " else { message.drop() }\n message.forward()\n} }\n";
         auto lexed = lex({source.data(), static_cast<u32>(source.size())});
         REQUIRE(lexed);
@@ -11744,16 +11784,16 @@ TEST(frontend, analyze_websocket_text_literal_conditions) {
         auto hir = analyze_file_heap(ast.value());
         REQUIRE(hir);
         const auto& nodes = hir->routes[0].ws_handler.len_guards;
-        if (i < 2) {
+        if (i.to<unsigned>() < 2) {
             REQUIRE_EQ(nodes.len, 1u);
             CHECK(nodes[0].accessor == WsLenGuard::Accessor::TextEqual);
             CHECK(nodes[0].pattern.eq(lit("ping")));
-            CHECK_EQ(nodes[0].negate, i == 1);
-        } else if (i < 4) {
+            CHECK_EQ(nodes[0].negate, i.to<unsigned>() == 1);
+        } else if (i.to<unsigned>() < 4) {
             CHECK(nodes[0].accessor == WsLenGuard::Accessor::Len);
             CHECK(nodes[0].cmp == WsLenGuard::Cmp::Eq);
             CHECK_EQ(nodes[0].bound, 0u);
-            CHECK_EQ(nodes[0].negate, i == 3);
+            CHECK_EQ(nodes[0].negate, i.to<unsigned>() == 3);
         } else {
             REQUIRE_EQ(nodes.len, 3u);
             CHECK(nodes[1].accessor == WsLenGuard::Accessor::TextEqual);
@@ -11828,7 +11868,8 @@ TEST(frontend, analyze_websocket_condition_forest_overflow_uses_shared_entry) {
     for (u32 leaves : {16u, 17u}) {
         std::string source = "upstream ws\nroute GET \"/ws\" { return websocket(ws) { message in\n";
         source += "guard message.isText";
-        for (u32 i = 1; i < leaves; i++) source += " || message.isBinary";
+        for (::safecpp::range_int<1, UINT32_MAX + 1LL> i; i < leaves; ++i)
+            source += " || message.isBinary";
         source += " else { message.drop() }\nmessage.forward()\n} }\n";
         auto lexed = lex({source.data(), static_cast<u32>(source.size())});
         REQUIRE(lexed);
@@ -11847,9 +11888,9 @@ TEST(frontend, analyze_websocket_condition_forest_overflow_uses_shared_entry) {
     for (u32 extra : {1u, 2u}) {
         std::string source = "upstream ws\nroute GET \"/ws\" { return websocket(ws) { message in\n";
         source += "guard message.isText";
-        for (u32 i = 1; i < 16; i++) source += " || message.isBinary";
+        for (::safecpp::range_int<1, 17> i; i < 16; ++i) source += " || message.isBinary";
         source += " else { message.drop() }\n";
-        for (u32 i = 0; i < extra; i++)
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < extra; ++i)
             source += "guard message.fromClient else { message.drop() }\n";
         source += "message.forward()\n} }\n";
         auto lexed = lex({source.data(), static_cast<u32>(source.size())});
@@ -11867,7 +11908,8 @@ TEST(frontend, analyze_websocket_condition_forest_overflow_uses_shared_entry) {
     }
     // A fifth pure guard uses the general entry instead of the four-clause fast path.
     std::string source = "upstream ws\nroute GET \"/ws\" { return websocket(ws) { message in\n";
-    for (u32 i = 0; i < 5; i++) source += "guard message.isText else { message.drop() }\n";
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<5>::constant<5>())
+        source += "guard message.isText else { message.drop() }\n";
     source += "message.forward()\n} }\n";
     auto lexed = lex({source.data(), static_cast<u32>(source.size())});
     REQUIRE(lexed);
@@ -11933,8 +11975,8 @@ TEST(frontend, build_mir_includes_ws_terminate_http_route) {
              hir->routes[0].control.direct_term.upstream_index);
     bool saw_admission_failure = false;
     bool saw_ws_forward = false;
-    for (u32 bi = 0; bi < mir->functions[0].blocks.len; bi++) {
-        const MirTerminator& term = mir->functions[0].blocks[bi].term;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < mir->functions[0].blocks.len; ++bi) {
+        const MirTerminator& term = mir->functions[0].blocks[bi.index()].term;
         saw_admission_failure |=
             term.kind == MirTerminatorKind::ReturnStatus && term.status_code == 403;
         saw_ws_forward |= term.kind == MirTerminatorKind::ForwardUpstream &&
@@ -12129,7 +12171,7 @@ TEST(frontend, websocket_binary_replacement_enforces_decoded_literal_and_route_l
         std::string source = "upstream ws\nroute GET \"/ws\" { return websocket(ws";
         if (length < 100) source += ", maxMessageSize: 4b";
         source += ") { message in message.forward(b\"";
-        for (u32 i = 0; i < length; ++i) source += "\\xff";
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < length; ++i) source += "\\xff";
         source += "\") } }\n";
         auto tokens = lex({source.data(), static_cast<u32>(source.size())});
         REQUIRE(tokens);
@@ -12174,10 +12216,10 @@ TEST(frontend, websocket_text_affix_rewrite_analyzes_bounded_concatenation) {
                                  "\"a\" + \"b\""};
     const Str prefixes[] = {{}, {"pre", 3}, {}, {"ab", 2}, {"ab", 2}};
     const Str suffixes[] = {{}, {}, {"end", 3}, {"cd", 2}, {}};
-    for (u32 i = 0; i < 5; i++) {
+    for (const auto i : ::safecpp::checked_index_range<5>::constant<5>()) {
         std::string source =
             "upstream ws\nroute GET \"/ws\" { return websocket(ws) { message in\nmessage.forward(";
-        source += expressions[i];
+        source += expressions[i.index()];
         source += ") } }\n";
         auto tokens = lex({source.data(), static_cast<u32>(source.size())});
         REQUIRE(tokens);
@@ -12187,9 +12229,10 @@ TEST(frontend, websocket_text_affix_rewrite_analyzes_bounded_concatenation) {
         REQUIRE(hir);
         const auto& route = hir->routes[0];
         const auto& recipe = route.ws_handler.forward_payload;
-        CHECK_EQ(recipe.source, i != 4 ? HirWsTextSource::MessageText : HirWsTextSource::Literal);
-        CHECK(route.exprs[recipe.prefix_expr].str_value.eq(prefixes[i]));
-        CHECK(route.exprs[recipe.suffix_expr].str_value.eq(suffixes[i]));
+        CHECK_EQ(recipe.source,
+                 i.to<unsigned>() != 4 ? HirWsTextSource::MessageText : HirWsTextSource::Literal);
+        CHECK(route.exprs[recipe.prefix_expr].str_value.eq(prefixes[i.index()]));
+        CHECK(route.exprs[recipe.suffix_expr].str_value.eq(suffixes[i.index()]));
     }
 }
 
@@ -12383,7 +12426,8 @@ TEST(frontend, websocket_text_affix_rewrite_rejects_unbounded_or_unsupported_exp
     std::string deep =
         "upstream ws\nroute GET \"/ws\" { return websocket(ws) { message in "
         "message.forward(message.text";
-    for (u32 i = 0; i < 40; i++) deep += " + \"\"";
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<40>::constant<40>())
+        deep += " + \"\"";
     deep += ") } }\n";
     auto tokens = lex({deep.data(), static_cast<u32>(deep.size())});
     REQUIRE(tokens);
@@ -12397,7 +12441,8 @@ TEST(frontend, websocket_text_affix_rewrite_rejects_unbounded_or_unsupported_exp
 TEST(frontend, websocket_text_affix_node_budget_and_utf8_validation) {
     for (u32 levels : {4u, 5u}) {
         std::string expr = "\"\"";
-        for (u32 i = 0; i < levels; i++) expr = "(" + expr + " + " + expr + ")";
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < levels; ++i)
+            expr = "(" + expr + " + " + expr + ")";
         expr.replace(expr.find("\"\""), 2, "message.text");
         std::string source =
             "upstream ws\nroute GET \"/ws\" { return websocket(ws) { message in message.forward(" +
@@ -14131,8 +14176,8 @@ TEST(frontend, build_mir_collects_max_route_guards_and_waits) {
     i64 yield_count = 0;
     u16 next_state = 1;
     i64 previous_span = -1;
-    for (i64 i = 0; i < 12; ++i) {
-        const auto& term = mir->functions[0].blocks[i].term;
+    for (::safecpp::range_int<0, 13> i; i < 12; ++i) {
+        const auto& term = mir->functions[0].blocks[i.index()].term;
         CHECK(term.span.start > previous_span);
         previous_span = term.span.start;
         if (term.kind == MirTerminatorKind::YieldTimer) {
@@ -14142,7 +14187,8 @@ TEST(frontend, build_mir_collects_max_route_guards_and_waits) {
             test::add_test_count(next_state);
         } else {
             CHECK_EQ(term.kind, MirTerminatorKind::Branch);
-            CHECK_EQ(term.then_block, test::checked_test_sum<decltype(term.then_block)>(i, 1));
+            CHECK_EQ(term.then_block,
+                     test::checked_test_sum<decltype(term.then_block)>(i.value(), 1));
             CHECK(term.else_block < mir->functions[0].blocks.len);
         }
     }
@@ -15225,15 +15271,15 @@ route {
     REQUIRE(hir);
     REQUIRE_EQ(hir->functions.len, 1u);
     u32 function_effects = 0;
-    for (u32 i = 0; i < hir->functions[0].exprs.len; i++) {
-        const auto kind = hir->functions[0].exprs[i].kind;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < hir->functions[0].exprs.len; ++i) {
+        const auto kind = hir->functions[0].exprs[i.index()].kind;
         test::add_test_count(function_effects,
                              kind == HirExprKind::RespSetHeader ||
                                  kind == HirExprKind::RespAddHeader ||
                                  kind == HirExprKind::RespRemoveHeader);
         if (kind == HirExprKind::RespSetHeader) {
-            REQUIRE(hir->functions[0].exprs[i].lhs != nullptr);
-            CHECK_EQ(hir->functions[0].exprs[i].lhs->kind, HirExprKind::ReqPath);
+            REQUIRE(hir->functions[0].exprs[i.index()].lhs != nullptr);
+            CHECK_EQ(hir->functions[0].exprs[i.index()].lhs->kind, HirExprKind::ReqPath);
         }
     }
     REQUIRE_EQ(function_effects, 3u);
@@ -15255,13 +15301,16 @@ route {
     u32 adds = 0;
     u32 removes = 0;
     u32 commits = 0;
-    for (u32 bi = 0; bi < rir.module.functions[0].block_count; bi++) {
-        const auto& block = rir.module.functions[0].blocks[bi];
-        for (u32 ii = 0; ii < block.inst_count; ii++) {
-            test::add_test_count(sets, block.insts[ii].op == rir::Opcode::RespSetHeader);
-            test::add_test_count(adds, block.insts[ii].op == rir::Opcode::RespAddHeader);
-            test::add_test_count(removes, block.insts[ii].op == rir::Opcode::RespRemoveHeader);
-            test::add_test_count(commits, block.insts[ii].op == rir::Opcode::RespCommitHeaders);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < rir.module.functions[0].block_count;
+         ++bi) {
+        const auto& block = rir.module.functions[0].blocks[bi.index()];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> ii; ii < block.inst_count; ++ii) {
+            test::add_test_count(sets, block.insts[ii.index()].op == rir::Opcode::RespSetHeader);
+            test::add_test_count(adds, block.insts[ii.index()].op == rir::Opcode::RespAddHeader);
+            test::add_test_count(removes,
+                                 block.insts[ii.index()].op == rir::Opcode::RespRemoveHeader);
+            test::add_test_count(commits,
+                                 block.insts[ii.index()].op == rir::Opcode::RespCommitHeaders);
         }
     }
     CHECK_EQ(sets, 1u);
@@ -15304,10 +15353,10 @@ route "/" use chain access {
                 CHECK(guard.fail_body.direct_term.commit_response_mutations);
             }
         } else {
-            for (u32 ai = 0; ai < guard.fail_match_count; ai++)
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> ai; ai < guard.fail_match_count; ++ai)
                 CHECK(module
                           .guard_match_arms[test::checked_test_sum<size_t>(guard.fail_match_start,
-                                                                           ai)]
+                                                                           ai.to<unsigned>())]
                           .direct_term.commit_response_mutations);
         }
     };
@@ -15325,7 +15374,8 @@ route "/" use chain access {
     CHECK_EQ(route.guards[1].fail_body.body_kind, HirGuardBody::BodyKind::Direct);
     CHECK_EQ(route.guards[2].fail_body.body_kind, HirGuardBody::BodyKind::If);
     CHECK_EQ(route.guards[3].fail_kind, HirGuard::FailKind::Match);
-    for (u32 gi = 0; gi < route.guards.len; gi++) check_fail_terms(hir.value(), route.guards[gi]);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> gi; gi < route.guards.len; ++gi)
+        check_fail_terms(hir.value(), route.guards[gi.index()]);
 
     REQUIRE_EQ(route.control.kind, HirControlKind::Match);
     REQUIRE_EQ(route.control.match_arms.len, 2u);
@@ -15352,8 +15402,8 @@ func build_local(_ resp: Response) -> i32 {
     REQUIRE(hir);
     REQUIRE_EQ(hir->functions.len, 1u);
     u32 response_effects = 0;
-    for (u32 i = 0; i < hir->functions[0].exprs.len; i++) {
-        const auto kind = hir->functions[0].exprs[i].kind;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < hir->functions[0].exprs.len; ++i) {
+        const auto kind = hir->functions[0].exprs[i.index()].kind;
         test::add_test_count(response_effects,
                              kind == HirExprKind::RespSetHeader ||
                                  kind == HirExprKind::RespAddHeader ||
@@ -16579,15 +16629,15 @@ route GET "/users" {
     REQUIRE(hir);
 
     const u32 protocol_index = [&]() {
-        for (u32 i = 0; i < hir->protocols.len; i++) {
-            if (hir->protocols[i].name.eq(lit("Hashable"))) return i;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i.to<unsigned>() < hir->protocols.len; i++) {
+            if (hir->protocols[i.index()].name.eq(lit("Hashable"))) return i.to<unsigned>();
         }
         return hir->protocols.len;
     }();
     REQUIRE(protocol_index < hir->protocols.len);
     const HirImpl* imported_impl = nullptr;
-    for (u32 i = 0; i < hir->impls.len; i++) {
-        const auto& impl = hir->impls[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i.to<unsigned>() < hir->impls.len; i++) {
+        const auto& impl = hir->impls[i.index()];
         if (impl.protocol_index != protocol_index || impl.is_generic_template ||
             impl.type != HirTypeKind::Struct)
             continue;
@@ -17905,12 +17955,14 @@ route GET "/users" { let state = wrap(proto.Result<proto.Box<proto.Result<i32>>>
     REQUIRE(mir);
 
     bool found = false;
-    for (u32 vi = 0; vi < mir->variants.len; vi++) {
-        const auto& variant = mir->variants[vi];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> vi; vi < mir->variants.len; ++vi) {
+        const auto& variant = mir->variants[vi.index()];
         if (variant.template_variant_index == 0xffffffffu) continue;
         bool variant_fully_instantiated = variant.instance_type_arg_count != 0;
-        for (u32 ai = 0; variant_fully_instantiated && ai < variant.instance_type_arg_count; ai++) {
-            if (variant.instance_shape_indices[ai].value() == 0xffffffffu)
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> ai;
+             variant_fully_instantiated && ai < variant.instance_type_arg_count;
+             ++ai) {
+            if (variant.instance_shape_indices[ai.index()].value() == 0xffffffffu)
                 variant_fully_instantiated = false;
         }
         if (!variant_fully_instantiated) continue;
@@ -17922,9 +17974,10 @@ route GET "/users" { let state = wrap(proto.Result<proto.Box<proto.Result<i32>>>
         const auto& payload_struct = mir->structs[c.payload_struct_index];
         if (payload_struct.template_struct_index == 0xffffffffu) continue;
         bool payload_fully_instantiated = payload_struct.instance_type_arg_count != 0;
-        for (u32 ai = 0; payload_fully_instantiated && ai < payload_struct.instance_type_arg_count;
-             ai++) {
-            if (payload_struct.instance_shape_indices[ai].value() == 0xffffffffu)
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> ai;
+             payload_fully_instantiated && ai < payload_struct.instance_type_arg_count;
+             ++ai) {
+            if (payload_struct.instance_shape_indices[ai.index()].value() == 0xffffffffu)
                 payload_fully_instantiated = false;
         }
         if (!payload_fully_instantiated) continue;
@@ -17955,8 +18008,8 @@ func wrap(x: Result<Box<Result<i32>>>) -> Result<Box<Result<i32>>> => x
     REQUIRE(mir);
 
     bool found = false;
-    for (u32 vi = 0; vi < mir->variants.len; vi++) {
-        const auto& variant = mir->variants[vi];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> vi; vi < mir->variants.len; ++vi) {
+        const auto& variant = mir->variants[vi.index()];
         if (variant.template_variant_index == 0xffffffffu) continue;
         if (variant.cases.len == 0) continue;
         const auto& c = variant.cases[0];
@@ -17989,8 +18042,8 @@ func wrap(x: Wrap<i32>) -> Wrap<i32> => x
     REQUIRE(mir);
 
     bool found = false;
-    for (u32 si = 0; si < mir->structs.len; si++) {
-        const auto& st = mir->structs[si];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> si; si < mir->structs.len; ++si) {
+        const auto& st = mir->structs[si.index()];
         if (st.template_struct_index == 0xffffffffu) continue;
         if (st.fields.len == 0) continue;
         const auto& field = st.fields[0];
@@ -19179,8 +19232,8 @@ TEST(frontend, variant_payload_binding_flows_into_match_arm_block) {
     }
     REQUIRE_EQ(hir->routes[0].locals.len, 2u);
     bool saw_y = false;
-    for (u32 i = 0; i < hir->routes[0].locals.len; i++) {
-        const auto& local = hir->routes[0].locals[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < hir->routes[0].locals.len; ++i) {
+        const auto& local = hir->routes[0].locals[i.index()];
         if (!local.name.eq(lit("y"))) continue;
         saw_y = true;
         CHECK_EQ(local.type, HirTypeKind::I32);
@@ -19453,10 +19506,10 @@ route GET "/users" {
     REQUIRE(mir);
 
     bool found = false;
-    for (u32 fi = 0; fi < mir->functions.len; fi++) {
-        const auto& fn = mir->functions[fi];
-        for (u32 vi = 0; vi < fn.values.len; vi++) {
-            const auto& value = fn.values[vi];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> fi; fi < mir->functions.len; ++fi) {
+        const auto& fn = mir->functions[fi.index()];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> vi; vi < fn.values.len; ++vi) {
+            const auto& value = fn.values[vi.index()];
             if (value.kind != MirValueKind::MatchPayload) continue;
             CHECK_EQ(value.type, MirTypeKind::Struct);
             CHECK(value.struct_index < mir->structs.len);
@@ -19497,9 +19550,9 @@ route GET "/users" {
     REQUIRE(hir);
 
     const HirFunction* imported_fn = nullptr;
-    for (u32 i = 0; i < hir->functions.len; i++) {
-        if (hir->functions[i].name.eq(lit("unwrap"))) {
-            imported_fn = &hir->functions[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i.to<unsigned>() < hir->functions.len; i++) {
+        if (hir->functions[i.index()].name.eq(lit("unwrap"))) {
+            imported_fn = &hir->functions[i.index()];
             break;
         }
     }
@@ -19549,10 +19602,10 @@ route GET "/users" {
     const HirFunction* make_box = nullptr;
     const HirFunction* pick_or = nullptr;
     const HirFunction* pick_match = nullptr;
-    for (u32 i = 0; i < hir->functions.len; i++) {
-        if (hir->functions[i].name.eq(lit("makeBox"))) make_box = &hir->functions[i];
-        if (hir->functions[i].name.eq(lit("pickOr"))) pick_or = &hir->functions[i];
-        if (hir->functions[i].name.eq(lit("pickMatch"))) pick_match = &hir->functions[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i.to<unsigned>() < hir->functions.len; i++) {
+        if (hir->functions[i.index()].name.eq(lit("makeBox"))) make_box = &hir->functions[i.index()];
+        if (hir->functions[i.index()].name.eq(lit("pickOr"))) pick_or = &hir->functions[i.index()];
+        if (hir->functions[i.index()].name.eq(lit("pickMatch"))) pick_match = &hir->functions[i.index()];
     }
     REQUIRE(make_box != nullptr);
     REQUIRE(pick_or != nullptr);
@@ -19605,15 +19658,15 @@ route GET "/users" {
     REQUIRE(hir);
 
     const auto* maybe_code = [&]() -> const HirProtocol* {
-        for (u32 i = 0; i < hir->protocols.len; i++) {
-            if (hir->protocols[i].name.eq(lit("MaybeCode"))) return &hir->protocols[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i.to<unsigned>() < hir->protocols.len; i++) {
+            if (hir->protocols[i.index()].name.eq(lit("MaybeCode"))) return &hir->protocols[i.index()];
         }
         return nullptr;
     }();
     REQUIRE(maybe_code != nullptr);
     const auto* maybe_code_req = [&]() -> const HirProtocol::MethodDecl* {
-        for (u32 i = 0; i < maybe_code->methods.len; i++) {
-            if (maybe_code->methods[i].name.eq(lit("code"))) return &maybe_code->methods[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i.to<unsigned>() < maybe_code->methods.len; i++) {
+            if (maybe_code->methods[i.index()].name.eq(lit("code"))) return &maybe_code->methods[i.index()];
         }
         return nullptr;
     }();
@@ -19623,15 +19676,15 @@ route GET "/users" {
     CHECK_FALSE(maybe_code_req->return_may_error);
 
     const auto* maybe_fail = [&]() -> const HirProtocol* {
-        for (u32 i = 0; i < hir->protocols.len; i++) {
-            if (hir->protocols[i].name.eq(lit("MaybeFail"))) return &hir->protocols[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i.to<unsigned>() < hir->protocols.len; i++) {
+            if (hir->protocols[i.index()].name.eq(lit("MaybeFail"))) return &hir->protocols[i.index()];
         }
         return nullptr;
     }();
     REQUIRE(maybe_fail != nullptr);
     const auto* maybe_fail_req = [&]() -> const HirProtocol::MethodDecl* {
-        for (u32 i = 0; i < maybe_fail->methods.len; i++) {
-            if (maybe_fail->methods[i].name.eq(lit("code"))) return &maybe_fail->methods[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i.to<unsigned>() < maybe_fail->methods.len; i++) {
+            if (maybe_fail->methods[i.index()].name.eq(lit("code"))) return &maybe_fail->methods[i.index()];
         }
         return nullptr;
     }();
@@ -19672,8 +19725,8 @@ route GET "/users" {
     REQUIRE(hir);
 
     const auto* run_opt = [&]() -> const HirFunction* {
-        for (u32 i = 0; i < hir->functions.len; i++) {
-            if (hir->functions[i].name.eq(lit("runOpt"))) return &hir->functions[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i.to<unsigned>() < hir->functions.len; i++) {
+            if (hir->functions[i.index()].name.eq(lit("runOpt"))) return &hir->functions[i.index()];
         }
         return nullptr;
     }();
@@ -19685,8 +19738,8 @@ route GET "/users" {
     CHECK_FALSE(run_opt->body.lhs->may_error);
 
     const auto* run_err = [&]() -> const HirFunction* {
-        for (u32 i = 0; i < hir->functions.len; i++) {
-            if (hir->functions[i].name.eq(lit("runErr"))) return &hir->functions[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i.to<unsigned>() < hir->functions.len; i++) {
+            if (hir->functions[i.index()].name.eq(lit("runErr"))) return &hir->functions[i.index()];
         }
         return nullptr;
     }();
@@ -19776,8 +19829,8 @@ route GET "/users" {
     REQUIRE(hir);
 
     const auto* holder = [&]() -> const HirStruct* {
-        for (u32 i = 0; i < hir->structs.len; i++) {
-            if (hir->structs[i].name.eq(lit("Holder"))) return &hir->structs[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i.to<unsigned>() < hir->structs.len; i++) {
+            if (hir->structs[i.index()].name.eq(lit("Holder"))) return &hir->structs[i.index()];
         }
         return nullptr;
     }();
@@ -19788,8 +19841,8 @@ route GET "/users" {
     CHECK(hir->type_shapes[field.type_args[0].shape_index].type == HirTypeKind::Struct);
 
     const auto* result = [&]() -> const HirVariant* {
-        for (u32 i = 0; i < hir->variants.len; i++) {
-            if (hir->variants[i].name.eq(lit("Result"))) return &hir->variants[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i.to<unsigned>() < hir->variants.len; i++) {
+            if (hir->variants[i.index()].name.eq(lit("Result"))) return &hir->variants[i.index()];
         }
         return nullptr;
     }();
@@ -20389,8 +20442,8 @@ TEST(frontend, custom_error_struct_with_extra_fields_lowers_to_rir_struct) {
     auto lowered = lower_to_rir(mir.value(), rir);
     REQUIRE(lowered);
     bool found_auth_error = false;
-    for (u32 i = 0; i < rir.module.struct_count; i++) {
-        auto* sd = rir.module.struct_defs[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < rir.module.struct_count; ++i) {
+        auto* sd = rir.module.struct_defs[i.index()];
         if (!sd->name.eq(lit("AuthError"))) continue;
         found_auth_error = true;
         REQUIRE_EQ(sd->field_count, 3u);
@@ -20454,8 +20507,8 @@ TEST(frontend, custom_error_struct_with_tuple_field_lowers_to_rir_struct) {
     auto lowered = lower_to_rir(mir.value(), rir);
     REQUIRE(lowered);
     bool found_auth_error = false;
-    for (u32 i = 0; i < rir.module.struct_count; i++) {
-        auto* sd = rir.module.struct_defs[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < rir.module.struct_count; ++i) {
+        auto* sd = rir.module.struct_defs[i.index()];
         if (!sd->name.eq(lit("AuthError"))) continue;
         found_auth_error = true;
         REQUIRE_EQ(sd->field_count, 2u);
@@ -20658,8 +20711,8 @@ TEST(frontend, lower_to_rir_emits_standard_error_struct) {
     auto lowered = lower_to_rir(mir.value(), rir);
     REQUIRE(lowered);
     bool found_error = false;
-    for (u32 i = 0; i < rir.module.struct_count; i++) {
-        auto* sd = rir.module.struct_defs[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < rir.module.struct_count; ++i) {
+        auto* sd = rir.module.struct_defs[i.index()];
         if (!sd->name.eq(lit("Error"))) continue;
         found_error = true;
         REQUIRE_EQ(sd->field_count, 5u);
@@ -20690,10 +20743,11 @@ TEST(frontend, lower_to_rir_uses_module_name_for_error_file_field) {
     auto lowered = lower_to_rir(mir.value(), rir);
     REQUIRE(lowered);
     bool saw_custom_file = false;
-    for (u32 bi = 0; bi < rir.module.functions[0].block_count; bi++) {
-        const auto& block = rir.module.functions[0].blocks[bi];
-        for (u32 ii = 0; ii < block.inst_count; ii++) {
-            const auto& inst = block.insts[ii];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < rir.module.functions[0].block_count;
+         ++bi) {
+        const auto& block = rir.module.functions[0].blocks[bi.index()];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> ii; ii < block.inst_count; ++ii) {
+            const auto& inst = block.insts[ii.index()];
             if (inst.op != rir::Opcode::ConstStr) continue;
             if (inst.imm.str_val.eq(lit("custom_frontend.rut"))) {
                 saw_custom_file = true;
@@ -20726,16 +20780,17 @@ TEST(frontend, custom_error_struct_lowers_with_standard_error_metadata) {
     bool saw_msg = false;
     bool saw_file = false;
     bool saw_func = false;
-    for (u32 i = 0; i < rir.module.struct_count; i++) {
-        auto* sd = rir.module.struct_defs[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < rir.module.struct_count; ++i) {
+        auto* sd = rir.module.struct_defs[i.index()];
         if (!sd->name.eq(lit("Error"))) continue;
         saw_error_struct = true;
         break;
     }
-    for (u32 bi = 0; bi < rir.module.functions[0].block_count; bi++) {
-        const auto& block = rir.module.functions[0].blocks[bi];
-        for (u32 ii = 0; ii < block.inst_count; ii++) {
-            const auto& inst = block.insts[ii];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < rir.module.functions[0].block_count;
+         ++bi) {
+        const auto& block = rir.module.functions[0].blocks[bi.index()];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> ii; ii < block.inst_count; ++ii) {
+            const auto& inst = block.insts[ii.index()];
             if (inst.op != rir::Opcode::ConstStr) continue;
             saw_msg = saw_msg || inst.imm.str_val.eq(lit("timed out"));
             saw_file = saw_file || inst.imm.str_val.eq(lit("custom_auth_error.rut"));
@@ -20767,10 +20822,11 @@ TEST(frontend, custom_error_struct_extra_fields_enter_runtime_lowering) {
     bool saw_auth_error_create = false;
     bool saw_retry = false;
     bool saw_token = false;
-    for (u32 bi = 0; bi < rir.module.functions[0].block_count; bi++) {
-        const auto& block = rir.module.functions[0].blocks[bi];
-        for (u32 ii = 0; ii < block.inst_count; ii++) {
-            const auto& inst = block.insts[ii];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < rir.module.functions[0].block_count;
+         ++bi) {
+        const auto& block = rir.module.functions[0].blocks[bi.index()];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> ii; ii < block.inst_count; ++ii) {
+            const auto& inst = block.insts[ii.index()];
             if (inst.op == rir::Opcode::StructCreate &&
                 inst.imm.struct_ref.name.eq(lit("AuthError")))
                 saw_auth_error_create = true;
@@ -22188,10 +22244,11 @@ TEST(frontend, guard_fallback_forward_materializes_scoped_target_local) {
     CHECK_EQ(set_path->operand_count, 1u);
     CHECK(find_first_op(rir.module.functions[0], rir::Opcode::RetForward) != nullptr);
     bool found_fallback_target = false;
-    for (u32 bi = 0; bi < rir.module.functions[0].block_count; bi++) {
-        const auto& block = rir.module.functions[0].blocks[bi];
-        for (u32 ii = 0; ii < block.inst_count; ii++) {
-            const auto& inst = block.insts[ii];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < rir.module.functions[0].block_count;
+         ++bi) {
+        const auto& block = rir.module.functions[0].blocks[bi.index()];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> ii; ii < block.inst_count; ++ii) {
+            const auto& inst = block.insts[ii.index()];
             if (inst.op == rir::Opcode::ConstStr && inst.imm.str_val.eq(lit("/fallback")))
                 found_fallback_target = true;
         }
@@ -22272,8 +22329,8 @@ TEST(frontend, lower_rejects_out_of_range_request_property_selector) {
     valid.destroy();
 
     MirValue* property = nullptr;
-    for (u32 i = 0; i < mir->functions[0].values.len; i++) {
-        MirValue& value = mir->functions[0].values[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < mir->functions[0].values.len; ++i) {
+        MirValue& value = mir->functions[0].values[i.index()];
         if (value.kind == MirValueKind::ReqRoutingString) {
             property = &value;
             break;
@@ -24173,8 +24230,8 @@ TEST(frontend, build_mir_materializes_http_race_wait_arms_in_source_order) {
     REQUIRE(lowered);
     REQUIRE_EQ(rir.module.func_count, 1u);
     bool found_race = false;
-    for (i64 bi = 0; bi < rir.module.functions[0].block_count; ++bi) {
-        const auto* term = rir.module.functions[0].blocks[bi].terminator();
+    for (::safecpp::range_int<0> bi; bi < rir.module.functions[0].block_count; ++bi) {
+        const auto* term = rir.module.functions[0].blocks[bi.index()].terminator();
         if (term && term->op == rir::Opcode::YieldHttpRace) found_race = true;
     }
     REQUIRE(found_race);
@@ -24189,11 +24246,12 @@ TEST(frontend, build_mir_materializes_http_race_wait_arms_in_source_order) {
     REQUIRE(checked.ok);
     const auto& race_fn = rir.module.functions[0];
     CHECK(race_fn.block_count >= 4);
-    for (i64 bi = 0; bi < race_fn.block_count; ++bi) {
-        for (i64 ii = 0; ii < race_fn.blocks[bi].inst_count; ++ii) {
-            CHECK(race_fn.blocks[bi].insts[ii].op != rir::Opcode::ResumeEventKind);
-            CHECK(race_fn.blocks[bi].insts[ii].op != rir::Opcode::ResumeEventResult);
-            CHECK(race_fn.blocks[bi].insts[ii].op != rir::Opcode::CtxStoreSlotI32);
+    for (::safecpp::range_int<0> bi; bi < race_fn.block_count; ++bi) {
+        for (::safecpp::range_int<0> ii; ii < race_fn.blocks[bi.index()].inst_count; ++ii) {
+            CHECK(race_fn.blocks[bi.index()].insts[ii.index()].op != rir::Opcode::ResumeEventKind);
+            CHECK(race_fn.blocks[bi.index()].insts[ii.index()].op !=
+                  rir::Opcode::ResumeEventResult);
+            CHECK(race_fn.blocks[bi.index()].insts[ii.index()].op != rir::Opcode::CtxStoreSlotI32);
         }
     }
     const i64 gate_id = race_fn.resume_blocks[1];
@@ -24209,22 +24267,25 @@ TEST(frontend, build_mir_materializes_http_race_wait_arms_in_source_order) {
     bool winner_branches = false;
     bool saw_204 = false;
     bool saw_503 = false;
-    for (i64 bi = 0; bi < race_fn.block_count; ++bi) {
-        const auto& block = race_fn.blocks[bi];
-        for (i64 ii = 0; ii < block.inst_count; ++ii) {
-            const auto& inst = block.insts[ii];
+    for (::safecpp::range_int<0> bi; bi < race_fn.block_count; ++bi) {
+        const auto& block = race_fn.blocks[bi.index()];
+        for (::safecpp::range_int<0> ii; ii < block.inst_count; ++ii) {
+            const auto& inst = block.insts[ii.index()];
             if (inst.op == rir::Opcode::CmpEq && inst.operand_count >= 1 &&
                 (inst.operand(0) == winner_projection ||
                  (inst.operand_count >= 2 && inst.operand(1) == winner_projection))) {
                 winner_compared = true;
-                for (i64 jj = test::checked_test_sum<i64>(ii, 1); jj < block.inst_count; ++jj) {
-                    if (block.insts[jj].op != rir::Opcode::Br ||
-                        block.insts[jj].operand_count == 0 ||
-                        block.insts[jj].operand(0) != inst.result)
+                for (auto jj =
+                         ::rut::checked_loop_start(test::checked_test_sum<i64>(ii.value(), 1));
+                     jj < block.inst_count;
+                     ++jj) {
+                    if (block.insts[jj.index()].op != rir::Opcode::Br ||
+                        block.insts[jj.index()].operand_count == 0 ||
+                        block.insts[jj.index()].operand(0) != inst.result)
                         continue;
                     winner_branches = true;
-                    const auto then_block = block.insts[jj].imm.block_targets[0];
-                    const auto else_block = block.insts[jj].imm.block_targets[1];
+                    const auto then_block = block.insts[jj.index()].imm.block_targets[0];
+                    const auto else_block = block.insts[jj.index()].imm.block_targets[1];
                     for (const auto target : {then_block, else_block}) {
                         REQUIRE(target.id < race_fn.block_count);
                         const auto* terminal = race_fn.blocks[target.id].terminator();
@@ -24698,7 +24759,7 @@ TEST(frontend, mir_guard_match_block_plan_exact_capacity_and_overflow) {
     REQUIRE_EQ(route.guards.len, 1u);
     // Seven guard matches take four blocks each. A direct guard takes two.
     // One wait and the terminal block fill the remaining two positions.
-    for (i64 i = 1; i < 8; ++i) REQUIRE(route.guards.push(route.guards[0]));
+    for (::safecpp::range_int<1, 9> i; i < 8; ++i) REQUIRE(route.guards.push(route.guards[0]));
     auto& last = route.guards.back();
     last.fail_kind = HirGuard::FailKind::Term;
     last.fail_term = hir->guard_match_arms[1].direct_term;
@@ -25788,11 +25849,16 @@ TEST(frontend, lower_to_rir_supports_runtime_error_kind_match) {
     bool saw_struct_create = false;
     bool saw_struct_field = false;
     bool saw_opt_unwrap = false;
-    for (u32 bi = 0; bi < out_fn.block_count; bi++) {
-        for (u32 ii = 0; ii < out_fn.blocks[bi].inst_count; ii++) {
-            saw_struct_create |= out_fn.blocks[bi].insts[ii].op == rir::Opcode::StructCreate;
-            saw_struct_field |= out_fn.blocks[bi].insts[ii].op == rir::Opcode::StructField;
-            saw_opt_unwrap |= out_fn.blocks[bi].insts[ii].op == rir::Opcode::OptUnwrap;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < out_fn.block_count; ++bi) {
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> ii;
+             ii < out_fn.blocks[bi.index()].inst_count;
+             ++ii) {
+            saw_struct_create |=
+                out_fn.blocks[bi.index()].insts[ii.index()].op == rir::Opcode::StructCreate;
+            saw_struct_field |=
+                out_fn.blocks[bi.index()].insts[ii.index()].op == rir::Opcode::StructField;
+            saw_opt_unwrap |=
+                out_fn.blocks[bi.index()].insts[ii.index()].op == rir::Opcode::OptUnwrap;
         }
     }
     CHECK(saw_struct_create);
@@ -26558,10 +26624,10 @@ route GET "/users" {
     auto hir = analyze_file_heap(ast.value());
     REQUIRE(hir);
     u32 holder_index = hir->structs.len;
-    for (u32 si = 0; si < hir->structs.len; si++) {
-        if (hir->structs[si].name.eq(lit("Holder")) &&
-            hir->structs[si].template_struct_index == 0xffffffffu) {
-            holder_index = si;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> si; si < hir->structs.len; ++si) {
+        if (hir->structs[si.index()].name.eq(lit("Holder")) &&
+            hir->structs[si.index()].template_struct_index == 0xffffffffu) {
+            holder_index = si.to<unsigned>();
             break;
         }
     }
@@ -26597,10 +26663,10 @@ route GET "/users" {
     auto hir = analyze_file_heap(ast.value());
     REQUIRE(hir);
     u32 event_index = hir->variants.len;
-    for (u32 vi = 0; vi < hir->variants.len; vi++) {
-        if (hir->variants[vi].name.eq(lit("Event")) &&
-            hir->variants[vi].template_variant_index == 0xffffffffu) {
-            event_index = vi;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> vi; vi < hir->variants.len; ++vi) {
+        if (hir->variants[vi.index()].name.eq(lit("Event")) &&
+            hir->variants[vi.index()].template_variant_index == 0xffffffffu) {
+            event_index = vi.to<unsigned>();
             break;
         }
     }
@@ -26637,10 +26703,10 @@ route GET "/users" {
     auto hir = analyze_file_heap(ast.value());
     REQUIRE(hir);
     u32 holder_index = hir->structs.len;
-    for (u32 si = 0; si < hir->structs.len; si++) {
-        if (hir->structs[si].name.eq(lit("Holder")) &&
-            hir->structs[si].template_struct_index == 0xffffffffu) {
-            holder_index = si;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> si; si < hir->structs.len; ++si) {
+        if (hir->structs[si.index()].name.eq(lit("Holder")) &&
+            hir->structs[si.index()].template_struct_index == 0xffffffffu) {
+            holder_index = si.to<unsigned>();
             break;
         }
     }
@@ -34132,12 +34198,12 @@ TEST(frontend, mir_unrolls_plain_for_from_static_array_alias) {
     CHECK_EQ(mir->functions[0].locals.len, 0u);
     REQUIRE_EQ(mir->functions[0].blocks.len, 5u);
     const i64 expected[] = {1, 2};
-    for (i64 i = 0; i < 2; i++) {
-        const auto& cond = mir->functions[0].blocks[i].term.cond;
+    for (::safecpp::range_int<0, 3> i; i < 2; ++i) {
+        const auto& cond = mir->functions[0].blocks[i.index()].term.cond;
         CHECK_EQ(static_cast<u8>(cond.kind), static_cast<u8>(MirValueKind::Gt));
         REQUIRE(cond.lhs != nullptr);
         CHECK_EQ(static_cast<u8>(cond.lhs->kind), static_cast<u8>(MirValueKind::IntConst));
-        CHECK_EQ(cond.lhs->int_value, expected[i]);
+        CHECK_EQ(cond.lhs->int_value, expected[i.index()]);
     }
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(mir.value(), rir);
@@ -34165,12 +34231,12 @@ TEST(frontend, mir_unrolls_for_from_static_array_alias) {
     CHECK_EQ(mir->functions[0].locals.len, 0u);
     REQUIRE_EQ(mir->functions[0].blocks.len, 5u);
     const i32 expected[] = {1, 2};
-    for (u32 i = 0; i < 2; i++) {
-        const auto& cond = mir->functions[0].blocks[i].term.cond;
+    for (::safecpp::range_int<0, 3> i; i < 2; ++i) {
+        const auto& cond = mir->functions[0].blocks[i.index()].term.cond;
         CHECK_EQ(static_cast<u8>(cond.kind), static_cast<u8>(MirValueKind::Gt));
         REQUIRE(cond.lhs != nullptr);
         CHECK_EQ(static_cast<u8>(cond.lhs->kind), static_cast<u8>(MirValueKind::IntConst));
-        CHECK_EQ(cond.lhs->int_value, expected[i]);
+        CHECK_EQ(cond.lhs->int_value, expected[i.index()]);
     }
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(mir.value(), rir);
@@ -34979,12 +35045,12 @@ TEST(frontend, mir_unrolls_for_loop_substitutes_element_in_cond) {
     REQUIRE(mir);
     REQUIRE_EQ(mir->functions[0].blocks.len, 7u);
     const i32 expected[] = {1, 2, 3};
-    for (u32 i = 0; i < 3; i++) {
-        const auto& cond = mir->functions[0].blocks[i].term.cond;
+    for (::safecpp::range_int<0, 4> i; i < 3; ++i) {
+        const auto& cond = mir->functions[0].blocks[i.index()].term.cond;
         CHECK_EQ(static_cast<u8>(cond.kind), static_cast<u8>(MirValueKind::Gt));
         REQUIRE(cond.lhs != nullptr);
         CHECK_EQ(static_cast<u8>(cond.lhs->kind), static_cast<u8>(MirValueKind::IntConst));
-        CHECK_EQ(cond.lhs->int_value, expected[i]);
+        CHECK_EQ(cond.lhs->int_value, expected[i.index()]);
     }
 }
 
@@ -35002,12 +35068,12 @@ TEST(frontend, mir_unrolls_for_substitutes_element_in_cond) {
     REQUIRE(mir);
     REQUIRE_EQ(mir->functions[0].blocks.len, 7u);
     const i32 expected[] = {1, 2, 3};
-    for (u32 i = 0; i < 3; i++) {
-        const auto& cond = mir->functions[0].blocks[i].term.cond;
+    for (::safecpp::range_int<0, 4> i; i < 3; ++i) {
+        const auto& cond = mir->functions[0].blocks[i.index()].term.cond;
         CHECK_EQ(static_cast<u8>(cond.kind), static_cast<u8>(MirValueKind::Gt));
         REQUIRE(cond.lhs != nullptr);
         CHECK_EQ(static_cast<u8>(cond.lhs->kind), static_cast<u8>(MirValueKind::IntConst));
-        CHECK_EQ(cond.lhs->int_value, expected[i]);
+        CHECK_EQ(cond.lhs->int_value, expected[i.index()]);
     }
 }
 
@@ -35025,12 +35091,12 @@ TEST(frontend, mir_unrolls_plain_for_substitutes_element_in_cond) {
     REQUIRE(mir);
     REQUIRE_EQ(mir->functions[0].blocks.len, 7u);
     const i32 expected[] = {1, 2, 3};
-    for (u32 i = 0; i < 3; i++) {
-        const auto& cond = mir->functions[0].blocks[i].term.cond;
+    for (::safecpp::range_int<0, 4> i; i < 3; ++i) {
+        const auto& cond = mir->functions[0].blocks[i.index()].term.cond;
         CHECK_EQ(static_cast<u8>(cond.kind), static_cast<u8>(MirValueKind::Gt));
         REQUIRE(cond.lhs != nullptr);
         CHECK_EQ(static_cast<u8>(cond.lhs->kind), static_cast<u8>(MirValueKind::IntConst));
-        CHECK_EQ(cond.lhs->int_value, expected[i]);
+        CHECK_EQ(cond.lhs->int_value, expected[i.index()]);
     }
 }
 
@@ -35048,12 +35114,12 @@ TEST(frontend, mir_unrolls_plain_for_loop_substitutes_element_in_cond) {
     REQUIRE(mir);
     REQUIRE_EQ(mir->functions[0].blocks.len, 7u);
     const i32 expected[] = {1, 2, 3};
-    for (u32 i = 0; i < 3; i++) {
-        const auto& cond = mir->functions[0].blocks[i].term.cond;
+    for (::safecpp::range_int<0, 4> i; i < 3; ++i) {
+        const auto& cond = mir->functions[0].blocks[i.index()].term.cond;
         CHECK_EQ(static_cast<u8>(cond.kind), static_cast<u8>(MirValueKind::Gt));
         REQUIRE(cond.lhs != nullptr);
         CHECK_EQ(static_cast<u8>(cond.lhs->kind), static_cast<u8>(MirValueKind::IntConst));
-        CHECK_EQ(cond.lhs->int_value, expected[i]);
+        CHECK_EQ(cond.lhs->int_value, expected[i.index()]);
     }
 }
 
@@ -35237,12 +35303,12 @@ TEST(frontend, mir_unrolls_for_loop_from_array_local) {
     CHECK_EQ(mir->functions[0].locals.len, 0u);
     REQUIRE_EQ(mir->functions[0].blocks.len, 7u);
     const i32 expected[] = {1, 2, 3};
-    for (u32 i = 0; i < 3; i++) {
-        const auto& cond = mir->functions[0].blocks[i].term.cond;
+    for (::safecpp::range_int<0, 4> i; i < 3; ++i) {
+        const auto& cond = mir->functions[0].blocks[i.index()].term.cond;
         CHECK_EQ(static_cast<u8>(cond.kind), static_cast<u8>(MirValueKind::Gt));
         REQUIRE(cond.lhs != nullptr);
         CHECK_EQ(static_cast<u8>(cond.lhs->kind), static_cast<u8>(MirValueKind::IntConst));
-        CHECK_EQ(cond.lhs->int_value, expected[i]);
+        CHECK_EQ(cond.lhs->int_value, expected[i.index()]);
     }
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(mir.value(), rir);
@@ -35269,12 +35335,12 @@ TEST(frontend, mir_unrolls_plain_for_loop_from_array_local) {
     CHECK_EQ(mir->functions[0].locals.len, 0u);
     REQUIRE_EQ(mir->functions[0].blocks.len, 7u);
     const i32 expected[] = {1, 2, 3};
-    for (u32 i = 0; i < 3; i++) {
-        const auto& cond = mir->functions[0].blocks[i].term.cond;
+    for (::safecpp::range_int<0, 4> i; i < 3; ++i) {
+        const auto& cond = mir->functions[0].blocks[i.index()].term.cond;
         CHECK_EQ(static_cast<u8>(cond.kind), static_cast<u8>(MirValueKind::Gt));
         REQUIRE(cond.lhs != nullptr);
         CHECK_EQ(static_cast<u8>(cond.lhs->kind), static_cast<u8>(MirValueKind::IntConst));
-        CHECK_EQ(cond.lhs->int_value, expected[i]);
+        CHECK_EQ(cond.lhs->int_value, expected[i.index()]);
     }
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(mir.value(), rir);
@@ -35303,12 +35369,12 @@ TEST(frontend, mir_unrolls_for_loop_from_array_local_alias) {
     CHECK_EQ(mir->functions[0].locals.len, 0u);
     REQUIRE_EQ(mir->functions[0].blocks.len, 7u);
     const i32 expected[] = {1, 2, 3};
-    for (u32 i = 0; i < 3; i++) {
-        const auto& cond = mir->functions[0].blocks[i].term.cond;
+    for (::safecpp::range_int<0, 4> i; i < 3; ++i) {
+        const auto& cond = mir->functions[0].blocks[i.index()].term.cond;
         CHECK_EQ(static_cast<u8>(cond.kind), static_cast<u8>(MirValueKind::Gt));
         REQUIRE(cond.lhs != nullptr);
         CHECK_EQ(static_cast<u8>(cond.lhs->kind), static_cast<u8>(MirValueKind::IntConst));
-        CHECK_EQ(cond.lhs->int_value, expected[i]);
+        CHECK_EQ(cond.lhs->int_value, expected[i.index()]);
     }
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(mir.value(), rir);
@@ -35336,12 +35402,12 @@ TEST(frontend, mir_unrolls_plain_for_loop_from_array_local_alias) {
     CHECK_EQ(mir->functions[0].locals.len, 0u);
     REQUIRE_EQ(mir->functions[0].blocks.len, 7u);
     const i32 expected[] = {1, 2, 3};
-    for (u32 i = 0; i < 3; i++) {
-        const auto& cond = mir->functions[0].blocks[i].term.cond;
+    for (::safecpp::range_int<0, 4> i; i < 3; ++i) {
+        const auto& cond = mir->functions[0].blocks[i.index()].term.cond;
         CHECK_EQ(static_cast<u8>(cond.kind), static_cast<u8>(MirValueKind::Gt));
         REQUIRE(cond.lhs != nullptr);
         CHECK_EQ(static_cast<u8>(cond.lhs->kind), static_cast<u8>(MirValueKind::IntConst));
-        CHECK_EQ(cond.lhs->int_value, expected[i]);
+        CHECK_EQ(cond.lhs->int_value, expected[i.index()]);
     }
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(mir.value(), rir);
@@ -35367,8 +35433,8 @@ TEST(frontend, mir_unrolls_for_loop_over_struct_array_field_access) {
     REQUIRE(mir);
     REQUIRE_EQ(mir->functions.len, 1u);
     REQUIRE_EQ(mir->functions[0].blocks.len, 5u);
-    for (u32 i = 0; i < 2; i++) {
-        const auto& cond = mir->functions[0].blocks[i].term.cond;
+    for (::safecpp::range_int<0, 3> i; i < 2; ++i) {
+        const auto& cond = mir->functions[0].blocks[i.index()].term.cond;
         CHECK_EQ(static_cast<u8>(cond.kind), static_cast<u8>(MirValueKind::Gt));
         REQUIRE(cond.lhs != nullptr);
         CHECK_EQ(static_cast<u8>(cond.lhs->kind), static_cast<u8>(MirValueKind::Field));
@@ -35398,8 +35464,8 @@ TEST(frontend, mir_unrolls_plain_for_loop_over_struct_array_field_access) {
     REQUIRE(mir);
     REQUIRE_EQ(mir->functions.len, 1u);
     REQUIRE_EQ(mir->functions[0].blocks.len, 5u);
-    for (u32 i = 0; i < 2; i++) {
-        const auto& cond = mir->functions[0].blocks[i].term.cond;
+    for (::safecpp::range_int<0, 3> i; i < 2; ++i) {
+        const auto& cond = mir->functions[0].blocks[i.index()].term.cond;
         CHECK_EQ(static_cast<u8>(cond.kind), static_cast<u8>(MirValueKind::Gt));
         REQUIRE(cond.lhs != nullptr);
         CHECK_EQ(static_cast<u8>(cond.lhs->kind), static_cast<u8>(MirValueKind::Field));
@@ -35512,8 +35578,8 @@ TEST(frontend, mir_unrolls_for_loop_over_tuple_array_pipe_slots) {
     REQUIRE(mir);
     REQUIRE_EQ(mir->functions.len, 1u);
     REQUIRE_EQ(mir->functions[0].blocks.len, 5u);
-    for (u32 i = 0; i < 2; i++) {
-        const auto& cond = mir->functions[0].blocks[i].term.cond;
+    for (::safecpp::range_int<0, 3> i; i < 2; ++i) {
+        const auto& cond = mir->functions[0].blocks[i.index()].term.cond;
         CHECK_EQ(static_cast<u8>(cond.kind), static_cast<u8>(MirValueKind::Eq));
         REQUIRE(cond.lhs != nullptr);
         CHECK_EQ(static_cast<u8>(cond.lhs->kind), static_cast<u8>(MirValueKind::TupleSlot));
@@ -35543,8 +35609,8 @@ TEST(frontend, mir_unrolls_plain_for_loop_over_tuple_array_pipe_slots) {
     REQUIRE(mir);
     REQUIRE_EQ(mir->functions.len, 1u);
     REQUIRE_EQ(mir->functions[0].blocks.len, 5u);
-    for (u32 i = 0; i < 2; i++) {
-        const auto& cond = mir->functions[0].blocks[i].term.cond;
+    for (::safecpp::range_int<0, 3> i; i < 2; ++i) {
+        const auto& cond = mir->functions[0].blocks[i.index()].term.cond;
         CHECK_EQ(static_cast<u8>(cond.kind), static_cast<u8>(MirValueKind::Eq));
         REQUIRE(cond.lhs != nullptr);
         CHECK_EQ(static_cast<u8>(cond.lhs->kind), static_cast<u8>(MirValueKind::TupleSlot));
@@ -35639,12 +35705,12 @@ TEST(frontend, mir_unrolls_for_loop_from_array_local_alias_chain) {
     CHECK_EQ(mir->functions[0].locals.len, 0u);
     REQUIRE_EQ(mir->functions[0].blocks.len, 7u);
     const i32 expected[] = {1, 2, 3};
-    for (u32 i = 0; i < 3; i++) {
-        const auto& cond = mir->functions[0].blocks[i].term.cond;
+    for (::safecpp::range_int<0, 4> i; i < 3; ++i) {
+        const auto& cond = mir->functions[0].blocks[i.index()].term.cond;
         CHECK_EQ(static_cast<u8>(cond.kind), static_cast<u8>(MirValueKind::Gt));
         REQUIRE(cond.lhs != nullptr);
         CHECK_EQ(static_cast<u8>(cond.lhs->kind), static_cast<u8>(MirValueKind::IntConst));
-        CHECK_EQ(cond.lhs->int_value, expected[i]);
+        CHECK_EQ(cond.lhs->int_value, expected[i.index()]);
     }
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(mir.value(), rir);
@@ -35672,12 +35738,12 @@ TEST(frontend, mir_unrolls_plain_for_loop_from_array_local_alias_chain) {
     CHECK_EQ(mir->functions[0].locals.len, 0u);
     REQUIRE_EQ(mir->functions[0].blocks.len, 7u);
     const i32 expected[] = {1, 2, 3};
-    for (u32 i = 0; i < 3; i++) {
-        const auto& cond = mir->functions[0].blocks[i].term.cond;
+    for (::safecpp::range_int<0, 4> i; i < 3; ++i) {
+        const auto& cond = mir->functions[0].blocks[i.index()].term.cond;
         CHECK_EQ(static_cast<u8>(cond.kind), static_cast<u8>(MirValueKind::Gt));
         REQUIRE(cond.lhs != nullptr);
         CHECK_EQ(static_cast<u8>(cond.lhs->kind), static_cast<u8>(MirValueKind::IntConst));
-        CHECK_EQ(cond.lhs->int_value, expected[i]);
+        CHECK_EQ(cond.lhs->int_value, expected[i.index()]);
     }
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(mir.value(), rir);
@@ -35758,12 +35824,12 @@ TEST(frontend, mir_unrolls_multiple_for_loops) {
     CHECK_EQ(mir->functions[0].locals.len, 0u);
     REQUIRE_EQ(mir->functions[0].blocks.len, 9u);
     const i32 expected[] = {1, 2, 3, 4};
-    for (u32 i = 0; i < 4; i++) {
-        const auto& cond = mir->functions[0].blocks[i].term.cond;
+    for (::safecpp::range_int<0, 5> i; i < 4; ++i) {
+        const auto& cond = mir->functions[0].blocks[i.index()].term.cond;
         CHECK_EQ(static_cast<u8>(cond.kind), static_cast<u8>(MirValueKind::Gt));
         REQUIRE(cond.lhs != nullptr);
         CHECK_EQ(static_cast<u8>(cond.lhs->kind), static_cast<u8>(MirValueKind::IntConst));
-        CHECK_EQ(cond.lhs->int_value, expected[i]);
+        CHECK_EQ(cond.lhs->int_value, expected[i.index()]);
     }
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(mir.value(), rir);
@@ -35790,12 +35856,12 @@ TEST(frontend, mir_unrolls_plain_for_multiple_for_loops) {
     CHECK_EQ(mir->functions[0].locals.len, 0u);
     REQUIRE_EQ(mir->functions[0].blocks.len, 9u);
     const i32 expected[] = {1, 2, 3, 4};
-    for (u32 i = 0; i < 4; i++) {
-        const auto& cond = mir->functions[0].blocks[i].term.cond;
+    for (::safecpp::range_int<0, 5> i; i < 4; ++i) {
+        const auto& cond = mir->functions[0].blocks[i.index()].term.cond;
         CHECK_EQ(static_cast<u8>(cond.kind), static_cast<u8>(MirValueKind::Gt));
         REQUIRE(cond.lhs != nullptr);
         CHECK_EQ(static_cast<u8>(cond.lhs->kind), static_cast<u8>(MirValueKind::IntConst));
-        CHECK_EQ(cond.lhs->int_value, expected[i]);
+        CHECK_EQ(cond.lhs->int_value, expected[i.index()]);
     }
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(mir.value(), rir);
@@ -35822,12 +35888,12 @@ TEST(frontend, mir_unrolls_for_multiple_for_loops) {
     CHECK_EQ(mir->functions[0].locals.len, 0u);
     REQUIRE_EQ(mir->functions[0].blocks.len, 9u);
     const i32 expected[] = {1, 2, 3, 4};
-    for (u32 i = 0; i < 4; i++) {
-        const auto& cond = mir->functions[0].blocks[i].term.cond;
+    for (::safecpp::range_int<0, 5> i; i < 4; ++i) {
+        const auto& cond = mir->functions[0].blocks[i.index()].term.cond;
         CHECK_EQ(static_cast<u8>(cond.kind), static_cast<u8>(MirValueKind::Gt));
         REQUIRE(cond.lhs != nullptr);
         CHECK_EQ(static_cast<u8>(cond.lhs->kind), static_cast<u8>(MirValueKind::IntConst));
-        CHECK_EQ(cond.lhs->int_value, expected[i]);
+        CHECK_EQ(cond.lhs->int_value, expected[i.index()]);
     }
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(mir.value(), rir);
@@ -35905,12 +35971,13 @@ TEST(frontend, mir_unrolls_for_loop_with_route_level_guard) {
     CHECK_EQ(static_cast<u8>(mir->functions[0].blocks[0].term.cond.kind),
              static_cast<u8>(MirValueKind::BoolConst));
     const i32 expected[] = {1, 2, 3};
-    for (u32 i = 0; i < 3; i++) {
-        const auto& cond = mir->functions[0].blocks[test::checked_test_sum(i, 1)].term.cond;
+    for (const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
+        const auto& cond =
+            mir->functions[0].blocks[test::checked_test_sum(i.to<unsigned>(), 1)].term.cond;
         CHECK_EQ(static_cast<u8>(cond.kind), static_cast<u8>(MirValueKind::Gt));
         REQUIRE(cond.lhs != nullptr);
         CHECK_EQ(static_cast<u8>(cond.lhs->kind), static_cast<u8>(MirValueKind::IntConst));
-        CHECK_EQ(cond.lhs->int_value, expected[i]);
+        CHECK_EQ(cond.lhs->int_value, expected[i.index()]);
     }
 }
 
@@ -35932,12 +35999,13 @@ TEST(frontend, mir_unrolls_plain_for_loop_with_route_level_guard) {
     CHECK_EQ(static_cast<u8>(mir->functions[0].blocks[0].term.cond.kind),
              static_cast<u8>(MirValueKind::BoolConst));
     const i32 expected[] = {1, 2, 3};
-    for (u32 i = 0; i < 3; i++) {
-        const auto& cond = mir->functions[0].blocks[test::checked_test_sum(i, 1)].term.cond;
+    for (const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
+        const auto& cond =
+            mir->functions[0].blocks[test::checked_test_sum(i.to<unsigned>(), 1)].term.cond;
         CHECK_EQ(static_cast<u8>(cond.kind), static_cast<u8>(MirValueKind::Gt));
         REQUIRE(cond.lhs != nullptr);
         CHECK_EQ(static_cast<u8>(cond.lhs->kind), static_cast<u8>(MirValueKind::IntConst));
-        CHECK_EQ(cond.lhs->int_value, expected[i]);
+        CHECK_EQ(cond.lhs->int_value, expected[i.index()]);
     }
 }
 
@@ -36302,12 +36370,12 @@ TEST(frontend, mir_unrolls_for_loop_body_let) {
     REQUIRE_EQ(mir->functions.len, 1u);
     REQUIRE_EQ(mir->functions[0].blocks.len, 7u);
     const i32 expected[] = {1, 2, 3};
-    for (u32 i = 0; i < 3; i++) {
-        const auto& cond = mir->functions[0].blocks[i].term.cond;
+    for (::safecpp::range_int<0, 4> i; i < 3; ++i) {
+        const auto& cond = mir->functions[0].blocks[i.index()].term.cond;
         CHECK_EQ(static_cast<u8>(cond.kind), static_cast<u8>(MirValueKind::Gt));
         REQUIRE(cond.lhs != nullptr);
         CHECK_EQ(static_cast<u8>(cond.lhs->kind), static_cast<u8>(MirValueKind::IntConst));
-        CHECK_EQ(cond.lhs->int_value, expected[i]);
+        CHECK_EQ(cond.lhs->int_value, expected[i.index()]);
     }
 }
 
@@ -36330,12 +36398,12 @@ TEST(frontend, mir_unrolls_plain_for_loop_body_let) {
     REQUIRE_EQ(mir->functions.len, 1u);
     REQUIRE_EQ(mir->functions[0].blocks.len, 7u);
     const i32 expected[] = {1, 2, 3};
-    for (u32 i = 0; i < 3; i++) {
-        const auto& cond = mir->functions[0].blocks[i].term.cond;
+    for (::safecpp::range_int<0, 4> i; i < 3; ++i) {
+        const auto& cond = mir->functions[0].blocks[i.index()].term.cond;
         CHECK_EQ(static_cast<u8>(cond.kind), static_cast<u8>(MirValueKind::Gt));
         REQUIRE(cond.lhs != nullptr);
         CHECK_EQ(static_cast<u8>(cond.lhs->kind), static_cast<u8>(MirValueKind::IntConst));
-        CHECK_EQ(cond.lhs->int_value, expected[i]);
+        CHECK_EQ(cond.lhs->int_value, expected[i.index()]);
     }
 }
 
@@ -36472,12 +36540,12 @@ TEST(frontend, mir_unrolls_plain_for_loop_body_let_chain) {
     REQUIRE_EQ(mir->functions.len, 1u);
     REQUIRE_EQ(mir->functions[0].blocks.len, 7u);
     const i32 expected[] = {1, 2, 3};
-    for (u32 i = 0; i < 3; i++) {
-        const auto& cond = mir->functions[0].blocks[i].term.cond;
+    for (::safecpp::range_int<0, 4> i; i < 3; ++i) {
+        const auto& cond = mir->functions[0].blocks[i.index()].term.cond;
         CHECK_EQ(static_cast<u8>(cond.kind), static_cast<u8>(MirValueKind::Gt));
         REQUIRE(cond.lhs != nullptr);
         CHECK_EQ(static_cast<u8>(cond.lhs->kind), static_cast<u8>(MirValueKind::IntConst));
-        CHECK_EQ(cond.lhs->int_value, expected[i]);
+        CHECK_EQ(cond.lhs->int_value, expected[i.index()]);
     }
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(mir.value(), rir);
@@ -36502,12 +36570,12 @@ TEST(frontend, mir_unrolls_for_loop_body_let_chain) {
     REQUIRE_EQ(mir->functions.len, 1u);
     REQUIRE_EQ(mir->functions[0].blocks.len, 7u);
     const i32 expected[] = {1, 2, 3};
-    for (u32 i = 0; i < 3; i++) {
-        const auto& cond = mir->functions[0].blocks[i].term.cond;
+    for (::safecpp::range_int<0, 4> i; i < 3; ++i) {
+        const auto& cond = mir->functions[0].blocks[i.index()].term.cond;
         CHECK_EQ(static_cast<u8>(cond.kind), static_cast<u8>(MirValueKind::Gt));
         REQUIRE(cond.lhs != nullptr);
         CHECK_EQ(static_cast<u8>(cond.lhs->kind), static_cast<u8>(MirValueKind::IntConst));
-        CHECK_EQ(cond.lhs->int_value, expected[i]);
+        CHECK_EQ(cond.lhs->int_value, expected[i.index()]);
     }
     FrontendRirModule rir{};
     auto lowered = lower_to_rir(mir.value(), rir);
@@ -36542,20 +36610,20 @@ TEST(frontend, mir_unrolls_plain_for_loop_body_guard_let) {
     REQUIRE_EQ(mir->functions.len, 1u);
     REQUIRE_EQ(mir->functions[0].blocks.len, 13u);
     const i32 expected[] = {1, 2, 3};
-    for (u32 i = 0; i < 3; i++) {
+    for (const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
         const auto& bind_cond =
-            mir->functions[0].blocks[test::checked_test_product(i, 2u)].term.cond;
+            mir->functions[0].blocks[test::checked_test_product(i.to<unsigned>(), 2u)].term.cond;
         CHECK_EQ(static_cast<u8>(bind_cond.kind), static_cast<u8>(MirValueKind::BoolConst));
         CHECK(bind_cond.bool_value);
 
         const auto& guard_cond =
             mir->functions[0]
-                .blocks[(range_int{i}.scaled_by<2>() + range_constant<1>()).index()]
+                .blocks[(range_int{i.to<unsigned>()}.scaled_by<2>() + range_constant<1>()).index()]
                 .term.cond;
         CHECK_EQ(static_cast<u8>(guard_cond.kind), static_cast<u8>(MirValueKind::Gt));
         REQUIRE(guard_cond.lhs != nullptr);
         CHECK_EQ(static_cast<u8>(guard_cond.lhs->kind), static_cast<u8>(MirValueKind::IntConst));
-        CHECK_EQ(guard_cond.lhs->int_value, expected[i]);
+        CHECK_EQ(guard_cond.lhs->int_value, expected[i.index()]);
     }
 }
 
@@ -36657,20 +36725,20 @@ TEST(frontend, mir_unrolls_for_loop_body_guard_let) {
     REQUIRE_EQ(mir->functions.len, 1u);
     REQUIRE_EQ(mir->functions[0].blocks.len, 13u);
     const i32 expected[] = {1, 2, 3};
-    for (u32 i = 0; i < 3; i++) {
+    for (const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
         const auto& bind_cond =
-            mir->functions[0].blocks[test::checked_test_product(i, 2u)].term.cond;
+            mir->functions[0].blocks[test::checked_test_product(i.to<unsigned>(), 2u)].term.cond;
         CHECK_EQ(static_cast<u8>(bind_cond.kind), static_cast<u8>(MirValueKind::BoolConst));
         CHECK(bind_cond.bool_value);
 
         const auto& guard_cond =
             mir->functions[0]
-                .blocks[(range_int{i}.scaled_by<2>() + range_constant<1>()).index()]
+                .blocks[(range_int{i.to<unsigned>()}.scaled_by<2>() + range_constant<1>()).index()]
                 .term.cond;
         CHECK_EQ(static_cast<u8>(guard_cond.kind), static_cast<u8>(MirValueKind::Gt));
         REQUIRE(guard_cond.lhs != nullptr);
         CHECK_EQ(static_cast<u8>(guard_cond.lhs->kind), static_cast<u8>(MirValueKind::IntConst));
-        CHECK_EQ(guard_cond.lhs->int_value, expected[i]);
+        CHECK_EQ(guard_cond.lhs->int_value, expected[i.index()]);
     }
 }
 
@@ -37025,15 +37093,15 @@ TEST(frontend, mir_unrolls_nested_for_loop_uses_outer_and_inner_vars) {
     REQUIRE_EQ(mir->functions[0].blocks.len, 9u);
     const i32 expected_lhs[] = {3, 4, 3, 4};
     const i32 expected_rhs[] = {1, 1, 2, 2};
-    for (u32 i = 0; i < 4; i++) {
-        const auto& cond = mir->functions[0].blocks[i].term.cond;
+    for (::safecpp::range_int<0, 5> i; i < 4; ++i) {
+        const auto& cond = mir->functions[0].blocks[i.index()].term.cond;
         CHECK_EQ(static_cast<u8>(cond.kind), static_cast<u8>(MirValueKind::Gt));
         REQUIRE(cond.lhs != nullptr);
         REQUIRE(cond.rhs != nullptr);
         CHECK_EQ(static_cast<u8>(cond.lhs->kind), static_cast<u8>(MirValueKind::IntConst));
         CHECK_EQ(static_cast<u8>(cond.rhs->kind), static_cast<u8>(MirValueKind::IntConst));
-        CHECK_EQ(cond.lhs->int_value, expected_lhs[i]);
-        CHECK_EQ(cond.rhs->int_value, expected_rhs[i]);
+        CHECK_EQ(cond.lhs->int_value, expected_lhs[i.index()]);
+        CHECK_EQ(cond.rhs->int_value, expected_rhs[i.index()]);
     }
 }
 
@@ -37054,15 +37122,15 @@ TEST(frontend, mir_unrolls_plain_nested_for_loop_uses_outer_and_inner_vars) {
     REQUIRE_EQ(mir->functions[0].blocks.len, 9u);
     const i32 expected_lhs[] = {3, 4, 3, 4};
     const i32 expected_rhs[] = {1, 1, 2, 2};
-    for (u32 i = 0; i < 4; i++) {
-        const auto& cond = mir->functions[0].blocks[i].term.cond;
+    for (::safecpp::range_int<0, 5> i; i < 4; ++i) {
+        const auto& cond = mir->functions[0].blocks[i.index()].term.cond;
         CHECK_EQ(static_cast<u8>(cond.kind), static_cast<u8>(MirValueKind::Gt));
         REQUIRE(cond.lhs != nullptr);
         REQUIRE(cond.rhs != nullptr);
         CHECK_EQ(static_cast<u8>(cond.lhs->kind), static_cast<u8>(MirValueKind::IntConst));
         CHECK_EQ(static_cast<u8>(cond.rhs->kind), static_cast<u8>(MirValueKind::IntConst));
-        CHECK_EQ(cond.lhs->int_value, expected_lhs[i]);
-        CHECK_EQ(cond.rhs->int_value, expected_rhs[i]);
+        CHECK_EQ(cond.lhs->int_value, expected_lhs[i.index()]);
+        CHECK_EQ(cond.rhs->int_value, expected_rhs[i.index()]);
     }
 }
 
@@ -37082,15 +37150,15 @@ TEST(frontend, mir_unrolls_nested_for_iter_with_outer_loop_var) {
     REQUIRE_EQ(mir->functions.len, 1u);
     REQUIRE_EQ(mir->functions[0].blocks.len, 5u);
     const i32 expected[] = {1, 2};
-    for (u32 i = 0; i < 2; i++) {
-        const auto& cond = mir->functions[0].blocks[i].term.cond;
+    for (::safecpp::range_int<0, 3> i; i < 2; ++i) {
+        const auto& cond = mir->functions[0].blocks[i.index()].term.cond;
         CHECK_EQ(static_cast<u8>(cond.kind), static_cast<u8>(MirValueKind::Eq));
         REQUIRE(cond.lhs != nullptr);
         REQUIRE(cond.rhs != nullptr);
         CHECK_EQ(static_cast<u8>(cond.lhs->kind), static_cast<u8>(MirValueKind::IntConst));
         CHECK_EQ(static_cast<u8>(cond.rhs->kind), static_cast<u8>(MirValueKind::IntConst));
-        CHECK_EQ(cond.lhs->int_value, expected[i]);
-        CHECK_EQ(cond.rhs->int_value, expected[i]);
+        CHECK_EQ(cond.lhs->int_value, expected[i.index()]);
+        CHECK_EQ(cond.rhs->int_value, expected[i.index()]);
     }
 }
 
@@ -37110,15 +37178,15 @@ TEST(frontend, mir_unrolls_plain_nested_for_iter_with_outer_loop_var) {
     REQUIRE_EQ(mir->functions.len, 1u);
     REQUIRE_EQ(mir->functions[0].blocks.len, 5u);
     const i32 expected[] = {1, 2};
-    for (u32 i = 0; i < 2; i++) {
-        const auto& cond = mir->functions[0].blocks[i].term.cond;
+    for (::safecpp::range_int<0, 3> i; i < 2; ++i) {
+        const auto& cond = mir->functions[0].blocks[i.index()].term.cond;
         CHECK_EQ(static_cast<u8>(cond.kind), static_cast<u8>(MirValueKind::Eq));
         REQUIRE(cond.lhs != nullptr);
         REQUIRE(cond.rhs != nullptr);
         CHECK_EQ(static_cast<u8>(cond.lhs->kind), static_cast<u8>(MirValueKind::IntConst));
         CHECK_EQ(static_cast<u8>(cond.rhs->kind), static_cast<u8>(MirValueKind::IntConst));
-        CHECK_EQ(cond.lhs->int_value, expected[i]);
-        CHECK_EQ(cond.rhs->int_value, expected[i]);
+        CHECK_EQ(cond.lhs->int_value, expected[i.index()]);
+        CHECK_EQ(cond.rhs->int_value, expected[i.index()]);
     }
 }
 
@@ -37165,10 +37233,11 @@ TEST(frontend, mir_preserves_nested_for_before_later_parent_guard) {
     REQUIRE_GE(mir->functions[0].blocks.len, 2u);
     u32 first_child_fail = 0xffffffffu;
     u32 first_parent_fail = 0xffffffffu;
-    for (u32 bi = 0; bi < mir->functions[0].blocks.len; bi++) {
-        const u32 status = mir->functions[0].blocks[bi].term.status_code;
-        if (status == 401u && first_child_fail == 0xffffffffu) first_child_fail = bi;
-        if (status == 402u && first_parent_fail == 0xffffffffu) first_parent_fail = bi;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < mir->functions[0].blocks.len; ++bi) {
+        const auto status = mir->functions[0].blocks[bi.index()].term.status_code;
+        if (status == 401u && first_child_fail == 0xffffffffu) first_child_fail = bi.to<unsigned>();
+        if (status == 402u && first_parent_fail == 0xffffffffu)
+            first_parent_fail = bi.to<unsigned>();
     }
     REQUIRE_NE(first_child_fail, 0xffffffffu);
     REQUIRE_NE(first_parent_fail, 0xffffffffu);
@@ -37191,10 +37260,11 @@ TEST(frontend, mir_plain_for_preserves_nested_for_before_later_parent_guard) {
     REQUIRE_GE(mir->functions[0].blocks.len, 2u);
     u32 first_child_fail = 0xffffffffu;
     u32 first_parent_fail = 0xffffffffu;
-    for (u32 bi = 0; bi < mir->functions[0].blocks.len; bi++) {
-        const u32 status = mir->functions[0].blocks[bi].term.status_code;
-        if (status == 401u && first_child_fail == 0xffffffffu) first_child_fail = bi;
-        if (status == 402u && first_parent_fail == 0xffffffffu) first_parent_fail = bi;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < mir->functions[0].blocks.len; ++bi) {
+        const auto status = mir->functions[0].blocks[bi.index()].term.status_code;
+        if (status == 401u && first_child_fail == 0xffffffffu) first_child_fail = bi.to<unsigned>();
+        if (status == 402u && first_parent_fail == 0xffffffffu)
+            first_parent_fail = bi.to<unsigned>();
     }
     REQUIRE_NE(first_child_fail, 0xffffffffu);
     REQUIRE_NE(first_parent_fail, 0xffffffffu);
@@ -39140,8 +39210,8 @@ TEST(frontend, mir_unrolls_for_loop_body_match_arm_block_guard_payload_then_nest
     bool saw_402 = false;
     bool saw_404 = false;
     bool saw_499 = false;
-    for (u32 bi = 0; bi < mir->functions[0].blocks.len; bi++) {
-        const auto& term = mir->functions[0].blocks[bi].term;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < mir->functions[0].blocks.len; ++bi) {
+        const auto& term = mir->functions[0].blocks[bi.index()].term;
         if (term.cond.kind == MirValueKind::Gt && term.cond.lhs != nullptr &&
             term.cond.lhs->kind == MirValueKind::MatchPayload)
             saw_payload_guard = true;
@@ -39198,8 +39268,8 @@ TEST(frontend, mir_unrolls_plain_for_loop_body_match_arm_block_guard_payload_the
     bool saw_402 = false;
     bool saw_404 = false;
     bool saw_499 = false;
-    for (u32 bi = 0; bi < mir->functions[0].blocks.len; bi++) {
-        const auto& term = mir->functions[0].blocks[bi].term;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < mir->functions[0].blocks.len; ++bi) {
+        const auto& term = mir->functions[0].blocks[bi.index()].term;
         if (term.cond.kind == MirValueKind::Gt && term.cond.lhs != nullptr &&
             term.cond.lhs->kind == MirValueKind::MatchPayload)
             saw_payload_guard = true;
@@ -41099,8 +41169,8 @@ TEST(frontend, analyze_accepts_for_loop_doc_examples) {
         "    return 404\n"
         "}\n",
     };
-    for (u32 i = 0; i < 4; i++) {
-        auto lexed = lex(lit(sources[i]));
+    for (const auto i : ::safecpp::checked_index_range<4>::constant<4>()) {
+        auto lexed = lex(lit(sources[i.index()]));
         REQUIRE(lexed);
         auto ast = parse_file_heap(lexed.value());
         REQUIRE(ast);
@@ -41800,8 +41870,8 @@ route GET "/x" {
     auto mir = build_mir_heap(hir.value());
     REQUIRE(mir);
     bool saw_effect = false;
-    for (u32 bi = 0; bi < mir->functions[0].blocks.len; bi++) {
-        if (mir->functions[0].blocks[bi].effects.len != 0) saw_effect = true;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < mir->functions[0].blocks.len; ++bi) {
+        if (mir->functions[0].blocks[bi.index()].effects.len != 0) saw_effect = true;
     }
     CHECK(saw_effect);
 }
@@ -41883,7 +41953,8 @@ route GET "/x" {
 TEST(frontend, response_literal_builder_accepts_existing_sixteen_header_limit) {
     auto source_with_headers = [](u32 count) {
         std::string src = "route GET \"/x\" { let r = response(200) ";
-        for (u32 i = 0; i < count; i++) src += "r.add(\"X-" + std::to_string(i) + "\", \"v\") ";
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i)
+            src += "r.add(\"X-" + std::to_string(i.to<unsigned>()) + "\", \"v\") ";
         src += "return r }\n";
         return src;
     };
@@ -41935,10 +42006,11 @@ route GET "/x" {
     u32 sets = 0;
     u32 adds = 0;
     u32 removes = 0;
-    for (u32 bi = 0; bi < rir.module.functions[0].block_count; bi++) {
-        const auto& block = rir.module.functions[0].blocks[bi];
-        for (u32 ii = 0; ii < block.inst_count; ii++) {
-            switch (block.insts[ii].op) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < rir.module.functions[0].block_count;
+         ++bi) {
+        const auto& block = rir.module.functions[0].blocks[bi.index()];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> ii; ii < block.inst_count; ++ii) {
+            switch (block.insts[ii.index()].op) {
                 case rir::Opcode::RespHeader:
                     test::add_test_count(header_reads);
                     break;
@@ -42207,10 +42279,10 @@ route GET "/" { return forward(b, load_balance: .roundRobin, response_policy: {
         REQUIRE(lexed);
         REQUIRE(parse_file_heap(lexed.value()));
         const auto& tokens = lexed->tokens;
-        for (size_t j = 1; j < tokens.len; ++j) {
-            const auto i = test::checked_test_difference(j, 1u);
+        for (::safecpp::range_int<1> j; j < tokens.len; ++j) {
+            const auto i = test::checked_test_difference(j.to_u64(), 1u);
             if (tokens[i].type != TokenType::Dot) continue;
-            const auto& member = tokens[j];
+            const auto& member = tokens[j.index()];
             const std::string name(member.text.ptr, member.text.len.value());
             const std::string legacy = name == "http11" ? "HTTP/1.1" : name;
             for (const std::string& replacement : {
@@ -42502,16 +42574,17 @@ route POST "/after" {
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(mir.value(), rir));
     REQUIRE(rir::verify_module(rir.module).ok);
-    for (u32 i = 0; i < 2; i++) {
-        const auto* ret = find_first_op(rir.module.functions[i], rir::Opcode::RetForward);
+    for (const auto i : ::safecpp::checked_index_range<2>::constant<2>()) {
+        const auto* ret = find_first_op(rir.module.functions[i.index()], rir::Opcode::RetForward);
         REQUIRE(ret != nullptr);
         REQUIRE_EQ(ret->operand_count, 2u);
         const auto policy = ret->operand(1);
-        const auto& value = rir.module.functions[i].values[policy.id];
-        auto& constant = rir.module.functions[i].blocks[value.def_block.id].insts[value.def_inst];
+        const auto& value = rir.module.functions[i.index()].values[policy.id];
+        auto& constant =
+            rir.module.functions[i.index()].blocks[value.def_block.id].insts[value.def_inst];
         REQUIRE_EQ(constant.op, rir::Opcode::ConstI32);
         CHECK_EQ(constant.imm.i32_val,
-                 test::checked_test_sum<decltype(constant.imm.i32_val)>(i, 1));
+                 test::checked_test_sum<decltype(constant.imm.i32_val)>(i.to<unsigned>(), 1));
     }
     CHECK(rir::verify_module(rir.module).ok);
     rir.destroy();
@@ -42625,12 +42698,12 @@ TEST(frontend, retained_header_value_trim_sp_preserve_htab_is_get_timeout_only) 
     const auto bundle_index = test::checked_test_difference<size_t>(bundle_constant.imm.i32_val, 1);
     u32 matching_bundle_count = 0;
     u32 matching_bundle_index = 0;
-    for (u32 i = 0; i < rir.module.policy_bundle_count; ++i) {
-        const auto& candidate = rir.module.policy_bundles[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < rir.module.policy_bundle_count; ++i) {
+        const auto& candidate = rir.module.policy_bundles[i.index()];
         if (candidate.response_read_timeout_seconds != 60u ||
             candidate.response_buffering != ForwardResponseBufferingMode::CompleteContentLength)
             continue;
-        matching_bundle_index = i;
+        matching_bundle_index = i.to<unsigned>();
         test::add_test_count(matching_bundle_count);
     }
     REQUIRE_EQ(matching_bundle_count, 1u);
@@ -43625,13 +43698,14 @@ route "/" {
     CHECK_EQ(rir.module.failure_policies[0].head_mode, FailurePolicyHeadMode::SuppressBody);
     u32 forwards = 0;
     u32 bundles = 0;
-    for (u32 fi = 0; fi < rir.module.func_count; fi++) {
-        const auto& fn = rir.module.functions[fi];
-        for (u32 bi = 0; bi < fn.block_count; bi++) {
-            const auto& block = fn.blocks[bi];
-            for (u32 ii = 0; ii < block.inst_count; ii++) {
-                if (block.insts[ii].op == rir::Opcode::RetForward) test::add_test_count(forwards);
-                if (block.insts[ii].op == rir::Opcode::RetForwardBundle)
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> fi; fi < rir.module.func_count; ++fi) {
+        const auto& fn = rir.module.functions[fi.index()];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < fn.block_count; ++bi) {
+            const auto& block = fn.blocks[bi.index()];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> ii; ii < block.inst_count; ++ii) {
+                if (block.insts[ii.index()].op == rir::Opcode::RetForward)
+                    test::add_test_count(forwards);
+                if (block.insts[ii.index()].op == rir::Opcode::RetForwardBundle)
                     test::add_test_count(bundles);
             }
         }
@@ -43911,8 +43985,9 @@ route GET "/stream" {
     REQUIRE(lexed);
     auto ast = parse_file_heap(lexed.value());
     REQUIRE(ast);
-    for (u32 i = 0; i < 2; i++) {
-        const auto* stmt = ast->items[test::checked_test_sum(i, 1)].route.statements[0];
+    for (const auto i : ::safecpp::checked_index_range<2>::constant<2>()) {
+        const auto* stmt =
+            ast->items[test::checked_test_sum(i.to<unsigned>(), 1)].route.statements[0];
         REQUIRE(stmt != nullptr);
         CHECK(stmt->has_forward_response_buffering);
         CHECK_EQ(stmt->forward_response_buffering,
@@ -43934,8 +44009,8 @@ route GET "/stream" {
     CHECK_EQ(hir->routes[1].control.direct_term.forward_request_policy_id, 0u);
     CHECK_EQ(hir->routes[2].control.direct_term.forward_response_buffering,
              ForwardResponseBufferingMode::None);
-    for (u32 i = 0; i < 3; i++)
-        CHECK_EQ(hir->routes[i].forward_preflight_mode, ForwardPreflightMode::EagerDirect);
+    for (::safecpp::range_int<0, 4> i; i < 3; ++i)
+        CHECK_EQ(hir->routes[i.index()].forward_preflight_mode, ForwardPreflightMode::EagerDirect);
     auto mir = build_mir_heap(hir.value());
     REQUIRE(mir);
     CHECK_EQ(mir->functions[0].blocks[0].term.forward_response_buffering,
@@ -43946,8 +44021,9 @@ route GET "/stream" {
              ForwardResponseBufferingMode::CompleteContentLength);
     CHECK_EQ(mir->functions[2].blocks[0].term.forward_response_buffering,
              ForwardResponseBufferingMode::None);
-    for (u32 i = 0; i < 3; i++)
-        CHECK_EQ(mir->functions[i].forward_preflight_mode, ForwardPreflightMode::EagerDirect);
+    for (::safecpp::range_int<0, 4> i; i < 3; ++i)
+        CHECK_EQ(mir->functions[i.index()].forward_preflight_mode,
+                 ForwardPreflightMode::EagerDirect);
 
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(mir.value(), rir));
@@ -43956,8 +44032,9 @@ route GET "/stream" {
     CHECK_EQ(rir.module.functions[0].preflight_forward_policy_bundle_id, 1u);
     CHECK_EQ(rir.module.functions[1].preflight_forward_policy_bundle_id, 1u);
     CHECK_EQ(rir.module.functions[2].preflight_forward_policy_bundle_id, 2u);
-    for (u32 i = 0; i < 3; i++)
-        CHECK_EQ(rir.module.functions[i].forward_preflight_mode, ForwardPreflightMode::EagerDirect);
+    for (const auto i : ::safecpp::checked_index_range<3>::constant<3>())
+        CHECK_EQ(rir.module.functions[i.index()].forward_preflight_mode,
+                 ForwardPreflightMode::EagerDirect);
     CHECK_EQ(rir.module.policy_bundles[0].response_buffering,
              ForwardResponseBufferingMode::CompleteContentLength);
     CHECK_EQ(rir.module.policy_bundles[1].response_buffering, ForwardResponseBufferingMode::None);
@@ -44302,41 +44379,42 @@ route GET "/triple" {
     auto ast = parse_file_heap(lexed.value());
     REQUIRE(ast);
     const u8 expected[] = {1, 1, 2, 2, 3};
-    for (u32 i = 0; i < 5; i++) {
-        const auto* stmt = ast->items[test::checked_test_sum(i, 1)].route.statements[0];
+    for (const auto i : ::safecpp::checked_index_range<5>::constant<5>()) {
+        const auto* stmt =
+            ast->items[test::checked_test_sum(i.to<unsigned>(), 1)].route.statements[0];
         REQUIRE(stmt != nullptr);
         CHECK(stmt->has_forward_response_read_timeout);
-        CHECK_EQ(stmt->forward_response_read_timeout_seconds, expected[i]);
+        CHECK_EQ(stmt->forward_response_read_timeout_seconds, expected[i.index()]);
     }
     auto hir = analyze_file_heap(ast.value());
     REQUIRE(hir);
-    for (u32 i = 0; i < 5; i++)
-        CHECK_EQ(hir->routes[i].control.direct_term.forward_response_read_timeout_seconds,
-                 expected[i]);
+    for (::safecpp::range_int<0, 6> i; i < 5; ++i)
+        CHECK_EQ(hir->routes[i.index()].control.direct_term.forward_response_read_timeout_seconds,
+                 expected[i.index()]);
     auto mir = build_mir_heap(hir.value());
     REQUIRE(mir);
-    for (u32 i = 0; i < 5; i++)
-        CHECK_EQ(mir->functions[i].blocks[0].term.forward_response_read_timeout_seconds,
-                 expected[i]);
+    for (::safecpp::range_int<0, 6> i; i < 5; ++i)
+        CHECK_EQ(mir->functions[i.index()].blocks[0].term.forward_response_read_timeout_seconds,
+                 expected[i.index()]);
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(mir.value(), rir));
     REQUIRE_EQ(rir.module.policy_bundle_count, 4u);
     const u16 expected_preflight_ids[] = {1, 1, 2, 3, 4};
-    for (u32 i = 0; i < 5; i++)
-        CHECK_EQ(rir.module.functions[i].preflight_forward_policy_bundle_id,
-                 expected_preflight_ids[i]);
+    for (const auto i : ::safecpp::checked_index_range<5>::constant<5>())
+        CHECK_EQ(rir.module.functions[i.index()].preflight_forward_policy_bundle_id,
+                 expected_preflight_ids[i.index()]);
     CHECK(rir::verify_module(rir.module).ok);
     const ForwardPolicyBundle expected_bundles[] = {
         {0, 0, 0, 1}, {0, 0, 0, 2}, {1, 0, 0, 2}, {1, 1, 2, 3}};
-    for (u32 i = 0; i < 4; i++) {
-        CHECK_EQ(rir.module.policy_bundles[i].response_policy_id,
-                 expected_bundles[i].response_policy_id);
-        CHECK_EQ(rir.module.policy_bundles[i].failure_policy_id,
-                 expected_bundles[i].failure_policy_id);
-        CHECK_EQ(rir.module.policy_bundles[i].timeout_failure_policy_id,
-                 expected_bundles[i].timeout_failure_policy_id);
-        CHECK_EQ(rir.module.policy_bundles[i].response_read_timeout_seconds,
-                 expected_bundles[i].response_read_timeout_seconds);
+    for (const auto i : ::safecpp::checked_index_range<4>::constant<4>()) {
+        CHECK_EQ(rir.module.policy_bundles[i.index()].response_policy_id,
+                 expected_bundles[i.index()].response_policy_id);
+        CHECK_EQ(rir.module.policy_bundles[i.index()].failure_policy_id,
+                 expected_bundles[i.index()].failure_policy_id);
+        CHECK_EQ(rir.module.policy_bundles[i.index()].timeout_failure_policy_id,
+                 expected_bundles[i.index()].timeout_failure_policy_id);
+        CHECK_EQ(rir.module.policy_bundles[i.index()].response_read_timeout_seconds,
+                 expected_bundles[i.index()].response_read_timeout_seconds);
     }
     rir.destroy();
 }
@@ -44593,8 +44671,8 @@ route GET "/two" {
     auto ast = parse_file_heap(lexed.value());
     REQUIRE(ast);
     REQUIRE_EQ(ast->failure_policies.len, 2u);
-    for (u32 i = 1; i < 3; i++) {
-        const auto* stmt = ast->items[i].route.statements[0];
+    for (::safecpp::range_int<1, 4> i; i < 3; ++i) {
+        const auto* stmt = ast->items[i.index()].route.statements[0];
         CHECK_EQ(stmt->forward_failure_policy_id, 1u);
         CHECK_EQ(stmt->forward_timeout_failure_policy_id, 2u);
     }
@@ -44756,7 +44834,8 @@ TEST(frontend, failure_policy_rejects_invalid_fields_and_caps) {
     REQUIRE(oversized_lexed);
     CHECK_FALSE(parse_file_heap(oversized_lexed.value()).has_value());
     char long_reason[kMaxFailurePolicyReasonLen + 2];
-    for (u32 i = 0; i < sizeof(long_reason) - 1; i++) long_reason[i] = 'x';
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < sizeof(long_reason) - 1; ++i)
+        long_reason[i.index()] = 'x';
     long_reason[sizeof(long_reason) - 1] = '\0';
     ForwardFailurePolicySpec spec{};
     spec.version = ForwardFailurePolicyVersion::Http11;
@@ -45066,22 +45145,23 @@ route GET "/api" {
                                         rir::Opcode::ConstI32,
                                         rir::Opcode::ReqSetTargetTransform,
                                         rir::Opcode::RetForwardBundle};
-    for (u32 i = 0; i < block.inst_count; i++) CHECK_EQ(block.insts[i].op, expected_ops[i]);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < block.inst_count; ++i)
+        CHECK_EQ(block.insts[i.index()].op, expected_ops[i.index()]);
     CHECK_EQ(block.insts[3].imm.i32_val, 1);
     const auto& ret = block.insts[4];
     CHECK_EQ(ret.op, rir::Opcode::RetForwardBundle);
     CHECK_EQ(ret.operand_count, 3u);
     const i32 expected_operand_constants[] = {0, 1, 1};
-    for (u32 i = 0; i < ret.operand_count; i++) {
-        const auto operand = ret.operand(i);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < ret.operand_count; ++i) {
+        const auto operand = ret.operand(i.to<unsigned>());
         REQUIRE_LT(operand.id, fn.value_count);
         const auto& value = fn.values[operand.id];
         CHECK_EQ(value.def_block.id, 0u);
-        CHECK_EQ(value.def_inst, i);
+        CHECK_EQ(value.def_inst, i.to<unsigned>());
         const auto& defining_const = block.insts[value.def_inst];
         CHECK_EQ(defining_const.op, rir::Opcode::ConstI32);
         CHECK_EQ(defining_const.result.id, operand.id);
-        CHECK_EQ(defining_const.imm.i32_val, expected_operand_constants[i]);
+        CHECK_EQ(defining_const.imm.i32_val, expected_operand_constants[i.index()]);
     }
     rir.destroy();
 }
@@ -45288,8 +45368,8 @@ route GET "/" use chain access {
 
 TEST(frontend, target_transform_duplicates_reuse_stable_first_ids) {
     std::string source = "upstream backend at \"127.0.0.1:9000\"\n";
-    for (u32 i = 0; i < 3; i++) {
-        source += "route GET \"/r" + std::to_string(i) +
+    for (const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
+        source += "route GET \"/r" + std::to_string(i.to<unsigned>()) +
                   "\" { return forward(backend, load_balance: .roundRobin) }\n";
     }
     auto lexed = lex({source.data(), static_cast<u32>(source.size())});
@@ -45314,11 +45394,11 @@ TEST(frontend, target_transform_duplicates_reuse_stable_first_ids) {
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(mir.value(), rir));
     REQUIRE_EQ(rir.module.target_transform_count, 2u);
-    for (u32 i = 0; i < 3; i++) {
+    for (const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
         const auto* effect =
-            find_first_op(rir.module.functions[i], rir::Opcode::ReqSetTargetTransform);
+            find_first_op(rir.module.functions[i.index()], rir::Opcode::ReqSetTargetTransform);
         REQUIRE(effect != nullptr);
-        CHECK_EQ(effect->imm.i32_val, i == 2 ? 2 : 1);
+        CHECK_EQ(effect->imm.i32_val, i.to<unsigned>() == 2 ? 2 : 1);
     }
     rir.destroy();
 }
@@ -45371,7 +45451,8 @@ route GET "/api" {
                                         rir::Opcode::ConstI32,
                                         rir::Opcode::ReqSetTargetTransform,
                                         rir::Opcode::RetForwardBundle};
-    for (u32 i = 0; i < block.inst_count; i++) CHECK_EQ(block.insts[i].op, expected_ops[i]);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < block.inst_count; ++i)
+        CHECK_EQ(block.insts[i.index()].op, expected_ops[i.index()]);
     const auto& ret = block.insts[4];
     REQUIRE_EQ(static_cast<u8>(ret.op), static_cast<u8>(rir::Opcode::RetForwardBundle));
     REQUIRE_EQ(ret.operand_count, 3u);
@@ -45383,16 +45464,16 @@ route GET "/api" {
     // the ABI operand order upstream/request-policy/bundle.
     const u32 expected_def_insts[] = {0, 2, 1};
     const i32 expected_operand_constants[] = {0, 0, 1};
-    for (u32 i = 0; i < ret.operand_count; i++) {
-        const auto operand = ret.operand(i);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < ret.operand_count; ++i) {
+        const auto operand = ret.operand(i.to<unsigned>());
         REQUIRE_LT(operand.id, fn.value_count);
         const auto& value = fn.values[operand.id];
         CHECK_EQ(value.def_block.id, 0u);
-        CHECK_EQ(value.def_inst, expected_def_insts[i]);
+        CHECK_EQ(value.def_inst, expected_def_insts[i.index()]);
         const auto& defining_const = block.insts[value.def_inst];
         CHECK_EQ(defining_const.op, rir::Opcode::ConstI32);
         CHECK_EQ(defining_const.result.id, operand.id);
-        CHECK_EQ(defining_const.imm.i32_val, expected_operand_constants[i]);
+        CHECK_EQ(defining_const.imm.i32_val, expected_operand_constants[i.index()]);
     }
     CHECK_EQ(rir.module.policy_bundles[0].response_policy_id, 1u);
     CHECK_EQ(rir.module.policy_bundles[0].failure_policy_id, 1u);
@@ -45402,8 +45483,8 @@ route GET "/api" {
 TEST(frontend, target_transform_count_and_aggregate_boundaries_are_atomic) {
     auto make_source = [](u32 count) {
         std::string source = "upstream backend at \"127.0.0.1:9000\"\n";
-        for (u32 i = 0; i < count; i++)
-            source += "route GET \"/r" + std::to_string(i) +
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i)
+            source += "route GET \"/r" + std::to_string(i.to<unsigned>()) +
                       "\" { return forward(backend, load_balance: .roundRobin) }\n";
         return source;
     };
@@ -45417,13 +45498,17 @@ TEST(frontend, target_transform_count_and_aggregate_boundaries_are_atomic) {
         auto hir = analyze_file_heap(ast.value());
         REQUIRE(hir);
         std::vector<std::string> strips(16), replaces(16);
-        for (u32 i = 0; i < 16; i++) {
-            strips[i] = "/" + std::string(1, fixture_path_letter('a', i)) + "/";
-            replaces[i] = "/" + std::string(1, fixture_path_letter('A', i)) + "/";
-            hir->routes[i].control.direct_term.has_forward_target_transform = true;
-            hir->routes[i].control.direct_term.forward_target_transform = {
-                {strips[i].data(), static_cast<u32>(strips[i].size())},
-                {replaces[i].data(), static_cast<u32>(replaces[i].size())}};
+        for (::safecpp::range_int<0, 17> i; i < 16; ++i) {
+            strips[i.index()] =
+                "/" + std::string(1, fixture_path_letter('a', i.to<unsigned>())) + "/";
+            replaces[i.index()] =
+                "/" + std::string(1, fixture_path_letter('A', i.to<unsigned>())) + "/";
+            hir->routes[i.index()].control.direct_term.has_forward_target_transform = true;
+            hir->routes[i.index()].control.direct_term.forward_target_transform = {
+                {strips[i.index()].data(),
+                 ::rut::test::checked_test_integer<unsigned>(strips[i.index()].size())},
+                {replaces[i.index()].data(),
+                 ::rut::test::checked_test_integer<unsigned>(replaces[i.index()].size())}};
         }
         auto mir = build_mir_heap(hir.value());
         REQUIRE(mir);
@@ -45442,13 +45527,17 @@ TEST(frontend, target_transform_count_and_aggregate_boundaries_are_atomic) {
         REQUIRE(hir);
         strips.assign(17, {});
         replaces.assign(17, {});
-        for (u32 i = 0; i < 17; i++) {
-            strips[i] = "/" + std::string(1, fixture_path_letter('a', i)) + "/";
-            replaces[i] = "/" + std::string(1, fixture_path_letter('A', i)) + "/";
-            hir->routes[i].control.direct_term.has_forward_target_transform = true;
-            hir->routes[i].control.direct_term.forward_target_transform = {
-                {strips[i].data(), static_cast<u32>(strips[i].size())},
-                {replaces[i].data(), static_cast<u32>(replaces[i].size())}};
+        for (::safecpp::range_int<0, 18> i; i < 17; ++i) {
+            strips[i.index()] =
+                "/" + std::string(1, fixture_path_letter('a', i.to<unsigned>())) + "/";
+            replaces[i.index()] =
+                "/" + std::string(1, fixture_path_letter('A', i.to<unsigned>())) + "/";
+            hir->routes[i.index()].control.direct_term.has_forward_target_transform = true;
+            hir->routes[i.index()].control.direct_term.forward_target_transform = {
+                {strips[i.index()].data(),
+                 ::rut::test::checked_test_integer<unsigned>(strips[i.index()].size())},
+                {replaces[i.index()].data(),
+                 ::rut::test::checked_test_integer<unsigned>(replaces[i.index()].size())}};
         }
         mir = build_mir_heap(hir.value());
         REQUIRE(mir);
@@ -45470,12 +45559,14 @@ TEST(frontend, target_transform_count_and_aggregate_boundaries_are_atomic) {
         auto hir = analyze_file_heap(ast.value());
         REQUIRE(hir);
         std::vector<std::string> strips(8), replaces(8);
-        for (u32 i = 0; i < 8; i++) {
-            strips[i] = "/" + std::string(126, fixture_path_letter('a', i)) + "/";
-            replaces[i] = "/" + std::string(126, fixture_path_letter('A', i)) + "/";
-            hir->routes[i].control.direct_term.has_forward_target_transform = true;
-            hir->routes[i].control.direct_term.forward_target_transform = {
-                {strips[i].data(), 128}, {replaces[i].data(), 128}};
+        for (::safecpp::range_int<0, 9> i; i < 8; ++i) {
+            strips[i.index()] =
+                "/" + std::string(126, fixture_path_letter('a', i.to<unsigned>())) + "/";
+            replaces[i.index()] =
+                "/" + std::string(126, fixture_path_letter('A', i.to<unsigned>())) + "/";
+            hir->routes[i.index()].control.direct_term.has_forward_target_transform = true;
+            hir->routes[i.index()].control.direct_term.forward_target_transform = {
+                {strips[i.index()].data(), 128}, {replaces[i.index()].data(), 128}};
         }
         auto mir = build_mir_heap(hir.value());
         REQUIRE(mir);
@@ -45483,11 +45574,12 @@ TEST(frontend, target_transform_count_and_aggregate_boundaries_are_atomic) {
         REQUIRE(lower_to_rir(mir.value(), exact));
         REQUIRE_EQ(exact.module.target_transform_count, 8u);
         u32 exact_bytes = 0;
-        for (u32 i = 0; i < exact.module.target_transform_count; i++) {
-            test::add_test_count(exact_bytes,
-                                 exact.module.target_transforms[i].strip_prefix.len.value());
-            test::add_test_count(exact_bytes,
-                                 exact.module.target_transforms[i].replace_prefix.len.value());
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < exact.module.target_transform_count;
+             ++i) {
+            test::add_test_count(
+                exact_bytes, exact.module.target_transforms[i.index()].strip_prefix.len.value());
+            test::add_test_count(
+                exact_bytes, exact.module.target_transforms[i.index()].replace_prefix.len.value());
         }
         CHECK_EQ(exact_bytes, kForwardTargetTransformBytes);
         exact.destroy();
@@ -45501,12 +45593,14 @@ TEST(frontend, target_transform_count_and_aggregate_boundaries_are_atomic) {
         REQUIRE(hir);
         strips.assign(9, {});
         replaces.assign(9, {});
-        for (u32 i = 0; i < 9; i++) {
-            strips[i] = "/" + std::string(126, fixture_path_letter('a', i)) + "/";
-            replaces[i] = "/" + std::string(126, fixture_path_letter('A', i)) + "/";
-            hir->routes[i].control.direct_term.has_forward_target_transform = true;
-            hir->routes[i].control.direct_term.forward_target_transform = {
-                {strips[i].data(), 128}, {replaces[i].data(), 128}};
+        for (::safecpp::range_int<0, 10> i; i < 9; ++i) {
+            strips[i.index()] =
+                "/" + std::string(126, fixture_path_letter('a', i.to<unsigned>())) + "/";
+            replaces[i.index()] =
+                "/" + std::string(126, fixture_path_letter('A', i.to<unsigned>())) + "/";
+            hir->routes[i.index()].control.direct_term.has_forward_target_transform = true;
+            hir->routes[i.index()].control.direct_term.forward_target_transform = {
+                {strips[i.index()].data(), 128}, {replaces[i.index()].data(), 128}};
         }
         mir = build_mir_heap(hir.value());
         REQUIRE(mir);
@@ -46009,8 +46103,8 @@ route "/" use chain access {
     REQUIRE(mir);
     const MirTerminator* mir_redirect = nullptr;
     const MirTerminator* mir_forward = nullptr;
-    for (u32 bi = 0; bi < mir->functions[0].blocks.len; bi++) {
-        const auto& term = mir->functions[0].blocks[bi].term;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < mir->functions[0].blocks.len; ++bi) {
+        const auto& term = mir->functions[0].blocks[bi.index()].term;
         if (term.kind == MirTerminatorKind::Redirect) mir_redirect = &term;
         if (term.kind == MirTerminatorKind::ForwardUpstream) mir_forward = &term;
     }
@@ -46024,12 +46118,14 @@ route "/" use chain access {
     u32 redirects = 0;
     u32 forwards = 0;
     u32 commits = 0;
-    for (u32 bi = 0; bi < rir.module.functions[0].block_count; bi++) {
-        const auto& block = rir.module.functions[0].blocks[bi];
-        for (u32 ii = 0; ii < block.inst_count; ii++) {
-            test::add_test_count(redirects, block.insts[ii].op == rir::Opcode::RetRedirect);
-            test::add_test_count(forwards, block.insts[ii].op == rir::Opcode::RetForward);
-            test::add_test_count(commits, block.insts[ii].op == rir::Opcode::RespCommitHeaders);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < rir.module.functions[0].block_count;
+         ++bi) {
+        const auto& block = rir.module.functions[0].blocks[bi.index()];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> ii; ii < block.inst_count; ++ii) {
+            test::add_test_count(redirects, block.insts[ii.index()].op == rir::Opcode::RetRedirect);
+            test::add_test_count(forwards, block.insts[ii.index()].op == rir::Opcode::RetForward);
+            test::add_test_count(commits,
+                                 block.insts[ii.index()].op == rir::Opcode::RespCommitHeaders);
         }
     }
     CHECK_EQ(redirects, 1u);
@@ -46076,8 +46172,8 @@ route "/" {
     CHECK_EQ(mir->functions[0].blocks[0].term.kind, MirTerminatorKind::Branch);
     auto* mir_redirect = static_cast<MirTerminator*>(nullptr);
     auto* mir_forward = static_cast<MirTerminator*>(nullptr);
-    for (u32 bi = 0; bi < mir->functions[0].blocks.len; bi++) {
-        auto& term = mir->functions[0].blocks[bi].term;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < mir->functions[0].blocks.len; ++bi) {
+        auto& term = mir->functions[0].blocks[bi.index()].term;
         if (term.kind == MirTerminatorKind::Redirect) mir_redirect = &term;
         if (term.kind == MirTerminatorKind::ForwardUpstream) mir_forward = &term;
     }
@@ -46098,18 +46194,19 @@ route "/" {
     bool saw_redirect = false;
     bool saw_forward = false;
     auto const_i32_value = [](const rir::Block& block, rir::ValueId id) -> i32 {
-        for (u32 i = 0; i < block.inst_count; i++) {
-            if (block.insts[i].result == id && block.insts[i].op == rir::Opcode::ConstI32)
-                return block.insts[i].imm.i32_val;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < block.inst_count; ++i) {
+            if (block.insts[i.index()].result == id &&
+                block.insts[i.index()].op == rir::Opcode::ConstI32)
+                return block.insts[i.index()].imm.i32_val;
         }
         return -1;
     };
-    for (u32 fi = 0; fi < rir.module.func_count; fi++) {
-        const auto& fn = rir.module.functions[fi];
-        for (u32 bi = 0; bi < fn.block_count; bi++) {
-            const auto& block = fn.blocks[bi];
-            for (u32 ii = 0; ii < block.inst_count; ii++) {
-                const auto& inst = block.insts[ii];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> fi; fi < rir.module.func_count; ++fi) {
+        const auto& fn = rir.module.functions[fi.index()];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < fn.block_count; ++bi) {
+            const auto& block = fn.blocks[bi.index()];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> ii; ii < block.inst_count; ++ii) {
+                const auto& inst = block.insts[ii.index()];
                 if (inst.op == rir::Opcode::RetRedirect) {
                     saw_redirect = true;
                     CHECK_EQ(inst.imm.i32_val, 1);
@@ -46120,10 +46217,13 @@ route "/" {
                 CHECK_EQ(inst.operand_count, 3u);
                 CHECK_EQ(const_i32_value(block, inst.operands[1]), 1);
                 CHECK_EQ(const_i32_value(block, inst.operands[2]), 1);
-                REQUIRE(ii > 0);
-                CHECK_EQ(block.insts[test::checked_test_difference<size_t>(ii, 1)].op,
-                         rir::Opcode::ReqSetTargetTransform);
-                CHECK_EQ(block.insts[test::checked_test_difference<size_t>(ii, 1)].imm.i32_val, 1);
+                REQUIRE(ii.to<unsigned>() > 0);
+                CHECK_EQ(
+                    block.insts[test::checked_test_difference<size_t>(ii.to<unsigned>(), 1)].op,
+                    rir::Opcode::ReqSetTargetTransform);
+                CHECK_EQ(block.insts[test::checked_test_difference<size_t>(ii.to<unsigned>(), 1)]
+                             .imm.i32_val,
+                         1);
             }
         }
     }
@@ -46263,7 +46363,9 @@ route exact GET "/health" { return local_response({
     CHECK_EQ(get.method, kRouteMethodGet);
     CHECK_EQ(get.policy_id, 2u);
     CHECK((Str{get.path, get.path_len}.eq(lit("/health"))));
-    for (u32 i = any.path_len; i < sizeof(any.path); i++) CHECK_EQ(any.path[i], 0);
+    for (auto i = ::rut::checked_loop_start<UINT32_MAX + 1LL>(any.path_len); i < sizeof(any.path);
+         ++i)
+        CHECK_EQ(any.path[i.index()], 0);
 
     auto copied = rut::make_mapped<AstFile>([&] { return AstFile(ast.value()); });
     CHECK_EQ(copied->exact_strict_local_response_bindings.len, 2u);
@@ -46403,8 +46505,8 @@ route exact slash_normalized "/health/check" { return local_response({
 
     REQUIRE(rir::verify_module(lowered.module).ok);
     REQUIRE_EQ(lowered.module.exact_strict_local_response_binding_count, 4u);
-    for (u32 i = 0; i < 4; i++) {
-        const auto& binding = lowered.module.exact_strict_local_response_bindings[i];
+    for (const auto i : ::safecpp::checked_index_range<4>::constant<4>()) {
+        const auto& binding = lowered.module.exact_strict_local_response_bindings[i.index()];
         CHECK((Str{binding.path, binding.path_len}.eq(lit("/health/check"))));
         CHECK_EQ(binding.reserved1, 0u);
     }
@@ -46491,9 +46593,11 @@ TEST(frontend, exact_local_response_accepts_the_62_byte_path_boundary_losslessly
     CHECK_EQ(rir_binding.reserved1, 0u);
     CHECK((Str{rir_binding.path, rir_binding.path_len}.eq(
         {path.data(), static_cast<u32>(path.size())})));
-    for (u32 i = 1; i < kMaxExactStrictLocalResponseBindings; i++)
+    for (::safecpp::range_int<1, __int128_t{kMaxExactStrictLocalResponseBindings} + 1> i;
+         i < kMaxExactStrictLocalResponseBindings;
+         ++i)
         CHECK(exact_strict_local_response_binding_is_neutral(
-            lowered.module.exact_strict_local_response_bindings[i]));
+            lowered.module.exact_strict_local_response_bindings[i.index()]));
     lowered.destroy();
 }
 
@@ -46703,8 +46807,10 @@ TEST(frontend, exact_local_response_syntax_and_selector_rejection_matrix) {
                "reason: \"Bad\" server: \"rut\" date: .current content_type: \"x\" "
                "connection: .request head_mode: .reject body: b\"x\" }) }\n";
     };
-    for (u32 i = 0; i < kMaxExactStrictLocalResponseBindings; i++)
-        capacity += capacity_source_for(i);
+    for (::safecpp::range_int<0, __int128_t{kMaxExactStrictLocalResponseBindings} + 1> i;
+         i < kMaxExactStrictLocalResponseBindings;
+         ++i)
+        capacity += capacity_source_for(i.to<unsigned>());
     auto capacity_lexed = lex({capacity.data(), static_cast<u32>(capacity.size())});
     REQUIRE(capacity_lexed);
     auto capacity_ast = parse_file_heap(capacity_lexed.value());
@@ -47393,9 +47499,10 @@ TEST(frontend, strict_local_response_body_parse_failures_are_transactional) {
     auto& tokens = lexed_result.value().tokens;
     u32 body_token = tokens.len;
     u32 final_rparen = tokens.len;
-    for (u32 i = 0; i < tokens.len; i++) {
-        if (tokens[i].type == TokenType::StringLit && tokens[i].text.eq(lit("ok"))) body_token = i;
-        if (tokens[i].type == TokenType::RParen) final_rparen = i;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < tokens.len; ++i) {
+        if (tokens[i.index()].type == TokenType::StringLit && tokens[i.index()].text.eq(lit("ok")))
+            body_token = i.to<unsigned>();
+        if (tokens[i.index()].type == TokenType::RParen) final_rparen = i.to<unsigned>();
     }
     REQUIRE(body_token < tokens.len);
     REQUIRE(final_rparen < tokens.len);
@@ -47449,9 +47556,10 @@ TEST(frontend, exact_local_response_body_parse_failures_are_transactional) {
     auto& tokens = lexed_result.value().tokens;
     u32 body_token = tokens.len;
     u32 final_rparen = tokens.len;
-    for (u32 i = 0; i < tokens.len; i++) {
-        if (tokens[i].type == TokenType::StringLit && tokens[i].text.eq(lit("ok"))) body_token = i;
-        if (tokens[i].type == TokenType::RParen) final_rparen = i;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < tokens.len; ++i) {
+        if (tokens[i.index()].type == TokenType::StringLit && tokens[i.index()].text.eq(lit("ok")))
+            body_token = i.to<unsigned>();
+        if (tokens[i.index()].type == TokenType::RParen) final_rparen = i.to<unsigned>();
     }
     REQUIRE(body_token < tokens.len);
     REQUIRE(final_rparen < tokens.len);
@@ -47813,9 +47921,11 @@ unmatched TRACE { return local_response({
     CHECK_EQ(lowered.module.pre_route_policy_ids[kRouteMethodOptions], 2u);
     CHECK_EQ(lowered.module.unmatched_policy_ids[kRouteMethodTrace], 4u);
     CHECK_EQ(lowered.module.exact_strict_local_response_binding_count, 1u);
-    for (u32 slot = 0; slot < kStrictLocalResponseMethodSlots; slot++) {
-        if (slot != kRouteMethodTrace && slot != kRouteMethodOptions)
-            CHECK_EQ(lowered.module.pre_route_policy_ids[slot], 0u);
+    for (::safecpp::range_int<0, __int128_t{kStrictLocalResponseMethodSlots} + 1> slot;
+         slot < kStrictLocalResponseMethodSlots;
+         ++slot) {
+        if (slot.to<unsigned>() != kRouteMethodTrace && slot.to<unsigned>() != kRouteMethodOptions)
+            CHECK_EQ(lowered.module.pre_route_policy_ids[slot.index()], 0u);
     }
     char output[4096];
     rir::PrintBuf buf;
@@ -47870,8 +47980,8 @@ TEST(frontend, pre_route_shape_head_and_parser_transaction_fail_closed) {
     REQUIRE(lexed);
     auto& tokens = lexed.value().tokens;
     u32 rparen = tokens.len;
-    for (u32 i = 0; i < tokens.len; i++)
-        if (tokens[i].type == TokenType::RParen) rparen = i;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < tokens.len; ++i)
+        if (tokens[i.index()].type == TokenType::RParen) rparen = i.to<unsigned>();
     REQUIRE(rparen < tokens.len);
     const Token original = tokens[rparen];
     tokens[rparen].type = TokenType::Ident;
@@ -48038,12 +48148,14 @@ TEST(frontend, deferred_forward_preflight_admits_only_exact_path_redirect_select
     REQUIRE(str_type != nullptr);
     REQUIRE(bool_type != nullptr);
     REQUIRE(i32_type != nullptr);
-    for (u32 i = 0; i < sizeof(canonical_results) / sizeof(canonical_results[0]); i++) {
-        auto& value = fn.values[canonical_results[i].id];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i;
+         i < sizeof(canonical_results) / sizeof(canonical_results[0]);
+         ++i) {
+        auto& value = fn.values[canonical_results[i.index()].id];
         const rir::Type* saved_type = value.type;
         value.type = nullptr;
         expect_invalid_preflight();
-        value.type = i < 2 ? bool_type : str_type;
+        value.type = i.to<unsigned>() < 2 ? bool_type : str_type;
         expect_invalid_preflight();
         value.type = saved_type;
     }
@@ -49138,12 +49250,12 @@ route GET "/other" { return forward(api, load_balance: .roundRobin) }
     FrontendRirModule out{};
     REQUIRE(lower_to_rir(mir.value(), out));
     REQUIRE(rir::verify_module(out.module).ok);
-    for (u32 i = 0; i < 3; ++i) {
-        auto* term = find_first_op(out.module.functions[i], rir::Opcode::RetForward);
+    for (const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
+        auto* term = find_first_op(out.module.functions[i.index()], rir::Opcode::RetForward);
         REQUIRE(term != nullptr);
         CHECK_EQ(test::checked_test_integer<u64>(term->imm.i32_val) >> 8,
-                 test::checked_test_sum(i, 1));
-        CHECK_EQ(static_cast<u32>(term->imm.i32_val) & 255, i == 1 ? 2u : 1u);
+                 test::checked_test_sum(i.to<unsigned>(), 1));
+        CHECK_EQ((term->imm.i32_val & 255), i.to<unsigned>() == 1 ? 2u : 1u);
     }
     auto* term = find_first_op(out.module.functions[0], rir::Opcode::RetForward);
     term->imm.i32_val = (1 << 8) | 4;
@@ -49464,12 +49576,13 @@ TEST(frontend, req_remove_statement_lowers_to_no_operand_removal_effect) {
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(mir.value(), rir));
     CHECK(function_has_op(rir.module.functions[0], rir::Opcode::ReqRemoveHeader));
-    for (u32 bi = 0; bi < rir.module.functions[0].block_count; ++bi) {
-        const auto& block = rir.module.functions[0].blocks[bi];
-        for (u32 i = 0; i < block.inst_count; ++i) {
-            if (block.insts[i].op != rir::Opcode::ReqRemoveHeader) continue;
-            CHECK(block.insts[i].imm.str_val.eq(lit("Authorization")));
-            CHECK_EQ(block.insts[i].operand_count, 0u);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < rir.module.functions[0].block_count;
+         ++bi) {
+        const auto& block = rir.module.functions[0].blocks[bi.index()];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < block.inst_count; ++i) {
+            if (block.insts[i.index()].op != rir::Opcode::ReqRemoveHeader) continue;
+            CHECK(block.insts[i.index()].imm.str_val.eq(lit("Authorization")));
+            CHECK_EQ(block.insts[i.index()].operand_count, 0u);
         }
     }
     rir.destroy();
@@ -50131,10 +50244,10 @@ TEST(frontend, password_header_prefix_and_forged_rir_rejection) {
     REQUIRE(rir::password_prefix_valid(fn));
     rir::Instruction* check = nullptr;
     u32 index = 0;
-    for (u32 i = 0; i < fn.blocks[0].inst_count; ++i)
-        if (rir::is_password_prefix(fn.blocks[0].insts[i])) {
-            check = &fn.blocks[0].insts[i];
-            index = i;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < fn.blocks[0].inst_count; ++i)
+        if (rir::is_password_prefix(fn.blocks[0].insts[i.index()])) {
+            check = &fn.blocks[0].insts[i.index()];
+            index = i.to<unsigned>();
         }
     REQUIRE(check != nullptr);
     REQUIRE(index > 0);
@@ -50298,8 +50411,8 @@ TEST(frontend, websocket_eager_bindings_keep_owned_initializer_identities) {
     for (const auto& route : copied->routes) {
         REQUIRE(route.ws_handler.general_body_expr < route.exprs.len);
         u32 initializers = 0;
-        for (u32 i = 0; i < route.exprs.len; ++i) {
-            const auto& expr = route.exprs[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < route.exprs.len; ++i) {
+            const auto& expr = route.exprs[i.index()];
             if (expr.kind == HirExprKind::LetIn) {
                 if (expr.lhs && expr.lhs->kind == HirExprKind::Uuid)
                     test::add_test_count(initializers);
@@ -50329,9 +50442,12 @@ TEST(frontend, websocket_eager_bindings_keep_owned_initializer_identities) {
         CHECK(rir::verify_module(rir.module).ok);
         u32 calls = 0;
         const auto& function = rir.module.functions[0];
-        for (u32 bi = 0; bi < function.block_count; ++bi)
-            for (u32 ii = 0; ii < function.blocks[bi].inst_count; ++ii)
-                test::add_test_count(calls, function.blocks[bi].insts[ii].op == rir::Opcode::Uuid);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < function.block_count; ++bi)
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> ii;
+                 ii < function.blocks[bi.index()].inst_count;
+                 ++ii)
+                test::add_test_count(
+                    calls, function.blocks[bi.index()].insts[ii.index()].op == rir::Opcode::Uuid);
         CHECK_EQ(calls, initializers);
         rir.destroy();
     }
@@ -50580,15 +50696,16 @@ TEST(frontend, websocket_helper_lexical_values_keep_owned_binders_and_types) {
     ast_copy.reset();
     auto owned = rut::make_mapped<HirModule>([&] { return HirModule(hir.value()); });
     hir.reset();
-    for (u32 i = 0; i < owned->functions.len; ++i)
-        CHECK(owned->functions[i].lexical_body_index < owned->functions[i].exprs.len);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < owned->functions.len; ++i)
+        CHECK(owned->functions[i.index()].lexical_body_index <
+              owned->functions[i.index()].exprs.len);
     auto function = rut::make_mapped<HirFunction>([&] { return HirFunction(owned->functions[0]); });
     auto moved = rut::make_mapped<HirFunction>([&] { return HirFunction(std::move(*function)); });
     function.reset();
     CHECK(moved->lexical_body_index < moved->exprs.len);
     bool bound = false;
-    for (u32 i = 0; i < moved->exprs.len; ++i) {
-        const auto& value = moved->exprs[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < moved->exprs.len; ++i) {
+        const auto& value = moved->exprs[i.index()];
         if (value.kind != HirExprKind::BoundValue) continue;
         bound = true;
         CHECK(moved->exprs.index_of(value.lhs) < moved->exprs.len);
@@ -50688,7 +50805,7 @@ TEST(frontend, websocket_closed_domains_share_exhaustive_match_analysis) {
         "match msg.kind { .text(1) => msg.forward() _ => msg.drop() }",
         "match msg.direction { .clientToUpstream => msg.forward() }",
     };
-    for (u32 i = 0; i < sizeof(bodies) / sizeof(bodies[0]); ++i) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < sizeof(bodies) / sizeof(bodies[0]); ++i) {
         std::string source = R"rut(upstream ws
 func permitted(_ kind: WebSocketMessageKind) -> bool {
     match kind { WebSocketMessageKind.text => true
@@ -50699,14 +50816,14 @@ func directionCode(_ direction: WebSocketDirection) -> i32 {
  .upstreamToClient => 2 }
 }
 route GET "/" { return websocket(ws) { msg in )rut";
-        source += bodies[i];
+        source += bodies[i.index()];
         source += " } }";
         auto tokens = lex({source.data(), static_cast<u32>(source.size())});
         REQUIRE(tokens);
         auto ast = parse_file_heap(tokens.value());
         REQUIRE(ast);
         auto analyzed = analyze_file_heap(ast.value());
-        CHECK_EQ(analyzed.has_value(), i < 5);
+        CHECK_EQ(analyzed.has_value(), i.to<unsigned>() < 5);
         if (analyzed && analyzed->routes[0].ws_handler.general_body_expr != 0xffffffffu)
             check_general_ws_rir(analyzed.value(), _tc);
     }
@@ -51020,9 +51137,10 @@ route POST "/" {
     auto mir = build_mir_heap(hir.value());
     REQUIRE(mir);
     bool saw_http_bind = false;
-    for (i64 bi = 0; bi < mir->functions[0].blocks.len; ++bi) {
-        for (i64 ai = 0; ai < mir->functions[0].blocks[bi].actions.len; ++ai) {
-            const auto& action = mir->functions[0].blocks[bi].actions[ai];
+    for (::safecpp::range_int<0> bi; bi < mir->functions[0].blocks.len; ++bi) {
+        for (::safecpp::range_int<0> ai; ai < mir->functions[0].blocks[bi.index()].actions.len;
+             ++ai) {
+            const auto& action = mir->functions[0].blocks[bi.index()].actions[ai.index()];
             if (action.kind == MirBlock::Action::Kind::Bind && action.local_slot == -1) {
                 saw_http_bind = true;
                 CHECK(action.value_index >= 0);
@@ -51078,14 +51196,14 @@ route POST "/" {
     const auto reachable_bind_count = [&](i64 start, i64 ref_index) {
         return count_reachable_bindings(mir->functions[0], start, ref_index);
     };
-    for (i64 gi = 0; gi < arm.guards.len; ++gi) {
-        const auto& guard = arm.guards[gi];
+    for (::safecpp::range_int<0> gi; gi < arm.guards.len; ++gi) {
+        const auto& guard = arm.guards[gi.index()];
         i64 branch_index = MirFunction::kMaxBlocks;
-        for (i64 bi = 0; bi < mir->functions[0].blocks.len; ++bi) {
-            const auto& block = mir->functions[0].blocks[bi];
+        for (::safecpp::range_int<0> bi; bi < mir->functions[0].blocks.len; ++bi) {
+            const auto& block = mir->functions[0].blocks[bi.index()];
             if (block.term.kind == MirTerminatorKind::Branch &&
                 block.term.span.line == guard.span.line && block.term.span.col == guard.span.col) {
-                branch_index = bi;
+                branch_index = bi.value();
                 break;
             }
         }
@@ -51097,9 +51215,10 @@ route POST "/" {
         CHECK_EQ(reachable_bind_count(branch.term.else_block, success_bind_ref), 0u);
         CHECK_EQ(reachable_bind_count(branch.term.then_block, success_bind_ref), 1u);
         bool saw_success = false;
-        for (i64 bi = 0; bi < mir->functions[0].blocks.len; ++bi)
-            for (i64 ai = 0; ai < mir->functions[0].blocks[bi].actions.len; ++ai) {
-                const auto& action = mir->functions[0].blocks[bi].actions[ai];
+        for (::safecpp::range_int<0> bi; bi < mir->functions[0].blocks.len; ++bi)
+            for (::safecpp::range_int<0> ai; ai < mir->functions[0].blocks[bi.index()].actions.len;
+                 ++ai) {
+                const auto& action = mir->functions[0].blocks[bi.index()].actions[ai.index()];
                 if (action.kind != MirBlock::Action::Kind::Bind ||
                     action.local_ref_index != success_bind_ref)
                     continue;
@@ -51117,9 +51236,11 @@ route POST "/" {
     auto rir_module = rut::make_mapped<FrontendRirModule>();
     REQUIRE(lower_to_rir_for_internal_propagation(mir.value(), *rir_module));
     i64 stringify_count = 0;
-    for (i64 bi = 0; bi < rir_module->module.functions[0].block_count; ++bi)
-        for (i64 ii = 0; ii < rir_module->module.functions[0].blocks[bi].inst_count; ++ii) {
-            const auto& inst = rir_module->module.functions[0].blocks[bi].insts[ii];
+    for (::safecpp::range_int<0> bi; bi < rir_module->module.functions[0].block_count; ++bi)
+        for (::safecpp::range_int<0> ii;
+             ii < rir_module->module.functions[0].blocks[bi.index()].inst_count;
+             ++ii) {
+            const auto& inst = rir_module->module.functions[0].blocks[bi.index()].insts[ii.index()];
             if (is_json_stringify_op(inst)) test::add_test_count(stringify_count);
         }
     CHECK_EQ(stringify_count, 1u);
@@ -51150,12 +51271,14 @@ route POST "/" {
     auto mir = build_mir_heap(hir.value());
     REQUIRE(mir);
     i64 bind_count = 0;
-    for (i64 bi = 0; bi < mir->functions[0].blocks.len; ++bi)
-        for (i64 ai = 0; ai < mir->functions[0].blocks[bi].actions.len; ++ai)
+    for (::safecpp::range_int<0> bi; bi < mir->functions[0].blocks.len; ++bi)
+        for (::safecpp::range_int<0> ai; ai < mir->functions[0].blocks[bi.index()].actions.len;
+             ++ai)
             test::add_test_count(
                 bind_count,
-                mir->functions[0].blocks[bi].actions[ai].kind == MirBlock::Action::Kind::Bind &&
-                    mir->functions[0].blocks[bi].actions[ai].local_slot == -1);
+                mir->functions[0].blocks[bi.index()].actions[ai.index()].kind ==
+                        MirBlock::Action::Kind::Bind &&
+                    mir->functions[0].blocks[bi.index()].actions[ai.index()].local_slot == -1);
     CHECK_EQ(bind_count, 4u);
 }
 
@@ -51411,18 +51534,19 @@ route POST "/" {
     bool saw_parent_before_child = false;
     i64 parent_bind_count = 0;
     i64 child_bind_count = 0;
-    for (i64 bi = 0; bi < mir->functions[0].blocks.len; ++bi) {
+    for (::safecpp::range_int<0> bi; bi < mir->functions[0].blocks.len; ++bi) {
         i64 parent_action = 0xffffffff;
         i64 child_action = 0xffffffff;
-        for (i64 ai = 0; ai < mir->functions[0].blocks[bi].actions.len; ++ai) {
-            const auto& action = mir->functions[0].blocks[bi].actions[ai];
+        for (::safecpp::range_int<0> ai; ai < mir->functions[0].blocks[bi.index()].actions.len;
+             ++ai) {
+            const auto& action = mir->functions[0].blocks[bi.index()].actions[ai.index()];
             if (action.kind != MirBlock::Action::Kind::Bind) continue;
             if (action.local_ref_index == parent_bind_ref) {
-                parent_action = ai;
+                parent_action = ai.value();
                 test::add_test_count(parent_bind_count);
             }
             if (action.local_ref_index == child_subject_ref) {
-                child_action = ai;
+                child_action = ai.value();
                 test::add_test_count(child_bind_count);
             }
         }
@@ -51483,13 +51607,14 @@ route POST "/" {
     bool saw_eight_arms = false;
     bool saw_four_guards = false;
     bool saw_empty_guards = false;
-    for (i64 i = 0; i < hir->routes[0].terminal_decisions.len; ++i) {
-        const auto& decision = hir->routes[0].terminal_decisions[i];
+    for (::safecpp::range_int<0> i; i < hir->routes[0].terminal_decisions.len; ++i) {
+        const auto& decision = hir->routes[0].terminal_decisions[i.index()];
         if (decision.arms.len != HirTerminalDecision::kMaxArms) continue;
         saw_eight_arms = true;
-        for (i64 ai = 0; ai < decision.arms.len; ++ai) {
-            saw_four_guards |= decision.arms[ai].guards.len == HirMatchArm::kMaxPreludeGuards;
-            saw_empty_guards |= decision.arms[ai].guards.len == 0;
+        for (::safecpp::range_int<0> ai; ai < decision.arms.len; ++ai) {
+            saw_four_guards |=
+                decision.arms[ai.index()].guards.len == HirMatchArm::kMaxPreludeGuards;
+            saw_empty_guards |= decision.arms[ai.index()].guards.len == 0;
         }
     }
     CHECK(saw_eight_arms);
@@ -51599,12 +51724,13 @@ route POST "/" {
     i64 first_test = 0xffffffff;
     i64 second_test = 0xffffffff;
     i64 guarded_case = 0xffffffff;
-    for (i64 bi = 0; bi < mir->functions[0].blocks.len; ++bi) {
-        const auto& term = mir->functions[0].blocks[bi].term;
-        if (term.use_cmp && term.span.start == decision.arms[0].span.start) first_test = bi;
-        if (term.use_cmp && term.span.start == decision.arms[1].span.start) second_test = bi;
+    for (::safecpp::range_int<0> bi; bi < mir->functions[0].blocks.len; ++bi) {
+        const auto& term = mir->functions[0].blocks[bi.index()].term;
+        if (term.use_cmp && term.span.start == decision.arms[0].span.start) first_test = bi.value();
+        if (term.use_cmp && term.span.start == decision.arms[1].span.start)
+            second_test = bi.value();
         if (!term.use_cmp && term.span.start == decision.arms[0].arm_guard.span.start)
-            guarded_case = bi;
+            guarded_case = bi.value();
     }
     REQUIRE_LT(first_test, mir->functions[0].blocks.len);
     REQUIRE_LT(second_test, mir->functions[0].blocks.len);
@@ -51656,8 +51782,8 @@ route POST "/" {
     CHECK_EQ(subject_carrier.local_index, decision.subject_ref_index);
     bool saw_payload_carrier = false;
     i64 payload_uses = 0;
-    for (i64 ei = 0; ei < hir->routes[0].exprs.len; ++ei) {
-        const auto& expr = hir->routes[0].exprs[ei];
+    for (::safecpp::range_int<0> ei; ei < hir->routes[0].exprs.len; ++ei) {
+        const auto& expr = hir->routes[0].exprs[ei.index()];
         if (expr.kind != HirExprKind::MatchPayload) continue;
         saw_payload_carrier = true;
         test::add_test_count(payload_uses);
@@ -51669,15 +51795,18 @@ route POST "/" {
     auto mir = build_mir_heap(hir.value());
     REQUIRE(mir);
     bool saw_variant_tag = false;
-    for (i64 vi = 0; vi < mir->functions[0].values.len; ++vi)
-        saw_variant_tag |= mir->functions[0].values[vi].kind == MirValueKind::VariantTag;
+    for (::safecpp::range_int<0> vi; vi < mir->functions[0].values.len; ++vi)
+        saw_variant_tag |= mir->functions[0].values[vi.index()].kind == MirValueKind::VariantTag;
     CHECK(saw_variant_tag);
     i64 subject_bind_count = 0;
     const i64 decision_subject_ref = decision.subject_ref_index;
-    for (i64 bi = 0; bi < mir->functions[0].blocks.len; ++bi)
-        for (i64 ai = 0; ai < mir->functions[0].blocks[bi].actions.len; ++ai)
-            if (mir->functions[0].blocks[bi].actions[ai].kind == MirBlock::Action::Kind::Bind &&
-                mir->functions[0].blocks[bi].actions[ai].local_ref_index == decision_subject_ref)
+    for (::safecpp::range_int<0> bi; bi < mir->functions[0].blocks.len; ++bi)
+        for (::safecpp::range_int<0> ai; ai < mir->functions[0].blocks[bi.index()].actions.len;
+             ++ai)
+            if (mir->functions[0].blocks[bi.index()].actions[ai.index()].kind ==
+                    MirBlock::Action::Kind::Bind &&
+                mir->functions[0].blocks[bi.index()].actions[ai.index()].local_ref_index ==
+                    decision_subject_ref)
                 test::add_test_count(subject_bind_count);
     CHECK_EQ(subject_bind_count, 1u);
     FrontendRirModule rir{};
@@ -51718,9 +51847,10 @@ route POST "/" {
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir_for_internal_propagation(mir.value(), rir));
     i64 stringify_count = 0;
-    for (i64 bi = 0; bi < rir.module.functions[0].block_count; ++bi)
-        for (i64 ii = 0; ii < rir.module.functions[0].blocks[bi].inst_count; ++ii)
-            if (is_json_stringify_op(rir.module.functions[0].blocks[bi].insts[ii]))
+    for (::safecpp::range_int<0> bi; bi < rir.module.functions[0].block_count; ++bi)
+        for (::safecpp::range_int<0> ii; ii < rir.module.functions[0].blocks[bi.index()].inst_count;
+             ++ii)
+            if (is_json_stringify_op(rir.module.functions[0].blocks[bi.index()].insts[ii.index()]))
                 test::add_test_count(stringify_count);
     CHECK_EQ(stringify_count, 1u);
     rir::VerifyOptions internal{};
@@ -51842,9 +51972,9 @@ route POST "/" {
         return build_mir_heap(hir.value()).has_value();
     };
     REQUIRE(build_mutated(17));
-    for (i64 mutation = 0; mutation < 17; ++mutation) {
+    for (::safecpp::range_int<0, 18> mutation; mutation < 17; ++mutation) {
         REQUIRE(build_mutated(17));
-        CHECK_FALSE(build_mutated(mutation));
+        CHECK_FALSE(build_mutated(mutation.value()));
     }
 }
 
@@ -51933,8 +52063,8 @@ route GET "/race" {
     REQUIRE(mir);
     bool saw_available_if_let_branch = false;
     bool saw_plain_if_branch = false;
-    for (i64 bi = 0; bi < mir->functions[0].blocks.len; ++bi) {
-        const auto& term = mir->functions[0].blocks[bi].term;
+    for (::safecpp::range_int<0> bi; bi < mir->functions[0].blocks.len; ++bi) {
+        const auto& term = mir->functions[0].blocks[bi.index()].term;
         if (term.kind != MirTerminatorKind::Branch || term.use_cmp) continue;
         if (term.cond.kind == MirValueKind::BoolConst && term.cond.bool_value)
             saw_available_if_let_branch = true;
@@ -51987,10 +52117,10 @@ route GET "/race" {
     bool saw_error_carrier_bind = false;
     bool saw_typed_error_bind = false;
     bool saw_nil_optional_bind = false;
-    for (i64 bi = 0; bi < mir->functions[0].blocks.len; ++bi) {
-        const auto& block = mir->functions[0].blocks[bi];
-        for (i64 ai = 0; ai < block.actions.len; ++ai) {
-            const auto& action = block.actions[ai];
+    for (::safecpp::range_int<0> bi; bi < mir->functions[0].blocks.len; ++bi) {
+        const auto& block = mir->functions[0].blocks[bi.index()];
+        for (::safecpp::range_int<0> ai; ai < block.actions.len; ++ai) {
+            const auto& action = block.actions[ai.index()];
             if (action.kind != MirBlock::Action::Kind::Bind || action.local_slot != -1) continue;
             const auto& init = mir->functions[0].values[action.value_index];
             if (init.kind == MirValueKind::Error && init.may_error &&
@@ -52064,9 +52194,9 @@ route GET "/race" {
     const auto& error_variant = hir->variants[route.error_variant_index];
     bool saw_timeout = false;
     bool saw_unavailable = false;
-    for (i64 ci = 0; ci < error_variant.cases.len; ++ci) {
-        if (error_variant.cases[ci].name.eq(lit("timeout"))) saw_timeout = true;
-        if (error_variant.cases[ci].name.eq(lit("unavailable"))) saw_unavailable = true;
+    for (::safecpp::range_int<0> ci; ci < error_variant.cases.len; ++ci) {
+        if (error_variant.cases[ci.index()].name.eq(lit("timeout"))) saw_timeout = true;
+        if (error_variant.cases[ci.index()].name.eq(lit("unavailable"))) saw_unavailable = true;
     }
     CHECK(saw_timeout);
     CHECK(saw_unavailable);
@@ -52121,8 +52251,8 @@ route GET "/race" {
     auto hir = analyze_file_heap(ast.value());
     REQUIRE(hir);
     i64 race_route_index = -1;
-    for (i64 ri = 0; ri < hir->routes.len; ++ri) {
-        if (hir->routes[ri].waits.len != 0) race_route_index = ri;
+    for (::safecpp::range_int<0> ri; ri < hir->routes.len; ++ri) {
+        if (hir->routes[ri.index()].waits.len != 0) race_route_index = ri.value();
     }
     REQUIRE_GE(race_route_index, 0);
     const auto& route = hir->routes[race_route_index];
@@ -52147,15 +52277,16 @@ route GET "/race" {
     auto mir = build_mir_heap(hir.value());
     REQUIRE(mir);
     i64 race_mir_index = -1;
-    for (i64 fi = 0; fi < mir->functions.len; ++fi) {
-        if (mir->functions[fi].waits.len != 0) race_mir_index = fi;
+    for (::safecpp::range_int<0> fi; fi < mir->functions.len; ++fi) {
+        if (mir->functions[fi.index()].waits.len != 0) race_mir_index = fi.value();
     }
     REQUIRE_GE(race_mir_index, 0);
     const auto& fn = mir->functions[race_mir_index];
     i64 winner_branch = -1;
-    for (i64 bi = 0; bi < fn.blocks.len; ++bi) {
-        if (fn.blocks[bi].term.kind == MirTerminatorKind::Branch && fn.blocks[bi].term.use_cmp) {
-            winner_branch = bi;
+    for (::safecpp::range_int<0> bi; bi < fn.blocks.len; ++bi) {
+        if (fn.blocks[bi.index()].term.kind == MirTerminatorKind::Branch &&
+            fn.blocks[bi.index()].term.use_cmp) {
+            winner_branch = bi.value();
             break;
         }
     }
@@ -52175,15 +52306,15 @@ route GET "/race" {
     i64 mir_schedules = 0;
     i64 mir_reschedules = 0;
     i64 mir_cancels = 0;
-    for (i64 bi = 0; bi < fn.blocks.len; ++bi) {
-        for (i64 ai = 0; ai < fn.blocks[bi].actions.len; ++ai) {
-            const auto& action = fn.blocks[bi].actions[ai];
+    for (::safecpp::range_int<0> bi; bi < fn.blocks.len; ++bi) {
+        for (::safecpp::range_int<0> ai; ai < fn.blocks[bi.index()].actions.len; ++ai) {
+            const auto& action = fn.blocks[bi.index()].actions[ai.index()];
             if (action.kind != MirBlock::Action::Kind::Bind || action.value_index < 0) continue;
             if (fn.values[action.value_index].kind == MirValueKind::TimerSchedule)
                 test::add_test_count(mir_schedules);
         }
-        for (i64 ei = 0; ei < fn.blocks[bi].effects.len; ++ei) {
-            const auto& eff = fn.values[fn.blocks[bi].effects[ei].value_index];
+        for (::safecpp::range_int<0> ei; ei < fn.blocks[bi.index()].effects.len; ++ei) {
+            const auto& eff = fn.values[fn.blocks[bi.index()].effects[ei.index()].value_index];
             if (eff.kind == MirValueKind::TimerHandleReschedule)
                 test::add_test_count(mir_reschedules);
             if (eff.kind == MirValueKind::TimerHandleCancel) test::add_test_count(mir_cancels);
@@ -52236,9 +52367,9 @@ route GET "/race" {
     REQUIRE_EQ(rir.module.func_count, 1);
     const auto& rir_fn = rir.module.functions[0];
     i64 rir_stringifies = 0;
-    for (i64 bi = 0; bi < rir_fn.block_count; ++bi) {
-        for (i64 ii = 0; ii < rir_fn.blocks[bi].inst_count; ++ii) {
-            const auto& inst = rir_fn.blocks[bi].insts[ii];
+    for (::safecpp::range_int<0> bi; bi < rir_fn.block_count; ++bi) {
+        for (::safecpp::range_int<0> ii; ii < rir_fn.blocks[bi.index()].inst_count; ++ii) {
+            const auto& inst = rir_fn.blocks[bi.index()].insts[ii.index()];
             if (is_json_stringify_op(inst)) test::add_test_count(rir_stringifies);
         }
     }
@@ -52248,8 +52379,8 @@ route GET "/race" {
 
 TEST(frontend, http_race_reuses_single_module_result_struct_across_many_routes) {
     std::string source;
-    for (i64 i = 0; i < 80; ++i) {
-        source += "route POST \"/r" + std::to_string(i) +
+    for (const auto i : ::safecpp::checked_index_range<80>::constant<80>()) {
+        source += "route POST \"/r" + std::to_string(i.value()) +
                   "\" {\n"
                   "  guard let request = json.parse(req.body) else { return 400 }\n"
                   "  wait any {\n"
@@ -52277,21 +52408,21 @@ TEST(frontend, http_race_reuses_single_module_result_struct_across_many_routes) 
     REQUIRE_EQ(rir.module.func_count, 80);
     i64 race_struct_defs = 0;
     const rir::StructDef* shared_def = nullptr;
-    for (i64 si = 0; si < rir.module.struct_count; ++si) {
-        if (rir.module.struct_defs[si] &&
-            rir.module.struct_defs[si]->name.eq(lit_str("HttpRaceResult"))) {
+    for (::safecpp::range_int<0> si; si < rir.module.struct_count; ++si) {
+        if (rir.module.struct_defs[si.index()] &&
+            rir.module.struct_defs[si.index()]->name.eq(lit_str("HttpRaceResult"))) {
             test::add_test_count(race_struct_defs);
-            shared_def = rir.module.struct_defs[si];
+            shared_def = rir.module.struct_defs[si.index()];
         }
     }
     CHECK_EQ(race_struct_defs, 1);
     REQUIRE(shared_def != nullptr);
-    for (i64 fi = 0; fi < rir.module.func_count; ++fi) {
-        const auto& fn = rir.module.functions[fi];
+    for (::safecpp::range_int<0> fi; fi < rir.module.func_count; ++fi) {
+        const auto& fn = rir.module.functions[fi.index()];
         bool saw_race_yield = false;
-        for (i64 bi = 0; bi < fn.block_count; ++bi) {
-            for (i64 ii = 0; ii < fn.blocks[bi].inst_count; ++ii) {
-                const auto& inst = fn.blocks[bi].insts[ii];
+        for (::safecpp::range_int<0> bi; bi < fn.block_count; ++bi) {
+            for (::safecpp::range_int<0> ii; ii < fn.blocks[bi.index()].inst_count; ++ii) {
+                const auto& inst = fn.blocks[bi.index()].insts[ii.index()];
                 if (inst.op != rir::Opcode::YieldHttpRace) continue;
                 saw_race_yield = true;
                 REQUIRE(inst.result != rir::kNoValue);
@@ -52346,9 +52477,9 @@ route POST "/" {
     i64 dyn_set_paths = 0;
     i64 forwards = 0;
     const auto& fn = rir.module.functions[0];
-    for (i64 bi = 0; bi < fn.block_count; ++bi) {
-        for (i64 ii = 0; ii < fn.blocks[bi].inst_count; ++ii) {
-            const auto& inst = fn.blocks[bi].insts[ii];
+    for (::safecpp::range_int<0> bi; bi < fn.block_count; ++bi) {
+        for (::safecpp::range_int<0> ii; ii < fn.blocks[bi.index()].inst_count; ++ii) {
+            const auto& inst = fn.blocks[bi.index()].insts[ii.index()];
             if (inst.op == rir::Opcode::ReqSetPath && inst.imm.i32_val == 1)
                 test::add_test_count(dyn_set_paths);
             if (inst.op == rir::Opcode::RetForward) test::add_test_count(forwards);
@@ -52551,9 +52682,10 @@ TEST(frontend, http_call_profile_requires_static_destinations_and_rejects_ambigu
     REQUIRE(rir::function_uses_http_call(fn));
     CHECK(!rir::function_uses_password(fn));
     rir::Instruction* operation = nullptr;
-    for (u32 b = 0; b < fn.block_count; ++b)
-        for (u32 i = 0; i < fn.blocks[b].inst_count; ++i)
-            if (rir::is_http_call(fn.blocks[b].insts[i])) operation = &fn.blocks[b].insts[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> b; b < fn.block_count; ++b)
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < fn.blocks[b.index()].inst_count; ++i)
+            if (rir::is_http_call(fn.blocks[b.index()].insts[i.index()]))
+                operation = &fn.blocks[b.index()].insts[i.index()];
     REQUIRE(operation);
     const auto count = operation->operand_count;
     operation->operand_count = 2;
@@ -52705,12 +52837,14 @@ route GET "/udp" {
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(mir.value(), rir));
     REQUIRE(rir::verify_module(rir.module).ok);
-    for (u32 f = 0; f < 2; ++f) CHECK(rir::function_uses_http_call(rir.module.functions[f]));
+    for (const auto f : ::safecpp::checked_index_range<2>::constant<2>())
+        CHECK(rir::function_uses_http_call(rir.module.functions[f.index()]));
     auto& fn = rir.module.functions[0];
     u32 line_calls = 0;
-    for (u32 b = 0; b < fn.block_count; ++b)
-        for (u32 i = 0; i < fn.blocks[b].inst_count; ++i) {
-            auto& inst = fn.blocks[b].insts[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> b; b < fn.block_count; ++b)
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < fn.blocks[b.index()].inst_count;
+             ++i) {
+            auto& inst = fn.blocks[b.index()].insts[i.index()];
             if (inst.op == rir::Opcode::JsonOp &&
                 inst.imm.i32_val == static_cast<i32>(json::Op::NetReadLine))
                 test::add_test_count(line_calls);
@@ -52823,12 +52957,13 @@ route POST "/" {
     const auto& fn = rir.module.functions[0];
     i64 allocation_count = 0;
     i64 push_count = 0;
-    for (i64 block = 0; block < range_int{fn.block_count}.value(); ++block) {
-        const auto& body = fn.blocks[block];
-        for (i64 inst = 0; inst < range_int{body.inst_count}.value(); ++inst) {
-            if (body.insts[inst].op == rir::Opcode::ArrayNew)
+    for (::safecpp::range_int<0> block; block < range_int{fn.block_count}.value(); ++block) {
+        const auto& body = fn.blocks[block.index()];
+        for (::safecpp::range_int<0> inst; inst < range_int{body.inst_count}.value(); ++inst) {
+            if (body.insts[inst.index()].op == rir::Opcode::ArrayNew)
                 test::add_test_count(allocation_count);
-            if (body.insts[inst].op == rir::Opcode::ArrayPush) test::add_test_count(push_count);
+            if (body.insts[inst.index()].op == rir::Opcode::ArrayPush)
+                test::add_test_count(push_count);
         }
     }
     CHECK_GT(allocation_count, 0);
@@ -53122,9 +53257,10 @@ route GET "/" {
     REQUIRE(rir::verify_module(rir.module).ok);
     auto& fn = rir.module.functions[0];
     u32 releases = 0;
-    for (u32 b = 0; b < fn.block_count; ++b)
-        for (u32 i = 0; i < fn.blocks[b].inst_count; ++i) {
-            auto& inst = fn.blocks[b].insts[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> b; b < fn.block_count; ++b)
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < fn.blocks[b.index()].inst_count;
+             ++i) {
+            auto& inst = fn.blocks[b.index()].insts[i.index()];
             if (inst.op != rir::Opcode::JsonOp ||
                 inst.imm.i32_val != static_cast<i32>(json::Op::NetRelease))
                 continue;
@@ -53256,15 +53392,15 @@ TEST(frontend, static_auth_configuration_rejects_mutable_aliases) {
         lit("RS256 policy must be compile-time configuration"),
         lit("ES256 policy must be compile-time configuration"),
     };
-    for (i64 i = 0; i < range_constant<4>(); ++i) {
-        auto tokens = lex(lit(sources[i]));
+    for (const auto i : ::safecpp::checked_index_range<4>::constant<4>()) {
+        auto tokens = lex(lit(sources[i.index()]));
         REQUIRE(tokens);
         auto ast = parse_file_heap(tokens.value());
         REQUIRE(ast);
         auto hir = analyze_file_heap(ast.value());
         REQUIRE_FALSE(hir);
         CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
-        CHECK(hir.error().detail.eq(details[i]));
+        CHECK(hir.error().detail.eq(details[i.index()]));
     }
 }
 
@@ -53612,20 +53748,20 @@ TEST(frontend, consistent_hash_dns_snapshot_and_endpoint_restrictions) {
         "upstream api { backends: [\"127.0.0.1:9001\", \"127.0.0.1:9002\"] failover: "
         "[\"127.0.0.1:9002\"] }",
     };
-    for (u32 i = 0; i < 4; ++i) {
+    for (const auto i : ::safecpp::checked_index_range<4>::constant<4>()) {
         const std::string source =
-            std::string(upstreams[i]) +
+            std::string(upstreams[i.index()]) +
             "\nroute GET \"/\" { return forward(api, load_balance: .consistentHash, "
             "hash_key: req.path, hash_seed: \"0123456789abcdef0123456789abcdef\") }";
         auto tokens = lex(lit(source.c_str()));
         REQUIRE(tokens);
         auto ast = parse_file_heap(tokens.value());
         if (!ast) {
-            CHECK(i != 0);
+            CHECK(i.to<unsigned>() != 0);
             continue;
         }
         auto hir = analyze_file_heap(ast.value());
-        if (i == 0)
+        if (i.to<unsigned>() == 0)
             CHECK(hir);
         else
             CHECK_FALSE(hir);
@@ -53855,8 +53991,8 @@ route POST "/" {
     REQUIRE(lower_to_rir(mir.value(), rir));
     CHECK(rir::verify_module(rir.module).ok);
     bool trimmed = false;
-    for (u32 i = 0; i < rir.module.func_count; ++i)
-        trimmed |= function_has_op(rir.module.functions[i], rir::Opcode::StrTrimSuffix);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < rir.module.func_count; ++i)
+        trimmed |= function_has_op(rir.module.functions[i.index()], rir::Opcode::StrTrimSuffix);
     CHECK(trimmed);
     rir.destroy();
 }
@@ -54125,8 +54261,8 @@ TEST(frontend, string_split_lowers_owned_helper_results_and_free_pipeline_calls)
         R"(func split(_ text: str, _ separator: str) -> str { text }
             route POST "/" { let value = split(req.body, ",") return response(200, body: value) })",
     };
-    for (u32 i = 0; i < 3; ++i) {
-        auto tokens = lex(lit(sources[i]));
+    for (const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
+        auto tokens = lex(lit(sources[i.index()]));
         REQUIRE(tokens);
         auto ast = parse_file_heap(tokens.value());
         REQUIRE(ast);
@@ -54137,7 +54273,8 @@ TEST(frontend, string_split_lowers_owned_helper_results_and_free_pipeline_calls)
         FrontendRirModule rir{};
         REQUIRE(lower_to_rir(mir.value(), rir));
         CHECK(rir::verify_module(rir.module).ok);
-        CHECK_EQ(function_has_op(rir.module.functions[0], rir::Opcode::StrSplit), i != 2);
+        CHECK_EQ(function_has_op(rir.module.functions[0], rir::Opcode::StrSplit),
+                 i.to<unsigned>() != 2);
         rir.destroy();
     }
 }
@@ -54218,10 +54355,15 @@ TEST(frontend, string_core_lowers_bounded_owned_operations_and_borrowed_trim) {
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(mir.value(), rir));
     u32 transforms = 0, regex = 0, trim = 0;
-    for (u32 f = 0; f < rir.module.func_count; ++f)
-        for (u32 b = 0; b < rir.module.functions[f].block_count; ++b)
-            for (u32 i = 0; i < rir.module.functions[f].blocks[b].inst_count; ++i) {
-                const auto op = rir.module.functions[f].blocks[b].insts[i].op;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> f; f < rir.module.func_count; ++f)
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> b;
+             b < rir.module.functions[f.index()].block_count;
+             ++b)
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i;
+                 i < rir.module.functions[f.index()].blocks[b.index()].inst_count;
+                 ++i) {
+                const auto op =
+                    rir.module.functions[f.index()].blocks[b.index()].insts[i.index()].op;
                 test::add_test_count(transforms, op == rir::Opcode::StrTransform);
                 test::add_test_count(regex, op == rir::Opcode::StrRegexReplace);
                 test::add_test_count(trim, op == rir::Opcode::StrTrimAscii);
@@ -54319,11 +54461,11 @@ TEST(frontend, integer_literal_lexemes_preserve_spans_and_swift_separators) {
                              lit_str("0xF__"),
                              lit_str("0009")};
     REQUIRE_EQ(tokens->tokens.len, 7u);
-    for (u32 i = 0; i < 6; ++i) {
-        const auto& token = tokens->tokens[i];
+    for (::safecpp::range_int<0, 7> i; i < 6; ++i) {
+        const auto& token = tokens->tokens[i.index()];
         CHECK_EQ(token.type, TokenType::IntLit);
-        CHECK(token.text.eq(spellings[i]));
-        CHECK(source.slice(token.start, token.end).eq(spellings[i]));
+        CHECK(token.text.eq(spellings[i.index()]));
+        CHECK(source.slice(token.start, token.end).eq(spellings[i.index()]));
         CHECK_EQ(token.line, 1u);
         CHECK_EQ(token.col, test::checked_test_sum<decltype(token.col)>(token.start, 1));
     }
@@ -54632,15 +54774,15 @@ TEST(frontend, analyze_rejects_invalid_tuple_slot_projection) {
         "tuple element access requires a narrowed tuple value; guard the optional or "
         "fallible tuple first",
     };
-    for (u32 i = 0; i < 3; i++) {
-        auto lexed = lex(lit(sources[i]));
+    for (const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
+        auto lexed = lex(lit(sources[i.index()]));
         REQUIRE(lexed);
         auto ast = parse_file_heap(lexed.value());
         REQUIRE(ast);
         auto hir = analyze_file_heap(ast.value());
         REQUIRE_FALSE(hir);
         CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
-        CHECK(hir.error().detail.eq(lit(details[i])));
+        CHECK(hir.error().detail.eq(lit(details[i.index()])));
     }
 }
 
@@ -54872,9 +55014,9 @@ TEST(frontend, mir_materializes_tuple_destructuring_carrier_once) {
         REQUIRE(lower_to_rir(mir.value(), rir));
         i64 clock_reads = 0;
         const auto& fn = rir.module.functions[0];
-        for (i64 bi = 0; bi < fn.block_count; bi++) {
-            for (i64 ii = 0; ii < fn.blocks[bi].inst_count; ii++) {
-                if (fn.blocks[bi].insts[ii].op == rir::Opcode::TimeNowMicros)
+        for (::safecpp::range_int<0> bi; bi < fn.block_count; ++bi) {
+            for (::safecpp::range_int<0> ii; ii < fn.blocks[bi.index()].inst_count; ++ii) {
+                if (fn.blocks[bi.index()].insts[ii.index()].op == rir::Opcode::TimeNowMicros)
                     test::add_test_count(clock_reads);
             }
         }
@@ -54973,12 +55115,12 @@ TEST(frontend, parse_byte_size_literals) {
     const auto& route = ast->items[0].route;
     REQUIRE_EQ(route.statements.len, 6u);
     const i64 expected[] = {64, 16 * 1024, 2 * 1024 * 1024, 1024ll * 1024 * 1024};
-    for (u32 i = 0; i < 4; i++) {
-        REQUIRE(route.statements[i] != nullptr);
-        const auto& stmt = *route.statements[i];
+    for (::safecpp::range_int<0, 5> i; i < 4; ++i) {
+        REQUIRE(route.statements[i.index()] != nullptr);
+        const auto& stmt = *route.statements[i.index()];
         REQUIRE_EQ(static_cast<u8>(stmt.kind), static_cast<u8>(AstStmtKind::Let));
         REQUIRE_EQ(static_cast<u8>(stmt.expr.kind), static_cast<u8>(AstExprKind::ByteSizeLit));
-        CHECK_EQ(stmt.expr.int_value, expected[i]);
+        CHECK_EQ(stmt.expr.int_value, expected[i.index()]);
     }
 
     // The unit must be one of b/kb/mb/gb and adjacent to the digits.
@@ -55318,8 +55460,8 @@ TEST(frontend, range_loop_joins_emit_cfg_trampoline_chains) {
         REQUIRE(mir);
         const auto& mir_fn = mir->functions[0];
         i64 incoming[MirFunction::kMaxBlocks]{};
-        for (i64 bi = 0; bi < mir_fn.blocks.len; ++bi) {
-            const auto& term = mir_fn.blocks[bi].term;
+        for (::safecpp::range_int<0> bi; bi < mir_fn.blocks.len; ++bi) {
+            const auto& term = mir_fn.blocks[bi.index()].term;
             const bool branch = term.kind == MirTerminatorKind::Branch ||
                                 term.kind == MirTerminatorKind::LoopHeader;
             if (branch || term.kind == MirTerminatorKind::Jump) {
@@ -55336,31 +55478,34 @@ TEST(frontend, range_loop_joins_emit_cfg_trampoline_chains) {
         CHECK(rir::verify_module(rir.module).ok);
         const auto& fn = rir.module.functions[0];
         i64 join_count = 0;
-        i64 next_trampoline = mir_fn.blocks.len;
-        for (i64 bi = 0; bi < mir_fn.blocks.len; ++bi) {
-            if (mir_fn.blocks[bi].term.kind == MirTerminatorKind::LoopHeader || incoming[bi] <= 2)
+        range_int<0, 4294967296LL> next_trampoline;
+        REQUIRE(next_trampoline.try_set(mir_fn.blocks.len));
+        for (::safecpp::range_int<0> bi; bi < mir_fn.blocks.len; ++bi) {
+            if (mir_fn.blocks[bi.index()].term.kind == MirTerminatorKind::LoopHeader ||
+                incoming[bi.index()] <= 2)
                 continue;
             test::add_test_count(join_count);
-            CHECK_EQ(incoming[bi], test.predecessors);
-            const i64 first = next_trampoline;
+            CHECK_EQ(incoming[bi.index()], test.predecessors);
+            const i64 first = next_trampoline.value();
             const i64 end = test::checked_test_sum<i64>(
-                next_trampoline, test::checked_test_difference<i64>(incoming[bi], 2));
+                next_trampoline.value(),
+                test::checked_test_difference<i64>(incoming[bi.index()], 2));
             REQUIRE_LE(end, fn.block_count);
             for (; next_trampoline < end; ++next_trampoline) {
-                const auto& trampoline = fn.blocks[next_trampoline];
+                const auto& trampoline = fn.blocks[next_trampoline.index()];
                 CHECK(trampoline.label.eq(lit_str("loop")));
                 REQUIRE_GE(trampoline.inst_count, 2u);
                 REQUIRE(trampoline.insts[0].op == rir::Opcode::Phi);
                 if (next_trampoline != first)
                     CHECK_EQ(trampoline.insts[0].imm.block_targets[0].id,
-                             test::checked_test_difference<i64>(next_trampoline, 1));
+                             test::checked_test_difference<i64>(next_trampoline.value(), 1));
                 const auto* jump = trampoline.terminator();
                 REQUIRE(jump && jump->op == rir::Opcode::Jmp);
-                const i64 next = test::checked_test_sum<i64>(next_trampoline, 1);
-                const i64 target = next < end ? next : bi;
+                const i64 next = test::checked_test_sum<i64>(next_trampoline.value(), 1);
+                const i64 target = next < end ? next : bi.value();
                 CHECK_EQ(jump->imm.block_targets[0].id, target);
             }
-            const auto& join_block = fn.blocks[bi];
+            const auto& join_block = fn.blocks[bi.index()];
             REQUIRE_GT(join_block.inst_count, 0u);
             REQUIRE(join_block.insts[0].op == rir::Opcode::Phi);
             CHECK_EQ(join_block.insts[0].imm.block_targets[0].id,
@@ -55711,7 +55856,8 @@ TEST(frontend, upstream_health_probe_host_authority) {
     REQUIRE(duplicate);
     CHECK_FALSE(parse_file_heap(duplicate.value()));
     char long_host[262];
-    for (u32 i = 0; i < 261; ++i) long_host[i] = 'a';
+    for (const auto i : ::safecpp::checked_index_range<261>::constant<261>())
+        long_host[i.index()] = 'a';
     long_host[261] = '\0';
     CHECK_FALSE(active_health_host_valid({long_host, 261}));
     CHECK_FALSE(active_health_host_valid({"a\rb", 3}));
@@ -56190,8 +56336,9 @@ TEST(frontend, upstream_health_probe_tls_identity) {
 TEST(frontend, configurable_ast_limits_and_var_range_loops) {
     // Route with 25 statements fails under default AstLimits (20) and succeeds at 32.
     std::string many_stmts = "route GET \"/many\" {\n";
-    for (int i = 0; i < 24; ++i) {
-        many_stmts += "    let v" + std::to_string(i) + " = " + std::to_string(i) + "\n";
+    for (const auto i : ::safecpp::checked_index_range<24>::constant<24>()) {
+        many_stmts +=
+            "    let v" + std::to_string(i.to<int>()) + " = " + std::to_string(i.to<int>()) + "\n";
     }
     many_stmts += "    return 200\n}\n";
     auto many_lexed = lex(lit(many_stmts.c_str()));
@@ -56282,11 +56429,12 @@ TEST(frontend, range_loop_http_call_preserves_loop_carrier) {
 TEST(frontend, upstream_backend_and_failover_append_limits) {
     const auto endpoints = [](i64 first, i64 last, bool weighted) {
         std::string result;
-        for (i64 port = first; port <= last; test::add_test_count(port)) {
+        for (auto port = ::rut::checked_loop_start(first); port <= last; ++port) {
             if (!result.empty()) result += ", ";
-            result += "\"127.0.0.1:" + std::to_string(port) + "\"";
+            result += "\"127.0.0.1:" + std::to_string(port.value()) + "\"";
             if (weighted)
-                result += ": " + std::to_string(test::checked_test_difference<i64>(port, 9000));
+                result +=
+                    ": " + std::to_string(test::checked_test_difference<i64>(port.value(), 9000));
         }
         return result;
     };
@@ -56389,9 +56537,10 @@ TEST(frontend, upstream_backend_and_failover_append_limits) {
 
 TEST(frontend, configured_upstream_backend_limit_cannot_exceed_ast_storage) {
     std::string source = "upstream api { backends: [";
-    for (int i = 0; i < 9; ++i) {
-        if (i != 0) source += ", ";
-        source += "\"127.0.0.1:" + std::to_string(test::checked_test_sum<int>(9001, i)) + "\"";
+    for (const auto i : ::safecpp::checked_index_range<9>::constant<9>()) {
+        if (i.to<int>() != 0) source += ", ";
+        source +=
+            "\"127.0.0.1:" + std::to_string(test::checked_test_sum<int>(9001, i.to<int>())) + "\"";
     }
     source += "] }\nroute GET \"/\" { return 200 }\n";
 
@@ -56991,11 +57140,16 @@ route GET "/" {
     FrontendRirModule bitwise_rir{};
     REQUIRE(lower_to_rir(bitwise_mir.value(), bitwise_rir));
     i64 casts = 0;
-    for (i64 fi = 0; fi < bitwise_rir.module.func_count; ++fi)
-        for (i64 bi = 0; bi < bitwise_rir.module.functions[fi].block_count; ++bi)
-            for (i64 ii = 0; ii < bitwise_rir.module.functions[fi].blocks[bi].inst_count; ++ii)
-                if (bitwise_rir.module.functions[fi].blocks[bi].insts[ii].op ==
-                    rir::Opcode::IntegerCast)
+    for (::safecpp::range_int<0> fi; fi < bitwise_rir.module.func_count; ++fi)
+        for (::safecpp::range_int<0> bi; bi < bitwise_rir.module.functions[fi.index()].block_count;
+             ++bi)
+            for (::safecpp::range_int<0> ii;
+                 ii < bitwise_rir.module.functions[fi.index()].blocks[bi.index()].inst_count;
+                 ++ii)
+                if (bitwise_rir.module.functions[fi.index()]
+                        .blocks[bi.index()]
+                        .insts[ii.index()]
+                        .op == rir::Opcode::IntegerCast)
                     test::add_test_count(casts);
     CHECK_EQ(casts, 2);
     bitwise_rir.destroy();
@@ -57019,11 +57173,17 @@ route GET "/" {
     REQUIRE(lower_to_rir(tuple_max_mir.value(), tuple_max_rir));
     CHECK(rir::verify_module(tuple_max_rir.module).ok);
     i64 tuple_max_casts = 0;
-    for (i64 fi = 0; fi < tuple_max_rir.module.func_count; ++fi)
-        for (i64 bi = 0; bi < tuple_max_rir.module.functions[fi].block_count; ++bi)
-            for (i64 ii = 0; ii < tuple_max_rir.module.functions[fi].blocks[bi].inst_count; ++ii)
-                if (tuple_max_rir.module.functions[fi].blocks[bi].insts[ii].op ==
-                    rir::Opcode::IntegerCast)
+    for (::safecpp::range_int<0> fi; fi < tuple_max_rir.module.func_count; ++fi)
+        for (::safecpp::range_int<0> bi;
+             bi < tuple_max_rir.module.functions[fi.index()].block_count;
+             ++bi)
+            for (::safecpp::range_int<0> ii;
+                 ii < tuple_max_rir.module.functions[fi.index()].blocks[bi.index()].inst_count;
+                 ++ii)
+                if (tuple_max_rir.module.functions[fi.index()]
+                        .blocks[bi.index()]
+                        .insts[ii.index()]
+                        .op == rir::Opcode::IntegerCast)
                     test::add_test_count(tuple_max_casts);
     CHECK_EQ(tuple_max_casts, 2);
     tuple_max_rir.destroy();
@@ -57068,13 +57228,14 @@ TEST(frontend, response_guard_order_is_preserved_in_calls_string_concat_and_json
         REQUIRE(entry_term != nullptr);
         CHECK(entry_term->op == rir::Opcode::Br);
         bool entry_has_cast = false;
-        for (i64 ii = 0; ii < fn.blocks[0].inst_count; ++ii)
-            if (fn.blocks[0].insts[ii].op == rir::Opcode::IntegerCast) entry_has_cast = true;
+        for (::safecpp::range_int<0> ii; ii < fn.blocks[0].inst_count; ++ii)
+            if (fn.blocks[0].insts[ii.index()].op == rir::Opcode::IntegerCast)
+                entry_has_cast = true;
         CHECK_FALSE(entry_has_cast);
         i64 cast_count = 0;
-        for (i64 bi = 1; bi < fn.block_count; ++bi)
-            for (i64 ii = 0; ii < fn.blocks[bi].inst_count; ++ii)
-                if (fn.blocks[bi].insts[ii].op == rir::Opcode::IntegerCast)
+        for (::safecpp::range_int<1> bi; bi < fn.block_count; ++bi)
+            for (::safecpp::range_int<0> ii; ii < fn.blocks[bi.index()].inst_count; ++ii)
+                if (fn.blocks[bi.index()].insts[ii.index()].op == rir::Opcode::IntegerCast)
                     test::add_test_count(cast_count);
         CHECK_EQ(cast_count, 1);
         rir.destroy();
@@ -57166,8 +57327,8 @@ route GET "/" {
         REQUIRE(lower_to_rir(mir.value(), rir));
         CHECK(rir::verify_module(rir.module).ok);
         bool has_403 = false;
-        for (i64 bi = 0; bi < rir.module.functions[0].block_count; ++bi) {
-            const auto* term = rir.module.functions[0].blocks[bi].terminator();
+        for (::safecpp::range_int<0> bi; bi < rir.module.functions[0].block_count; ++bi) {
+            const auto* term = rir.module.functions[0].blocks[bi.index()].terminator();
             if (term != nullptr && term->op == rir::Opcode::RetStatus &&
                 (term->imm.i64_val & 0xffff) == 403)
                 has_403 = true;
@@ -57308,8 +57469,8 @@ route GET "/wrapped-helper" {
         auto hir = analyze_file_heap(ast.value());
         REQUIRE(hir);
         REQUIRE_EQ(hir.value().routes.len, 1u);
-        for (i64 li = 0; li < hir.value().routes[0].locals.len; ++li) {
-            const auto& local = hir.value().routes[0].locals[li];
+        for (::safecpp::range_int<0> li; li < hir.value().routes[0].locals.len; ++li) {
+            const auto& local = hir.value().routes[0].locals[li.index()];
             CHECK_FALSE(local.is_runtime_synthetic && local.type == HirTypeKind::Struct);
         }
         auto mir = build_mir_heap(hir.value());
@@ -57927,10 +58088,10 @@ route POST "/flags" {
         bool saw_i64_add = false;
         bool saw_safe_i64_div = false;
         const auto& fn = rir.module.functions[0];
-        for (i64 bi = 0; bi < fn.block_count; ++bi) {
-            const auto& blk = fn.blocks[bi];
-            for (i64 ii = 0; ii < blk.inst_count; ++ii) {
-                const auto& inst = blk.insts[ii];
+        for (::safecpp::range_int<0> bi; bi < fn.block_count; ++bi) {
+            const auto& blk = fn.blocks[bi.index()];
+            for (::safecpp::range_int<0> ii; ii < blk.inst_count; ++ii) {
+                const auto& inst = blk.insts[ii.index()];
                 if (inst.op == rir::Opcode::TryIntegerCast) {
                     if (inst.skip_lower_bound_check && !inst.skip_upper_bound_check)
                         saw_skip_lower_only = true;
@@ -58115,12 +58276,12 @@ route POST "/match-guard" {
         const auto& fn = rir.module.functions[0];
         bool saw_div = false;
         bool div_in_entry_or_parse_block = false;
-        for (i64 bi = 0; bi < fn.block_count; ++bi) {
-            const auto& blk = fn.blocks[bi];
-            for (i64 ii = 0; ii < blk.inst_count; ++ii) {
-                if (blk.insts[ii].op == rir::Opcode::Div) {
+        for (::safecpp::range_int<0> bi; bi < fn.block_count; ++bi) {
+            const auto& blk = fn.blocks[bi.index()];
+            for (::safecpp::range_int<0> ii; ii < blk.inst_count; ++ii) {
+                if (blk.insts[ii.index()].op == rir::Opcode::Div) {
                     saw_div = true;
-                    if (bi == 0) div_in_entry_or_parse_block = true;
+                    if (bi.value() == 0) div_in_entry_or_parse_block = true;
                 }
             }
         }
@@ -58152,10 +58313,10 @@ route POST "/double-u8" {
         REQUIRE(rir::verify_module(rir.module).ok);
         const auto& fn = rir.module.functions[0];
         bool saw_checked_u8_cast = false;
-        for (i64 bi = 0; bi < fn.block_count; ++bi) {
-            const auto& blk = fn.blocks[bi];
-            for (i64 ii = 0; ii < blk.inst_count; ++ii) {
-                const auto& inst = blk.insts[ii];
+        for (::safecpp::range_int<0> bi; bi < fn.block_count; ++bi) {
+            const auto& blk = fn.blocks[bi.index()];
+            for (::safecpp::range_int<0> ii; ii < blk.inst_count; ++ii) {
+                const auto& inst = blk.insts[ii.index()];
                 if (inst.op == rir::Opcode::IntegerCast) {
                     const auto* ty = fn.values[inst.result.id].type;
                     if (ty != nullptr && ty->kind == rir::TypeKind::U8) {
@@ -58191,10 +58352,10 @@ route POST "/double-u8-refined" {
         REQUIRE(rir::verify_module(rir.module).ok);
         const auto& fn = rir.module.functions[0];
         bool saw_safe_u8_cast = false;
-        for (i64 bi = 0; bi < fn.block_count; ++bi) {
-            const auto& blk = fn.blocks[bi];
-            for (i64 ii = 0; ii < blk.inst_count; ++ii) {
-                const auto& inst = blk.insts[ii];
+        for (::safecpp::range_int<0> bi; bi < fn.block_count; ++bi) {
+            const auto& blk = fn.blocks[bi.index()];
+            for (::safecpp::range_int<0> ii; ii < blk.inst_count; ++ii) {
+                const auto& inst = blk.insts[ii.index()];
                 if (inst.op == rir::Opcode::IntegerCast) {
                     const auto* ty = fn.values[inst.result.id].type;
                     if (ty != nullptr && ty->kind == rir::TypeKind::U8 &&
@@ -58236,12 +58397,12 @@ route POST "/helper-match-guard" {
         const auto& fn = rir.module.functions[0];
         bool saw_div = false;
         bool div_in_entry = false;
-        for (i64 bi = 0; bi < fn.block_count; ++bi) {
-            const auto& blk = fn.blocks[bi];
-            for (i64 ii = 0; ii < blk.inst_count; ++ii) {
-                if (blk.insts[ii].op == rir::Opcode::Div) {
+        for (::safecpp::range_int<0> bi; bi < fn.block_count; ++bi) {
+            const auto& blk = fn.blocks[bi.index()];
+            for (::safecpp::range_int<0> ii; ii < blk.inst_count; ++ii) {
+                if (blk.insts[ii.index()].op == rir::Opcode::Div) {
                     saw_div = true;
-                    if (bi == 0) div_in_entry = true;
+                    if (bi.value() == 0) div_in_entry = true;
                 }
             }
         }
@@ -58268,11 +58429,11 @@ TEST(frontend, checked_index_range_tuple_metadata_and_arguments) {
     auto mir = build_mir_heap(hir.value());
     REQUIRE(mir);
     MirLocal* mir_tuple = nullptr;
-    for (i64 fi = 0; fi < mir->functions.len; ++fi) {
-        for (i64 i = 0; i < mir->functions[fi].locals.len; ++i) {
-            if (mir->functions[fi].locals[i].name.eq(lit("tuple")) &&
-                mir->functions[fi].locals[i].init.kind == MirValueKind::Tuple)
-                mir_tuple = &mir->functions[fi].locals[i];
+    for (::safecpp::range_int<0> fi; fi < mir->functions.len; ++fi) {
+        for (::safecpp::range_int<0> i; i < mir->functions[fi.index()].locals.len; ++i) {
+            if (mir->functions[fi.index()].locals[i.index()].name.eq(lit("tuple")) &&
+                mir->functions[fi.index()].locals[i.index()].init.kind == MirValueKind::Tuple)
+                mir_tuple = &mir->functions[fi.index()].locals[i.index()];
         }
     }
     REQUIRE(mir_tuple != nullptr);
@@ -58296,11 +58457,12 @@ TEST(frontend, checked_index_range_tuple_metadata_and_arguments) {
     auto metadata10 = build_mir_heap(hir.value());
     REQUIRE(metadata10);
     MirLocal* metadata_tuple = nullptr;
-    for (i64 fi = 0; fi < metadata10->functions.len; ++fi) {
-        for (i64 i = 0; i < metadata10->functions[fi].locals.len; ++i) {
-            if (metadata10->functions[fi].locals[i].name.eq(lit("tuple")) &&
-                metadata10->functions[fi].locals[i].init.kind == MirValueKind::Tuple)
-                metadata_tuple = &metadata10->functions[fi].locals[i];
+    for (::safecpp::range_int<0> fi; fi < metadata10->functions.len; ++fi) {
+        for (::safecpp::range_int<0> i; i < metadata10->functions[fi.index()].locals.len; ++i) {
+            if (metadata10->functions[fi.index()].locals[i.index()].name.eq(lit("tuple")) &&
+                metadata10->functions[fi.index()].locals[i.index()].init.kind ==
+                    MirValueKind::Tuple)
+                metadata_tuple = &metadata10->functions[fi.index()].locals[i.index()];
         }
     }
     REQUIRE(metadata_tuple != nullptr);
@@ -58328,11 +58490,14 @@ TEST(frontend, checked_index_range_tuple_metadata_and_arguments) {
     auto metadata10_with_shape = build_mir_heap(hir.value());
     REQUIRE(metadata10_with_shape);
     MirLocal* metadata10_tuple = nullptr;
-    for (i64 fi = 0; fi < metadata10_with_shape->functions.len; ++fi) {
-        for (i64 i = 0; i < metadata10_with_shape->functions[fi].locals.len; ++i) {
-            if (metadata10_with_shape->functions[fi].locals[i].name.eq(lit("tuple")) &&
-                metadata10_with_shape->functions[fi].locals[i].init.kind == MirValueKind::Tuple)
-                metadata10_tuple = &metadata10_with_shape->functions[fi].locals[i];
+    for (::safecpp::range_int<0> fi; fi < metadata10_with_shape->functions.len; ++fi) {
+        for (::safecpp::range_int<0> i; i < metadata10_with_shape->functions[fi.index()].locals.len;
+             ++i) {
+            if (metadata10_with_shape->functions[fi.index()].locals[i.index()].name.eq(
+                    lit("tuple")) &&
+                metadata10_with_shape->functions[fi.index()].locals[i.index()].init.kind ==
+                    MirValueKind::Tuple)
+                metadata10_tuple = &metadata10_with_shape->functions[fi.index()].locals[i.index()];
         }
     }
     REQUIRE(metadata10_tuple != nullptr);
@@ -58404,11 +58569,15 @@ TEST(frontend, checked_index_range_forward_preflight_block_budget) {
     CHECK(rir::verify_module(rir.module).ok);
     rir.destroy();
 
-    for (i64 i = 0; i < MirFunction::kMaxBlocks; ++i)
-        function.blocks[i].term.forward_response_read_timeout_seconds = 1;
+    for (::safecpp::range_int<0, __int128_t{MirFunction::kMaxBlocks} + 1> i;
+         i < MirFunction::kMaxBlocks;
+         ++i)
+        function.blocks[i.index()].term.forward_response_read_timeout_seconds = 1;
     CHECK_FALSE(lower_to_rir(mir.value(), rir).has_value());
-    for (i64 i = 0; i < MirFunction::kMaxBlocks; ++i)
-        function.blocks[i].term.forward_response_read_timeout_seconds = 0;
+    for (::safecpp::range_int<0, __int128_t{MirFunction::kMaxBlocks} + 1> i;
+         i < MirFunction::kMaxBlocks;
+         ++i)
+        function.blocks[i.index()].term.forward_response_read_timeout_seconds = 0;
     function.blocks[MirFunction::kMaxBlocks - 1].term.forward_response_read_timeout_seconds = 1;
     CHECK_FALSE(lower_to_rir(mir.value(), rir).has_value());
     function.blocks[MirFunction::kMaxBlocks - 1].term.forward_response_read_timeout_seconds = 0;
@@ -58449,12 +58618,12 @@ route GET "/struct-eq" { if same(Eight(f0: 1, f1: 2, f2: 3, f3: 4, f4: 5, f5: 6,
     i64 struct_fields = 0;
     i64 comparisons = 0;
     i64 last_field_uses = 0;
-    for (i64 fi = 0; fi < rir.module.func_count; ++fi) {
-        const auto& function = rir.module.functions[fi];
-        for (i64 bi = 0; bi < function.block_count; ++bi) {
-            const auto& block = function.blocks[bi];
-            for (i64 ii = 0; ii < block.inst_count; ++ii) {
-                const auto& inst = block.insts[ii];
+    for (::safecpp::range_int<0> fi; fi < rir.module.func_count; ++fi) {
+        const auto& function = rir.module.functions[fi.index()];
+        for (::safecpp::range_int<0> bi; bi < function.block_count; ++bi) {
+            const auto& block = function.blocks[bi.index()];
+            for (::safecpp::range_int<0> ii; ii < block.inst_count; ++ii) {
+                const auto& inst = block.insts[ii.index()];
                 if (inst.op == rir::Opcode::StructField) {
                     test::add_test_count(struct_fields);
                     if (inst.imm.struct_ref.name.eq(lit("f7")))
@@ -58473,12 +58642,18 @@ route GET "/struct-eq" { if same(Eight(f0: 1, f1: 2, f2: 3, f3: 4, f4: 5, f5: 6,
 
 TEST(frontend, analyze_lookup_caps_functions_and_aliases_with_explicit_ast_limit) {
     std::string source;
-    for (i64 i = 0; i < HirModule::kMaxFunctions; ++i) {
-        source += "func f" + std::to_string(i) + "() -> i32 => " + std::to_string(i) + "\n";
+    for (::safecpp::range_int<0, __int128_t{HirModule::kMaxFunctions} + 1> i;
+         i < HirModule::kMaxFunctions;
+         ++i) {
+        source += "func f" + std::to_string(i.value()) + "() -> i32 => " +
+                  std::to_string(i.value()) + "\n";
     }
-    for (i64 i = 0; i < HirModule::kMaxAliases; ++i) {
-        const i64 target = i == HirModule::kMaxAliases - 1 ? HirModule::kMaxFunctions - 1 : 0;
-        source += "using a" + std::to_string(i) + " = v1.f" + std::to_string(target) + "\n";
+    for (::safecpp::range_int<0, __int128_t{HirModule::kMaxAliases} + 1> i;
+         i < HirModule::kMaxAliases;
+         ++i) {
+        const i64 target =
+            i.value() == HirModule::kMaxAliases - 1 ? HirModule::kMaxFunctions - 1 : 0;
+        source += "using a" + std::to_string(i.value()) + " = v1.f" + std::to_string(target) + "\n";
     }
     source += "route GET \"/lookup\" {\n    if a" + std::to_string(HirModule::kMaxAliases - 1) +
               "() == " + std::to_string(HirModule::kMaxFunctions - 1) +
@@ -58506,11 +58681,15 @@ TEST(frontend, analyze_lookup_caps_functions_and_aliases_with_explicit_ast_limit
 
 TEST(frontend, analyze_lookup_caps_structs_and_variants_with_last_entries_used) {
     std::string source;
-    for (i64 i = 0; i < HirModule::kMaxStructs; ++i) {
-        source += "struct S" + std::to_string(i) + " { value: i32 }\n";
+    for (::safecpp::range_int<0, __int128_t{HirModule::kMaxStructs} + 1> i;
+         i < HirModule::kMaxStructs;
+         ++i) {
+        source += "struct S" + std::to_string(i.value()) + " { value: i32 }\n";
     }
-    for (i64 i = 0; i < HirModule::kMaxVariants; ++i) {
-        source += "variant V" + std::to_string(i) + " { hit, miss }\n";
+    for (::safecpp::range_int<0, __int128_t{HirModule::kMaxVariants} + 1> i;
+         i < HirModule::kMaxVariants;
+         ++i) {
+        source += "variant V" + std::to_string(i.value()) + " { hit, miss }\n";
     }
     const std::string last_struct_name = "S" + std::to_string(HirModule::kMaxStructs - 1);
     const std::string last_variant_name = "V" + std::to_string(HirModule::kMaxVariants - 1);
@@ -58599,11 +58778,12 @@ route POST "/fanout" {
     REQUIRE(lower_to_rir(mir.value(), rir));
     REQUIRE(rir::verify_module(rir.module).ok);
     bool saw_fanout = false;
-    for (i64 fi = 0; fi < rir.module.func_count; ++fi) {
-        const auto& fn = rir.module.functions[fi];
-        for (i64 bi = 0; bi < fn.block_count; ++bi) {
-            for (i64 ii = 0; ii < fn.blocks[bi].inst_count; ++ii) {
-                if (fn.blocks[bi].insts[ii].op == rir::Opcode::HttpFanout) saw_fanout = true;
+    for (::safecpp::range_int<0> fi; fi < rir.module.func_count; ++fi) {
+        const auto& fn = rir.module.functions[fi.index()];
+        for (::safecpp::range_int<0> bi; bi < fn.block_count; ++bi) {
+            for (::safecpp::range_int<0> ii; ii < fn.blocks[bi.index()].inst_count; ++ii) {
+                if (fn.blocks[bi.index()].insts[ii.index()].op == rir::Opcode::HttpFanout)
+                    saw_fanout = true;
             }
         }
     }

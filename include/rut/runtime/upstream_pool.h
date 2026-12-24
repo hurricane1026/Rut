@@ -6,6 +6,7 @@
 #include "rut/common/types.h"
 #include "rut/platform/socket.h"
 #include "rut/runtime/route_table.h"
+#include "safecpp/checked_index_range.h"
 #include <atomic>
 
 #include <errno.h>
@@ -68,9 +69,9 @@ struct UpstreamPool {
         free_top = kMaxConns;
         idle_count.store(0, std::memory_order_relaxed);
         reset_idle_list();
-        for (u32 i = 0; i < kMaxConns; i++) {
-            conns[i] = UpstreamConn{};
-            free_stack[i] = i;
+        for (::safecpp::range_int<0, __int128_t{kMaxConns} + 1> i; i < kMaxConns; ++i) {
+            conns[i.index()] = UpstreamConn{};
+            free_stack[i.index()] = i.to<unsigned>();
         }
     }
 
@@ -135,9 +136,9 @@ struct UpstreamPool {
     }
 
     void sweep_at(u32 now_sec, u32 max_idle_sec, u64 now_us) {
-        for (u32 i = idle_head; i != kNoSlot;) {
-            const u32 next = idle_next[i];
-            UpstreamConn& c = conns[i];
+        for (auto i = range_int{idle_head}; i != kNoSlot;) {
+            const auto next = idle_next[i.index()];
+            UpstreamConn& c = conns[i.index()];
             const auto parked_sec =
                 bounded_remainder<(u64{1} << 32u)>(c.parked_time).to<decltype(now_sec)>();
             const auto idle =
@@ -148,9 +149,9 @@ struct UpstreamPool {
                           idle_us >= range_int{max_idle_sec}.template scaled_by<1000000>().to_u64()
                     : idle >= max_idle_sec) {
                 ::close(c.fd);
-                release_slot(i);
+                release_slot(i.to<unsigned>());
             }
-            i = next;
+            i = range_int{next};
         }
     }
 
@@ -178,11 +179,11 @@ struct UpstreamPool {
 
     i32 take_idle_at(u16 upstream_id, u8 backend_idx, u64 now_us, i32* completed = nullptr) {
         if (upstream_id >= RouteConfig::kMaxUpstreams || disabled_upstreams[upstream_id]) return -1;
-        for (u32 i = idle_head; i != kNoSlot;) {
-            const u32 next = idle_next[i];
-            const UpstreamConn& c = conns[i];
+        for (auto i = range_int{idle_head}; i != kNoSlot;) {
+            const auto next = idle_next[i.index()];
+            const UpstreamConn& c = conns[i.index()];
             if (c.upstream_id != upstream_id || c.backend_idx != backend_idx) {
-                i = next;
+                i = range_int{next};
                 continue;
             }
             const i32 fd = c.fd;
@@ -192,10 +193,10 @@ struct UpstreamPool {
                 idle_timeout_configured && idle_timeout_sec != 0 &&
                 checked_elapsed_us(now_us, c.parked_time, &idle_us) &&
                 idle_us >= range_int{idle_timeout_sec}.scaled_by<1'000'000>().to_u64();
-            release_slot(i);
+            release_slot(i.to<unsigned>());
             if (expired) {
                 ::close(fd);
-                i = next;
+                i = range_int{next};
                 continue;
             }
             char probe;
@@ -205,7 +206,7 @@ struct UpstreamPool {
                 return fd;
             }
             ::close(fd);  // EOF / unexpected data / hard error → not reusable
-            i = next;
+            i = range_int{next};
         }
         return -1;
     }
@@ -216,28 +217,30 @@ struct UpstreamPool {
     // config must not be handed out for the new endpoint. No-op when already empty.
     void drain() {
         if (idle_count.load(std::memory_order_acquire) == 0) return;
-        for (u32 i = 0; i < kMaxConns; i++) {
-            if (conns[i].fd >= 0) ::close(conns[i].fd);
-            conns[i] = UpstreamConn{};
+        for (::safecpp::range_int<0, __int128_t{kMaxConns} + 1> i; i < kMaxConns; ++i) {
+            if (conns[i.index()].fd >= 0) ::close(conns[i.index()].fd);
+            conns[i.index()] = UpstreamConn{};
         }
         free_top = kMaxConns;
         idle_count.store(0, std::memory_order_release);
         reset_idle_list();
         reset_endpoint_counts();
-        for (u32 i = 0; i < kMaxConns; i++) free_stack[i] = i;
+        for (::safecpp::range_int<0, __int128_t{kMaxConns} + 1> i; i < kMaxConns; ++i)
+            free_stack[i.index()] = i.to<unsigned>();
     }
 
     // Close every parked socket and reset to the initial all-free state.
     void shutdown() {
-        for (u32 i = 0; i < kMaxConns; i++) {
-            if (conns[i].fd >= 0) ::close(conns[i].fd);
-            conns[i] = UpstreamConn{};
+        for (::safecpp::range_int<0, __int128_t{kMaxConns} + 1> i; i < kMaxConns; ++i) {
+            if (conns[i.index()].fd >= 0) ::close(conns[i.index()].fd);
+            conns[i.index()] = UpstreamConn{};
         }
         free_top = kMaxConns;
         idle_count.store(0, std::memory_order_release);
         reset_idle_list();
         reset_endpoint_counts();
-        for (u32 i = 0; i < kMaxConns; i++) free_stack[i] = i;
+        for (::safecpp::range_int<0, __int128_t{kMaxConns} + 1> i; i < kMaxConns; ++i)
+            free_stack[i.index()] = i.to<unsigned>();
     }
 
     // Create a non-blocking upstream socket. Returns fd on success, -1 on failure.
@@ -255,8 +258,13 @@ private:
     }
 
     void reset_endpoint_counts() {
-        for (u32 i = 0; i < RouteConfig::kMaxUpstreams; ++i)
-            for (u32 j = 0; j < UpstreamTarget::kMaxBackends; ++j) endpoint_counts[i][j] = 0;
+        for (::safecpp::range_int<0, __int128_t{RouteConfig::kMaxUpstreams} + 1> i;
+             i < RouteConfig::kMaxUpstreams;
+             ++i)
+            for (::safecpp::range_int<0, __int128_t{UpstreamTarget::kMaxBackends} + 1> j;
+                 j < UpstreamTarget::kMaxBackends;
+                 ++j)
+                endpoint_counts[i.index()][j.index()] = 0;
     }
 
     using FreeCount = range_int<0, __int128_t{kMaxConns} + 1>;
@@ -287,7 +295,8 @@ private:
 
     void reset_idle_list() {
         idle_head = kNoSlot;
-        for (u32 i = 0; i < kMaxConns; i++) idle_prev[i] = idle_next[i] = kNoSlot;
+        for (::safecpp::range_int<0, __int128_t{kMaxConns} + 1> i; i < kMaxConns; ++i)
+            idle_prev[i.index()] = idle_next[i.index()] = kNoSlot;
     }
 
     void link_idle(u32 i) {

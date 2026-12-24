@@ -1,4 +1,5 @@
 #include "rut/runtime/format_integer.h"
+#include "safecpp/checked_index_range.h"
 #include "safecpp/modular_int.h"
 #include "test.h"
 
@@ -44,16 +45,18 @@ TEST(format_integer, canonical_decimal_and_signed_limits) {
                            -9223372036854775807LL - 1};
     for (i64 value : kValues) compare(_tc, value);
     const i64 kOffsets[] = {-1, 0, 1};
-    for (i64 power = 10; power <= 1000000000000000000LL;
-         power = test::checked_test_product<i64>(power, 10)) {
+    for (range_int<0, INT64_MAX> power = range_constant<10>(); power <= 1000000000000000000LL;) {
         for (i64 offset : kOffsets) {
-            compare(_tc, test::checked_test_sum<i64>(power, offset));
-            compare(_tc, test::checked_test_difference<i64>(offset, power));
+            compare(_tc, test::checked_test_sum<i64>(power.value(), offset));
+            compare(_tc, test::checked_test_difference<i64>(offset, power.value()));
         }
         if (power == 1000000000000000000LL) break;
+        if (!power.try_set(test::checked_test_product<i64>(power.value(), 10)))
+            test::test_arithmetic_failure();
     }
     safecpp::ModularBits<u64> state{1048};
-    for (u32 i = 0; i < 100000; ++i) {
+    for ([[maybe_unused]] const auto i :
+         ::safecpp::checked_index_range<100000>::constant<100000>()) {
         state ^= state.shift_left<13>();
         state ^= state.shift_right<7>();
         state ^= state.shift_left<17>();
@@ -62,9 +65,12 @@ TEST(format_integer, canonical_decimal_and_signed_limits) {
         memcpy(&value, &bits, sizeof(value));
         compare(_tc, value);
     }
-    for (i64 value = 0; value < 100; ++value) compare(_tc, value);
-    for (i64 value = 100; value < 200; ++value) compare(_tc, value);
-    for (i64 value = -100; value > -200; --value) compare(_tc, value);
+    for (const auto value : ::safecpp::checked_index_range<100>::constant<100>())
+        compare(_tc, value.value());
+    for (::safecpp::range_int<100, 201> value; value < 200; ++value) compare(_tc, value.value());
+    for (::safecpp::range_int<-200, -99> value = ::safecpp::range_constant<-100>(); value > -200;
+         --value)
+        compare(_tc, value.value());
 }
 
 TEST(format_integer, unsigned_decimal_full_domain_and_tail_canaries) {
@@ -156,10 +162,10 @@ TEST(format_integer, member_canaries_and_pair_boundaries) {
     } holder{};
     holder.before = 'L';
     holder.after = 'R';
-    for (i64 value = 0; value < 100; ++value) {
+    for (const auto value : ::safecpp::checked_index_range<100>::constant<100>()) {
         __builtin_memset(holder.buffer, 0x5a, sizeof(holder.buffer));
-        const Str actual = format_integer(value, holder.buffer);
-        CHECK_EQ(actual.len.value(), value < 10 ? 1 : 2);
+        const Str actual = format_integer(value.value(), holder.buffer);
+        CHECK_EQ(actual.len.value(), value.value() < 10 ? 1 : 2);
         CHECK(actual.ptr + actual.len.value() == holder.buffer + sizeof(holder.buffer));
         CHECK_EQ(holder.before, 'L');
         CHECK_EQ(holder.after, 'R');

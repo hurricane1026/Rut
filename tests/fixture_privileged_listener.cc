@@ -2,6 +2,7 @@
 
 #include "rut/common/checked_arithmetic.h"
 #include "rut/runtime/error.h"
+#include "safecpp/checked_index_range.h"
 #include <algorithm>
 #include <cerrno>
 #include <charconv>
@@ -240,8 +241,8 @@ bool parse_proc_net_tcp(const std::string& contents, ProcTcpTable& table, Diagno
         record.remote_ipv4 = remote_ipv4;
         record.remote_port = remote_port;
         record.state = static_cast<std::uint8_t>(state);
-        for (std::size_t i = 0u; i < table.count; ++i) {
-            const ProcTcpRecord& prior = table.rows[i];
+        for (::safecpp::range_int<0> i; i < table.count; ++i) {
+            const ProcTcpRecord& prior = table.rows[i.index()];
             const bool duplicate_record =
                 prior.local_ipv4 == record.local_ipv4 && prior.local_port == record.local_port &&
                 prior.state == record.state && prior.inode == record.inode;
@@ -280,8 +281,8 @@ bool classify_guard_reservation(const ProcTcpTable& table,
     }
     const std::uint16_t selected_port = static_cast<std::uint16_t>(plan.port);
     std::size_t port_records = 0u;
-    for (std::size_t i = 0u; i < table.count; ++i) {
-        const ProcTcpRecord& row = table.rows[i];
+    for (::safecpp::range_int<0> i; i < table.count; ++i) {
+        const ProcTcpRecord& row = table.rows[i.index()];
         if (row.local_port == selected_port && !try_add_to(&port_records, 1u)) {
             fail(diagnostic, DiagnosticPhase::Evidence, table.count);
             return false;
@@ -334,8 +335,8 @@ bool classify_listener_evidence(const ProcTcpTable& table,
     std::size_t guard = 0u;
     std::size_t owned = 0u;
     std::uint64_t selected_inode = 0u;
-    for (std::size_t i = 0u; i < table.count; ++i) {
-        const ProcTcpRecord& row = table.rows[i];
+    for (::safecpp::range_int<0> i; i < table.count; ++i) {
+        const ProcTcpRecord& row = table.rows[i.index()];
         if (row.local_port != selected_port) continue;
         if (!try_add_to(&port_records, 1u)) {
             fail(diagnostic, DiagnosticPhase::Evidence, table.count);

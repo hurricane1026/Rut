@@ -1,6 +1,7 @@
 #include "core/placement_new.h"
 #include "rut/runtime/crypto_c.h"
 #include "rut/runtime/public_key.h"
+#include "safecpp/checked_index_range.h"
 
 namespace {
 bool suitable(void* storage, uint32_t capacity, uint32_t size, uint32_t alignment) {
@@ -123,9 +124,10 @@ extern "C" rut_crypto_flag_v1 rut_crypto_rsa_key_set_load_v1(rut_crypto_rsa_key_
         count > rut::Rs256KeySet::kMaxKeys)
         return 0;
     rut::Str ids[rut::Rs256KeySet::kMaxKeys]{};
-    for (uint32_t i = 0; i < count; ++i) {
-        if (!approved_ids[i].data && approved_ids[i].len) return 0;
-        ids[i] = {reinterpret_cast<const char*>(approved_ids[i].data), approved_ids[i].len};
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i) {
+        if (!approved_ids[i.index()].data && approved_ids[i.index()].len) return 0;
+        ids[i.index()] = {reinterpret_cast<const char*>(approved_ids[i.index()].data),
+                          approved_ids[i.index()].len};
     }
     return reinterpret_cast<rut::Rs256KeySet*>(keys)->load(
                {reinterpret_cast<const char*>(jwks), jwks_len}, ids, count)

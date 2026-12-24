@@ -2,6 +2,7 @@
 
 #include "fixture_wire.h"
 #include "rut/common/checked_index_range.h"
+#include "safecpp/checked_index_range.h"
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -369,7 +370,7 @@ bool receive_bundle(int fd,
     }
     bundle.nodes.reserve(node_count);
     int* next_fd = raw.data();
-    for (size_t node = 0; node < node_count; ++node) {
+    for (::safecpp::range_int<0> node; node < node_count; ++node) {
         std::array<int, identity::kFdsPerRole> node_fds{};
         for (int& slot : node_fds) {
             slot = *next_fd;

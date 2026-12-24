@@ -16,6 +16,7 @@
 #include "rut/runtime/io_uring_memlock.h"
 #include "rut/runtime/response_read_deadline.h"
 #include "rut/runtime/send_progress.h"
+#include "safecpp/checked_index_range.h"
 #include <utility>
 
 #include <errno.h>
@@ -317,9 +318,9 @@ void IoUringBackend::publish_sqe() {
         send_state.entries.destroy();
         return core::make_unexpected(upstream.error());
     }
-    for (u32 i = 0; i < capacity; i++) {
-        send_state.initialize(i, IoEventType::Send);
-        upstream_send_state.initialize(i, IoEventType::UpstreamSend);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < capacity; ++i) {
+        send_state.initialize(i.to<unsigned>(), IoEventType::Send);
+        upstream_send_state.initialize(i.to<unsigned>(), IoEventType::UpstreamSend);
     }
     connection_capacity = capacity;
     return {};
@@ -2466,11 +2467,11 @@ IoUringBackend::EventCount IoUringBackend::harvest(IoEvent* events,
                 // A retry must not invalidate earlier fragments in this batch.
                 if (cqe->res == -ENOBUFS && !(cqe->flags & IORING_CQE_F_BUFFER)) {
                     bool prior_fragment = false;
-                    for (i64 i = 0; i < range_int{count}.value(); ++i)
+                    for (::safecpp::range_int<0> i; i < range_int{count}.value(); ++i)
                         prior_fragment |=
-                            events[i].conn_id == conn_id && events[i].upstream_recv_ticket &&
-                            events[i].more &&
-                            events[i].upstream_generation == event.upstream_generation;
+                            events[i.index()].conn_id == conn_id &&
+                            events[i.index()].upstream_recv_ticket && events[i.index()].more &&
+                            events[i.index()].upstream_generation == event.upstream_generation;
                     if (prior_fragment) break;
                 }
                 conn.recv_terminal_harvested = true;

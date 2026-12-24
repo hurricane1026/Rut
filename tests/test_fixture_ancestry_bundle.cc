@@ -62,8 +62,10 @@ struct Children {
 
 bool spawn_children(size_t count, Children& children) {
     const pid_t parent = getpid();
-    for (size_t remaining = count; remaining != 0;) {
-        if (!rut::try_subtract_from(&remaining, 1u)) return false;
+    rut::range_int<0, rut::kI64ExclusiveEnd> remaining;
+    if (!remaining.try_set(count)) return false;
+    for (; remaining != 0;) {
+        --remaining;
         const pid_t child = fork();
         if (child < 0) return false;
         if (child == 0) {

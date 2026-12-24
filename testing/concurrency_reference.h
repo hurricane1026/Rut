@@ -2,6 +2,7 @@
 
 #include "rut/common/checked_index_range.h"
 #include "rut/compiler/concurrency_verifier.h"
+#include "safecpp/checked_index_range.h"
 
 #include <stdio.h>
 
@@ -29,11 +30,11 @@ inline int export_concurrency_reference(const verify::Model& model, verify::Limi
         "EXTENDS concurrency_reference\n",
         verify::issue_name(result.issue));
     printf("ActorCountValue == %u\nInitialValue == <<", model.actor_count);
-    for (u32 a = 0; a < model.actor_count; ++a)
-        printf("%s%u", a ? ", " : "", model.actors[a].initial);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> a; a < model.actor_count; ++a)
+        printf("%s%u", a.to<unsigned>() ? ", " : "", model.actors[a.index()].initial);
     printf(">>\nTerminalValue == <<");
-    for (u32 a = 0; a < model.actor_count; ++a)
-        printf("%s%u", a ? ", " : "", model.actors[a].terminal);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> a; a < model.actor_count; ++a)
+        printf("%s%u", a.to<unsigned>() ? ", " : "", model.actors[a.index()].terminal);
     printf(">>\nInitialBitsValue == ");
     emit_reference_set(model.initial_bits);
     printf("\nTerminalClearValue == ");
@@ -41,10 +42,10 @@ inline int export_concurrency_reference(const verify::Model& model, verify::Limi
     printf("\nFairGroupsValue == ");
     emit_reference_set(model.weak_fairness);
     printf("\nActionsValue == <<\n");
-    for (u32 i = 0; i < model.action_count; ++i) {
-        const auto& action = model.actions[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < model.action_count; ++i) {
+        const auto& action = model.actions[i.index()];
         printf("%s[actor |-> %u, source |-> %u, target |-> %u, fair |-> %u, needs |-> ",
-               i ? ",\n" : "",
+               i.to<unsigned>() ? ",\n" : "",
                action.actor + 1,
                action.from,
                action.to,
@@ -63,9 +64,9 @@ inline int export_concurrency_reference(const verify::Model& model, verify::Limi
         printf("]");
     }
     printf("\n>>\nInvariantsValue == <<\n");
-    for (u32 i = 0; i < model.invariant_count; ++i) {
-        const auto& invariant = model.invariants[i];
-        printf("%s[whenSet |-> ", i ? ",\n" : "");
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < model.invariant_count; ++i) {
+        const auto& invariant = model.invariants[i.index()];
+        printf("%s[whenSet |-> ", i.to<unsigned>() ? ",\n" : "");
         emit_reference_set(invariant.when_set);
         printf(", whenClear |-> ");
         emit_reference_set(invariant.when_clear);

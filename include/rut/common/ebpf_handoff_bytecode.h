@@ -3,6 +3,7 @@
 #include "rut/common/ebpf_bytecode.h"
 #include "rut/common/range_int.h"
 #include "rut/common/trap.h"
+#include "safecpp/checked_index_range.h"
 
 namespace rut::ebpf {
 // One source socket per state entry. The receive callback serializes parser and
@@ -114,13 +115,13 @@ inline void emit_handoff_bytecode(HandoffCode& out) {
     const u32 kParserMissing = parser.add(0x15, 0, 0, 0, 0);
     parser.add(0xbf, 7, 0);
     u32 owned[4]{}, pending[4]{}, reserved[4]{};
-    for (u32 attempt = 0; attempt < 4; ++attempt) {
+    for (const auto attempt : ::safecpp::checked_index_range<4>::constant<4>()) {
         parser.add(0x79, 0, 7);
         parser.add(0xbf, 8, 0);
         parser.add(0xbf, 1, 0);
         parser.add(0x77, 1, 0, 0, 32);
-        owned[attempt] = parser.add(0x45, 1, 0, 0, kHandoffOwnedImm);
-        pending[attempt] = parser.add(0x45, 1, 0, 0, kHandoffPending);
+        owned[attempt.index()] = parser.add(0x45, 1, 0, 0, kHandoffOwnedImm);
+        pending[attempt.index()] = parser.add(0x45, 1, 0, 0, kHandoffPending);
         // Until userspace publishes the validated response boundary, pass
         // one-byte frames. Afterwards clamp bulk pass frames to that boundary.
         parser.add(0xb7, 9, 0, 0, 1);
@@ -138,7 +139,7 @@ inline void emit_handoff_bytecode(HandoffCode& out) {
         parser.add(0x67, 3, 0, 0, 32);
         parser.add(0x4f, 3, 8);
         parser.add(0xdb, 7, 3, 0, 0xf1);
-        reserved[attempt] = parser.add(0x1d, 0, 8);
+        reserved[attempt.index()] = parser.add(0x1d, 0, 8);
     }
     const u32 kParserExhausted = parser.add(0x05, 0);
     for (u32 const kBranch : owned) parser.jump(kBranch, parser.count);
@@ -172,7 +173,7 @@ inline void emit_handoff_bytecode(HandoffCode& out) {
     verdict.add(0xbf, 7, 0);
     verdict.add(0x61, 9, 7, 8);  // parser's logical frame, never skb.len
     u32 committed[4]{}, oversize[4]{}, overflow[4]{};
-    for (u32 attempt = 0; attempt < 4; ++attempt) {
+    for (const auto attempt : ::safecpp::checked_index_range<4>::constant<4>()) {
         verdict.add(0x79, 0, 7);
         verdict.add(0xbf, 8, 0);
         verdict.add(0xbf, 1, 0);
@@ -180,7 +181,7 @@ inline void emit_handoff_bytecode(HandoffCode& out) {
         const u32 kInitialPass = verdict.add(0x45, 1, 0, 0, kHandoffPending);
         verdict.add(0x57, 1, 0, 0, kHandoffBudgetMask);
         const u32 kPass = verdict.add(0x15, 1, 0, 0, 0);
-        oversize[attempt] = verdict.add(0x2d, 9, 1);
+        oversize[attempt.index()] = verdict.add(0x2d, 9, 1);
         verdict.add(0xbf, 2, 9);
         verdict.add(0x67, 2, 0, 0, 32);
         verdict.add(0xbf, 3, 8);
@@ -197,10 +198,10 @@ inline void emit_handoff_bytecode(HandoffCode& out) {
         verdict.add(0xbf, 2, 3);
         verdict.add(0x77, 2, 0, 0, 32);
         verdict.add(0x57, 2, 0, 0, kHandoffBudgetMask);
-        overflow[attempt] = verdict.add(0x55, 2, 0, 0, 0);
+        overflow[attempt.index()] = verdict.add(0x55, 2, 0, 0, 0);
         verdict.jump(kToCas, verdict.count);
         verdict.add(0xdb, 7, 3, 0, 0xf1);
-        committed[attempt] = verdict.add(0x1d, 0, 8);
+        committed[attempt.index()] = verdict.add(0x1d, 0, 8);
     }
     for (u32 const kBranch : oversize) verdict.jump(kBranch, verdict.count);
     for (u32 const kBranch : overflow) verdict.jump(kBranch, verdict.count);
@@ -315,7 +316,7 @@ inline void emit_packet_handoff_bytecode(HandoffCode& out) {
     const u32 kAlreadyFailed = verdict.add(0x55, 1, 0, 0, 0);
     verdict.add(0x61, 9, 6, 0);  // full packet payload, no strparser offset
     u32 committed[4]{}, overflow[4]{};
-    for (u32 attempt = 0; attempt < 4; ++attempt) {
+    for (const auto attempt : ::safecpp::checked_index_range<4>::constant<4>()) {
         verdict.add(0x79, 0, 7);
         verdict.add(0xbf, 8, 0);
         verdict.add(0xbf, 1, 0);
@@ -344,10 +345,10 @@ inline void emit_packet_handoff_bytecode(HandoffCode& out) {
         verdict.add(0xbf, 2, 3);
         verdict.add(0x77, 2, 0, 0, 32);
         verdict.add(0x57, 2, 0, 0, kHandoffBudgetMask);
-        overflow[attempt] = verdict.add(0x55, 2, 0, 0, 0);
+        overflow[attempt.index()] = verdict.add(0x55, 2, 0, 0, 0);
         verdict.jump(kToCas, verdict.count);
         verdict.add(0xdb, 7, 3, 0, 0xf1);
-        committed[attempt] = verdict.add(0x1d, 0, 8);
+        committed[attempt.index()] = verdict.add(0x1d, 0, 8);
     }
     for (u32 const kBranch : overflow) verdict.jump(kBranch, verdict.count);
     verdict.add(0x62, 7, 0, 12, 1);

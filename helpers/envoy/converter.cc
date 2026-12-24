@@ -1,6 +1,7 @@
 #include "rut/envoy/converter.h"
 
 #include "rut/common/checked_arithmetic.h"
+#include "safecpp/checked_index_range.h"
 
 // Codex round-6 review (P1): only `LexedTokens::kMaxTokens` is used from this
 // header, to size this file's own conservative token-count estimate below
@@ -458,16 +459,17 @@ bool is_strict_ancestor(Str maybe_ancestor, Str node) {
 // always a candidate, so this always returns a value.
 Str owner_node(Str q, const FixedVec<Str, kMaxEnvoyRoutes + 1>& candidates) {
     Str best = lit_str("/");
-    for (u32 i = 0; i < candidates.len; i++) {
-        if (candidates[i].len.value() > best.len.value() && is_under(candidates[i], q))
-            best = candidates[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < candidates.len; ++i) {
+        if (candidates[i.index()].len.value() > best.len.value() &&
+            is_under(candidates[i.index()], q))
+            best = candidates[i.index()];
     }
     return best;
 }
 
 u32 cluster_index_of(const Bootstrap& model, Str name) {
-    for (u32 i = 0; i < model.clusters.len; i++) {
-        if (model.clusters[i].name.eq(name)) return i;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < model.clusters.len; ++i) {
+        if (model.clusters[i.index()].name.eq(name)) return i.to<unsigned>();
     }
     return model.clusters.len;  // unreachable post-validation: every forward
                                 // route's cluster is checked in `validate`.
@@ -481,8 +483,9 @@ u32 cluster_index_of(const Bootstrap& model, Str name) {
 // own duplicated forwarding policy) for a repeated exact route, which could
 // push an otherwise in-budget arm chain past the lexer's token limit.
 bool has_exact_arm(const RouteArms& arms, Str text) {
-    for (u32 i = 0; i < arms.len; i++) {
-        if (!arms[i].is_terminal && arms[i].exact_match && arms[i].compare_text.eq(text)) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < arms.len; ++i) {
+        if (!arms[i.index()].is_terminal && arms[i.index()].exact_match &&
+            arms[i.index()].compare_text.eq(text)) {
             return true;
         }
     }
@@ -522,8 +525,10 @@ FrontendResult<NodePlanResult> build_node_plan(
     bool saw_own_exact = false;
     Span last_span{};
 
-    for (u32 route_index = 0; route_index < virtual_host.routes.len; route_index++) {
-        const Route& route = virtual_host.routes[route_index];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> route_index;
+         route_index < virtual_host.routes.len;
+         ++route_index) {
+        const Route& route = virtual_host.routes[route_index.index()];
         const RouteMatch& match = route.match;
         const u32 cluster_index = cluster_index_of(model, route.action.cluster);
 
@@ -726,8 +731,10 @@ FrontendResult<LoweringPlan> build_lowering_plan(const Bootstrap& model) {
     FixedVec<Str, kMaxEnvoyRoutes> declared_nodes{};
     bool root_declared = false;
 
-    for (u32 route_index = 0; route_index < virtual_host.routes.len; route_index++) {
-        const Route& route = virtual_host.routes[route_index];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> route_index;
+         route_index < virtual_host.routes.len;
+         ++route_index) {
+        const Route& route = virtual_host.routes[route_index.index()];
         if (route.match.kind != RouteMatchKind::Prefix) continue;
         const Str node_text = strip_trailing_slash(route.match.prefix);
         bool seen = false;
@@ -872,9 +879,9 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
     // non-empty, and equal to `name` per Envoy's v3
     // `ClusterLoadAssignment.cluster_name` `min_len: 1`). Checked for every
     // declared cluster now that route lists may name more than one.
-    for (u32 i = 0; i < model.clusters.len; i++) {
-        if (model.clusters[i].endpoint.address.port == 0u)
-            return invalid(model.clusters[i].endpoint.address.span,
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < model.clusters.len; ++i) {
+        if (model.clusters[i.index()].endpoint.address.port == 0u)
+            return invalid(model.clusters[i.index()].endpoint.address.span,
                            lit_str("endpoint port must be non-zero"));
         // `parse_cluster` (src/envoy/parser.cc) guarantees every parsed
         // cluster name is backed, non-empty, and at most `kMaxEnvoyNameLen`
@@ -884,8 +891,9 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
         // RUT emission further down) would dereference a null pointer
         // instead of producing a diagnostic. Reapply that invariant here,
         // before comparing names, for every cluster.
-        if (model.clusters[i].name.len == 0u || model.clusters[i].name.ptr == nullptr)
-            return invalid(model.clusters[i].name_span,
+        if (model.clusters[i.index()].name.len == 0u ||
+            model.clusters[i.index()].name.ptr == nullptr)
+            return invalid(model.clusters[i.index()].name_span,
                            lit_str("cluster name must be a non-empty string"));
         // PR #692 round-12 review / Codex round-5 review on PR #695
         // (independently the same finding): revalidate the bounded length
@@ -899,8 +907,8 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
         // successfully, accepting a model `parse_bootstrap_json` would
         // reject. Checked for every declared cluster now that route lists
         // may name more than one.
-        if (model.clusters[i].name.len > kMaxEnvoyNameLen)
-            return unsupported(model.clusters[i].name_span,
+        if (model.clusters[i.index()].name.len > kMaxEnvoyNameLen)
+            return unsupported(model.clusters[i.index()].name_span,
                                lit_str("name exceeds the bounded length"));
         // PR #692 round-9/round-8 review, ported: `load_assignment_name_present`
         // is the model's only record that `parse_bootstrap_json` ever saw and
@@ -911,8 +919,8 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
         // matching `action.cluster` / cluster `name` pair and would
         // otherwise lower successfully, emitting a working gateway for a
         // bootstrap Envoy would reject at startup.
-        if (!model.clusters[i].load_assignment_name_present)
-            return invalid(model.clusters[i].span,
+        if (!model.clusters[i.index()].load_assignment_name_present)
+            return invalid(model.clusters[i.index()].span,
                            lit_str("cluster load_assignment.cluster_name is required"));
         // PR #692 round-12 review, ported: presence of the bit is not proof
         // that the *current* `name`/a route's `action.cluster` still match
@@ -941,15 +949,15 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
         // (e.g. `Str{nullptr, model.clusters[i].name.len}`) would otherwise
         // reach `Str::eq`'s byte-by-byte comparison loop and dereference a
         // null pointer instead of producing a diagnostic.
-        if (model.clusters[i].load_assignment_name.len == 0u ||
-            model.clusters[i].load_assignment_name.ptr == nullptr)
-            return invalid(model.clusters[i].load_assignment_name_span,
+        if (model.clusters[i.index()].load_assignment_name.len == 0u ||
+            model.clusters[i.index()].load_assignment_name.ptr == nullptr)
+            return invalid(model.clusters[i.index()].load_assignment_name_span,
                            lit_str("load_assignment.cluster_name must be a non-empty string"));
-        if (model.clusters[i].load_assignment_name.len > kMaxEnvoyNameLen)
-            return unsupported(model.clusters[i].load_assignment_name_span,
+        if (model.clusters[i.index()].load_assignment_name.len > kMaxEnvoyNameLen)
+            return unsupported(model.clusters[i.index()].load_assignment_name_span,
                                lit_str("name exceeds the bounded length"));
-        if (!model.clusters[i].load_assignment_name.eq(model.clusters[i].name))
-            return invalid(model.clusters[i].load_assignment_name_span,
+        if (!model.clusters[i.index()].load_assignment_name.eq(model.clusters[i.index()].name))
+            return invalid(model.clusters[i.index()].load_assignment_name_span,
                            lit_str("load_assignment.cluster_name must equal the cluster name"));
         // PR #692 round-10 review, ported: revalidate `connect_timeout` too
         // -- the parser requires it strictly positive (`parse_duration(...,
@@ -963,17 +971,18 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
         // successfully, returning a working gateway for a bootstrap Envoy
         // would reject at startup. Checked for every declared cluster now
         // that route lists may name more than one.
-        if (model.clusters[i].connect_timeout.milliseconds == 0u)
-            return invalid(model.clusters[i].connect_timeout.span,
+        if (model.clusters[i.index()].connect_timeout.milliseconds == 0u)
+            return invalid(model.clusters[i.index()].connect_timeout.span,
                            lit_str("duration must be positive"));
         // The JSON parser (`parse_clusters`) already rejects a duplicate
         // cluster name; a hand-built `Bootstrap` bypasses that, and
         // `cluster_index_of` silently resolves every same-named reference to
         // the FIRST match while every cluster is still emitted as its own
         // `upstream envoy_cluster_<i>` — reapply the invariant here.
-        for (u32 j = 0; j < i; j++) {
-            if (model.clusters[j].name.eq(model.clusters[i].name))
-                return invalid(model.clusters[i].name_span, lit_str("duplicate cluster name"));
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> j; j < i.value(); ++j) {
+            if (model.clusters[j.index()].name.eq(model.clusters[i.index()].name))
+                return invalid(model.clusters[i.index()].name_span,
+                               lit_str("duplicate cluster name"));
         }
     }
     if (virtual_host.routes.len == 0u)
@@ -990,8 +999,8 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
     // BLOCKED_BY_RUT row gets the more specific diagnostic. Route lists with
     // multiple routes, multiple clusters, `match.path`, and non-root
     // `match.prefix` are lowered by `build_lowering_plan` below.
-    for (u32 i = 0; i < virtual_host.routes.len; i++) {
-        const RouteMatch& match = virtual_host.routes[i].match;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < virtual_host.routes.len; ++i) {
+        const RouteMatch& match = virtual_host.routes[i.index()].match;
         // Codex round-6 review, ported: the public hand-built-model overload
         // does not go through the parser, whose `parse_route_match` only
         // ever produces one of the two declared `RouteMatchKind`
@@ -1160,7 +1169,7 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
             }
         }
 
-        const RouteAction& action = virtual_host.routes[i].action;
+        const RouteAction& action = virtual_host.routes[i.index()].action;
         if (action.kind == RouteActionKind::DirectResponse)
             return unsupported(action.span, lit_str("direct_response is not lowered yet"));
         if (action.kind == RouteActionKind::Redirect)
@@ -1196,8 +1205,8 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
         if (action.cluster.len > kMaxEnvoyNameLen)
             return unsupported(action.cluster_span, lit_str("name exceeds the bounded length"));
         bool declared = false;
-        for (u32 j = 0; j < model.clusters.len; j++) {
-            if (action.cluster.eq(model.clusters[j].name)) {
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> j; j < model.clusters.len; ++j) {
+            if (action.cluster.eq(model.clusters[j.index()].name)) {
                 declared = true;
                 break;
             }
@@ -1331,8 +1340,8 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
                     "suppress_envoy_headers: true on the router filter"));
     }
 
-    for (u32 i = 0; i < virtual_host.routes.len; i++) {
-        const RouteAction& action = virtual_host.routes[i].action;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < virtual_host.routes.len; ++i) {
+        const RouteAction& action = virtual_host.routes[i.index()].action;
         if (!action.timeout_present)
             return unsupported(
                 action.span,
@@ -1471,9 +1480,11 @@ FrontendResult<RutSource> emit_rut_source(const Bootstrap& model,
     }
     if (!writer.put_u16(listen.port) || !writer.put_cstr("\n")) return fail_overflow();
 
-    for (u32 i = 0; i < model.clusters.len; i++) {
-        const SocketAddress& upstream = model.clusters[i].endpoint.address;
-        if (!writer.put_cstr("upstream envoy_cluster_") || !writer.put_u16(static_cast<u16>(i)) ||
+    if (model.clusters.len > kMaxEnvoyClusters) return fail_overflow();
+    for (::safecpp::range_int<0, __int128_t{kMaxEnvoyClusters} + 1> i; i < model.clusters.len;
+         ++i) {
+        const SocketAddress& upstream = model.clusters[i.index()].endpoint.address;
+        if (!writer.put_cstr("upstream envoy_cluster_") || !writer.put_u16(i.to<u16>()) ||
             !writer.put_cstr(" at \"") || !writer.put_ipv4_host(upstream.ipv4_host) ||
             !writer.put_cstr(":") || !writer.put_u16(upstream.port) || !writer.put_cstr("\"\n"))
             return fail_overflow();
@@ -1481,8 +1492,8 @@ FrontendResult<RutSource> emit_rut_source(const Bootstrap& model,
 
     if (!put_unmatched(writer)) return fail_overflow();
 
-    for (u32 i = 0; i < plan.emit_order.len; i++) {
-        const NodePlanEntry& node = plan.emit_order[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < plan.emit_order.len; ++i) {
+        const NodePlanEntry& node = plan.emit_order[i.index()];
         if (node.needs_exact_fallback && !put_route_exact_404(writer, node.text))
             return fail_overflow();
         if (!put_route_node(writer, node.text, node.arms, "HEAD", 4u)) return fail_overflow();

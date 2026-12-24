@@ -3,6 +3,7 @@
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/integer_conversion.h"
 #include "rut/runtime/parse_integer.h"
+#include "safecpp/checked_index_range.h"
 
 #include <inttypes.h>
 #include <stdint.h>
@@ -40,9 +41,9 @@ __attribute__((noinline)) static bool scalar(const char* p, uint32_t len, int64_
     }
     uint64_t n = 0;
     const uint64_t limit = (Wide ? 9223372036854775807ULL : 2147483647ULL) + negative;
-    for (uint32_t i = 0; i < len; ++i) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < len; ++i) {
         unsigned digit = 0;
-        if (rut::sub_overflow(rut::byte_value(p[i]), '0', &digit) || digit > 9 ||
+        if (rut::sub_overflow(rut::byte_value(p[i.index()]), '0', &digit) || digit > 9 ||
             rut::mul_overflow(n, 10u, &n) || !rut::try_add_to(&n, digit) || n > limit)
             return false;
     }
@@ -75,17 +76,18 @@ int main() {
         const char* names[] = {"scalar_cutoff", "portable_swar", rut::parse_integer_arch()};
         const char* sets[] = {
             "short_1_3", "i32_8_10", "i64_16_19", "mixed_1_19", "malformed", "leading_zeros"};
-        for (unsigned set = 0; set < 6; ++set) {
+        for (const auto set : ::safecpp::checked_index_range<6>::constant<6>()) {
             for (auto& e : entries) {
                 uint64_t value = rng() >> 1;
-                if (set == 0) value %= 1000;
-                if (set == 1) value = 10000000 + value % 2137483648ULL;
-                if (set == 2) value = 1000000000000000ULL + value % 9222372036854775808ULL;
-                if (set == 3) {
+                if (set.to<unsigned>() == 0) value %= 1000;
+                if (set.to<unsigned>() == 1) value = 10000000 + value % 2137483648ULL;
+                if (set.to<unsigned>() == 2)
+                    value = 1000000000000000ULL + value % 9222372036854775808ULL;
+                if (set.to<unsigned>() == 3) {
                     const auto digits =
                         rut::bounded_remainder<19>(rng()) + rut::range_constant<1>();
                     uint64_t scale = 1;
-                    for (unsigned i = 0; i < digits; ++i)
+                    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < digits.value(); ++i)
                         if (rut::mul_overflow(scale, 10u, &scale)) return 1;
                     if (!safecpp::try_unsigned_remainder(value, scale, &value)) return 1;
                 }
@@ -95,7 +97,7 @@ int main() {
                 rut::range_int<0, sizeof(Entry::text)> length;
                 if (!length.try_set(count)) return 1;
                 e.len = length.to<decltype(e.len)>();
-                if (set == 4) {
+                if (set.to<unsigned>() == 4) {
                     const char* bad[] = {"",
                                          "+",
                                          "-",
@@ -114,7 +116,7 @@ int main() {
                     e.len = length.to<decltype(e.len)>();
                     memcpy(e.text, text, e.len);
                 }
-                if (set == 5) {
+                if (set.to<unsigned>() == 5) {
                     const auto len = rut::range_constant<8>() + rut::bounded_remainder<120>(rng());
                     e.len = len.to<decltype(e.len)>();
                     memset(e.text, '0', e.len);
@@ -130,20 +132,26 @@ int main() {
                     int64_t actual = 0;
                     bool got = f(e.text, e.len, &actual);
                     if (got != ok || (got && actual != expected)) {
-                        fprintf(stderr, "mismatch set=%u text=%.*s\n", set, e.len, e.text);
+                        fprintf(stderr,
+                                "mismatch set=%u text=%.*s\n",
+                                set.to<unsigned>(),
+                                e.len,
+                                e.text);
                         return 1;
                     }
                 }
             }
-            for (unsigned which = 0; which < 3; ++which) {
+            for (const auto which : ::safecpp::checked_index_range<3>::constant<3>()) {
                 double best = 1e10;
                 uint64_t checksum = 0;
-                for (unsigned trial = 0; trial < 5; ++trial) {
+                for ([[maybe_unused]] const auto trial :
+                     ::safecpp::checked_index_range<5>::constant<5>()) {
                     double start = now();
-                    for (unsigned repeat = 0; repeat < 512; ++repeat)
+                    for ([[maybe_unused]] const auto repeat :
+                         ::safecpp::checked_index_range<512>::constant<512>())
                         for (auto& e : entries) {
                             int64_t value = 0;
-                            bool ok = functions[which](e.text, e.len, &value);
+                            bool ok = functions[which.index()](e.text, e.len, &value);
                             // Negative values contribute modulo 2^64 to the checksum.
                             checksum = (rut::ModularBits<uint64_t>{checksum} +
                                         rut::ModularBits<uint64_t>{
@@ -155,8 +163,8 @@ int main() {
                 }
                 printf("%u,%s,%s,%.3f,%" PRIu64 "\n",
                        wide ? 64u : 32u,
-                       sets[set],
-                       names[which],
+                       sets[set.index()],
+                       names[which.index()],
                        best * 1e9 / (512 * 4096),
                        checksum);
             }

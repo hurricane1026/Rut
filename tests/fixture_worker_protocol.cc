@@ -2,6 +2,7 @@
 
 #include "fixture_wire.h"
 #include "rut/common/range_int.h"
+#include "safecpp/checked_index_range.h"
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -183,7 +184,7 @@ bool read_proc(pid_t pid, ProcIdentity& result, bool require_capabilities_clear)
     long ignored = 0;
     u64 start = 0;
     pid_t sid = -1;
-    for (int field = 6; field <= 22; ++field) {
+    for (::safecpp::range_int<6, 24> field; field <= 22; ++field) {
         if (field == 22) {
             unsigned long long value = 0;
             if (!(fields >> value)) return false;

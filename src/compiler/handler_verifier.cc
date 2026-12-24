@@ -3,6 +3,7 @@
 #include "rut/compiler/concurrency_verifier.h"
 #include "rut/compiler/verifier.h"
 #include "rut/runtime/arena.h"
+#include "safecpp/checked_index_range.h"
 #include <utility>
 
 namespace rut::rir {
@@ -32,11 +33,11 @@ struct ActionAppender {
 // including reserved bytes and both payload classes (zero/nonzero).
 static_assert(
     [] {
-        for (u32 byte = 0; byte < 256; ++byte) {
-            for (u32 payload = 0; payload <= 1; ++payload) {
-                const auto kind = bounded_remainder<256>(byte).to<u8>();
+        for (const auto byte : ::safecpp::checked_index_range<256>::constant<256>()) {
+            for (::safecpp::range_int<0, 3> payload; payload <= 1; ++payload) {
+                const auto kind = bounded_remainder<256>(byte.to<unsigned>()).to<u8>();
                 const auto contract =
-                    jit::yield_contract(static_cast<jit::YieldKind>(kind), payload);
+                    jit::yield_contract(jit::YieldKind{kind}, payload.to<unsigned>());
                 const auto primary = verify_runtime_pending_op_arm_mask(contract.primary);
                 const auto secondary = verify_runtime_pending_op_arm_mask(contract.secondary);
                 if ((contract.primary == jit::YieldArm::None) != (primary == 0) ||
@@ -50,7 +51,8 @@ static_assert(
                     return false;
                 if ((primary & secondary) != 0 ||
                     (primary | secondary) !=
-                        range_int{verify_yield_default_arm_mask(kind, payload)}.value())
+                        range_int{verify_yield_default_arm_mask(kind, payload.to<unsigned>())}
+                            .value())
                     return false;
             }
         }

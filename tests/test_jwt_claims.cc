@@ -2,6 +2,7 @@
 #include "rut/runtime/json.h"
 #include "rut/runtime/jwt_claims.h"
 #include "rut/runtime/oauth_introspection.h"
+#include "safecpp/checked_index_range.h"
 #include "test_buffer.h"
 
 #include <string.h>
@@ -429,10 +430,10 @@ TEST(oauth_client, scoped_form_encoding_rejects_injection_and_bounds) {
     json::Writer encoded{decoded, sizeof(decoded)};
     REQUIRE(document.string(document.pointer(lit_str("/body")), encoded));
     CHECK_EQ(encoded.len, 36u + 3u * 1024u);
-    for (size_t i = 36; i < encoded.len; test::add_test_count(i, 3)) {
-        CHECK_EQ(decoded[i], '%');
-        CHECK_EQ(decoded[test::checked_test_sum(i, 1)], '2');
-        CHECK_EQ(decoded[test::checked_test_sum(i, 2)], '6');
+    for (::safecpp::range_int<36> i; i < encoded.len; test::add_test_count(i, 3)) {
+        CHECK_EQ(decoded[i.index()], '%');
+        CHECK_EQ(decoded[test::checked_test_sum(i.to_u64(), 1)], '2');
+        CHECK_EQ(decoded[test::checked_test_sum(i.to_u64(), 2)], '6');
     }
     json::Writer oversized{output_bytes};
     CHECK(!oauth_client_credentials_request({scopes, 1025}, lit_str("Basic YTpi"), oversized));
@@ -535,8 +536,9 @@ TEST(oauth_client, resource_request_preserves_identifier_and_rejects_unsafe_uris
     }
     char hostname[262];
     __builtin_memcpy(hostname, "https://", 8);
-    for (size_t i = 0; i < 254; ++i)
-        hostname[test::checked_test_sum(i, 8)] = i == 63 || i == 127 || i == 191 ? '.' : 'a';
+    for (const auto i : ::safecpp::checked_index_range<254>::constant<254>())
+        hostname[test::checked_test_sum(i.to_u64(), 8)] =
+            i.to_u64() == 63 || i.to_u64() == 127 || i.to_u64() == 191 ? '.' : 'a';
     json::Writer label_limit{bytes};
     CHECK(oauth_client_credentials_request(
         lit_str("read"), lit_str("Basic YTpi"), {hostname, 71}, label_limit));
@@ -553,7 +555,8 @@ TEST(oauth_client, resource_request_preserves_identifier_and_rejects_unsafe_uris
         lit_str("read"), lit_str("Basic YTpi"), {hostname, 262}, host_over));
     char maximum[1025];
     __builtin_memcpy(maximum, "https://host/", 13);
-    for (u32 i = 13; i < sizeof(maximum); ++i) maximum[i] = 'a';
+    for (::safecpp::range_int<13, __int128_t{sizeof(maximum)} + 1> i; i < sizeof(maximum); ++i)
+        maximum[i.index()] = 'a';
     json::Writer limit{bytes};
     CHECK(oauth_client_credentials_request(
         lit_str("read"), lit_str("Basic YTpi"), {maximum, 1024}, limit));
@@ -562,10 +565,10 @@ TEST(oauth_client, resource_request_preserves_identifier_and_rejects_unsafe_uris
         lit_str("read"), lit_str("Basic YTpi"), {maximum, 1025}, oversized));
     char scope[1024];
     for (auto& byte : scope) byte = '&';
-    for (u32 i = 13; i < 1024; ++i) maximum[i] = '&';
+    for (::safecpp::range_int<13, 1025> i; i < 1024; ++i) maximum[i.index()] = '&';
     // 36-byte prefix + 3072-byte encoded scope + 10-byte resource prefix +
     // 21-byte encoded URI authority + 957 path bytes = the 4096-byte body limit.
-    for (u32 i = 13; i < 1024; ++i) maximum[i] = 'a';
+    for (::safecpp::range_int<13, 1025> i; i < 1024; ++i) maximum[i.index()] = 'a';
     json::Writer exact{bytes};
     REQUIRE(oauth_client_credentials_request(
         {scope, sizeof(scope)}, lit_str("Basic YTpi"), {maximum, 970}, exact));
@@ -577,7 +580,7 @@ TEST(oauth_client, resource_request_preserves_identifier_and_rejects_unsafe_uris
     CHECK(!oauth_client_credentials_request(
         {scope, sizeof(scope)}, lit_str("Basic YTpi"), {maximum, 971}, one_over));
     CHECK_EQ(one_over.len, 0u);
-    for (u32 i = 13; i < 1024; ++i) maximum[i] = '&';
+    for (::safecpp::range_int<13, 1025> i; i < 1024; ++i) maximum[i.index()] = '&';
     json::Writer exhausted{bytes};
     CHECK(!oauth_client_credentials_request(
         {scope, sizeof(scope)}, lit_str("Basic YTpi"), {maximum, 1024}, exhausted));
@@ -669,7 +672,8 @@ TEST(oauth_client, token_exchange_has_fixed_types_and_strict_policy) {
     char policy[4096];
     json::Writer config{policy, sizeof(policy)};
     config.text(lit_str("{\"scope\":\""));
-    for (u32 i = 0; i < 1024; ++i) config.put('&');
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<1024>::constant<1024>())
+        config.put('&');
     config.text(lit_str("\",\"resource\":\"https://api.test/\"}"));
     json::Writer accepted_scope{bytes};
     CHECK(oauth_token_exchange_request(
@@ -680,7 +684,7 @@ TEST(oauth_client, token_exchange_has_fixed_types_and_strict_policy) {
     CHECK_EQ(exhausted.len, 0u);
     json::Writer resource_config{policy, sizeof(policy)};
     resource_config.text(lit_str("{\"scope\":\"read\",\"resource\":\"https://host/"));
-    for (u32 i = 13; i < 1024; ++i) resource_config.put('a');
+    for (::safecpp::range_int<13, 1025> i; i < 1024; ++i) resource_config.put('a');
     resource_config.text(lit_str("\"}"));
     json::Writer resource_limit{bytes};
     CHECK(oauth_token_exchange_request(scratch,
@@ -775,9 +779,10 @@ TEST(jwt_claims, certificate_binding_requires_exact_canonical_confirmation) {
         valid,
         lit_str("A000000000000000000000000000000000000000000000000000000000000000")));
     char changed[64];
-    for (u32 index = 0; index < 64; ++index) {
-        for (u32 i = 0; i < 64; ++i) changed[i] = '0';
-        changed[index] = '1';
+    for (const auto index : ::safecpp::checked_index_range<64>::constant<64>()) {
+        for (const auto i : ::safecpp::checked_index_range<64>::constant<64>())
+            changed[i.index()] = '0';
+        changed[index.index()] = '1';
         CHECK(!jwt_certificate_bound(scratch, valid, {changed, 64}));
     }
     CHECK(jwt_certificate_bound(scratch, valid, fingerprint));
@@ -835,42 +840,46 @@ TEST(jwt_claims, all_scopes_require_the_complete_valid_list) {
     CHECK(!jwt_has_all_scopes(scratch, {claims, output.len}, {required, 1025}));
     CHECK(!jwt_has_all_scopes(scratch, {nullptr, 1}, lit_str("read")));
     // Scratch aliases are copied before parsing and member-name decoding.
-    for (u32 i = 0; i < 10; ++i) scratch.scratch[i] = "read write"[i];
+    for (const auto i : ::safecpp::checked_index_range<10>::constant<10>())
+        scratch.scratch[i.index()] = "read write"[i.index()];
     CHECK(jwt_has_all_scopes(scratch, kClaims, {scratch.scratch, 10}));
 }
 
 TEST(jwt_claims, all_scopes_matches_independent_three_permission_set_oracle) {
     constexpr Str kTokens[] = {lit_str("read"), lit_str("write"), lit_str("admin")};
     json::Document scratch;
-    for (size_t granted = 0; granted < 8; test::add_test_count(granted)) {
+    for (::safecpp::range_int<0, 9> granted; granted < 8; ++granted) {
         char claims[128];
         json::Writer output{claims};
         output.text(lit_str("{\"scope\":\""));
         bool first = true;
-        for (u32 bit = 0; bit < 3; ++bit) {
-            if (!(granted & (test::test_bit<decltype(granted)>(bit)))) continue;
+        for (const auto bit : ::safecpp::checked_index_range<3>::constant<3>()) {
+            if (!(granted.to_u64() &
+                  (test::test_bit<decltype(granted.to_u64())>(bit.to<unsigned>()))))
+                continue;
             if (!first) output.put(' ');
             first = false;
-            output.text(kTokens[bit]);
+            output.text(kTokens[bit.index()]);
         }
         output.text(lit_str("\"}"));
-        for (size_t required = 1; required < 8; test::add_test_count(required)) {
+        for (::safecpp::range_int<1, 9> required; required < 8; ++required) {
             char scopes[64];
             json::Writer policy{scopes};
             first = true;
             // Reverse ordering relative to the grant list.
-            for (u32 bit = 3; bit > 0; --bit) {
-                if (!(required &
-                      (test::test_bit<decltype(required)>(test::checked_test_difference(bit, 1u)))))
+            for (::safecpp::range_int<0, 4> bit = ::safecpp::range_constant<3>(); bit > 0; --bit) {
+                if (!(required.to_u64() &
+                      (test::test_bit<decltype(required.to_u64())>(
+                          test::checked_test_difference(bit.to<unsigned>(), 1u)))))
                     continue;
                 if (!first) policy.put(' ');
                 first = false;
-                policy.text(kTokens[test::checked_test_difference(bit, 1)]);
+                policy.text(kTokens[test::checked_test_difference(bit.to<unsigned>(), 1)]);
             }
             CHECK_EQ(jwt_has_all_scopes(scratch, {claims, output.len}, {scopes, policy.len}),
-                     (granted & required) == required);
+                     (granted.to_u64() & required.to_u64()) == required);
             CHECK_EQ(jwt_has_any_scope(scratch, {claims, output.len}, {scopes, policy.len}),
-                     (granted & required) != 0);
+                     (granted.to_u64() & required.to_u64()) != 0);
         }
     }
 }
@@ -944,8 +953,8 @@ TEST(jwt_claims, any_scope_bounds_and_scratch_aliases) {
     required[4] = ' ';
     CHECK(!jwt_has_any_scope(scratch, lit_str(R"({"scope":"read"})"), {required, 1025}));
     const Str policy = lit_str("missing read");
-    for (i64 i = 0; i < policy.len.value(); test::add_test_count(i))
-        scratch.scratch[i] = policy.ptr[i];
+    for (::safecpp::range_int<0> i; i < policy.len.value(); ++i)
+        scratch.scratch[i.index()] = policy.ptr[i.index()];
     CHECK(jwt_has_any_scope(
         scratch, lit_str(R"({"scope":"read write"})"), {scratch.scratch, policy.len.value()}));
     CHECK(!jwt_has_any_scope(scratch, lit_str(R"({"scope":"read write"})"), lit_str("reader")));

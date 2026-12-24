@@ -1,6 +1,7 @@
 #include "fixture_collision_release_evidence_protocol.h"
 
 #include "fixture_wire.h"
+#include "safecpp/checked_index_range.h"
 #include <cerrno>
 #include <climits>
 #include <cstring>
@@ -353,12 +354,12 @@ bool valid_cmdline(const std::string& value, const std::string& path) {
     if (value.empty() || value.size() > kMaxCmdline || value.back() != '\0') return false;
     std::string arguments[9];
     std::size_t position = 0u;
-    for (unsigned index = 0u; index < 9u; ++index) {
+    for (::safecpp::range_int<0, 10> index; index < 9u; ++index) {
         const std::size_t end = value.find('\0', position);
         if (end == std::string::npos || end == position) return false;
         size_t length = 0;
         if (sub_overflow(end, position, &length)) return false;
-        arguments[index] = value.substr(position, length);
+        arguments[index.index()] = value.substr(position, length);
         if (add_overflow(end, 1u, &position)) return false;
     }
     if (position != value.size() || arguments[0].size() > 4095u ||

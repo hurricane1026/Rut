@@ -1,6 +1,7 @@
 #include "http2_test_frames.h"
 #include "rut/common/mapped_unique.h"
 #include "rut/runtime/password_gateway.h"
+#include "safecpp/checked_index_range.h"
 #include "test_helpers.h"
 #ifdef __linux__
 #include "rut/runtime/iouring_event_loop.h"
@@ -22,11 +23,11 @@ u64 password_handler(void* connection, jit::HandlerCtx*, const u8* data, u32 len
     // their own extraction policy; this is not a shipped Basic/login helper.
     Str password{};
     u32 count = 0;
-    for (u32 i = 0; i < request.header_count; ++i) {
-        if (!request.headers[i].name.eq(lit_str("X-Password")) &&
-            !request.headers[i].name.eq(lit_str("x-password")))
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < request.header_count; ++i) {
+        if (!request.headers[i.index()].name.eq(lit_str("X-Password")) &&
+            !request.headers[i.index()].name.eq(lit_str("x-password")))
             continue;
-        password = request.headers[i].value;
+        password = request.headers[i.index()].value;
         test::add_test_count(count);
     }
     if (count != 1) return jit::HandlerResult::make_status(400).pack();
@@ -410,9 +411,10 @@ struct PasswordH2Client {
                                                     32,
                                                     &count))
                         return false;
-                    for (i64 i = 0; i < count; ++i) {
-                        if (!headers[i].name.eq(lit_str(":status"))) continue;
-                        const u16 decoded_status = test::http2_test_status(headers[i].value);
+                    for (::safecpp::range_int<0> i; i < count; ++i) {
+                        if (!headers[i.index()].name.eq(lit_str(":status"))) continue;
+                        const u16 decoded_status =
+                            test::http2_test_status(headers[i.index()].value);
                         if (decoded_status == 0) return false;
                         statuses[header.stream_id] = decoded_status;
                     }

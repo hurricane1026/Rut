@@ -1,4 +1,5 @@
 #include "rut/runtime/ws_extensions.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 #include <cstring>
 #include <string>
@@ -138,16 +139,16 @@ TEST(ws_extensions, response_validation_uses_the_actual_agreement_not_the_client
 }
 
 TEST(ws_extensions, canonical_values_round_trip_every_window_pair_without_overwriting_bounds) {
-    for (u8 server = 8; server <= 15; ++server) {
-        for (u8 client = 8; client <= 15; ++client) {
+    for (::safecpp::range_int<8, 17> server; server <= 15; ++server) {
+        for (::safecpp::range_int<8, 17> client; client <= 15; ++client) {
             WsDeflateAgreement selected{};
             selected.enabled = true;
             selected.server_no_context_takeover = true;
             selected.client_no_context_takeover = true;
             selected.server_window_present = true;
             selected.client_window_present = true;
-            selected.server_window = server;
-            selected.client_window = client;
+            selected.server_window = server.to<unsigned char>();
+            selected.client_window = client.to<unsigned char>();
             char value[192]{};
             const i64 length = ws_format_deflate_agreement(selected, value, sizeof(value));
             REQUIRE(length != 0);
@@ -171,10 +172,10 @@ TEST(ws_extensions, canonical_values_round_trip_every_window_pair_without_overwr
 }
 
 TEST(ws_extensions, header_rewrite_preserves_coalesced_frames_when_growing_or_shrinking) {
-    for (u32 fields = 0; fields <= 2; ++fields) {
+    for (::safecpp::range_int<0, 4> fields; fields <= 2; ++fields) {
         for (bool offer : {false, true}) {
             std::string header = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n";
-            for (u32 i = 0; i < fields; ++i)
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < fields.value(); ++i)
                 header += "sEc-WebSocket-Extensions: stale; parameter=old\r\n";
             header += "Sec-WebSocket-Protocol: \tchat \t\r\nX-End: unchanged\r\n\r\n";
             static constexpr char kTail[] = "\xc1\x0a\0Sec-WebSocket-Extensions: EARLY\r\n";

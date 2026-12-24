@@ -7,6 +7,7 @@
 #include "rut/runtime/crypto_c.h"
 #include "rut/runtime/json.h"
 #include "rut/runtime/jwt_claims.h"
+#include "safecpp/checked_index_range.h"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -29,8 +30,8 @@ bool service_authorization_valid(Str authorization, bool allow_bearer) {
     const bool kBearer = allow_bearer && authorization.len.value() > 7 &&
                          http_header_name_eq_ci(authorization.ptr, 7, "Bearer ", 7);
     if (!kBasic && !kBearer) return false;
-    for (i64 i = 0; i < authorization.len.value(); ++i) {
-        const auto kByte = byte_value(authorization.ptr[i]);
+    for (::safecpp::range_int<0> i; i < authorization.len.value(); ++i) {
+        const auto kByte = byte_value(authorization.ptr[i.index()]);
         if (kByte < 0x20 || kByte > 0x7e) return false;
     }
     return true;
@@ -165,10 +166,10 @@ bool resource_identifier_valid(Str resource) {
 
 void form_value(Str value, json::Writer& form) {
     constexpr char kHex[] = "0123456789ABCDEF";
-    for (i64 i = 0; i < value.len.value(); ++i) {
-        const auto kByte = byte_value(value.ptr[i]);
+    for (::safecpp::range_int<0> i; i < value.len.value(); ++i) {
+        const auto kByte = byte_value(value.ptr[i.index()]);
         if (unreserved(kByte)) {
-            form.put(value.ptr[i]);
+            form.put(value.ptr[i.index()]);
         } else {
             const u64 kCode = kByte;
             form.put('%');
@@ -200,8 +201,8 @@ bool form_request(Str body, Str authorization, json::Writer& output) {
 [[nodiscard]] bool oauth_pkce_s256(Str verifier, json::Writer& output) {
     range_int<43, 129> length;
     if (!verifier.ptr || !length.try_set(verifier.len.value())) return false;
-    for (i64 i = 0; i < length.value(); ++i) {
-        if (!unreserved(byte_value(verifier.ptr[i]))) return false;
+    for (::safecpp::range_int<0> i; i < length.value(); ++i) {
+        if (!unreserved(byte_value(verifier.ptr[i.index()]))) return false;
     }
     u8 digest[32];
     u8 encoded[45];
@@ -220,8 +221,8 @@ bool form_request(Str body, Str authorization, json::Writer& output) {
         !rut_crypto_base64_encode_v1(digest, sizeof(digest), encoded, sizeof(encoded), &size) ||
         size != 44 || encoded[43] != '=')
         return false;
-    for (i64 i = 0; i < 43; ++i) {
-        const auto kByte = reinterpret_cast<const char*>(encoded)[i];
+    for (const auto i : ::safecpp::checked_index_range<43>::constant<43>()) {
+        const auto kByte = reinterpret_cast<const char*>(encoded)[i.index()];
         output.put(kByte == '+' ? '-' : kByte == '/' ? '_' : kByte);
     }
     return output.ok;
@@ -230,8 +231,8 @@ bool form_request(Str body, Str authorization, json::Writer& output) {
 bool oauth_client_basic_authorization(Str client_id, Str client_secret, json::Writer& output) {
     const auto kValid = [](Str value) {
         if (!value.ptr || value.len.value() <= 0 || value.len.value() > 256) return false;
-        for (i64 i = 0; i < value.len.value(); ++i) {
-            const auto kByte = byte_value(value.ptr[i]);
+        for (::safecpp::range_int<0> i; i < value.len.value(); ++i) {
+            const auto kByte = byte_value(value.ptr[i.index()]);
             if (kByte < 0x20 || kByte > 0x7e) return false;
         }
         return true;
@@ -245,12 +246,12 @@ bool oauth_client_basic_authorization(Str client_id, Str client_secret, json::Wr
     json::Writer form{scratch.userinfo, sizeof(scratch.userinfo)};
     const auto kComponent = [&](Str value) {
         constexpr char kHex[] = "0123456789ABCDEF";
-        for (i64 i = 0; i < value.len.value(); ++i) {
-            const auto kByte = byte_value(value.ptr[i]);
+        for (::safecpp::range_int<0> i; i < value.len.value(); ++i) {
+            const auto kByte = byte_value(value.ptr[i.index()]);
             if ((kByte >= 'a' && kByte <= 'z') || (kByte >= 'A' && kByte <= 'Z') ||
                 (kByte >= '0' && kByte <= '9') || kByte == '*' || kByte == '-' || kByte == '.' ||
                 kByte == '_') {
-                form.put(value.ptr[i]);
+                form.put(value.ptr[i.index()]);
             } else if (kByte == ' ') {
                 form.put('+');
             } else {
@@ -339,14 +340,14 @@ bool oauth_token_exchange_request(json::Document& scratch,
     char scopes[1024], resource[1024];
     json::Writer scope_value{scopes, sizeof(scopes)}, resource_value{resource, sizeof(resource)};
     u32 seen = 0;
-    for (i64 node = scratch.nodes[0].child; node != json::kNone; node = scratch.nodes[node].next) {
+    for (auto node : scratch.children(0)) {
         json::Writer key{scratch.scratch};
-        if (!scratch.string(scratch.nodes[node].key, key)) return false;
+        if (!scratch.string(scratch.nodes[node.index()].key, key)) return false;
         const Str kName{scratch.scratch, key.len};
         const u32 kBit = kName.eq(lit_str("scope")) ? 1u : kName.eq(lit_str("resource")) ? 2u : 0u;
         if (!kBit || (seen & kBit)) return false;
         seen |= kBit;
-        if (!scratch.string(node, kBit == 1 ? scope_value : resource_value)) return false;
+        if (!scratch.string(node.value(), kBit == 1 ? scope_value : resource_value)) return false;
     }
     if (seen != 3 || !jwt_scope_list_valid({scopes, scope_value.len}) ||
         !resource_identifier_valid({resource, resource_value.len}))
@@ -394,10 +395,9 @@ bool oauth_introspection_valid(json::Document& doc, Str claims, Str audience, i6
         json::Writer value{doc.scratch};
         matches = string_value(doc, kAudience, value) && Str{doc.scratch, value.len}.eq(audience);
     } else if (doc.nodes[kAudience].kind == json::Kind::Array) {
-        for (i64 node = doc.nodes[kAudience].child; node != json::kNone;
-             node = doc.nodes[node].next) {
+        for (auto node : doc.children(kAudience)) {
             json::Writer value{doc.scratch};
-            if (!string_value(doc, node, value) || !value.len) return false;
+            if (!string_value(doc, node.value(), value) || !value.len) return false;
             matches |= Str{doc.scratch, value.len}.eq(audience);
         }
     }
@@ -406,8 +406,8 @@ bool oauth_introspection_valid(json::Document& doc, Str claims, Str audience, i6
     if (kSubject != json::kNone) {
         json::Writer value{doc.scratch};
         if (!string_value(doc, kSubject, value) || !value.len) return false;
-        for (i64 i = 0; i < value.len; ++i) {
-            const auto kByte = byte_value(doc.scratch[i]);
+        for (::safecpp::range_int<0> i; i < value.len; ++i) {
+            const auto kByte = byte_value(doc.scratch[i.index()]);
             if (kByte < 0x20 || kByte == 0x7f) return false;
         }
     }

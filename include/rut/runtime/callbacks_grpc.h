@@ -14,6 +14,7 @@
 #include "rut/runtime/upstream_pool.h"
 #include "rut/runtime/ws_h2.h"
 #include "rut/runtime/ws_handshake.h"
+#include "safecpp/checked_index_range.h"
 #include <utility>
 
 namespace rut {
@@ -303,8 +304,8 @@ using GrpcDecimalDigit = range_int<0, 10>;
 inline void grpc_log_target(AccessLogEntry& entry, Str path, bool path_only = false) {
     bool valid = path.ptr && path.len.value() && path.ptr[0] == '/' &&
                  path.len.value() <= range_constant<kAccessLogObservedStrictH1TargetMax>().value();
-    for (i64 j = 0; valid && j < path.len.value(); ++j) {
-        const u8 kByte = byte_value(path.ptr[j]);
+    for (::safecpp::range_int<0> j; valid && j < path.len.value(); ++j) {
+        const u8 kByte = byte_value(path.ptr[j.index()]);
         valid = kByte > 32 && kByte != 127;
     }
     if (!valid) {
@@ -502,8 +503,8 @@ inline bool grpc_snapshot_response_mutations(const Connection& down, GrpcExchang
     x.response_mutation_bytes = {};
     constexpr auto kStorageSize = range_constant<GrpcExchange::kHeaders>();
     constexpr auto kLastByte = range_constant<__int128_t{GrpcExchange::kHeaders} - 1>();
-    for (i64 i = 0; i < range_int{x.response_mutation_count}.value(); i++) {
-        const auto& source = down.resp_header_mutations[i];
+    for (::safecpp::range_int<0> i; i < range_int{x.response_mutation_count}.value(); ++i) {
+        const auto& source = down.resp_header_mutations[i.index()];
         GrpcExchange::MutationByteCount name_len;
         GrpcExchange::MutationByteCount value_len;
         if (!name_len.try_set(source.name.len.value()) ||
@@ -515,19 +516,19 @@ inline bool grpc_snapshot_response_mutations(const Connection& down, GrpcExchang
             x.response_mutation_overflow = true;
             return false;
         }
-        auto& target = x.response_mutations[i];
+        auto& target = x.response_mutations[i.index()];
         target.name_offset = x.response_mutation_bytes;
         target.name_len = name_len;
         target.value_offset = kValueOffset.min(kStorageSize);
         target.value_len = value_len;
         const auto name_start = target.name_offset.min(kLastByte);
         u8* name_dst = x.response_mutation_storage + name_start.index();
-        for (i64 j = 0; j < name_len.value(); j++) {
-            char c = source.name.ptr[j];
+        for (::safecpp::range_int<0> j; j < name_len.value(); ++j) {
+            char c = source.name.ptr[j.index()];
             range_int<'A', 'Z' + 1> upper;
             if (upper.try_set(range_int{c}.value()))
                 c = (upper + range_constant<'a' - 'A'>()).to<char>();
-            name_dst[j] = byte_value(c);
+            name_dst[j.index()] = byte_value(c);
         }
         if (value_len != 0) {
             const auto value_start = target.value_offset.min(kLastByte);
@@ -548,8 +549,8 @@ template <size_t N>
                                                         i64 capacity) {
     range_int<0, __int128_t{N} + 1> limit;
     if (!limit.try_set(capacity) || count->value() > capacity) return false;
-    for (i64 mi = 0; mi < range_int{x.response_mutation_count}.value(); mi++) {
-        const auto& mutation = x.response_mutations[mi];
+    for (::safecpp::range_int<0> mi; mi < range_int{x.response_mutation_count}.value(); ++mi) {
+        const auto& mutation = x.response_mutations[mi.index()];
         const auto* storage = x.response_mutation_storage;
         range_int<0, GrpcExchange::kHeaders> name_start, value_start;
         const char* name =
@@ -615,8 +616,8 @@ template <size_t N>
 }
 
 [[nodiscard]] inline bool grpc_has_status(const hpack::Header* hs, i64 n) {
-    for (i64 i = 0; i < n; i++)
-        if (hs[i].name.eq({"grpc-status", 11})) return true;
+    for (::safecpp::range_int<0> i; i < n; ++i)
+        if (hs[i.index()].name.eq({"grpc-status", 11})) return true;
     return false;
 }
 // Invalid or duplicate status metadata is reported as UNKNOWN in telemetry;
@@ -624,11 +625,11 @@ template <size_t N>
 [[nodiscard]] inline u8 grpc_observed_status(const hpack::Header* hs, i64 n) {
     bool seen = false;
     u8 status = 2;
-    for (i64 i = 0; i < n; i++) {
-        if (!hs[i].name.eq({"grpc-status", 11})) continue;
+    for (::safecpp::range_int<0> i; i < n; ++i) {
+        if (!hs[i.index()].name.eq({"grpc-status", 11})) continue;
         if (seen) return 2;
         seen = true;
-        const Str kValue = hs[i].value;
+        const Str kValue = hs[i.index()].value;
         if (!kValue.len.value()) return 2;
         using GrpcStatus = range_int<0, 17>;
         GrpcStatus parsed;
@@ -743,13 +744,15 @@ void grpc_response_headers(
         GrpcHeaderCount count;
         bool accepted = false;
         bool status_seen = false;
-        for (i64 i = 0; i < n; ++i) {
-            if (hs[i].name.eq({":status", 7})) {
-                if (hs[i].value.len.value() == 3 && hs[i].value.ptr[0] == '1') return;
+        for (::safecpp::range_int<0> i; i < n; ++i) {
+            if (hs[i.index()].name.eq({":status", 7})) {
+                if (hs[i.index()].value.len.value() == 3 && hs[i.index()].value.ptr[0] == '1')
+                    return;
                 status_seen = true;
-                accepted = hs[i].value.len.value() == 3 && hs[i].value.ptr[0] == '2';
+                accepted =
+                    hs[i.index()].value.len.value() == 3 && hs[i.index()].value.ptr[0] == '2';
             } else {
-                grpc_append_bounded(regular, count, {hs[i].name, hs[i].value, {}});
+                grpc_append_bounded(regular, count, {hs[i.index()].name, hs[i.index()].value, {}});
             }
         }
         if (!status_seen ||
@@ -762,9 +765,9 @@ void grpc_response_headers(
         }
         hpack::Header filtered[Http2Conn::kMaxHeadersPerReq];
         GrpcHeaderCount filtered_n;
-        for (i64 i = 0; i < n; ++i)
-            if (grpc_response_header_allowed(hs[i]))
-                grpc_append_bounded(filtered, filtered_n, hs[i]);
+        for (::safecpp::range_int<0> i; i < n; ++i)
+            if (grpc_response_header_allowed(hs[i.index()]))
+                grpc_append_bounded(filtered, filtered_n, hs[i.index()]);
         // Preserve handshake-critical selection; user response mutations may
         // add ordinary fields but must not forge a subprotocol agreement.
         if (!grpc_apply_response_mutations(
@@ -772,9 +775,10 @@ void grpc_response_headers(
             x->failure = 8;
         } else {
             count = {};
-            for (i64 i = 0; i < filtered_n.value(); ++i)
-                if (filtered[i].name.ptr[0] != ':')
-                    grpc_append_bounded(regular, count, {filtered[i].name, filtered[i].value, {}});
+            for (::safecpp::range_int<0> i; i < filtered_n.value(); ++i)
+                if (filtered[i.index()].name.ptr[0] != ':')
+                    grpc_append_bounded(
+                        regular, count, {filtered[i.index()].name, filtered[i.index()].value, {}});
             if (accepted &&
                 !ws_h2_response_matches(regular, count.value(), x->ws_offers, x->ws_offers_len))
                 x->failure = 13;
@@ -877,25 +881,29 @@ void grpc_response_headers(
     u32 http_status = 0;
     bool content_type = false;
     bool invalid_content_length = false;
-    for (i64 i = 0; i < n; i++) {
-        if (hs[i].name.eq({":status", 7})) {
-            if (hs[i].value.len.value() == 3 && hs[i].value.ptr[0] == '1') return;
-            status = hs[i].value.eq({"200", 3});
-            if (hs[i].value.len.value() == 3) {
+    for (::safecpp::range_int<0> i; i < n; ++i) {
+        if (hs[i.index()].name.eq({":status", 7})) {
+            if (hs[i.index()].value.len.value() == 3 && hs[i.index()].value.ptr[0] == '1') return;
+            status = hs[i.index()].value.eq({"200", 3});
+            if (hs[i.index()].value.len.value() == 3) {
                 range_int<0, 10> d0;
                 range_int<0, 10> d1;
                 range_int<0, 10> d2;
-                if (d0.try_set((range_int{hs[i].value.ptr[0]} - range_constant<'0'>()).value()) &&
-                    d1.try_set((range_int{hs[i].value.ptr[1]} - range_constant<'0'>()).value()) &&
-                    d2.try_set((range_int{hs[i].value.ptr[2]} - range_constant<'0'>()).value()))
+                if (d0.try_set(
+                        (range_int{hs[i.index()].value.ptr[0]} - range_constant<'0'>()).value()) &&
+                    d1.try_set(
+                        (range_int{hs[i.index()].value.ptr[1]} - range_constant<'0'>()).value()) &&
+                    d2.try_set(
+                        (range_int{hs[i.index()].value.ptr[2]} - range_constant<'0'>()).value()))
                     http_status =
                         (d0.scaled_by<100>() + d1.scaled_by<10>() + d2).to<decltype(http_status)>();
             }
         }
-        if (hs[i].name.eq({"content-type", 12})) content_type = grpc_content_type(hs[i].value);
-        if (hs[i].name.eq({"content-length", 14})) {
+        if (hs[i.index()].name.eq({"content-type", 12}))
+            content_type = grpc_content_type(hs[i.index()].value);
+        if (hs[i.index()].name.eq({"content-length", 14})) {
             i64 length = 0;
-            if (x->has_response_length || !grpc_parse_content_length(hs[i].value, &length))
+            if (x->has_response_length || !grpc_parse_content_length(hs[i.index()].value, &length))
                 invalid_content_length = true;
             else {
                 x->has_response_length = true;
@@ -935,10 +943,10 @@ void grpc_response_headers(
     hpack::Header filtered[Http2Conn::kMaxHeadersPerReq];
     GrpcHeaderCount filtered_n;
     const bool backend_terminal = end && grpc_has_status(hs, n);
-    for (i64 i = 0; i < n; i++) {
-        if (!grpc_response_header_allowed(hs[i])) continue;
+    for (::safecpp::range_int<0> i; i < n; ++i) {
+        if (!grpc_response_header_allowed(hs[i.index()])) continue;
         if (filtered_n < Http2Conn::kMaxHeadersPerReq)
-            grpc_append_bounded(filtered, filtered_n, hs[i]);
+            grpc_append_bounded(filtered, filtered_n, hs[i.index()]);
     }
     if (!grpc_apply_response_mutations(*x, filtered, &filtered_n, Http2Conn::kMaxHeadersPerReq)) {
         x->failure = 8;
@@ -992,13 +1000,13 @@ void grpc_response_trailers(
     }
     hpack::Header filtered[Http2Conn::kMaxHeadersPerReq];
     GrpcHeaderCount filtered_n;
-    for (i64 i = 0; i < n; i++) {
-        if (hs[i].name.eq({"content-length", 14})) {
+    for (::safecpp::range_int<0> i; i < n; ++i) {
+        if (hs[i.index()].name.eq({"content-length", 14})) {
             x->failure = 13;
         }
-        if (!grpc_response_header_allowed(hs[i])) continue;
+        if (!grpc_response_header_allowed(hs[i.index()])) continue;
         if (filtered_n < Http2Conn::kMaxHeadersPerReq)
-            grpc_append_bounded(filtered, filtered_n, hs[i]);
+            grpc_append_bounded(filtered, filtered_n, hs[i.index()]);
     }
     const i64 kWritten = http2_write_headers(x->response_trailers,
                                              sizeof(x->response_trailers),
@@ -1546,8 +1554,8 @@ void grpc_on_upstream_data(void* lp, Connection& conn, IoEvent ev) {
     }
     if (!settings_seen_before && h.peer_settings_seen)
         grpc_record_handshake_result(loop, conn, true, monotonic_us());
-    for (u32 i = 0; i < 64; i++) {
-        GrpcExchange* x = grpc_resolve_exchange(loop->pool, g.streams[i]);
+    for (const auto i : ::safecpp::checked_index_range<64>::constant<64>()) {
+        GrpcExchange* x = grpc_resolve_exchange(loop->pool, g.streams[i.index()]);
         if (!x) continue;
         if (grpc_rejected_by_goaway(h, *x)) {
             x->failure = 14;
@@ -1682,10 +1690,10 @@ template <typename Loop>
             timeout_us = range_int{loop->upstream_timeout}.template scaled_by<1'000'000>().to_u64();
         if (add_overflow(deadline_base, timeout_us, &deadline)) return false;
     }
-    for (i64 i = 0; i < nh; i++) {
-        if (kWebsocket || !hs[i].name.eq({"grpc-timeout", 12})) continue;
+    for (::safecpp::range_int<0> i; i < nh; ++i) {
+        if (kWebsocket || !hs[i.index()].name.eq({"grpc-timeout", 12})) continue;
         u64 timeout = 0;
-        if (deadline || !grpc_timeout(hs[i].value, &timeout)) return false;
+        if (deadline || !grpc_timeout(hs[i.index()].value, &timeout)) return false;
         if (add_overflow(deadline_base, timeout, &deadline)) return false;
     }
     const u32 backend =
@@ -1742,8 +1750,9 @@ template <typename Loop>
         return false;
     }
     if (kWebsocket) {
-        for (u32 i = 0; i < down.resp_header_mutation_count; ++i) {
-            const Str kName = down.resp_header_mutations[i].name;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < down.resp_header_mutation_count;
+             ++i) {
+            const Str kName = down.resp_header_mutations[i.index()].name;
             if (http_header_name_eq_ci(
                     kName.ptr, kName.len.value(), "sec-websocket-protocol", 22) ||
                 http_header_name_eq_ci(
@@ -1826,11 +1835,12 @@ template <typename Loop>
     }
     hpack::Header filtered[Http2Conn::kMaxHeadersPerReq];
     GrpcHeaderCount filtered_n;
-    for (i64 i = 0; i < nh; i++) {
-        if (!grpc_request_header_allowed(hs[i]) || filtered_n >= Http2Conn::kMaxHeadersPerReq)
+    for (::safecpp::range_int<0> i; i < nh; ++i) {
+        if (!grpc_request_header_allowed(hs[i.index()]) ||
+            filtered_n >= Http2Conn::kMaxHeadersPerReq)
             continue;
-        if (x->ws() && hs[i].name.ptr[0] != ':') continue;
-        auto header = hs[i];
+        if (x->ws() && hs[i.index()].name.ptr[0] != ':') continue;
+        auto header = hs[i.index()];
         if (header.name.eq({":scheme", 7}))
             header.value = target.tls.enabled ? Str{"https", 5} : Str{"http", 4};
         grpc_append_bounded(filtered, filtered_n, header);
@@ -1838,8 +1848,8 @@ template <typename Loop>
     char inspected_names[Http2Conn::kHeaderScratchCap];
     u32 inspected_name_bytes = 0;
     if (x->ws() && !kHttp1) {
-        for (u32 i = 0; i < opening_request->header_count; ++i) {
-            const auto& header = opening_request->headers[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < opening_request->header_count; ++i) {
+            const auto& header = opening_request->headers[i.index()];
             if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "host", 4))
                 continue;
             range_int<0, __int128_t{sizeof(inspected_names)} + 1> name_length;
@@ -1855,12 +1865,12 @@ template <typename Loop>
             char* name = start.try_set(inspected_name_bytes)
                              ? inspected_names + start.index()
                              : inspected_names + range_int{inspected_name_bytes}.index();
-            for (i64 j = 0; j < header.name.len.value(); ++j) {
-                char ch = header.name.ptr[j];
+            for (::safecpp::range_int<0> j; j < header.name.len.value(); ++j) {
+                char ch = header.name.ptr[j.index()];
                 range_int<'A', 'Z' + 1> upper;
                 if (upper.try_set(range_int{ch}.value()))
                     ch = (upper + range_constant<'a' - 'A'>()).to<char>();
-                name[j] = ch;
+                name[j.index()] = ch;
             }
             inspected_name_bytes = name_end;
             const hpack::Header kNormalized{{name, header.name.len.value()}, header.value};
@@ -1930,9 +1940,9 @@ template <typename Loop>
     entry.shard_id = down.shard_id;
     entry.addr = down.peer_addr;
     entry.target_state = AccessLogTargetState::Unavailable;
-    for (i64 i = 0; i < nh; i++) {
-        if (!hs[i].name.eq({":path", 5})) continue;
-        const Str kPath = hs[i].value;
+    for (::safecpp::range_int<0> i; i < nh; ++i) {
+        if (!hs[i.index()].name.eq({":path", 5})) continue;
+        const Str kPath = hs[i.index()].value;
         grpc_log_target(entry, kPath, loop->access_log && loop->access_log->path_only);
         break;
     }
@@ -2499,8 +2509,9 @@ template <typename Loop>
     u8 names[Http2Conn::kHeaderScratchCap];
     u32 used = 0;
     Str host{nullptr, 0};
-    for (u32 i = 0; i < req.header_count; i++)
-        if (grpc_header_name(req.headers[i].name, {"host", 4})) host = req.headers[i].value;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < req.header_count; ++i)
+        if (grpc_header_name(req.headers[i.index()].name, {"host", 4}))
+            host = req.headers[i.index()].value;
     if (!host.len.value()) return false;
     const auto* stream = down_h2->find_stream(sid);
     const bool kWebsocket = stream && stream->websocket;
@@ -2511,8 +2522,8 @@ template <typename Loop>
     hs[4] = kWebsocket ? hpack::Header{{":protocol", 9}, {"websocket", 9}}
                        : hpack::Header{{"te", 2}, {"trailers", 8}};
     u32 n = 5;
-    for (u32 i = 0; i < req.header_count; i++) {
-        const auto& header = req.headers[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < req.header_count; ++i) {
+        const auto& header = req.headers[i.index()];
         if (grpc_header_name(header.name, {"host", 4}) ||
             grpc_header_name(header.name, {"te", 2}) ||
             grpc_header_name(header.name, {"connection", 10}))

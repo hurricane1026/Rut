@@ -45,12 +45,13 @@ using ScopedReadDepth = range_int<0, kScopedReadDepthLimit.value() + 2>;
     const auto next_depth = depth.min(kHirProbeDepthLimit) + range_constant<1>();
     if (expr.lhs && hir_branch_has_checked_arithmetic(*expr.lhs, next_depth)) return true;
     if (expr.rhs && hir_branch_has_checked_arithmetic(*expr.rhs, next_depth)) return true;
-    for (i64 i = 0; i < range_int{expr.args.len}.index(); ++i)
-        if (expr.args[i] && hir_branch_has_checked_arithmetic(*expr.args[i], next_depth))
+    for (::safecpp::range_int<0> i; i < range_int{expr.args.len}.index(); ++i)
+        if (expr.args[i.index()] &&
+            hir_branch_has_checked_arithmetic(*expr.args[i.index()], next_depth))
             return true;
-    for (i64 i = 0; i < range_int{expr.field_inits.len}.index(); ++i)
-        if (expr.field_inits[i].value &&
-            hir_branch_has_checked_arithmetic(*expr.field_inits[i].value, next_depth))
+    for (::safecpp::range_int<0> i; i < range_int{expr.field_inits.len}.index(); ++i)
+        if (expr.field_inits[i.index()].value &&
+            hir_branch_has_checked_arithmetic(*expr.field_inits[i.index()].value, next_depth))
             return true;
     return false;
 }
@@ -69,10 +70,12 @@ using ScopedReadDepth = range_int<0, kScopedReadDepthLimit.value() + 2>;
     const auto next_depth = depth.min(kHirProbeDepthLimit) + range_constant<1>();
     if (expr.lhs && hir_has_http_call(*expr.lhs, next_depth)) return true;
     if (expr.rhs && hir_has_http_call(*expr.rhs, next_depth)) return true;
-    for (u32 i = 0; i < expr.args.len; ++i)
-        if (expr.args[i] && hir_has_http_call(*expr.args[i], next_depth)) return true;
-    for (u32 i = 0; i < expr.field_inits.len; ++i)
-        if (expr.field_inits[i].value && hir_has_http_call(*expr.field_inits[i].value, next_depth))
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < expr.args.len; ++i)
+        if (expr.args[i.index()] && hir_has_http_call(*expr.args[i.index()], next_depth))
+            return true;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < expr.field_inits.len; ++i)
+        if (expr.field_inits[i.index()].value &&
+            hir_has_http_call(*expr.field_inits[i.index()].value, next_depth))
             return true;
     return false;
 }
@@ -151,8 +154,8 @@ static bool forward_preflight_metadata_valid(const MirModule& module, const MirF
 
     const MirTerminator* preflight_term = nullptr;
     range_int<0, 3> preflight_term_count;
-    for (u32 bi = 0; bi < function.blocks.len; bi++) {
-        const auto& term = function.blocks[bi].term;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < function.blocks.len; ++bi) {
+        const auto& term = function.blocks[bi.index()].term;
         if (term.forward_response_read_timeout_seconds == 0 &&
             term.forward_response_buffering == ForwardResponseBufferingMode::None)
             continue;
@@ -279,8 +282,8 @@ static bool forward_preflight_metadata_valid(const MirModule& module, const MirF
     const MirValue& cond = entry.term.cond;
     auto value_is_owned = [&](const MirValue* value) {
         if (value == nullptr) return false;
-        for (u32 i = 0; i < function.values.len; i++) {
-            if (value == &function.values[i]) return true;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < function.values.len; ++i) {
+            if (value == &function.values[i.index()]) return true;
         }
         return false;
     };
@@ -475,8 +478,9 @@ static bool shape_slot_carrier_ready(const MirModule& mir,
     static_assert(MirStruct::kMaxTypeParams == MirVariant::kMaxTypeParams);
     range_int<0, range_constant<MirStruct::kMaxTypeParams>().value() + 1> count;
     if (!count.try_set(arg_count)) return false;
-    for (i64 ai = 0; ai < count.value(); ai++) {
-        if (!instance_arg_concrete(mir, arg_types[ai], shape_indices[ai].value())) return false;
+    for (::safecpp::range_int<0> ai; ai < count.value(); ++ai) {
+        if (!instance_arg_concrete(mir, arg_types[ai.index()], shape_indices[ai.index()].value()))
+            return false;
     }
     return true;
 }
@@ -813,13 +817,13 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v.struct_index = expr.struct_index;
         v.str_value = expr.str_value;
         apply_expr_shape_if_available(module, expr, &v);
-        for (u32 i = 0; i < expr.field_inits.len; i++) {
-            auto field_value = mir_value(*expr.field_inits[i].value, module, fn, ctx);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < expr.field_inits.len; ++i) {
+            auto field_value = mir_value(*expr.field_inits[i.index()].value, module, fn, ctx);
             if (!field_value) return core::make_unexpected(field_value.error());
             if (!fn->values.push(field_value.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
             MirValue::FieldInit field_init{};
-            field_init.name = expr.field_inits[i].name;
+            field_init.name = expr.field_inits[i.index()].name;
             field_init.value = &fn->values.back();
             if (!v.field_inits.push(field_init))
                 return frontend_error(FrontendError::TooManyItems, expr.span);
@@ -870,10 +874,11 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v.variant_index = expr.variant_index;
         v.struct_index = expr.struct_index;
         v.tuple_len = expr.tuple_len;
-        for (u32 i = 0; i < expr.tuple_len; i++) {
-            v.tuple_types[i] = mir_type_kind(expr.tuple_types[i]);
-            v.tuple_variant_indices[i].set(range_int{expr.tuple_variant_indices[i]});
-            v.tuple_struct_indices[i].set(range_int{expr.tuple_struct_indices[i]});
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < expr.tuple_len; ++i) {
+            v.tuple_types[i.index()] = mir_type_kind(expr.tuple_types[i.index()]);
+            v.tuple_variant_indices[i.index()].set(
+                range_int{expr.tuple_variant_indices[i.index()]});
+            v.tuple_struct_indices[i.index()].set(range_int{expr.tuple_struct_indices[i.index()]});
         }
         v.error_struct_index = expr.error_struct_index;
         v.error_variant_index = expr.error_variant_index;
@@ -890,11 +895,11 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v.may_nil = true;
         v.int_value = expr.int_value;
         v.str_value = expr.str_value;
-        for (u32 i = 0; i < 3; ++i) {
-            if (!expr.args[i] || expr.args[i]->type != HirTypeKind::Str || expr.args[i]->may_nil ||
-                expr.args[i]->may_error)
+        for (::safecpp::range_int<0, 4> i; i < 3; ++i) {
+            if (!expr.args[i.index()] || expr.args[i.index()]->type != HirTypeKind::Str ||
+                expr.args[i.index()]->may_nil || expr.args[i.index()]->may_error)
                 return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
-            auto item = mir_value(*expr.args[i], module, fn, ctx);
+            auto item = mir_value(*expr.args[i.index()], module, fn, ctx);
             if (!item) return core::make_unexpected(item.error());
             if (!fn->values.push(item.value()) || !v.args.push(&fn->values.back()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
@@ -1202,8 +1207,8 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
             expr.kind == HirExprKind::HashDigest ? MirValueKind::HashDigest : MirValueKind::JsonOp;
         v.int_value = expr.int_value;
         v.type = mir_type_kind(expr.type);
-        for (u32 ai = 0; ai < expr.args.len; ++ai) {
-            const auto* arg = expr.args[ai];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> ai; ai < expr.args.len; ++ai) {
+            const auto* arg = expr.args[ai.index()];
             auto child = mir_value(*arg, module, fn, ctx);
             if (!child) return core::make_unexpected(child.error());
             if (!fn->values.push(child.value()))
@@ -1303,12 +1308,13 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v.variant_index = expr.variant_index;
         v.struct_index = expr.struct_index;
         v.tuple_len = expr.tuple_len;
-        for (i64 i = 0; i < range_int{expr.tuple_len}.value() &&
-                        i < range_constant<kMaxMirTupleSlots>().value();
-             i++) {
-            v.tuple_types[i] = mir_type_kind(expr.tuple_types[i]);
-            v.tuple_variant_indices[i].set(range_int{expr.tuple_variant_indices[i]});
-            v.tuple_struct_indices[i].set(range_int{expr.tuple_struct_indices[i]});
+        for (::safecpp::range_int<0> i; i < range_int{expr.tuple_len}.value() &&
+                                        i < range_constant<kMaxMirTupleSlots>().value();
+             ++i) {
+            v.tuple_types[i.index()] = mir_type_kind(expr.tuple_types[i.index()]);
+            v.tuple_variant_indices[i.index()].set(
+                range_int{expr.tuple_variant_indices[i.index()]});
+            v.tuple_struct_indices[i.index()].set(range_int{expr.tuple_struct_indices[i.index()]});
         }
         apply_expr_shape_if_available(module, expr, &v);
         return v;
@@ -1321,25 +1327,26 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v.variant_index = expr.variant_index;
         v.struct_index = expr.struct_index;
         v.tuple_len = expr.tuple_len;
-        for (i64 i = 0; i < range_int{expr.tuple_len}.value() &&
-                        i < range_constant<kMaxMirTupleSlots>().value();
-             i++) {
-            v.tuple_types[i] = mir_type_kind(expr.tuple_types[i]);
-            v.tuple_variant_indices[i].set(range_int{expr.tuple_variant_indices[i]});
-            v.tuple_struct_indices[i].set(range_int{expr.tuple_struct_indices[i]});
+        for (::safecpp::range_int<0> i; i < range_int{expr.tuple_len}.value() &&
+                                        i < range_constant<kMaxMirTupleSlots>().value();
+             ++i) {
+            v.tuple_types[i.index()] = mir_type_kind(expr.tuple_types[i.index()]);
+            v.tuple_variant_indices[i.index()].set(
+                range_int{expr.tuple_variant_indices[i.index()]});
+            v.tuple_struct_indices[i.index()].set(range_int{expr.tuple_struct_indices[i.index()]});
         }
         v.error_struct_index = expr.error_struct_index;
         v.error_variant_index = expr.error_variant_index;
         v.error_case_index = expr.error_case_index;
         v.str_value = expr.str_value;
         apply_expr_shape_if_available(module, expr, &v);
-        for (u32 i = 0; i < expr.field_inits.len; i++) {
-            auto field_value = mir_value(*expr.field_inits[i].value, module, fn, ctx);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < expr.field_inits.len; ++i) {
+            auto field_value = mir_value(*expr.field_inits[i.index()].value, module, fn, ctx);
             if (!field_value) return core::make_unexpected(field_value.error());
             if (!fn->values.push(field_value.value()))
                 return frontend_error(FrontendError::OutOfMemory, expr.span);
             MirValue::FieldInit field_init{};
-            field_init.name = expr.field_inits[i].name;
+            field_init.name = expr.field_inits[i.index()].name;
             field_init.value = &fn->values.back();
             if (!v.field_inits.push(field_init))
                 return frontend_error(FrontendError::TooManyItems, expr.span);
@@ -1465,13 +1472,14 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
             expr.kind == HirExprKind::HmacSha256Matches ||
             expr.kind == HirExprKind::HttpTokenListAllows ||
             expr.kind == HirExprKind::HttpOriginListAllows) {
-            for (u32 i = 0; i < (expr.kind == HirExprKind::JwtClaimsValidWithLifetime ? 3u
-                                 : expr.kind == HirExprKind::SignedRequestValid       ? 6u
-                                 : expr.kind == HirExprKind::StandardWebhookValid     ? 3u
-                                 : expr.kind == HirExprKind::HmacSha256Matches        ? 2u
-                                                                                      : 1u);
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i;
+                 i < (expr.kind == HirExprKind::JwtClaimsValidWithLifetime ? 3u
+                      : expr.kind == HirExprKind::SignedRequestValid       ? 6u
+                      : expr.kind == HirExprKind::StandardWebhookValid     ? 3u
+                      : expr.kind == HirExprKind::HmacSha256Matches        ? 2u
+                                                                           : 1u);
                  ++i) {
-                auto signature = mir_value(*expr.args[i], module, fn, ctx);
+                auto signature = mir_value(*expr.args[i.index()], module, fn, ctx);
                 if (!signature) return core::make_unexpected(signature.error());
                 if (!fn->values.push(signature.value()))
                     return frontend_error(FrontendError::OutOfMemory, expr.span);
@@ -1589,8 +1597,9 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         MirRespondMetadata metadata{};
         metadata.status_code = expr.respond_status_code;
         metadata.body = expr.respond_response_body;
-        for (i64 hi = 0; hi < range_int{expr.respond_response_header_count}.value(); ++hi) {
-            const auto& hdr = expr.respond_response_headers[hi];
+        for (::safecpp::range_int<0> hi; hi < range_int{expr.respond_response_header_count}.value();
+             ++hi) {
+            const auto& hdr = expr.respond_response_headers[hi.index()];
             if (!metadata.headers.push({hdr.key, hdr.value}))
                 return frontend_error(FrontendError::TooManyItems, expr.span);
         }
@@ -1744,10 +1753,10 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
     }
     if (expr.kind == HirExprKind::LocalRef) {
         if (ctx != nullptr) {
-            for (u32 li = 0; li < ctx->locals.len; li++) {
-                if (expr.local_index == ctx->locals[li].ref_index &&
-                    ctx->locals[li].value != nullptr)
-                    return *ctx->locals[li].value;
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> li; li < ctx->locals.len; ++li) {
+                if (expr.local_index == ctx->locals[li.index()].ref_index &&
+                    ctx->locals[li.index()].value != nullptr)
+                    return *ctx->locals[li.index()].value;
             }
         }
         v.kind = MirValueKind::LocalRef;
@@ -1859,10 +1868,12 @@ struct BlockPlan {
     const HirModule& module,
     bool internal_strict_local_response_propagation,
     const HirRoute* standalone_route = nullptr) {
-    for (u32 i = 0; i < module.functions.len; ++i)
-        if (!module.functions[i].exprs.ok()) return frontend_error(FrontendError::OutOfMemory);
-    for (u32 i = 0; i < module.routes.len; ++i)
-        if (!module.routes[i].exprs.ok() || !module.routes[i].terminal_decisions.ok())
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < module.functions.len; ++i)
+        if (!module.functions[i.index()].exprs.ok())
+            return frontend_error(FrontendError::OutOfMemory);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < module.routes.len; ++i)
+        if (!module.routes[i.index()].exprs.ok() ||
+            !module.routes[i.index()].terminal_decisions.ok())
             return frontend_error(FrontendError::OutOfMemory);
     if (standalone_route != nullptr &&
         (!standalone_route->exprs.ok() || !standalone_route->terminal_decisions.ok()))
@@ -1872,11 +1883,13 @@ struct BlockPlan {
     if (standalone_route != nullptr && standalone_route->terminal_decisions.len != 0)
         return frontend_error(FrontendError::UnsupportedSyntax, standalone_route->span);
     if (standalone_route != nullptr)
-        for (i64 ai = 0; ai < range_int{standalone_route->control.match_arms.len}.value(); ++ai)
-            if (standalone_route->control.match_arms[ai].body_kind ==
+        for (::safecpp::range_int<0> ai;
+             ai < range_int{standalone_route->control.match_arms.len}.value();
+             ++ai)
+            if (standalone_route->control.match_arms[ai.index()].body_kind ==
                 HirMatchArm::BodyKind::Decision)
                 return frontend_error(FrontendError::UnsupportedSyntax,
-                                      standalone_route->control.match_arms[ai].span);
+                                      standalone_route->control.match_arms[ai.index()].span);
     const bool strict_table_valid =
         internal_strict_local_response_propagation
             ? strict_local_response_source_table_valid_for_internal_propagation(
@@ -1899,29 +1912,35 @@ struct BlockPlan {
     auto mir = make_mapped<MirModule>();
     if (!mir) return frontend_error(FrontendError::OutOfMemory);
 
-    for (u32 i = 0; i < module.response_policies.len; i++) {
-        if (!mir->response_policies.push(module.response_policies[i]))
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < module.response_policies.len; ++i) {
+        if (!mir->response_policies.push(module.response_policies[i.index()]))
             return frontend_error(FrontendError::TooManyItems, {});
     }
-    for (u32 i = 0; i < module.failure_policies.len; i++) {
-        if (!mir->failure_policies.push(module.failure_policies[i]))
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < module.failure_policies.len; ++i) {
+        if (!mir->failure_policies.push(module.failure_policies[i.index()]))
             return frontend_error(FrontendError::TooManyItems, {});
     }
-    for (u32 i = 0; i < module.strict_local_response_policies.len; i++) {
-        if (!mir->strict_local_response_policies.push(module.strict_local_response_policies[i]))
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < module.strict_local_response_policies.len;
+         ++i) {
+        if (!mir->strict_local_response_policies.push(
+                module.strict_local_response_policies[i.index()]))
             return frontend_error(FrontendError::TooManyItems, {});
     }
-    for (u32 i = 0; i < kStrictLocalResponseMethodSlots; i++) {
-        mir->pre_route_policy_ids[i] = module.pre_route_policy_ids[i];
-        mir->unmatched_policy_ids[i] = module.unmatched_policy_ids[i];
+    for (::safecpp::range_int<0, __int128_t{kStrictLocalResponseMethodSlots} + 1> i;
+         i < kStrictLocalResponseMethodSlots;
+         ++i) {
+        mir->pre_route_policy_ids[i.index()] = module.pre_route_policy_ids[i.index()];
+        mir->unmatched_policy_ids[i.index()] = module.unmatched_policy_ids[i.index()];
     }
-    for (u32 i = 0; i < module.exact_strict_local_response_bindings.len; i++) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i;
+         i < module.exact_strict_local_response_bindings.len;
+         ++i) {
         if (!mir->exact_strict_local_response_bindings.push(
-                module.exact_strict_local_response_bindings[i]))
+                module.exact_strict_local_response_bindings[i.index()]))
             return frontend_error(FrontendError::TooManyItems, {});
     }
-    for (u32 i = 0; i < module.redirect_policies.len; i++) {
-        if (!mir->redirect_policies.push(module.redirect_policies[i]))
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < module.redirect_policies.len; ++i) {
+        if (!mir->redirect_policies.push(module.redirect_policies[i.index()]))
             return frontend_error(FrontendError::TooManyItems, {});
     }
 
@@ -1951,11 +1970,11 @@ struct BlockPlan {
         }
         if (!mir->type_shapes.push(shape)) return frontend_error(FrontendError::TooManyItems, {});
     }
-    for (u32 i = 0; i < module.caches.len; i++) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < module.caches.len; ++i) {
         MirCacheInstance ci{};
-        ci.span = module.caches[i].span;
-        ci.name = module.caches[i].name;
-        ci.capacity = module.caches[i].capacity;
+        ci.span = module.caches[i.index()].span;
+        ci.name = module.caches[i.index()].name;
+        ci.capacity = module.caches[i.index()].capacity;
         if (!mir->caches.push(ci)) return frontend_error(FrontendError::TooManyItems, {});
     }
     using HashCount = range_int<0, HirModule::kMaxHashes + 1>;
@@ -1975,120 +1994,143 @@ struct BlockPlan {
         hi.max_key_bytes = src.max_key_bytes;
         if (!mir->hashes.push(hi)) return frontend_error(FrontendError::TooManyItems, {});
     }
-    for (u32 i = 0; i < module.upstreams.len; i++) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < module.upstreams.len; ++i) {
         MirUpstream up{};
-        up.span = module.upstreams[i].span;
-        up.name = module.upstreams[i].name;
-        up.id = module.upstreams[i].id;
-        up.has_address = module.upstreams[i].has_address;
-        up.ip = module.upstreams[i].ip;
-        up.port = module.upstreams[i].port;
-        up.dns_host = module.upstreams[i].dns_host;
-        up.extra_count = module.upstreams[i].extra_count;
-        for (u32 b = 0; b < up.extra_count; b++) {
-            up.extra_ips[b] = module.upstreams[i].extra_ips[b];
-            up.extra_ports[b] = module.upstreams[i].extra_ports[b];
+        up.span = module.upstreams[i.index()].span;
+        up.name = module.upstreams[i.index()].name;
+        up.id = module.upstreams[i.index()].id;
+        up.has_address = module.upstreams[i.index()].has_address;
+        up.ip = module.upstreams[i.index()].ip;
+        up.port = module.upstreams[i.index()].port;
+        up.dns_host = module.upstreams[i.index()].dns_host;
+        up.extra_count = module.upstreams[i.index()].extra_count;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> b; b < up.extra_count; ++b) {
+            up.extra_ips[b.index()] = module.upstreams[i.index()].extra_ips[b.index()];
+            up.extra_ports[b.index()] = module.upstreams[i.index()].extra_ports[b.index()];
         }
-        up.tls = module.upstreams[i].tls;
-        up.http2 = module.upstreams[i].http2;
-        up.hc_enabled = module.upstreams[i].hc_enabled;
-        up.hc_headers = module.upstreams[i].hc_headers;
-        up.hc_host = module.upstreams[i].hc_host;
-        up.hc_https_sni = module.upstreams[i].hc_https_sni;
-        up.hc_path = module.upstreams[i].hc_path;
-        up.hc_interval_ms = module.upstreams[i].hc_interval_ms;
-        up.hc_unhealthy_interval_ms = module.upstreams[i].hc_unhealthy_interval_ms;
-        up.hc_concurrency = module.upstreams[i].hc_concurrency;
-        up.hc_expected_status = module.upstreams[i].hc_expected_status;
-        up.hc_healthy_statuses = module.upstreams[i].hc_healthy_statuses;
-        up.hc_unhealthy_statuses = module.upstreams[i].hc_unhealthy_statuses;
-        up.hc_thresholds = module.upstreams[i].hc_thresholds;
-        up.passive_health = module.upstreams[i].passive_health;
-        up.hc_require_initial_success = module.upstreams[i].hc_require_initial_success;
-        up.hc_type = module.upstreams[i].hc_type;
-        up.hc_timeout_ms = module.upstreams[i].hc_timeout_ms;
-        up.failover_mask = module.upstreams[i].failover_mask;
-        up.minimum_healthy_weight_percent = module.upstreams[i].minimum_healthy_weight_percent;
-        up.connect_attempts = module.upstreams[i].connect_attempts;
-        up.connect_timeout_seconds = module.upstreams[i].connect_timeout_seconds;
-        up.response_header_timeout_seconds = module.upstreams[i].response_header_timeout_seconds;
+        up.tls = module.upstreams[i.index()].tls;
+        up.http2 = module.upstreams[i.index()].http2;
+        up.hc_enabled = module.upstreams[i.index()].hc_enabled;
+        up.hc_headers = module.upstreams[i.index()].hc_headers;
+        up.hc_host = module.upstreams[i.index()].hc_host;
+        up.hc_https_sni = module.upstreams[i.index()].hc_https_sni;
+        up.hc_path = module.upstreams[i.index()].hc_path;
+        up.hc_interval_ms = module.upstreams[i.index()].hc_interval_ms;
+        up.hc_unhealthy_interval_ms = module.upstreams[i.index()].hc_unhealthy_interval_ms;
+        up.hc_concurrency = module.upstreams[i.index()].hc_concurrency;
+        up.hc_expected_status = module.upstreams[i.index()].hc_expected_status;
+        up.hc_healthy_statuses = module.upstreams[i.index()].hc_healthy_statuses;
+        up.hc_unhealthy_statuses = module.upstreams[i.index()].hc_unhealthy_statuses;
+        up.hc_thresholds = module.upstreams[i.index()].hc_thresholds;
+        up.passive_health = module.upstreams[i.index()].passive_health;
+        up.hc_require_initial_success = module.upstreams[i.index()].hc_require_initial_success;
+        up.hc_type = module.upstreams[i.index()].hc_type;
+        up.hc_timeout_ms = module.upstreams[i.index()].hc_timeout_ms;
+        up.failover_mask = module.upstreams[i.index()].failover_mask;
+        up.minimum_healthy_weight_percent =
+            module.upstreams[i.index()].minimum_healthy_weight_percent;
+        up.connect_attempts = module.upstreams[i.index()].connect_attempts;
+        up.connect_timeout_seconds = module.upstreams[i.index()].connect_timeout_seconds;
+        up.response_header_timeout_seconds =
+            module.upstreams[i.index()].response_header_timeout_seconds;
         up.response_body_idle_timeout_seconds =
-            module.upstreams[i].response_body_idle_timeout_seconds;
-        up.write_timeout_seconds = module.upstreams[i].write_timeout_seconds;
-        up.weight_count = module.upstreams[i].weight_count;
-        for (u32 b = 0; b < up.weight_count; ++b)
-            up.backend_weights[b] = module.upstreams[i].backend_weights[b];
+            module.upstreams[i.index()].response_body_idle_timeout_seconds;
+        up.write_timeout_seconds = module.upstreams[i.index()].write_timeout_seconds;
+        up.weight_count = module.upstreams[i.index()].weight_count;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> b; b < up.weight_count; ++b)
+            up.backend_weights[b.index()] = module.upstreams[i.index()].backend_weights[b.index()];
         if (!mir->upstreams.push(up)) return frontend_error(FrontendError::TooManyItems, up.span);
     }
 
-    for (u32 i = 0; i < module.structs.len; i++) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < module.structs.len; ++i) {
         MirStruct st{};
-        st.span = module.structs[i].span;
-        st.name = module.structs[i].name;
-        st.conforms_error = module.structs[i].conforms_error;
-        st.type_params = module.structs[i].type_params;
-        st.template_struct_index = module.structs[i].template_struct_index;
-        st.instance_type_arg_count = module.structs[i].instance_type_arg_count;
-        for (u32 ai = 0; ai < st.instance_type_arg_count; ai++) {
-            st.instance_type_args[ai] = mir_type_kind(module.structs[i].instance_type_args[ai]);
-            st.instance_generic_indices[ai] = module.structs[i].instance_generic_indices[ai];
-            st.instance_shape_indices[ai].set(
-                range_int{module.structs[i].instance_shape_indices[ai]});
+        st.span = module.structs[i.index()].span;
+        st.name = module.structs[i.index()].name;
+        st.conforms_error = module.structs[i.index()].conforms_error;
+        st.type_params = module.structs[i.index()].type_params;
+        st.template_struct_index = module.structs[i.index()].template_struct_index;
+        st.instance_type_arg_count = module.structs[i.index()].instance_type_arg_count;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> ai; ai < st.instance_type_arg_count; ++ai) {
+            st.instance_type_args[ai.index()] =
+                mir_type_kind(module.structs[i.index()].instance_type_args[ai.index()]);
+            st.instance_generic_indices[ai.index()] =
+                module.structs[i.index()].instance_generic_indices[ai.index()];
+            st.instance_shape_indices[ai.index()].set(
+                range_int{module.structs[i.index()].instance_shape_indices[ai.index()]});
         }
-        for (u32 fi = 0; fi < module.structs[i].fields.len; fi++) {
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> fi;
+             fi < module.structs[i.index()].fields.len;
+             ++fi) {
             MirStruct::FieldDecl field{};
-            field.name = module.structs[i].fields[fi].name;
-            field.type_name = module.structs[i].fields[fi].type_name;
-            field.type = mir_type_kind(module.structs[i].fields[fi].type);
-            field.shape_index = module.structs[i].fields[fi].shape_index;
-            field.is_error_type = module.structs[i].fields[fi].is_error_type;
-            field.has_int_range = module.structs[i].fields[fi].has_int_range;
-            field.int_range = module.structs[i].fields[fi].int_range;
-            field.variant_index = module.structs[i].fields[fi].variant_index;
-            field.struct_index = module.structs[i].fields[fi].struct_index;
-            field.tuple_len = module.structs[i].fields[fi].tuple_len;
-            for (u32 ti = 0; ti < field.tuple_len; ti++) {
-                field.tuple_types[ti] = mir_type_kind(module.structs[i].fields[fi].tuple_types[ti]);
-                field.tuple_variant_indices[ti].set(
-                    range_int{module.structs[i].fields[fi].tuple_variant_indices[ti]});
-                field.tuple_struct_indices[ti].set(
-                    range_int{module.structs[i].fields[fi].tuple_struct_indices[ti]});
+            field.name = module.structs[i.index()].fields[fi.index()].name;
+            field.type_name = module.structs[i.index()].fields[fi.index()].type_name;
+            field.type = mir_type_kind(module.structs[i.index()].fields[fi.index()].type);
+            field.shape_index = module.structs[i.index()].fields[fi.index()].shape_index;
+            field.is_error_type = module.structs[i.index()].fields[fi.index()].is_error_type;
+            field.has_int_range = module.structs[i.index()].fields[fi.index()].has_int_range;
+            field.int_range = module.structs[i.index()].fields[fi.index()].int_range;
+            field.variant_index = module.structs[i.index()].fields[fi.index()].variant_index;
+            field.struct_index = module.structs[i.index()].fields[fi.index()].struct_index;
+            field.tuple_len = module.structs[i.index()].fields[fi.index()].tuple_len;
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> ti; ti < field.tuple_len; ++ti) {
+                field.tuple_types[ti.index()] = mir_type_kind(
+                    module.structs[i.index()].fields[fi.index()].tuple_types[ti.index()]);
+                field.tuple_variant_indices[ti.index()].set(
+                    range_int{module.structs[i.index()]
+                                  .fields[fi.index()]
+                                  .tuple_variant_indices[ti.index()]});
+                field.tuple_struct_indices[ti.index()].set(range_int{
+                    module.structs[i.index()].fields[fi.index()].tuple_struct_indices[ti.index()]});
             }
             if (!st.fields.push(field)) return frontend_error(FrontendError::TooManyItems, st.span);
         }
         if (!mir->structs.push(st)) return frontend_error(FrontendError::TooManyItems, st.span);
     }
 
-    for (u32 i = 0; i < module.variants.len; i++) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < module.variants.len; ++i) {
         MirVariant variant{};
-        variant.span = module.variants[i].span;
-        variant.name = module.variants[i].name;
-        variant.type_params = module.variants[i].type_params;
-        variant.template_variant_index = module.variants[i].template_variant_index;
-        variant.instance_type_arg_count = module.variants[i].instance_type_arg_count;
-        for (u32 ai = 0; ai < variant.instance_type_arg_count; ai++) {
-            variant.instance_type_args[ai] =
-                mir_type_kind(module.variants[i].instance_type_args[ai]);
-            variant.instance_generic_indices[ai] = module.variants[i].instance_generic_indices[ai];
-            variant.instance_shape_indices[ai].set(
-                range_int{module.variants[i].instance_shape_indices[ai]});
+        variant.span = module.variants[i.index()].span;
+        variant.name = module.variants[i.index()].name;
+        variant.type_params = module.variants[i.index()].type_params;
+        variant.template_variant_index = module.variants[i.index()].template_variant_index;
+        variant.instance_type_arg_count = module.variants[i.index()].instance_type_arg_count;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> ai; ai < variant.instance_type_arg_count;
+             ++ai) {
+            variant.instance_type_args[ai.index()] =
+                mir_type_kind(module.variants[i.index()].instance_type_args[ai.index()]);
+            variant.instance_generic_indices[ai.index()] =
+                module.variants[i.index()].instance_generic_indices[ai.index()];
+            variant.instance_shape_indices[ai.index()].set(
+                range_int{module.variants[i.index()].instance_shape_indices[ai.index()]});
         }
-        for (u32 ci = 0; ci < module.variants[i].cases.len; ci++) {
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> ci;
+             ci < module.variants[i.index()].cases.len;
+             ++ci) {
             MirVariant::CaseDecl case_decl{};
-            case_decl.name = module.variants[i].cases[ci].name;
-            case_decl.has_payload = module.variants[i].cases[ci].has_payload;
-            case_decl.payload_type = mir_type_kind(module.variants[i].cases[ci].payload_type);
-            case_decl.payload_shape_index = module.variants[i].cases[ci].payload_shape_index;
-            case_decl.payload_variant_index = module.variants[i].cases[ci].payload_variant_index;
-            case_decl.payload_struct_index = module.variants[i].cases[ci].payload_struct_index;
-            case_decl.payload_tuple_len = module.variants[i].cases[ci].payload_tuple_len;
-            for (u32 ti = 0; ti < case_decl.payload_tuple_len; ti++) {
-                case_decl.payload_tuple_types[ti] =
-                    mir_type_kind(module.variants[i].cases[ci].payload_tuple_types[ti]);
-                case_decl.payload_tuple_variant_indices[ti].set(
-                    range_int{module.variants[i].cases[ci].payload_tuple_variant_indices[ti]});
-                case_decl.payload_tuple_struct_indices[ti].set(
-                    range_int{module.variants[i].cases[ci].payload_tuple_struct_indices[ti]});
+            case_decl.name = module.variants[i.index()].cases[ci.index()].name;
+            case_decl.has_payload = module.variants[i.index()].cases[ci.index()].has_payload;
+            case_decl.payload_type =
+                mir_type_kind(module.variants[i.index()].cases[ci.index()].payload_type);
+            case_decl.payload_shape_index =
+                module.variants[i.index()].cases[ci.index()].payload_shape_index;
+            case_decl.payload_variant_index =
+                module.variants[i.index()].cases[ci.index()].payload_variant_index;
+            case_decl.payload_struct_index =
+                module.variants[i.index()].cases[ci.index()].payload_struct_index;
+            case_decl.payload_tuple_len =
+                module.variants[i.index()].cases[ci.index()].payload_tuple_len;
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> ti; ti < case_decl.payload_tuple_len;
+                 ++ti) {
+                case_decl.payload_tuple_types[ti.index()] = mir_type_kind(
+                    module.variants[i.index()].cases[ci.index()].payload_tuple_types[ti.index()]);
+                case_decl.payload_tuple_variant_indices[ti.index()].set(
+                    range_int{module.variants[i.index()]
+                                  .cases[ci.index()]
+                                  .payload_tuple_variant_indices[ti.index()]});
+                case_decl.payload_tuple_struct_indices[ti.index()].set(
+                    range_int{module.variants[i.index()]
+                                  .cases[ci.index()]
+                                  .payload_tuple_struct_indices[ti.index()]});
             }
             if (!variant.cases.push(case_decl))
                 return frontend_error(FrontendError::TooManyItems, variant.span);
@@ -2102,9 +2144,9 @@ struct BlockPlan {
     bool changed = true;
     while (changed) {
         changed = false;
-        for (u32 i = 0; i < mir->structs.len; i++) {
-            if (struct_ready[i]) continue;
-            const auto& st = mir->structs[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < mir->structs.len; ++i) {
+            if (struct_ready[i.index()]) continue;
+            const auto& st = mir->structs[i.index()];
             bool ready = true;
             if (is_open_generic_struct_decl(st)) ready = false;
             if (ready && !instance_fully_concrete(*mir,
@@ -2112,18 +2154,18 @@ struct BlockPlan {
                                                   st.instance_type_args,
                                                   st.instance_shape_indices))
                 ready = false;
-            for (u32 fi = 0; ready && fi < st.fields.len; fi++) {
-                if (!field_carrier_ready(*mir, st.fields[fi], struct_ready, variant_ready))
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> fi; ready && fi < st.fields.len; ++fi) {
+                if (!field_carrier_ready(*mir, st.fields[fi.index()], struct_ready, variant_ready))
                     ready = false;
             }
             if (ready) {
-                struct_ready[i] = true;
+                struct_ready[i.index()] = true;
                 changed = true;
             }
         }
-        for (u32 i = 0; i < mir->variants.len; i++) {
-            if (variant_ready[i]) continue;
-            const auto& variant = mir->variants[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < mir->variants.len; ++i) {
+            if (variant_ready[i.index()]) continue;
+            const auto& variant = mir->variants[i.index()];
             bool ready = true;
             if (is_open_generic_variant_decl(variant)) ready = false;
             if (ready && !instance_fully_concrete(*mir,
@@ -2131,13 +2173,14 @@ struct BlockPlan {
                                                   variant.instance_type_args,
                                                   variant.instance_shape_indices))
                 ready = false;
-            for (u32 ci = 0; ready && ci < variant.cases.len; ci++) {
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> ci; ready && ci < variant.cases.len;
+                 ++ci) {
                 if (!variant_payload_carrier_ready(
-                        *mir, variant.cases[ci], struct_ready, variant_ready))
+                        *mir, variant.cases[ci.index()], struct_ready, variant_ready))
                     ready = false;
             }
             if (ready) {
-                variant_ready[i] = true;
+                variant_ready[i.index()] = true;
                 changed = true;
             }
         }
@@ -2155,9 +2198,9 @@ struct BlockPlan {
     bool invalid_forward_path = false;
     Diagnostic forward_path_error{};
     const u32 kRouteCount = standalone_route == nullptr ? module.routes.len : 1;
-    for (u32 i = 0; i < kRouteCount; i++) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < kRouteCount; ++i) {
         const HirRoute& source_route =
-            standalone_route == nullptr ? module.routes.data[i] : *standalone_route;
+            standalone_route == nullptr ? module.routes.data[i.index()] : *standalone_route;
         if (!valid_route_counts(source_route))
             return frontend_error(FrontendError::UnsupportedSyntax, source_route.span);
         MirFunction fn{};
@@ -2182,10 +2225,10 @@ struct BlockPlan {
 
         // Propagate wait(ms) list 1:1. Codegen will turn each into a yield
         // boundary in the generated state machine.
-        for (u32 wi = 0; wi < source_route.waits.len; wi++) {
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> wi; wi < source_route.waits.len; ++wi) {
             MirFunction::Wait w{};
-            w.span = source_route.waits[wi].span;
-            switch (source_route.waits[wi].kind) {
+            w.span = source_route.waits[wi.index()].span;
+            switch (source_route.waits[wi.index()].kind) {
                 case WaitKind::Event:
                     w.kind = WaitKind::Event;
                     break;
@@ -2195,55 +2238,57 @@ struct BlockPlan {
                 default:
                     return frontend_error(FrontendError::UnsupportedSyntax, w.span);
             }
-            w.event_kind = source_route.waits[wi].event_kind;
-            w.ms = source_route.waits[wi].ms;
-            w.arm_mask = source_route.waits[wi].arm_mask;
-            w.arm_count = source_route.waits[wi].arm_count;
-            for (i64 arm = 0; arm < 2; arm++) {
-                w.arms[arm].kind = source_route.waits[wi].arms[arm].kind;
-                w.arms[arm].payload = source_route.waits[wi].arms[arm].payload;
-                w.arms[arm].bind_ref_index = source_route.waits[wi].arms[arm].bind_ref_index;
+            w.event_kind = source_route.waits[wi.index()].event_kind;
+            w.ms = source_route.waits[wi.index()].ms;
+            w.arm_mask = source_route.waits[wi.index()].arm_mask;
+            w.arm_count = source_route.waits[wi.index()].arm_count;
+            for (const auto arm : ::safecpp::checked_index_range<2>::constant<2>()) {
+                w.arms[arm.index()].kind = source_route.waits[wi.index()].arms[arm.index()].kind;
+                w.arms[arm.index()].payload =
+                    source_route.waits[wi.index()].arms[arm.index()].payload;
+                w.arms[arm.index()].bind_ref_index =
+                    source_route.waits[wi.index()].arms[arm.index()].bind_ref_index;
             }
             if (!fn.waits.push(w)) return frontend_error(FrontendError::TooManyItems, w.span);
         }
 
-        for (u32 li = 0; li < source_route.locals.len; li++) {
-            if (source_route.locals[li].run_at_route_return) continue;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> li; li < source_route.locals.len; ++li) {
+            if (source_route.locals[li.index()].run_at_route_return) continue;
             bool loop_owned = false;
             for (range_int<0, HirRoute::kMaxForLoops> fi; fi < source_route.for_loops.len;) {
                 const auto& loop = source_route.for_loops[fi.index()];
-                loop_owned |= source_route.locals[li].ref_index == loop.loop_var_ref_index;
+                loop_owned |= source_route.locals[li.index()].ref_index == loop.loop_var_ref_index;
                 for (range_int<0, HirForLoopBody::kMaxLocals> bi; bi < loop.body.locals.len;) {
-                    loop_owned |=
-                        source_route.locals[li].ref_index == loop.body.locals[bi.index()].ref_index;
+                    loop_owned |= source_route.locals[li.index()].ref_index ==
+                                  loop.body.locals[bi.index()].ref_index;
                     if (!bi.try_increment()) break;
                 }
                 if (!fi.try_increment()) break;
             }
             if (loop_owned) continue;
-            if (source_route.locals[li].is_control_metadata_only) continue;
+            if (source_route.locals[li.index()].is_control_metadata_only) continue;
             bool decision_subject_owned = false;
             for (range_int<0, HirRoute::kMaxTerminalDecisions> di;
                  di < source_route.terminal_decisions.len;) {
                 decision_subject_owned |=
-                    range_int{source_route.locals[li].ref_index}.value() ==
+                    range_int{source_route.locals[li.index()].ref_index}.value() ==
                     source_route.terminal_decisions[di.index()].subject_ref_index;
                 if (!di.try_increment()) break;
             }
             if (decision_subject_owned) continue;
             // Pure named tuples are substituted at reads. Keep the runtime bindings for
             // destructuring, checked arithmetic, and initializers with ordered effects.
-            if (source_route.locals[li].type == HirTypeKind::Tuple &&
-                !source_route.locals[li].is_runtime_synthetic &&
-                !source_route.locals[li].init.checked_arithmetic &&
-                !hir_requires_ordered_evaluation(source_route.locals[li].init) &&
-                !hir_contains_respond_guard_then(source_route.locals[li].init))
+            if (source_route.locals[li.index()].type == HirTypeKind::Tuple &&
+                !source_route.locals[li.index()].is_runtime_synthetic &&
+                !source_route.locals[li.index()].init.checked_arithmetic &&
+                !hir_requires_ordered_evaluation(source_route.locals[li.index()].init) &&
+                !hir_contains_respond_guard_then(source_route.locals[li.index()].init))
                 continue;
             // Array locals are compile-time constants for for-loop unroll
             // only. They have no runtime MirValue carrier yet, so do not
             // emit a MIR local for them.
-            if (source_route.locals[li].type == HirTypeKind::Array ||
-                source_route.locals[li].type == HirTypeKind::Response)
+            if (source_route.locals[li.index()].type == HirTypeKind::Array ||
+                source_route.locals[li.index()].type == HirTypeKind::Response)
                 continue;
             // Skip synthetic name-cleared locals. Analyze keeps for-loop
             // loop variables in HirRoute::locals so body LocalRefs bind to
@@ -2260,82 +2305,88 @@ struct BlockPlan {
             // EXCEPT bare statement-effect carriers: they are also name-cleared
             // (unnameable by design) but their init is the side effect itself —
             // dropping one would silently delete the write.
-            if (source_route.locals[li].name.len.value() == 0 &&
-                !source_route.locals[li].is_runtime_synthetic &&
-                source_route.locals[li].init.kind != HirExprKind::CacheSet &&
-                source_route.locals[li].init.kind != HirExprKind::HashSet &&
-                source_route.locals[li].init.kind != HirExprKind::HashDelete &&
-                source_route.locals[li].init.kind != HirExprKind::ReqSetHeader &&
-                source_route.locals[li].init.kind != HirExprKind::ReqAddHeader &&
-                source_route.locals[li].init.kind != HirExprKind::ReqRemoveHeader &&
-                source_route.locals[li].init.kind != HirExprKind::RespSetHeader &&
-                source_route.locals[li].init.kind != HirExprKind::RespAddHeader &&
-                source_route.locals[li].init.kind != HirExprKind::RespRemoveHeader)
+            if (source_route.locals[li.index()].name.len.value() == 0 &&
+                !source_route.locals[li.index()].is_runtime_synthetic &&
+                source_route.locals[li.index()].init.kind != HirExprKind::CacheSet &&
+                source_route.locals[li.index()].init.kind != HirExprKind::HashSet &&
+                source_route.locals[li.index()].init.kind != HirExprKind::HashDelete &&
+                source_route.locals[li.index()].init.kind != HirExprKind::ReqSetHeader &&
+                source_route.locals[li.index()].init.kind != HirExprKind::ReqAddHeader &&
+                source_route.locals[li.index()].init.kind != HirExprKind::ReqRemoveHeader &&
+                source_route.locals[li.index()].init.kind != HirExprKind::RespSetHeader &&
+                source_route.locals[li.index()].init.kind != HirExprKind::RespAddHeader &&
+                source_route.locals[li.index()].init.kind != HirExprKind::RespRemoveHeader)
                 continue;
-            if (source_route.locals[li].is_wait_result) continue;
+            if (source_route.locals[li.index()].is_wait_result) continue;
             MirLocal local{};
-            local.span = source_route.locals[li].span;
-            local.name = source_route.locals[li].name;
-            local.ref_index = source_route.locals[li].ref_index;
-            local.type = mir_type_kind(source_route.locals[li].type);
-            local.shape_index = source_route.locals[li].shape_index;
-            local.may_nil = source_route.locals[li].may_nil;
-            local.may_error = source_route.locals[li].may_error;
-            local.has_int_range = source_route.locals[li].has_int_range;
-            local.int_range = source_route.locals[li].int_range;
-            local.variant_index = source_route.locals[li].variant_index;
-            local.struct_index = source_route.locals[li].struct_index;
-            local.tuple_len = source_route.locals[li].tuple_len;
-            for (u32 ti = 0; ti < local.tuple_len; ti++) {
-                local.tuple_types[ti] = mir_type_kind(source_route.locals[li].tuple_types[ti]);
-                local.tuple_variant_indices[ti].set(
-                    range_int{source_route.locals[li].tuple_variant_indices[ti]});
-                local.tuple_struct_indices[ti].set(
-                    range_int{source_route.locals[li].tuple_struct_indices[ti]});
+            local.span = source_route.locals[li.index()].span;
+            local.name = source_route.locals[li.index()].name;
+            local.ref_index = source_route.locals[li.index()].ref_index;
+            local.type = mir_type_kind(source_route.locals[li.index()].type);
+            local.shape_index = source_route.locals[li.index()].shape_index;
+            local.may_nil = source_route.locals[li.index()].may_nil;
+            local.may_error = source_route.locals[li.index()].may_error;
+            local.has_int_range = source_route.locals[li.index()].has_int_range;
+            local.int_range = source_route.locals[li.index()].int_range;
+            local.variant_index = source_route.locals[li.index()].variant_index;
+            local.struct_index = source_route.locals[li.index()].struct_index;
+            local.tuple_len = source_route.locals[li.index()].tuple_len;
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> ti; ti < local.tuple_len; ++ti) {
+                local.tuple_types[ti.index()] =
+                    mir_type_kind(source_route.locals[li.index()].tuple_types[ti.index()]);
+                local.tuple_variant_indices[ti.index()].set(
+                    range_int{source_route.locals[li.index()].tuple_variant_indices[ti.index()]});
+                local.tuple_struct_indices[ti.index()].set(
+                    range_int{source_route.locals[li.index()].tuple_struct_indices[ti.index()]});
             }
-            local.error_struct_index = source_route.locals[li].error_struct_index;
-            local.error_variant_index = source_route.locals[li].error_variant_index;
-            local.is_wait_result = source_route.locals[li].is_wait_result;
-            local.is_mutable = source_route.locals[li].is_mutable;
-            local.wait_event_kind = source_route.locals[li].wait_event_kind;
-            local.wait_payload = source_route.locals[li].wait_payload;
-            local.wait_arm_mask = source_route.locals[li].wait_arm_mask;
-            local.wait_index = source_route.locals[li].wait_index;
-            auto init = mir_value(source_route.locals[li].init, module, &fn);
+            local.error_struct_index = source_route.locals[li.index()].error_struct_index;
+            local.error_variant_index = source_route.locals[li.index()].error_variant_index;
+            local.is_wait_result = source_route.locals[li.index()].is_wait_result;
+            local.is_mutable = source_route.locals[li.index()].is_mutable;
+            local.wait_event_kind = source_route.locals[li.index()].wait_event_kind;
+            local.wait_payload = source_route.locals[li.index()].wait_payload;
+            local.wait_arm_mask = source_route.locals[li.index()].wait_arm_mask;
+            local.wait_index = source_route.locals[li.index()].wait_index;
+            auto init = mir_value(source_route.locals[li.index()].init, module, &fn);
             if (!init) return core::make_unexpected(init.error());
             local.init = init.value();
             if (!fn.locals.push(local))
                 return frontend_error(FrontendError::TooManyItems, local.span);
         }
-        for (i64 fi = 0; fi < range_int{source_route.http_fanouts.len}.value(); ++fi) {
-            const auto& src = source_route.http_fanouts[fi];
+        for (::safecpp::range_int<0> fi; fi < range_int{source_route.http_fanouts.len}.value();
+             ++fi) {
+            const auto& src = source_route.http_fanouts[fi.index()];
             MirFunction::HttpFanoutSpec dst{};
             dst.arm_count = src.arm_count;
             if (dst.arm_count < 2 || dst.arm_count > MirFunction::HttpFanoutSpec::kMaxArms)
                 return frontend_error(FrontendError::UnsupportedSyntax, fn.span);
-            for (u8 a = 0; a < dst.arm_count; ++a) {
-                if (src.policy_expr_index[a] < 0 ||
-                    src.policy_expr_index[a] >= range_int{source_route.exprs.len}.value() ||
-                    src.request_expr_index[a] < 0 ||
-                    src.request_expr_index[a] >= range_int{source_route.exprs.len}.value() ||
-                    src.timeout_expr_index[a] < 0 ||
-                    src.timeout_expr_index[a] >= range_int{source_route.exprs.len}.value())
+            for (::safecpp::range_int<0, 256> a{}; a.to<::safecpp::u8>() < dst.arm_count; ++a) {
+                if (src.policy_expr_index[a.index()] < 0 ||
+                    src.policy_expr_index[a.index()] >= range_int{source_route.exprs.len}.value() ||
+                    src.request_expr_index[a.index()] < 0 ||
+                    src.request_expr_index[a.index()] >=
+                        range_int{source_route.exprs.len}.value() ||
+                    src.timeout_expr_index[a.index()] < 0 ||
+                    src.timeout_expr_index[a.index()] >= range_int{source_route.exprs.len}.value())
                     return frontend_error(FrontendError::UnsupportedSyntax, fn.span);
-                auto pv = mir_value(source_route.exprs[src.policy_expr_index[a]], module, &fn);
+                auto pv =
+                    mir_value(source_route.exprs[src.policy_expr_index[a.index()]], module, &fn);
                 if (!pv) return core::make_unexpected(pv.error());
                 if (!fn.values.push(pv.value()))
                     return frontend_error(FrontendError::OutOfMemory, fn.span);
-                dst.policy_val[a] = fn.values.last_index();
-                auto rv = mir_value(source_route.exprs[src.request_expr_index[a]], module, &fn);
+                dst.policy_val[a.index()] = fn.values.last_index();
+                auto rv =
+                    mir_value(source_route.exprs[src.request_expr_index[a.index()]], module, &fn);
                 if (!rv) return core::make_unexpected(rv.error());
                 if (!fn.values.push(rv.value()))
                     return frontend_error(FrontendError::OutOfMemory, fn.span);
-                dst.request_val[a] = fn.values.last_index();
-                auto tv = mir_value(source_route.exprs[src.timeout_expr_index[a]], module, &fn);
+                dst.request_val[a.index()] = fn.values.last_index();
+                auto tv =
+                    mir_value(source_route.exprs[src.timeout_expr_index[a.index()]], module, &fn);
                 if (!tv) return core::make_unexpected(tv.error());
                 if (!fn.values.push(tv.value()))
                     return frontend_error(FrontendError::OutOfMemory, fn.span);
-                dst.timeout_val[a] = fn.values.last_index();
+                dst.timeout_val[a.index()] = fn.values.last_index();
             }
             if (!fn.http_fanouts.push(dst))
                 return frontend_error(FrontendError::TooManyItems, fn.span);
@@ -2456,16 +2507,17 @@ struct BlockPlan {
             static_assert(HirTerminator::kMaxHeaders == MirTerminator::kMaxHeaders,
                           "HIR/MIR header cap must stay in lockstep or a different "
                           "copy strategy (returning an error) is required.");
-            for (u32 i = 0; i < term.response_headers.len; i++) {
-                const auto& p = term.response_headers[i];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < term.response_headers.len; ++i) {
+                const auto& p = term.response_headers[i.index()];
                 const bool ok = out->response_headers.push({p.key, p.value});
                 if (!ok) RUT_TRAP("MIR response headers exceed the HIR header capacity");
             }
             // forward(set_header:) overrides — same cap on both sides (the
             // static_assert above covers kMaxHeaders), straight copy.
             out->forward_set_headers.len = 0;
-            for (u32 i = 0; i < term.forward_set_headers.len; i++) {
-                const auto& p = term.forward_set_headers[i];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < term.forward_set_headers.len;
+                 ++i) {
+                const auto& p = term.forward_set_headers[i.index()];
                 if (!out->forward_set_headers.push({p.key, p.value}))
                     RUT_TRAP("MIR forward header overrides exceed the HIR header capacity");
             }
@@ -2473,8 +2525,9 @@ struct BlockPlan {
         auto set_arm_effects = [&](MirBlock* out,
                                    const HirMatchArm& arm,
                                    const ForLoopCtx* ctx = nullptr) -> FrontendResult<void> {
-            for (i64 ei = 0; ei < range_int{arm.effect_expr_indices.len}.value(); ++ei) {
-                const i64 expr_index = arm.effect_expr_indices[ei];
+            for (::safecpp::range_int<0> ei; ei < range_int{arm.effect_expr_indices.len}.value();
+                 ++ei) {
+                const i64 expr_index = arm.effect_expr_indices[ei.index()];
                 if (expr_index < 0 || expr_index >= range_int{source_route.exprs.len}.value())
                     return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
                 const auto& source = source_route.exprs[expr_index];
@@ -2496,8 +2549,9 @@ struct BlockPlan {
                 return expr_index != kSentinel && ref_index != kSentinel;
             };
             const auto ref_is_route_local = [&](i64 ref_index) {
-                for (i64 li = 0; li < range_int{source_route.locals.len}.value(); ++li)
-                    if (range_int{source_route.locals[li].ref_index}.value() == ref_index)
+                for (::safecpp::range_int<0> li; li < range_int{source_route.locals.len}.value();
+                     ++li)
+                    if (range_int{source_route.locals[li.index()].ref_index}.value() == ref_index)
                         return true;
                 return false;
             };
@@ -2509,17 +2563,19 @@ struct BlockPlan {
 
             bool has_metadata =
                 !pair_empty(arm.bind_expr_index, arm.bind_ref_index) || arm.scoped_binds.len != 0;
-            for (i64 gi = 0; gi < range_int{arm.guards.len}.value(); ++gi)
-                has_metadata |= !pair_empty(arm.guards[gi].success_bind_expr_index,
-                                            arm.guards[gi].success_bind_ref_index);
+            for (::safecpp::range_int<0> gi; gi < range_int{arm.guards.len}.value(); ++gi)
+                has_metadata |= !pair_empty(arm.guards[gi.index()].success_bind_expr_index,
+                                            arm.guards[gi.index()].success_bind_ref_index);
             if (!has_metadata && arm.race_wait_index == kSentinel) return {};
 
             // A race arm owns the complete winner match.  Derive its wait from
             // the arm metadata so a forged sibling (or a half-sentinel) cannot
             // silently turn into an ordinary match arm.
             i64 wait_index = kSentinel;
-            for (i64 ai = 0; ai < range_int{source_route.control.match_arms.len}.value(); ++ai) {
-                const auto& candidate = source_route.control.match_arms[ai];
+            for (::safecpp::range_int<0> ai;
+                 ai < range_int{source_route.control.match_arms.len}.value();
+                 ++ai) {
+                const auto& candidate = source_route.control.match_arms[ai.index()];
                 if (candidate.race_wait_index == kSentinel) continue;
                 if (wait_index != kSentinel && wait_index != candidate.race_wait_index)
                     return frontend_error(FrontendError::UnsupportedSyntax, candidate.span);
@@ -2544,8 +2600,10 @@ struct BlockPlan {
                 return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
 
             bool seen_pattern[2]{};
-            for (i64 ai = 0; ai < range_int{source_route.control.match_arms.len}.value(); ++ai) {
-                const auto& race_arm = source_route.control.match_arms[ai];
+            for (::safecpp::range_int<0> ai;
+                 ai < range_int{source_route.control.match_arms.len}.value();
+                 ++ai) {
+                const auto& race_arm = source_route.control.match_arms[ai.index()];
                 if (race_arm.race_wait_index != wait_index || race_arm.is_wildcard ||
                     race_arm.pattern.kind != HirExprKind::IntLit ||
                     race_arm.pattern.type != HirTypeKind::I32 || race_arm.pattern.int_value < 0 ||
@@ -2610,8 +2668,8 @@ struct BlockPlan {
             };
             i64 previous_phase = 0;
             bool first_bind = true;
-            for (i64 bi = 0; bi < range_int{arm.scoped_binds.len}.value(); ++bi) {
-                const auto& bind = arm.scoped_binds[bi];
+            for (::safecpp::range_int<0> bi; bi < range_int{arm.scoped_binds.len}.value(); ++bi) {
+                const auto& bind = arm.scoped_binds[bi.index()];
                 if (!pair_full(bind.expr_index, bind.ref_index) || bind.expr_index < 0 ||
                     bind.expr_index >= range_int{source_route.exprs.len}.value() ||
                     !valid_ref(bind.ref_index) || bind.phase < 0 ||
@@ -2635,16 +2693,20 @@ struct BlockPlan {
                     depth > kScopedReadDepthLimit.value())
                     return false;
                 if (root.kind == HirExprKind::LocalRef) {
-                    for (i64 li = 0; li < range_int{source_route.locals.len}.value(); ++li)
-                        if (source_route.locals[li].ref_index == root.local_index) return true;
-                    for (i64 prior = 0; prior < bind_index; ++prior)
-                        if (arm.scoped_binds[prior].ref_index ==
-                                range_int{root.local_index}.value() &&
-                            arm.scoped_binds[prior].phase <= phase)
+                    for (::safecpp::range_int<0> li;
+                         li < range_int{source_route.locals.len}.value();
+                         ++li)
+                        if (source_route.locals[li.index()].ref_index == root.local_index)
                             return true;
-                    for (i64 prior = 0; prior < phase && prior < range_int{arm.guards.len}.value();
+                    for (::safecpp::range_int<0> prior; prior < bind_index; ++prior)
+                        if (arm.scoped_binds[prior.index()].ref_index ==
+                                range_int{root.local_index}.value() &&
+                            arm.scoped_binds[prior.index()].phase <= phase)
+                            return true;
+                    for (::safecpp::range_int<0> prior;
+                         prior < phase && prior < range_int{arm.guards.len}.value();
                          ++prior)
-                        if (arm.guards[prior].success_bind_ref_index ==
+                        if (arm.guards[prior.index()].success_bind_ref_index ==
                             range_int{root.local_index}.value())
                             return true;
                     return false;
@@ -2654,28 +2716,33 @@ struct BlockPlan {
                     return false;
                 if (root.rhs != nullptr && !self(*root.rhs, phase, bind_index, self, next_depth))
                     return false;
-                for (i64 ai = 0; ai < range_int{root.args.len}.value(); ++ai)
-                    if (root.args[ai] != nullptr &&
-                        !self(*root.args[ai], phase, bind_index, self, next_depth))
+                for (::safecpp::range_int<0> ai; ai < range_int{root.args.len}.value(); ++ai)
+                    if (root.args[ai.index()] != nullptr &&
+                        !self(*root.args[ai.index()], phase, bind_index, self, next_depth))
                         return false;
-                for (i64 fi = 0; fi < range_int{root.field_inits.len}.value(); ++fi)
-                    if (root.field_inits[fi].value != nullptr &&
-                        !self(*root.field_inits[fi].value, phase, bind_index, self, next_depth))
+                for (::safecpp::range_int<0> fi; fi < range_int{root.field_inits.len}.value(); ++fi)
+                    if (root.field_inits[fi.index()].value != nullptr &&
+                        !self(*root.field_inits[fi.index()].value,
+                              phase,
+                              bind_index,
+                              self,
+                              next_depth))
                         return false;
                 return true;
             };
-            for (i64 bi = 0; bi < range_int{arm.scoped_binds.len}.value(); ++bi)
-                if (!scoped_read_is_dominated(source_route.exprs[arm.scoped_binds[bi].expr_index],
-                                              arm.scoped_binds[bi].phase,
-                                              bi,
-                                              scoped_read_is_dominated))
+            for (::safecpp::range_int<0> bi; bi < range_int{arm.scoped_binds.len}.value(); ++bi)
+                if (!scoped_read_is_dominated(
+                        source_route.exprs[arm.scoped_binds[bi.index()].expr_index],
+                        arm.scoped_binds[bi.index()].phase,
+                        bi.value(),
+                        scoped_read_is_dominated))
                     return frontend_error(FrontendError::UnsupportedSyntax,
-                                          arm.scoped_binds[bi].span);
+                                          arm.scoped_binds[bi.index()].span);
 
             const auto has_scoped_definition = [&](i64 ref_index, i64 guard_index) {
-                for (i64 bi = 0; bi < range_int{arm.scoped_binds.len}.value(); ++bi)
-                    if (arm.scoped_binds[bi].ref_index == ref_index &&
-                        arm.scoped_binds[bi].phase <= guard_index)
+                for (::safecpp::range_int<0> bi; bi < range_int{arm.scoped_binds.len}.value(); ++bi)
+                    if (arm.scoped_binds[bi.index()].ref_index == ref_index &&
+                        arm.scoped_binds[bi.index()].phase <= guard_index)
                         return true;
                 return false;
             };
@@ -2699,13 +2766,17 @@ struct BlockPlan {
                     lhs.has_int_range != rhs.has_int_range ||
                     (lhs.has_int_range && !ranges_equal(lhs.int_range, rhs.int_range)))
                     return false;
-                for (i64 pi = 0; pi < range_int{lhs.generic_protocol_count}.value(); ++pi)
-                    if (lhs.generic_protocol_indices[pi] != rhs.generic_protocol_indices[pi])
+                for (::safecpp::range_int<0> pi; pi < range_int{lhs.generic_protocol_count}.value();
+                     ++pi)
+                    if (lhs.generic_protocol_indices[pi.index()] !=
+                        rhs.generic_protocol_indices[pi.index()])
                         return false;
-                for (i64 ti = 0; ti < range_int{lhs.tuple_len}.value(); ++ti)
-                    if (lhs.tuple_types[ti] != rhs.tuple_types[ti] ||
-                        lhs.tuple_variant_indices[ti] != rhs.tuple_variant_indices[ti] ||
-                        lhs.tuple_struct_indices[ti] != rhs.tuple_struct_indices[ti])
+                for (::safecpp::range_int<0> ti; ti < range_int{lhs.tuple_len}.value(); ++ti)
+                    if (lhs.tuple_types[ti.index()] != rhs.tuple_types[ti.index()] ||
+                        lhs.tuple_variant_indices[ti.index()] !=
+                            rhs.tuple_variant_indices[ti.index()] ||
+                        lhs.tuple_struct_indices[ti.index()] !=
+                            rhs.tuple_struct_indices[ti.index()])
                         return false;
                 return true;
             };
@@ -2716,27 +2787,29 @@ struct BlockPlan {
             };
             const auto resolve_carrier_definition = [&](i64 ref_index,
                                                         i64 guard_index) -> const HirExpr* {
-                for (i64 bi = 0; bi < range_int{arm.scoped_binds.len}.value(); ++bi) {
-                    const auto& bind = arm.scoped_binds[bi];
+                for (::safecpp::range_int<0> bi; bi < range_int{arm.scoped_binds.len}.value();
+                     ++bi) {
+                    const auto& bind = arm.scoped_binds[bi.index()];
                     if (bind.ref_index == ref_index && bind.phase <= guard_index)
                         return &source_route.exprs[bind.expr_index];
                 }
-                for (i64 prior = 0;
+                for (::safecpp::range_int<0> prior;
                      prior < guard_index && prior < range_int{arm.guards.len}.value();
                      ++prior) {
-                    const auto& guard = arm.guards[prior];
+                    const auto& guard = arm.guards[prior.index()];
                     if (guard.success_bind_ref_index == ref_index &&
                         guard.success_bind_expr_index >= 0 &&
                         guard.success_bind_expr_index < range_int{source_route.exprs.len}.value())
                         return &source_route.exprs[guard.success_bind_expr_index];
                 }
-                for (i64 li = 0; li < range_int{source_route.locals.len}.value(); ++li)
-                    if (range_int{source_route.locals[li].ref_index}.value() == ref_index)
-                        return &source_route.locals[li].init;
+                for (::safecpp::range_int<0> li; li < range_int{source_route.locals.len}.value();
+                     ++li)
+                    if (range_int{source_route.locals[li.index()].ref_index}.value() == ref_index)
+                        return &source_route.locals[li.index()].init;
                 return nullptr;
             };
-            for (i64 gi = 0; gi < range_int{arm.guards.len}.value(); ++gi) {
-                const auto& guard = arm.guards[gi];
+            for (::safecpp::range_int<0> gi; gi < range_int{arm.guards.len}.value(); ++gi) {
+                const auto& guard = arm.guards[gi.index()];
                 const bool empty =
                     pair_empty(guard.success_bind_expr_index, guard.success_bind_ref_index);
                 const bool full =
@@ -2770,7 +2843,8 @@ struct BlockPlan {
                 } else {
                     return frontend_error(FrontendError::UnsupportedSyntax, guard.span);
                 }
-                const HirExpr* carrier_definition = resolve_carrier_definition(carrier_ref, gi);
+                const HirExpr* carrier_definition =
+                    resolve_carrier_definition(carrier_ref, gi.value());
                 const HirExpr* success_carrier =
                     success.kind == HirExprKind::ValueOf ? success.lhs : &success;
                 if (carrier_definition == nullptr ||
@@ -2784,14 +2858,16 @@ struct BlockPlan {
                     return frontend_error(FrontendError::UnsupportedSyntax, guard.span);
                 if (carrier_ref < 0 || carrier_ref >= range_int{HirRoute::kMaxLocals}.value())
                     return frontend_error(FrontendError::UnsupportedSyntax, guard.span);
-                bool has_prior_definition = has_scoped_definition(carrier_ref, gi);
-                for (i64 li = 0;
+                bool has_prior_definition = has_scoped_definition(carrier_ref, gi.value());
+                for (::safecpp::range_int<0> li;
                      !has_prior_definition && li < range_int{source_route.locals.len}.value();
                      ++li)
                     has_prior_definition =
-                        range_int{source_route.locals[li].ref_index}.value() == carrier_ref;
-                for (i64 prior = 0; !has_prior_definition && prior < gi; ++prior)
-                    has_prior_definition = arm.guards[prior].success_bind_ref_index == carrier_ref;
+                        range_int{source_route.locals[li.index()].ref_index}.value() == carrier_ref;
+                for (::safecpp::range_int<0> prior; !has_prior_definition && prior < gi.value();
+                     ++prior)
+                    has_prior_definition =
+                        arm.guards[prior.index()].success_bind_ref_index == carrier_ref;
                 if (!has_prior_definition)
                     return frontend_error(FrontendError::UnsupportedSyntax, guard.span);
             }
@@ -2850,8 +2926,8 @@ struct BlockPlan {
                     guard.success_bind_expr_index, guard.success_bind_ref_index, guard.span);
                 if (!result) return core::make_unexpected(result.error());
             }
-            for (i64 bi = 0; bi < range_int{arm.scoped_binds.len}.value(); ++bi) {
-                const auto& bind = arm.scoped_binds[bi];
+            for (::safecpp::range_int<0> bi; bi < range_int{arm.scoped_binds.len}.value(); ++bi) {
+                const auto& bind = arm.scoped_binds[bi.index()];
                 if (bind.phase != phase) continue;
                 auto result = append_expr(bind.expr_index, bind.ref_index, bind.span);
                 if (!result) return core::make_unexpected(result.error());
@@ -2876,8 +2952,9 @@ struct BlockPlan {
             return append_phase_binds(block, arm, arm.guards.len, ctx, validate_race);
         };
         auto set_route_return_effects = [&](MirBlock& block) -> FrontendResult<void> {
-            for (i64 li = 0; li < range_int{source_route.locals.len}.value(); li++) {
-                const auto& local = source_route.locals[li];
+            for (::safecpp::range_int<0> li; li < range_int{source_route.locals.len}.value();
+                 ++li) {
+                const auto& local = source_route.locals[li.index()];
                 if (!local.run_at_route_return) continue;
                 auto effect = mir_value(local.init, module, &fn);
                 if (!effect) return core::make_unexpected(effect.error());
@@ -3019,8 +3096,10 @@ struct BlockPlan {
                     !guard.fail_body.lexical_checked_locals) {
                     if (ctx != nullptr) scoped_ctx = *ctx;
                     body_ctx = &scoped_ctx;
-                    for (u32 li = 0; li < guard.fail_body.locals.len; li++) {
-                        const auto& local = guard.fail_body.locals[li];
+                    for (::safecpp::range_int<0, UINT32_MAX + 1LL> li;
+                         li < guard.fail_body.locals.len;
+                         ++li) {
+                        const auto& local = guard.fail_body.locals[li.index()];
                         auto local_value = mir_value(local.init, module, &fn, body_ctx);
                         if (!local_value) return core::make_unexpected(local_value.error());
                         if (!fn.values.push(local_value.value()))
@@ -3039,8 +3118,10 @@ struct BlockPlan {
                     // Each iteration owns fresh initializer identities. Emit every
                     // binding in order so handle aliases and repeated reads reuse
                     // the evaluated result, including in the final condition.
-                    for (u32 li = 0; li < guard.fail_body.locals.len; ++li) {
-                        const auto& local = guard.fail_body.locals[li];
+                    for (::safecpp::range_int<0, UINT32_MAX + 1LL> li;
+                         li < guard.fail_body.locals.len;
+                         ++li) {
+                        const auto& local = guard.fail_body.locals[li.index()];
                         auto value = mir_value(local.init, module, &fn, body_ctx);
                         if (!value) return core::make_unexpected(value.error());
                         if (local.timer_guard_failure_status != 0) {
@@ -3183,21 +3264,21 @@ struct BlockPlan {
             BlockPlan plan;
             plan.advance(fn.blocks.len, guard.span);
             u32 default_index = 0xffffffffu;
-            for (u32 ai = 0; ai < guard.fail_match_count; ai++) {
-                const auto& arm = arms[ai];
-                if (!arm.is_wildcard) test_index[ai] = plan.take(1, arm.span);
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> ai; ai < guard.fail_match_count; ++ai) {
+                const auto& arm = arms[ai.index()];
+                if (!arm.is_wildcard) test_index[ai.index()] = plan.take(1, arm.span);
             }
-            for (u32 ai = 0; ai < guard.fail_match_count; ai++) {
-                const auto& arm = arms[ai];
-                case_index[ai] = plan.take(1, arm.span);
-                if (arm.is_wildcard) default_index = case_index[ai];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> ai; ai < guard.fail_match_count; ++ai) {
+                const auto& arm = arms[ai.index()];
+                case_index[ai.index()] = plan.take(1, arm.span);
+                if (arm.is_wildcard) default_index = case_index[ai.index()];
             }
 
             if (plan.failed) return frontend_error(FrontendError::TooManyItems, plan.failure_span);
             auto subject = mir_value(guard.fail_match_expr, module, &fn, ctx);
             if (!subject) return core::make_unexpected(subject.error());
-            for (u32 ai = 0; ai < guard.fail_match_count; ai++) {
-                const auto& arm = arms[ai];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> ai; ai < guard.fail_match_count; ++ai) {
+                const auto& arm = arms[ai.index()];
                 if (arm.is_wildcard) continue;
                 MirBlock test_block{};
                 test_block.label = match_test_label();
@@ -3208,10 +3289,10 @@ struct BlockPlan {
                 test_block.term.span = arm.span;
                 test_block.term.lhs = subject.value();
                 test_block.term.rhs = arm_pattern.value();
-                test_block.term.then_block = case_index[ai];
+                test_block.term.then_block = case_index[ai.index()];
                 u32 next_test = default_index;
                 range_int<0, HirGuard::kMaxFailMatchArms> next;
-                if (next.try_set((range_int{ai} + range_constant<1>()).value())) {
+                if (next.try_set((range_int{ai.to<unsigned>()} + range_constant<1>()).value())) {
                     for (; next < guard.fail_match_count;) {
                         if (!arms[next.index()].is_wildcard) {
                             next_test = next.at(test_index);
@@ -3225,8 +3306,8 @@ struct BlockPlan {
                     return frontend_error(FrontendError::TooManyItems, fn.span);
             }
 
-            for (u32 ai = 0; ai < guard.fail_match_count; ai++) {
-                const auto& arm = arms[ai];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> ai; ai < guard.fail_match_count; ++ai) {
+                const auto& arm = arms[ai.index()];
                 MirBlock case_block{};
                 case_block.label = arm.is_wildcard ? match_default_label() : match_case_label();
                 set_term_from_hir(&case_block.term, arm.direct_term, ctx);
@@ -3354,14 +3435,15 @@ struct BlockPlan {
             i64 guard_fail_index[HirTerminalDecision::kMaxArms][HirMatchArm::kMaxPreludeGuards]{};
             i64 body_index[HirTerminalDecision::kMaxArms]{};
             const bool decision_is_if = decision.kind == HirTerminalDecision::Kind::If;
-            for (i64 ai = 0; ai < range_int{decision.arms.len}.value(); ++ai) {
-                for (i64 gi = 0; gi < range_constant<HirMatchArm::kMaxPreludeGuards>().value();
+            for (::safecpp::range_int<0> ai; ai < range_int{decision.arms.len}.value(); ++ai) {
+                for (::safecpp::range_int<0> gi;
+                     gi < range_constant<HirMatchArm::kMaxPreludeGuards>().value();
                      ++gi) {
-                    guard_index[ai][gi] = 0xffffffff;
-                    guard_fail_index[ai][gi] = 0xffffffff;
+                    guard_index[ai.index()][gi.index()] = 0xffffffff;
+                    guard_fail_index[ai.index()][gi.index()] = 0xffffffff;
                 }
-                body_index[ai] = 0xffffffff;
-                arm_test_index[ai] = 0xffffffff;
+                body_index[ai.index()] = 0xffffffff;
+                arm_test_index[ai.index()] = 0xffffffff;
             }
             bool has_test = false;
             bool has_wildcard = false;
@@ -3379,10 +3461,10 @@ struct BlockPlan {
                 }
                 if (!ai.try_set((ai + range_constant<1>()).value())) break;
             }
-            for (i64 ai = 0; ai < range_int{decision.arms.len}.value(); ++ai) {
+            for (::safecpp::range_int<0> ai; ai < range_int{decision.arms.len}.value(); ++ai) {
                 if (!fn.blocks.push(MirBlock{}))
                     return frontend_error(FrontendError::TooManyItems, decision.span);
-                case_index[ai] = fn.blocks.last_index();
+                case_index[ai.index()] = fn.blocks.last_index();
             }
             i64 no_match_index = 0xffffffff;
             if (!decision_is_if && !has_wildcard) {
@@ -3491,24 +3573,26 @@ struct BlockPlan {
                     return core::make_unexpected(ok.error());
             }
 
-            for (i64 ai = 0; ai < range_int{decision.arms.len}.value(); ++ai) {
-                const auto& arm = decision.arms[ai];
+            for (::safecpp::range_int<0> ai; ai < range_int{decision.arms.len}.value(); ++ai) {
+                const auto& arm = decision.arms[ai.index()];
                 ForLoopCtx arm_ctx = node_ctx;
                 const bool has_body = arm.has_arm_guard || arm.guards.len != 0 ||
                                       arm.body_kind == HirMatchArm::BodyKind::Decision;
                 const i64 first_guard = arm.has_arm_guard ? 0 : 1;
                 if (has_body) {
-                    for (i64 gi = first_guard; gi < range_int{arm.guards.len}.value(); ++gi) {
+                    for (auto gi = ::rut::checked_loop_start(first_guard);
+                         gi < range_int{arm.guards.len}.value();
+                         ++gi) {
                         if (!fn.blocks.push(MirBlock{}))
                             return frontend_error(FrontendError::TooManyItems, arm.span);
-                        guard_index[ai][gi] = fn.blocks.last_index();
+                        guard_index[ai.index()][gi.index()] = fn.blocks.last_index();
                     }
                     if (!fn.blocks.push(MirBlock{}))
                         return frontend_error(FrontendError::TooManyItems, arm.span);
-                    body_index[ai] = fn.blocks.last_index();
+                    body_index[ai.index()] = fn.blocks.last_index();
                 }
-                for (i64 gi = 0; gi < range_int{arm.guards.len}.value(); ++gi) {
-                    guard_fail_index[ai][gi] = fn.blocks.len;
+                for (::safecpp::range_int<0> gi; gi < range_int{arm.guards.len}.value(); ++gi) {
+                    guard_fail_index[ai.index()][gi.index()] = fn.blocks.len;
                     // A guard failure may read bindings established by this
                     // arm's earlier phases, but never a success binding from
                     // the failing guard. Reconstruct that path-sensitive
@@ -3548,7 +3632,7 @@ struct BlockPlan {
                         return {};
                     };
                     range_int<0, HirMatchArm::kMaxPreludeGuards> guard_position;
-                    if (!guard_position.try_set(gi))
+                    if (!guard_position.try_set(gi.value()))
                         return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
                     const auto phases = guard_position + range_constant<1>();
                     const HirGuard* previous = nullptr;
@@ -3565,8 +3649,10 @@ struct BlockPlan {
                             }
                         }
                         previous = &arm.guards[phase.index()];
-                        for (i64 bi = 0; bi < range_int{arm.scoped_binds.len}.value(); ++bi) {
-                            const auto& bind = arm.scoped_binds[bi];
+                        for (::safecpp::range_int<0> bi;
+                             bi < range_int{arm.scoped_binds.len}.value();
+                             ++bi) {
+                            const auto& bind = arm.scoped_binds[bi.index()];
                             if (bind.phase != phase.value()) continue;
                             auto added = add_definition(
                                 bind.ref_index, source_route.exprs[bind.expr_index], bind.span);
@@ -3574,14 +3660,14 @@ struct BlockPlan {
                         }
                         if (!phase.try_set((phase + range_constant<1>()).value())) break;
                     }
-                    auto emitted = emit_guard_fail(arm.guards[gi], &fail_ctx);
+                    auto emitted = emit_guard_fail(arm.guards[gi.index()], &fail_ctx);
                     if (!emitted) return core::make_unexpected(emitted.error());
                 }
 
                 range_int<0, HirTerminalDecision::kMaxArms> decision_arm;
-                if (!decision_arm.try_set(ai))
+                if (!decision_arm.try_set(ai.value()))
                     return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
-                MirBlock& case_block = fn.blocks[case_index[ai]];
+                MirBlock& case_block = fn.blocks[case_index[ai.index()]];
                 case_block.label = arm.is_wildcard ? match_default_label() : match_case_label();
                 auto fallback = [&]() -> i64 {
                     range_int<0, HirTerminalDecision::kMaxArms> next_ai;
@@ -3607,10 +3693,10 @@ struct BlockPlan {
                     case_block.term.kind = MirTerminatorKind::Branch;
                     case_block.term.span = arm.arm_guard.span;
                     case_block.term.cond = cond.value();
-                    if (auto ok = assign_mir_index(
-                            &case_block.term.then_block,
-                            arm.guards.len != 0 ? guard_index[ai][0] : body_index[ai],
-                            arm.arm_guard.span);
+                    if (auto ok = assign_mir_index(&case_block.term.then_block,
+                                                   arm.guards.len != 0 ? guard_index[ai.index()][0]
+                                                                       : body_index[ai.index()],
+                                                   arm.arm_guard.span);
                         !ok)
                         return core::make_unexpected(ok.error());
                     if (auto ok = assign_mir_index(
@@ -3623,21 +3709,21 @@ struct BlockPlan {
                     case_block.term.kind = MirTerminatorKind::Branch;
                     case_block.term.span = arm.guards[0].span;
                     case_block.term.cond = cond.value();
-                    if (auto ok = assign_mir_index(
-                            &case_block.term.then_block,
-                            arm.guards.len > 1 ? guard_index[ai][1] : body_index[ai],
-                            arm.guards[0].span);
+                    if (auto ok = assign_mir_index(&case_block.term.then_block,
+                                                   arm.guards.len > 1 ? guard_index[ai.index()][1]
+                                                                      : body_index[ai.index()],
+                                                   arm.guards[0].span);
                         !ok)
                         return core::make_unexpected(ok.error());
                     if (auto ok = assign_mir_index(&case_block.term.else_block,
-                                                   guard_fail_index[ai][0],
+                                                   guard_fail_index[ai.index()][0],
                                                    arm.guards[0].span);
                         !ok)
                         return core::make_unexpected(ok.error());
                 } else if (has_body) {
                     case_block.term.kind = MirTerminatorKind::Jump;
-                    if (auto ok =
-                            assign_mir_index(&case_block.term.then_block, body_index[ai], arm.span);
+                    if (auto ok = assign_mir_index(
+                            &case_block.term.then_block, body_index[ai.index()], arm.span);
                         !ok)
                         return core::make_unexpected(ok.error());
                 } else if (arm.body_kind == HirMatchArm::BodyKind::If) {
@@ -3666,9 +3752,11 @@ struct BlockPlan {
                 } else {
                     set_term_from_hir(&case_block.term, arm.direct_term, &arm_ctx);
                 }
-                for (i64 gi = first_guard; gi < range_int{arm.guards.len}.value(); ++gi) {
-                    MirBlock& guard_block = fn.blocks[guard_index[ai][gi]];
-                    const auto& guard = arm.guards[gi];
+                for (auto gi = ::rut::checked_loop_start(first_guard);
+                     gi < range_int{arm.guards.len}.value();
+                     ++gi) {
+                    MirBlock& guard_block = fn.blocks[guard_index[ai.index()][gi.index()]];
+                    const auto& guard = arm.guards[gi.index()];
                     auto cond = mir_value(guard.cond, module, &fn, &arm_ctx);
                     if (!cond) return core::make_unexpected(cond.error());
                     guard_block.label = cont_label();
@@ -3676,27 +3764,29 @@ struct BlockPlan {
                     guard_block.term.span = guard.span;
                     guard_block.term.cond = cond.value();
                     range_int<0, HirMatchArm::kMaxPreludeGuards> current_guard;
-                    if (!current_guard.try_set(gi))
+                    if (!current_guard.try_set(gi.value()))
                         return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
                     range_int<1, HirMatchArm::kMaxPreludeGuards> next_guard;
                     const i64 next_then =
                         next_guard.try_set((current_guard + range_constant<1>()).value()) &&
                                 next_guard < arm.guards.len
-                            ? guard_index[ai][next_guard.index()]
-                            : body_index[ai];
+                            ? guard_index[ai.index()][next_guard.index()]
+                            : body_index[ai.index()];
                     if (auto ok =
                             assign_mir_index(&guard_block.term.then_block, next_then, guard.span);
                         !ok)
                         return core::make_unexpected(ok.error());
-                    if (auto ok = assign_mir_index(
-                            &guard_block.term.else_block, guard_fail_index[ai][gi], guard.span);
+                    if (auto ok = assign_mir_index(&guard_block.term.else_block,
+                                                   guard_fail_index[ai.index()][gi.index()],
+                                                   guard.span);
                         !ok)
                         return core::make_unexpected(ok.error());
-                    auto binding = append_phase_binds(guard_block, arm, gi, &arm_ctx, false);
+                    auto binding =
+                        append_phase_binds(guard_block, arm, gi.value(), &arm_ctx, false);
                     if (!binding) return core::make_unexpected(binding.error());
                 }
                 if (has_body) {
-                    MirBlock& body = fn.blocks[body_index[ai]];
+                    MirBlock& body = fn.blocks[body_index[ai.index()]];
                     body.label = cont_label();
                     // Final-phase bindings and effects are part of the arm
                     // body entry.  A nested Decision evaluates its subject
@@ -3707,7 +3797,8 @@ struct BlockPlan {
                     auto effects = set_arm_effects(&body, arm, &arm_ctx);
                     if (!effects) return core::make_unexpected(effects.error());
                     if (arm.body_kind == HirMatchArm::BodyKind::Decision) {
-                        auto nested = self(arm.decision_index, body_index[ai], &arm_ctx, self);
+                        auto nested =
+                            self(arm.decision_index, body_index[ai.index()], &arm_ctx, self);
                         if (!nested) return core::make_unexpected(nested.error());
                     } else if (arm.body_kind == HirMatchArm::BodyKind::If) {
                         auto cond = mir_value(arm.cond, module, &fn, &arm_ctx);
@@ -3840,14 +3931,19 @@ struct BlockPlan {
                             lhs.has_int_range != rhs.has_int_range ||
                             (lhs.has_int_range && !ranges_equal(lhs.int_range, rhs.int_range)))
                             return false;
-                        for (i64 pi = 0; pi < range_int{lhs.generic_protocol_count}.value(); ++pi)
-                            if (lhs.generic_protocol_indices[pi] !=
-                                rhs.generic_protocol_indices[pi])
+                        for (::safecpp::range_int<0> pi;
+                             pi < range_int{lhs.generic_protocol_count}.value();
+                             ++pi)
+                            if (lhs.generic_protocol_indices[pi.index()] !=
+                                rhs.generic_protocol_indices[pi.index()])
                                 return false;
-                        for (i64 ti = 0; ti < range_int{lhs.tuple_len}.value(); ++ti)
-                            if (lhs.tuple_types[ti] != rhs.tuple_types[ti] ||
-                                lhs.tuple_variant_indices[ti] != rhs.tuple_variant_indices[ti] ||
-                                lhs.tuple_struct_indices[ti] != rhs.tuple_struct_indices[ti])
+                        for (::safecpp::range_int<0> ti; ti < range_int{lhs.tuple_len}.value();
+                             ++ti)
+                            if (lhs.tuple_types[ti.index()] != rhs.tuple_types[ti.index()] ||
+                                lhs.tuple_variant_indices[ti.index()] !=
+                                    rhs.tuple_variant_indices[ti.index()] ||
+                                lhs.tuple_struct_indices[ti.index()] !=
+                                    rhs.tuple_struct_indices[ti.index()])
                                 return false;
                         return true;
                     };
@@ -3929,11 +4025,13 @@ struct BlockPlan {
                                     return inherited_defs.defs[root.local_index] != nullptr &&
                                            same_def_metadata(
                                                root, *inherited_defs.defs[root.local_index]);
-                                for (i64 li = 0; li < range_int{source_route.locals.len}.value();
+                                for (::safecpp::range_int<0> li;
+                                     li < range_int{source_route.locals.len}.value();
                                      ++li)
-                                    if (source_route.locals[li].ref_index == root.local_index)
-                                        return same_def_metadata(root,
-                                                                 source_route.locals[li].init);
+                                    if (source_route.locals[li.index()].ref_index ==
+                                        root.local_index)
+                                        return same_def_metadata(
+                                            root, source_route.locals[li.index()].init);
                                 return false;
                             }
                             const auto next_depth =
@@ -3942,22 +4040,26 @@ struct BlockPlan {
                                 return false;
                             if (root.rhs != nullptr && !walk(*root.rhs, walk, next_depth))
                                 return false;
-                            for (i64 arg = 0; arg < range_int{root.args.len}.value(); ++arg)
-                                if (root.args[arg] != nullptr &&
-                                    !walk(*root.args[arg], walk, next_depth))
+                            for (::safecpp::range_int<0> arg;
+                                 arg < range_int{root.args.len}.value();
+                                 ++arg)
+                                if (root.args[arg.index()] != nullptr &&
+                                    !walk(*root.args[arg.index()], walk, next_depth))
                                     return false;
-                            for (i64 field = 0; field < range_int{root.field_inits.len}.value();
+                            for (::safecpp::range_int<0> field;
+                                 field < range_int{root.field_inits.len}.value();
                                  ++field)
-                                if (root.field_inits[field].value != nullptr &&
-                                    !walk(*root.field_inits[field].value, walk, next_depth))
+                                if (root.field_inits[field.index()].value != nullptr &&
+                                    !walk(*root.field_inits[field.index()].value, walk, next_depth))
                                     return false;
                             return true;
                         };
                         if (!subject_reads_are_dominated(node.subject, subject_reads_are_dominated))
                             return false;
                         constexpr i64 kLocalSentinel = 0xffffffff;
-                        for (i64 ai = 0; ai < range_int{node.arms.len}.value(); ++ai) {
-                            const auto& child = node.arms[ai];
+                        for (::safecpp::range_int<0> ai; ai < range_int{node.arms.len}.value();
+                             ++ai) {
+                            const auto& child = node.arms[ai.index()];
                             i64 previous_phase = 0;
                             bool first_bind = true;
                             DecisionDefs arm_defs = inherited_defs;
@@ -3993,12 +4095,13 @@ struct BlockPlan {
                                                same_def_metadata(root,
                                                                  *arm_defs.defs[root.local_index]);
                                     }
-                                    for (i64 li = 0;
+                                    for (::safecpp::range_int<0> li;
                                          li < range_int{source_route.locals.len}.value();
                                          ++li)
-                                        if (source_route.locals[li].ref_index == root.local_index)
-                                            return same_def_metadata(root,
-                                                                     source_route.locals[li].init);
+                                        if (source_route.locals[li.index()].ref_index ==
+                                            root.local_index)
+                                            return same_def_metadata(
+                                                root, source_route.locals[li.index()].init);
                                     return false;
                                 }
                                 const auto next_depth =
@@ -4009,14 +4112,21 @@ struct BlockPlan {
                                 if (root.rhs != nullptr &&
                                     !walk(*root.rhs, phase, bind_limit, walk, next_depth))
                                     return false;
-                                for (i64 arg = 0; arg < range_int{root.args.len}.value(); ++arg)
-                                    if (root.args[arg] != nullptr &&
-                                        !walk(*root.args[arg], phase, bind_limit, walk, next_depth))
+                                for (::safecpp::range_int<0> arg;
+                                     arg < range_int{root.args.len}.value();
+                                     ++arg)
+                                    if (root.args[arg.index()] != nullptr &&
+                                        !walk(*root.args[arg.index()],
+                                              phase,
+                                              bind_limit,
+                                              walk,
+                                              next_depth))
                                         return false;
-                                for (i64 field = 0; field < range_int{root.field_inits.len}.value();
+                                for (::safecpp::range_int<0> field;
+                                     field < range_int{root.field_inits.len}.value();
                                      ++field)
-                                    if (root.field_inits[field].value != nullptr &&
-                                        !walk(*root.field_inits[field].value,
+                                    if (root.field_inits[field.index()].value != nullptr &&
+                                        !walk(*root.field_inits[field.index()].value,
                                               phase,
                                               bind_limit,
                                               walk,
@@ -4143,12 +4253,13 @@ struct BlockPlan {
                                     arm_defs.defs[guard.success_bind_ref_index] = &success;
                                 }
                             }
-                            for (i64 ei = 0; ei < range_int{child.effect_expr_indices.len}.value();
+                            for (::safecpp::range_int<0> ei;
+                                 ei < range_int{child.effect_expr_indices.len}.value();
                                  ++ei)
-                                if (child.effect_expr_indices[ei] >=
+                                if (child.effect_expr_indices[ei.index()] >=
                                         range_int{source_route.exprs.len}.value() ||
                                     !read_is_dominated(
-                                        source_route.exprs[child.effect_expr_indices[ei]],
+                                        source_route.exprs[child.effect_expr_indices[ei.index()]],
                                         child.guards.len,
                                         child.scoped_binds.len,
                                         read_is_dominated))
@@ -4224,22 +4335,25 @@ struct BlockPlan {
                         colors[index] = 2;
                         return true;
                     };
-                    for (i64 ai = 0; ai < range_int{match_arm_count}.value(); ++ai) {
-                        const auto& root = source_route.control.match_arms[ai];
+                    for (::safecpp::range_int<0> ai; ai < range_int{match_arm_count}.value();
+                         ++ai) {
+                        const auto& root = source_route.control.match_arms[ai.index()];
                         if (root.body_kind != HirMatchArm::BodyKind::Decision) continue;
                         DecisionDefs root_defs{};
-                        for (i64 local = 0; local < range_int{source_route.locals.len}.value();
+                        for (::safecpp::range_int<0> local;
+                             local < range_int{source_route.locals.len}.value();
                              ++local) {
-                            const i64 ref = source_route.locals[local].ref_index;
+                            const i64 ref = source_route.locals[local.index()].ref_index;
                             if (ref < 0 || ref >= range_int{HirRoute::kMaxLocals}.value() ||
                                 root_defs.present[ref])
                                 return frontend_error(FrontendError::UnsupportedSyntax, root.span);
                             root_defs.present[ref] = true;
-                            root_defs.defs[ref] = &source_route.locals[local].init;
+                            root_defs.defs[ref] = &source_route.locals[local.index()].init;
                         }
-                        for (i64 bind = 0; bind < range_int{root.scoped_binds.len}.value();
+                        for (::safecpp::range_int<0> bind;
+                             bind < range_int{root.scoped_binds.len}.value();
                              ++bind) {
-                            const auto& scoped = root.scoped_binds[bind];
+                            const auto& scoped = root.scoped_binds[bind.index()];
                             if (scoped.expr_index < 0 ||
                                 scoped.expr_index >= range_int{source_route.exprs.len}.value() ||
                                 scoped.ref_index < 0 ||
@@ -4250,8 +4364,10 @@ struct BlockPlan {
                             root_defs.defs[scoped.ref_index] =
                                 &source_route.exprs[scoped.expr_index];
                         }
-                        for (i64 guard = 0; guard < range_int{root.guards.len}.value(); ++guard) {
-                            const auto& success = root.guards[guard];
+                        for (::safecpp::range_int<0> guard;
+                             guard < range_int{root.guards.len}.value();
+                             ++guard) {
+                            const auto& success = root.guards[guard.index()];
                             if (success.success_bind_ref_index == kSentinel) continue;
                             if (success.success_bind_expr_index < 0 ||
                                 success.success_bind_expr_index >=
@@ -4391,9 +4507,9 @@ struct BlockPlan {
                             return frontend_error(FrontendError::UnsupportedSyntax, wait.span);
                         step_block.term.yield_wait_index = steps[step_index].index;
                         bool has_http = false;
-                        for (i64 arm = 0; arm < 2; arm++) {
+                        for (const auto arm : ::safecpp::checked_index_range<2>::constant<2>()) {
                             const auto& source_arm =
-                                source_route.waits[steps[step_index].index].arms[arm];
+                                source_route.waits[steps[step_index].index].arms[arm.index()];
                             if (source_arm.kind == WaitArmKind::Timer) {
                                 if (source_arm.payload == 0 || source_arm.payload > 60000)
                                     return frontend_error(FrontendError::UnsupportedSyntax,
@@ -4426,15 +4542,16 @@ struct BlockPlan {
                                 return frontend_error(FrontendError::UnsupportedSyntax, wait.span);
                             MirValue* outputs[3] = {nullptr, nullptr, nullptr};
                             i64 output_indices[3]{};
-                            for (i64 value = 0; value < 3; value++) {
-                                auto materialized =
-                                    mir_value(source_route.exprs[indices[value]], module, &fn);
+                            for (const auto value :
+                                 ::safecpp::checked_index_range<3>::constant<3>()) {
+                                auto materialized = mir_value(
+                                    source_route.exprs[indices[value.index()]], module, &fn);
                                 if (!materialized)
                                     return core::make_unexpected(materialized.error());
-                                output_indices[value] = fn.values.len;
+                                output_indices[value.index()] = fn.values.len;
                                 if (!fn.values.push(materialized.value()))
                                     return frontend_error(FrontendError::TooManyItems, wait.span);
-                                outputs[value] = &fn.values.back();
+                                outputs[value.index()] = &fn.values.back();
                             }
                             HttpsEndpoint policy_endpoint;
                             if (outputs[0]->type != MirTypeKind::Str ||
@@ -4445,7 +4562,8 @@ struct BlockPlan {
                                 outputs[2]->kind != MirValueKind::IntConst ||
                                 outputs[2]->int_value < 1 || outputs[2]->int_value > 60000)
                                 return frontend_error(FrontendError::UnsupportedSyntax, wait.span);
-                            auto& materialized_arm = fn.waits[steps[step_index].index].arms[arm];
+                            auto& materialized_arm =
+                                fn.waits[steps[step_index].index].arms[arm.index()];
                             materialized_arm.policy_value_index = output_indices[0];
                             materialized_arm.request_value_index = output_indices[1];
                             materialized_arm.timeout_value_index = output_indices[2];
@@ -4496,10 +4614,11 @@ struct BlockPlan {
                 if (has_terminal_decision_root) {
                     auto subject = mir_value(source_route.control.match_expr, module, &fn);
                     if (!subject) return core::make_unexpected(subject.error());
-                    for (i64 ai = 0; ai < range_int{match_test_count}.value(); ++ai) {
+                    for (::safecpp::range_int<0> ai; ai < range_int{match_test_count}.value();
+                         ++ai) {
                         MirBlock test_block{};
                         test_block.label = ai == 0 ? cont_label() : match_test_label();
-                        const auto& arm = source_route.control.match_arms[ai];
+                        const auto& arm = source_route.control.match_arms[ai.index()];
                         auto pattern = mir_value(arm.pattern, module, &fn);
                         if (!pattern) return core::make_unexpected(pattern.error());
                         test_block.term.kind = MirTerminatorKind::Branch;
@@ -4507,13 +4626,14 @@ struct BlockPlan {
                         test_block.term.span = arm.span;
                         test_block.term.lhs = subject.value();
                         test_block.term.rhs = pattern.value();
-                        test_block.term.then_block = match_arm_block_index[ai];
-                        test_block.term.else_block = match_fallback[ai];
+                        test_block.term.then_block = match_arm_block_index[ai.index()];
+                        test_block.term.else_block = match_fallback[ai.index()];
                         if (!fn.blocks.push(test_block))
                             return frontend_error(FrontendError::TooManyItems, fn.span);
                     }
-                    for (i64 ai = 0; ai < range_int{match_arm_count}.value(); ++ai) {
-                        const auto& arm = source_route.control.match_arms[ai];
+                    for (::safecpp::range_int<0> ai; ai < range_int{match_arm_count}.value();
+                         ++ai) {
+                        const auto& arm = source_route.control.match_arms[ai.index()];
                         MirBlock case_block{};
                         case_block.label =
                             arm.is_wildcard ? match_default_label() : match_case_label();
@@ -4535,12 +4655,12 @@ struct BlockPlan {
                             case_block.term.span = arm.arm_guard.span;
                             case_block.term.cond = cond.value();
                             case_block.term.then_block = arm.guards.len != 0
-                                                             ? match_arm_guard_index[ai][0]
-                                                             : match_arm_body_index[ai];
-                            case_block.term.else_block = match_arm_body_index[ai];
+                                                             ? match_arm_guard_index[ai.index()][0]
+                                                             : match_arm_body_index[ai.index()];
+                            case_block.term.else_block = match_arm_body_index[ai.index()];
                             if (ai < range_int{match_test_count}.index()) {
                                 range_int<0, HirControl::kMaxMatchArms - 1> index;
-                                if (!index.try_set(ai))
+                                if (!index.try_set(ai.value()))
                                     return frontend_error(FrontendError::UnsupportedSyntax,
                                                           arm.span);
                                 case_block.term.else_block =
@@ -4553,20 +4673,20 @@ struct BlockPlan {
                             case_block.term.span = arm.guards[0].span;
                             case_block.term.cond = cond.value();
                             case_block.term.then_block = arm.guards.len > 1
-                                                             ? match_arm_guard_index[ai][1]
-                                                             : match_arm_body_index[ai];
-                            case_block.term.else_block = match_arm_guard_fail_index[ai][0];
+                                                             ? match_arm_guard_index[ai.index()][1]
+                                                             : match_arm_body_index[ai.index()];
+                            case_block.term.else_block = match_arm_guard_fail_index[ai.index()][0];
                         } else if (arm.body_kind == HirMatchArm::BodyKind::Decision) {
                             case_block.term.kind = MirTerminatorKind::Jump;
-                            case_block.term.then_block = match_arm_body_index[ai];
+                            case_block.term.then_block = match_arm_body_index[ai.index()];
                         } else if (arm.body_kind == HirMatchArm::BodyKind::If) {
                             auto cond = mir_value(arm.cond, module, &fn);
                             if (!cond) return core::make_unexpected(cond.error());
                             case_block.term.kind = MirTerminatorKind::Branch;
                             case_block.term.span = arm.cond.span;
                             case_block.term.cond = cond.value();
-                            case_block.term.then_block = match_arm_then_index[ai];
-                            case_block.term.else_block = match_arm_else_index[ai];
+                            case_block.term.then_block = match_arm_then_index[ai.index()];
+                            case_block.term.else_block = match_arm_else_index[ai.index()];
                         } else {
                             set_term_from_hir(&case_block.term, arm.direct_term);
                         }
@@ -4582,7 +4702,7 @@ struct BlockPlan {
                             return frontend_error(FrontendError::TooManyItems, fn.span);
                         auto guard_blocks =
                             emit_match_prelude_guard_blocks(arm,
-                                                            ai,
+                                                            ai.value(),
                                                             match_arm_guard_index,
                                                             match_arm_guard_fail_index,
                                                             match_arm_body_index);
@@ -4599,8 +4719,8 @@ struct BlockPlan {
                                 auto cond = mir_value(arm.cond, module, &fn);
                                 if (!cond) return core::make_unexpected(cond.error());
                                 body_block.term.cond = cond.value();
-                                body_block.term.then_block = match_arm_then_index[ai];
-                                body_block.term.else_block = match_arm_else_index[ai];
+                                body_block.term.then_block = match_arm_then_index[ai.index()];
+                                body_block.term.else_block = match_arm_else_index[ai.index()];
                             } else {
                                 set_term_from_hir(&body_block.term, arm.direct_term);
                             }
@@ -4630,11 +4750,12 @@ struct BlockPlan {
                                 return frontend_error(FrontendError::TooManyItems, fn.span);
                         }
                     }
-                    for (i64 ai = 0; ai < range_int{match_arm_count}.value(); ++ai) {
-                        const auto& arm = source_route.control.match_arms[ai];
+                    for (::safecpp::range_int<0> ai; ai < range_int{match_arm_count}.value();
+                         ++ai) {
+                        const auto& arm = source_route.control.match_arms[ai.index()];
                         if (arm.body_kind != HirMatchArm::BodyKind::Decision) continue;
                         auto emitted = emit_decision_node(arm.decision_index,
-                                                          match_arm_body_index[ai],
+                                                          match_arm_body_index[ai.index()],
                                                           nullptr,
                                                           emit_decision_node);
                         if (!emitted) return core::make_unexpected(emitted.error());
@@ -4729,8 +4850,9 @@ struct BlockPlan {
                             if (!effects) return core::make_unexpected(effects.error());
                             if (!fn.blocks.push(body_block))
                                 return frontend_error(FrontendError::TooManyItems, fn.span);
-                            for (u32 gi = 0; gi < arm.guards.len; gi++) {
-                                auto emitted = emit_guard_fail(arm.guards[gi]);
+                            for (::safecpp::range_int<0, UINT32_MAX + 1LL> gi; gi < arm.guards.len;
+                                 ++gi) {
+                                auto emitted = emit_guard_fail(arm.guards[gi.index()]);
                                 if (!emitted) return core::make_unexpected(emitted.error());
                             }
                         }
@@ -4747,10 +4869,11 @@ struct BlockPlan {
                                 return frontend_error(FrontendError::TooManyItems, fn.span);
                         }
                     } else {
-                        for (i64 ai = 0; ai < range_int{match_test_count}.value(); ai++) {
+                        for (::safecpp::range_int<0> ai; ai < range_int{match_test_count}.value();
+                             ++ai) {
                             MirBlock test_block{};
                             test_block.label = ai == 0 ? cont_label() : match_test_label();
-                            const auto& arm = source_route.control.match_arms[ai];
+                            const auto& arm = source_route.control.match_arms[ai.index()];
                             auto arm_pattern = mir_value(arm.pattern, module, &fn);
                             if (!arm_pattern) return core::make_unexpected(arm_pattern.error());
                             test_block.term.kind = MirTerminatorKind::Branch;
@@ -4758,8 +4881,8 @@ struct BlockPlan {
                             test_block.term.span = arm.span;
                             test_block.term.lhs = subject.value();
                             test_block.term.rhs = arm_pattern.value();
-                            test_block.term.then_block = match_arm_block_index[ai];
-                            test_block.term.else_block = match_fallback[ai];
+                            test_block.term.then_block = match_arm_block_index[ai.index()];
+                            test_block.term.else_block = match_fallback[ai.index()];
                             if (!fn.blocks.push(test_block))
                                 return frontend_error(FrontendError::TooManyItems, fn.span);
                         }
@@ -4839,8 +4962,10 @@ struct BlockPlan {
                                 if (!effects) return core::make_unexpected(effects.error());
                                 if (!fn.blocks.push(body_block))
                                     return frontend_error(FrontendError::TooManyItems, fn.span);
-                                for (i64 gi = 0; gi < range_int{arm.guards.len}.value(); gi++) {
-                                    auto emitted = emit_guard_fail(arm.guards[gi]);
+                                for (::safecpp::range_int<0> gi;
+                                     gi < range_int{arm.guards.len}.value();
+                                     ++gi) {
+                                    auto emitted = emit_guard_fail(arm.guards[gi.index()]);
                                     if (!emitted) return core::make_unexpected(emitted.error());
                                 }
                             }
@@ -4896,19 +5021,20 @@ struct BlockPlan {
         // shapes (runtime iterables, empty bodies) get
         // FrontendError::UnsupportedSyntax pointing at the relevant span.
         bool has_range_loop = false;
-        for (i64 fi = 0; fi < range_int{source_route.for_loops.len}.value(); fi++) {
-            if (source_route.for_loops[fi].is_range) has_range_loop = true;
+        for (::safecpp::range_int<0> fi; fi < range_int{source_route.for_loops.len}.value(); ++fi) {
+            if (source_route.for_loops[fi.index()].is_range) has_range_loop = true;
         }
         if (has_range_loop || source_route.assigns.len != 0) {
             if (fn.waits.len != 0) return frontend_error(FrontendError::UnsupportedSyntax, fn.span);
             if (source_route.control.kind != HirControlKind::Direct &&
                 source_route.control.kind != HirControlKind::If)
                 return frontend_error(FrontendError::UnsupportedSyntax, fn.span);
-            for (i64 fi = 0; fi < range_int{source_route.for_loops.len}.value(); fi++) {
-                if (!source_route.for_loops[fi].is_range)
+            for (::safecpp::range_int<0> fi; fi < range_int{source_route.for_loops.len}.value();
+                 ++fi) {
+                if (!source_route.for_loops[fi.index()].is_range)
                     return frontend_error(
                         FrontendError::UnsupportedSyntax,
-                        source_route.for_loops[fi].span,
+                        source_route.for_loops[fi.index()].span,
                         lit_str("static array for-loops cannot be combined with var/range loops"));
             }
 
@@ -4922,22 +5048,30 @@ struct BlockPlan {
                      HirRoute::kMaxLocals + HirRoute::kMaxGuards + HirRoute::kMaxAssigns +
                          HirRoute::kMaxForLoops>
                 steps{};
-            for (i64 li = 0; li < range_int{source_route.locals.len}.value(); li++) {
-                const auto& local = source_route.locals[li];
+            for (::safecpp::range_int<0> li; li < range_int{source_route.locals.len}.value();
+                 ++li) {
+                const auto& local = source_route.locals[li.index()];
                 bool emitted = false;
-                for (i64 mi = 0; mi < range_int{fn.locals.len}.value(); mi++)
-                    emitted |= fn.locals[mi].ref_index == local.ref_index;
-                if (emitted && !steps.push({RtStep::Kind::Bind, li, local.span.start}))
+                for (::safecpp::range_int<0> mi; mi < range_int{fn.locals.len}.value(); ++mi)
+                    emitted |= fn.locals[mi.index()].ref_index == local.ref_index;
+                if (emitted && !steps.push({RtStep::Kind::Bind, li.value(), local.span.start}))
                     return frontend_error(FrontendError::TooManyItems, local.span);
             }
-            for (i64 gi = 0; gi < range_int{source_route.guards.len}.value(); gi++)
-                if (!steps.push({RtStep::Kind::Guard, gi, source_route.guards[gi].span.start}))
+            for (::safecpp::range_int<0> gi; gi < range_int{source_route.guards.len}.value(); ++gi)
+                if (!steps.push({RtStep::Kind::Guard,
+                                 gi.value(),
+                                 source_route.guards[gi.index()].span.start}))
                     return frontend_error(FrontendError::TooManyItems, fn.span);
-            for (i64 ai = 0; ai < range_int{source_route.assigns.len}.value(); ai++)
-                if (!steps.push({RtStep::Kind::Assign, ai, source_route.assigns[ai].span.start}))
+            for (::safecpp::range_int<0> ai; ai < range_int{source_route.assigns.len}.value(); ++ai)
+                if (!steps.push({RtStep::Kind::Assign,
+                                 ai.value(),
+                                 source_route.assigns[ai.index()].span.start}))
                     return frontend_error(FrontendError::TooManyItems, fn.span);
-            for (i64 fi = 0; fi < range_int{source_route.for_loops.len}.value(); fi++)
-                if (!steps.push({RtStep::Kind::For, fi, source_route.for_loops[fi].span.start}))
+            for (::safecpp::range_int<0> fi; fi < range_int{source_route.for_loops.len}.value();
+                 ++fi)
+                if (!steps.push({RtStep::Kind::For,
+                                 fi.value(),
+                                 source_route.for_loops[fi.index()].span.start}))
                     return frontend_error(FrontendError::TooManyItems, fn.span);
             if (!sort_route_steps(steps, [](const auto& a, const auto& b) {
                     return a.order < b.order ||
@@ -4964,8 +5098,9 @@ struct BlockPlan {
                 if (!fn.blocks[blk_idx].assigns.push({a.local_ref_index, val_idx, a.span}))
                     return frontend_error(FrontendError::TooManyItems, a.span);
                 i64 slot = -1;
-                for (i64 li = 0; li < range_int{fn.locals.len}.value(); li++)
-                    if (range_int{fn.locals[li].ref_index}.value() == a.local_ref_index) slot = li;
+                for (::safecpp::range_int<0> li; li < range_int{fn.locals.len}.value(); ++li)
+                    if (range_int{fn.locals[li.index()].ref_index}.value() == a.local_ref_index)
+                        slot = li.value();
                 if (!fn.blocks[blk_idx].actions.push(
                         {MirBlock::Action::Kind::Assign, slot, a.local_ref_index, val_idx, a.span}))
                     return frontend_error(FrontendError::TooManyItems, a.span);
@@ -4974,8 +5109,8 @@ struct BlockPlan {
 
             auto append_bind = [&](i64 blk_idx, const HirLocal& local) -> FrontendResult<void> {
                 i64 slot = -1;
-                for (i64 li = 0; li < range_int{fn.locals.len}.value(); li++)
-                    if (fn.locals[li].ref_index == local.ref_index) slot = li;
+                for (::safecpp::range_int<0> li; li < range_int{fn.locals.len}.value(); ++li)
+                    if (fn.locals[li.index()].ref_index == local.ref_index) slot = li.value();
                 if (slot < 0) return {};
                 if (!fn.blocks[blk_idx].actions.push(
                         {MirBlock::Action::Kind::Bind, slot, local.ref_index, -1, local.span}))
@@ -4987,8 +5122,8 @@ struct BlockPlan {
             if (!entry_res) return core::make_unexpected(entry_res.error());
             i64 cur_idx = entry_res.value();
 
-            for (i64 si = 0; si < step_count; si++) {
-                const RtStep& st = steps[si];
+            for (::safecpp::range_int<0> si; si < step_count; ++si) {
+                const RtStep& st = steps[si.index()];
                 if (st.kind == RtStep::Kind::Bind) {
                     auto br = append_bind(cur_idx, source_route.locals[st.index]);
                     if (!br) return core::make_unexpected(br.error());
@@ -5054,8 +5189,9 @@ struct BlockPlan {
 
                     i64 body_cur = body_idx;
                     bool body_terminated = false;
-                    for (i64 bi = 0; bi < range_int{fl.body.steps.len}.value(); bi++) {
-                        const auto& bstep = fl.body.steps[bi];
+                    for (::safecpp::range_int<0> bi; bi < range_int{fl.body.steps.len}.value();
+                         ++bi) {
+                        const auto& bstep = fl.body.steps[bi.index()];
                         if (body_terminated) break;
                         if (bstep.kind == HirForLoopBody::Step::Kind::Assign) {
                             auto ar = append_assign(body_cur, fl.body.assigns[bstep.index]);
@@ -5071,8 +5207,10 @@ struct BlockPlan {
                                     {bl.ref_index, val_idx, bstep.span}))
                                 return frontend_error(FrontendError::TooManyItems, bstep.span);
                             i64 slot = -1;
-                            for (i64 li = 0; li < range_int{fn.locals.len}.value(); ++li)
-                                if (fn.locals[li].ref_index == bl.ref_index) slot = li;
+                            for (::safecpp::range_int<0> li; li < range_int{fn.locals.len}.value();
+                                 ++li)
+                                if (fn.locals[li.index()].ref_index == bl.ref_index)
+                                    slot = li.value();
                             if (!fn.blocks[body_cur].actions.push({MirBlock::Action::Kind::Bind,
                                                                    slot,
                                                                    bl.ref_index,
@@ -5227,8 +5365,9 @@ struct BlockPlan {
                     if (!latch_res) return frontend_error(FrontendError::TooManyItems, fl.span);
                     const i64 latch_idx = latch_res.value();
                     fn.blocks[header_idx].term.latch_block = latch_idx;
-                    for (i64 cki = 0; cki < range_int{continue_blocks.len}.value(); cki++) {
-                        auto& ct = fn.blocks[continue_blocks[cki]].term;
+                    for (::safecpp::range_int<0> cki; cki < range_int{continue_blocks.len}.value();
+                         ++cki) {
+                        auto& ct = fn.blocks[continue_blocks[cki.index()]].term;
                         if (ct.kind == MirTerminatorKind::Jump &&
                             range_int{ct.then_block}.value() == kExitPlaceholder) {
                             if (auto ok = assign_mir_index(&ct.then_block, latch_idx, fl.span); !ok)
@@ -5252,8 +5391,9 @@ struct BlockPlan {
                             &fn.blocks[header_idx].term.else_block, exit_idx, fl.span);
                         !ok)
                         return core::make_unexpected(ok.error());
-                    for (i64 bki = 0; bki < range_int{break_blocks.len}.value(); bki++) {
-                        auto& bt = fn.blocks[break_blocks[bki]].term;
+                    for (::safecpp::range_int<0> bki; bki < range_int{break_blocks.len}.value();
+                         ++bki) {
+                        auto& bt = fn.blocks[break_blocks[bki.index()]].term;
                         if (bt.kind == MirTerminatorKind::Jump &&
                             range_int{bt.then_block}.value() == kExitPlaceholder) {
                             if (auto ok = assign_mir_index(&bt.then_block, exit_idx, fl.span); !ok)
@@ -5315,8 +5455,10 @@ struct BlockPlan {
                     if (!depth.try_set(level) || depth > lookup_limit.value()) return nullptr;
                     if (expr.kind == HirExprKind::ArrayLit) return &expr;
                     if (expr.kind != HirExprKind::LocalRef) return nullptr;
-                    for (i64 li = 0; li < range_int{source_route.locals.len}.value(); li++) {
-                        const auto& local = source_route.locals[li];
+                    for (::safecpp::range_int<0> li;
+                         li < range_int{source_route.locals.len}.value();
+                         ++li) {
+                        const auto& local = source_route.locals[li.index()];
                         if (local.ref_index == expr.local_index)
                             return self(self, local.init, (depth + range_constant<1>()).value());
                     }
@@ -5399,13 +5541,15 @@ struct BlockPlan {
                 if (!depth.try_set(level) || depth > lookup_limit.value() ||
                     expr.kind != HirExprKind::LocalRef)
                     return -1;
-                for (i64 li = 0; li < range_int{source_route.locals.len}.value(); li++) {
-                    if (source_route.locals[li].ref_index != expr.local_index) continue;
-                    if (source_route.locals[li].type == HirTypeKind::Array &&
-                        source_route.locals[li].init.kind == HirExprKind::ArrayLit)
-                        return li;
-                    return self(
-                        self, source_route.locals[li].init, (depth + range_constant<1>()).value());
+                for (::safecpp::range_int<0> li; li < range_int{source_route.locals.len}.value();
+                     ++li) {
+                    if (source_route.locals[li.index()].ref_index != expr.local_index) continue;
+                    if (source_route.locals[li.index()].type == HirTypeKind::Array &&
+                        source_route.locals[li.index()].init.kind == HirExprKind::ArrayLit)
+                        return li.value();
+                    return self(self,
+                                source_route.locals[li.index()].init,
+                                (depth + range_constant<1>()).value());
                 }
                 return -1;
             };
@@ -5422,10 +5566,11 @@ struct BlockPlan {
                 return {};
             };
             bool for_loop_is_child[kMaxForRouteSteps]{};
-            for (u32 fi = 0; fi < source_route.for_loops.len; fi++) {
-                const auto& fl = source_route.for_loops[fi];
-                for (u32 si = 0; si < fl.body.steps.len; si++) {
-                    const auto& body_step = fl.body.steps[si];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> fi; fi < source_route.for_loops.len;
+                 ++fi) {
+                const auto& fl = source_route.for_loops[fi.index()];
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> si; si < fl.body.steps.len; ++si) {
+                    const auto& body_step = fl.body.steps[si.index()];
                     if (body_step.kind == HirForLoopBody::Step::Kind::For) {
                         if (body_step.index >= source_route.for_loops.len)
                             return frontend_error(FrontendError::UnsupportedSyntax, body_step.span);
@@ -5456,32 +5601,34 @@ struct BlockPlan {
                 }
                 MirValue iterable_values[HirExpr::kMaxArgs]{};
                 const i64 declared_array = array_local_index(array_local_index, fl.iter_expr, 0);
-                for (i64 ai = 0; ai < range_int{iter_array->args.len}.value(); ai++) {
+                for (::safecpp::range_int<0> ai; ai < range_int{iter_array->args.len}.value();
+                     ++ai) {
                     if (declared_array >= 0 && array_local_ready[declared_array]) {
-                        iterable_values[ai] = array_local_values[declared_array][ai];
+                        iterable_values[ai.index()] =
+                            array_local_values[declared_array][ai.index()];
                         continue;
                     }
-                    auto elem = mir_value(*iter_array->args[ai], module, &fn, parent_ctx);
+                    auto elem = mir_value(*iter_array->args[ai.index()], module, &fn, parent_ctx);
                     if (!elem) return core::make_unexpected(elem.error());
-                    iterable_values[ai] = elem.value();
-                    if (hir_requires_ordered_evaluation(*iter_array->args[ai])) {
+                    iterable_values[ai.index()] = elem.value();
+                    if (hir_requires_ordered_evaluation(*iter_array->args[ai.index()])) {
                         if (!fn.values.push(elem.value()))
                             return frontend_error(FrontendError::OutOfMemory, fl.span);
                         RouteStep effect{};
                         effect.kind = RouteStep::Kind::Effect;
                         effect.effect_value_index = fn.values.last_index();
-                        effect.span = iter_array->args[ai]->span;
+                        effect.span = iter_array->args[ai.index()]->span;
                         effect.order_start = order_start;
                         effect.top_loop = top_loop;
                         if (!steps.push(effect))
                             return frontend_error(FrontendError::TooManyItems, fl.span);
-                        iterable_values[ai] = MirValue{};
-                        iterable_values[ai].kind = MirValueKind::BoundValue;
-                        iterable_values[ai].type = elem->type;
-                        iterable_values[ai].shape_index = elem->shape_index;
-                        iterable_values[ai].has_int_range = elem->has_int_range;
-                        iterable_values[ai].int_range = elem->int_range;
-                        iterable_values[ai].lhs = &fn.values.back();
+                        iterable_values[ai.index()] = MirValue{};
+                        iterable_values[ai.index()].kind = MirValueKind::BoundValue;
+                        iterable_values[ai.index()].type = elem->type;
+                        iterable_values[ai.index()].shape_index = elem->shape_index;
+                        iterable_values[ai.index()].has_int_range = elem->has_int_range;
+                        iterable_values[ai.index()].int_range = elem->int_range;
+                        iterable_values[ai.index()].lhs = &fn.values.back();
                     }
                 }
                 const u32 iter_count =
@@ -5519,8 +5666,9 @@ struct BlockPlan {
                     // break must branch to the loop exit instead of falling
                     // through into the next iteration.
                     bool continue_can_bypass_break = false;
-                    for (u32 bi = 0; bi < fl.body.steps.len; bi++) {
-                        const auto& body_step = fl.body.steps[bi];
+                    for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < fl.body.steps.len;
+                         ++bi) {
+                        const auto& body_step = fl.body.steps[bi.index()];
                         // Compile-time loop control: `continue` skips the rest of
                         // the current iteration (its fallthrough already lands on
                         // the next iteration's first step).
@@ -5567,12 +5715,17 @@ struct BlockPlan {
                                 }
                                 if (value.lhs && self(self, *value.lhs)) return true;
                                 if (value.rhs && self(self, *value.rhs)) return true;
-                                for (i64 ai = 0; ai < range_int{value.args.len}.value(); ++ai)
-                                    if (value.args[ai] && self(self, *value.args[ai])) return true;
-                                for (i64 fi = 0; fi < range_int{value.field_inits.len}.value();
+                                for (::safecpp::range_int<0> ai;
+                                     ai < range_int{value.args.len}.value();
+                                     ++ai)
+                                    if (value.args[ai.index()] &&
+                                        self(self, *value.args[ai.index()]))
+                                        return true;
+                                for (::safecpp::range_int<0> fi;
+                                     fi < range_int{value.field_inits.len}.value();
                                      ++fi)
-                                    if (value.field_inits[fi].value &&
-                                        self(self, *value.field_inits[fi].value))
+                                    if (value.field_inits[fi.index()].value &&
+                                        self(self, *value.field_inits[fi.index()].value))
                                         return true;
                                 return false;
                             };
@@ -5728,44 +5881,47 @@ struct BlockPlan {
                 }
                 return {};
             };
-            for (i64 li = 0; li < range_int{source_route.locals.len}.value(); li++) {
-                const auto& local = source_route.locals[li];
+            for (::safecpp::range_int<0> li; li < range_int{source_route.locals.len}.value();
+                 ++li) {
+                const auto& local = source_route.locals[li.index()];
                 if (local.type != HirTypeKind::Array || local.init.kind != HirExprKind::ArrayLit)
                     continue;
-                array_local_ready[li] = true;
-                for (i64 ai = 0; ai < range_int{local.init.args.len}.value(); ai++) {
-                    auto elem = mir_value(*local.init.args[ai], module, &fn);
+                array_local_ready[li.index()] = true;
+                for (::safecpp::range_int<0> ai; ai < range_int{local.init.args.len}.value();
+                     ++ai) {
+                    auto elem = mir_value(*local.init.args[ai.index()], module, &fn);
                     if (!elem) return core::make_unexpected(elem.error());
-                    array_local_values[li][ai] = elem.value();
-                    if (hir_requires_ordered_evaluation(*local.init.args[ai])) {
+                    array_local_values[li.index()][ai.index()] = elem.value();
+                    if (hir_requires_ordered_evaluation(*local.init.args[ai.index()])) {
                         if (!fn.values.push(elem.value()))
                             return frontend_error(FrontendError::OutOfMemory, local.span);
                         RouteStep effect{};
                         effect.kind = RouteStep::Kind::Effect;
                         effect.effect_value_index = fn.values.last_index();
-                        effect.span = local.init.args[ai]->span;
+                        effect.span = local.init.args[ai.index()]->span;
                         effect.order_start = local.span.start;
                         if (!steps.push(effect))
                             return frontend_error(FrontendError::TooManyItems, local.span);
-                        array_local_values[li][ai] = MirValue{};
-                        array_local_values[li][ai].kind = MirValueKind::BoundValue;
-                        array_local_values[li][ai].type = elem->type;
-                        array_local_values[li][ai].shape_index = elem->shape_index;
-                        array_local_values[li][ai].has_int_range = elem->has_int_range;
-                        array_local_values[li][ai].int_range = elem->int_range;
-                        array_local_values[li][ai].lhs = &fn.values.back();
+                        array_local_values[li.index()][ai.index()] = MirValue{};
+                        array_local_values[li.index()][ai.index()].kind = MirValueKind::BoundValue;
+                        array_local_values[li.index()][ai.index()].type = elem->type;
+                        array_local_values[li.index()][ai.index()].shape_index = elem->shape_index;
+                        array_local_values[li.index()][ai.index()].has_int_range =
+                            elem->has_int_range;
+                        array_local_values[li.index()][ai.index()].int_range = elem->int_range;
+                        array_local_values[li.index()][ai.index()].lhs = &fn.values.back();
                     }
                 }
             }
-            for (u32 gi = 0; gi < source_route.guards.len; gi++) {
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> gi; gi < source_route.guards.len; ++gi) {
                 RouteStep step{};
                 step.kind = RouteStep::Kind::Guard;
-                step.guard = &source_route.guards[gi];
-                step.span = source_route.guards[gi].span;
+                step.guard = &source_route.guards[gi.index()];
+                step.span = source_route.guards[gi.index()].span;
                 step.order_start = step.span.start;
                 if (!steps.push(step))
                     return frontend_error(FrontendError::TooManyItems,
-                                          source_route.guards[gi].span);
+                                          source_route.guards[gi.index()].span);
             }
             if (source_route.control.kind != HirControlKind::Direct &&
                 source_route.control.kind != HirControlKind::If &&
@@ -5773,14 +5929,15 @@ struct BlockPlan {
                 return frontend_error(FrontendError::UnsupportedSyntax,
                                       source_route.for_loops[0].span);
             }
-            for (u32 fi = 0; fi < source_route.for_loops.len; fi++) {
-                if (for_loop_is_child[fi]) continue;
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> fi; fi < source_route.for_loops.len;
+                 ++fi) {
+                if (for_loop_is_child[fi.index()]) continue;
                 const u32 top_base = u32{steps.len};
                 auto emitted = emit_for_loop(emit_for_loop,
-                                             fi,
+                                             fi.to<unsigned>(),
                                              nullptr,
-                                             source_route.for_loops[fi].span.start,
-                                             fi,
+                                             source_route.for_loops[fi.index()].span.start,
+                                             fi.to<unsigned>(),
                                              top_base);
                 if (!emitted) return core::make_unexpected(emitted.error());
             }
@@ -5792,17 +5949,17 @@ struct BlockPlan {
             u32 step_count = steps.len;
             bool has_terminating_step = false;
             u32 terminating_step_index = 0xffffffffu;
-            for (u32 si = 0; si < steps.len; si++) {
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> si; si < steps.len; ++si) {
                 const bool all_term_if =
-                    steps[si].kind == RouteStep::Kind::If &&
-                    steps[si].body_if->then_kind == HirForLoopIf::BranchKind::Term &&
-                    steps[si].body_if->else_kind == HirForLoopIf::BranchKind::Term;
-                if (steps[si].kind == RouteStep::Kind::Term || all_term_if ||
-                    steps[si].kind == RouteStep::Kind::Match) {
+                    steps[si.index()].kind == RouteStep::Kind::If &&
+                    steps[si.index()].body_if->then_kind == HirForLoopIf::BranchKind::Term &&
+                    steps[si.index()].body_if->else_kind == HirForLoopIf::BranchKind::Term;
+                if (steps[si.index()].kind == RouteStep::Kind::Term || all_term_if ||
+                    steps[si.index()].kind == RouteStep::Kind::Match) {
                     if (!(range_int{si} + range_constant<1>()).to(&step_count))
-                        return frontend_error(FrontendError::TooManyItems, steps[si].span);
+                        return frontend_error(FrontendError::TooManyItems, steps[si.index()].span);
                     has_terminating_step = true;
-                    terminating_step_index = si;
+                    terminating_step_index = si.to<unsigned>();
                     break;
                 }
             }
@@ -5867,18 +6024,19 @@ struct BlockPlan {
                 if (body_match.arms.len > HirForLoopMatch::kMaxMatchArms)
                     return frontend_error(FrontendError::UnsupportedSyntax,
                                           steps[terminating_step_index].span);
-                for (u32 ai = 0; ai < body_match.arms.len; ai++) {
-                    if (body_match.arms[ai].locals.len > HirForLoopMatchArm::kMaxLocals ||
-                        body_match.arms[ai].guards.len > HirForLoopMatchArm::kMaxPreludeGuards)
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> ai; ai < body_match.arms.len; ++ai) {
+                    if (body_match.arms[ai.index()].locals.len > HirForLoopMatchArm::kMaxLocals ||
+                        body_match.arms[ai.index()].guards.len >
+                            HirForLoopMatchArm::kMaxPreludeGuards)
                         return frontend_error(FrontendError::UnsupportedSyntax,
-                                              body_match.arms[ai].span);
-                    if (!body_match.arms[ai].is_wildcard) {
-                        body_match_test_ordinal[ai] =
+                                              body_match.arms[ai.index()].span);
+                    if (!body_match.arms[ai.index()].is_wildcard) {
+                        body_match_test_ordinal[ai.index()] =
                             body_match_non_wildcard_count.to<BlockPlan::Index>();
                         if (!body_match_non_wildcard_count.try_set(
                                 (body_match_non_wildcard_count + range_constant<1>()).value()))
                             return frontend_error(FrontendError::TooManyItems,
-                                                  body_match.arms[ai].span);
+                                                  body_match.arms[ai.index()].span);
                     }
                 }
                 for (range_int<0, HirForLoopMatch::kMaxMatchArms> ai{range_constant<1>()};
@@ -5900,18 +6058,21 @@ struct BlockPlan {
                     }
                     if (!ai.try_set((ai + range_constant<1>()).value())) break;
                 }
-                for (u32 ai = 0; ai < body_match.arms.len; ai++) {
-                    if (body_match.arms[ai].has_arm_guard)
-                        body_match_guard_index[ai] = plan.take(1, body_match.arms[ai].span);
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> ai; ai < body_match.arms.len; ++ai) {
+                    if (body_match.arms[ai.index()].has_arm_guard)
+                        body_match_guard_index[ai.index()] =
+                            plan.take(1, body_match.arms[ai.index()].span);
                 }
-                for (u32 ai = 0; ai < body_match.arms.len; ai++) {
-                    for (u32 gi = 0; gi < body_match.arms[ai].prelude_guard_count(); gi++) {
-                        body_match_prelude_guard_index[ai][gi] =
-                            plan.take(1, body_match.arms[ai].guards[gi].span);
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> ai; ai < body_match.arms.len; ++ai) {
+                    for (::safecpp::range_int<0, UINT32_MAX + 1LL> gi;
+                         gi < body_match.arms[ai.index()].prelude_guard_count();
+                         ++gi) {
+                        body_match_prelude_guard_index[ai.index()][gi.index()] =
+                            plan.take(1, body_match.arms[ai.index()].guards[gi.index()].span);
                     }
                 }
-                for (u32 ai = 0; ai < body_match.arms.len; ai++) {
-                    const auto& arm = body_match.arms[ai];
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> ai; ai < body_match.arms.len; ++ai) {
+                    const auto& arm = body_match.arms[ai.index()];
                     if (arm.timer_body_index != 0xffffffffu &&
                         (arm.guards.len == 0 || arm.timer_body_index != arm.guards.last_index()))
                         return frontend_error(FrontendError::UnsupportedSyntax, arm.span);
@@ -5919,17 +6080,21 @@ struct BlockPlan {
                         arm.timer_body_index == 0xffffffffu
                             ? 1LL
                             : guard_fail_block_count(arm.guards[arm.timer_body_index]);
-                    body_match_case_index[ai] = plan.take(case_blocks, arm.span);
-                    if (body_match.arms[ai].body_kind == HirForLoopMatchArm::BodyKind::If) {
-                        body_match_then_index[ai] = plan.take(1, body_match.arms[ai].span);
-                        body_match_else_index[ai] = plan.take(1, body_match.arms[ai].span);
+                    body_match_case_index[ai.index()] = plan.take(case_blocks, arm.span);
+                    if (body_match.arms[ai.index()].body_kind == HirForLoopMatchArm::BodyKind::If) {
+                        body_match_then_index[ai.index()] =
+                            plan.take(1, body_match.arms[ai.index()].span);
+                        body_match_else_index[ai.index()] =
+                            plan.take(1, body_match.arms[ai.index()].span);
                     }
                 }
-                for (u32 ai = 0; ai < body_match.arms.len; ai++) {
-                    for (u32 gi = 0; gi < body_match.arms[ai].prelude_guard_count(); gi++) {
-                        body_match_prelude_guard_fail_index[ai][gi] =
-                            plan.take(guard_fail_block_count(body_match.arms[ai].guards[gi]),
-                                      body_match.arms[ai].guards[gi].span);
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> ai; ai < body_match.arms.len; ++ai) {
+                    for (::safecpp::range_int<0, UINT32_MAX + 1LL> gi;
+                         gi < body_match.arms[ai.index()].prelude_guard_count();
+                         ++gi) {
+                        body_match_prelude_guard_fail_index[ai.index()][gi.index()] = plan.take(
+                            guard_fail_block_count(body_match.arms[ai.index()].guards[gi.index()]),
+                            body_match.arms[ai.index()].guards[gi.index()].span);
                     }
                 }
             }
@@ -5938,11 +6103,14 @@ struct BlockPlan {
             // a loop-relative position maps to a block index by adding the
             // loop's first step block.
             u32 top_block_start[HirRoute::kMaxForLoops];
-            for (u32 fi = 0; fi < HirRoute::kMaxForLoops; fi++) top_block_start[fi] = 0xffffffffu;
-            for (u32 si = 0; si < step_count; si++) {
-                const u32 top = steps[si].top_loop;
+            for (::safecpp::range_int<0, __int128_t{HirRoute::kMaxForLoops} + 1> fi;
+                 fi < HirRoute::kMaxForLoops;
+                 ++fi)
+                top_block_start[fi.index()] = 0xffffffffu;
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> si; si < step_count; ++si) {
+                const auto top = steps[si.index()].top_loop;
                 if (top < HirRoute::kMaxForLoops && top_block_start[top] == 0xffffffffu)
-                    top_block_start[top] = si;
+                    top_block_start[top] = si.to<unsigned>();
             }
             auto loop_control_target = [&](const RouteStep& step, bool want_break) -> u32 {
                 const u32 top = step.top_loop;
@@ -5963,32 +6131,32 @@ struct BlockPlan {
             // their own block; break/continue branches jump to loop targets.
             u32 cond_if_then_block[kMaxForRouteSteps]{};
             u32 cond_if_else_block[kMaxForRouteSteps]{};
-            for (u32 si = 0; si < step_count; si++) {
-                if (steps[si].kind != RouteStep::Kind::If) continue;
-                const auto& body_if = *steps[si].body_if;
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> si; si < step_count; ++si) {
+                if (steps[si.index()].kind != RouteStep::Kind::If) continue;
+                const auto& body_if = *steps[si.index()].body_if;
                 const bool all_term = body_if.then_kind == HirForLoopIf::BranchKind::Term &&
                                       body_if.else_kind == HirForLoopIf::BranchKind::Term;
                 if (all_term) continue;
                 if (body_if.then_kind == HirForLoopIf::BranchKind::Term ||
-                    steps[si].then_body != nullptr)
-                    cond_if_then_block[si] =
-                        plan.take(if_branch_blocks(steps[si].then_body), steps[si].span);
+                    steps[si.index()].then_body != nullptr)
+                    cond_if_then_block[si.index()] = plan.take(
+                        if_branch_blocks(steps[si.index()].then_body), steps[si.index()].span);
                 if (body_if.else_kind == HirForLoopIf::BranchKind::Term ||
-                    steps[si].else_body != nullptr)
-                    cond_if_else_block[si] =
-                        plan.take(if_branch_blocks(steps[si].else_body), steps[si].span);
+                    steps[si.index()].else_body != nullptr)
+                    cond_if_else_block[si.index()] = plan.take(
+                        if_branch_blocks(steps[si.index()].else_body), steps[si.index()].span);
             }
-            for (u32 si = 0; si < step_count; si++) {
-                if (steps[si].kind != RouteStep::Kind::Guard) continue;
-                const auto fail_kind = steps[si].guard->fail_kind;
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> si; si < step_count; ++si) {
+                if (steps[si.index()].kind != RouteStep::Kind::Guard) continue;
+                const auto fail_kind = steps[si.index()].guard->fail_kind;
                 if (fail_kind == HirGuard::FailKind::LoopBreak ||
                     fail_kind == HirGuard::FailKind::LoopContinue) {
-                    guard_fail_index[si] =
-                        loop_control_target(steps[si], fail_kind == HirGuard::FailKind::LoopBreak);
+                    guard_fail_index[si.index()] = loop_control_target(
+                        steps[si.index()], fail_kind == HirGuard::FailKind::LoopBreak);
                     continue;
                 }
-                guard_fail_index[si] =
-                    plan.take(guard_fail_block_count(*steps[si].guard), steps[si].span);
+                guard_fail_index[si.index()] = plan.take(
+                    guard_fail_block_count(*steps[si.index()].guard), steps[si.index()].span);
             }
             if (plan.failed)
                 return frontend_error(FrontendError::TooManyItems,
@@ -6011,8 +6179,8 @@ struct BlockPlan {
                 }
                 if (base_ctx != nullptr) *scoped_ctx = *base_ctx;
                 const ForLoopCtx* body_ctx = scoped_ctx;
-                for (u32 li = 0; li < arm.locals.len; li++) {
-                    const auto& local = arm.locals[li];
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> li; li < arm.locals.len; ++li) {
+                    const auto& local = arm.locals[li.index()];
                     auto local_value = mir_value(local.init, module, &fn, body_ctx);
                     if (!local_value) return core::make_unexpected(local_value.error());
                     auto local_binding = push_ctx_binding(
@@ -6193,29 +6361,35 @@ struct BlockPlan {
             auto emit_body_match_prelude_guards =
                 [&](const HirForLoopMatch& body_match,
                     const ForLoopCtx* ctx) -> FrontendResult<void> {
-                for (u32 ai = 0; ai < body_match.arms.len; ai++) {
-                    const auto& arm = body_match.arms[ai];
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> ai; ai < body_match.arms.len; ++ai) {
+                    const auto& arm = body_match.arms[ai.index()];
                     ForLoopCtx scoped_ctx{};
-                    auto body_ctx = extend_for_loop_match_arm_ctx(arm, ctx, &scoped_ctx, ai);
+                    auto body_ctx =
+                        extend_for_loop_match_arm_ctx(arm, ctx, &scoped_ctx, ai.to<unsigned>());
                     if (!body_ctx) return core::make_unexpected(body_ctx.error());
-                    for (u32 gi = 0; gi < arm.prelude_guard_count(); gi++) {
+                    for (::safecpp::range_int<0, UINT32_MAX + 1LL> gi;
+                         gi < arm.prelude_guard_count();
+                         ++gi) {
                         MirBlock guard_block{};
                         guard_block.label = cont_label();
                         guard_block.term.kind = MirTerminatorKind::Branch;
-                        guard_block.term.span = arm.guards[gi].span;
-                        auto cond = mir_value(arm.guards[gi].cond, module, &fn, body_ctx.value());
+                        guard_block.term.span = arm.guards[gi.index()].span;
+                        auto cond =
+                            mir_value(arm.guards[gi.index()].cond, module, &fn, body_ctx.value());
                         if (!cond) return core::make_unexpected(cond.error());
                         guard_block.term.cond = cond.value();
                         range_int<1, HirForLoopMatchArm::kMaxPreludeGuards> next_guard;
                         guard_block.term.then_block =
-                            body_match_arm_has_effectful_local(arm, ai)
-                                ? body_match_guard_target(arm, ai, gi)
+                            body_match_arm_has_effectful_local(arm, ai.to<unsigned>())
+                                ? body_match_guard_target(arm, ai.to<unsigned>(), gi.to<unsigned>())
                                 : (next_guard.try_set(
                                        (range_int{gi} + range_constant<1>()).value()) &&
                                            next_guard < arm.prelude_guard_count()
-                                       ? body_match_prelude_guard_index[ai][next_guard.index()]
-                                       : body_match_case_index[ai]);
-                        guard_block.term.else_block = body_match_prelude_guard_fail_index[ai][gi];
+                                       ? body_match_prelude_guard_index[ai.index()]
+                                                                       [next_guard.index()]
+                                       : body_match_case_index[ai.index()]);
+                        guard_block.term.else_block =
+                            body_match_prelude_guard_fail_index[ai.index()][gi.index()];
                         if (!fn.blocks.push(guard_block))
                             return frontend_error(FrontendError::TooManyItems, fn.span);
                     }
@@ -6225,13 +6399,16 @@ struct BlockPlan {
             auto emit_body_match_prelude_guard_fails =
                 [&](const HirForLoopMatch& body_match,
                     const ForLoopCtx* ctx) -> FrontendResult<void> {
-                for (u32 ai = 0; ai < body_match.arms.len; ai++) {
-                    const auto& arm = body_match.arms[ai];
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> ai; ai < body_match.arms.len; ++ai) {
+                    const auto& arm = body_match.arms[ai.index()];
                     ForLoopCtx scoped_ctx{};
-                    auto body_ctx = extend_for_loop_match_arm_ctx(arm, ctx, &scoped_ctx, ai);
+                    auto body_ctx =
+                        extend_for_loop_match_arm_ctx(arm, ctx, &scoped_ctx, ai.to<unsigned>());
                     if (!body_ctx) return core::make_unexpected(body_ctx.error());
-                    for (u32 gi = 0; gi < arm.prelude_guard_count(); gi++) {
-                        auto emitted = emit_guard_fail(arm.guards[gi], body_ctx.value());
+                    for (::safecpp::range_int<0, UINT32_MAX + 1LL> gi;
+                         gi < arm.prelude_guard_count();
+                         ++gi) {
+                        auto emitted = emit_guard_fail(arm.guards[gi.index()], body_ctx.value());
                         if (!emitted) return core::make_unexpected(emitted.error());
                     }
                 }
@@ -6441,12 +6618,12 @@ struct BlockPlan {
                     prepare_body_match_arm_contexts(body_match, terminating_ctx);
                 if (!prepared_arm_contexts)
                     return core::make_unexpected(prepared_arm_contexts.error());
-                for (u32 ai = 0; ai < body_match.arms.len; ai++) {
-                    const auto& arm = body_match.arms[ai];
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> ai; ai < body_match.arms.len; ++ai) {
+                    const auto& arm = body_match.arms[ai.index()];
                     if (!arm.has_arm_guard) continue;
                     ForLoopCtx scoped_ctx{};
-                    auto body_ctx =
-                        extend_for_loop_match_arm_ctx(arm, terminating_ctx, &scoped_ctx, ai);
+                    auto body_ctx = extend_for_loop_match_arm_ctx(
+                        arm, terminating_ctx, &scoped_ctx, ai.to<unsigned>());
                     if (!body_ctx) return core::make_unexpected(body_ctx.error());
                     MirBlock guard_block{};
                     guard_block.label = cont_label();
@@ -6456,22 +6633,23 @@ struct BlockPlan {
                     if (!guard) return core::make_unexpected(guard.error());
                     guard_block.term.cond = guard.value();
                     guard_block.term.then_block =
-                        body_match_arm_has_effectful_local(arm, ai)
-                            ? body_match_guard_target(arm, ai, arm.prelude_guard_count())
+                        body_match_arm_has_effectful_local(arm, ai.to<unsigned>())
+                            ? body_match_guard_target(
+                                  arm, ai.to<unsigned>(), arm.prelude_guard_count())
                             : (arm.prelude_guard_count() != 0
-                                   ? body_match_prelude_guard_index[ai][0]
-                                   : body_match_case_index[ai]);
-                    guard_block.term.else_block = body_match_fallthrough_target(ai);
+                                   ? body_match_prelude_guard_index[ai.index()][0]
+                                   : body_match_case_index[ai.index()]);
+                    guard_block.term.else_block = body_match_fallthrough_target(ai.to<unsigned>());
                     if (!fn.blocks.push(guard_block))
                         return frontend_error(FrontendError::TooManyItems, fn.span);
                 }
                 auto prelude_guards = emit_body_match_prelude_guards(body_match, terminating_ctx);
                 if (!prelude_guards) return core::make_unexpected(prelude_guards.error());
-                for (u32 ai = 0; ai < body_match.arms.len; ai++) {
-                    const auto& arm = body_match.arms[ai];
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> ai; ai < body_match.arms.len; ++ai) {
+                    const auto& arm = body_match.arms[ai.index()];
                     ForLoopCtx scoped_ctx{};
-                    auto body_ctx =
-                        extend_for_loop_match_arm_ctx(arm, terminating_ctx, &scoped_ctx, ai);
+                    auto body_ctx = extend_for_loop_match_arm_ctx(
+                        arm, terminating_ctx, &scoped_ctx, ai.to<unsigned>());
                     if (!body_ctx) return core::make_unexpected(body_ctx.error());
                     if (arm.timer_body_index != 0xffffffffu) {
                         auto emitted =
@@ -6487,18 +6665,18 @@ struct BlockPlan {
                         auto cond = mir_value(arm.cond, module, &fn, body_ctx.value());
                         if (!cond) return core::make_unexpected(cond.error());
                         case_block.term.cond = cond.value();
-                        case_block.term.then_block = body_match_then_index[ai];
+                        case_block.term.then_block = body_match_then_index[ai.index()];
                         for (range_int<0, HirForLoopMatchArm::kMaxLocals> li;
                              li < arm.locals.len;) {
-                            if (body_match_arm_local_needs_block[ai][li.index()] &&
+                            if (body_match_arm_local_needs_block[ai.index()][li.index()] &&
                                 arm.locals[li.index()].span.start > arm.cond.span.start) {
                                 case_block.term.then_block =
-                                    body_match_arm_local_index[ai][li.index()];
+                                    body_match_arm_local_index[ai.index()][li.index()];
                                 break;
                             }
                             if (!li.try_set((li + range_constant<1>()).value())) break;
                         }
-                        case_block.term.else_block = body_match_else_index[ai];
+                        case_block.term.else_block = body_match_else_index[ai.index()];
                     } else {
                         set_term_from_hir(&case_block.term, arm.direct_term, body_ctx.value());
                     }
@@ -6635,8 +6813,9 @@ struct BlockPlan {
                             if (!binding) return core::make_unexpected(binding.error());
                             if (!fn.blocks.push(match_body_block))
                                 return frontend_error(FrontendError::TooManyItems, fn.span);
-                            for (u32 gi = 0; gi < arm.guards.len; gi++) {
-                                auto emitted = emit_guard_fail(arm.guards[gi]);
+                            for (::safecpp::range_int<0, UINT32_MAX + 1LL> gi; gi < arm.guards.len;
+                                 ++gi) {
+                                auto emitted = emit_guard_fail(arm.guards[gi.index()]);
                                 if (!emitted) return core::make_unexpected(emitted.error());
                             }
                         }
@@ -6653,10 +6832,11 @@ struct BlockPlan {
                                 return frontend_error(FrontendError::TooManyItems, fn.span);
                         }
                     } else {
-                        for (u32 ai = 0; ai < match_test_count; ai++) {
+                        for (::safecpp::range_int<0, UINT32_MAX + 1LL> ai; ai < match_test_count;
+                             ++ai) {
                             MirBlock test_block{};
                             test_block.label = ai == 0 ? cont_label() : match_test_label();
-                            const auto& arm = source_route.control.match_arms[ai];
+                            const auto& arm = source_route.control.match_arms[ai.index()];
                             auto arm_pattern = mir_value(arm.pattern, module, &fn);
                             if (!arm_pattern) return core::make_unexpected(arm_pattern.error());
                             test_block.term.kind = MirTerminatorKind::Branch;
@@ -6664,8 +6844,8 @@ struct BlockPlan {
                             test_block.term.span = arm.span;
                             test_block.term.lhs = subject.value();
                             test_block.term.rhs = arm_pattern.value();
-                            test_block.term.then_block = match_arm_block_index[ai];
-                            test_block.term.else_block = match_fallback[ai];
+                            test_block.term.then_block = match_arm_block_index[ai.index()];
+                            test_block.term.else_block = match_fallback[ai.index()];
                             if (!fn.blocks.push(test_block))
                                 return frontend_error(FrontendError::TooManyItems, fn.span);
                         }
@@ -6739,8 +6919,10 @@ struct BlockPlan {
                                 if (!binding) return core::make_unexpected(binding.error());
                                 if (!fn.blocks.push(match_body_block))
                                     return frontend_error(FrontendError::TooManyItems, fn.span);
-                                for (i64 gi = 0; gi < range_int{arm.guards.len}.value(); gi++) {
-                                    auto emitted = emit_guard_fail(arm.guards[gi]);
+                                for (::safecpp::range_int<0> gi;
+                                     gi < range_int{arm.guards.len}.value();
+                                     ++gi) {
+                                    auto emitted = emit_guard_fail(arm.guards[gi.index()]);
                                     if (!emitted) return core::make_unexpected(emitted.error());
                                 }
                             }
@@ -6763,44 +6945,45 @@ struct BlockPlan {
 
             // Terminator blocks for conditional loop-body ifs, in the same
             // order their indices were reserved above.
-            for (u32 si = 0; si < step_count; si++) {
-                if (steps[si].kind != RouteStep::Kind::If) continue;
-                const auto& body_if = *steps[si].body_if;
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> si; si < step_count; ++si) {
+                if (steps[si.index()].kind != RouteStep::Kind::If) continue;
+                const auto& body_if = *steps[si.index()].body_if;
                 const bool all_term = body_if.then_kind == HirForLoopIf::BranchKind::Term &&
                                       body_if.else_kind == HirForLoopIf::BranchKind::Term;
                 if (all_term) continue;
-                const ForLoopCtx* step_ctx = route_step_ctx(steps[si]);
+                const ForLoopCtx* step_ctx = route_step_ctx(steps[si.index()]);
                 if (body_if.then_kind == HirForLoopIf::BranchKind::Term ||
-                    steps[si].then_body != nullptr) {
+                    steps[si.index()].then_body != nullptr) {
                     auto branch = emit_if_branch(
-                        steps[si].then_body,
+                        steps[si.index()].then_body,
                         body_if.then_term,
                         step_ctx,
-                        loop_control_target(steps[si],
+                        loop_control_target(steps[si.index()],
                                             body_if.then_kind == HirForLoopIf::BranchKind::Break));
                     if (!branch) return core::make_unexpected(branch.error());
                 }
                 if (body_if.else_kind == HirForLoopIf::BranchKind::Term ||
-                    steps[si].else_body != nullptr) {
+                    steps[si.index()].else_body != nullptr) {
                     auto branch = emit_if_branch(
-                        steps[si].else_body,
+                        steps[si.index()].else_body,
                         body_if.else_term,
                         step_ctx,
-                        loop_control_target(steps[si],
+                        loop_control_target(steps[si.index()],
                                             body_if.else_kind == HirForLoopIf::BranchKind::Break));
                     if (!branch) return core::make_unexpected(branch.error());
                 }
             }
 
             // Fail blocks, one per route/virtual guard step.
-            for (u32 si = 0; si < step_count; si++) {
-                if (steps[si].kind != RouteStep::Kind::Guard) continue;
-                const auto fail_kind = steps[si].guard->fail_kind;
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> si; si < step_count; ++si) {
+                if (steps[si.index()].kind != RouteStep::Kind::Guard) continue;
+                const auto fail_kind = steps[si.index()].guard->fail_kind;
                 // Loop-control guards branch straight to an unrolled step block.
                 if (fail_kind == HirGuard::FailKind::LoopBreak ||
                     fail_kind == HirGuard::FailKind::LoopContinue)
                     continue;
-                auto emitted = emit_guard_fail(*steps[si].guard, route_step_ctx(steps[si]));
+                auto emitted =
+                    emit_guard_fail(*steps[si.index()].guard, route_step_ctx(steps[si.index()]));
                 if (!emitted) return core::make_unexpected(emitted.error());
             }
 
@@ -6828,8 +7011,8 @@ struct BlockPlan {
             const auto kTerminalIndex = plan.take(1, fn.span);
             plan_guard_failures(plan);
             if (plan.failed) return frontend_error(FrontendError::TooManyItems, plan.failure_span);
-            for (u32 gi = 0; gi < kGuardCount; gi++) {
-                const auto& guard = source_route.guards[gi];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> gi; gi < kGuardCount; ++gi) {
+                const auto& guard = source_route.guards[gi.index()];
                 MirBlock guard_block{};
                 guard_block.label = gi == 0 ? entry_label() : cont_label();
                 guard_block.term.kind = MirTerminatorKind::Branch;
@@ -6839,7 +7022,7 @@ struct BlockPlan {
                 guard_block.term.cond = cond.value();
                 if (!(range_int{gi} + range_constant<1>()).to(&guard_block.term.then_block))
                     return frontend_error(FrontendError::TooManyItems, guard.span);
-                guard_block.term.else_block = route_guard_fail[gi];
+                guard_block.term.else_block = route_guard_fail[gi.index()];
                 if (!fn.blocks.push(guard_block))
                     return frontend_error(FrontendError::TooManyItems, fn.span);
             }
@@ -6861,8 +7044,8 @@ struct BlockPlan {
             if (!fn.blocks.push(terminal_block))
                 return frontend_error(FrontendError::TooManyItems, fn.span);
 
-            for (u32 gi = 0; gi < kGuardCount; gi++) {
-                auto emitted = emit_guard_fail(source_route.guards[gi]);
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> gi; gi < kGuardCount; ++gi) {
+                auto emitted = emit_guard_fail(source_route.guards[gi.index()]);
                 if (!emitted) return core::make_unexpected(emitted.error());
             }
 
@@ -6903,10 +7086,10 @@ struct BlockPlan {
                 if (!fn.blocks.push(block))
                     return frontend_error(FrontendError::TooManyItems, fn.span);
 
-                for (u32 gi = 1; gi < kGuardCount; gi++) {
+                for (::safecpp::range_int<1, UINT32_MAX + 1LL> gi; gi < kGuardCount; ++gi) {
                     MirBlock guard_block{};
                     guard_block.label = cont_label();
-                    const auto& guard = source_route.guards[gi];
+                    const auto& guard = source_route.guards[gi.index()];
                     guard_block.term.kind = MirTerminatorKind::Branch;
                     guard_block.term.span = guard.span;
                     auto cond = mir_value(guard.cond, module, &fn);
@@ -6914,7 +7097,7 @@ struct BlockPlan {
                     guard_block.term.cond = cond.value();
                     if (!(range_int{gi} + range_constant<1>()).to(&guard_block.term.then_block))
                         return frontend_error(FrontendError::TooManyItems, guard.span);
-                    guard_block.term.else_block = route_guard_fail[gi];
+                    guard_block.term.else_block = route_guard_fail[gi.index()];
                     if (!fn.blocks.push(guard_block))
                         return frontend_error(FrontendError::TooManyItems, fn.span);
                 }
@@ -6927,8 +7110,8 @@ struct BlockPlan {
                 if (!fn.blocks.push(cont_block))
                     return frontend_error(FrontendError::TooManyItems, fn.span);
 
-                for (u32 gi = 0; gi < kGuardCount; gi++) {
-                    auto emitted = emit_guard_fail(source_route.guards[gi]);
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> gi; gi < kGuardCount; ++gi) {
+                    auto emitted = emit_guard_fail(source_route.guards[gi.index()]);
                     if (!emitted) return core::make_unexpected(emitted.error());
                 }
             } else if (source_route.control.kind == HirControlKind::If) {
@@ -6952,10 +7135,10 @@ struct BlockPlan {
                 if (!fn.blocks.push(block))
                     return frontend_error(FrontendError::TooManyItems, fn.span);
 
-                for (u32 gi = 1; gi < kGuardCount; gi++) {
+                for (::safecpp::range_int<1, UINT32_MAX + 1LL> gi; gi < kGuardCount; ++gi) {
                     MirBlock guard_block{};
                     guard_block.label = cont_label();
-                    const auto& guard = source_route.guards[gi];
+                    const auto& guard = source_route.guards[gi.index()];
                     guard_block.term.kind = MirTerminatorKind::Branch;
                     guard_block.term.span = guard.span;
                     auto cond = mir_value(guard.cond, module, &fn);
@@ -6963,7 +7146,7 @@ struct BlockPlan {
                     guard_block.term.cond = cond.value();
                     if (!(range_int{gi} + range_constant<1>()).to(&guard_block.term.then_block))
                         return frontend_error(FrontendError::TooManyItems, guard.span);
-                    guard_block.term.else_block = route_guard_fail[gi];
+                    guard_block.term.else_block = route_guard_fail[gi.index()];
                     if (!fn.blocks.push(guard_block))
                         return frontend_error(FrontendError::TooManyItems, fn.span);
                 }
@@ -6992,8 +7175,8 @@ struct BlockPlan {
                 if (!fn.blocks.push(else_block))
                     return frontend_error(FrontendError::TooManyItems, fn.span);
 
-                for (u32 gi = 0; gi < kGuardCount; gi++) {
-                    auto emitted = emit_guard_fail(source_route.guards[gi]);
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> gi; gi < kGuardCount; ++gi) {
+                    auto emitted = emit_guard_fail(source_route.guards[gi.index()]);
                     if (!emitted) return core::make_unexpected(emitted.error());
                 }
             } else if (source_route.control.kind == HirControlKind::Match) {
@@ -7018,10 +7201,10 @@ struct BlockPlan {
                 if (!fn.blocks.push(block))
                     return frontend_error(FrontendError::TooManyItems, fn.span);
 
-                for (u32 gi = 1; gi < kGuardCount; gi++) {
+                for (::safecpp::range_int<1, UINT32_MAX + 1LL> gi; gi < kGuardCount; ++gi) {
                     MirBlock guard_block{};
                     guard_block.label = cont_label();
-                    const auto& guard = source_route.guards[gi];
+                    const auto& guard = source_route.guards[gi.index()];
                     guard_block.term.kind = MirTerminatorKind::Branch;
                     guard_block.term.span = guard.span;
                     auto cond = mir_value(guard.cond, module, &fn);
@@ -7029,7 +7212,7 @@ struct BlockPlan {
                     guard_block.term.cond = cond.value();
                     if (!(range_int{gi} + range_constant<1>()).to(&guard_block.term.then_block))
                         return frontend_error(FrontendError::TooManyItems, guard.span);
-                    guard_block.term.else_block = route_guard_fail[gi];
+                    guard_block.term.else_block = route_guard_fail[gi.index()];
                     if (!fn.blocks.push(guard_block))
                         return frontend_error(FrontendError::TooManyItems, fn.span);
                 }
@@ -7041,10 +7224,10 @@ struct BlockPlan {
                     return frontend_error(FrontendError::UnsupportedSyntax,
                                           source_route.control.match_arms[ai].span);
                 };
-                for (u32 ai = 0; ai < kTestCount; ai++) {
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> ai; ai < kTestCount; ++ai) {
                     MirBlock test_block{};
                     test_block.label = ai == 0 ? cont_label() : match_test_label();
-                    const auto& arm = source_route.control.match_arms[ai];
+                    const auto& arm = source_route.control.match_arms[ai.index()];
                     auto arm_pattern = mir_value(arm.pattern, module, &fn);
                     if (!arm_pattern) return core::make_unexpected(arm_pattern.error());
                     test_block.term.kind = MirTerminatorKind::Branch;
@@ -7052,8 +7235,8 @@ struct BlockPlan {
                     test_block.term.span = arm.span;
                     test_block.term.lhs = subject.value();
                     test_block.term.rhs = arm_pattern.value();
-                    test_block.term.then_block = match_arm_block_index[ai];
-                    test_block.term.else_block = match_fallback[ai];
+                    test_block.term.then_block = match_arm_block_index[ai.index()];
+                    test_block.term.else_block = match_fallback[ai.index()];
                     if (!fn.blocks.push(test_block))
                         return frontend_error(FrontendError::TooManyItems, fn.span);
                 }
@@ -7142,8 +7325,9 @@ struct BlockPlan {
                         if (!effects) return core::make_unexpected(effects.error());
                         if (!fn.blocks.push(body_block))
                             return frontend_error(FrontendError::TooManyItems, fn.span);
-                        for (u32 gi = 0; gi < arm.guards.len; gi++) {
-                            auto emitted = emit_guard_fail(arm.guards[gi]);
+                        for (::safecpp::range_int<0, UINT32_MAX + 1LL> gi; gi < arm.guards.len;
+                             ++gi) {
+                            auto emitted = emit_guard_fail(arm.guards[gi.index()]);
                             if (!emitted) return core::make_unexpected(emitted.error());
                         }
                     }
@@ -7161,8 +7345,8 @@ struct BlockPlan {
                     }
                 }
 
-                for (u32 gi = 0; gi < kGuardCount; gi++) {
-                    auto emitted = emit_guard_fail(source_route.guards[gi]);
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> gi; gi < kGuardCount; ++gi) {
+                    auto emitted = emit_guard_fail(source_route.guards[gi.index()]);
                     if (!emitted) return core::make_unexpected(emitted.error());
                 }
             } else {
@@ -7275,8 +7459,8 @@ struct BlockPlan {
                     if (!effects) return core::make_unexpected(effects.error());
                     if (!fn.blocks.push(body_block))
                         return frontend_error(FrontendError::TooManyItems, fn.span);
-                    for (u32 gi = 0; gi < arm.guards.len; gi++) {
-                        auto emitted = emit_guard_fail(arm.guards[gi]);
+                    for (::safecpp::range_int<0, UINT32_MAX + 1LL> gi; gi < arm.guards.len; ++gi) {
+                        auto emitted = emit_guard_fail(arm.guards[gi.index()]);
                         if (!emitted) return core::make_unexpected(emitted.error());
                     }
                 }
@@ -7293,10 +7477,10 @@ struct BlockPlan {
                         return frontend_error(FrontendError::TooManyItems, fn.span);
                 }
             } else {
-                for (u32 ai = 0; ai < kTestCount; ai++) {
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> ai; ai < kTestCount; ++ai) {
                     MirBlock test_block{};
                     test_block.label = match_test_label();
-                    const auto& arm = source_route.control.match_arms[ai];
+                    const auto& arm = source_route.control.match_arms[ai.index()];
                     auto arm_pattern = mir_value(arm.pattern, module, &fn);
                     if (!arm_pattern) return core::make_unexpected(arm_pattern.error());
                     test_block.term.kind = MirTerminatorKind::Branch;
@@ -7304,8 +7488,8 @@ struct BlockPlan {
                     test_block.term.span = arm.span;
                     test_block.term.lhs = subject.value();
                     test_block.term.rhs = arm_pattern.value();
-                    test_block.term.then_block = match_arm_block_index[ai];
-                    test_block.term.else_block = match_fallback[ai];
+                    test_block.term.then_block = match_arm_block_index[ai.index()];
+                    test_block.term.else_block = match_fallback[ai.index()];
                     if (!fn.blocks.push(test_block))
                         return frontend_error(FrontendError::TooManyItems, fn.span);
                 }
@@ -7383,8 +7567,9 @@ struct BlockPlan {
                         if (!effects) return core::make_unexpected(effects.error());
                         if (!fn.blocks.push(body_block))
                             return frontend_error(FrontendError::TooManyItems, fn.span);
-                        for (u32 gi = 0; gi < arm.guards.len; gi++) {
-                            auto emitted = emit_guard_fail(arm.guards[gi]);
+                        for (::safecpp::range_int<0, UINT32_MAX + 1LL> gi; gi < arm.guards.len;
+                             ++gi) {
+                            auto emitted = emit_guard_fail(arm.guards[gi.index()]);
                             if (!emitted) return core::make_unexpected(emitted.error());
                         }
                     }

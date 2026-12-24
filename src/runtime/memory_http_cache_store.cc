@@ -1,5 +1,6 @@
 #include "rut/runtime/memory_http_cache_store.h"
 
+#include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 
 namespace rut {
@@ -14,8 +15,8 @@ bool MemoryHttpCacheStore::find(KeyView key, Record& record) const {
     constexpr auto kBucketWidth = range_int<kWays, __int128_t{kWays} + 1>::constant<kWays>();
     const u32 kStart = start.to<u32>();
     const u32 kEnd = (start + kBucketWidth).to<u32>();
-    for (u32 i = kStart; i < kEnd; ++i) {
-        const auto& entry = entries_[i];
+    for (auto i = ::rut::checked_loop_start<UINT32_MAX + 1LL>(kStart); i < kEnd; ++i) {
+        const auto& entry = entries_[i.index()];
         if (entry.ready && matches(entry, key)) {
             record = {View::borrowed(entry.response, entry.response_len),
                       entry.stored_us,
@@ -38,14 +39,14 @@ bool MemoryHttpCacheStore::find(KeyView key, Record& record) const {
     const u32 kStart = start.to<u32>();
     const u32 kEnd = (start + kBucketWidth).to<u32>();
     u32 victim = kStart;
-    for (u32 i = kStart; i < kEnd; ++i) {
-        const auto& entry = entries_[i];
+    for (auto i = ::rut::checked_loop_start<UINT32_MAX + 1LL>(kStart); i < kEnd; ++i) {
+        const auto& entry = entries_[i.index()];
         if (entry.ready && matches(entry, key)) {
-            victim = i;
+            victim = i.to<unsigned>();
             break;
         }
         if ((!entry.ready && !entry.pending) || entry.generation < entries_[victim].generation)
-            victim = i;
+            victim = i.to<unsigned>();
     }
     auto& entry = entries_[victim];
     entry.ready = entry.ready && matches(entry, key);

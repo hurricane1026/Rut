@@ -1,3 +1,4 @@
+#include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
 
@@ -19,9 +20,10 @@ enum class Action : u8 { ArmFirst, ArmSecond, Detach, Rotate };
     const i64 kFirst = range_int{first_size}.value();
     const i64 kLinked = (range_int(first_size) + range_int(second_size)).value();
     for (auto& head : slots) head.init();
-    for (i64 i = 0; i < 3; ++i) {
-        nodes[i].init();
-        if (i < kLinked) slots[i < kFirst ? 0 : 1].prev->insert_after(&nodes[i]);
+    for (const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
+        nodes[i.index()].init();
+        if (i.value() < kLinked)
+            slots[i.value() < kFirst ? 0 : 1].prev->insert_after(&nodes[i.index()]);
     }
 
     ListNode& node = nodes[selected_index.index()];
@@ -37,26 +39,29 @@ enum class Action : u8 { ArmFirst, ArmSecond, Detach, Rotate };
         if (action == Action::ArmSecond) slots[1].insert_after(&node);
     }
 
-    for (i64 slot = 0; slot < 2; ++slot) {
-        ListNode* previous = &slots[slot];
+    for (const auto slot : ::safecpp::checked_index_range<2>::constant<2>()) {
+        ListNode* previous = &slots[slot.index()];
         auto expect_next = [&](ListNode* expected) {
             const bool kMatches = previous->next == expected && expected->prev == previous;
             previous = expected;
             return kMatches;
         };
-        const Action kArm = slot == 0 ? Action::ArmFirst : Action::ArmSecond;
+        const Action kArm = slot.value() == 0 ? Action::ArmFirst : Action::ArmSecond;
         if (action == kArm && !expect_next(&node)) return false;
-        const i64 kStart = slot == 0 ? 0 : kFirst;
-        const i64 kEnd = slot == 0 ? kFirst : kLinked;
-        for (i64 i = kStart; i < kEnd; ++i)
-            if (i != selected && !expect_next(&nodes[i])) return false;
+        const i64 kStart = slot.value() == 0 ? 0 : kFirst;
+        const i64 kEnd = slot.value() == 0 ? kFirst : kLinked;
+        for (auto i = ::rut::checked_loop_start(kStart); i < kEnd; ++i)
+            if (i != selected && !expect_next(&nodes[i.index()])) return false;
         if (kRotate && selected >= kStart && selected < kEnd && !expect_next(&node)) return false;
-        const bool kEmpty = previous == &slots[slot];
-        if (slots[slot].empty() != kEmpty || !expect_next(&slots[slot])) return false;
+        const bool kEmpty = previous == &slots[slot.index()];
+        if (slots[slot.index()].empty() != kEmpty || !expect_next(&slots[slot.index()]))
+            return false;
     }
-    for (i64 i = 0; i < 3; ++i) {
-        const bool kDetached = i == selected ? action == Action::Detach : i >= kLinked;
-        if (nodes[i].empty() != kDetached || (kDetached && nodes[i].prev != &nodes[i]))
+    for (const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
+        const bool kDetached =
+            i.value() == selected ? action == Action::Detach : i.value() >= kLinked;
+        if (nodes[i.index()].empty() != kDetached ||
+            (kDetached && nodes[i.index()].prev != &nodes[i.index()]))
             return false;
     }
     return true;
@@ -68,11 +73,11 @@ enum class Action : u8 { ArmFirst, ArmSecond, Detach, Rotate };
     range_int<0, 121> cases;
     for (range_int<0, 5> first; first <= 3; ++first)
         for (range_int<0, 5> second; (first + second).value() <= 3; ++second)
-            for (i64 selected = 0; selected < 3; ++selected)
+            for (const auto selected : ::safecpp::checked_index_range<3>::constant<3>())
                 for (const Action kAction : kActions) {
                     ++cases;
                     if (!timer_list_transition(
-                            first.to<u16>(), second.to<u16>(), selected, kAction))
+                            first.to<u16>(), second.to<u16>(), selected.value(), kAction))
                         return false;
                 }
     return cases == 120;

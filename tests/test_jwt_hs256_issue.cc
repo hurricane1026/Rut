@@ -2,6 +2,7 @@
 #include "rut/runtime/json.h"
 #include "rut/runtime/jwt_claims.h"
 #include "rut/runtime/jwt_hs256.h"
+#include "safecpp/checked_index_range.h"
 #include "test_buffer.h"
 
 #include <openssl/crypto.h>
@@ -30,8 +31,8 @@ bool decode_base64url(Str input, char* output, u32 capacity, u32& length) {
     if (!input.ptr || input.len.value() % 4 == 1) return false;
     auto accumulator = safecpp::ModularBits{0u};
     u32 bits = 0;
-    for (i64 i = 0; i < input.len.value(); test::add_test_count(i)) {
-        const char c = input.ptr[i];
+    for (::safecpp::range_int<0> i; i < input.len.value(); ++i) {
+        const char c = input.ptr[i.index()];
         u32 value;
         if (c >= 'A' && c <= 'Z')
             value = test::checked_test_difference<decltype(value)>(c, 'A');
@@ -65,12 +66,12 @@ bool decode_base64url(Str input, char* output, u32 capacity, u32& length) {
 bool authenticate(Str token, Str key, char* payload, u32 capacity, u32& payload_len) {
     u32 first = token.len.value();
     u32 second = token.len.value();
-    for (i64 i = 0; i < token.len.value(); test::add_test_count(i)) {
-        if (token.ptr[i] != '.') continue;
+    for (::safecpp::range_int<0> i; i < token.len.value(); ++i) {
+        if (token.ptr[i.index()] != '.') continue;
         if (first == token.len.value())
-            first = i;
+            first = i.value();
         else if (second == token.len.value())
-            second = i;
+            second = i.value();
         else
             return false;
     }
@@ -156,7 +157,8 @@ TEST(jwt_hs256_issue, fixed_profile_round_trips_signature_and_lifetime_claims) {
                                    "\"iat\":1700000000,\"exp\":1700003600}")));
 
     char changed[kMaxJwtHs256TokenBytes];
-    for (u32 i = 0; i < token_len; ++i) changed[i] = token[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < token_len; ++i)
+        changed[i.index()] = token[i.index()];
     changed[test::checked_test_difference(token_len, 1)] =
         changed[test::checked_test_difference(token_len, 1)] == 'A' ? 'B' : 'A';
     CHECK(!authenticate(
@@ -213,7 +215,7 @@ TEST(jwt_hs256_issue, rejects_weak_keys_bad_text_bad_time_and_small_output) {
         {key, 32}, valid, valid, valid, 0x7ffffffffffffffeLL, 1, token, sizeof(token), length));
     CHECK(jwt_hs256_issue({key, 32}, valid, valid, valid, 1000, 1, token, sizeof(token), length));
     const u32 exact_length = length;
-    for (u32 i = 0; i < exact_length; ++i) token[i] = 'z';
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < exact_length; ++i) token[i.index()] = 'z';
     CHECK(!jwt_hs256_issue({key, 32},
                            valid,
                            valid,
@@ -224,7 +226,8 @@ TEST(jwt_hs256_issue, rejects_weak_keys_bad_text_bad_time_and_small_output) {
                            test::checked_test_difference(exact_length, 1),
                            length));
     CHECK_EQ(length, 0u);
-    for (u32 i = 0; i < exact_length; ++i) CHECK_EQ(token[i], 'z');
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < exact_length; ++i)
+        CHECK_EQ(token[i.index()], 'z');
     CHECK(jwt_hs256_issue({key, 32}, valid, valid, valid, 1000, 1, token, exact_length, length));
     CHECK_EQ(length, exact_length);
     CHECK(
@@ -321,7 +324,8 @@ TEST(jwt_hs256_issue, issues_jti_with_bounded_validation_and_verified_signature)
     CHECK(jwt_claims_valid_with_lifetime(
         claims, {payload, payload_len}, lit_str("issuer"), lit_str("orders"), 1700000000, 60, 60));
     char tampered[kMaxJwtHs256TokenBytes];
-    for (u32 i = 0; i < length; ++i) tampered[i] = token[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < length; ++i)
+        tampered[i.index()] = token[i.index()];
     tampered[test::checked_test_difference(length, 1)] =
         tampered[test::checked_test_difference(length, 1)] == 'A' ? 'B' : 'A';
     CHECK(!authenticate(
@@ -695,7 +699,9 @@ TEST(jwt_hs256_issue, scope_list_preserves_bytes_and_matches_independent_signatu
     // A whole-list limit does not relax the existing combined payload bound.
     const auto overhead = test::checked_test_difference(payload_len, scope.len.value());
     char large_scopes[json::kMaxBytes + 1];
-    for (u32 i = 0; i < sizeof(large_scopes); ++i) large_scopes[i] = i % 2 == 0 ? 'a' : ' ';
+    for (::safecpp::range_int<0, __int128_t{sizeof(large_scopes)} + 1> i; i < sizeof(large_scopes);
+         ++i)
+        large_scopes[i.index()] = i.to<unsigned>() % 2 == 0 ? 'a' : ' ';
     const auto exact_scope_bytes =
         test::checked_test_difference(kMaxJwtHs256PayloadBytes, overhead);
     // End on a nonempty token without changing the requested boundary length.

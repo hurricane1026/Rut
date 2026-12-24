@@ -3,6 +3,7 @@
 #include "fixture_wire.h"
 #include "rut/common/checked_index_range.h"
 #include "rut/common/modular_int.h"
+#include "safecpp/checked_index_range.h"
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -101,7 +102,7 @@ static bool parse_proc_stat(const std::string& text,
     if (process_state != nullptr) *process_state = state;
     manifest.ppid = static_cast<pid_t>(ppid);
     manifest.pgid = static_cast<pid_t>(pgid);
-    for (int field = 6; field <= 22; ++field) {
+    for (::safecpp::range_int<6, 24> field; field <= 22; ++field) {
         if (field == 6) {
             long sid = 0;
             if (!(fields >> sid)) return false;

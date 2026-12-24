@@ -2,6 +2,7 @@
 #include "rut/runtime/ws_deflate.h"
 #include "rut/runtime/ws_frame.h"
 #include "rut/runtime/ws_terminate.h"
+#include "safecpp/checked_index_range.h"
 #include "test_buffer.h"
 #include <cstring>
 #include <vector>
@@ -121,22 +122,25 @@ TEST(ws_deflate, rfc_vectors_decode_with_split_input_and_frame_relative_masking)
                 const u8 key[] = {4, 3, 2, 1};
                 auto wire = bytes;
                 if (masked) ws_unmask(wire.data(), wire.size(), key);
-                for (u32 offset = 0; offset < wire.size();) {
+                for (range_int<0, __int128_t{UINT32_MAX} + 1> offset; offset < wire.size();) {
                     const auto take =
-                        test::checked_test_difference<size_t>(wire.size(), offset) < stride
-                            ? test::checked_test_difference(wire.size(), offset)
+                        test::checked_test_difference<size_t>(wire.size(), offset.to<unsigned>()) <
+                                stride
+                            ? test::checked_test_difference(wire.size(), offset.to<unsigned>())
                             : stride;
                     REQUIRE_EQ(ws_inflate_chunk(*owner.codec(),
-                                                wire.data() + offset,
+                                                wire.data() + offset.index(),
                                                 take,
                                                 false,
                                                 output,
                                                 sizeof(output),
                                                 &length,
                                                 masked ? key : nullptr,
-                                                offset),
+                                                offset.to<unsigned>()),
                                WsDeflateStatus::Ok);
-                    test::add_test_count(offset, take);
+                    if (!offset.try_set(
+                            test::checked_test_sum<unsigned>(offset.to<unsigned>(), take)))
+                        test::test_arithmetic_failure();
                 }
                 REQUIRE_EQ(ws_inflate_chunk(*owner.codec(), nullptr, 0, true, output, 32, &length),
                            WsDeflateStatus::Ok);
@@ -237,9 +241,9 @@ TEST(ws_deflate, decoded_and_wire_work_limits_fail_without_publishing_partial_ou
 }
 
 TEST(ws_deflate, all_window_sizes_and_large_incompressible_payloads_fit_one_codec_slice) {
-    for (u8 window = 8; window <= 15; ++window) {
+    for (::safecpp::range_int<8, 17> window; window <= 15; ++window) {
         Owner owner;
-        REQUIRE(owner.init({window, window, false}));
+        REQUIRE(owner.init({window.to<unsigned char>(), window.to<unsigned char>(), false}));
         std::vector<u8> input(kWsMaxMessageCapacity);
         u32 random = 0x12345678;
         for (u8& byte : input) {
@@ -254,7 +258,7 @@ TEST(ws_deflate, all_window_sizes_and_large_incompressible_payloads_fit_one_code
         i64 compressed_length = 0;
         i64 output_length = 0;
         i64 storage_after_first_message = 0;
-        for (u32 round = 0; round < 3; ++round) {
+        for (const auto round : ::safecpp::checked_index_range<3>::constant<3>()) {
             REQUIRE_EQ(ws_deflate_payload(*owner.codec(),
                                           input.data(),
                                           static_cast<u32>(input.size()),
@@ -274,7 +278,7 @@ TEST(ws_deflate, all_window_sizes_and_large_incompressible_payloads_fit_one_code
             CHECK_EQ(output_length, input.size());
             CHECK_EQ(memcmp(output.data(), input.data(), input.size()), 0);
             CHECK(ws_deflate_storage_used(*owner.codec()) < SlicePool::kBulkSliceSize);
-            if (round == 0)
+            if (round.to<unsigned>() == 0)
                 storage_after_first_message = ws_deflate_storage_used(*owner.codec());
             else
                 CHECK_EQ(ws_deflate_storage_used(*owner.codec()), storage_after_first_message);

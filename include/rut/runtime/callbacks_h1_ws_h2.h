@@ -7,6 +7,7 @@
 #include "rut/runtime/callbacks.h"
 #include "rut/runtime/format_integer.h"
 #include "rut/runtime/ws_handshake.h"
+#include "safecpp/checked_index_range.h"
 
 namespace rut {
 template <typename Loop>
@@ -33,8 +34,8 @@ void h1ws_h2_drive(Loop*, Connection&);
         return true;
     };
     Str status{};
-    for (i64 i = 0; i < count; ++i)
-        if (headers[i].name.eq(lit_str(":status"))) status = headers[i].value;
+    for (::safecpp::range_int<0> i; i < count; ++i)
+        if (headers[i.index()].name.eq(lit_str(":status"))) status = headers[i.index()].value;
     if (status.len.value() == 3) {
         range_int<0, 10> d0;
         range_int<0, 10> d1;
@@ -55,8 +56,8 @@ void h1ws_h2_drive(Loop*, Connection&);
     } else if (!status.len.value() || !put(lit_str("HTTP/1.1 ")) || !put(status) ||
                !put(lit_str(" Upstream Response\r\nConnection: close\r\n")))
         return 0;
-    for (i64 i = 0; i < count; ++i) {
-        const auto& h = headers[i];
+    for (::safecpp::range_int<0> i; i < count; ++i) {
+        const auto& h = headers[i.index()];
         if (!h.name.len.value() || h.name.ptr[0] == ':' ||
             h2_is_prohibited_response_header(h.name.ptr, h.name.len.value()) ||
             http_header_name_eq_ci(h.name.ptr, h.name.len.value(), "content-length", 14))
@@ -308,8 +309,8 @@ inline bool h1ws_h2_hop_header(const ParsedRequest& req, Str name) {
         http_header_name_eq_ci(name.ptr, name.len.value(), "sec-websocket-key", 17) ||
         http_header_name_eq_ci(name.ptr, name.len.value(), "sec-websocket-accept", 20))
         return true;
-    for (u32 i = 0; i < req.header_count; ++i) {
-        const auto& header = req.headers[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < req.header_count; ++i) {
+        const auto& header = req.headers[i.index()];
         if (!http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "connection", 10))
             continue;
         if (ws_connection_list_contains(header.value, name)) return true;
@@ -378,10 +379,12 @@ bool h1ws_h2_start(Loop* loop, Connection& c, const RouteEntry* route, u16 uid) 
             return true;
         }
         Str host{};
-        for (u32 i = 0; i < request.header_count; ++i)
-            if (http_header_name_eq_ci(
-                    request.headers[i].name.ptr, request.headers[i].name.len.value(), "host", 4))
-                host = request.headers[i].value;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < request.header_count; ++i)
+            if (http_header_name_eq_ci(request.headers[i.index()].name.ptr,
+                                       request.headers[i.index()].name.len.value(),
+                                       "host",
+                                       4))
+                host = request.headers[i.index()].value;
         hpack::Header hs[Http2Conn::kMaxHeadersPerReq];
         char names[Http2Conn::kHeaderScratchCap];
         using NameBytes = range_int<0, __int128_t{Http2Conn::kHeaderScratchCap} + 1>;
@@ -393,8 +396,8 @@ bool h1ws_h2_start(Loop* loop, Connection& c, const RouteEntry* route, u16 uid) 
                  cfg->upstreams[uid].tls.enabled ? lit_str("https") : lit_str("http")};
         hs[3] = {lit_str(":authority"), host};
         hs[4] = {lit_str(":path"), request.path};
-        for (u32 i = 0; i < request.header_count; ++i) {
-            const auto& h = request.headers[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < request.header_count; ++i) {
+            const auto& h = request.headers[i.index()];
             if (h1ws_h2_hop_header(request, h.name)) continue;
             range_int<6, __int128_t{Http2Conn::kMaxHeadersPerReq} + 1> next;
             const auto start = used;

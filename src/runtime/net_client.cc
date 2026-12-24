@@ -7,6 +7,7 @@
 #include "rut/platform/socket.h"
 #include "rut/runtime/https_fetch.h"
 #include "rut/runtime/json.h"
+#include "safecpp/checked_index_range.h"
 #include <new>
 #include <utility>
 
@@ -32,9 +33,9 @@ bool net_endpoint(Str configuration, bool datagram, NetEndpoint& endpoint) {
     thread_local json::Document doc;
     if (!doc.parse(configuration) || doc.nodes[0].kind != json::Kind::Object) return false;
     u32 seen = 0;
-    for (i64 n = doc.nodes[0].child; n != json::kNone; n = doc.nodes[n].next) {
+    for (auto n : doc.children(0)) {
         json::Writer key{doc.scratch};
-        if (!doc.string(doc.nodes[n].key, key)) return false;
+        if (!doc.string(doc.nodes[n.index()].key, key)) return false;
         const Str name{doc.scratch, key.len};
         decltype(seen) bit = 0;
         i64 cap = 0;
@@ -51,21 +52,21 @@ bool net_endpoint(Str configuration, bool datagram, NetEndpoint& endpoint) {
             bit = 128;
             i64 number = 0;
             Port port;
-            if (doc.nodes[n].kind != json::Kind::Number || !json::integer(doc.raw(n), number) ||
-                !port.try_set(number))
+            if (doc.nodes[n.index()].kind != json::Kind::Number ||
+                !json::integer(doc.raw(n.value()), number) || !port.try_set(number))
                 return false;
             endpoint.dns_port = port.to<u16>();
         } else if (name.eq(lit_str("port"))) {
             bit = 2;
             i64 number = 0;
             Port port;
-            if (doc.nodes[n].kind != json::Kind::Number || !json::integer(doc.raw(n), number) ||
-                !port.try_set(number))
+            if (doc.nodes[n.index()].kind != json::Kind::Number ||
+                !json::integer(doc.raw(n.value()), number) || !port.try_set(number))
                 return false;
             endpoint.port = port.to<u16>();
         } else if (name.eq(lit_str("tls"))) {
             bit = 4;
-            const Str raw = doc.raw(n);
+            const Str raw = doc.raw(n.value());
             if (raw.eq(lit_str("true")))
                 endpoint.tls.enabled = true;
             else if (!raw.eq(lit_str("false")))
@@ -83,8 +84,8 @@ bool net_endpoint(Str configuration, bool datagram, NetEndpoint& endpoint) {
             i64 number = 0;
             using IdleMillis = range_int<1, 60001>;
             IdleMillis millis;
-            if (datagram || doc.nodes[n].kind != json::Kind::Number ||
-                !json::integer(doc.raw(n), number) || !millis.try_set(number))
+            if (datagram || doc.nodes[n.index()].kind != json::Kind::Number ||
+                !json::integer(doc.raw(n.value()), number) || !millis.try_set(number))
                 return false;
             endpoint.pool_idle_ms = millis.to<u32>();
         } else
@@ -96,9 +97,10 @@ bool net_endpoint(Str configuration, bool datagram, NetEndpoint& endpoint) {
             if (!capacity.try_set(cap)) return false;
             const auto text_capacity = capacity - range_int<1, 2>{};
             json::Writer out{value, text_capacity.value()};
-            if (!doc.string(n, out) || !out.ok || !out.len) return false;
-            for (i64 i = 0; i < out.len; ++i)
-                if (const u8 byte = byte_value(value[i]); byte < 32 || byte == 127) return false;
+            if (!doc.string(n.value(), out) || !out.ok || !out.len) return false;
+            for (::safecpp::range_int<0> i; i < out.len; ++i)
+                if (const u8 byte = byte_value(value[i.index()]); byte < 32 || byte == 127)
+                    return false;
             value[out.len] = 0;
         }
     }
@@ -125,11 +127,13 @@ core::Expected<void, Error> NetClientWorker::start() {
         storage.destroy();
         return core::make_unexpected(Error::make(ENOMEM, Error::Source::Mmap));
     }
-    for (u32 i = 0; i < kCapacity; ++i) ::new (&slots[i]) Slot();
+    for (::safecpp::range_int<0, __int128_t{kCapacity} + 1> i; i < kCapacity; ++i)
+        ::new (&slots[i.index()]) Slot();
     __atomic_store_n(&stopping, 0u, __ATOMIC_RELEASE);
     const int code = pthread_create(&thread, nullptr, entry, this);
     if (code) {
-        for (i64 i = 0; i < range_constant<kCapacity>().value(); ++i) slots[i].~Slot();
+        for (const auto i : ::safecpp::checked_index_range<kCapacity>::constant<kCapacity>())
+            slots[i.index()].~Slot();
         storage.destroy();
         slots = nullptr;
         return core::make_unexpected(Error::make(code, Error::Source::Thread));
@@ -143,7 +147,8 @@ void NetClientWorker::stop() {
     if (const int error = pthread_join(thread, nullptr); error != 0)
         RUT_TRAP("NetClientWorker::stop: pthread_join failed (error=%d)", error);
     constexpr auto kSlotBytes = range_int<sizeof(Slot), sizeof(Slot) + 1>{}.scaled_by<kCapacity>();
-    for (i64 i = 0; i < range_constant<kCapacity>().value(); ++i) slots[i].~Slot();
+    for (const auto i : ::safecpp::checked_index_range<kCapacity>::constant<kCapacity>())
+        slots[i.index()].~Slot();
     OPENSSL_cleanse(slots, kSlotBytes.to_u64());
     storage.destroy();
     slots = nullptr;
@@ -160,8 +165,8 @@ void NetClientWorker::adopt_config(const void* config) {
 }
 void NetClientWorker::cancel(u32 owner, u64 generation) {
     if (!started) return;
-    for (u32 i = 0; i < kCapacity; ++i) {
-        auto& s = slots[i];
+    for (::safecpp::range_int<0, __int128_t{kCapacity} + 1> i; i < kCapacity; ++i) {
+        auto& s = slots[i.index()];
         const auto state = __atomic_load_n(&s.phase, __ATOMIC_ACQUIRE);
         if (state != Empty && s.owner == owner && (!generation || s.generation == generation))
             __atomic_store_n(&s.phase, u32{Cancelled}, __ATOMIC_RELEASE);
@@ -182,8 +187,8 @@ NetReply NetClientWorker::call(u32 owner,
     if (!started || !generation || !now || !timeout_ms.try_set(timeout)) return reply;
     const bool opening = operation == NetOp::Tcp || operation == NetOp::Udp;
     Slot* found = nullptr;
-    for (u32 i = 0; i < kCapacity; ++i) {
-        auto& s = slots[i];
+    for (::safecpp::range_int<0, __int128_t{kCapacity} + 1> i; i < kCapacity; ++i) {
+        auto& s = slots[i.index()];
         const auto state = __atomic_load_n(&s.phase, __ATOMIC_ACQUIRE);
         if (state == Empty || state == Cancelled || s.owner != owner || s.generation != generation)
             continue;
@@ -235,9 +240,9 @@ NetReply NetClientWorker::call(u32 owner,
             reply.status = -4;
             return reply;
         }
-        for (u32 i = 0; i < kCapacity; ++i)
-            if (__atomic_load_n(&slots[i].phase, __ATOMIC_ACQUIRE) == Empty) {
-                found = &slots[i];
+        for (::safecpp::range_int<0, __int128_t{kCapacity} + 1> i; i < kCapacity; ++i)
+            if (__atomic_load_n(&slots[i.index()].phase, __ATOMIC_ACQUIRE) == Empty) {
+                found = &slots[i.index()];
                 break;
             }
         if (!found) {
@@ -387,8 +392,8 @@ void NetClientWorker::run() {
     const timespec idle{0, 1000000};
     while (!__atomic_load_n(&stopping, __ATOMIC_ACQUIRE)) {
         sweep(jwt_monotonic_ms());
-        for (u32 i = 0; i < kCapacity; ++i) {
-            auto& s = slots[i];
+        for (::safecpp::range_int<0, __int128_t{kCapacity} + 1> i; i < kCapacity; ++i) {
+            auto& s = slots[i.index()];
             const auto phase = __atomic_load_n(&s.phase, __ATOMIC_ACQUIRE);
             if (phase == Empty || phase == Idle || phase == Done) continue;
             if (phase == Cancelled) {
@@ -431,7 +436,8 @@ void NetClientWorker::run() {
         }
         nanosleep(&idle, nullptr);
     }
-    for (u32 i = 0; i < kCapacity; ++i) close(slots[i]);
+    for (::safecpp::range_int<0, __int128_t{kCapacity} + 1> i; i < kCapacity; ++i)
+        close(slots[i.index()]);
     for (auto& p : parked) close(p);
 }
 bool NetClientWorker::success(Slot& s, u32 scalar) {
@@ -585,9 +591,9 @@ bool NetClientWorker::read(Slot& s) {
     if (s.operation == NetOp::ReadLine) {
         wanted = 0;
         const auto limit = buffered.min(requested);
-        for (i64 i = 0; i < limit.value(); ++i) {
+        for (::safecpp::range_int<0> i; i < limit.value(); ++i) {
             range_int<0, kMaxBytes> pos;
-            if (!pos.try_set(i)) break;
+            if (!pos.try_set(i.value())) break;
             if (pos.at(s.buffer) == '\n') {
                 wanted = (pos + range_constant<1>()).value();
                 break;

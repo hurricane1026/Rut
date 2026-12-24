@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rut/common/byte_span.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/http_header_validation.h"
 #include "rut/common/range_int.h"
 #include "rut/runtime/http_parser.h"
@@ -68,8 +69,8 @@ inline bool access_log_downstream_host_record_is_canonical(
     const i64 used =
         record.state == AccessLogDownstreamHostState::Complete ? record.observed_length : 0;
     constexpr i64 kHostMax = range_constant<kAccessLogDownstreamHostMax>().value();
-    for (i64 i = used; i < kHostMax; i++)
-        if (record.value[i] != '\0') return false;
+    for (auto i = ::rut::checked_loop_start(used); i < kHostMax; ++i)
+        if (record.value[i.index()] != '\0') return false;
     return true;
 }
 
@@ -154,8 +155,8 @@ inline void capture_access_log_downstream_host_snapshot(AccessLogDownstreamHostS
     range_int<0, __int128_t{UINT32_MAX} + 1> host_count;
     Str host{nullptr, 0u};
     bool views_valid = true;
-    for (u32 i = 0; i < request.header_count; i++) {
-        const Header& header = request.headers[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < request.header_count; ++i) {
+        const Header& header = request.headers[i.index()];
         if (!access_log_header_view_in_bounds(
                 header.name, receive_data, receive_length, original_header_end) ||
             !access_log_header_view_in_bounds(
@@ -187,7 +188,8 @@ inline void capture_access_log_downstream_host_snapshot(AccessLogDownstreamHostS
         } else {
             snapshot.record.state = AccessLogDownstreamHostState::Complete;
             snapshot.record.observed_length = observed_length;
-            for (i64 i = 0; i < host.len.value(); i++) snapshot.record.value[i] = host.ptr[i];
+            for (::safecpp::range_int<0> i; i < host.len.value(); ++i)
+                snapshot.record.value[i.index()] = host.ptr[i.index()];
         }
     }
     snapshot.original_header_end = original_header_end;
@@ -221,7 +223,8 @@ inline void canonicalize_access_log_downstream_host_record(
             out.state = source.state;
             out.observed_length = source.observed_length;
             const i64 observed_length = range_int{source.observed_length}.value();
-            for (i64 i = 0; i < observed_length; i++) out.value[i] = source.value[i];
+            for (::safecpp::range_int<0> i; i < observed_length; ++i)
+                out.value[i.index()] = source.value[i.index()];
             return;
         }
         case AccessLogDownstreamHostState::OverLimit:

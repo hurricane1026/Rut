@@ -29,6 +29,7 @@
 #include "rut/jit/jit_engine.h"
 #include "rut/runtime/route_art.h"
 #include "rut/runtime/route_canon.h"
+#include "safecpp/checked_index_range.h"
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -184,9 +185,9 @@ struct LinearTable {
     void build(u32 n) {
         if (n > kMaxRoutes) RUT_TRAP("benchmark route count exceeds table capacity");
         count = n;
-        for (u32 i = 0; i < n; i++) {
-            routes[i] = kSaasRoutes[i].ptr;
-            lens[i] = kSaasRoutes[i].len.value();
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < n; ++i) {
+            routes[i.index()] = kSaasRoutes[i.index()].ptr;
+            lens[i.index()] = kSaasRoutes[i.index()].len.value();
         }
     }
 
@@ -216,9 +217,9 @@ ArtTrie build_art(u32 n) {
 struct CanonProbes {
     Str canon[kMaxRoutes];
     void build(u32 n) {
-        for (u32 i = 0; i < n; i++) {
-            const Str raw = kSaasRoutes[i];
-            canon[i] = canonicalize_request(raw);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < n; ++i) {
+            const Str raw = kSaasRoutes[i.index()];
+            canon[i.index()] = canonicalize_request(raw);
         }
     }
 };
@@ -229,11 +230,12 @@ double run_bench(Match match, i64 iters) {
     if (iters <= 0) RUT_TRAP("benchmark needs a positive iteration count");
     volatile u32 sink = 0;
     // Warmup
-    for (i64 i = 0; i < 50000; i++) sink ^= match();
-    auto start = std::chrono::high_resolution_clock::now();
-    for (auto remaining = iters; remaining > 0;) {
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<50000>::constant<50000>())
         sink ^= match();
-        if (!try_subtract_from(&remaining, 1)) RUT_TRAP("benchmark iteration count underflow");
+    auto start = std::chrono::high_resolution_clock::now();
+    for (auto remaining = range_int{iters}; remaining > 0;) {
+        sink ^= match();
+        --remaining;
     }
     auto end = std::chrono::high_resolution_clock::now();
     [[maybe_unused]] const auto result = sink;

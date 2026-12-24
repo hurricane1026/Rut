@@ -1,4 +1,5 @@
 #include "rut/runtime/access_log_live.h"
+#include "safecpp/checked_index_range.h"
 #include "test_buffer.h"
 #include <atomic>
 #include <cstring>
@@ -20,12 +21,12 @@ AccessLogEntry live_entry(u64 sequence) {
     entry.status = static_cast<u16>(200u + sequence % 300u);
     entry.method = static_cast<u8>(sequence % 10u);
     entry.shard_id = static_cast<u8>(sequence % 64u);
-    for (u32 i = 0; i < sizeof(entry.path); i++)
-        entry.path[i] =
-            test::checked_test_sum<char>('a', test::checked_test_sum<size_t>(sequence, i) % 26u);
-    for (u32 i = 0; i < sizeof(entry.upstream); i++)
-        entry.upstream[i] =
-            test::checked_test_sum<char>('A', test::checked_test_sum<size_t>(sequence, i) % 26u);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < sizeof(entry.path); ++i)
+        entry.path[i.index()] = test::checked_test_sum<char>(
+            'a', test::checked_test_sum<size_t>(sequence, i.to<unsigned>()) % 26u);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < sizeof(entry.upstream); ++i)
+        entry.upstream[i.index()] = test::checked_test_sum<char>(
+            'A', test::checked_test_sum<size_t>(sequence, i.to<unsigned>()) % 26u);
     entry.target_length = kAccessLogCompleteTargetMax;
     entry.target_state = AccessLogTargetState::Complete;
     return entry;
@@ -44,8 +45,8 @@ bool peek_is(const LiveAccessLogPeek& peek, u64 position, u64 sequence) {
 u64 entries_hash(const LiveAccessLogRing& ring) {
     const auto* bytes = reinterpret_cast<const unsigned char*>(ring.entries);
     safecpp::ModularBits<u64> hash{1469598103934665603ull};
-    for (u32 i = 0; i < sizeof(ring.entries); i++) {
-        hash ^= safecpp::ModularBits<u64>{bytes[i]};
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < sizeof(ring.entries); ++i) {
+        hash ^= safecpp::ModularBits<u64>{bytes[i.index()]};
         hash *= safecpp::ModularBits<u64>{1099511628211ull};
     }
     return hash.bits();
@@ -110,17 +111,17 @@ TEST(access_log_live, multiple_entries_remain_fifo) {
     LiveAccessLogRing ring;
     ring.init();
     LiveAccessLogTicket tickets[4];
-    for (u64 sequence = 0; sequence < 4u; sequence++) {
-        const auto result = ring.try_publish(live_entry(sequence));
+    for (const auto sequence : ::safecpp::checked_index_range<4>::constant<4>()) {
+        const auto result = ring.try_publish(live_entry(sequence.to_u64()));
         REQUIRE(result.status == LiveAccessLogPublishStatus::Published);
-        tickets[sequence] = result.ticket;
+        tickets[sequence.index()] = result.ticket;
     }
-    for (u64 sequence = 0; sequence < 4u; sequence++) {
+    for (const auto sequence : ::safecpp::checked_index_range<4>::constant<4>()) {
         const LiveAccessLogPeek peek = ring.peek();
-        REQUIRE(peek_is(peek, sequence, sequence));
-        CHECK_FALSE(ring.acknowledged(tickets[sequence]));
-        REQUIRE(ring.commit(sequence));
-        CHECK(ring.acknowledged(tickets[sequence]));
+        REQUIRE(peek_is(peek, sequence.to_u64(), sequence.to_u64()));
+        CHECK_FALSE(ring.acknowledged(tickets[sequence.index()]));
+        REQUIRE(ring.commit(sequence.to_u64()));
+        CHECK(ring.acknowledged(tickets[sequence.index()]));
     }
     CHECK_FALSE(ring.peek().valid);
 }
@@ -128,11 +129,13 @@ TEST(access_log_live, multiple_entries_remain_fifo) {
 TEST(access_log_live, full_rejects_transactionally_then_one_commit_reopens_one_slot) {
     LiveAccessLogRing ring;
     ring.init();
-    for (u64 sequence = 0; sequence < LiveAccessLogRing::kCapacity; sequence++) {
-        const auto result = ring.try_publish(live_entry(sequence));
+    for (::safecpp::range_int<0, __int128_t{LiveAccessLogRing::kCapacity} + 1> sequence;
+         sequence < LiveAccessLogRing::kCapacity;
+         ++sequence) {
+        const auto result = ring.try_publish(live_entry(sequence.to_u64()));
         REQUIRE(result.status == LiveAccessLogPublishStatus::Published);
         REQUIRE(result.ticket.valid);
-        CHECK_EQ(result.ticket.end_position, test::checked_test_sum<size_t>(sequence, 1u));
+        CHECK_EQ(result.ticket.end_position, test::checked_test_sum<size_t>(sequence.to_u64(), 1u));
     }
     CHECK_EQ(ring.published_pos.load(std::memory_order_relaxed), 512u);
     CHECK_EQ(ring.committed_pos.load(std::memory_order_relaxed), 0u);
@@ -237,8 +240,9 @@ TEST(access_log_live, threaded_release_acquire_spsc_preserves_exact_order) {
     std::thread producer([&] {
         ready.fetch_add(1u, std::memory_order_release);
         while (!start.load(std::memory_order_acquire)) std::this_thread::yield();
-        for (u64 sequence = 0u; sequence < kCount && !abort.load(std::memory_order_acquire);) {
-            const auto result = ring.try_publish(live_entry(sequence));
+        for (range_int<0, kCount + 1> sequence;
+             sequence < kCount && !abort.load(std::memory_order_acquire);) {
+            const auto result = ring.try_publish(live_entry(sequence.to_u64()));
             if (result.status == LiveAccessLogPublishStatus::Published) {
                 if (!result.ticket.valid) {
                     abort.store(true, std::memory_order_release);
@@ -257,13 +261,15 @@ TEST(access_log_live, threaded_release_acquire_spsc_preserves_exact_order) {
     std::thread consumer([&] {
         ready.fetch_add(1u, std::memory_order_release);
         while (!start.load(std::memory_order_acquire)) std::this_thread::yield();
-        for (u64 sequence = 0u; sequence < kCount && !abort.load(std::memory_order_acquire);) {
+        for (range_int<0, kCount + 1> sequence;
+             sequence < kCount && !abort.load(std::memory_order_acquire);) {
             const LiveAccessLogPeek peek = ring.peek();
             if (!peek.valid) {
                 std::this_thread::yield();
                 continue;
             }
-            if (!peek_is(peek, sequence, sequence) || !ring.commit(peek.position)) {
+            if (!peek_is(peek, sequence.to_u64(), sequence.to_u64()) ||
+                !ring.commit(peek.position)) {
                 abort.store(true, std::memory_order_release);
                 break;
             }

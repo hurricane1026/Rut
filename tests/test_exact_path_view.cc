@@ -1,4 +1,5 @@
 #include "rut/common/exact_path_view.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 
 using namespace rut;
@@ -19,13 +20,14 @@ bool failure_leaves_output_unchanged(Str raw,
                                      ExactPathNormalizationResult expected,
                                      u32 capacity = kMaxExactPathViewLen) {
     char output[kMaxExactPathViewLen];
-    for (u32 i = 0; i < sizeof(output); i++) output[i] = static_cast<char>(0x5a);
+    for (::safecpp::range_int<0, __int128_t{sizeof(output)} + 1> i; i < sizeof(output); ++i)
+        output[i.index()] = '\x5a';
     u32 output_len = 31337;
     if (normalize_exact_path_slashes(raw, output, capacity, &output_len) != expected ||
         output_len != 31337u)
         return false;
-    for (u32 i = 0; i < sizeof(output); i++)
-        if (output[i] != static_cast<char>(0x5a)) return false;
+    for (::safecpp::range_int<0, __int128_t{sizeof(output)} + 1> i; i < sizeof(output); ++i)
+        if (output[i.index()] != '\x5a') return false;
     return true;
 }
 
@@ -90,12 +92,14 @@ TEST(exact_path_view, rejects_non_origin_leading_runs_fragment_and_controls) {
 TEST(exact_path_view, bound_accepts_62_and_rejects_63_transactionally) {
     char exact[kMaxExactPathViewLen];
     exact[0] = '/';
-    for (u32 i = 1; i < sizeof(exact); i++) exact[i] = 'a';
+    for (::safecpp::range_int<1, __int128_t{sizeof(exact)} + 1> i; i < sizeof(exact); ++i)
+        exact[i.index()] = 'a';
     CHECK(normalized_equals({exact, sizeof(exact)}, {exact, sizeof(exact)}));
 
     char too_long[kMaxExactPathViewLen + 1];
     too_long[0] = '/';
-    for (u32 i = 1; i < sizeof(too_long); i++) too_long[i] = 'b';
+    for (::safecpp::range_int<1, __int128_t{sizeof(too_long)} + 1> i; i < sizeof(too_long); ++i)
+        too_long[i.index()] = 'b';
     CHECK(failure_leaves_output_unchanged({too_long, sizeof(too_long)},
                                           ExactPathNormalizationResult::OutputOverflow));
     CHECK(failure_leaves_output_unchanged(
@@ -106,7 +110,7 @@ TEST(exact_path_view, long_raw_slash_run_may_normalize_within_bound) {
     char raw[256];
     raw[0] = '/';
     raw[1] = 'a';
-    for (u32 i = 2; i < 254; i++) raw[i] = '/';
+    for (::safecpp::range_int<2, 255> i; i < 254; ++i) raw[i.index()] = '/';
     raw[254] = 'b';
     raw[255] = '/';
     CHECK(normalized_equals({raw, sizeof(raw)}, lit_str("/a/b/")));
@@ -127,15 +131,18 @@ TEST(exact_path_view, invalid_suffix_precedes_count_overflow) {
 TEST(exact_path_view, input_is_never_mutated) {
     char raw[] = "/a//b///?q=//";
     char before[sizeof(raw)];
-    for (u32 i = 0; i < sizeof(raw); i++) before[i] = raw[i];
+    for (::safecpp::range_int<0, __int128_t{sizeof(raw)} + 1> i; i < sizeof(raw); ++i)
+        before[i.index()] = raw[i.index()];
     CHECK(normalized_equals({raw, sizeof(raw) - 1}, lit_str("/a/b/")));
-    for (u32 i = 0; i < sizeof(raw); i++) CHECK_EQ(raw[i], before[i]);
+    for (::safecpp::range_int<0, __int128_t{sizeof(raw)} + 1> i; i < sizeof(raw); ++i)
+        CHECK_EQ(raw[i.index()], before[i.index()]);
 
     u32 aliased_len = 99;
     CHECK(normalize_exact_path_slashes({raw, sizeof(raw) - 1}, raw, sizeof(raw), &aliased_len) ==
           ExactPathNormalizationResult::InvalidInput);
     CHECK_EQ(aliased_len, 99u);
-    for (u32 i = 0; i < sizeof(raw); i++) CHECK_EQ(raw[i], before[i]);
+    for (::safecpp::range_int<0, __int128_t{sizeof(raw)} + 1> i; i < sizeof(raw); ++i)
+        CHECK_EQ(raw[i.index()], before[i.index()]);
 }
 
 TEST(exact_path_view, invalid_destination_arguments_do_not_read_or_write) {
@@ -150,40 +157,49 @@ TEST(exact_path_view, invalid_destination_arguments_do_not_read_or_write) {
 
 TEST(exact_path_view, rejects_overflowing_raw_range_before_dereference) {
     char output[kMaxExactPathViewLen];
-    for (u32 i = 0; i < sizeof(output); i++) output[i] = static_cast<char>(0x5a);
+    for (::safecpp::range_int<0, __int128_t{sizeof(output)} + 1> i; i < sizeof(output); ++i)
+        output[i.index()] = '\x5a';
     u32 output_len = 0x12345678u;
     const Str overflowing_raw{reinterpret_cast<const char*>(UINTPTR_MAX - uintptr_t{1}), 3};
 
     CHECK(normalize_exact_path_slashes(overflowing_raw, output, sizeof(output), &output_len) ==
           ExactPathNormalizationResult::InvalidInput);
     CHECK_EQ(output_len, 0x12345678u);
-    for (u32 i = 0; i < sizeof(output); i++) CHECK_EQ(output[i], static_cast<char>(0x5a));
+    for (::safecpp::range_int<0, __int128_t{sizeof(output)} + 1> i; i < sizeof(output); ++i)
+        CHECK_EQ(output[i.index()], '\x5a');
 }
 
 TEST(exact_path_view, zero_output_capacity_is_transactional) {
     char raw[] = "/a//b";
     char raw_before[sizeof(raw)];
-    for (u32 i = 0; i < sizeof(raw); i++) raw_before[i] = raw[i];
+    for (::safecpp::range_int<0, __int128_t{sizeof(raw)} + 1> i; i < sizeof(raw); ++i)
+        raw_before[i.index()] = raw[i.index()];
     char output[kMaxExactPathViewLen];
-    for (u32 i = 0; i < sizeof(output); i++) output[i] = static_cast<char>(0x5a);
+    for (::safecpp::range_int<0, __int128_t{sizeof(output)} + 1> i; i < sizeof(output); ++i)
+        output[i.index()] = '\x5a';
     u32 output_len = 0x12345678u;
 
     CHECK(normalize_exact_path_slashes({raw, sizeof(raw) - 1u}, output, 0, &output_len) ==
           ExactPathNormalizationResult::OutputOverflow);
     CHECK_EQ(output_len, 0x12345678u);
-    for (u32 i = 0; i < sizeof(raw); i++) CHECK_EQ(raw[i], raw_before[i]);
-    for (u32 i = 0; i < sizeof(output); i++) CHECK_EQ(output[i], static_cast<char>(0x5a));
+    for (::safecpp::range_int<0, __int128_t{sizeof(raw)} + 1> i; i < sizeof(raw); ++i)
+        CHECK_EQ(raw[i.index()], raw_before[i.index()]);
+    for (::safecpp::range_int<0, __int128_t{sizeof(output)} + 1> i; i < sizeof(output); ++i)
+        CHECK_EQ(output[i.index()], '\x5a');
 }
 
 TEST(exact_path_view, rejects_output_length_overlapping_raw_transactionally) {
     alignas(u32) char storage[16];
-    for (u32 i = 0; i < sizeof(storage); i++) storage[i] = static_cast<char>(0x33);
+    for (::safecpp::range_int<0, __int128_t{sizeof(storage)} + 1> i; i < sizeof(storage); ++i)
+        storage[i.index()] = '\x33';
     constexpr char kRaw[] = "/a//b///";
     __builtin_memcpy(storage + 2, kRaw, sizeof(kRaw) - 1);
     char storage_before[sizeof(storage)];
-    for (u32 i = 0; i < sizeof(storage); i++) storage_before[i] = storage[i];
+    for (::safecpp::range_int<0, __int128_t{sizeof(storage)} + 1> i; i < sizeof(storage); ++i)
+        storage_before[i.index()] = storage[i.index()];
     char output[kMaxExactPathViewLen];
-    for (u32 i = 0; i < sizeof(output); i++) output[i] = static_cast<char>(0x5a);
+    for (::safecpp::range_int<0, __int128_t{sizeof(output)} + 1> i; i < sizeof(output); ++i)
+        output[i.index()] = '\x5a';
     // The length object's address precedes raw, but its full four-byte range
     // overlaps raw by two bytes.
     auto* const aliased_len = reinterpret_cast<u32*>(storage);
@@ -191,18 +207,23 @@ TEST(exact_path_view, rejects_output_length_overlapping_raw_transactionally) {
     CHECK(normalize_exact_path_slashes(
               {storage + 2u, sizeof(kRaw) - 1u}, output, sizeof(output), aliased_len) ==
           ExactPathNormalizationResult::InvalidInput);
-    for (u32 i = 0; i < sizeof(storage); i++) CHECK_EQ(storage[i], storage_before[i]);
-    for (u32 i = 0; i < sizeof(output); i++) CHECK_EQ(output[i], static_cast<char>(0x5a));
+    for (::safecpp::range_int<0, __int128_t{sizeof(storage)} + 1> i; i < sizeof(storage); ++i)
+        CHECK_EQ(storage[i.index()], storage_before[i.index()]);
+    for (::safecpp::range_int<0, __int128_t{sizeof(output)} + 1> i; i < sizeof(output); ++i)
+        CHECK_EQ(output[i.index()], '\x5a');
 }
 
 TEST(exact_path_view, rejects_output_length_overlapping_output_transactionally) {
     char raw[] = "/a//b///";
     char raw_before[sizeof(raw)];
-    for (u32 i = 0; i < sizeof(raw); i++) raw_before[i] = raw[i];
+    for (::safecpp::range_int<0, __int128_t{sizeof(raw)} + 1> i; i < sizeof(raw); ++i)
+        raw_before[i.index()] = raw[i.index()];
     alignas(u32) char storage[kMaxExactPathViewLen + 2u];
-    for (u32 i = 0; i < sizeof(storage); i++) storage[i] = static_cast<char>(0x5a);
+    for (::safecpp::range_int<0, __int128_t{sizeof(storage)} + 1> i; i < sizeof(storage); ++i)
+        storage[i.index()] = '\x5a';
     char output_before[sizeof(storage)];
-    for (u32 i = 0; i < sizeof(storage); i++) output_before[i] = storage[i];
+    for (::safecpp::range_int<0, __int128_t{sizeof(storage)} + 1> i; i < sizeof(storage); ++i)
+        output_before[i.index()] = storage[i.index()];
     // The length object's address precedes output, but its full four-byte range
     // overlaps the normalized output write range by two bytes.
     char* const output = storage + 2u;
@@ -211,23 +232,29 @@ TEST(exact_path_view, rejects_output_length_overlapping_output_transactionally) 
     CHECK(normalize_exact_path_slashes(
               {raw, sizeof(raw) - 1u}, output, kMaxExactPathViewLen, aliased_len) ==
           ExactPathNormalizationResult::InvalidInput);
-    for (u32 i = 0; i < sizeof(raw); i++) CHECK_EQ(raw[i], raw_before[i]);
-    for (u32 i = 0; i < sizeof(storage); i++) CHECK_EQ(storage[i], output_before[i]);
+    for (::safecpp::range_int<0, __int128_t{sizeof(raw)} + 1> i; i < sizeof(raw); ++i)
+        CHECK_EQ(raw[i.index()], raw_before[i.index()]);
+    for (::safecpp::range_int<0, __int128_t{sizeof(storage)} + 1> i; i < sizeof(storage); ++i)
+        CHECK_EQ(storage[i.index()], output_before[i.index()]);
 }
 
 TEST(exact_path_view, rejects_overflowing_output_length_range_before_write) {
     char raw[] = "/a//b";
     char raw_before[sizeof(raw)];
-    for (u32 i = 0; i < sizeof(raw); i++) raw_before[i] = raw[i];
+    for (::safecpp::range_int<0, __int128_t{sizeof(raw)} + 1> i; i < sizeof(raw); ++i)
+        raw_before[i.index()] = raw[i.index()];
     char output[kMaxExactPathViewLen];
-    for (u32 i = 0; i < sizeof(output); i++) output[i] = static_cast<char>(0x5a);
+    for (::safecpp::range_int<0, __int128_t{sizeof(output)} + 1> i; i < sizeof(output); ++i)
+        output[i.index()] = '\x5a';
     auto* const overflowing_len = reinterpret_cast<u32*>(UINTPTR_MAX - uintptr_t{1});
 
     CHECK(normalize_exact_path_slashes(
               {raw, sizeof(raw) - 1u}, output, sizeof(output), overflowing_len) ==
           ExactPathNormalizationResult::InvalidInput);
-    for (u32 i = 0; i < sizeof(raw); i++) CHECK_EQ(raw[i], raw_before[i]);
-    for (u32 i = 0; i < sizeof(output); i++) CHECK_EQ(output[i], static_cast<char>(0x5a));
+    for (::safecpp::range_int<0, __int128_t{sizeof(raw)} + 1> i; i < sizeof(raw); ++i)
+        CHECK_EQ(raw[i.index()], raw_before[i.index()]);
+    for (::safecpp::range_int<0, __int128_t{sizeof(output)} + 1> i; i < sizeof(output); ++i)
+        CHECK_EQ(output[i.index()], '\x5a');
 }
 
 int main(int argc, char** argv) {

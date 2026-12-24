@@ -61,6 +61,7 @@
 #include "rut/runtime/webhook.h"
 #include "rut/runtime/ws_frame.h"
 #include "rut/runtime/ws_terminate.h"
+#include "safecpp/checked_index_range.h"
 #include <utility>
 
 #include <openssl/crypto.h>
@@ -279,9 +280,9 @@ void rut_helper_req_routing_string(void* conn,
         if (!bytes || !normalize_forward_target(target, bytes, target_len, &normalized_length))
             return;
         if (selector == 0) {
-            for (i64 i = 0; i < normalized_length; i++)
-                if (bytes[i] == '?') {
-                    normalized_length = i;
+            for (::safecpp::range_int<0> i; i < normalized_length; ++i)
+                if (bytes[i.index()] == '?') {
+                    normalized_length = i.value();
                     break;
                 }
         }
@@ -333,9 +334,9 @@ void rut_helper_req_path_only(const u8* req_data,
     if (!out_ptr || !out_len || !*out_ptr) return;
     const char* path = *out_ptr;
     const i64 path_len = range_int{*out_len}.value();
-    for (i64 i = 0; i < path_len; i++) {
-        if (path[i] == '?' || path[i] == '#') {
-            if (!range_int{i}.to(out_len)) *out_len = 0;
+    for (::safecpp::range_int<0> i; i < path_len; ++i) {
+        if (path[i.index()] == '?' || path[i.index()] == '#') {
+            if (!range_int{i.value()}.to(out_len)) *out_len = 0;
             return;
         }
     }
@@ -421,8 +422,8 @@ void rut_helper_req_http_version(const u8* req_data,
     const ParseCache& pc = parse_cached(req_data, req_len);
     if (!pc.ok) return false;
     bool found = false;
-    for (i64 i = 0; i < range_int{pc.req.header_count}.value(); ++i) {
-        const auto& header = pc.req.headers[i];
+    for (::safecpp::range_int<0> i; i < range_int{pc.req.header_count}.value(); ++i) {
+        const auto& header = pc.req.headers[i.index()];
         if (!http_header_name_eq_ci(header.name.ptr, header.name.len.value(), name, name_len))
             continue;
         if (found) {
@@ -484,13 +485,13 @@ void rut_helper_req_header_at(const u8* req_data,
     *out_ptr = nullptr;
     *out_len = 0;
     if (!req_data || !name || name_len == 0 || index < 0) return;
-    for (i64 i = 0; i < range_int{name_len}.value(); ++i)
-        if (!is_http_tchar(byte_value(name[i]))) return;
+    for (::safecpp::range_int<0> i; i < range_int{name_len}.value(); ++i)
+        if (!is_http_tchar(byte_value(name[i.index()]))) return;
     const ParseCache& pc = parse_cached(req_data, req_len);
     if (!pc.ok) return;
     range_int<0, kMaxHeaders + 1> seen;
-    for (i64 i = 0; i < range_int{pc.req.header_count}.value(); ++i) {
-        const auto& header = pc.req.headers[i];
+    for (::safecpp::range_int<0> i; i < range_int{pc.req.header_count}.value(); ++i) {
+        const auto& header = pc.req.headers[i.index()];
         if (!http_header_name_eq_ci(header.name.ptr, header.name.len.value(), name, name_len))
             continue;
         const bool selected = seen == index;
@@ -509,13 +510,13 @@ void rut_helper_req_header_at(const u8* req_data,
                                                          JitLookupNameLength name_len) {
     if (!req_data || !name || name_len == 0) return -1;
     const i64 kNameLen = range_int{name_len}.value();
-    for (i64 i = 0; i < kNameLen; ++i)
-        if (!is_http_tchar(byte_value(name[i]))) return -1;
+    for (::safecpp::range_int<0> i; i < kNameLen; ++i)
+        if (!is_http_tchar(byte_value(name[i.index()]))) return -1;
     const ParseCache& pc = parse_cached(req_data, req_len);
     if (!pc.ok) return -1;
     range_int<0, kMaxHeaders + 1> count;
-    for (u32 i = 0; i < pc.req.header_count; ++i) {
-        const auto& header = pc.req.headers[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < pc.req.header_count; ++i) {
+        const auto& header = pc.req.headers[i.index()];
         if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), name, name_len)) {
             if (!count.try_increment()) return -1;
         }
@@ -531,13 +532,13 @@ void rut_helper_req_header_at(const u8* req_data,
                                               JitLookupNameLength name_len) {
     if (!req_data || !name || !name_len) return nullptr;
     const i64 kNameLen = range_int{name_len}.value();
-    for (i64 i = 0; i < kNameLen; ++i)
-        if (!is_http_tchar(byte_value(name[i]))) return nullptr;
+    for (::safecpp::range_int<0> i; i < kNameLen; ++i)
+        if (!is_http_tchar(byte_value(name[i.index()]))) return nullptr;
     const ParseCache& pc = parse_cached(req_data, req_len);
     if (!pc.ok) return nullptr;
     range_int<0, kMaxHeaders + 1> count;
-    for (u32 i = 0; i < pc.req.header_count; ++i) {
-        const auto& h = pc.req.headers[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < pc.req.header_count; ++i) {
+        const auto& h = pc.req.headers[i.index()];
         if (http_header_name_eq_ci(h.name.ptr, h.name.len.value(), name, name_len)) {
             if (!count.try_increment()) return nullptr;
         }
@@ -549,8 +550,8 @@ void rut_helper_req_header_at(const u8* req_data,
     auto* values = CollectedValues::create(
         storage, sizeof(Str), count.max(range_constant<1>()).value(), &offset, 1);
     if (!values) return nullptr;
-    for (u32 i = 0; i < pc.req.header_count; ++i) {
-        const auto& h = pc.req.headers[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < pc.req.header_count; ++i) {
+        const auto& h = pc.req.headers[i.index()];
         if (http_header_name_eq_ci(h.name.ptr, h.name.len.value(), name, name_len) &&
             !values->append(&h.value, sizeof(Str)))
             return nullptr;
@@ -602,8 +603,8 @@ enum class RequestFrameKind : u8 { HttpCall, EventWait };
     const uintptr_t kRequestStart = reinterpret_cast<uintptr_t>(request);
     const u32 kParamCount =
         ctx.route_param_count > kMaxRouteParams ? kMaxRouteParams : ctx.route_param_count;
-    for (u32 i = 0; i < kParamCount; ++i) {
-        auto& param = ctx.route_params[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < kParamCount; ++i) {
+        auto& param = ctx.route_params[i.index()];
         const uintptr_t kValueStart = reinterpret_cast<uintptr_t>(param.value);
         if (!param.value || kValueStart < kRequestStart) continue;
         const u64 distance =
@@ -1051,10 +1052,10 @@ extern "C" [[nodiscard]] u64 rut_helper_http_fanout(ConnectionBase* connection,
     range_int<2, HttpCallWorker::kMaxBatchArms + 1> checked_count;
     if (!checked_count.try_set(count) || !out_has || !out_ptrs || !out_lens) return 0;
     const u8 arm_count = checked_count.to<u8>();
-    for (u8 a = 0; a < arm_count; ++a) {
-        out_has[a] = 0;
-        out_ptrs[a] = nullptr;
-        out_lens[a] = 0;
+    for (::safecpp::range_int<0, 256> a{}; a.to<::safecpp::u8>() < arm_count; ++a) {
+        out_has[a.index()] = 0;
+        out_ptrs[a.index()] = nullptr;
+        out_lens[a.index()] = 0;
     }
     if (!connection || !frame || !policies || !policy_lens || !requests || !request_lens ||
         !timeouts)
@@ -1062,12 +1063,14 @@ extern "C" [[nodiscard]] u64 rut_helper_http_fanout(ConnectionBase* connection,
     auto publish_all_status = [&](decltype(HttpCallReply::status) status) {
         HttpCallReply err{};
         err.status = status;
-        for (u8 a = 0; a < arm_count; ++a)
-            copy_http_reply_to_arena(connection, err, &out_has[a], &out_ptrs[a], &out_lens[a]);
+        for (::safecpp::range_int<0, 256> a{}; a.to<::safecpp::u8>() < arm_count; ++a)
+            copy_http_reply_to_arena(
+                connection, err, &out_has[a.index()], &out_ptrs[a.index()], &out_lens[a.index()]);
     };
-    for (u8 a = 0; a < arm_count; ++a) {
-        if (policy_lens[a] < 0 || request_lens[a] < 0 || (policy_lens[a] != 0 && !policies[a]) ||
-            (request_lens[a] != 0 && !requests[a])) {
+    for (::safecpp::range_int<0, 256> a{}; a.to<::safecpp::u8>() < arm_count; ++a) {
+        if (policy_lens[a.index()] < 0 || request_lens[a.index()] < 0 ||
+            (policy_lens[a.index()] != 0 && !policies[a.index()]) ||
+            (request_lens[a.index()] != 0 && !requests[a.index()])) {
             publish_all_status(-4);
             return 0;
         }
@@ -1084,21 +1087,25 @@ extern "C" [[nodiscard]] u64 rut_helper_http_fanout(ConnectionBase* connection,
     HttpsEndpoint endpoints[HttpCallWorker::kMaxBatchArms]{};
     Str reqs[HttpCallWorker::kMaxBatchArms]{};
     i64 timeout_vals[HttpCallWorker::kMaxBatchArms]{};
-    for (u8 a = 0; a < arm_count; ++a) {
-        if (!http_call_policy({policies[a], policy_lens[a]}, endpoints[a])) {
+    for (::safecpp::range_int<0, 256> a{}; a.to<::safecpp::u8>() < arm_count; ++a) {
+        if (!http_call_policy({policies[a.index()], policy_lens[a.index()]},
+                              endpoints[a.index()])) {
             frame->clear_race();
             publish_all_status(-4);
             return 0;
         }
-        reqs[a] = {requests[a], request_lens[a]};
-        timeout_vals[a] = timeouts[a];
+        reqs[a.index()] = {requests[a.index()], request_lens[a.index()]};
+        timeout_vals[a.index()] = timeouts[a.index()];
     }
     const auto fanout =
         http_fanout_for_request(connection, *frame, arm_count, endpoints, reqs, timeout_vals);
     if (fanout.pending) return pack_http_race_pending_retry(fanout.retry_ms);
-    for (u8 a = 0; a < arm_count; ++a)
-        copy_http_reply_to_arena(
-            connection, fanout.replies[a], &out_has[a], &out_ptrs[a], &out_lens[a]);
+    for (::safecpp::range_int<0, 256> a{}; a.to<::safecpp::u8>() < arm_count; ++a)
+        copy_http_reply_to_arena(connection,
+                                 fanout.replies[a.index()],
+                                 &out_has[a.index()],
+                                 &out_ptrs[a.index()],
+                                 &out_lens[a.index()]);
     return 0;
 }
 
@@ -1528,9 +1535,9 @@ void rut_helper_req_remove_header(void* conn, const char* name, JitHeaderNameLen
 
 [[nodiscard]] static bool ascii_header_name_eq(Str h, const char* name, i64 name_len) {
     if (h.len.value() != name_len) return false;
-    for (i64 j = 0; j < name_len; j++) {
-        u8 a = byte_value(h.ptr[j]);
-        u8 b = byte_value(name[j]);
+    for (::safecpp::range_int<0> j; j < name_len; ++j) {
+        u8 a = byte_value(h.ptr[j.index()]);
+        u8 b = byte_value(name[j.index()]);
         if (a >= 'A' && a <= 'Z') a += 'a' - 'A';
         if (b >= 'A' && b <= 'Z') b += 'a' - 'A';
         if (a != b) return false;
@@ -1621,8 +1628,9 @@ void rut_helper_resp_header(void* conn,
     *out_len = fallback_has ? fallback_len : 0;
     if (conn == nullptr) return;
     auto* c = static_cast<Connection*>(conn);
-    for (i64 i = 0; i < range_int{c->resp_header_mutation_pending_count}.value(); i++) {
-        const auto& mutation = c->resp_header_mutations[i];
+    for (::safecpp::range_int<0> i; i < range_int{c->resp_header_mutation_pending_count}.value();
+         ++i) {
+        const auto& mutation = c->resp_header_mutations[i.index()];
         if (!ascii_header_name_eq(mutation.name, name, nlen)) continue;
         if (mutation.mode == Connection::RespHeaderMutationMode::Remove) {
             *out_has = 0;
@@ -1653,8 +1661,8 @@ static void req_cookie_impl(bool unique,
     if (!pc.ok) return;
     if (name_len < 0) return;
     const ParsedRequest& req = pc.req;
-    for (i64 i = 0; i < range_int{req.header_count}.index(); ++i) {
-        const auto& h = req.headers[i];
+    for (::safecpp::range_int<0> i; i < range_int{req.header_count}.index(); ++i) {
+        const auto& h = req.headers[i.index()];
         if (!ascii_header_name_eq(h.name, "Cookie", 6)) continue;
         RequestPosition limit;
         if (!limit.try_set(h.value.len.value())) return;
@@ -1960,8 +1968,8 @@ void rut_helper_req_query(const u8* req_data,
     auto* values =
         CollectedValues::create(storage, sizeof(Str), matches.len ? matches.len : 1, &kOffset, 1);
     if (!values) return nullptr;
-    for (u32 i = 0; i < matches.len; ++i)
-        if (!values->append(&matches[i], sizeof(Str))) return nullptr;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < matches.len; ++i)
+        if (!values->append(&matches[i.index()], sizeof(Str))) return nullptr;
     return values;
 }
 
@@ -1995,14 +2003,14 @@ void rut_helper_req_param(void* ctx,
     auto* hctx = static_cast<jit::HandlerCtx*>(ctx);
     const i64 n =
         hctx->route_param_count < kMaxRouteParams ? hctx->route_param_count : kMaxRouteParams;
-    for (i64 i = 0; i < n; i++) {
-        const RouteParam& p = hctx->route_params[i];
+    for (::safecpp::range_int<0> i; i < n; ++i) {
+        const RouteParam& p = hctx->route_params[i.index()];
         if (p.name_len < 0 || p.value_len < 0 || (p.name_len != 0 && !p.name) ||
             (p.value_len != 0 && !p.value) || p.name_len != range_int{name_len}.value())
             continue;
         bool match = true;
-        for (i64 j = 0; j < range_int{name_len}.value(); j++) {
-            if (p.name[j] != name[j]) {
+        for (::safecpp::range_int<0> j; j < range_int{name_len}.value(); ++j) {
+            if (p.name[j.index()] != name[j.index()]) {
                 match = false;
                 break;
             }
@@ -2107,10 +2115,12 @@ struct CacheLocalState {
         bool hash_alloc_failed_logged[HashRegistry::kMaxInstances] = {};
         void reset() {
             for (auto& t : tables) t.destroy();
-            for (u32 i = 0; i < CacheRegistry::kMaxInstances; i++) {
-                identities[i] = 0;
-                birth_generations[i] = 0;
-                alloc_failed_logged[i] = false;
+            for (::safecpp::range_int<0, __int128_t{CacheRegistry::kMaxInstances} + 1> i;
+                 i < CacheRegistry::kMaxInstances;
+                 ++i) {
+                identities[i.index()] = 0;
+                birth_generations[i.index()] = 0;
+                alloc_failed_logged[i.index()] = false;
             }
             generation = 0;
             for (auto& ht : hash_tables) ht.destroy();
@@ -2237,8 +2247,8 @@ struct CacheRegistrySnapshot {
 
     [[nodiscard]] i64 resolve(u64 identity, i64 hint) const {
         if (hint >= 0 && hint < count && identities[hint] == identity) return hint;
-        for (i64 i = 0; i < count; ++i) {
-            if (identities[i] == identity) return i;
+        for (::safecpp::range_int<0> i; i < count; ++i) {
+            if (identities[i.index()] == identity) return i.value();
         }
         return count;
     }
@@ -2248,17 +2258,22 @@ bool read_cache_registry(CacheRegistrySnapshot& snapshot, bool* retryable = null
     if (retryable != nullptr) *retryable = false;
     auto& reg = rut::cache_registry();
     // Read descriptors from one complete registry publication.
-    for (i32 tries = 0; tries <= 8; ++tries) {
+    for (::safecpp::range_int<0, 10> tries; tries <= 8; ++tries) {
         const u32 generation = reg.generation.load(std::memory_order_acquire);
         if (generation == 0) return false;
         if ((generation & 1u) != 0) continue;
         snapshot.generation = generation;
         snapshot.count = reg.count.load(std::memory_order_relaxed);
         snapshot.seed = reg.seed.load(std::memory_order_relaxed);
-        for (u32 i = 0; i < rut::CacheRegistry::kMaxInstances; ++i) {
-            snapshot.capacities[i] = reg.capacities[i].load(std::memory_order_relaxed);
-            snapshot.identities[i] = reg.identities[i].load(std::memory_order_relaxed);
-            snapshot.births[i] = reg.birth_generations[i].load(std::memory_order_relaxed);
+        for (::safecpp::range_int<0, __int128_t{rut::CacheRegistry::kMaxInstances} + 1> i;
+             i < rut::CacheRegistry::kMaxInstances;
+             ++i) {
+            snapshot.capacities[i.index()] =
+                reg.capacities[i.index()].load(std::memory_order_relaxed);
+            snapshot.identities[i.index()] =
+                reg.identities[i.index()].load(std::memory_order_relaxed);
+            snapshot.births[i.index()] =
+                reg.birth_generations[i.index()].load(std::memory_order_relaxed);
         }
         // Keep the descriptor loads before the validation read.
         std::atomic_thread_fence(std::memory_order_acq_rel);
@@ -2299,20 +2314,23 @@ bool read_cache_registry(CacheRegistrySnapshot& snapshot, bool* retryable = null
         // logical cache's entries; keeping stale ones would leak the mmap.
         // Identical declarations keep their table (state persists across
         // reloads, documented).
-        for (rut::u32 i = 0; i < rut::CacheRegistry::kMaxInstances; i++) {
-            if (t_tables[i].slots == nullptr) continue;
+        for (::safecpp::range_int<0, __int128_t{rut::CacheRegistry::kMaxInstances} + 1> i;
+             i < rut::CacheRegistry::kMaxInstances;
+             ++i) {
+            if (t_tables[i.index()].slots == nullptr) continue;
             // Birth-generation compare closes the skipped-generation hole:
             // if the instance was removed and re-added while this shard was
             // idle (A→B→C), C's birth differs from the birth this table was
             // built under, even though identity and capacity match A's.
-            const bool live =
-                range_int{i}.value() < live_count && snap_idents[i] == t_identities[i] &&
-                snap_births[i] == t_birth_generations[i] &&
-                rut::CacheTable::round_capacity(snap_caps[i]) == t_tables[i].slot_count.value();
+            const bool live = range_int{i.to<unsigned>()}.value() < live_count &&
+                              snap_idents[i.index()] == t_identities[i.index()] &&
+                              snap_births[i.index()] == t_birth_generations[i.index()] &&
+                              rut::CacheTable::round_capacity(snap_caps[i.index()]) ==
+                                  t_tables[i.index()].slot_count.value();
             if (!live) {
-                t_tables[i].destroy();
-                t_identities[i] = 0;
-                t_birth_generations[i] = 0;
+                t_tables[i.index()].destroy();
+                t_identities[i.index()] = 0;
+                t_birth_generations[i.index()] = 0;
             }
         }
         t_generation = gen;
@@ -3063,8 +3081,8 @@ extern "C" void rut_helper_random_bytes(
 [[nodiscard]] u8 rut_helper_str_has_prefix(const char* s, i64 s_len, const char* pfx, i64 pfx_len) {
     if (!valid_helper_span(s, s_len) || !valid_helper_span(pfx, pfx_len) || pfx_len > s_len)
         return 0;
-    for (i64 i = 0; i < pfx_len; i++) {
-        if (s[i] != pfx[i]) return 0;
+    for (::safecpp::range_int<0> i; i < pfx_len; ++i) {
+        if (s[i.index()] != pfx[i.index()]) return 0;
     }
     return 1;
 }
@@ -3252,8 +3270,8 @@ extern "C" void rut_helper_random_bytes(
 
 [[nodiscard]] u8 rut_helper_str_eq(const char* a, i64 a_len, const char* b, i64 b_len) {
     if (!valid_helper_span(a, a_len) || !valid_helper_span(b, b_len) || a_len != b_len) return 0;
-    for (i64 i = 0; i < a_len; i++) {
-        if (a[i] != b[i]) return 0;
+    for (::safecpp::range_int<0> i; i < a_len; ++i) {
+        if (a[i.index()] != b[i.index()]) return 0;
     }
     return 1;
 }
@@ -3298,9 +3316,9 @@ struct RegexHandle {
 [[nodiscard]] i32 rut_helper_str_cmp(const char* a, i64 a_len, const char* b, i64 b_len) {
     if (!valid_helper_span(a, a_len) || !valid_helper_span(b, b_len)) return 0;
     const i64 n = a_len < b_len ? a_len : b_len;
-    for (i64 i = 0; i < n; i++) {
-        unsigned char ac = byte_value(a[i]);
-        unsigned char bc = byte_value(b[i]);
+    for (::safecpp::range_int<0> i; i < n; ++i) {
+        unsigned char ac = byte_value(a[i.index()]);
+        unsigned char bc = byte_value(b[i.index()]);
         if (ac < bc) return -1;
         if (ac > bc) return 1;
     }
@@ -3455,18 +3473,20 @@ struct RegexScratchCache {
             return false;
         }
 
-        for (u32 i = 0; i < new_cap; i++) ::new (&new_slots[i]) RegexScratchSlot{};
-        for (u32 i = 0; i < new_index_cap; i++) ::new (&new_index[i]) RegexScratchIndexEntry{};
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < new_cap; ++i)
+            ::new (&new_slots[i.index()]) RegexScratchSlot{};
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < new_index_cap; ++i)
+            ::new (&new_index[i.index()]) RegexScratchIndexEntry{};
 
-        for (u32 i = 0; i < count; i++) {
-            new_slots[i] = slots[i];
-            const u64 hash = regex_generation_hash(new_slots[i].generation);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i) {
+            new_slots[i.index()] = slots[i.index()];
+            const u64 hash = regex_generation_hash(new_slots[i.index()].generation);
             const IndexPosition mask = index_count - range_constant<1>();
             auto at = masked_index(hash, mask);
             bool inserted = false;
             for (IndexCount probe; probe < index_count.value();) {
                 if (new_index[at.index()].generation == 0) {
-                    new_index[at.index()] = {new_slots[i].generation, i};
+                    new_index[at.index()] = {new_slots[i.index()].generation, i.to<unsigned>()};
                     inserted = true;
                     break;
                 }
@@ -3475,8 +3495,10 @@ struct RegexScratchCache {
                     RUT_TRAP("regex scratch rehash probe exceeds capacity");
             }
             if (!inserted) {
-                for (u32 j = 0; j < new_cap; j++) new_slots[j].~RegexScratchSlot();
-                for (u32 j = 0; j < new_index_cap; j++) new_index[j].~RegexScratchIndexEntry();
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> j; j < new_cap; ++j)
+                    new_slots[j.index()].~RegexScratchSlot();
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> j; j < new_index_cap; ++j)
+                    new_index[j.index()].~RegexScratchIndexEntry();
                 backend.release(reinterpret_cast<u8*>(new_slots), new_slots_size);
                 backend.release(reinterpret_cast<u8*>(new_index), new_index_size);
                 return false;
@@ -3484,11 +3506,13 @@ struct RegexScratchCache {
         }
 
         if (slots != nullptr) {
-            for (u32 i = 0; i < cap; i++) slots[i].~RegexScratchSlot();
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < cap; ++i)
+                slots[i.index()].~RegexScratchSlot();
             backend.release(reinterpret_cast<u8*>(slots), slots_mapped_size);
         }
         if (index != nullptr) {
-            for (u32 i = 0; i < index_cap; i++) index[i].~RegexScratchIndexEntry();
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < index_cap; ++i)
+                index[i.index()].~RegexScratchIndexEntry();
             backend.release(reinterpret_cast<u8*>(index), index_mapped_size);
         }
         cap = new_cap;
@@ -3594,16 +3618,19 @@ void unregister_cache(RegexScratchCache* cache) {
 void destroy_regex_scratch_cache(RegexScratchCache* cache) {
     if (cache == nullptr) return;
     unregister_cache(cache);
-    for (u32 i = 0; i < cache->count; i++) {
-        if (cache->slots[i].scratch != nullptr) hs_free_scratch(cache->slots[i].scratch);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < cache->count; ++i) {
+        if (cache->slots[i.index()].scratch != nullptr)
+            hs_free_scratch(cache->slots[i.index()].scratch);
     }
     rut::MmapBackend backend;
     if (cache->slots != nullptr) {
-        for (u32 i = 0; i < cache->cap; i++) cache->slots[i].~RegexScratchSlot();
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < cache->cap; ++i)
+            cache->slots[i.index()].~RegexScratchSlot();
         backend.release(reinterpret_cast<u8*>(cache->slots), cache->slots_mapped_size);
     }
     if (cache->index != nullptr) {
-        for (u32 i = 0; i < cache->index_cap; i++) cache->index[i].~RegexScratchIndexEntry();
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < cache->index_cap; ++i)
+            cache->index[i.index()].~RegexScratchIndexEntry();
         backend.release(reinterpret_cast<u8*>(cache->index), cache->index_mapped_size);
     }
     pthread_mutex_destroy(&cache->mutex);
@@ -3673,13 +3700,13 @@ RegexScratchCache* get_regex_scratch_cache() {
 static bool register_regex_handle(RegexHandle* handle) {
     pthread_mutex_lock(&g_regex_registry_mutex);
     bool generation_available = false;
-    for (u64 attempt = 0; attempt <= g_regex_live_count; attempt++) {
+    for (::safecpp::range_int<0> attempt; attempt <= g_regex_live_count; ++attempt) {
         constexpr auto kOne = decltype(g_regex_generation){1};
         const auto candidate = g_regex_generation == 0 ? kOne : g_regex_generation;
         g_regex_generation = wrap_seq<GenerationSeqTag>(candidate).next(kOne).raw();
         generation_available = true;
-        for (u32 i = 0; i < g_regex_live_count; i++) {
-            if (g_regex_live_handles[i].generation == candidate) {
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < g_regex_live_count; ++i) {
+            if (g_regex_live_handles.data()[i.index()].generation == candidate) {
                 generation_available = false;
                 break;
             }
@@ -4244,12 +4271,12 @@ namespace {
     if (token.len.value() > kMaxEncodedBytes) return false;
     const char* first = nullptr;
     const char* second = nullptr;
-    for (i64 i = 0; i < token.len.value(); ++i) {
-        if (token.ptr[i] != '.') continue;
+    for (::safecpp::range_int<0> i; i < token.len.value(); ++i) {
+        if (token.ptr[i.index()] != '.') continue;
         if (first == nullptr)
-            first = token.ptr + i;
+            first = token.ptr + i.value();
         else if (second == nullptr)
-            second = token.ptr + i;
+            second = token.ptr + i.value();
         else
             return false;
     }
@@ -4282,26 +4309,26 @@ namespace {
     char key_bytes[16];
     char value_bytes[16];
     bool has_crit = false;
-    for (i64 node = document.nodes[0].child; node != json::kNone;
-         node = document.nodes[node].next) {
+    for (auto node : document.children(0)) {
         json::Writer key_writer{key_bytes, sizeof(key_bytes)};
-        if (!document.string(document.nodes[node].key, key_writer) || !key_writer.ok) continue;
+        if (!document.string(document.nodes[node.index()].key, key_writer) || !key_writer.ok)
+            continue;
         const Str key{key_bytes, key_writer.len};
         if (key.eq(lit_str("crit"))) {
             has_crit = true;
             continue;
         }
         if (key.eq(lit_str("b64"))) {
-            if (document.nodes[node].kind != json::Kind::Boolean ||
-                !document.raw(node).eq(lit_str("true")))
+            if (document.nodes[node.index()].kind != json::Kind::Boolean ||
+                !document.raw(node.value()).eq(lit_str("true")))
                 return false;
             continue;
         }
         if (!key.eq(lit_str("alg"))) continue;
         if (has_alg) return false;
-        if (document.nodes[node].kind != json::Kind::String) return false;
+        if (document.nodes[node.index()].kind != json::Kind::String) return false;
         json::Writer value_writer{value_bytes, sizeof(value_bytes)};
-        if (!document.string(node, value_writer) || !value_writer.ok) return false;
+        if (!document.string(node.value(), value_writer) || !value_writer.ok) return false;
         const Str alg{value_bytes, value_writer.len};
         if (pinned && !alg.eq(algorithm)) return false;
         if (alg.eq(lit_str("HS256")))
@@ -5065,8 +5092,8 @@ using Fnv32Bits = u32;  // RUT_32BIT: ABI FNV-32 hash arithmetic width.
 extern "C" rut::JitFnv32 rut_helper_fnv32(const char* data, rut::i64 length) {
     if (!valid_helper_span(data, length)) return 0;
     Fnv32Bits hash = 2166136261u;
-    for (i64 i = 0; i < length; ++i) {
-        hash ^= byte_value(data[i]);
+    for (::safecpp::range_int<0> i; i < length; ++i) {
+        hash ^= byte_value(data[i.index()]);
         hash = (ModularBits{hash} * ModularBits{Fnv32Bits{16777619u}}).bits();
     }
     constexpr u64 kSignBit = u64{1} << 31u;
@@ -5078,8 +5105,8 @@ extern "C" rut::JitFnv32 rut_helper_fnv32(const char* data, rut::i64 length) {
 extern "C" rut::i64 rut_helper_fnv64(const char* data, rut::i64 length) {
     if (!valid_helper_span(data, length)) return 0;
     u64 hash = 14695981039346656037ULL;
-    for (i64 i = 0; i < length; ++i) {
-        hash ^= byte_value(data[i]);
+    for (::safecpp::range_int<0> i; i < length; ++i) {
+        hash ^= byte_value(data[i.index()]);
         hash = (ModularBits{hash} * ModularBits{u64{1099511628211ULL}}).bits();
     }
     return signed_wrapping_value(hash);
@@ -5132,8 +5159,8 @@ extern "C" void* rut_helper_collect_new(void* conn,
         (strings && !offsets))
         return nullptr;
     rut::i64 converted_offsets[rut::CollectedValues::kMaxStrings]{};
-    for (rut::i64 i = 0; i < rut::range_int{strings}.value(); ++i)
-        converted_offsets[i] = offsets[i];
+    for (::safecpp::range_int<0> i; i < rut::range_int{strings}.value(); ++i)
+        converted_offsets[i.index()] = offsets[i.index()];
     return rut::CollectedValues::create(storage, width, capacity, converted_offsets, strings);
 }
 extern "C" rut::u8 rut_helper_collect_push(void* collection,

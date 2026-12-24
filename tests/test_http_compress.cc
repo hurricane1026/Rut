@@ -8,6 +8,7 @@
 #include "rut/runtime/http2_conn.h"
 #include "rut/runtime/http_compress.h"
 #include "rut/runtime/slice_pool.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 #include <cstring>
 #include <string>
@@ -59,8 +60,8 @@ struct TestPool {
         "{\"id\":2,\"path\":\"/v1/orders\",\"encoding\":\"gzip, br, zstd\"}]}\n";
     std::vector<u8> out(size);
     const size_t n = sizeof(kSample) - 1;
-    for (size_t i = 0; i < size; ++i) {
-        out[i] = byte_value(kSample[i % n]);
+    for (::safecpp::range_int<0> i; i < size; ++i) {
+        out[i.index()] = byte_value(kSample[i.to_u64() % n]);
     }
     return out;
 }

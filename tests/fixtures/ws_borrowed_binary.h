@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rut/common/types.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 #if RUT_ENABLE_WEBSOCKET
 #include "rut/runtime/ws_terminate.h"
@@ -44,15 +45,15 @@ route GET "/guard" { return websocket(ws) { msg in
 template <typename Config>
 void check(TestCase* _tc, const Config& config) {
     REQUIRE_EQ(config.route_count, 5u);
-    for (size_t i = 0; i < 4; add_test_count(i))
-        CHECK(config.routes[i].ws_forward_text.source == WsTextSource::MessageBytes);
+    for (::safecpp::range_int<0, 5> i; i < 4; ++i)
+        CHECK(config.routes[i.index()].ws_forward_text.source == WsTextSource::MessageBytes);
     REQUIRE_EQ(config.routes[3].ws_forward_text_count, 1u);
     CHECK(config.routes[3].ws_forward_texts[0].source == WsTextSource::LiteralBinary);
     REQUIRE_EQ(config.routes[4].ws_forward_text_count, 1u);
     CHECK(config.routes[4].ws_forward_texts[0].source == WsTextSource::MessageBytes);
     const Str payloads[] = {{}, {"A\0B", 3}, {"\xc3\xa9", 2}, {"\0\xff", 2}};
-    for (size_t i = 0; i < config.route_count; add_test_count(i)) {
-        const auto& route = config.routes[i];
+    for (::safecpp::range_int<0> i; i < config.route_count; ++i) {
+        const auto& route = config.routes[i.index()];
         REQUIRE(route.ws_frame_handler);
         for (bool client : {false, true}) {
             for (WsOpcode op : {WsOpcode::Text, WsOpcode::Binary}) {

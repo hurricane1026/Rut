@@ -1,5 +1,6 @@
 #pragma once
 #include "rut/common/mapped_unique.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 #if RUT_ENABLE_WEBSOCKET
 #include "rut/runtime/connection_base.h"
@@ -61,11 +62,11 @@ void check(const Config& config, TestCase* _tc) {
     const Str inputs[] = {path_input, lit_str("{}"), payload_input, lifetime_input, lifetime_input};
     const Str outputs[] = {
         {"a\0b", 3}, lit_str(R"({"stamp":{"length":2}})"), {"a\0b", 3}, {"a\0b", 3}};
-    for (size_t route = 0; route < 5; add_test_count(route)) {
-        const auto handler = config.routes[route].ws_frame_handler;
+    for (::safecpp::range_int<0, 6> route; route < 5; ++route) {
+        const auto handler = config.routes[route.index()].ws_frame_handler;
         REQUIRE(handler);
         for (bool client : {false, true}) {
-            const auto input = inputs[route];
+            const auto input = inputs[route.index()];
             const auto result = handler(conn.get(),
                                         WsOpcode::Binary,
                                         reinterpret_cast<const u8*>(input.ptr),
@@ -75,8 +76,8 @@ void check(const Config& config, TestCase* _tc) {
             if (route != 4) {
                 REQUIRE(conn->ws_handler_output.ready);
                 CHECK(conn->ws_handler_output.opcode == WsOpcode::Text);
-                CHECK(conn->ws_handler_output.payload.eq(route == 0 && !client ? lit_str("back")
-                                                                               : outputs[route]));
+                CHECK(conn->ws_handler_output.payload.eq(
+                    route == 0 && !client ? lit_str("back") : outputs[route.index()]));
             }
             CHECK_EQ(pool.in_use(), 1u);
             if (route == 3) CHECK_EQ(conn->json_arena.space_used(), 16u);
@@ -98,14 +99,14 @@ void check(const Config& config, TestCase* _tc) {
         slice = pool.alloc();
         REQUIRE(slice);
     }
-    for (size_t route = 0; route < 5; add_test_count(route)) {
-        const auto input = inputs[route];
+    for (::safecpp::range_int<0, 6> route; route < 5; ++route) {
+        const auto input = inputs[route.index()];
         const auto result =
-            config.routes[route].ws_frame_handler(conn.get(),
-                                                  WsOpcode::Binary,
-                                                  reinterpret_cast<const u8*>(input.ptr),
-                                                  input.len.value(),
-                                                  true);
+            config.routes[route.index()].ws_frame_handler(conn.get(),
+                                                          WsOpcode::Binary,
+                                                          reinterpret_cast<const u8*>(input.ptr),
+                                                          input.len.value(),
+                                                          true);
         CHECK(result == (route == 4 ? WsFrameAction::Forward : WsFrameAction::CloseDynamic));
         CHECK_EQ(pool.in_use(), 8u);
     }

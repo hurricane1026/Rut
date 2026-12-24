@@ -3,6 +3,7 @@
 #include "fixture_exact_input_mount_owner.h"
 #include "fixture_ipv4_topology.h"
 #include "rut/common/mapped_unique.h"
+#include "safecpp/checked_index_range.h"
 #include <algorithm>
 #include <bit>
 #include <cerrno>
@@ -308,9 +309,9 @@ int run_exact_read_helper(const std::string& name, const char* argument = nullpt
     if (name == "immediate") return 0;
     if (name == "max") {
         std::string bytes(8192, '\0');
-        for (size_t index = 0; index < bytes.size(); ++index)
-            bytes[index] =
-                std::bit_cast<char>(rut::test::checked_test_sum<unsigned char>(index % 251u, 1u));
+        for (::safecpp::range_int<0> index; index < bytes.size(); ++index)
+            bytes[index.index()] = rut::test::pattern_char(
+                rut::test::checked_test_sum<unsigned char>(index.to_u64() % 251u, 1u));
         return write_all(STDOUT_FILENO, bytes) ? 0 : 126;
     }
     if (name == "nul") return write_all(STDOUT_FILENO, std::string("a\0b", 3)) ? 0 : 126;
@@ -337,7 +338,8 @@ int run_exact_read_helper(const std::string& name, const char* argument = nullpt
             // Do not make either stream reach EOF until this process has
             // causally observed that its leader exited and it was adopted by
             // the supervisor subreaper.
-            for (unsigned attempt = 0; attempt < 1000u && getppid() == leader; ++attempt)
+            for (::safecpp::range_int<0, 1001> attempt; attempt < 1000u && getppid() == leader;
+                 ++attempt)
                 (void)poll(nullptr, 0, 1);
             if (getppid() == leader || !write_all(STDOUT_FILENO, "control-eof-descendant-live"))
                 _exit(125);
@@ -349,7 +351,9 @@ int run_exact_read_helper(const std::string& name, const char* argument = nullpt
     }
     if (name == "handoff") {
         constexpr unsigned kGenerations = 32;
-        for (unsigned generation = 0; generation < kGenerations; ++generation) {
+        for (::safecpp::range_int<0, __int128_t{kGenerations} + 1> generation;
+             generation < kGenerations;
+             ++generation) {
             const pid_t next = fork();
             if (next < 0) return 126;
             if (next > 0) return 0;
@@ -706,7 +710,8 @@ bool exact_read_runner_self_checks(std::string& error) {
             return false;
         }
     }
-    for (unsigned repetition = 0; repetition < 32u; ++repetition) {
+    for ([[maybe_unused]] const auto repetition :
+         ::safecpp::checked_index_range<32>::constant<32>()) {
         ExactInputReadObservation observation;
         ExactInputMountDiagnostic diagnostic;
         if (!exact_input_mount_test_read_runner_case(
@@ -1845,9 +1850,9 @@ int main(int argc, char** argv) {
     // all 8192 bytes plus true EOF, independent of the public snapshot size.
     {
         std::string maximum(8192, '\0');
-        for (size_t index = 0; index < maximum.size(); ++index)
-            maximum[index] =
-                std::bit_cast<char>(rut::test::checked_test_sum<unsigned char>(index % 251u, 1u));
+        for (::safecpp::range_int<0> index; index < maximum.size(); ++index)
+            maximum[index.index()] = rut::test::pattern_char(
+                rut::test::checked_test_sum<unsigned char>(index.to_u64() % 251u, 1u));
         ExactInputMountRecoveryController max_owner;
         ExactInputMountHandle max_handle;
         ExactInputReadObservation max_read;

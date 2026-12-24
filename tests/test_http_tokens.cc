@@ -1,4 +1,5 @@
 #include "rut/runtime/http_tokens.h"
+#include "safecpp/checked_index_range.h"
 #include "test_buffer.h"
 
 using namespace rut;
@@ -49,8 +50,10 @@ TEST(http_tokens, both_complete_lists_must_be_valid) {
 TEST(http_tokens, bounded_bytes_and_items) {
     char list[2 * kMaxHttpTokenListItems + 2];
     u32 list_len = 0;
-    for (u32 i = 0; i < kMaxHttpTokenListItems; ++i) {
-        if (i) test::append_test_byte(list, list_len) = ',';
+    for (::safecpp::range_int<0, __int128_t{kMaxHttpTokenListItems} + 1> i;
+         i < kMaxHttpTokenListItems;
+         ++i) {
+        if (i.to<unsigned>()) test::append_test_byte(list, list_len) = ',';
         test::append_test_byte(list, list_len) = 'x';
     }
     const Str item_limit{list, list_len};
@@ -61,7 +64,10 @@ TEST(http_tokens, bounded_bytes_and_items) {
     CHECK(!http_token_list_allows(item_over_limit, lit_str("x"), true));
     CHECK(!http_token_list_allows(lit_str("x"), item_over_limit, true));
     char bytes[kMaxHttpTokenListBytes + 1];
-    for (u32 i = 0; i < kMaxHttpTokenListBytes; ++i) bytes[i] = 'x';
+    for (::safecpp::range_int<0, __int128_t{kMaxHttpTokenListBytes} + 1> i;
+         i < kMaxHttpTokenListBytes;
+         ++i)
+        bytes[i.index()] = 'x';
     const Str limit{bytes, kMaxHttpTokenListBytes};
     CHECK(http_token_list_allows(limit, limit, false));
     bytes[kMaxHttpTokenListBytes] = 'x';
@@ -144,7 +150,7 @@ TEST(http_tokens, origin_lists_validate_all_entries_and_credentials) {
     char list32[512];
     __builtin_memcpy(list32, "https://host", 12);
     u32 list32_len = 12;
-    for (u32 i = 1; i < 32; ++i) {
+    for (::safecpp::range_int<1, 33> i; i < 32; ++i) {
         __builtin_memcpy(list32 + list32_len, ",https://host", 13);
         test::add_test_count(list32_len, 13);
     }
@@ -159,13 +165,14 @@ TEST(http_tokens, origin_lists_validate_all_entries_and_credentials) {
     char too_long_ipv6[64];
     const u32 too_long_prefix_len = 9;
     __builtin_memcpy(too_long_ipv6, "https://[", too_long_prefix_len);
-    for (size_t i = 0; i < 46; ++i)
-        too_long_ipv6[test::checked_test_sum(too_long_prefix_len, i)] = 'a';
+    for (const auto i : ::safecpp::checked_index_range<46>::constant<46>())
+        too_long_ipv6[test::checked_test_sum(too_long_prefix_len, i.to_u64())] = 'a';
     too_long_ipv6[too_long_prefix_len + 46] = ']';
     CHECK(!http_origin_list_allows({too_long_ipv6, too_long_prefix_len + 47}, {}, false));
     char padded[4096];
     __builtin_memcpy(padded, "https://host", 12);
-    for (u32 i = 12; i < sizeof(padded); ++i) padded[i] = ' ';
+    for (::safecpp::range_int<12, __int128_t{sizeof(padded)} + 1> i; i < sizeof(padded); ++i)
+        padded[i.index()] = ' ';
     CHECK(http_origin_list_allows({padded, sizeof(padded)}, lit_str("https://host"), true));
     CHECK(http_origin_list_allows(lit_str("http://host:65535"), {}, false));
     const char binary[] = "https://host\0,https://other";

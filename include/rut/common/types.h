@@ -2,6 +2,7 @@
 
 #include "rut/common/range_int.h"
 #include "rut/common/trap.h"
+#include "safecpp/checked_index_range.h"
 
 // Compile-time feature switches. WebSocket/Upgrade passthrough is ON by default;
 // build with -DRUT_ENABLE_WEBSOCKET=0 (e.g. a minimal k8s mesh sidecar that never
@@ -74,8 +75,8 @@ struct Str {
             (other.len.value() != 0 && other.ptr == nullptr))
             return false;
         if (len.value() != other.len.value()) return false;
-        for (i64 i = 0; i < len.value(); i++) {
-            if (ptr[i] != other.ptr[i]) return false;
+        for (::safecpp::range_int<0> i; i < len.value(); ++i) {
+            if (ptr[i.index()] != other.ptr[i.index()]) return false;
         }
         return true;
     }

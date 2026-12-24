@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rut/common/mapped_unique.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 #if RUT_ENABLE_WEBSOCKET
 #include "rut/runtime/connection_base.h"
@@ -66,17 +67,17 @@ void check(const Config& config, TestCase* _tc) {
     connection->json_arena.destroy();
     // Failure consumes no extra slice and cannot release unrelated send storage.
     u8* held[8]{};
-    for (u32 i = 0; i < 8; ++i) {
-        held[i] = pool.alloc();
-        REQUIRE(held[i]);
-        held[i][0] = checked_test_sum<u8>(i, 1u);
+    for (const auto i : ::safecpp::checked_index_range<8>::constant<8>()) {
+        held[i.index()] = pool.alloc();
+        REQUIRE(held[i.index()]);
+        held[i.index()][0] = checked_test_sum<u8>(i.to<unsigned>(), 1u);
     }
     CHECK(once(connection.get(), WsOpcode::Text, nullptr, 0, true) == WsFrameAction::Close);
     CHECK(unused(connection.get(), WsOpcode::Text, nullptr, 0, true) == WsFrameAction::Forward);
     CHECK_EQ(pool.in_use(), 8u);
-    for (u32 i = 0; i < 8; ++i) {
-        CHECK_EQ(held[i][0], checked_test_sum<u8>(i, 1u));
-        pool.free(held[i]);
+    for (const auto i : ::safecpp::checked_index_range<8>::constant<8>()) {
+        CHECK_EQ(held[i.index()][0], checked_test_sum<u8>(i.to<unsigned>(), 1u));
+        pool.free(held[i.index()]);
     }
     connection->json_arena.destroy();
     CHECK_EQ(pool.in_use(), 0u);

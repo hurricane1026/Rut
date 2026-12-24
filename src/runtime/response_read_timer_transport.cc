@@ -1,4 +1,5 @@
 #include "rut/runtime/io_event.h"
+#include "safecpp/checked_index_range.h"
 
 namespace rut {
 namespace {
@@ -58,8 +59,8 @@ using ResponseTimerResult = decltype(IoEvent::result);
     conn_id = kIoUserDataMaxConnId;
     result = completion_result;
     generation = tagged_generation;
-    for (unsigned tag = 0; tag <= 255; ++tag) {
-        type = static_cast<IoEventType>(tag);
+    for (const auto tag : ::safecpp::checked_index_range<256>::constant<256>()) {
+        type = IoEventType{tag.to<u8>()};
         if (valid_response_read_timer_transport_event(event) !=
             (type == IoEventType::ResponseReadTimer))
             return false;

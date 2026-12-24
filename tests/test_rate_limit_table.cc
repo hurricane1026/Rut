@@ -1,5 +1,6 @@
 #include "rut/runtime/rate_limit.h"
 #include "rut/runtime/route_table.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 
 using namespace rut;
@@ -12,14 +13,14 @@ static constexpr u64 kCollision = 131;
 TEST(rate_limit_table, colliding_key_cannot_reset_an_active_bucket) {
     RateLimiter limiter{};
     REQUIRE(limiter.allow_key(kFirst, 10, 20, 1000));
-    for (u32 i = 0; i < 16; ++i) {
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<16>::constant<16>()) {
         CHECK(!limiter.allow_key(kCollision, 10, 20, 1000));
     }
     // Exactly two tokens from the original burst remain.
     CHECK(limiter.allow_key(kFirst, 10, 20, 1000));
     CHECK(limiter.allow_key(kFirst, 10, 20, 1000));
     CHECK(!limiter.allow_key(kFirst, 10, 20, 1000));
-    for (u32 i = 0; i < 16; ++i) {
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<16>::constant<16>()) {
         CHECK(!limiter.allow_key(kCollision, 10, 20, 1000));
         CHECK(!limiter.allow_key(kFirst, 10, 20, 1000));
     }
@@ -88,11 +89,12 @@ TEST(rate_limit_table, negative_rule_append_is_rejected_without_mutation) {
 }
 
 TEST(rate_limit_table, header_name_identity_folds_only_ascii_uppercase) {
-    for (i64 value = 0; value < 256; ++value) {
+    for (const auto value : ::safecpp::checked_index_range<256>::constant<256>()) {
         range_int<0, 256> byte;
-        REQUIRE(byte.try_set(value));
-        const i64 expected =
-            value >= 'A' && value <= 'Z' ? test::checked_test_sum<i64>(value, ('a' - 'A')) : value;
+        REQUIRE(byte.try_set(value.value()));
+        const i64 expected = value.value() >= 'A' && value.value() <= 'Z'
+                                 ? test::checked_test_sum<i64>(value.value(), ('a' - 'A'))
+                                 : value.value();
         CHECK_EQ(rate_limit_header_name_lower(byte.to<u8>()), expected);
     }
 

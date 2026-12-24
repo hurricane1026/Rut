@@ -8,6 +8,7 @@
 #include "rut/runtime/https_fetch.h"
 #include "rut/runtime/net_client.h"
 #include "rut/runtime/rs256_policy.h"
+#include "safecpp/checked_index_range.h"
 #include "test_buffer.h"
 
 #include <arpa/inet.h>
@@ -104,13 +105,17 @@ struct TlsOrigin {
                     self.responses[index < self.count
                                        ? index
                                        : test::checked_test_difference(self.count, 1)];
-                for (u32 offset = 0; offset < response.len.value();) {
-                    const auto remaining =
-                        test::checked_test_difference<i64>(response.len.value(), offset);
+                for (range_int<0, __int128_t{UINT32_MAX} + 1> offset;
+                     offset < response.len.value();) {
+                    const auto remaining = test::checked_test_difference<i64>(
+                        response.len.value(), offset.to<unsigned>());
                     const u32 size = remaining < self.fragment ? remaining : self.fragment;
-                    const int n = SSL_write(ssl, response.ptr + offset, static_cast<int>(size));
+                    const int n = SSL_write(ssl,
+                                            response.ptr + offset.index(),
+                                            ::rut::test::checked_test_integer<int>(size));
                     if (n <= 0) break;
-                    test::add_test_count(offset, n);
+                    if (!offset.try_set(test::checked_test_sum<unsigned>(offset.to<unsigned>(), n)))
+                        test::test_arithmetic_failure();
                 }
                 if (self.clean_close) (void)SSL_shutdown(ssl);
             }
@@ -145,17 +150,19 @@ TEST(https_fetch, bounded_json_response_framing_fragmentation_and_limits) {
         "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n{}",
     };
     for (const char* response : valid) {
-        for (u32 fragment = 1; fragment < 12; ++fragment) {
+        for (::safecpp::range_int<1, 13> fragment; fragment < 12; ++fragment) {
             BoundedJsonResponse parser;
             parser.reset();
             const u32 length = static_cast<u32>(strlen(response));
-            for (u32 offset = 0; offset < length;) {
-                const auto size = test::checked_test_difference(length, offset) < fragment
-                                      ? test::checked_test_difference(length, offset)
-                                      : fragment;
-                CHECK(parser.append({response + offset, size}) !=
+            for (range_int<0, __int128_t{UINT32_MAX} + 1> offset; offset < length;) {
+                const auto size =
+                    test::checked_test_difference(length, offset.to<unsigned>()) < fragment
+                        ? test::checked_test_difference(length, offset.to<unsigned>())
+                        : fragment.to<unsigned>();
+                CHECK(parser.append({response + offset.index(), size}) !=
                       BoundedJsonResponse::Result::Error);
-                test::add_test_count(offset, size);
+                if (!offset.try_set(test::checked_test_sum<unsigned>(offset.to<unsigned>(), size)))
+                    test::test_arithmetic_failure();
             }
             CHECK_EQ(parser.finish(), BoundedJsonResponse::Result::Complete);
             CHECK(parser.body().eq(lit_str("{}")));
@@ -209,7 +216,8 @@ TEST(https_fetch, authenticated_tls_fetch_and_wrong_hostname_rejection) {
     REQUIRE(fetch.init(origin.endpoint()));
     const u64 now = jwt_monotonic_ms();
     REQUIRE(fetch.start(now, 5000));
-    for (u32 i = 0; i < 5000 && fetch.state() == HttpsFetch::State::Busy; ++i) {
+    for (::safecpp::range_int<0, 5001> i; i < 5000 && fetch.state() == HttpsFetch::State::Busy;
+         ++i) {
         ERR_put_error(ERR_LIB_USER, 0, 1, __FILE__, __LINE__);
         fetch.advance(jwt_monotonic_ms());
         usleep(1000);
@@ -224,7 +232,8 @@ TEST(https_fetch, authenticated_tls_fetch_and_wrong_hostname_rejection) {
     HttpsFetch wrong;
     REQUIRE(wrong.init(endpoint));
     REQUIRE(wrong.start(jwt_monotonic_ms(), 5000));
-    for (u32 i = 0; i < 5000 && wrong.state() == HttpsFetch::State::Busy; ++i) {
+    for (::safecpp::range_int<0, 5001> i; i < 5000 && wrong.state() == HttpsFetch::State::Busy;
+         ++i) {
         wrong.advance(jwt_monotonic_ms());
         usleep(1000);
     }
@@ -440,10 +449,10 @@ static Str json_response(Str body, char* output, u32 capacity) {
 template <typename Fixture>
 static Str fixture_jwks(Fixture& fixture, json::Document& document) {
     if (!document.parse(fixture.policy)) return {};
-    for (i64 n = document.nodes[0].child; n != json::kNone; n = document.nodes[n].next) {
+    for (auto n : document.children(0)) {
         json::Writer name{document.scratch};
-        if (!document.string(document.nodes[n].key, name)) return {};
-        if (Str{document.scratch, name.len}.eq(lit_str("jwks"))) return document.raw(n);
+        if (!document.string(document.nodes[n.index()].key, name)) return {};
+        if (Str{document.scratch, name.len}.eq(lit_str("jwks"))) return document.raw(n.value());
     }
     return {};
 }
@@ -505,7 +514,8 @@ static void remote_rotation(test::TestCase* _tc) {
     CHECK_EQ(length, 0u);
     const auto refresh = [&](u32 shard, u64 now, u32 expected_requests) {
         u32 completed = 0;
-        for (u32 i = 0; i < 3000; ++i) {
+        for ([[maybe_unused]] const auto i :
+             ::safecpp::checked_index_range<3000>::constant<3000>()) {
             policies.maintain(shard, now);
             if (__atomic_load_n(&origin.served, __ATOMIC_ACQUIRE) >= expected_requests) {
                 test::add_test_count(completed);
@@ -537,7 +547,8 @@ static void remote_rotation(test::TestCase* _tc) {
     REQUIRE(refresh(1, 5100, 7));
     CHECK(verify(1, b, 5100));
     const u32 requests = __atomic_load_n(&origin.served, __ATOMIC_ACQUIRE);
-    for (u32 i = 0; i < 10; ++i) CHECK(!verify(0, a, 5100));
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<10>::constant<10>())
+        CHECK(!verify(0, a, 5100));
     CHECK_EQ(__atomic_load_n(&origin.served, __ATOMIC_ACQUIRE), requests);
     policies.cancel(0);
     CHECK(verify(1, b, 5100));
@@ -598,17 +609,18 @@ static Str replace_once(Str input, Str from, Str to, char* output, u32 capacity)
     if (!from.len.value() || input.len.value() < from.len.value()) return {};
     u32 position = 0;
     bool found = false;
-    for (i64 i = 0; test::checked_test_sum<i64>(i, from.len.value()) <= input.len.value();
-         test::add_test_count(i)) {
+    for (::safecpp::range_int<0> i;
+         test::checked_test_sum<i64>(i.value(), from.len.value()) <= input.len.value();
+         ++i) {
         bool match = true;
-        for (i64 j = 0; j < from.len.value(); test::add_test_count(j)) {
-            if (input.ptr[test::checked_test_sum(i, j)] != from.ptr[j]) {
+        for (::safecpp::range_int<0> j; j < from.len.value(); ++j) {
+            if (input.ptr[test::checked_test_sum(i.value(), j.value())] != from.ptr[j.index()]) {
                 match = false;
                 break;
             }
         }
         if (match) {
-            position = i;
+            position = i.value();
             found = true;
             break;
         }
@@ -693,7 +705,8 @@ static void remote_new_kid_admission(test::TestCase* _tc) {
     CHECK_EQ(length, 0u);
     const auto refresh = [&](u64 now, u32 expected) {
         u32 completed = 0;
-        for (u32 i = 0; i < 3000; ++i) {
+        for ([[maybe_unused]] const auto i :
+             ::safecpp::checked_index_range<3000>::constant<3000>()) {
             policies.maintain(0, now);
             if (__atomic_load_n(&origin.served, __ATOMIC_ACQUIRE) >= expected) {
                 test::add_test_count(completed);
@@ -749,10 +762,13 @@ static void remote_admission_configuration(test::TestCase* _tc) {
         R"("ca":"ca.pem","path":"/keys","refreshSeconds":1,"maxAgeSeconds":2,)"
         R"("timeoutSeconds":5,"admitNewKids":false}})",
     };
-    for (u32 i = 0; i < sizeof(configurations) / sizeof(configurations[0]); ++i) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i;
+         i < sizeof(configurations) / sizeof(configurations[0]);
+         ++i) {
         Policy policy;
-        const char* value = configurations[i];
-        CHECK_EQ(policy.load({value, static_cast<u32>(strlen(value))}), i == 1);
+        const char* value = configurations[i.index()];
+        CHECK_EQ(policy.load({value, ::rut::test::checked_test_integer<unsigned>(strlen(value))}),
+                 i.to<unsigned>() == 1);
     }
 }
 
@@ -827,17 +843,19 @@ static void remote_configuration(test::TestCase* _tc) {
         R"({"address":"127.0.0.1","port":443,"serverName":"localhost","ca":"ca.pem","path":"/keys","refreshSeconds":1,"maxAgeSeconds":2,"timeoutSeconds":5,"url":"http://evil"})",
         R"({"address":"127.0.0.1","port":443,"serverName":"localhost","ca":"ca.pem","path":"/keys","refreshSeconds":1,"refreshSeconds":2,"maxAgeSeconds":3,"timeoutSeconds":5})",
     };
-    for (u32 i = 0; i < sizeof(options) / sizeof(options[0]); ++i) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < sizeof(options) / sizeof(options[0]);
+         ++i) {
         char bytes[8192];
         const int length = snprintf(bytes,
                                     sizeof(bytes),
                                     "%.*s,\"remoteJwks\":%s}",
                                     test::format_precision(fixture.policy.len.value() - 1),
                                     fixture.policy.ptr,
-                                    options[i]);
+                                    options[i.index()]);
         REQUIRE(length > 0 && static_cast<u32>(length) < sizeof(bytes));
         Policy policy;
-        CHECK_EQ(policy.load({bytes, static_cast<u32>(length)}), i == 1);
+        CHECK_EQ(policy.load({bytes, ::rut::test::checked_test_integer<unsigned>(length)}),
+                 i.to<unsigned>() == 1);
     }
 }
 
@@ -936,7 +954,8 @@ TEST(https_fetch, only_authenticated_tls_eof_completes_a_close_delimited_body) {
         HttpsFetch fetch;
         REQUIRE(fetch.init(origin.endpoint()));
         REQUIRE(fetch.start(jwt_monotonic_ms(), 3000));
-        for (u32 i = 0; i < 3000 && fetch.state() == HttpsFetch::State::Busy; ++i) {
+        for (::safecpp::range_int<0, 3001> i; i < 3000 && fetch.state() == HttpsFetch::State::Busy;
+             ++i) {
             fetch.advance(jwt_monotonic_ms());
             usleep(1000);
         }
@@ -1028,8 +1047,10 @@ TEST(https_fetch, forward_auth_worker_bounds_deadline_cancellation_and_generatio
     ForwardAuthWorker worker;
     REQUIRE(worker.start().has_value());
     const auto now = jwt_monotonic_ms();
-    for (u32 i = 0; i < ForwardAuthWorker::kCapacity; ++i) {
-        auto reply = worker.authorize(test::checked_test_sum(i, 1),
+    for (::safecpp::range_int<0, __int128_t{ForwardAuthWorker::kCapacity} + 1> i;
+         i < ForwardAuthWorker::kCapacity;
+         ++i) {
+        auto reply = worker.authorize(test::checked_test_sum(i.to<unsigned>(), 1),
                                       1,
                                       lit_str("Authorization"),
                                       policy,
@@ -1058,9 +1079,12 @@ TEST(https_fetch, forward_auth_worker_bounds_deadline_cancellation_and_generatio
                      1, 1, {}, policy, {}, {}, {}, test::checked_test_sum<size_t>(now, 3000), 60000)
                  .status,
              -2);
-    for (u32 i = 2; i <= ForwardAuthWorker::kCapacity; ++i) worker.cancel(i);
+    for (::safecpp::range_int<2, __int128_t{ForwardAuthWorker::kCapacity} + 2> i;
+         i <= ForwardAuthWorker::kCapacity;
+         ++i)
+        worker.cancel(i.to<unsigned>());
     ForwardAuthReply reply;
-    for (u32 i = 0; i < 3000; ++i) {
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<3000>::constant<3000>()) {
         reply = worker.authorize(1,
                                  2,
                                  lit_str("Authorization"),
@@ -1227,9 +1251,11 @@ TEST(https_fetch, callout_worker_deadline_capacity_cancellation_and_owned_result
     using TimeoutMs = HttpCallWorker::TimeoutMs;
     constexpr auto kFirst = ConnectionId::constant<1>();
     constexpr auto kTimeout = TimeoutMs::constant<3000>();
-    for (u32 i = 1; i <= HttpCallWorker::kCapacity; ++i) {
+    for (::safecpp::range_int<1, __int128_t{HttpCallWorker::kCapacity} + 2> i;
+         i <= HttpCallWorker::kCapacity;
+         ++i) {
         ConnectionId connection_id;
-        REQUIRE(connection_id.try_set(i));
+        REQUIRE(connection_id.try_set(i.to<unsigned>()));
         CHECK_EQ(worker.call(connection_id, 1, endpoint, request, now, kTimeout).status,
                  static_cast<i32>(0x80000000u));
     }
@@ -1244,13 +1270,15 @@ TEST(https_fetch, callout_worker_deadline_capacity_cancellation_and_owned_result
                        TimeoutMs::constant<HttpCallWorker::kMaxTimeoutMs>())
                  .status,
              -2);
-    for (u32 i = 2; i <= HttpCallWorker::kCapacity; ++i) {
+    for (::safecpp::range_int<2, __int128_t{HttpCallWorker::kCapacity} + 2> i;
+         i <= HttpCallWorker::kCapacity;
+         ++i) {
         ConnectionId connection_id;
-        REQUIRE(connection_id.try_set(i));
+        REQUIRE(connection_id.try_set(i.to<unsigned>()));
         worker.cancel(connection_id);
     }
     HttpCallReply reply;
-    for (u32 i = 0; i < 3000; ++i) {
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<3000>::constant<3000>()) {
         reply = worker.call(kFirst, 2, endpoint, request, jwt_monotonic_ms(), kTimeout);
         if (reply.status == 0) break;
         CHECK(reply.status == -3 || reply.status == static_cast<i32>(0x80000000u));
@@ -1370,7 +1398,8 @@ TEST(https_fetch, callout_worker_batch_publishes_and_consumes_both_arms) {
     u8 winner = 0xff;
     HttpCallReply reply;
     auto race_state = HttpCallWorker::BatchPoll::Pending;
-    for (i64 attempt = 0; attempt < 5000 && race_state == HttpCallWorker::BatchPoll::Pending;
+    for (::safecpp::range_int<0, 5001> attempt;
+         attempt < 5000 && race_state == HttpCallWorker::BatchPoll::Pending;
          ++attempt) {
         race_state = worker.poll_race(reservation, jwt_monotonic_ms(), &winner, reply);
         if (race_state == HttpCallWorker::BatchPoll::Pending) usleep(1000);
@@ -1379,7 +1408,7 @@ TEST(https_fetch, callout_worker_batch_publishes_and_consumes_both_arms) {
     CHECK_EQ(reply.status, 0);
     [[maybe_unused]] const bool kCancelledLeftover = worker.cancel_batch(reservation);
     bool initial_retired = false;
-    for (i64 attempt = 0; attempt < 5000 && !initial_retired; ++attempt) {
+    for (::safecpp::range_int<0, 5001> attempt; attempt < 5000 && !initial_retired; ++attempt) {
         initial_retired = worker.retire_batch(reservation);
         if (!initial_retired) usleep(1000);
     }
@@ -1391,7 +1420,8 @@ TEST(https_fetch, callout_worker_batch_publishes_and_consumes_both_arms) {
     CHECK(worker.cancel_batch_arm(cancelled, 0));
     HttpCallReply cancelled_observed;
     HttpCallWorker::BatchPoll cancelled_state = HttpCallWorker::BatchPoll::Cancelled;
-    for (i64 attempt = 0; attempt < 5000 && cancelled_state != HttpCallWorker::BatchPoll::Invalid;
+    for (::safecpp::range_int<0, 5001> attempt;
+         attempt < 5000 && cancelled_state != HttpCallWorker::BatchPoll::Invalid;
          ++attempt) {
         cancelled_state = worker.inspect_batch_arm(cancelled, 0, cancelled_observed);
         if (cancelled_state != HttpCallWorker::BatchPoll::Invalid) usleep(1000);
@@ -1402,7 +1432,7 @@ TEST(https_fetch, callout_worker_batch_publishes_and_consumes_both_arms) {
     CHECK(worker.poll_race(cancelled, jwt_monotonic_ms(), &cancelled_winner, cancelled_reply) ==
           HttpCallWorker::BatchPoll::Cancelled);
     bool retired = false;
-    for (i64 attempt = 0; attempt < 5000 && !retired; ++attempt) {
+    for (::safecpp::range_int<0, 5001> attempt; attempt < 5000 && !retired; ++attempt) {
         retired = worker.retire_batch(cancelled);
         if (!retired) usleep(1000);
     }
@@ -1425,7 +1455,8 @@ TEST(https_fetch, callout_worker_batch_publishes_and_consumes_both_arms) {
     HttpCallReply scalar_reply;
     scalar_reply = scalar_repoll;
     if (scalar_reply.status != 0) {
-        for (i64 attempt = 0; attempt < 5000; ++attempt) {
+        for ([[maybe_unused]] const auto attempt :
+             ::safecpp::checked_index_range<5000>::constant<5000>()) {
             scalar_reply = worker.call(ConnectionId::constant<2>(),
                                        22,
                                        endpoint,
@@ -1467,7 +1498,7 @@ TEST(https_fetch, callout_worker_batch_timeout_uses_original_start_deadline) {
         HttpCallWorker::BatchPoll::TimedOut);
     CHECK_EQ(reply.status, -2);
     bool retired = false;
-    for (i64 attempt = 0; attempt < 5000 && !retired; ++attempt) {
+    for (::safecpp::range_int<0, 5001> attempt; attempt < 5000 && !retired; ++attempt) {
         retired = worker.retire_batch(reservation);
         if (!retired) usleep(1000);
     }
@@ -1500,13 +1531,14 @@ TEST(https_fetch, callout_worker_batch_reaches_two_origins_before_reply) {
     const u64 started = jwt_monotonic_ms();
     REQUIRE(worker.publish_batch(
         reservation, endpoints, requests, started, TimeoutMs::constant<3000>()));
-    for (u8 arm = 0; arm < 2; ++arm) {
+    for (const auto arm : ::safecpp::checked_index_range<2>::constant<2>()) {
         HttpCallReply observed;
         HttpCallWorker::BatchPoll observed_state = HttpCallWorker::BatchPoll::Pending;
-        for (i64 attempt = 0;
+        for (::safecpp::range_int<0, 5001> attempt;
              attempt < 5000 && observed_state == HttpCallWorker::BatchPoll::Pending;
              ++attempt) {
-            observed_state = worker.inspect_batch_arm(reservation, arm, observed);
+            observed_state =
+                worker.inspect_batch_arm(reservation, arm.to<::safecpp::u8>(), observed);
             if (observed_state == HttpCallWorker::BatchPoll::Pending) usleep(1000);
         }
         CHECK(observed_state == HttpCallWorker::BatchPoll::Ready);
@@ -1520,7 +1552,7 @@ TEST(https_fetch, callout_worker_batch_reaches_two_origins_before_reply) {
     CHECK_EQ(winner, 0);
     CHECK(worker.inspect_batch_arm(reservation, 0, reply) == HttpCallWorker::BatchPoll::Invalid);
     bool retired = false;
-    for (i64 attempt = 0; attempt < 5000 && !retired; ++attempt) {
+    for (::safecpp::range_int<0, 5001> attempt; attempt < 5000 && !retired; ++attempt) {
         retired = worker.retire_batch(reservation);
         if (!retired) usleep(1000);
     }
@@ -1556,7 +1588,7 @@ TEST(https_fetch, callout_worker_batch_poll_race_orders_timeout) {
     CHECK_EQ(winner, 1);
     CHECK_EQ(reply.status, -2);
     bool retired = false;
-    for (i64 attempt = 0; attempt < 5000 && !retired; ++attempt) {
+    for (::safecpp::range_int<0, 5001> attempt; attempt < 5000 && !retired; ++attempt) {
         retired = worker.retire_batch(reservation);
         if (!retired) usleep(1000);
     }
@@ -1595,7 +1627,9 @@ TEST(https_fetch, callout_worker_batch_poll_all_preserves_queued_sibling_on_arm0
                           &retry_ms) == HttpCallWorker::BatchPoll::Pending);
     CHECK_EQ(timed_out_mask, 1);
     auto poll = HttpCallWorker::BatchPoll::Pending;
-    for (i64 attempt = 0; attempt < 5000 && poll == HttpCallWorker::BatchPoll::Pending; ++attempt) {
+    for (::safecpp::range_int<0, 5001> attempt;
+         attempt < 5000 && poll == HttpCallWorker::BatchPoll::Pending;
+         ++attempt) {
         poll = worker.poll_all(reservation,
                                test::checked_test_sum<size_t>(started, 2),
                                &timed_out_mask,
@@ -1608,7 +1642,7 @@ TEST(https_fetch, callout_worker_batch_poll_all_preserves_queued_sibling_on_arm0
     CHECK_EQ(replies[1].status, 0);
     CHECK_EQ(__atomic_load_n(&second.served, __ATOMIC_ACQUIRE), 1);
     bool retired = false;
-    for (i64 attempt = 0; attempt < 5000 && !retired; ++attempt) {
+    for (::safecpp::range_int<0, 5001> attempt; attempt < 5000 && !retired; ++attempt) {
         retired = worker.retire_batch(reservation);
         if (!retired) usleep(1000);
     }
@@ -1666,10 +1700,13 @@ TEST(net_client, bounded_sessions_validate_owner_generation_close_and_cancel) {
     NetEndpoint endpoint;
     REQUIRE(net_endpoint(lit_str(R"({"address":"127.0.0.1","port":6379})"), true, endpoint));
     u32 handles[NetClientWorker::kCapacity]{};
-    for (u32 i = 0; i < NetClientWorker::kCapacity; ++i) {
+    for (::safecpp::range_int<0, __int128_t{NetClientWorker::kCapacity} + 1> i;
+         i < NetClientWorker::kCapacity;
+         ++i) {
         NetReply reply;
-        for (u32 attempt = 0; attempt < 1000; ++attempt) {
-            reply = worker.call(test::checked_test_sum(i, 1),
+        for ([[maybe_unused]] const auto attempt :
+             ::safecpp::checked_index_range<1000>::constant<1000>()) {
+            reply = worker.call(test::checked_test_sum(i.to<unsigned>(), 1),
                                 1,
                                 NetOp::Udp,
                                 0,
@@ -1683,7 +1720,7 @@ TEST(net_client, bounded_sessions_validate_owner_generation_close_and_cancel) {
         }
         REQUIRE(reply.status == 0);
         REQUIRE(reply.scalar != 0);
-        handles[i] = reply.scalar;
+        handles[i.index()] = reply.scalar;
     }
     CHECK_EQ(worker.call(100, 1, NetOp::Udp, 0, &endpoint, {}, 0, jwt_monotonic_ms(), 3000).status,
              -3);
@@ -1702,10 +1739,13 @@ TEST(net_client, bounded_sessions_validate_owner_generation_close_and_cancel) {
             .call(1, 1, NetOp::Send, handles[0], nullptr, lit_str("x"), 0, jwt_monotonic_ms(), 100)
             .status,
         -4);
-    for (i64 i = 1; i < NetClientWorker::kCapacity; ++i)
-        worker.cancel(test::checked_test_sum(i, 1), 1);
+    for (::safecpp::range_int<1, __int128_t{NetClientWorker::kCapacity} + 1> i;
+         i < NetClientWorker::kCapacity;
+         ++i)
+        worker.cancel(test::checked_test_sum(i.value(), 1), 1);
     NetReply reply;
-    for (u32 attempt = 0; attempt < 1000; ++attempt) {
+    for ([[maybe_unused]] const auto attempt :
+         ::safecpp::checked_index_range<1000>::constant<1000>()) {
         reply = worker.call(1, 2, NetOp::Udp, 0, &endpoint, {}, 0, jwt_monotonic_ms(), 3000);
         if (reply.status == 0) break;
         CHECK(reply.status == -3 || reply.status == NetReply::kPending);
@@ -1771,7 +1811,7 @@ NetReply pool_call(NetClientWorker& worker,
                    const void* config = nullptr,
                    i32 amount = 0) {
     NetReply reply;
-    for (u32 i = 0; i < 2000; ++i) {
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<2000>::constant<2000>()) {
         reply = worker.call(
             owner, generation, op, handle, endpoint, {}, amount, jwt_monotonic_ms(), 1500, config);
         if (reply.status != NetReply::kPending) return reply;
@@ -1891,29 +1931,47 @@ TEST(net_client, idle_pool_capacity_does_not_consume_live_lease_slots) {
         lit_str(R"({"address":"127.0.0.1","port":1,"poolIdleMs":5000})"), false, endpoint));
     endpoint.port = origin.port;
     u32 handles[NetClientWorker::kCapacity]{};
-    for (u32 i = 0; i < NetClientWorker::kCapacity; ++i) {
-        auto result = pool_call(worker, NetOp::Tcp, test::checked_test_sum(i, 1), 1, 0, &endpoint);
+    for (::safecpp::range_int<0, __int128_t{NetClientWorker::kCapacity} + 1> i;
+         i < NetClientWorker::kCapacity;
+         ++i) {
+        auto result = pool_call(
+            worker, NetOp::Tcp, test::checked_test_sum(i.to<unsigned>(), 1), 1, 0, &endpoint);
         REQUIRE(result.status == 0);
-        handles[i] = result.scalar;
+        handles[i.index()] = result.scalar;
         REQUIRE(origin.accept_one() >= 0);
     }
-    for (u32 i = 0; i < NetClientWorker::kCapacity; ++i)
-        CHECK_EQ(
-            pool_call(worker, NetOp::Release, test::checked_test_sum(i, 1), 1, handles[i]).scalar,
-            1u);
+    for (::safecpp::range_int<0, __int128_t{NetClientWorker::kCapacity} + 1> i;
+         i < NetClientWorker::kCapacity;
+         ++i)
+        CHECK_EQ(pool_call(worker,
+                           NetOp::Release,
+                           test::checked_test_sum(i.to<unsigned>(), 1),
+                           1,
+                           handles[i.index()])
+                     .scalar,
+                 1u);
     // Change an endpoint-key component: all parked entries remain in their own
     // pool while all sixteen live slots can still be independently leased.
     endpoint.pool_idle_ms = 4000;
-    for (u32 i = 0; i < NetClientWorker::kCapacity; ++i) {
-        auto result = pool_call(worker, NetOp::Tcp, test::checked_test_sum(i, 1), 2, 0, &endpoint);
+    for (::safecpp::range_int<0, __int128_t{NetClientWorker::kCapacity} + 1> i;
+         i < NetClientWorker::kCapacity;
+         ++i) {
+        auto result = pool_call(
+            worker, NetOp::Tcp, test::checked_test_sum(i.to<unsigned>(), 1), 2, 0, &endpoint);
         REQUIRE(result.status == 0);
-        handles[i] = result.scalar;
+        handles[i.index()] = result.scalar;
         REQUIRE(origin.accept_one() >= 0);
     }
-    for (u32 i = 0; i < NetClientWorker::kCapacity; ++i)
-        CHECK_EQ(
-            pool_call(worker, NetOp::Release, test::checked_test_sum(i, 1), 2, handles[i]).scalar,
-            0u);
+    for (::safecpp::range_int<0, __int128_t{NetClientWorker::kCapacity} + 1> i;
+         i < NetClientWorker::kCapacity;
+         ++i)
+        CHECK_EQ(pool_call(worker,
+                           NetOp::Release,
+                           test::checked_test_sum(i.to<unsigned>(), 1),
+                           2,
+                           handles[i.index()])
+                     .scalar,
+                 0u);
     worker.stop();
 }
 
@@ -1970,7 +2028,8 @@ struct DnsOrigin {
     }
 };
 void complete_jwks(JwksFetch& fetch, DnsOrigin* resolver = nullptr, u8 first = 1, u8 second = 0) {
-    for (u32 i = 0; i < 3000 && fetch.state() == JwksFetch::State::Busy; ++i) {
+    for (::safecpp::range_int<0, 3001> i; i < 3000 && fetch.state() == JwksFetch::State::Busy;
+         ++i) {
         if (resolver) resolver->reply(first, second, 0);
         fetch.advance(jwt_monotonic_ms());
         usleep(1000);
@@ -2119,7 +2178,8 @@ TEST(https_fetch, jwks_stage_deadlines_preserve_total_timeout_and_cancel) {
     REQUIRE(fetch.init(configuration));
     const auto reach_discovery = [&](u64 now) {
         // Keep the stage clock fixed until the DNS response actually opens a TLS connection.
-        for (i64 attempt = 0; attempt < 1000; ++attempt) {
+        for ([[maybe_unused]] const auto attempt :
+             ::safecpp::checked_index_range<1000>::constant<1000>()) {
             fetch.advance(now);
             if (fetch.state() != JwksFetch::State::Busy) return false;
             if (!stalled_tls.no_connect()) return stalled_tls.accept_one() >= 0;
@@ -2361,7 +2421,8 @@ TEST(https_fetch, jwks_dns_cache_owns_answers_until_cap_and_cancel) {
     REQUIRE(fetch.init(configuration));
     const u64 kNow = jwt_monotonic_ms();
     const auto complete = [&](u64 time) {
-        for (u32 i = 0; i < 1500 && fetch.state() == JwksFetch::State::Busy; ++i) {
+        for (::safecpp::range_int<0, 1501> i; i < 1500 && fetch.state() == JwksFetch::State::Busy;
+             ++i) {
             fetch.advance(time);
             usleep(1000);
         }
@@ -2432,7 +2493,8 @@ TEST(https_fetch, jwks_discovery_cache_and_etag_are_independent_and_cancelled) {
     REQUIRE(fetch.init(configuration));
     const auto complete = [&](u64 now) {
         if (!fetch.start(now, 3000)) return false;
-        for (u32 i = 0; i < 1500 && fetch.state() == JwksFetch::State::Busy; ++i) {
+        for (::safecpp::range_int<0, 1501> i; i < 1500 && fetch.state() == JwksFetch::State::Busy;
+             ++i) {
             fetch.advance(now);
             usleep(1000);
         }

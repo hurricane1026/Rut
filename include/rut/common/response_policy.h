@@ -4,6 +4,7 @@
 #include "rut/common/http_header_validation.h"
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
+#include "safecpp/checked_index_range.h"
 
 namespace rut {
 
@@ -84,8 +85,8 @@ inline bool response_policy_safe_server(Str value) {
     if (value.ptr == nullptr || value.len.value() <= 0 ||
         value.len.value() > range_constant<kMaxResponsePolicyServerLen>().value())
         return false;
-    for (i64 i = 0; i < value.len.value(); i++) {
-        const u8 c = byte_value(value.ptr[i]);
+    for (::safecpp::range_int<0> i; i < value.len.value(); ++i) {
+        const u8 c = byte_value(value.ptr[i.index()]);
         if (c < 0x20 || c == 0x7f) return false;
     }
     return true;
@@ -95,8 +96,8 @@ inline bool response_policy_safe_header_name(Str value) {
     if (value.ptr == nullptr || value.len.value() <= 0 ||
         value.len.value() > range_constant<kMaxResponsePolicyHeaderNameLen>().value())
         return false;
-    for (i64 i = 0; i < value.len.value(); i++) {
-        if (!is_http_tchar(byte_value(value.ptr[i]))) return false;
+    for (::safecpp::range_int<0> i; i < value.len.value(); ++i) {
+        if (!is_http_tchar(byte_value(value.ptr[i.index()]))) return false;
     }
     return true;
 }
@@ -112,8 +113,10 @@ inline bool response_policy_safe_content_type(Str value) {
 }
 
 inline bool response_policy_hides_header(const ForwardResponsePolicySpec& policy, Str name) {
-    for (u32 i = 0; i < policy.hide_header_count; i++) {
-        const Str hidden = policy.hide_headers[i];
+    for (::safecpp::range_int<0, kMaxResponsePolicyHideHeaders + 1> i{};
+         i < policy.hide_header_count;
+         ++i) {
+        const Str hidden = policy.hide_headers[i.index()];
         if (http_header_name_eq_ci(hidden.ptr, hidden.len.value(), name.ptr, name.len.value()))
             return true;
     }
@@ -159,13 +162,15 @@ inline bool response_policy_spec_scalar_valid(const ForwardResponsePolicySpec& p
 inline bool response_policy_spec_valid(const ForwardResponsePolicySpec& policy) {
     if (!response_policy_spec_scalar_valid(policy) || !response_policy_safe_server(policy.server))
         return false;
-    for (u32 i = 0; i < policy.hide_header_count; i++) {
-        if (!response_policy_safe_header_name(policy.hide_headers[i])) return false;
-        for (u32 j = 0; j < i; j++) {
-            if (http_header_name_eq_ci(policy.hide_headers[i].ptr,
-                                       policy.hide_headers[i].len.value(),
-                                       policy.hide_headers[j].ptr,
-                                       policy.hide_headers[j].len.value()))
+    for (::safecpp::range_int<0, kMaxResponsePolicyHideHeaders + 1> i{};
+         i < policy.hide_header_count;
+         ++i) {
+        if (!response_policy_safe_header_name(policy.hide_headers[i.index()])) return false;
+        for (::safecpp::range_int<0, kMaxResponsePolicyHideHeaders + 1> j; j < i.value(); ++j) {
+            if (http_header_name_eq_ci(policy.hide_headers[i.index()].ptr,
+                                       policy.hide_headers[i.index()].len.value(),
+                                       policy.hide_headers[j.index()].ptr,
+                                       policy.hide_headers[j.index()].len.value()))
                 return false;
         }
     }
@@ -186,8 +191,9 @@ inline bool response_policy_spec_equal(const ForwardResponsePolicySpec& a,
         a.status_reason != b.status_reason || !a.server.eq(b.server) ||
         a.hide_header_count != b.hide_header_count)
         return false;
-    for (u32 i = 0; i < a.hide_header_count; i++) {
-        if (!a.hide_headers[i].eq(b.hide_headers[i])) return false;
+    for (::safecpp::range_int<0, kMaxResponsePolicyHideHeaders + 1> i{}; i < a.hide_header_count;
+         ++i) {
+        if (!a.hide_headers[i.index()].eq(b.hide_headers[i.index()])) return false;
     }
     return true;
 }

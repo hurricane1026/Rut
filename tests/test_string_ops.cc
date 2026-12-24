@@ -1,6 +1,7 @@
 #include "rut/common/modular_int.h"
 #include "rut/runtime/slice_pool.h"
 #include "rut/runtime/string_ops.h"
+#include "safecpp/checked_index_range.h"
 #include "test_buffer.h"
 
 #include <string.h>
@@ -19,11 +20,12 @@ TEST(string_ops, trim_is_an_exact_borrowed_ascii_view) {
                             lit_str("a b"),
                             lit_str("\0\xff"),
                             lit_str("\xc2\xa0 hi \xc2\xa0")};
-    for (u32 i = 0; i < 5; ++i) {
-        const auto result = trim_ascii_string(values[i]);
-        CHECK(result.eq(expected[i]));
-        CHECK(result.ptr >= values[i].ptr);
-        CHECK(result.ptr + result.len.value() <= values[i].ptr + values[i].len.value());
+    for (const auto i : ::safecpp::checked_index_range<5>::constant<5>()) {
+        const auto result = trim_ascii_string(values[i.index()]);
+        CHECK(result.eq(expected[i.index()]));
+        CHECK(result.ptr >= values[i.index()].ptr);
+        CHECK(result.ptr + result.len.value() <=
+              values[i.index()].ptr + values[i.index()].len.value());
     }
     CHECK(trim_ascii_string({}).ptr == nullptr);
     const auto page = test::checked_test_integer<size_t>(sysconf(_SC_PAGESIZE));
@@ -63,16 +65,21 @@ TEST(string_ops, all_bytes_case_conversion_and_owned_lifetime) {
     SliceArena arena;
     REQUIRE(arena.init(&pool));
     char input[256];
-    for (u32 i = 0; i < 256; ++i) input[i] = static_cast<char>(i);
+    for (const auto i : ::safecpp::checked_index_range<256>::constant<256>())
+        input[i.index()] = ::rut::test::pattern_char(i.to<unsigned>());
     Str upper, lower;
     REQUIRE(transform_string(&arena, {input, 256}, {}, {}, 0, &upper));
     REQUIRE(transform_string(&arena, {input, 256}, {}, {}, 1, &lower));
     memset(input, 0, sizeof(input));
-    for (u32 i = 0; i < 256; ++i) {
-        CHECK_EQ(byte_value(upper.ptr[i]),
-                 test::checked_test_sum(i, i >= 'a' && i <= 'z' ? -32 : 0));
-        CHECK_EQ(byte_value(lower.ptr[i]),
-                 test::checked_test_sum(i, i >= 'A' && i <= 'Z' ? 32 : 0));
+    for (const auto i : ::safecpp::checked_index_range<256>::constant<256>()) {
+        CHECK_EQ(
+            byte_value(upper.ptr[i.index()]),
+            test::checked_test_sum(i.to<unsigned>(),
+                                   i.to<unsigned>() >= 'a' && i.to<unsigned>() <= 'z' ? -32 : 0));
+        CHECK_EQ(
+            byte_value(lower.ptr[i.index()]),
+            test::checked_test_sum(i.to<unsigned>(),
+                                   i.to<unsigned>() >= 'A' && i.to<unsigned>() <= 'Z' ? 32 : 0));
     }
     Str empty;
     REQUIRE(transform_string(&arena, {}, {}, {}, 0, &empty));
@@ -93,24 +100,28 @@ TEST(string_ops, literal_replacement_matches_independent_nonoverlapping_referenc
         state = state * ModularBits{1664525u} + ModularBits{1013904223u};
         return state.bits();
     };
-    for (u32 sample = 0; sample < 4096; ++sample) {
+    for ([[maybe_unused]] const auto sample :
+         ::safecpp::checked_index_range<4096>::constant<4096>()) {
         char text[96], old[12], replacement[12], expected[1200];
         const u32 size = next() % sizeof(text);
         const u32 old_size = 1 + next() % sizeof(old);
         const u32 new_size = next() % sizeof(replacement);
-        for (u32 i = 0; i < size; ++i) text[i] = static_cast<char>(next() % 4);
-        for (u32 i = 0; i < old_size; ++i) old[i] = static_cast<char>(next() % 4);
-        for (u32 i = 0; i < new_size; ++i) replacement[i] = static_cast<char>(next() % 4);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < size; ++i)
+            text[i.index()] = ::rut::test::checked_test_integer<char>(next() % 4);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < old_size; ++i)
+            old[i.index()] = ::rut::test::checked_test_integer<char>(next() % 4);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < new_size; ++i)
+            replacement[i.index()] = ::rut::test::checked_test_integer<char>(next() % 4);
         u32 written = 0;
-        for (u32 i = 0; i < size;) {
+        for (range_int<0, __int128_t{UINT32_MAX} + 1> i; i < size;) {
             size_t remaining = 0;
-            REQUIRE(!sub_overflow(size, i, &remaining));
-            if (old_size <= remaining && memcmp(text + i, old, old_size) == 0) {
+            REQUIRE(!sub_overflow(size, i.to<unsigned>(), &remaining));
+            if (old_size <= remaining && memcmp(text + i.index(), old, old_size) == 0) {
                 test::append_test_bytes(expected, written, replacement, new_size);
-                test::add_test_count(i, old_size);
+                if (!i.try_set((i + range_int{old_size}).value())) test::test_arithmetic_failure();
             } else {
-                test::append_test_byte(expected, written) = text[i];
-                test::add_test_count(i);
+                test::append_test_byte(expected, written) = text[i.index()];
+                ++i;
             }
         }
         Str output;
@@ -199,7 +210,8 @@ TEST(string_ops, rejects_invalid_inputs_limits_and_storage_without_partial_outpu
     CHECK_EQ(arena.space_used(), 0u);
     REQUIRE(transform_string(&arena, {bytes, 8192}, {}, {}, 0, &output));
     REQUIRE_EQ(output.len.value(), 8192u);
-    for (size_t i = 0; i < 8192u; ++i) CHECK_EQ(output.ptr[i], 'A');
+    for (const auto i : ::safecpp::checked_index_range<8192>::constant<8192>())
+        CHECK_EQ(output.ptr[i.index()], 'A');
     while (arena.alloc(8192)) {
     }
     failure(&arena, {bytes, 8192}, {}, {}, 0);

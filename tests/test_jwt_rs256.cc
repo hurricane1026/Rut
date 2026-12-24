@@ -6,6 +6,7 @@
 #include "rut/runtime/jwt_rs256.h"
 #include "rut/runtime/public_key.h"
 #include "rut/runtime/rs256_policy.h"
+#include "safecpp/checked_index_range.h"
 #include "test_buffer.h"
 
 #include <openssl/crypto.h>
@@ -43,8 +44,8 @@ static u32 encode(Str input, char* out) {
         out[length] = alphabet[symbol & 63u];
         test::add_test_count(length);
     };
-    for (i64 i = 0; i < input.len.value(); test::add_test_count(i)) {
-        accumulator = accumulator.shift_left<8>() | decltype(accumulator){bytes[i]};
+    for (::safecpp::range_int<0> i; i < input.len.value(); ++i) {
+        accumulator = accumulator.shift_left<8>() | decltype(accumulator){bytes[i.index()]};
         test::add_test_count(bits, 8);
         while (bits >= 6) {
             test::subtract_test_count(bits, 6u);
@@ -89,7 +90,8 @@ TEST(jwt_rs256, rfc_vector_and_failure_publication) {
     key.reset();
     char token[1024];
     u32 length = sizeof(kMessage) - 1;
-    for (u32 i = 0; i < length; ++i) token[i] = kMessage[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < length; ++i)
+        token[i.index()] = kMessage[i.index()];
     test::append_test_byte(token, length) = '.';
     test::add_test_count(
         length,
@@ -107,16 +109,16 @@ TEST(jwt_rs256, rfc_vector_and_failure_publication) {
     CHECK(doc.source.ptr == output);
     CHECK(doc.nodes[0].kind == json::Kind::Object);
     tracking = true;
-    for (u32 i = 0; i < length; ++i) {
-        char old = token[i];
-        token[i] = old == 'A' ? 'B' : 'A';
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < length; ++i) {
+        char old = token[i.index()];
+        token[i.index()] = old == 'A' ? 'B' : 'A';
         CHECK(
             !jwt_rs256_decode(verifier, doc, {token, length}, output, sizeof(output), &out_length));
         CHECK_EQ(out_length, 0u);
         CHECK(!doc.valid);
         CHECK_EQ(doc.count, 0u);
         CHECK(doc.source.ptr == nullptr);
-        token[i] = old;
+        token[i.index()] = old;
     }
     tracking = false;
     CHECK_EQ(allocations, 0u);
@@ -205,7 +207,8 @@ TEST(jwt_rs256, authenticated_profile_rejections_and_bounds) {
     static char claims[8193];
     claims[0] = '{';
     claims[1] = '}';
-    for (u32 i = 2; i < sizeof(claims); ++i) claims[i] = ' ';
+    for (::safecpp::range_int<2, __int128_t{sizeof(claims)} + 1> i; i < sizeof(claims); ++i)
+        claims[i.index()] = ' ';
     Str boundary = token_for(rsa, lit_str("{\"alg\":\"RS256\"}"), {claims, 8192}, token);
     CHECK(jwt_rs256_decode(verifier, doc, boundary, output, sizeof(output), &length));
     CHECK_EQ(length, 8192u);
@@ -214,8 +217,9 @@ TEST(jwt_rs256, authenticated_profile_rejections_and_bounds) {
     CHECK_EQ(length, 0u);
     char header[1025];
     const Str base_header = lit_str("{\"alg\":\"RS256\"}");
-    for (u32 j = 0; j < sizeof(header); ++j)
-        header[j] = j < base_header.len.value() ? base_header.ptr[j] : ' ';
+    for (::safecpp::range_int<0, __int128_t{sizeof(header)} + 1> j; j < sizeof(header); ++j)
+        header[j.index()] =
+            j.to<unsigned>() < base_header.len.value() ? base_header.ptr[j.index()] : ' ';
     Str header_boundary = token_for(rsa, {header, 1024}, lit_str("{}"), token);
     CHECK(jwt_rs256_decode(verifier, doc, header_boundary, output, sizeof(output), &length));
     Str header_oversize = token_for(rsa, {header, 1025}, lit_str("{}"), token);
@@ -390,8 +394,8 @@ TEST(jwt_rs256, validates_signed_claims_before_publication) {
         REQUIRE(invalid.len.value() > 0);
         rejected(invalid, issuer, audience, 100);
     }
-    for (i64 index = 0; index < signed_token.len.value(); test::add_test_count(index))
-        invalid_token[index] = token[index];
+    for (::safecpp::range_int<0> index; index < signed_token.len.value(); ++index)
+        invalid_token[index.index()] = token[index.index()];
     invalid_token[signed_token.len.value() - 1] =
         token[signed_token.len.value() - 1] == 'A' ? 'B' : 'A';
     rejected({invalid_token, signed_token.len.value()}, issuer, audience, 100);
@@ -848,9 +852,9 @@ TEST(jwt_rs256, shard_set_activation_crypto_allocation_failures_rollback_and_ret
     REQUIRE(owners.load(fixture.configuration_view, approved, 2));
     bool failed = false;
     bool succeeded = false;
-    for (i64 budget = 0; budget < 256; ++budget) {
+    for (::safecpp::range_int<0, 257> budget; budget < 256; ++budget) {
         Rs256VerifierSet probe;
-        allocation_budget = budget;
+        allocation_budget = budget.value();
         const bool initialized = probe.init(owners);
         allocation_budget = -1;
         if (initialized) {
@@ -1109,26 +1113,32 @@ TEST(jwt_rs256, revocation_requires_verified_ids_and_strict_issued_after_before_
     json::Document document;
     char payload[8192];
     char token[4096];
-    for (u32 i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < sizeof(cases) / sizeof(cases[0]); ++i) {
         char claims[1024];
         json::Writer writer{claims};
         writer.text(lit_str(R"({"sub":"alice","iss":"issuer","aud":"gateway","exp":200,)"));
-        writer.text({cases[i].ptr + 1, cases[i].len.value() - 1});
+        writer.text({cases[i.index()].ptr + 1, cases[i.index()].len.value() - 1});
         const Str signed_token = token_for(fixture.current.rsa,
                                            lit_str(R"({"alg":"RS256","kid":"current"})"),
                                            {claims, writer.len},
                                            token);
         REQUIRE(signed_token.len.value());
-        for (u32 shard = 0; shard < 2; ++shard) {
+        for (const auto shard : ::safecpp::checked_index_range<2>::constant<2>()) {
             REQUIRE(document.parse(lit_str("{}")));
             i64 length = 99;
             allocations = 0;
             tracking = true;
-            const bool accepted = policies.verify(
-                shard, text, document, signed_token, 100, payload, sizeof(payload), &length);
+            const bool accepted = policies.verify(shard.to<unsigned>(),
+                                                  text,
+                                                  document,
+                                                  signed_token,
+                                                  100,
+                                                  payload,
+                                                  sizeof(payload),
+                                                  &length);
             tracking = false;
             CHECK_EQ(allocations, 0u);
-            CHECK_EQ(accepted, i < 4);
+            CHECK_EQ(accepted, i.to<unsigned>() < 4);
             CHECK_EQ(document.valid, accepted);
             if (!accepted) {
                 CHECK_EQ(length, 0u);
@@ -1170,11 +1180,11 @@ TEST(jwt_rs256, revocation_configuration_rejects_malformed_duplicate_and_oversiz
         char options[2048];
         json::Writer writer{options, sizeof(options)};
         writer.text(lit_str(R"(,"revokedJtis":[)"));
-        for (u32 i = 0; i < count; ++i) {
-            if (i) writer.put(',');
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i) {
+            if (i.to<unsigned>()) writer.put(',');
             writer.put('"');
-            writer.put(test::checked_test_sum<char>('A', i / 26));
-            writer.put(static_cast<char>('a' + i % 26));
+            writer.put(test::checked_test_sum<char>('A', i.to<unsigned>() / 26));
+            writer.put(::rut::test::checked_test_integer<char>('a' + i.to<unsigned>() % 26));
             writer.put('"');
         }
         writer.put(']');
@@ -1188,7 +1198,7 @@ TEST(jwt_rs256, revocation_configuration_rejects_malformed_duplicate_and_oversiz
         char options[256];
         json::Writer writer{options, sizeof(options)};
         writer.text(lit_str(R"(,"revokedJtis":[")"));
-        for (u32 i = 0; i < length; ++i) writer.put('a');
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < length; ++i) writer.put('a');
         writer.text(lit_str("\"]"));
         const Str text = policy_with_revocation(fixture, {options, writer.len}, bytes);
         Rs256Policy policy;
@@ -1244,8 +1254,8 @@ TEST(jwt_rs256, optional_revocation_controls_are_independent_and_bound_decoded_j
     char bytes[8192];
     const Str options[] = {
         lit_str(""), lit_str(R"(,"revokedJtis":[])"), lit_str(R"(,"issuedAfter":50)")};
-    for (u32 control = 0; control < 3; ++control) {
-        const Str text = policy_with_revocation(fixture, options[control], bytes);
+    for (const auto control : ::safecpp::checked_index_range<3>::constant<3>()) {
+        const Str text = policy_with_revocation(fixture, options[control.index()], bytes);
         Rs256Policies policies;
         REQUIRE(policies.load(&text, 1));
         REQUIRE(policies.activate(0));
@@ -1258,14 +1268,15 @@ TEST(jwt_rs256, optional_revocation_controls_are_independent_and_bound_decoded_j
             lit_str(R"({"sub":"alice","iss":"issuer","aud":"gateway","exp":200,"iat":51})"),
             token);
         CHECK_EQ(policies.verify(0, text, document, no_jti, 100, payload, sizeof(payload), &length),
-                 control != 1);
-        for (u32 size = 128; size <= 129; ++size) {
+                 control.to<unsigned>() != 1);
+        for (::safecpp::range_int<128, 131> size; size <= 129; ++size) {
             char claims[2048];
             json::Writer writer{claims, sizeof(claims)};
             writer.text(
                 lit_str(R"({"sub":"alice","iss":"issuer","aud":"gateway","exp":200,"jti":")"));
             // Escaped source length is irrelevant: apply the decoded-byte limit.
-            for (u32 i = 0; i < size; ++i) writer.text(lit_str("\\u0061"));
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < size.value(); ++i)
+                writer.text(lit_str("\\u0061"));
             writer.text(lit_str("\"}"));
             REQUIRE(writer.ok);
             const Str value = token_for(fixture.current.rsa,
@@ -1275,7 +1286,7 @@ TEST(jwt_rs256, optional_revocation_controls_are_independent_and_bound_decoded_j
             REQUIRE(value.len.value());
             CHECK_EQ(
                 policies.verify(0, text, document, value, 100, payload, sizeof(payload), &length),
-                control == 0 || (control == 1 && size == 128));
+                control.to<unsigned>() == 0 || (control.to<unsigned>() == 1 && size == 128));
         }
     }
 }
@@ -1333,24 +1344,25 @@ TEST(jwt_rs256, explicit_type_binds_protected_header_before_identity_publication
         {lit_str(R"({"alg":"RS256","kid":"current","cty":"at+jwt"})"), false, true},
         {lit_str(R"({"alg":"RS256","kid":"current","typ":"at+jwt"})"), true, true},
     };
-    for (u32 index = 0; index < sizeof(cases) / sizeof(cases[0]); ++index) {
-        const auto& item = cases[index];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> index; index < sizeof(cases) / sizeof(cases[0]);
+         ++index) {
+        const auto& item = cases[index.index()];
         char token[4096], payload[8192];
         const Str value = token_for(
-            index == 1 ? fixture.previous.rsa : fixture.current.rsa,
+            index.to<unsigned>() == 1 ? fixture.previous.rsa : fixture.current.rsa,
             item.header,
             lit_str(R"({"sub":"alice","iss":"issuer","aud":"gateway","exp":200,"typ":"at+jwt"})"),
             token);
         REQUIRE(value.len.value());
-        for (u32 shard = 0; shard < 2; ++shard) {
-            for (u32 policy = 0; policy < 2; ++policy) {
+        for (const auto shard : ::safecpp::checked_index_range<2>::constant<2>()) {
+            for (const auto policy : ::safecpp::checked_index_range<2>::constant<2>()) {
                 json::Document document;
                 REQUIRE(document.parse(lit_str("{}")));
                 i64 length = 99;
                 allocations = 0;
                 tracking = true;
-                const bool accepted = policies.verify(shard,
-                                                      configurations[policy],
+                const bool accepted = policies.verify(shard.to<unsigned>(),
+                                                      configurations[policy.index()],
                                                       document,
                                                       value,
                                                       100,
@@ -1359,7 +1371,7 @@ TEST(jwt_rs256, explicit_type_binds_protected_header_before_identity_publication
                                                       &length);
                 tracking = false;
                 CHECK_EQ(allocations, 0u);
-                CHECK_EQ(accepted, policy ? item.typed : item.plain);
+                CHECK_EQ(accepted, policy.to<unsigned>() ? item.typed : item.plain);
                 CHECK_EQ(document.valid, accepted);
                 if (!accepted) {
                     CHECK_EQ(length, 0u);
@@ -1406,11 +1418,11 @@ TEST(jwt_rs256, explicit_type_configuration_is_bounded_owned_and_strict) {
         CHECK(!policy.load(text));
         CHECK(!policy.keys().valid());
     }
-    for (u32 size = 128; size <= 129; ++size) {
+    for (::safecpp::range_int<128, 131> size; size <= 129; ++size) {
         char options[256];
         json::Writer writer{options};
         writer.text(lit_str(R"(,"requiredType":")"));
-        for (u32 i = 0; i < size; ++i) writer.put('a');
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < size.value(); ++i) writer.put('a');
         writer.put('"');
         REQUIRE(writer.ok);
         const Str text = policy_with_revocation(fixture, {options, writer.len}, bytes);
@@ -1419,7 +1431,8 @@ TEST(jwt_rs256, explicit_type_configuration_is_bounded_owned_and_strict) {
         if (size != 128) continue;
         __builtin_memset(bytes, '!', text.len.value());
         CHECK_EQ(policy.required_type().len.value(), 128u);
-        for (u32 i = 0; i < 128; ++i) CHECK_EQ(policy.required_type().ptr[i], 'a');
+        for (const auto i : ::safecpp::checked_index_range<128>::constant<128>())
+            CHECK_EQ(policy.required_type().ptr[i.index()], 'a');
         // The bound applies to decoded bytes; actual token verification must agree.
         char header[512], token[4096], payload[8192];
         json::Writer head{header};

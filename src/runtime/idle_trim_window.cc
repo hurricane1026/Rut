@@ -3,6 +3,7 @@
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/timer_wheel.h"
+#include "safecpp/checked_index_range.h"
 
 namespace rut {
 namespace {
@@ -15,13 +16,14 @@ namespace {
     u32 next = kWindow.begin;
     constexpr i64 kMaxAge = range_int{IdleTrimWindow::kMinIdleTicks}.template to<i64>() +
                             range_int{IdleTrimWindow::kAgeWindow}.template to<i64>();
-    for (u32 age = TimerWheel::kSlots; age > 0;) {
+    for (range_int<0, TimerWheel::kSlots + 1> age = range_constant<TimerWheel::kSlots>();
+         age > 0;) {
         --age;
         if (timeout >= TimerWheel::kSlots || age >= timeout ||
-            age < IdleTrimWindow::kMinIdleTicks || range_int{age}.value() >= kMaxAge)
+            age < IdleTrimWindow::kMinIdleTicks || age.value() >= kMaxAge)
             continue;
-        const auto kExpiry = range_int(cursor) - range_int(age) + range_int(timeout) +
-                             range_int<kCycle, kCycle + 1>{};
+        const auto kExpiry =
+            range_int(cursor) - age + range_int(timeout) + range_int<kCycle, kCycle + 1>{};
         const u32 kExpected = bounded_remainder<kCycle>(kExpiry.to_u64()).to<u32>();
         if (next == kWindow.end || next != kExpected) return false;
         next = bounded_remainder<kCycle>((range_int(next) + range_int<1, 2>{}).to_u64()).to<u32>();
@@ -35,8 +37,9 @@ namespace {
     for (const u32 kCursor : kCursors) {
         constexpr auto kMaxTimeout =
             (range_constant<TimerWheel::kSlots>() + range_constant<1>()).to<unsigned>();
-        for (unsigned timeout = 0; timeout <= kMaxTimeout; ++timeout)
-            if (!matches_armed_timers(kCursor, timeout)) return false;
+        for (::safecpp::range_int<0, __int128_t{kMaxTimeout} + 2> timeout; timeout <= kMaxTimeout;
+             ++timeout)
+            if (!matches_armed_timers(kCursor, timeout.to<unsigned>())) return false;
         if (!matches_armed_timers(kCursor, 0xffffffffu)) return false;
     }
     return true;

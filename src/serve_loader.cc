@@ -17,6 +17,7 @@
 #include "rut/runtime/compile_to_config.h"
 #include "rut/runtime/json.h"
 #include "rut/runtime/response_body_files.h"
+#include "safecpp/checked_index_range.h"
 #if RUT_ENABLE_WEBSOCKET
 #include "rut/runtime/slice_pool.h"  // SlicePool::kSliceSize (terminate cap)
 #include "rut/runtime/ws_frame.h"    // kWsMaxHeaderSize
@@ -242,9 +243,9 @@ bool load_rut_program(const char* path,
     // matching the frontend's import-aware analysis path. Without a path the
     // analyzer skips imports entirely.
     i64 path_len = 0;
-    for (i64 i = 0; i < INT64_MAX; ++i) {
-        if (!path[i]) {
-            path_len = i;
+    for (::safecpp::range_int<0> i; i < INT64_MAX; ++i) {
+        if (!path[i.index()]) {
+            path_len = i.value();
             break;
         }
     }
@@ -259,8 +260,8 @@ bool load_rut_program(const char* path,
     // Admission is already lowered through the ordinary HTTP handler. Keep
     // the ownership invariant at publication, without excluding its effects,
     // guard values, scheduling or registered route metadata.
-    for (u32 i = 0; i < ir.hir->routes.len; i++) {
-        const HirRoute& route = ir.hir->routes[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < ir.hir->routes.len; ++i) {
+        const HirRoute& route = ir.hir->routes[i.index()];
         if (!route.is_ws_terminate) continue;
         if (route.is_ws_callback || route.control.kind != HirControlKind::Direct ||
             route.control.direct_term.kind != HirTerminatorKind::ForwardUpstream ||
@@ -414,28 +415,28 @@ bool load_rut_program(const char* path,
             static_assert(HirWsHandler::kMaxConditionNodes == jit::WsLenGuardSpec::kMaxConditions);
             static_assert(HirWsHandler::kMaxLenGuards == jit::WsLenGuardSpec::kMaxGuards);
             jit::WsLenGuardSpec guards[HirWsHandler::kMaxConditionNodes];
-            for (u32 g = 0; g < h.len_guards.len; g++) {
-                guards[g].accessor = std::to_underlying(h.len_guards[g].accessor);
-                guards[g].cmp = std::to_underlying(h.len_guards[g].cmp);
-                guards[g].bound = h.len_guards[g].bound;
-                guards[g].verdict = std::to_underlying(h.len_guards[g].verdict);
-                guards[g].pattern = h.len_guards[g].pattern.ptr;
-                if (!h.len_guards[g].pattern.len.to(&guards[g].pattern_len)) {
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> g; g < h.len_guards.len; ++g) {
+                guards[g.index()].accessor = std::to_underlying(h.len_guards[g.index()].accessor);
+                guards[g.index()].cmp = std::to_underlying(h.len_guards[g.index()].cmp);
+                guards[g.index()].bound = h.len_guards[g.index()].bound;
+                guards[g.index()].verdict = std::to_underlying(h.len_guards[g.index()].verdict);
+                guards[g.index()].pattern = h.len_guards[g.index()].pattern.ptr;
+                if (!h.len_guards[g.index()].pattern.len.to(&guards[g.index()].pattern_len)) {
                     jit::dispose_module(cg.mod, cg.ctx);
                     return false;
                 }
-                guards[g].value = h.len_guards[g].value.ptr;
-                if (!h.len_guards[g].value.len.to(&guards[g].value_len)) {
+                guards[g.index()].value = h.len_guards[g.index()].value.ptr;
+                if (!h.len_guards[g.index()].value.len.to(&guards[g.index()].value_len)) {
                     jit::dispose_module(cg.mod, cg.ctx);
                     return false;
                 }
-                guards[g].int_bound = h.len_guards[g].int_bound;
-                guards[g].negate = h.len_guards[g].negate ? 1u : 0u;
-                guards[g].lhs = h.len_guards[g].lhs;
-                guards[g].rhs = h.len_guards[g].rhs;
-                guards[g].is_operand = h.len_guards[g].is_operand;
-                guards[g].pass_target = h.len_guards[g].pass_target;
-                guards[g].fail_target = h.len_guards[g].fail_target;
+                guards[g.index()].int_bound = h.len_guards[g.index()].int_bound;
+                guards[g.index()].negate = h.len_guards[g.index()].negate ? 1u : 0u;
+                guards[g.index()].lhs = h.len_guards[g.index()].lhs;
+                guards[g.index()].rhs = h.len_guards[g.index()].rhs;
+                guards[g.index()].is_operand = h.len_guards[g.index()].is_operand;
+                guards[g.index()].pass_target = h.len_guards[g.index()].pass_target;
+                guards[g.index()].fail_target = h.len_guards[g.index()].fail_target;
             }
             if (!jit::emit_ws_handler(cg.mod,
                                       cg.ctx,
@@ -634,8 +635,9 @@ bool load_rut_program(const char* path,
                           std::to_underlying(WsFrameAction::ForwardTextPolicy3));
             WsTextRewrite forward_texts[kWsMaxForwardTexts]{};
             const u32 forward_text_count = route.ws_handler.forward_payloads.len;
-            for (u32 i = 0; i < forward_text_count; i++)
-                if (!retain_rewrite(route.ws_handler.forward_payloads[i], forward_texts[i]))
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < forward_text_count; ++i)
+                if (!retain_rewrite(route.ws_handler.forward_payloads[i.index()],
+                                    forward_texts[i.index()]))
                     return false;
             auto retain_close_reason = [&](u32 index, Str& result) {
                 result = {};
@@ -664,10 +666,10 @@ bool load_rut_program(const char* path,
                           std::to_underlying(WsFrameAction::ClosePolicy3));
             WsClosePolicy close_policies[kWsMaxClosePolicies]{};
             const u32 policy_count = route.ws_handler.close_policies.len;
-            for (u32 i = 0; i < policy_count; i++) {
-                close_policies[i].code = route.ws_handler.close_policies[i].code;
-                if (!retain_close_reason(route.ws_handler.close_policies[i].reason_expr,
-                                         close_policies[i].reason))
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < policy_count; ++i) {
+                close_policies[i.index()].code = route.ws_handler.close_policies[i.index()].code;
+                if (!retain_close_reason(route.ws_handler.close_policies[i.index()].reason_expr,
+                                         close_policies[i.index()].reason))
                     return false;
             }
             range_int<0, 65536> upstream_index;
@@ -845,8 +847,8 @@ u32 format_load_error(const LoadError& err, char* buf, u32 buf_size) {
         }
         if (err.diag.detail.len.value() > 0 && err.diag.detail.ptr) {
             append(buf, limit, &pos, " (");
-            for (i64 i = 0; i < err.diag.detail.len.value(); i++) {
-                append_char(buf, limit, &pos, err.diag.detail.ptr[i]);
+            for (::safecpp::range_int<0> i; i < err.diag.detail.len.value(); ++i) {
+                append_char(buf, limit, &pos, err.diag.detail.ptr[i.index()]);
             }
             append_char(buf, limit, &pos, ')');
         }

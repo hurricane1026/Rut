@@ -7,6 +7,7 @@
 #include "rut/common/range_int.h"
 #include "rut/runtime/format_integer.h"
 #include "rut/runtime/http_parser.h"
+#include "safecpp/checked_index_range.h"
 
 #include <time.h>
 
@@ -28,8 +29,8 @@ constexpr i64 kMaxBufferedResponse =
 
 [[nodiscard]] bool valid_name(Str name) {
     if (!name.ptr || !name.len.value()) return false;
-    for (i64 i = 0; i < name.len.value(); ++i)
-        if (!is_http_tchar(byte_value(name.ptr[i]))) return false;
+    for (::safecpp::range_int<0> i; i < name.len.value(); ++i)
+        if (!is_http_tchar(byte_value(name.ptr[i.index()]))) return false;
     return true;
 }
 [[nodiscard]] bool eq(Str value, const char* text, i64 length) {
@@ -60,8 +61,8 @@ constexpr i64 kMaxBufferedResponse =
     if (!text.len.value()) return false;
     CacheDeltaSeconds result;
     constexpr auto kMax = range_constant<UINT32_MAX>();
-    for (i64 i = 0; i < text.len.value(); ++i) {
-        const char byte = text.ptr[i];
+    for (::safecpp::range_int<0> i; i < text.len.value(); ++i) {
+        const char byte = text.ptr[i.index()];
         if (byte < '0' || byte > '9') return false;
         static_assert('0' == 0x30 && '9' == 0x39);
         const auto digit = bounded_remainder<16>(byte_value(byte));
@@ -168,8 +169,8 @@ bool hop_header(Str name) {
 }
 [[nodiscard]] u64 hash_bytes(u64 hash, const void* bytes, i64 size) {
     const auto* data = static_cast<const u8*>(bytes);
-    for (i64 i = 0; i < size; ++i)
-        hash = (ModularBits{hash ^ data[i]} * ModularBits{u64{1099511628211ull}}).bits();
+    for (::safecpp::range_int<0> i; i < size; ++i)
+        hash = (ModularBits{hash ^ data[i.index()]} * ModularBits{u64{1099511628211ull}}).bits();
     return hash;
 }
 [[nodiscard]] bool append(HttpCachePolicy::Key& key, const void* bytes, i64 size) {
@@ -276,12 +277,12 @@ struct ResponseInfo {
     CacheDeltaSeconds age;
     bool age_seen = false, date_seen = false, expires_seen = false;
     HttpDateSeconds date, expires;
-    for (u32 i = 0; i < response.header_count; ++i) {
-        const auto& header = response.headers[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < response.header_count; ++i) {
+        const auto& header = response.headers[i.index()];
         const Str name = header.name;
         if (!valid_name(name)) return false;
-        for (i64 j = 0; j < header.value.len.value(); ++j) {
-            const u8 c = byte_value(header.value.ptr[j]);
+        for (::safecpp::range_int<0> j; j < header.value.len.value(); ++j) {
+            const u8 c = byte_value(header.value.ptr[j.index()]);
             if ((c < 0x20 && c != '\t') || c == 0x7f) return false;
         }
         if (eq(name, "cache-control", 13)) {
@@ -428,8 +429,8 @@ struct ResponseInfo {
                    (req.has_content_length && req.content_length != 0);
     key.unsafe = req.method != HttpMethod::GET && req.method != HttpMethod::HEAD &&
                  req.method != HttpMethod::OPTIONS && req.method != HttpMethod::TRACE;
-    for (u32 i = 0; i < req.header_count; ++i) {
-        const auto& header = req.headers[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < req.header_count; ++i) {
+        const auto& header = req.headers[i.index()];
         const Str name = header.name;
         if (eq(name, "host", 4)) {
             host = header.value;
@@ -449,8 +450,8 @@ struct ResponseInfo {
     if (hosts != 1 || host.len.value() == 0 || req.path.len.value() == 0 || req.path.ptr[0] != '/')
         return false;
     u64 host_hash = hash_bytes(1469598103934665603ull, &tls, sizeof(tls));
-    for (i64 i = 0; i < host.len.value(); ++i) {
-        const u8 c = ascii_lower(host.ptr[i]);
+    for (::safecpp::range_int<0> i; i < host.len.value(); ++i) {
+        const u8 c = ascii_lower(host.ptr[i.index()]);
         host_hash = hash_bytes(host_hash, &c, 1);
     }
     key.host = host_hash;
@@ -459,11 +460,11 @@ struct ResponseInfo {
         !append(key, &tls, sizeof(tls)) || !append(key, &peer, sizeof(peer)) ||
         !append(key, req.path.ptr, req.path.len.value()) || !append(key, "\n", 1))
         return true;
-    for (u32 i = 0; i < req.header_count; ++i) {
-        const auto& header = req.headers[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < req.header_count; ++i) {
+        const auto& header = req.headers[i.index()];
         if (ignored_key_header(header.name)) continue;
-        for (i64 j = 0; j < header.name.len.value(); ++j) {
-            const u8 c = ascii_lower(header.name.ptr[j]);
+        for (::safecpp::range_int<0> j; j < header.name.len.value(); ++j) {
+            const u8 c = ascii_lower(header.name.ptr[j.index()]);
             if (!append(key, &c, 1)) return true;
         }
         if (!append(key, ":", 1) || !append(key, header.value.ptr, header.value.len.value()) ||

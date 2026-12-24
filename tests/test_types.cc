@@ -1,4 +1,5 @@
 #include "../testing/posix.h"
+#include "safecpp/checked_index_range.h"
 // Tests for common/types.h: Str, FixedVec, ListNode
 #include "rut/common/byte_span.h"
 #include "rut/common/checked_index_range.h"
@@ -871,7 +872,7 @@ template <detail::WrappingInteger T>
         for (const T value : values) {
             const T low_bits = maximum >> 1u;
             T expected = value;
-            for (u64 i = 0; i < distance.to_u64(); test::add_test_count(i)) {
+            for (::safecpp::range_int<0> i; i < distance.to_u64(); ++i) {
                 if (safecpp::mul_overflow(expected & low_bits, 2u, &expected)) return false;
             }
             if (ModularBits{value}.shift_left(distance).bits() != expected) return false;

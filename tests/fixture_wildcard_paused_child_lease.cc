@@ -1,6 +1,7 @@
 #include "fixture_wildcard_paused_child_lease.h"
 
 #include "rut/common/checked_arithmetic.h"
+#include "safecpp/checked_index_range.h"
 #include <algorithm>
 #include <cerrno>
 #include <charconv>
@@ -80,8 +81,8 @@ bool same_bounded_exec_arguments(const BoundedExecArguments& first,
                                  const BoundedExecArguments& second) {
     if (first.argc != second.argc || first.encoded_bytes != second.encoded_bytes) return false;
     const std::size_t argc = first.argc;
-    for (std::size_t index = 0; index <= argc; ++index)
-        if (first.offsets[index] != second.offsets[index]) return false;
+    for (::safecpp::range_int<0> index; index <= argc; ++index)
+        if (first.offsets[index.index()] != second.offsets[index.index()]) return false;
     return first.encoded_bytes == 0 ||
            std::memcmp(first.arena.data(), second.arena.data(), first.encoded_bytes) == 0;
 }
@@ -433,8 +434,8 @@ void child_main(int ready_fd,
             dup2(output_fd, STDOUT_FILENO) != STDOUT_FILENO ||
             dup2(output_fd, STDERR_FILENO) != STDERR_FILENO)
             _exit(125);
-        for (std::size_t index = 0; index < inherited_fd_count; ++index) {
-            const int fd = inherited_fds[index];
+        for (::safecpp::range_int<0> index; index < inherited_fd_count; ++index) {
+            const int fd = inherited_fds[index.index()];
             if (fd < 3 || fd == ready_fd || fd == release_fd || fd == executable_fd ||
                 fd == exec_status_fd || fd == retained_fd_for_testing)
                 continue;
@@ -558,9 +559,9 @@ void child_main(int ready_fd,
             _exit(130);
         }
         char* argv[10]{};
-        for (std::size_t index = 0; index < continuation.arguments.argc; ++index)
-            argv[index] = const_cast<char*>(continuation.arguments.arena.data() +
-                                            continuation.arguments.offsets[index]);
+        for (::safecpp::range_int<0> index; index < continuation.arguments.argc; ++index)
+            argv[index.index()] = const_cast<char*>(continuation.arguments.arena.data() +
+                                                    continuation.arguments.offsets[index.index()]);
         argv[continuation.arguments.argc] = nullptr;
         char* environment[] = {nullptr};
 #ifdef SYS_execveat

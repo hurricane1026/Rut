@@ -533,8 +533,8 @@ inline u32 select_forward_backend(const RouteConfig* cfg,
     }
     // Native callers without a compiled forward site retain their legacy path.
     if (spec.policy == LoadBalancePolicy::None) {
-        for (u32 i = 0; i < count; ++i)
-            if (cfg->upstreams[uid].weights[i] != 1) return count;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i)
+            if (cfg->upstreams[uid].weights[i.index()] != 1) return count;
         if (strict) return select_strict_backend(target, uid, now, excluded_backends);
         if (!target.hc_require_initial_success)
             return excluded_backends == 0
@@ -597,7 +597,7 @@ inline u32 select_forward_backend(const RouteConfig* cfg,
     auto& previous = state.weighted_eligible[site_index];
     auto& current = state.weighted_current[site_index];
     if (previous != eligible) {
-        for (u32 i = 0; i < count; ++i) current[i] = 0;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i) current[i.index()] = 0;
         previous = eligible;
     }
     detail::BackendWeightTotal total;
@@ -1384,13 +1384,13 @@ inline bool pre_route_strict_local_response_wire_is_admitted(const Connection& c
         request.transfer_encoding != RequestTransferEncoding::None || request.upgrade ||
         request.has_upgrade_header || !request.connection_close)
         return false;
-    for (i64 i = 0; i < request.path.len.value(); i++)
-        if (request.path.ptr[i] == '?' || request.path.ptr[i] == '#') return false;
+    for (::safecpp::range_int<0> i; i < request.path.len.value(); ++i)
+        if (request.path.ptr[i.index()] == '?' || request.path.ptr[i.index()] == '#') return false;
 
     bool host_seen = false;
     bool connection_seen = false;
-    for (i64 i = 0; i < range_int{request.header_count}.value(); i++) {
-        const Header& header = request.headers[i];
+    for (::safecpp::range_int<0> i; i < range_int{request.header_count}.value(); ++i) {
+        const Header& header = request.headers[i.index()];
         if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "host", 4)) {
             if (host_seen || header.value.len.value() == 0) return false;
             host_seen = true;
@@ -1483,12 +1483,12 @@ inline bool exact_strict_local_response_fresh_method_wire_is_admitted(
         request.has_upgrade_header || !request.connection_close)
         return false;
 
-    for (i64 i = 0; i < request.path.len.value(); i++)
-        if (request.path.ptr[i] == '?' || request.path.ptr[i] == '#') return false;
+    for (::safecpp::range_int<0> i; i < request.path.len.value(); ++i)
+        if (request.path.ptr[i.index()] == '?' || request.path.ptr[i.index()] == '#') return false;
 
     decltype(request.header_count) connection_count = 0;
-    for (decltype(request.header_count) i = 0; i < request.header_count; i++) {
-        const Header& header = request.headers[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < request.header_count; ++i) {
+        const Header& header = request.headers[i.index()];
         if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "connection", 10)) {
             if (connection_count != 0 || header.value.len.value() != 5 ||
                 !http_header_name_eq_ci(header.value.ptr, header.value.len.value(), "close", 5))
@@ -2069,8 +2069,8 @@ inline bool inspect_response_read_deadline_coalesced_get_phase1(const Connection
         return false;
     decltype(request.header_count) host_count = 0;
     decltype(request.header_count) connection_count = 0;
-    for (decltype(request.header_count) i = 0; i < request.header_count; ++i) {
-        const Header& header = request.headers[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < request.header_count; ++i) {
+        const Header& header = request.headers[i.index()];
         const Str name = header.name;
         if (http_header_name_eq_ci(name.ptr, name.len.value(), "host", 4)) {
             if (host_count != 0 || header.value.len.value() == 0) return false;
@@ -2117,8 +2117,8 @@ inline bool inspect_response_read_deadline_fixed_upload_request(
     decltype(request.header_count) content_length_count = 0;
     decltype(request.header_count) connection_count = 0;
     const bool options = conn.req_method == std::to_underlying(LogHttpMethod::Options);
-    for (decltype(request.header_count) i = 0; i < request.header_count; ++i) {
-        const Header& header = request.headers[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < request.header_count; ++i) {
+        const Header& header = request.headers[i.index()];
         const Str name = header.name;
         if (http_header_name_eq_ci(name.ptr, name.len.value(), "host", 4)) {
             if (host_count != 0 || header.value.len.value() == 0) return false;
@@ -2167,10 +2167,10 @@ inline bool response_read_deadline_route_index(const RouteConfig& config,
                                                const RouteEntry* route,
                                                u16* out) {
     if (route == nullptr || out == nullptr) return false;
-    for (u32 i = 0; i < config.route_count; ++i) {
-        if (&config.routes[i] != route) continue;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < config.route_count; ++i) {
+        if (&config.routes[i.index()] != route) continue;
         range_int<0, RouteConfig::kMaxRoutes> route_index;
-        if (!route_index.try_set(i)) return false;
+        if (!route_index.try_set(i.to<unsigned>())) return false;
         *out = route_index.to<u16>();
         return true;
     }
@@ -2684,7 +2684,8 @@ inline bool deferred_canonical_selection_route_is_valid(const Connection& conn,
     if (route == nullptr || config == nullptr || conn.request_config.config_ptr() != config)
         return false;
     bool owned = false;
-    for (u32 i = 0; i < config->route_count; i++) owned = owned || route == &config->routes[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < config->route_count; ++i)
+        owned = owned || route == &config->routes[i.index()];
     if (!owned || route->action != RouteAction::JitHandler || route->fn == nullptr ||
         route->fn != fn || route->needs_req_body || route->rate_limit.count != 0 ||
         route->throttle_down_bps != 0 || route->request_body_limit != 0 ||
@@ -2710,7 +2711,8 @@ inline bool deferred_request_framing_selection_route_is_valid(const Connection& 
     if (route == nullptr || config == nullptr || conn.request_config.config_ptr() != config)
         return false;
     bool owned = false;
-    for (u32 i = 0; i < config->route_count; i++) owned = owned || route == &config->routes[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < config->route_count; ++i)
+        owned = owned || route == &config->routes[i.index()];
     if (!owned || route->action != RouteAction::JitHandler || route->fn == nullptr ||
         route->fn != fn || route->needs_req_body || route->rate_limit.count != 0 ||
         route->throttle_down_bps != 0 || route->request_body_limit != 0 ||
@@ -3121,8 +3123,8 @@ inline bool http_cache_cors_mutations_admitted(const Connection& conn) {
                    range_int{buffer.capacity()}.max(range_constant<0>()).to_u64();
         return value.len.to_u64() > base_addr.distance_since(begin_addr);
     };
-    for (u32 i = 0; i < conn.resp_header_mutation_count; ++i) {
-        const auto& m = conn.resp_header_mutations[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < conn.resp_header_mutation_count; ++i) {
+        const auto& m = conn.resp_header_mutations[i.index()];
         if (m.name.ptr == nullptr || (m.value.len.value() != 0 && m.value.ptr == nullptr) ||
             aliases_buffer(m.name, conn.send_buf) || aliases_buffer(m.value, conn.send_buf) ||
             aliases_buffer(m.name, conn.response_header_buf) ||
@@ -3601,7 +3603,8 @@ void on_request_complete(Loop* loop, Connection& conn, u16 status, i64 resp_size
                         snapshot.target_length <= kAccessLogCompleteTargetMax &&
                         snapshot.path[0] == '/') {
                         const i64 target_len = range_int{snapshot.target_length}.value();
-                        for (i64 i = 0; i < target_len; i++) entry.path[i] = snapshot.path[i];
+                        for (::safecpp::range_int<0> i; i < target_len; ++i)
+                            entry.path[i.index()] = snapshot.path[i.index()];
                         entry.target_length = snapshot.target_length;
                         entry.target_state = AccessLogTargetState::Complete;
                     }
@@ -3624,9 +3627,9 @@ void on_request_complete(Loop* loop, Connection& conn, u16 status, i64 resp_size
             }
         }
         constexpr i64 kUpstreamLen = sizeof(entry.upstream);
-        for (i64 i = 0; i < kUpstreamLen; i++) {
-            entry.upstream[i] = conn.upstream_name[i];
-            if (conn.upstream_name[i] == '\0') break;
+        for (::safecpp::range_int<0, __int128_t{kUpstreamLen} + 1> i; i < kUpstreamLen; ++i) {
+            entry.upstream[i.index()] = conn.upstream_name[i.index()];
+            if (conn.upstream_name[i.index()] == '\0') break;
         }
         if (live_access_log_enabled) {
             if (loop->live_access_log->captures_downstream_host()) {
@@ -3675,9 +3678,9 @@ void on_request_complete(Loop* loop, Connection& conn, u16 status, i64 resp_size
         constexpr i64 kCopyLen = sizeof(conn.upstream_name) < sizeof(cap->upstream_name)
                                      ? sizeof(conn.upstream_name)
                                      : sizeof(cap->upstream_name);
-        for (i64 i = 0; i < kCopyLen; i++) {
-            cap->upstream_name[i] = conn.upstream_name[i];
-            if (conn.upstream_name[i] == '\0') break;
+        for (::safecpp::range_int<0, __int128_t{kCopyLen} + 1> i; i < kCopyLen; ++i) {
+            cap->upstream_name[i.index()] = conn.upstream_name[i.index()];
+            if (conn.upstream_name[i.index()] == '\0') break;
         }
         __builtin_memcpy(cap->raw_headers, slice->data, conn.capture_header_len);
         loop->capture_ring->commit_push(expected_wp);
@@ -4502,8 +4505,10 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
         }
         constexpr i64 kUpstreamNameCap = sizeof(conn.upstream_name);
         const i64 name_len = range_int{target.name_len}.value();
-        for (i64 i = 0; i < kUpstreamNameCap && i < name_len; i++)
-            conn.upstream_name[i] = target.name[i];
+        for (::safecpp::range_int<0, __int128_t{kUpstreamNameCap} + 1> i;
+             i < kUpstreamNameCap && i < name_len;
+             ++i)
+            conn.upstream_name[i.index()] = target.name[i.index()];
         if (name_len < kUpstreamNameCap)
             conn.upstream_name[name_len] = '\0';
         else
@@ -4634,7 +4639,8 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
         ctx->resume_event_kind = std::to_underlying(jit::YieldKind::Timer);
         ctx->resume_event_result = 0;
         ctx->route_param_count = route_param_count;
-        for (u32 i = 0; i < route_param_count; i++) ctx->route_params[i] = route_params[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < route_param_count; ++i)
+            ctx->route_params[i.index()] = route_params[i.index()];
         conn.send_buf.reset();
         const u32 jit_request_len =
             conn.response_read_deadline_state == ResponseReadDeadlineState::Preflight &&
@@ -4756,7 +4762,8 @@ void on_jit_request_body_recvd(void* lp, Connection& conn, IoEvent ev) {
     ctx->resume_event_kind = std::to_underlying(jit::YieldKind::Timer);
     ctx->resume_event_result = 0;
     ctx->route_param_count = route_param_count;
-    for (u32 i = 0; i < route_param_count; i++) ctx->route_params[i] = route_params[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < route_param_count; ++i)
+        ctx->route_params[i.index()] = route_params[i.index()];
     conn.send_buf.reset();
     auto outcome = invoke_jit_handler(route->fn,
                                       &conn,
@@ -5307,8 +5314,8 @@ inline bool build_h1_forward_response_headers(Connection& conn,
     // Compile-time validation cannot see request-derived values. Validate the
     // committed runtime log before writing any bytes so malformed values fail
     // closed without leaving a partially serialized header block.
-    for (u32 i = 0; i < conn.resp_header_mutation_count; i++) {
-        const auto& mutation = conn.resp_header_mutations[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < conn.resp_header_mutation_count; ++i) {
+        const auto& mutation = conn.resp_header_mutations[i.index()];
         const bool remove = mutation.mode == Connection::RespHeaderMutationMode::Remove;
         // ReservedKey includes Content-Length and Transfer-Encoding. Reject
         // those mutations before serialization so the upstream framing parsed
@@ -5391,8 +5398,9 @@ inline bool build_h1_forward_response_headers(Connection& conn,
             http_header_name_eq_ci(name, name_len, "connection", 10))
             return true;
         if (upstream_connection_nominates({name, name_len})) return true;
-        for (u32 i = 0; i < conn.resp_header_mutation_count; i++) {
-            const auto& mutation = conn.resp_header_mutations[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < conn.resp_header_mutation_count;
+             ++i) {
+            const auto& mutation = conn.resp_header_mutations[i.index()];
             if (mutation.mode != Connection::RespHeaderMutationMode::Add &&
                 http_header_name_eq_ci(
                     name, name_len, mutation.name.ptr, mutation.name.len.value()))
@@ -5401,13 +5409,14 @@ inline bool build_h1_forward_response_headers(Connection& conn,
         return false;
     };
     auto nominated_mutation = [&](Str token) {
-        for (u32 i = 0; i < conn.resp_header_mutation_count; i++) {
-            const auto& mutation = conn.resp_header_mutations[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < conn.resp_header_mutation_count;
+             ++i) {
+            const auto& mutation = conn.resp_header_mutations[i.index()];
             // A final Remove has no emitted mutation, but it still removes the
             // upstream field named by this Connection option. Strip that stale
             // nomination along with nominations for surviving Set/Add entries.
             if (mutation.mode != Connection::RespHeaderMutationMode::Remove &&
-                !response_mutation_survives(conn, i))
+                !response_mutation_survives(conn, i.to<unsigned>()))
                 continue;
             if (http_header_name_eq_ci(
                     token.ptr, token.len.value(), mutation.name.ptr, mutation.name.len.value()))
@@ -5450,9 +5459,9 @@ inline bool build_h1_forward_response_headers(Connection& conn,
 
     static const char kColonSpace[] = ": ";
     static const char kCrLf[] = "\r\n";
-    for (u32 i = 0; i < conn.resp_header_mutation_count; i++) {
-        if (!response_mutation_survives(conn, i)) continue;
-        const auto& mutation = conn.resp_header_mutations[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < conn.resp_header_mutation_count; ++i) {
+        if (!response_mutation_survives(conn, i.to<unsigned>())) continue;
+        const auto& mutation = conn.resp_header_mutations[i.index()];
         if (!write(mutation.name.ptr, mutation.name.len.value()) || !write(kColonSpace, 2) ||
             !write(mutation.value.ptr, mutation.value.len.value()) || !write(kCrLf, 2))
             return false;
@@ -7041,8 +7050,10 @@ void handle_jit_outcome(Loop* loop,
             }
             constexpr i64 kUpstreamNameCap = sizeof(conn.upstream_name);
             const i64 name_len = range_int{target.name_len}.value();
-            for (i64 i = 0; i < kUpstreamNameCap && i < name_len; i++)
-                conn.upstream_name[i] = target.name[i];
+            for (::safecpp::range_int<0, __int128_t{kUpstreamNameCap} + 1> i;
+                 i < kUpstreamNameCap && i < name_len;
+                 ++i)
+                conn.upstream_name[i.index()] = target.name[i.index()];
             if (name_len < kUpstreamNameCap)
                 conn.upstream_name[name_len] = '\0';
             else
@@ -7256,8 +7267,8 @@ inline bool fixed_upload_head_timeout_response_is_stable(const Connection& conn,
     decltype(parsed.header_count) date_count = 0;
     decltype(parsed.header_count) content_type_count = 0;
     decltype(parsed.header_count) connection_count = 0;
-    for (decltype(parsed.header_count) i = 0; i < parsed.header_count; ++i) {
-        const Header& header = parsed.headers[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < parsed.header_count; ++i) {
+        const Header& header = parsed.headers[i.index()];
         if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "server", 6)) {
             if (server_count != 0) return false;
             server_count = 1;
@@ -8704,17 +8715,17 @@ inline void strip_ws_extensions(Connection& conn) {
         return false;
     auto header_name_eq = [](const Str& name, const char* literal, i64 literal_len) {
         if (name.len.value() != literal_len) return false;
-        for (i64 i = 0; i < name.len.value(); i++) {
-            u8 a = byte_value(name.ptr[i]);
-            u8 b = byte_value(literal[i]);
+        for (::safecpp::range_int<0> i; i < name.len.value(); ++i) {
+            u8 a = byte_value(name.ptr[i.index()]);
+            u8 b = byte_value(literal[i.index()]);
             a = ascii_lower(a);
             b = ascii_lower(b);
             if (a != b) return false;
         }
         return true;
     };
-    for (u32 i = 0; i < req.header_count; i++) {
-        const Str name = req.headers[i].name;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < req.header_count; ++i) {
+        const Str name = req.headers[i.index()].name;
         if (header_name_eq(name, "transfer-encoding", 17) || header_name_eq(name, "te", 2) ||
             header_name_eq(name, "expect", 6))
             return false;
@@ -8841,9 +8852,9 @@ inline void strip_ws_extensions(Connection& conn) {
 inline bool request_policy_name_eq(const u8* p, u32 n, const char* q, u32 qn) {
     if (n != qn) return false;
     const i64 len = range_int{n}.value();
-    for (i64 i = 0; i < len; i++) {
-        u8 a = p[i];
-        u8 b = byte_value(q[i]);
+    for (::safecpp::range_int<0> i; i < len; ++i) {
+        u8 a = p[i.index()];
+        u8 b = byte_value(q[i.index()]);
         a = ascii_lower(a);
         b = ascii_lower(b);
         if (a != b) return false;
@@ -8960,8 +8971,8 @@ inline bool request_policy_host_authority_byte_is_valid(u8 c) {
 
 [[nodiscard]] inline bool request_policy_host_authority_is_valid(const u8* p, i64 n) {
     if (n < 0 || (n != 0 && !p)) return false;
-    for (i64 i = 0; i < n; i++) {
-        if (!request_policy_host_authority_byte_is_valid(p[i])) return false;
+    for (::safecpp::range_int<0> i; i < n; ++i) {
+        if (!request_policy_host_authority_byte_is_valid(p[i.index()])) return false;
     }
     return true;
 }
@@ -9156,11 +9167,15 @@ inline constexpr u32 kInlineRequestHeaderTableSize =
     sizeof(kInlineRequestHeaders) / sizeof(kInlineRequestHeaders[0]);
 
 inline i32 request_policy_inline_request_header_index(const u8* p, u32 n) {
-    for (u32 i = 0; i < kInlineRequestHeaderTableSize; i++) {
-        if (request_policy_name_eq(
-                p, n, kInlineRequestHeaders[i].name, kInlineRequestHeaders[i].len)) {
+    for (::safecpp::range_int<0, __int128_t{kInlineRequestHeaderTableSize} + 1> i;
+         i < kInlineRequestHeaderTableSize;
+         ++i) {
+        if (request_policy_name_eq(p,
+                                   n,
+                                   kInlineRequestHeaders[i.index()].name,
+                                   kInlineRequestHeaders[i.index()].len)) {
             range_int<0, __int128_t{INT32_MAX} + 1> idx;
-            if (!idx.try_set(i)) return -1;
+            if (!idx.try_set(i.to<unsigned>())) return -1;
             return idx.to<int>();
         }
     }
@@ -9438,9 +9453,11 @@ inline RequestPolicyBodyState inspect_request_policy_body(const Connection& conn
             }
             return false;
         };
-        for (u32 i = 0; i < kInlineRequestHeaderTableSize; i++) {
-            if (!inline_request_header_duplicated[i]) continue;
-            const RequestPolicyInlineHeaderEntry& entry = kInlineRequestHeaders[i];
+        for (::safecpp::range_int<0, __int128_t{kInlineRequestHeaderTableSize} + 1> i;
+             i < kInlineRequestHeaderTableSize;
+             ++i) {
+            if (!inline_request_header_duplicated[i.index()]) continue;
+            const RequestPolicyInlineHeaderEntry& entry = kInlineRequestHeaders[i.index()];
             if (!name_nominated(reinterpret_cast<const u8*>(entry.name), entry.len))
                 return RequestPolicyBodyState::Invalid;
         }
@@ -9876,9 +9893,11 @@ inline bool apply_preserve_host_lowercase_request_policy(Connection& conn, u16 p
     // body` (Codex sweep-12 review, PR #696) applies the identical
     // duplicate-vs-nominated resolution earlier, in the pre-body admission
     // path; the check here is retained too, as defense in depth.
-    for (u32 i = 0; i < kInlineRequestHeaderTableSize; i++) {
-        if (!inline_request_header_duplicated[i]) continue;
-        const RequestPolicyInlineHeaderEntry& entry = kInlineRequestHeaders[i];
+    for (::safecpp::range_int<0, __int128_t{kInlineRequestHeaderTableSize} + 1> i;
+         i < kInlineRequestHeaderTableSize;
+         ++i) {
+        if (!inline_request_header_duplicated[i.index()]) continue;
+        const RequestPolicyInlineHeaderEntry& entry = kInlineRequestHeaders[i.index()];
         if (!name_nominated(reinterpret_cast<const u8*>(entry.name), entry.len)) return false;
     }
 
@@ -9934,8 +9953,8 @@ inline bool apply_preserve_host_lowercase_request_policy(Connection& conn, u16 p
     };
     auto append_lower = [&](const u8* p, u32 n) {
         const i64 len = range_int{n}.value();
-        for (i64 i = 0; i < len; i++) {
-            u8 c = p[i];
+        for (::safecpp::range_int<0> i; i < len; ++i) {
+            u8 c = p[i.index()];
             c = ascii_lower(c);
             if (!append(&c, 1)) return false;
         }
@@ -9943,8 +9962,8 @@ inline bool apply_preserve_host_lowercase_request_policy(Connection& conn, u16 p
     };
 
     u32 new_header_len = 0;
-    for (u32 pass = 0; pass < 2; pass++) {
-        measuring = (pass == 0);
+    for (const auto pass : ::safecpp::checked_index_range<2>::constant<2>()) {
+        measuring = (pass.to<unsigned>() == 0);
         measured_len = 0;
         conn.send_buf.reset();
         const i64 method_prefix = path_ptr - data;
@@ -11300,10 +11319,12 @@ void h2_proxy_fail(
         range_int<0, __int128_t{Connection::kMaxRespHeaderMutations} + 1> header_count;
         bool valid = !conn.resp_header_mutation_overflow &&
                      conn.resp_header_mutation_count <= Connection::kMaxRespHeaderMutations;
-        for (u32 mi = 0; mi < conn.resp_header_mutation_count && valid; mi++) {
-            const auto& mutation = conn.resp_header_mutations[mi];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> mi;
+             mi < conn.resp_header_mutation_count && valid;
+             ++mi) {
+            const auto& mutation = conn.resp_header_mutations[mi.index()];
             if (mutation.mode != Connection::RespHeaderMutationMode::Remove &&
-                !response_mutation_survives(conn, mi))
+                !response_mutation_survives(conn, mi.to<unsigned>()))
                 continue;
             const bool remove = mutation.mode == Connection::RespHeaderMutationMode::Remove;
             if (validate_response_header(mutation.name.ptr,
@@ -11440,13 +11461,13 @@ void h2_proxy_finish(Loop* loop,
         h2_proxy_fail(loop, conn, 500);
         return;
     }
-    for (u32 mi = 0; mi < conn.resp_header_mutation_count; mi++) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> mi; mi < conn.resp_header_mutation_count; ++mi) {
         // Superseded value-bearing entries may intentionally retain request-backed
         // views that were not stabilized. Do not dereference them after suspension;
         // Remove carries no value and must still be applied to the upstream fields.
-        const auto& mutation = conn.resp_header_mutations[mi];
+        const auto& mutation = conn.resp_header_mutations[mi.index()];
         if (mutation.mode != Connection::RespHeaderMutationMode::Remove &&
-            !response_mutation_survives(conn, mi))
+            !response_mutation_survives(conn, mi.to<unsigned>()))
             continue;
         const bool remove = mutation.mode == Connection::RespHeaderMutationMode::Remove;
         if (validate_response_header(mutation.name.ptr,
@@ -14460,10 +14481,12 @@ inline bool response_policy_suppress_head_admitted(const Connection& conn,
     // both the top-of-body check right below and the genuine-upgrade
     // nomination check inside the `Connection` token scan further down.
     bool upgrade_value_nonempty = false;
-    for (u32 i = 0; i < req.header_count; i++) {
-        if (http_header_name_eq_ci(
-                req.headers[i].name.ptr, req.headers[i].name.len.value(), "upgrade", 7) &&
-            req.headers[i].value.len.value() != 0)
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < req.header_count; ++i) {
+        if (http_header_name_eq_ci(req.headers[i.index()].name.ptr,
+                                   req.headers[i.index()].name.len.value(),
+                                   "upgrade",
+                                   7) &&
+            req.headers[i.index()].value.len.value() != 0)
             upgrade_value_nonempty = true;
     }
     if (req.method != HttpMethod::HEAD || req.version != HttpVersion::Http11 ||
@@ -14489,8 +14512,8 @@ inline bool response_policy_suppress_head_admitted(const Connection& conn,
     // of the raw-presence `conn.req_client_has_expect` cache field.
     bool expect_semantically_present = false;
     const Header* host = nullptr;
-    for (decltype(req.header_count) i = 0; i < req.header_count; i++) {
-        const Header& header = req.headers[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < req.header_count; ++i) {
+        const Header& header = req.headers[i.index()];
         const Str name = header.name;
         if (http_header_name_eq_ci(name.ptr, name.len.value(), "host", 4)) {
             if (host_count != 0) return false;
@@ -14887,15 +14910,15 @@ inline ResponseReadDeadlineProfile classify_response_read_deadline_profile(
     decltype(request.header_count) host_count = 0;
     decltype(request.header_count) connection_count = 0;
     decltype(request.header_count) connection_keep_alive_count = 0;
-    for (decltype(request.header_count) i = 0; i < request.header_count; ++i) {
-        const Str name = request.headers[i].name;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < request.header_count; ++i) {
+        const Str name = request.headers[i.index()].name;
         if (http_header_name_eq_ci(name.ptr, name.len.value(), "host", 4)) {
-            if (host_count != 0 || request.headers[i].value.len.value() == 0)
+            if (host_count != 0 || request.headers[i.index()].value.len.value() == 0)
                 return ResponseReadDeadlineProfile::None;
             host_count = 1;
         } else if (http_header_name_eq_ci(name.ptr, name.len.value(), "connection", 10)) {
             if (connection_count != 0) return ResponseReadDeadlineProfile::None;
-            const Header& header = request.headers[i];
+            const Header& header = request.headers[i.index()];
             if (http_connection_value_is_exact_keep_alive(header.value.ptr,
                                                           header.value.len.value())) {
                 connection_keep_alive_count = 1;
@@ -15308,8 +15331,8 @@ inline bool fixed_upload_head_preconnect_failure_response_is_stable(
     decltype(parsed.header_count) content_type_count = 0;
     decltype(parsed.header_count) connection_count = 0;
     const bool keep_alive = conn.keep_alive && conn.req_client_keep_alive;
-    for (decltype(parsed.header_count) i = 0; i < parsed.header_count; ++i) {
-        const Header& header = parsed.headers[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < parsed.header_count; ++i) {
+        const Header& header = parsed.headers[i.index()];
         if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "server", 6)) {
             if (server_count != 0) return false;
             server_count = 1;
@@ -16182,8 +16205,8 @@ inline bool redirect_legacy_authority_matches_listener(const RedirectAuthorityVi
     decltype(out_req->header_count) host_count = 0;
     decltype(out_req->header_count) connection_count = 0;
     const Header* host = nullptr;
-    for (decltype(out_req->header_count) i = 0; i < out_req->header_count; i++) {
-        const Header& header = out_req->headers[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < out_req->header_count; ++i) {
+        const Header& header = out_req->headers[i.index()];
         if (redirect_name_eq(header.name, "host", 4)) {
             if (host_count != 0) return false;
             host_count = 1;
@@ -16206,16 +16229,16 @@ inline bool redirect_legacy_authority_matches_listener(const RedirectAuthorityVi
         return false;
 
     i64 path_len = target_len;
-    for (i64 i = 0; i < target_len; i++) {
-        const u8 c = byte_value(out_req->path.ptr[i]);
+    for (::safecpp::range_int<0> i; i < target_len; ++i) {
+        const u8 c = byte_value(out_req->path.ptr[i.index()]);
         if (c == '?') {
-            path_len = i;
+            path_len = i.value();
             break;
         }
         if (c == '#' || c < 0x21 || c == 0x7f) return false;
     }
-    for (i64 i = path_len; i < target_len; i++) {
-        const u8 c = byte_value(out_req->path.ptr[i]);
+    for (auto i = ::rut::checked_loop_start(path_len); i < target_len; ++i) {
+        const u8 c = byte_value(out_req->path.ptr[i.index()]);
         if (c == '#' || c < 0x21 || c == 0x7f) return false;
     }
     if (path_len == 0) return false;
@@ -16550,8 +16573,8 @@ inline bool build_upstream_order_response_headers(
     // `parse_response` accepts) is not a rejection here. The control-character
     // scan still runs — it is a no-op on a zero-length reason and still
     // catches a malformed nonempty one before the canonical replacement.
-    for (i64 i = 0; i < resp.reason.len.value(); i++) {
-        const u8 c = byte_value(resp.reason.ptr[i]);
+    for (::safecpp::range_int<0> i; i < resp.reason.len.value(); ++i) {
+        const u8 c = byte_value(resp.reason.ptr[i.index()]);
         if ((c < 0x20 && c != '\t') || c == 0x7f) return false;
     }
     // See the comment on `kEnvoyInlineResponseHeaders` above: Envoy stores
@@ -16709,8 +16732,8 @@ inline bool build_upstream_order_response_headers(
         // does not reproduce.
         if (h.raw_value.len.value() != 0 && h.raw_value.ptr == nullptr) return false;
         const auto value = detail::trim_response_ows(h.raw_value, true);
-        for (i64 c = 0; c < name.len.value(); c++) {
-            char lower = name.ptr[c];
+        for (::safecpp::range_int<0> c; c < name.len.value(); ++c) {
+            char lower = name.ptr[c.index()];
             range_int<'A', 'Z' + 1> upper;
             if (upper.try_set(range_int{lower}.value()))
                 lower = (upper + range_constant<'a' - 'A'>()).to<char>();
@@ -16770,8 +16793,8 @@ inline bool build_strict_response_headers(
         resp.headers_truncated || resp.content_length < 0 || resp.content_length_count != 1 ||
         !resp.has_content_length || resp.chunked || resp.reason.len.value() == 0)
         return false;
-    for (i64 i = 0; i < resp.reason.len.value(); i++) {
-        const u8 c = byte_value(resp.reason.ptr[i]);
+    for (::safecpp::range_int<0> i; i < resp.reason.len.value(); ++i) {
+        const u8 c = byte_value(resp.reason.ptr[i.index()]);
         if ((c < 0x20 && c != '\t') || c == 0x7f) return false;
     }
     checked_index_range<kMaxHeaders> headers;

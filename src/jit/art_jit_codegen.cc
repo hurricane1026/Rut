@@ -32,6 +32,7 @@
 #include "rut/jit/jit_engine.h"
 #include "rut/platform/write.h"
 #include "rut/runtime/route_art.h"
+#include "safecpp/checked_index_range.h"
 
 #include <llvm-c/Core.h>
 
@@ -130,8 +131,8 @@ void emit_terminal_pickup(EmitCtx& c, const ArtNodeHeader& hdr) {
     // Quick scan: which slots are valid?
     bool valid_any = false;
     bool any_specific_valid = false;
-    for (u32 s = 1; s < kMethodSlots; s++) {
-        if (t[s] != TrieNode::kInvalidRoute) {
+    for (::safecpp::range_int<1, __int128_t{kMethodSlots} + 1> s; s < kMethodSlots; ++s) {
+        if (t[s.index()] != TrieNode::kInvalidRoute) {
             any_specific_valid = true;
             break;
         }
@@ -153,17 +154,17 @@ void emit_terminal_pickup(EmitCtx& c, const ArtNodeHeader& hdr) {
 
     // Count specific cases
     range_int<0, __int128_t{kMethodSlots} + 1> ncases;
-    for (u32 s = 1; s < kMethodSlots; s++) {
-        if (t[s] != TrieNode::kInvalidRoute) ncases++;
+    for (::safecpp::range_int<1, __int128_t{kMethodSlots} + 1> s; s < kMethodSlots; ++s) {
+        if (t[s.index()] != TrieNode::kInvalidRoute) ncases++;
     }
 
     LLVMValueRef sw = LLVMBuildSwitch(c.builder, c.method_slot, any_bb, ncases.to<unsigned>());
-    for (u32 s = 1; s < kMethodSlots; s++) {
-        if (t[s] == TrieNode::kInvalidRoute) continue;
+    for (::safecpp::range_int<1, __int128_t{kMethodSlots} + 1> s; s < kMethodSlots; ++s) {
+        if (t[s.index()] == TrieNode::kInvalidRoute) continue;
         LLVMBasicBlockRef case_bb = LLVMAppendBasicBlockInContext(c.ctx, c.fn, "term_specific");
-        LLVMAddCase(sw, LLVMConstInt(c.i32_ty, s, 0), case_bb);
+        LLVMAddCase(sw, LLVMConstInt(c.i32_ty, s.to<unsigned>(), 0), case_bb);
         LLVMPositionBuilderAtEnd(c.builder, case_bb);
-        LLVMBuildStore(c.builder, LLVMConstInt(c.i16_ty, t[s], 0), c.best_alloca);
+        LLVMBuildStore(c.builder, LLVMConstInt(c.i16_ty, t[s.index()], 0), c.best_alloca);
         LLVMBuildBr(c.builder, cont_bb);
     }
 
@@ -267,8 +268,8 @@ void emit_child_descent(EmitCtx& c, ArtChildRef child_ref, u32 depth) {
     // A terminal inside a request segment is not a route match. Keep descending:
     // /api can be skipped here while a longer /apix terminal still matches.
     bool has_terminal = false;
-    for (u32 slot = 0; slot < kMethodSlots; ++slot)
-        has_terminal |= hdr.route_idx_by_method[slot] != TrieNode::kInvalidRoute;
+    for (::safecpp::range_int<0, __int128_t{kMethodSlots} + 1> slot; slot < kMethodSlots; ++slot)
+        has_terminal |= hdr.route_idx_by_method[slot.index()] != TrieNode::kInvalidRoute;
     if (c.trie->match_mode() == ArtMatchMode::SegmentPrefix && has_terminal) {
         auto pickup = LLVMAppendBasicBlockInContext(c.ctx, c.fn, "segment_terminal");
         auto next_byte = LLVMAppendBasicBlockInContext(c.ctx, c.fn, "segment_next_byte");
@@ -316,28 +317,28 @@ void emit_node_dispatch(EmitCtx& c, ArtChildRef node_ref, u32 depth) {
         case kArtN4: {
             const auto& n = c.trie->n4_pool_[idx];
             nkeys = range_int{n.child_count};
-            for (i64 i = 0; i < nkeys; i++) {
-                keys[i] = n.keys[i];
-                refs[i] = n.children[i];
+            for (::safecpp::range_int<0> i; i < nkeys.value(); ++i) {
+                keys[i.index()] = n.keys[i.index()];
+                refs[i.index()] = n.children[i.index()];
             }
             break;
         }
         case kArtN16: {
             const auto& n = c.trie->n16_pool_[idx];
             nkeys = range_int{n.child_count};
-            for (i64 i = 0; i < nkeys; i++) {
-                keys[i] = n.keys[i];
-                refs[i] = n.children[i];
+            for (::safecpp::range_int<0> i; i < nkeys.value(); ++i) {
+                keys[i.index()] = n.keys[i.index()];
+                refs[i.index()] = n.children[i.index()];
             }
             break;
         }
         case kArtN48: {
             const auto& n = c.trie->n48_pool_[idx];
-            for (i64 b = 0; b < 256; b++) {
-                const u8 slot1 = n.child_index[b];
+            for (const auto b : ::safecpp::checked_index_range<256>::constant<256>()) {
+                const u8 slot1 = n.child_index[b.index()];
                 if (slot1 == 0) continue;
                 range_int<0, kMaxKeys> key_byte;
-                if (!key_byte.try_set(b)) continue;
+                if (!key_byte.try_set(b.value())) continue;
                 if (!append_key(key_byte, n.children[slot1 - 1])) {
                     c.failed = true;
                     LLVMBuildBr(c.builder, c.return_best_bb);
@@ -348,11 +349,11 @@ void emit_node_dispatch(EmitCtx& c, ArtChildRef node_ref, u32 depth) {
         }
         case kArtN256: {
             const auto& n = c.trie->n256_pool_[idx];
-            for (i64 b = 0; b < 256; b++) {
-                if (n.children[b] == kArtInvalidChildRef) continue;
+            for (const auto b : ::safecpp::checked_index_range<256>::constant<256>()) {
+                if (n.children[b.index()] == kArtInvalidChildRef) continue;
                 range_int<0, kMaxKeys> key_byte;
-                if (!key_byte.try_set(b)) continue;
-                if (!append_key(key_byte, n.children[b])) {
+                if (!key_byte.try_set(b.value())) continue;
+                if (!append_key(key_byte, n.children[b.index()])) {
                     c.failed = true;
                     LLVMBuildBr(c.builder, c.return_best_bb);
                     return;
@@ -384,14 +385,14 @@ void emit_node_dispatch(EmitCtx& c, ArtChildRef node_ref, u32 depth) {
         LLVMBuildSwitch(c.builder, next_byte, c.return_best_bb, switch_cases.to<unsigned>());
 
     LLVMBasicBlockRef child_blocks[kMaxKeys];
-    for (i64 i = 0; i < nkeys; i++) {
-        child_blocks[i] = LLVMAppendBasicBlockInContext(c.ctx, c.fn, "child");
-        LLVMAddCase(sw, LLVMConstInt(c.i8_ty, keys[i], 0), child_blocks[i]);
+    for (::safecpp::range_int<0> i; i < nkeys.value(); ++i) {
+        child_blocks[i.index()] = LLVMAppendBasicBlockInContext(c.ctx, c.fn, "child");
+        LLVMAddCase(sw, LLVMConstInt(c.i8_ty, keys[i.index()], 0), child_blocks[i.index()]);
     }
 
-    for (i64 i = 0; i < nkeys; i++) {
-        LLVMPositionBuilderAtEnd(c.builder, child_blocks[i]);
-        emit_child_descent(c, refs[i], depth);
+    for (::safecpp::range_int<0> i; i < nkeys.value(); ++i) {
+        LLVMPositionBuilderAtEnd(c.builder, child_blocks[i.index()]);
+        emit_child_descent(c, refs[i.index()], depth);
     }
 }
 
@@ -425,11 +426,11 @@ LLVMValueRef emit_method_to_slot(EmitCtx& c, LLVMValueRef method_key) {
 
     LLVMBasicBlockRef case_bbs[ncases];
     LLVMValueRef case_slot_vals[ncases];
-    for (u32 i = 0; i < ncases; i++) {
-        case_bbs[i] = LLVMAppendBasicBlockInContext(c.ctx, c.fn, "method_case");
-        LLVMAddCase(sw, LLVMConstInt(c.i8_ty, kCases[i].byte, 0), case_bbs[i]);
-        LLVMPositionBuilderAtEnd(c.builder, case_bbs[i]);
-        case_slot_vals[i] = LLVMConstInt(c.i32_ty, kCases[i].slot, 0);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < ncases; ++i) {
+        case_bbs[i.index()] = LLVMAppendBasicBlockInContext(c.ctx, c.fn, "method_case");
+        LLVMAddCase(sw, LLVMConstInt(c.i8_ty, kCases[i.index()].byte, 0), case_bbs[i.index()]);
+        LLVMPositionBuilderAtEnd(c.builder, case_bbs[i.index()]);
+        case_slot_vals[i.index()] = LLVMConstInt(c.i32_ty, kCases[i.index()].slot, 0);
         LLVMBuildBr(c.builder, cont_bb);
     }
 

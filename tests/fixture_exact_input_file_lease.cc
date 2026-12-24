@@ -1,6 +1,7 @@
 #include "fixture_exact_input_file_lease.h"
 
 #include "rut/common/checked_arithmetic.h"
+#include "safecpp/checked_index_range.h"
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -35,7 +36,9 @@ ssize_t pread_retry(int fd, void* buffer, std::size_t size, std::size_t offset) 
         errno = EOVERFLOW;
         return -1;
     }
-    for (unsigned attempt = 0; attempt <= kInterruptedAttempts; ++attempt) {
+    for (::safecpp::range_int<0, __int128_t{kInterruptedAttempts} + 2> attempt;
+         attempt <= kInterruptedAttempts;
+         ++attempt) {
         const ssize_t count = pread(fd, buffer, size, position);
         if (count >= 0 || errno != EINTR) return count;
     }
@@ -104,7 +107,8 @@ bool valid_seed(const std::string& value) {
 bool random_hex(std::array<char, 33>& output) {
     std::array<unsigned char, 16> random{};
     std::size_t offset = 0u;
-    for (unsigned attempt = 0; attempt < kInterruptedAttempts && offset != random.size();
+    for (::safecpp::range_int<0, __int128_t{kInterruptedAttempts} + 1> attempt;
+         attempt < kInterruptedAttempts && offset != random.size();
          ++attempt) {
         std::size_t remaining = 0;
         if (sub_overflow(random.size(), offset, &remaining)) return false;
@@ -358,7 +362,8 @@ bool ExactInputFileLease::create_impl(
         return creation_failed({FailurePhase::Hook, ECANCELED}, diagnostic);
 
     bool opened = false;
-    for (unsigned attempt = 0u; attempt < kNameAttempts; ++attempt) {
+    for (::safecpp::range_int<0, __int128_t{kNameAttempts} + 1> attempt; attempt < kNameAttempts;
+         ++attempt) {
         if (!make_name(".rut358-input-", hooks_.creation_seed, receipt_->original_basename))
             return creation_failed({FailurePhase::Name, errno}, diagnostic);
         receipt_->path = directory_path_ + "/" + receipt_->original_basename;
@@ -540,7 +545,8 @@ bool ExactInputFileLease::quarantine(Diagnostic& diagnostic) {
     }
 
     int rename_error = EEXIST;
-    for (unsigned attempt = 0u; attempt < kNameAttempts; ++attempt) {
+    for (::safecpp::range_int<0, __int128_t{kNameAttempts} + 1> attempt; attempt < kNameAttempts;
+         ++attempt) {
         if (!make_name(
                 ".rut358-input-quarantine-", hooks_.quarantine_seed, receipt_->quarantine_basename))
             return reject(diagnostic, FailurePhase::Name, errno);
@@ -626,11 +632,13 @@ bool ExactInputFileLease::resolve_descriptor_custody(Diagnostic& diagnostic) {
         return reject(diagnostic, FailurePhase::DescriptorClose, ESTALE);
     }
 
-    for (std::size_t index = 0u; index < kCustodySlots; ++index) {
-        if (!original_members_[index]) continue;
+    for (::safecpp::range_int<0, __int128_t{kCustodySlots} + 1> index; index < kCustodySlots;
+         ++index) {
+        if (!original_members_[index.index()]) continue;
         struct stat held{};
-        if (fstat(descriptors[index], &held) != 0 || !same_linked_file(held, identity_, true) ||
-            !descriptor_flags(descriptors[index], O_RDONLY, false)) {
+        if (fstat(descriptors[index.index()], &held) != 0 ||
+            !same_linked_file(held, identity_, true) ||
+            !descriptor_flags(descriptors[index.index()], O_RDONLY, false)) {
             original_members_ = {};
             return reject(diagnostic, FailurePhase::DescriptorClose, errno == 0 ? ESTALE : errno);
         }
@@ -640,12 +648,13 @@ bool ExactInputFileLease::resolve_descriptor_custody(Diagnostic& diagnostic) {
     std::array<bool*, 3> preserved = {&receipt_->foreign_reader_preserved,
                                       &receipt_->foreign_authority_one_preserved,
                                       &receipt_->foreign_authority_two_preserved};
-    for (std::size_t index = 0u; index < kCustodySlots; ++index) {
-        if (original_members_[index]) continue;
+    for (::safecpp::range_int<0, __int128_t{kCustodySlots} + 1> index; index < kCustodySlots;
+         ++index) {
+        if (original_members_[index.index()]) continue;
         // The two-member exact-OFD majority proves this sole nonmember foreign.
         // Relinquish the numeric slot without inspecting or closing it again.
-        *slots[index] = -1;
-        *preserved[index] = true;
+        *slots[index.index()] = -1;
+        *preserved[index.index()] = true;
     }
     custody_resolved_ = true;
     return true;
@@ -653,8 +662,10 @@ bool ExactInputFileLease::resolve_descriptor_custody(Diagnostic& diagnostic) {
 
 int ExactInputFileLease::proven_original_descriptor() const {
     const std::array<int, 3> descriptors = {reader_fd_, authority_one_fd_, authority_two_fd_};
-    for (std::size_t index = 0u; index < kCustodySlots; ++index)
-        if (original_members_[index] && descriptors[index] >= 0) return descriptors[index];
+    for (::safecpp::range_int<0, __int128_t{kCustodySlots} + 1> index; index < kCustodySlots;
+         ++index)
+        if (original_members_[index.index()] && descriptors[index.index()] >= 0)
+            return descriptors[index.index()];
     return -1;
 }
 
@@ -767,8 +778,9 @@ bool ExactInputFileLease::close_reader(Diagnostic& diagnostic) {
         // Creation has never published a borrowed descriptor. Every live
         // reader/authority slot is still exclusively internal and owned even
         // after namespace state advances to Detached during rollback.
-        for (std::size_t index = 0u; index < kCustodySlots; ++index)
-            original_members[index] = descriptors[index] >= 0;
+        for (::safecpp::range_int<0, __int128_t{kCustodySlots} + 1> index; index < kCustodySlots;
+             ++index)
+            original_members[index.index()] = descriptors[index.index()] >= 0;
     } else if (live) {
         for (const auto [first, second] : kDescriptorPairs) {
             if (descriptors[first] < 0 || descriptors[second] < 0) continue;
@@ -788,12 +800,12 @@ bool ExactInputFileLease::close_reader(Diagnostic& diagnostic) {
                           comparison_error == 0 ? ESTALE : comparison_error);
     }
 
-    for (std::size_t index = 0u; !custody_resolved_ && index < kCustodySlots; ++index) {
-        if (*slots[index] < 0 || original_members[index]) continue;
+    for (::safecpp::range_int<0> index; !custody_resolved_ && index < kCustodySlots; ++index) {
+        if (*slots[index.index()] < 0 || original_members[index.index()]) continue;
         // Under the documented at-most-one replacement boundary, the exact
         // two-member OFD majority proves every nonmember foreign. Consume its
         // numeric slot without closing it.
-        *slots[index] = -1;
+        *slots[index.index()] = -1;
         if (index == 0u)
             receipt_->foreign_reader_preserved = true;
         else if (index == 1u)

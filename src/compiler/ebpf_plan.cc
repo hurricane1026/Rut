@@ -8,15 +8,18 @@
 #include "rut/compiler/verifier.h"
 #include "rut/runtime/ebpf_plan.h"
 #include "rut/runtime/route_table.h"
+#include "safecpp/checked_index_range.h"
 
 #include <string.h>
 
 namespace rut {
 namespace {
 bool constant(const rir::Function& fn, rir::ValueId value, i32& out) {
-    for (u32 b = 0; b < fn.block_count; ++b) {
-        for (u32 i = 0; i < fn.blocks[b].inst_count; ++i) {
-            const auto& instruction = fn.blocks[b].insts[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> b; b.to<unsigned>() < fn.block_count; ++b) {
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i;
+             i.to<unsigned>() < fn.blocks[b.index()].inst_count;
+             ++i) {
+            const auto& instruction = fn.blocks[b.index()].insts[i.index()];
             if (instruction.result == value && instruction.op == rir::Opcode::ConstI32) {
                 out = instruction.imm.i32_val;
                 return true;
@@ -35,9 +38,11 @@ ebpf::RoutePlan classify(const rir::Function& fn, const rir::Module& module, boo
     if (tls) return reject(Reason::Tls);
     if (fn.rate_limit.count || fn.throttle_down_bps || fn.request_body_limit || fn.http_cache_ttl)
         return reject(Reason::Metering);
-    for (u32 b = 0; b < fn.block_count; ++b) {
-        for (u32 i = 0; i < fn.blocks[b].inst_count; ++i) {
-            const auto kOp = fn.blocks[b].insts[i].op;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> b; b.to<unsigned>() < fn.block_count; ++b) {
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i;
+             i.to<unsigned>() < fn.blocks[b.index()].inst_count;
+             ++i) {
+            const auto kOp = fn.blocks[b.index()].insts[i.index()].op;
             if (kOp == rir::Opcode::ReqBody) return reject(Reason::RequestBody);
             if (kOp == rir::Opcode::StrRegexMatch) return reject(Reason::Regex);
         }
@@ -83,8 +88,8 @@ bool build_ebpf_plan(const rir::Module& module,
     ebpf::Plan staged{};
     staged.route_count = config.route_count;
     range_int<0, __int128_t{ebpf::kMaxRoutes} + 1> route, candidate_count;
-    for (u32 i = 0; i < module.func_count; ++i) {
-        const auto& fn = module.functions[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i.to<unsigned>() < module.func_count; ++i) {
+        const auto& fn = module.functions[i.index()];
         if (fn.is_timer) continue;
         if (route >= config.route_count) return false;
         const auto& entry = config.routes[route.index()];

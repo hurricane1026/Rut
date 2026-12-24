@@ -5,6 +5,7 @@
 #include "rut/common/types.h"
 #include "rut/runtime/format_integer.h"
 #include "rut/runtime/http_parser.h"
+#include "safecpp/checked_index_range.h"
 
 #include <string.h>
 
@@ -103,8 +104,8 @@ struct Cursor {
         return false;
     *agreement = {};
     WsDeflateAgreement selected{};
-    for (i64 i = 0; i < count; ++i) {
-        const auto& header = headers[i];
+    for (::safecpp::range_int<0> i; i < count; ++i) {
+        const auto& header = headers[i.index()];
         if (!header.name.ptr ||
             !http_header_name_eq_ci(
                 header.name.ptr, header.name.len.value(), "sec-websocket-extensions", 24))

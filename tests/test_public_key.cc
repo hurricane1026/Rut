@@ -3,6 +3,7 @@
 #include "rut/runtime/crypto_c.h"
 #include "rut/runtime/json.h"
 #include "rut/runtime/public_key.h"
+#include "safecpp/checked_index_range.h"
 #include "test_buffer.h"
 
 #include <openssl/err.h>
@@ -20,7 +21,8 @@ TEST(public_key, owner_retains_parsed_key_not_the_configuration_view) {
     CHECK(!key.valid());
     CHECK_EQ(key.bits(), 0u);
     char source[sizeof(kRfcRsaSpki)];
-    for (u32 i = 0; i < sizeof(source); ++i) source[i] = kRfcRsaSpki[i];
+    for (::safecpp::range_int<0, __int128_t{sizeof(source)} + 1> i; i < sizeof(source); ++i)
+        source[i.index()] = kRfcRsaSpki[i.index()];
     REQUIRE(key.load({source, sizeof(source)}));
     for (char& byte : source) byte = 0;
     CHECK(key.valid());
@@ -44,12 +46,14 @@ TEST(public_key, invalid_input_does_not_publish_a_partial_key) {
     char too_big[RsaPublicKey::kMaxDerBytes + 1]{};
     CHECK(!key.load({too_big, sizeof(too_big)}));
     const Str full = der(kRfcRsaSpki);
-    for (i64 len = 1; len < full.len.value(); test::add_test_count(len)) {
-        CHECK(!key.load({full.ptr, len}));
+    for (::safecpp::range_int<1> len; len < full.len.value(); ++len) {
+        CHECK(!key.load({full.ptr, len.value()}));
         CHECK(!key.valid());
     }
     char trailing[sizeof(kRfcRsaSpki) + 1];
-    for (u32 i = 0; i < sizeof(kRfcRsaSpki); ++i) trailing[i] = kRfcRsaSpki[i];
+    for (::safecpp::range_int<0, __int128_t{sizeof(kRfcRsaSpki)} + 1> i; i < sizeof(kRfcRsaSpki);
+         ++i)
+        trailing[i.index()] = kRfcRsaSpki[i.index()];
     trailing[sizeof(kRfcRsaSpki)] = 0;
     CHECK(!key.load({trailing, sizeof(trailing)}));
     CHECK(!key.load(lit_str("-----BEGIN PUBLIC KEY-----")));
@@ -60,7 +64,7 @@ TEST(public_key, invalid_input_does_not_publish_a_partial_key) {
 TEST(public_key, rsa_profile_rejects_key_type_size_and_exponent_confusion) {
     const Str invalid[] = {
         der(kExponentThreeSpki), der(kWeakRsaSpki), der(kOversizeRsaSpki), der(kEd25519Spki)};
-    for (u32 repeat = 0; repeat < 32; ++repeat) {
+    for ([[maybe_unused]] const auto repeat : ::safecpp::checked_index_range<32>::constant<32>()) {
         RsaPublicKey key;
         for (Str input : invalid) {
             CHECK(!key.load(input));
@@ -82,8 +86,9 @@ TEST(public_key, noncanonical_ber_is_not_an_alternate_key_configuration) {
     ber[0] = kRfcRsaSpki[0];
     ber[1] = 0x83;
     ber[2] = 0;
-    for (size_t i = 2; i < sizeof(kRfcRsaSpki); ++i)
-        ber[test::checked_test_sum(i, 1)] = kRfcRsaSpki[i];
+    for (::safecpp::range_int<2, __int128_t{sizeof(kRfcRsaSpki)} + 1> i; i < sizeof(kRfcRsaSpki);
+         ++i)
+        ber[test::checked_test_sum(i.to_u64(), 1)] = kRfcRsaSpki[i.index()];
     CHECK(!key.load(der(ber)));
     CHECK(!key.valid());
     REQUIRE(key.load(der(kRfcRsaSpki)));
@@ -117,8 +122,8 @@ static Str jwk(char (&buffer)[2048],
     u32 length = 0;
     const Str parts[] = {prefix, modulus, suffix};
     for (Str part : parts) {
-        for (i64 i = 0; i < part.len.value(); test::add_test_count(i))
-            test::append_test_byte(buffer, length) = part.ptr[i];
+        for (::safecpp::range_int<0> i; i < part.len.value(); ++i)
+            test::append_test_byte(buffer, length) = part.ptr[i.index()];
     }
     return {buffer, length};
 }
@@ -263,12 +268,15 @@ TEST(public_key, jwk_bounds_canonical_integer_and_crypto_error_preservation) {
     CHECK(!key.load_rs256_jwk(lit_str("[]")));
     char oversized[RsaPublicKey::kMaxDerBytes + 1]{};
     CHECK(!key.load_rs256_jwk({oversized, sizeof(oversized)}));
-    for (u32 length = 0; length < sizeof(kJwkModulus) - 1; ++length) {
-        CHECK(!key.load_rs256_jwk(jwk(buffer, prefix, suffix, {kJwkModulus, length})));
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> length; length < sizeof(kJwkModulus) - 1;
+         ++length) {
+        CHECK(
+            !key.load_rs256_jwk(jwk(buffer, prefix, suffix, {kJwkModulus, length.to<unsigned>()})));
         CHECK(!key.valid());
     }
     char invalid[sizeof(kJwkModulus)];
-    for (u32 i = 0; i < sizeof(invalid); ++i) invalid[i] = kJwkModulus[i];
+    for (::safecpp::range_int<0, __int128_t{sizeof(invalid)} + 1> i; i < sizeof(invalid); ++i)
+        invalid[i.index()] = kJwkModulus[i.index()];
     // Last canonical symbol Q has four unused zero bits; R is noncanonical.
     invalid[sizeof(invalid) - 2] = 'R';
     CHECK(!key.load_rs256_jwk(jwk(buffer, prefix, suffix, {invalid, sizeof(invalid) - 1})));
@@ -352,8 +360,8 @@ TEST(public_key, jwks_rejects_ambiguous_ids_and_invalid_set_shapes) {
     CHECK(!key.load_rs256_jwks(valid, lit_str("")));
     char oversized_id[129]{};
     CHECK(!key.load_rs256_jwks(valid, {oversized_id, sizeof(oversized_id)}));
-    for (i64 length = 0; length < valid.len.value(); test::add_test_count(length)) {
-        CHECK(!key.load_rs256_jwks({valid.ptr, length}, lit_str("fixed")));
+    for (::safecpp::range_int<0> length; length < valid.len.value(); ++length) {
+        CHECK(!key.load_rs256_jwks({valid.ptr, length.value()}, lit_str("fixed")));
         CHECK(!key.valid());
     }
     REQUIRE(key.load_rs256_jwks(valid, lit_str("fixed")));
@@ -370,9 +378,9 @@ TEST(public_key, jwks_enforces_set_count_and_decoded_id_bounds) {
         json::Writer output{buffer};
         output.text(lit_str(R"({"keys":[)"));
         output.text(first);
-        for (u32 i = 1; i < count; ++i) {
+        for (::safecpp::range_int<1, UINT32_MAX + 1LL> i; i < count; ++i) {
             output.text(lit_str(R"(,{"kid":")"));
-            output.put(test::checked_test_sum<char>('A', i));
+            output.put(test::checked_test_sum<char>('A', i.to<unsigned>()));
             output.text(lit_str(R"("})"));
         }
         output.text(lit_str("]}"));
@@ -385,7 +393,7 @@ TEST(public_key, jwks_enforces_set_count_and_decoded_id_bounds) {
         output.text(lit_str(R"({"keys":[)"));
         output.text(first);
         output.text(lit_str(R"(,{"kid":")"));
-        for (u32 i = 0; i < length; ++i) output.put('a');
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < length; ++i) output.put('a');
         output.text(lit_str(R"("}]})"));
         RsaPublicKey key;
         CHECK_EQ(key.load_rs256_jwks({buffer, output.len}, lit_str("fixed")), length == 128);
@@ -398,10 +406,10 @@ TEST(public_key, jwks_enforces_set_count_and_decoded_id_bounds) {
 static Str rfc_jwk_set(char* buffer, u32 capacity, const Str* ids, u32 count) {
     json::Writer out{buffer, capacity};
     out.text(lit_str("{\"keys\":["));
-    for (u32 i = 0; i < count; ++i) {
-        if (i) out.put(',');
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i) {
+        if (i.to<unsigned>()) out.put(',');
         out.text(lit_str("{\"kid\":"));
-        if (!json::quote(ids[i], out)) return {};
+        if (!json::quote(ids[i.index()], out)) return {};
         out.text(lit_str(R"(,"kty":"RSA","alg":"RS256","e":"AQAB","n":")"));
         out.text({kJwkModulus, sizeof(kJwkModulus) - 1});
         out.text(lit_str("\"}"));
@@ -494,9 +502,9 @@ TEST(public_key, trusted_key_set_bounds_ids_and_preserves_decoded_bytes) {
     char configuration[8192];
     char id_bytes[17];
     Str ids[17];
-    for (u32 i = 0; i < 17; ++i) {
-        id_bytes[i] = test::checked_test_sum<char>('A', i);
-        ids[i] = {id_bytes + i, 1};
+    for (::safecpp::range_int<0, 18> i; i < 17; ++i) {
+        id_bytes[i.index()] = test::checked_test_sum<char>('A', i.to<unsigned>());
+        ids[i.index()] = {id_bytes + i.to<unsigned>(), 1};
     }
     Rs256KeySet keys;
     auto input = rfc_jwk_set(configuration, sizeof(configuration), ids, 16);
@@ -505,7 +513,8 @@ TEST(public_key, trusted_key_set_bounds_ids_and_preserves_decoded_bytes) {
     CHECK_EQ(keys.size(), 16u);
     Rs256VerifierSet verifiers;
     REQUIRE(verifiers.init(keys));
-    for (u32 i = 0; i < 16; ++i) CHECK(verifiers.select(ids[i]).verifier != nullptr);
+    for (const auto i : ::safecpp::checked_index_range<16>::constant<16>())
+        CHECK(verifiers.select(ids[i.index()]).verifier != nullptr);
     CHECK(!verifiers.select(ids[16]).verifier);
     keys.reset();
     input = rfc_jwk_set(configuration, sizeof(configuration), ids, 17);
@@ -539,7 +548,7 @@ static void* exercise_key_set_on_shard(void* value) {
     Rs256VerifierSet verifiers;
     if (!verifiers.init(*input->keys)) return nullptr;
     const Str ids[] = {lit_str("current"), lit_str("previous")};
-    for (u32 i = 0; i < 32; ++i) {
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<32>::constant<32>()) {
         for (Str kid : ids) {
             auto selected = verifiers.select(kid);
             if (!selected.verifier ||
@@ -560,14 +569,17 @@ TEST(public_key, each_execution_thread_activates_its_own_verifier_set) {
         pthread_t threads[2]{};
         u32 count = 0;
         ~Threads() {
-            for (u32 i = 0; i < count; ++i) pthread_join(threads[i], nullptr);
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i)
+                pthread_join(threads[i.index()], nullptr);
         }
     };
     KeySetThreadInput cases[] = {{&keys}, {&keys}};
     Threads threads;
-    for (u32 i = 0; i < 2; ++i) {
-        REQUIRE(pthread_create(
-                    &threads.threads[i], nullptr, exercise_key_set_on_shard, &cases[i]) == 0);
+    for (const auto i : ::safecpp::checked_index_range<2>::constant<2>()) {
+        REQUIRE(pthread_create(&threads.threads[i.index()],
+                               nullptr,
+                               exercise_key_set_on_shard,
+                               &cases[i.index()]) == 0);
         test::add_test_count(threads.count);
     }
     while (threads.count != 0) {

@@ -1,5 +1,6 @@
 #include "../testing/test_buffer.h"
 #include "fixture_executable_exec_handoff.h"
+#include "rut/common/checked_index_range.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -97,9 +98,9 @@ bool plan_arguments_equal(const child_fixture::ChildDescriptorPlan& plan,
          std::memcmp(packed.arena.data(), expected.data(), expected.size()) != 0))
         return false;
     std::size_t offset = 0;
-    for (std::size_t index = 0; index < arguments.size(); ++index) {
-        if (packed.offsets[index] != offset) return false;
-        rut::test::add_test_count(offset, arguments[index].size());
+    for (::safecpp::range_int<0> index; index < arguments.size(); ++index) {
+        if (packed.offsets[index.index()] != offset) return false;
+        rut::test::add_test_count(offset, arguments[index.index()].size());
         rut::test::add_test_count(offset);
     }
     return packed.offsets[arguments.size()] == offset;
@@ -855,10 +856,10 @@ bool destructor_status_foreign_slot_case(unsigned int slot_index) {
             return false;
     }
     bool result = fcntl(slots[slot_index], F_GETFD) >= 0;
-    for (unsigned int index = 0; index < slots.size(); ++index) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> index; index < slots.size(); ++index) {
         if (index == slot_index) continue;
         errno = 0;
-        result = result && fcntl(slots[index], F_GETFD) < 0 && errno == EBADF;
+        result = result && fcntl(slots[index.index()], F_GETFD) < 0 && errno == EBADF;
     }
     result = close(slots[slot_index]) == 0 && close(input) == 0 && close(output) == 0 &&
              source.close(source_diagnostic) && result;
@@ -900,25 +901,28 @@ bool destructor_status_no_majority_case(bool writer_triad) {
             return false;
         slots = status_slots(handoff_lease);
         const unsigned int begin = writer_triad ? 3u : 0u;
-        for (unsigned int index = begin; index < begin + 3; ++index) {
+        for (auto index = ::rut::checked_loop_start<UINT32_MAX + 1LL>(begin); index < begin + 3;
+             ++index) {
             const int replacement =
                 open("/dev/null", (writer_triad ? O_WRONLY : O_RDONLY) | O_CLOEXEC);
-            if (replacement < 0 || dup3(replacement, slots[index], O_CLOEXEC) != slots[index] ||
+            if (replacement < 0 ||
+                dup3(replacement, slots[index.index()], O_CLOEXEC) != slots[index.index()] ||
                 close(replacement) != 0)
                 return false;
         }
     }
     const unsigned int begin = writer_triad ? 3u : 0u;
     bool result = true;
-    for (unsigned int index = 0; index < slots.size(); ++index) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> index; index < slots.size(); ++index) {
         errno = 0;
         if (index >= begin && index < begin + 3)
-            result = result && fcntl(slots[index], F_GETFD) >= 0;
+            result = result && fcntl(slots[index.index()], F_GETFD) >= 0;
         else
-            result = result && fcntl(slots[index], F_GETFD) < 0 && errno == EBADF;
+            result = result && fcntl(slots[index.index()], F_GETFD) < 0 && errno == EBADF;
     }
-    for (unsigned int index = begin; index < begin + 3; ++index)
-        result = close(slots[index]) == 0 && result;
+    for (auto index = ::rut::checked_loop_start<UINT32_MAX + 1LL>(begin); index < begin + 3;
+         ++index)
+        result = close(slots[index.index()]) == 0 && result;
     result = close(input) == 0 && close(output) == 0 && source.close(source_diagnostic) && result;
     return result;
 }
@@ -1154,9 +1158,10 @@ bool destructor_majority_case(bool unique_majority) {
         status_reader = handoff_lease.status_reader_fd_for_testing();
         const char* replacements[3] = {"/dev/null", "/dev/zero", "/dev/full"};
         const unsigned int replace_count = unique_majority ? 1u : 3u;
-        for (unsigned int index = 0; index < replace_count; ++index) {
-            const int replacement = open(replacements[index], O_PATH | O_CLOEXEC);
-            if (replacement < 0 || dup3(replacement, slots[index], O_CLOEXEC) != slots[index] ||
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> index; index < replace_count; ++index) {
+            const int replacement = open(replacements[index.index()], O_PATH | O_CLOEXEC);
+            if (replacement < 0 ||
+                dup3(replacement, slots[index.index()], O_CLOEXEC) != slots[index.index()] ||
                 close(replacement) != 0)
                 return false;
         }
@@ -1959,9 +1964,10 @@ int main() {
         std::fprintf(stderr, "release-writer close uncertainty case failed\n");
         return 1;
     }
-    for (unsigned int slot = 0; slot < 6; ++slot) {
-        if (!status_slot_close_uncertainty_case(slot)) {
-            std::fprintf(stderr, "status close uncertainty case failed: slot=%u\n", slot);
+    for (const auto slot : ::safecpp::checked_index_range<6>::constant<6>()) {
+        if (!status_slot_close_uncertainty_case(slot.to<unsigned>())) {
+            std::fprintf(
+                stderr, "status close uncertainty case failed: slot=%u\n", slot.to<unsigned>());
             return 1;
         }
     }
@@ -1977,22 +1983,24 @@ int main() {
         std::fprintf(stderr, "fast-death case failed\n");
         return 1;
     }
-    for (unsigned int slot = 0; slot < 3; ++slot) {
+    for (const auto slot : ::safecpp::checked_index_range<3>::constant<3>()) {
         for (const SlotMutation mutation : {SlotMutation::SameInodeNewOfd,
                                             SlotMutation::DifferentObject,
                                             SlotMutation::ClearCloexec}) {
-            if (!run_handoff_slot_restore_case(slot, mutation)) {
+            if (!run_handoff_slot_restore_case(slot.to<unsigned>(), mutation)) {
                 std::fprintf(stderr,
                              "handoff slot restore case failed: slot=%u mutation=%u\n",
-                             slot,
+                             slot.to<unsigned>(),
                              static_cast<unsigned>(mutation));
                 return 1;
             }
         }
     }
-    for (std::uint8_t mutation = 1; mutation <= 3; ++mutation) {
-        if (!child_executable_mutation_rejected(mutation)) {
-            std::fprintf(stderr, "child executable mutation %u was not rejected\n", mutation);
+    for (::safecpp::range_int<1, 5> mutation; mutation <= 3; ++mutation) {
+        if (!child_executable_mutation_rejected(mutation.to<unsigned char>())) {
+            std::fprintf(stderr,
+                         "child executable mutation %u was not rejected\n",
+                         mutation.to<unsigned char>());
             return 1;
         }
     }
@@ -2000,10 +2008,11 @@ int main() {
         std::fprintf(stderr, "altered child status plan was not rejected\n");
         return 1;
     }
-    for (unsigned int slot = 0; slot < 6; ++slot) {
-        if (!explicit_status_foreign_slot_restore_case(slot) ||
-            !destructor_status_foreign_slot_case(slot)) {
-            std::fprintf(stderr, "status custody mutation case failed: slot=%u\n", slot);
+    for (const auto slot : ::safecpp::checked_index_range<6>::constant<6>()) {
+        if (!explicit_status_foreign_slot_restore_case(slot.to<unsigned>()) ||
+            !destructor_status_foreign_slot_case(slot.to<unsigned>())) {
+            std::fprintf(
+                stderr, "status custody mutation case failed: slot=%u\n", slot.to<unsigned>());
             return 1;
         }
     }

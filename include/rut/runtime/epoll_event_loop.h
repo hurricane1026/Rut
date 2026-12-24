@@ -29,6 +29,7 @@
 #include "rut/runtime/upstream_pool.h"
 #include "rut/runtime/upstream_reuse_permit.h"
 #include "rut/runtime/yield_heap.h"
+#include "safecpp/checked_index_range.h"
 #include <atomic>
 #include <utility>
 
@@ -282,11 +283,11 @@ public:
             conns.destroy();
             return core::make_unexpected(g.error());
         }
-        for (u32 i = 0; i < capacity; i++) {
-            conns[i].reset();
-            conns[i].id = i;
-            conns[i].shard_id = bounded_remainder<256>(id).to<u8>();
-            free_stack[i] = checked_connection_slot(i, capacity);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < capacity; ++i) {
+            conns.data()[i.index()].reset();
+            conns.data()[i.index()].id = i.to<unsigned>();
+            conns.data()[i.index()].shard_id = bounded_remainder<256>(id).to<u8>();
+            free_stack.data()[i.index()] = checked_connection_slot(i.to<unsigned>(), capacity);
         }
         free_top = capacity;
         handler_retired_count = {};
@@ -494,7 +495,8 @@ public:
     void shutdown() {
         this->dynamic_timers.clear();
         this->discard_ready_jit_handlers();
-        for (u32 i = 0; i < connection_capacity; ++i) close_response_splice_pipe(conns[i]);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < connection_capacity; ++i)
+            close_response_splice_pipe(conns.data()[i.index()]);
         backend.shutdown();
         h2_pool.destroy();
         pool.destroy();
@@ -892,7 +894,7 @@ public:
         r.read_armed = r.write_armed = false;
         // Bound each owner turn to two pipe segments (four syscalls). Other
         // ready connections can run before this owner gets another turn.
-        for (u32 calls = 0; calls < 4; ++calls) {
+        for ([[maybe_unused]] const auto calls : ::safecpp::checked_index_range<4>::constant<4>()) {
             const bool writing = r.segment_len != 0;
             range_int<0> body_remaining;
             if (!writing && !body_remaining.try_set(c.resp_body_remaining)) {
@@ -1259,8 +1261,8 @@ public:
     void resolve_response_body_idle_expiries() {
         if (!this->response_body_idle_expiries_pending) return;
         this->response_body_idle_expiries_pending = false;
-        for (u32 i = 0; i < connection_capacity; ++i) {
-            Connection& c = conns[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < connection_capacity; ++i) {
+            Connection& c = conns.data()[i.index()];
             if (!c.response_body_idle_expiry_pending) continue;
             if (c.fd >= 0 && c.upstream_fd >= 0 &&
                 c.response_body_idle_episode == c.upstream_episode &&
@@ -1276,8 +1278,8 @@ public:
     void dispatch_batch(const IoEvent* events, i64 count) {
         const bool was_dispatching = dispatching_event_batch_;
         dispatching_event_batch_ = true;
-        for (i64 i = 0; i < count; i++) {
-            dispatch(events[i]);
+        for (::safecpp::range_int<0> i; i < count; ++i) {
+            dispatch(events[i.index()]);
         }
         dispatching_event_batch_ = was_dispatching;
         if (!dispatching_event_batch_) {
@@ -1327,7 +1329,7 @@ public:
                 // event retries due probe deadlines after the catch-up batch is gone.
                 if (!catchup_reaches_probe_timeout && !is_draining())
                     request_health_sweep_after_batch();
-                for (i32 t = 0; t < ticks; t++) {
+                for (::safecpp::range_int<0, INT32_MAX + 1LL> t; t < ticks; ++t) {
                     timer.advance([this](Connection* c) {
                         // A stalled active health probe: it accepted the connect
                         // (or stayed pending) but never produced a parseable
@@ -1416,16 +1418,22 @@ public:
                     u64 start = drain_start_.load(std::memory_order_relaxed);
                     i64 period = drain_period_.load(std::memory_order_relaxed);
                     u64 now = monotonic_secs();
-                    for (u32 i = 0; i < connection_capacity; i++) {
-                        if (const Http2Conn* h2 = conns[i].h2.resolve(h2_pool);
-                            conns[i].fd >= 0 && conns[i].state == ConnState::ReadingHeader && h2 &&
+                    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < connection_capacity;
+                         ++i) {
+                        if (const Http2Conn* h2 = conns.data()[i.index()].h2.resolve(h2_pool);
+                            conns.data()[i.index()].fd >= 0 &&
+                            conns.data()[i.index()].state == ConnState::ReadingHeader && h2 &&
                             h2->grpc.active && !h2->goaway_sent)
                             on_h2_data<EpollEventLoop>(
-                                this, conns[i], {i, 1, 0, 0, IoEventType::Recv, 0});
-                        if (const Http2Conn* h2 = conns[i].h2.resolve(h2_pool);
-                            conns[i].fd >= 0 && conns[i].state == ConnState::ReadingHeader &&
-                            !(h2 && h2->grpc.active) && should_drain_close(i, start, now, period)) {
-                            this->close_conn(conns[i]);
+                                this,
+                                conns.data()[i.index()],
+                                {i.to<unsigned>(), 1, 0, 0, IoEventType::Recv, 0});
+                        if (const Http2Conn* h2 = conns.data()[i.index()].h2.resolve(h2_pool);
+                            conns.data()[i.index()].fd >= 0 &&
+                            conns.data()[i.index()].state == ConnState::ReadingHeader &&
+                            !(h2 && h2->grpc.active) &&
+                            should_drain_close(i.to<unsigned>(), start, now, period)) {
+                            this->close_conn(conns.data()[i.index()]);
                         }
                     }
                 }
@@ -1597,7 +1605,7 @@ private:
 
 public:
     void force_close_all() {
-        for (u32 i = 0; i < connection_capacity; i++) {
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < connection_capacity; ++i) {
             // A health probe deliberately has fd == -1 with upstream_fd >= 0 (no
             // downstream socket), so the fd >= 0 guard alone would leak its
             // upstream socket + slot when graceful drain hits its deadline mid-
@@ -1607,10 +1615,10 @@ public:
             // (epoll set, fd maps, slice pool), all valid here — force_close_all
             // runs inside run() before running_ is cleared. Mirrors the io_uring
             // deferred-idle fd-leak fix (PR #160).
-            if (conns[i].is_health_probe) {
-                free_probe_conn(this, conns[i]);
-            } else if (conns[i].fd >= 0) {
-                this->close_conn(conns[i]);
+            if (conns.data()[i.index()].is_health_probe) {
+                free_probe_conn(this, conns.data()[i.index()]);
+            } else if (conns.data()[i.index()].fd >= 0) {
+                this->close_conn(conns.data()[i.index()]);
             }
         }
     }

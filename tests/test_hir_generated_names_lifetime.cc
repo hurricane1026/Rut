@@ -1,4 +1,5 @@
 #include "rut/compiler/hir.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 #include <cstring>
 #include <new>
@@ -19,12 +20,12 @@ TEST(hir_generated_names, arena_owns_many_generated_names_until_final_release) {
     REQUIRE(names->arena.init(4096));
 
     char* first = nullptr;
-    for (u32 i = 0; i < 512; i++) {
+    for (::safecpp::range_int<0, 513> i; i < 512; ++i) {
         auto* node = names->arena.alloc_t<HirGeneratedName>();
         REQUIRE(node != nullptr);
         node->text = static_cast<char*>(names->arena.alloc(12));
         REQUIRE(node->text != nullptr);
-        std::memset(node->text, 'a' + (i % 26), 12);
+        std::memset(node->text, 'a' + (i.to<unsigned>() % 26), 12);
         REQUIRE(node->len.try_set(12));
         node->next = names->head;
         names->head = node;

@@ -4,6 +4,7 @@
 #include "rut/common/types.h"
 #include "rut/native_program.h"
 #include "rut/runtime/format_integer.h"
+#include "safecpp/checked_index_range.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -48,16 +49,16 @@ struct Writer {
     void string(const char* data, i64 length) {
         text("\"");
         constexpr char kHex[] = "0123456789abcdef";
-        for (i64 i = 0; i < length; ++i) {
-            const u8 kByte = byte_value(data[i]);
+        for (::safecpp::range_int<0> i; i < length; ++i) {
+            const u8 kByte = byte_value(data[i.index()]);
             if (kByte == '"' || kByte == '\\') {
                 text("\\");
-                bytes(data + i, 1);
+                bytes(data + i.value(), 1);
             } else if (kByte < 32) {
                 const char kEscaped[] = {'\\', 'u', '0', '0', kHex[kByte >> 4u], kHex[kByte & 15u]};
                 bytes(kEscaped, sizeof(kEscaped));
             } else
-                bytes(data + i, 1);
+                bytes(data + i.value(), 1);
         }
         text("\"");
     }
@@ -103,12 +104,12 @@ bool write_ebpf_plan_json(const NativeProgram& program, int fd) {
     writer.text(
         "},\"program_types\":[14,1],\"attach_types\":[38],"
         "\"map_types\":[18,1,2,27],\"helpers\":[1,46,72,130]},\"routes\":[");
-    for (u32 i = 0; i < plan.route_count; ++i) {
-        if (i) writer.text(",");
-        const auto& entry = program.config.routes[i];
-        const auto& route = plan.routes[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < plan.route_count; ++i) {
+        if (i.to<unsigned>()) writer.text(",");
+        const auto& entry = program.config.routes[i.index()];
+        const auto& route = plan.routes[i.index()];
         writer.text("{\"route_id\":");
-        writer.number(i);
+        writer.number(i.to<unsigned>());
         writer.text(",\"method\":");
         writer.number(entry.method);
         writer.text(",\"path\":");
@@ -154,8 +155,8 @@ bool export_ebpf_bytecode(const NativeProgram& program,
         bool committed = false;
         ~Outputs() {
             if (!committed)
-                for (u32 i = 0; i < 5; ++i)
-                    if (created[i]) unlink(paths[i]);
+                for (const auto i : ::safecpp::checked_index_range<5>::constant<5>())
+                    if (created[i.index()]) unlink(paths[i.index()]);
         }
     } outputs;
     const char* const kSuffixes[] = {
@@ -175,26 +176,39 @@ bool export_ebpf_bytecode(const NativeProgram& program,
                             sizeof(code.verdict),
                             verdict_count.scaled_by<kInstructionBytes>().to_u64(),
                             commit_count.scaled_by<kInstructionBytes>().to_u64()};
-    for (u32 i = 0; i < 5; ++i) {
-        const int kLength =
-            snprintf(outputs.paths[i], sizeof(outputs.paths[i]), "%s.%s", prefix, kSuffixes[i]);
-        range_int<0, sizeof(outputs.paths[i])> path_length;
+    for (const auto i : ::safecpp::checked_index_range<5>::constant<5>()) {
+        const int kLength = snprintf(outputs.paths[i.index()],
+                                     sizeof(outputs.paths[i.index()]),
+                                     "%s.%s",
+                                     prefix,
+                                     kSuffixes[i.index()]);
+        range_int<0, sizeof(outputs.paths[0])> path_length;
         if (!path_length.try_set(kLength)) {
             snprintf(error, error_size, "eBPF output path too long");
             return false;
         }
-        const int kFd = open(outputs.paths[i], O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        const int kFd =
+            open(outputs.paths[i.index()], O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
         if (kFd < 0) {
             snprintf(error, error_size, "cannot create eBPF output: %s", strerror(errno));
             return false;
         }
-        outputs.created[i] = true;
+        outputs.created[i.index()] = true;
         bool ok;
-        if (i == 4)
+        if (i.to<unsigned>() == 4)
             ok = write_ebpf_plan_json(program, kFd);
         else {
             Writer writer{kFd};
-            writer.bytes(static_cast<const char*>(kData[i]), kLengths[i]);
+            char bytes[sizeof(handoff.verdict)];
+            static_assert(sizeof(code.parser) <= sizeof(bytes) &&
+                          sizeof(code.verdict) <= sizeof(bytes) &&
+                          sizeof(handoff.commit) <= sizeof(bytes));
+            if (kLengths[i.index()] > sizeof(bytes)) {
+                writer.ok = false;
+            } else {
+                __builtin_memcpy(bytes, kData[i.index()], kLengths[i.index()]);
+                writer.bytes(bytes, kLengths[i.index()]);
+            }
             ok = writer.ok;
         }
         if (close(kFd) != 0) ok = false;

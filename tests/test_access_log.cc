@@ -1,5 +1,6 @@
 // Access log tests: SPSC ring buffer, text output, zstd compression, flusher.
 #include "fault_injection.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/runtime/access_log.h"
 #include "rut/runtime/access_log_host.h"
 #include "test.h"
@@ -133,8 +134,8 @@ static bool decompress_with_isolated_helper(const char* compressed,
 // Helper: count newlines.
 static u32 count_lines(const char* buf, u32 len) {
     u32 n = 0;
-    for (u32 i = 0; i < len; i++)
-        if (buf[i] == '\n') test::add_test_count(n);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < len; ++i)
+        if (buf[i.index()] == '\n') test::add_test_count(n);
     return n;
 }
 
@@ -154,7 +155,8 @@ static void write_request(Connection& c, const char* raw) {
     u32 len = 0;
     while (raw[len]) test::add_test_count(len);
     u8* dst = c.recv_buf.write_ptr();
-    for (u32 i = 0; i < len; i++) dst[i] = static_cast<u8>(raw[i]);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < len; ++i)
+        dst[i.index()] = ::rut::byte_value(raw[i.index()]);
     c.recv_buf.commit(len);
 }
 
@@ -327,7 +329,8 @@ TEST(access_log_downstream_host, serializer_is_versioned_hex_and_transactional) 
     host.state = AccessLogDownstreamHostState::Complete;
     host.observed_length = 15u;
     static constexpr char kHost[] = "EXample.test:80";
-    for (u32 i = 0; i < sizeof(kHost) - 1u; i++) host.value[i] = kHost[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < sizeof(kHost) - 1u; ++i)
+        host.value[i.index()] = kHost[i.index()];
     char line[kAccessLogDownstreamHostLineCapacity];
     const u32 length = format_access_log_downstream_host_line(entry, host, line, sizeof(line));
     CHECK_EQ(std::string(line, line + length),
@@ -419,14 +422,16 @@ TEST(ring, push_pop_one) {
 TEST(ring, push_pop_multiple) {
     AccessLogRing ring;
     ring.init();
-    for (size_t i = 0; i < 10; i++)
-        ring.push(make_entry(
-            test::checked_test_sum<u16>(200, i), test::checked_test_product(i, 100), 0, "/"));
+    for (const auto i : ::safecpp::checked_index_range<10>::constant<10>())
+        ring.push(make_entry(test::checked_test_sum<u16>(200, i.to_u64()),
+                             test::checked_test_product(i.to_u64(), 100),
+                             0,
+                             "/"));
     CHECK_EQ(ring.available(), 10u);
-    for (u32 i = 0; i < 10; i++) {
+    for (const auto i : ::safecpp::checked_index_range<10>::constant<10>()) {
         AccessLogEntry out{};
         CHECK(ring.pop(out));
-        CHECK_EQ(out.status, test::checked_test_sum<u16>(200, i));
+        CHECK_EQ(out.status, test::checked_test_sum<u16>(200, i.to<unsigned>()));
     }
     CHECK_EQ(ring.available(), 0u);
 }
@@ -449,8 +454,11 @@ TEST(ring, fifo_order) {
 TEST(ring, full_drops_newest) {
     AccessLogRing ring;
     ring.init();
-    for (u32 i = 0; i < AccessLogRing::kCapacity; i++)
-        CHECK(ring.push(make_entry(static_cast<u16>(i), 0, 0, "/")));
+    for (::safecpp::range_int<0, __int128_t{AccessLogRing::kCapacity} + 1> i;
+         i < AccessLogRing::kCapacity;
+         ++i)
+        CHECK(ring.push(
+            make_entry(::rut::test::checked_test_integer<u16>(i.to<unsigned>()), 0, 0, "/")));
     CHECK(!ring.push(make_entry(999, 0, 0, "/dropped")));
     AccessLogEntry out{};
     ring.pop(out);
@@ -460,8 +468,10 @@ TEST(ring, full_drops_newest) {
 TEST(ring, push_succeeds_after_pop) {
     AccessLogRing ring;
     ring.init();
-    for (u32 i = 0; i < AccessLogRing::kCapacity; i++)
-        ring.push(make_entry(static_cast<u16>(i), 0, 0, "/"));
+    for (::safecpp::range_int<0, __int128_t{AccessLogRing::kCapacity} + 1> i;
+         i < AccessLogRing::kCapacity;
+         ++i)
+        ring.push(make_entry(::rut::test::checked_test_integer<u16>(i.to<unsigned>()), 0, 0, "/"));
     AccessLogEntry out{};
     ring.pop(out);
     CHECK(ring.push(make_entry(999, 0, 0, "/new")));
@@ -483,8 +493,10 @@ TEST(ring, wrap_full_and_drop_preserve_explicit_target_metadata) {
     ring.init();
     AccessLogEntry complete =
         make_explicit_entry(AccessLogTargetState::Complete, kAccessLogCompleteTargetMax, 'C');
-    for (u32 i = 0u; i < AccessLogRing::kCapacity; i++) {
-        complete.status = static_cast<u16>(i);
+    for (::safecpp::range_int<0, __int128_t{AccessLogRing::kCapacity} + 1> i;
+         i < AccessLogRing::kCapacity;
+         ++i) {
+        complete.status = ::rut::test::checked_test_integer<u16>(i.to<unsigned>());
         CHECK(ring.push(complete));
     }
     AccessLogEntry dropped = make_explicit_entry(AccessLogTargetState::OverLimit, 129u, 'D');
@@ -554,17 +566,17 @@ TEST(format, short_complete_text_is_byte_identical_to_legacy) {
 TEST(format, all_methods) {
     const char* expected[] = {
         "GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "CONNECT", "TRACE", "OTHER"};
-    for (u8 m = 0; m < 10; m++) {
+    for (::safecpp::range_int<0, 11> m; m < 10; ++m) {
         AccessLogEntry entry{};
         entry.timestamp_us = 1711123456789000ULL;
         entry.status = 200;
-        entry.method = m;
+        entry.method = m.to<unsigned char>();
         entry.path[0] = '/';
         entry.path[1] = '\0';
         char buf[512];
         i64 n = format_access_log_text(entry, buf, sizeof(buf));
         buf[n] = '\0';
-        CHECK(strstr(buf, expected[m]) != nullptr);
+        CHECK(strstr(buf, expected[m.index()]) != nullptr);
     }
 }
 
@@ -601,13 +613,16 @@ TEST(format, legacy_width_is_exact_and_ignores_enlarged_tail) {
     CHECK_EQ(formatted_target(empty), std::string{});
 
     AccessLogEntry length63 = make_entry(200, 1234, 3, "");
-    for (u32 i = 0; i < 63u; i++) length63.path[i] = 'a';
+    for (const auto i : ::safecpp::checked_index_range<63>::constant<63>())
+        length63.path[i.index()] = 'a';
     length63.path[63] = '\0';
     CHECK_EQ(formatted_target(length63), std::string(63u, 'a'));
 
     AccessLogEntry length64 = make_entry(200, 1234, 3, "");
-    for (u32 i = 0; i < 64u; i++) length64.path[i] = 'b';
-    for (u32 i = 64u; i < sizeof(length64.path); i++) length64.path[i] = 'P';
+    for (const auto i : ::safecpp::checked_index_range<64>::constant<64>())
+        length64.path[i.index()] = 'b';
+    for (::safecpp::range_int<64, UINT32_MAX + 1LL> i; i < sizeof(length64.path); ++i)
+        length64.path[i.index()] = 'P';
     CHECK_EQ(formatted_target(length64), std::string(64u, 'b'));
     CHECK(formatted(length64).find("PPPP") == std::string::npos);
 }
@@ -675,8 +690,8 @@ TEST(format, transactional_null_small_and_exact_size) {
     memset(exact, 0x6B, sizeof(exact));
     CHECK_EQ(format_access_log_text(entry, exact, size), size);
     CHECK(memcmp(exact, full, size) == 0);
-    for (i64 i = size; i < sizeof(exact); test::add_test_count(i))
-        CHECK_EQ(static_cast<unsigned char>(exact[i]), 0x6Bu);
+    for (auto i = ::rut::checked_loop_start(size); i < sizeof(exact); ++i)
+        CHECK_EQ(::rut::byte_value(exact[i.index()]), 0x6Bu);
 }
 
 TEST(format_downstream_request_bytes_line, exact_boundaries_and_transactional_capacity) {
@@ -700,15 +715,15 @@ TEST(format_downstream_request_bytes_line, exact_boundaries_and_transactional_ca
         const u32 size = format_access_log_downstream_request_bytes_line(entry, full, sizeof(full));
         CHECK_EQ(size, vector.expected_size);
         CHECK(memcmp(full, vector.expected, size) == 0);
-        for (u32 i = size; i < sizeof(full); i++)
-            CHECK_EQ(static_cast<unsigned char>(full[i]), 0x5Au);
+        for (auto i = ::rut::checked_loop_start<UINT32_MAX + 1LL>(size); i < sizeof(full); ++i)
+            CHECK_EQ(::rut::byte_value(full[i.index()]), 0x5Au);
 
         char exact[kAccessLogDownstreamRequestBytesLineCapacity];
         memset(exact, 0x6B, sizeof(exact));
         CHECK_EQ(format_access_log_downstream_request_bytes_line(entry, exact, size), size);
         CHECK(memcmp(exact, vector.expected, size) == 0);
-        for (u32 i = size; i < sizeof(exact); i++)
-            CHECK_EQ(static_cast<unsigned char>(exact[i]), 0x6Bu);
+        for (auto i = ::rut::checked_loop_start<UINT32_MAX + 1LL>(size); i < sizeof(exact); ++i)
+            CHECK_EQ(::rut::byte_value(exact[i.index()]), 0x6Bu);
 
         char too_small[kAccessLogDownstreamRequestBytesLineCapacity];
         memset(too_small, 0x7C, sizeof(too_small));
@@ -796,7 +811,10 @@ TEST(flusher, init_clamps_level_and_clears_slots) {
     CHECK_EQ(flusher.ring_count, 0u);
     CHECK(!flusher.running.load(std::memory_order_relaxed));
     CHECK_EQ(flusher.zstd_ctx, nullptr);
-    for (u32 i = 0; i < AccessLogFlusher::kMaxRings; i++) CHECK_EQ(flusher.rings[i], nullptr);
+    for (::safecpp::range_int<0, __int128_t{AccessLogFlusher::kMaxRings} + 1> i;
+         i < AccessLogFlusher::kMaxRings;
+         ++i)
+        CHECK_EQ(flusher.rings[i.index()], nullptr);
 
     flusher.init(456, false, -7, 10);
     CHECK_EQ(flusher.output_fd, 456);
@@ -843,13 +861,16 @@ TEST(flusher, add_ring_caps_at_max) {
     flusher.init(-1);
 
     static AccessLogRing rings[AccessLogFlusher::kMaxRings + 1];
-    for (u32 i = 0; i < AccessLogFlusher::kMaxRings + 1; i++) {
-        rings[i].init();
-        flusher.add_ring(&rings[i]);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < AccessLogFlusher::kMaxRings + 1; ++i) {
+        rings[i.index()].init();
+        flusher.add_ring(&rings[i.index()]);
     }
 
     CHECK_EQ(flusher.ring_count, AccessLogFlusher::kMaxRings);
-    for (u32 i = 0; i < AccessLogFlusher::kMaxRings; i++) CHECK_EQ(flusher.rings[i], &rings[i]);
+    for (::safecpp::range_int<0, __int128_t{AccessLogFlusher::kMaxRings} + 1> i;
+         i < AccessLogFlusher::kMaxRings;
+         ++i)
+        CHECK_EQ(flusher.rings[i.index()], &rings[i.index()]);
 }
 
 TEST(flusher, flush_text_to_fd) {
@@ -1015,9 +1036,9 @@ TEST(batch, many_entries_text) {
     AccessLogRing ring;
     ring.init();
     u32 count = 200;
-    for (u32 i = 0; i < count; i++)
-        ring.push(make_entry(test::checked_test_integer<u16>(200 + (i % 5)),
-                             test::checked_test_product(i, 10),
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i)
+        ring.push(make_entry(test::checked_test_integer<u16>(200 + (i.to<unsigned>() % 5)),
+                             test::checked_test_product(i.to<unsigned>(), 10),
                              0,
                              "/batch"));
 
@@ -1064,22 +1085,26 @@ TEST(batch, flushes_when_batch_overflows) {
     ring.init();
 
     char long_path[sizeof(AccessLogEntry::path)];
-    for (u32 i = 0; i < sizeof(long_path) - 1; i++) long_path[i] = 'p';
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < sizeof(long_path) - 1; ++i)
+        long_path[i.index()] = 'p';
     long_path[sizeof(long_path) - 1] = '\0';
 
     const char upstream[] = "backend-service-long";
-    for (u32 i = 0; i < AccessLogRing::kCapacity; i++) {
-        AccessLogEntry entry = make_entry(test::checked_test_integer<u16>(200 + (i % 5)),
-                                          test::checked_test_sum(i, 1000),
-                                          7,
-                                          long_path);
+    for (::safecpp::range_int<0, __int128_t{AccessLogRing::kCapacity} + 1> i;
+         i < AccessLogRing::kCapacity;
+         ++i) {
+        AccessLogEntry entry =
+            make_entry(test::checked_test_integer<u16>(200 + (i.to<unsigned>() % 5)),
+                       test::checked_test_sum(i.to<unsigned>(), 1000),
+                       7,
+                       long_path);
         u32 j = 0;
         while (upstream[j] && j < sizeof(entry.upstream) - 1) {
             entry.upstream[j] = upstream[j];
             j++;
         }
         entry.upstream[j] = '\0';
-        entry.upstream_us = test::checked_test_sum(i, 500);
+        entry.upstream_us = test::checked_test_sum(i.to<unsigned>(), 500);
         CHECK(ring.push(entry));
     }
 
@@ -1110,8 +1135,8 @@ TEST(batch, flushes_when_batch_overflows) {
 TEST(zstd, compressed_output_is_smaller) {
     AccessLogRing ring;
     ring.init();
-    for (size_t i = 0; i < 100; i++)
-        ring.push(make_entry(200, test::checked_test_product(i, 10), 0, "/api/users"));
+    for (const auto i : ::safecpp::checked_index_range<100>::constant<100>())
+        ring.push(make_entry(200, test::checked_test_product(i.to_u64(), 10), 0, "/api/users"));
 
     // Plain text size.
     i32 fds_plain[2];
@@ -1127,8 +1152,8 @@ TEST(zstd, compressed_output_is_smaller) {
 
     // Refill ring for compressed test.
     ring.init();
-    for (size_t i = 0; i < 100; i++)
-        ring.push(make_entry(200, test::checked_test_product(i, 10), 0, "/api/users"));
+    for (const auto i : ::safecpp::checked_index_range<100>::constant<100>())
+        ring.push(make_entry(200, test::checked_test_product(i.to_u64(), 10), 0, "/api/users"));
 
     // Compressed size.
     i32 fds_zstd[2];
@@ -1249,7 +1274,7 @@ TEST(callback_log, captures_request_metadata) {
     loop.backend.inject(ev);
     IoEvent events[8];
     u32 n = loop.backend.wait(events, 8);
-    for (u32 i = 0; i < n; i++) loop.dispatch(events[i]);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < n; ++i) loop.dispatch(events[i.index()]);
 
     u32 send_len = c->send_buf.len();
     loop.inject_and_dispatch(make_ev(c->id, IoEventType::Send, static_cast<i32>(send_len)));
@@ -1263,7 +1288,10 @@ TEST(callback_log, captures_request_metadata) {
     CHECK_EQ(out.target_state, AccessLogTargetState::Complete);
     CHECK_EQ(out.target_length, sizeof(kTarget) - 1u);
     CHECK_EQ(__builtin_memcmp(out.path, kTarget, sizeof(kTarget) - 1u), 0);
-    for (u32 i = sizeof(kTarget) - 1u; i < sizeof(out.path); i++) CHECK_EQ(out.path[i], '\0');
+    for (auto i = ::rut::checked_loop_start<UINT32_MAX + 1LL>(sizeof(kTarget) - 1u);
+         i < sizeof(out.path);
+         ++i)
+        CHECK_EQ(out.path[i.index()], '\0');
 }
 
 TEST(callback_log, no_log_when_ring_null) {
@@ -1374,9 +1402,9 @@ TEST(zstd, stop_completes_frame_under_backpressure) {
     AccessLogRing ring;
     ring.init();
     // Push enough entries to generate meaningful compressed output.
-    for (u32 i = 0; i < 100; i++)
-        ring.push(make_entry(test::checked_test_integer<u16>(200 + (i % 5)),
-                             test::checked_test_product(i, 10),
+    for (::safecpp::range_int<0, 101> i; i < 100; ++i)
+        ring.push(make_entry(test::checked_test_integer<u16>(200 + (i.to<unsigned>() % 5)),
+                             test::checked_test_product(i.to<unsigned>(), 10),
                              0,
                              "/api/backpressure"));
 
@@ -1456,10 +1484,10 @@ TEST(zstd, stop_completes_frame_under_backpressure) {
 TEST(access_log, grpc_status_text_and_ring) {
     AccessLogEntry entry = make_entry(200, 123, 0, "/test.Echo/Call");
     CHECK(formatted(entry).find("grpc_status=") == std::string::npos);
-    for (u8 status = 0; status <= 16; status++) {
-        entry.grpc_status_plus_one = test::checked_test_sum<u8>(status, 1);
+    for (::safecpp::range_int<0, 18> status; status <= 16; ++status) {
+        entry.grpc_status_plus_one = test::checked_test_sum<u8>(status.to<unsigned char>(), 1);
         const auto line = formatted(entry);
-        const auto suffix = " grpc_status=" + std::to_string(status) + "\n";
+        const auto suffix = " grpc_status=" + std::to_string(status.to<unsigned char>()) + "\n";
         CHECK(line.ends_with(suffix));
         char small[8];
         memset(small, 'x', sizeof(small));

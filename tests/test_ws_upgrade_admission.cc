@@ -4,6 +4,7 @@
 #include "rut/runtime/connection.h"
 #include "rut/runtime/http_parser.h"
 #include "rut/runtime/io_event.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 #include "test_helpers.h"
 
@@ -23,7 +24,7 @@ static bool parse_response(const char* raw, ParsedResponse* response) {
 TEST(websocket_upgrade_admission, parser_truncated_header_block_is_not_admitted) {
     char raw[4096] = "HTTP/1.1 101 Switching Protocols\r\n";
     u32 length = static_cast<u32>(strlen(raw));
-    for (u32 i = 0; i <= kMaxHeaders; i++) {
+    for (::safecpp::range_int<0, __int128_t{kMaxHeaders} + 2> i; i <= kMaxHeaders; ++i) {
         static constexpr char kFiller[] = "X-Filler: a\r\n";
         memcpy(raw + length, kFiller, sizeof(kFiller) - 1);
         test::add_test_count(length, sizeof(kFiller) - 1);
@@ -270,14 +271,14 @@ TEST(websocket_upgrade_admission, required_subprotocol_constrains_both_handshake
     parser.reset();
     REQUIRE(parser.parse(request, header, &parsed) == ParseStatus::Complete);
     u32 count = 0;
-    for (u32 i = 0; i < parsed.header_count; i++) {
-        if (!http_header_name_eq_ci(parsed.headers[i].name.ptr,
-                                    parsed.headers[i].name.len.value(),
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < parsed.header_count; ++i) {
+        if (!http_header_name_eq_ci(parsed.headers[i.index()].name.ptr,
+                                    parsed.headers[i.index()].name.len.value(),
                                     "sec-websocket-protocol",
                                     22))
             continue;
         test::add_test_count(count);
-        CHECK(parsed.headers[i].value.eq(required));
+        CHECK(parsed.headers[i.index()].value.eq(required));
     }
     CHECK_EQ(count, 1u);
     CHECK_EQ(ws_restrict_subprotocol(request,
@@ -617,7 +618,7 @@ TEST(websocket_upgrade_admission, validated_101_pending_send_close_retires_owned
                   sizeof(kUpgrade) - 1];
     i64 response_len = sizeof(kResponseStart) - 1;
     memcpy(response, kResponseStart, response_len);
-    for (i64 i = 3; i < kMaxHeaders; ++i) {
+    for (::safecpp::range_int<3, __int128_t{kMaxHeaders} + 1> i; i < kMaxHeaders; ++i) {
         memcpy(response + response_len, kFiller, sizeof(kFiller) - 1);
         test::add_test_count(response_len, sizeof(kFiller) - 1);
     }

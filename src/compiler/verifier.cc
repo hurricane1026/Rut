@@ -17,6 +17,7 @@
 #include "rut/compiler/password_profile.h"
 #include "rut/compiler/rir.h"
 #include "rut/runtime/route_method.h"
+#include "safecpp/checked_index_range.h"
 #include <utility>
 
 namespace rut::rir {
@@ -623,8 +624,8 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
             constexpr TypeKind kOperandTypes[] = {
                 TypeKind::Str, TypeKind::Str, TypeKind::Str, TypeKind::I64, TypeKind::I64};
             if (valid) {
-                for (u32 oi = 0; oi < 5; ++oi) {
-                    if (!exact_type(inst.operand(oi), kOperandTypes[oi])) {
+                for (const auto oi : ::safecpp::checked_index_range<5>::constant<5>()) {
+                    if (!exact_type(inst.operand(oi.to<unsigned>()), kOperandTypes[oi.index()])) {
                         valid = false;
                         break;
                     }
@@ -1056,8 +1057,10 @@ VerifyResult verify_module_impl(const Module& mod,
     bool pre_route_referenced[kMaxStrictLocalResponsePolicies]{};
     if (mod.pre_route_policy_ids[kRouteMethodAny] != 0)
         return verify_fail(summary, VerifyIssueCode::InvalidPreRoutePolicyId, 0);
-    for (u32 slot = 1; slot < kStrictLocalResponseMethodSlots; slot++) {
-        const u16 id = mod.pre_route_policy_ids[slot];
+    for (::safecpp::range_int<1, __int128_t{kStrictLocalResponseMethodSlots} + 1> slot;
+         slot < kStrictLocalResponseMethodSlots;
+         ++slot) {
+        const u16 id = mod.pre_route_policy_ids[slot.index()];
         if (id == 0) continue;
         has_pre_route_metadata = true;
         range_int<1, kMaxStrictLocalResponsePolicies + 1> policy_id;
@@ -1121,8 +1124,8 @@ VerifyResult verify_module_impl(const Module& mod,
         mod.policy_bundle_count > kMaxForwardFailurePolicies)
         return verify_fail(summary, VerifyIssueCode::InvalidForwardPreflight, 0);
     bool module_has_response_read_timeout = false;
-    for (u32 i = 0; i < mod.policy_bundle_count; i++) {
-        const auto& bundle = mod.policy_bundles[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < mod.policy_bundle_count; ++i) {
+        const auto& bundle = mod.policy_bundles[i.index()];
         const u8 seconds = bundle.response_read_timeout_seconds;
         if ((bundle.response_policy_id != 0 &&
              (bundle.response_policy_id > mod.response_policy_count ||
@@ -1296,14 +1299,16 @@ VerifyResult verify_module_impl(const Module& mod,
                         if (!up.has_address || !up.port || up.extra_count > 7)
                             return verify_fail(
                                 summary, VerifyIssueCode::InvalidForwardPreflight, fi, bi, ii);
-                        for (u32 i = 0; i < up.extra_count; ++i) {
-                            if (!up.extra_ports[i] ||
-                                (up.extra_ips[i] == up.ip && up.extra_ports[i] == up.port))
+                        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < up.extra_count; ++i) {
+                            if (!up.extra_ports[i.index()] ||
+                                (up.extra_ips[i.index()] == up.ip &&
+                                 up.extra_ports[i.index()] == up.port))
                                 return verify_fail(
                                     summary, VerifyIssueCode::InvalidForwardPreflight, fi, bi, ii);
-                            for (u32 j = 0; j < i; ++j)
-                                if (up.extra_ips[i] == up.extra_ips[j] &&
-                                    up.extra_ports[i] == up.extra_ports[j])
+                            for (::safecpp::range_int<0, UINT32_MAX + 1LL> j; j < i.to<unsigned>();
+                                 ++j)
+                                if (up.extra_ips[i.index()] == up.extra_ips[j.index()] &&
+                                    up.extra_ports[i.index()] == up.extra_ports[j.index()])
                                     return verify_fail(summary,
                                                        VerifyIssueCode::InvalidForwardPreflight,
                                                        fi,

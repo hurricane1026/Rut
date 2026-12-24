@@ -1,3 +1,4 @@
+#include "rut/common/checked_index_range.h"
 #include "rut/common/types.h"
 #include "rut/common/utf8.h"
 #include "test.h"
@@ -60,9 +61,9 @@ TEST(utf8, boundary_cases) {
 }
 
 TEST(utf8, every_single_byte) {
-    for (u32 value = 0; value < 0x100; ++value) {
-        const u8 kByte = static_cast<u8>(value);
-        REQUIRE_EQ(utf8_valid(&kByte, 1), value < 0x80);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> value; value < 0x100; ++value) {
+        const u8 kByte = ::safecpp::bounded_remainder<256>(value.to_u64()).to<u8>();
+        REQUIRE_EQ(utf8_valid(&kByte, 1), value.to<unsigned>() < 0x80);
     }
 }
 
@@ -70,21 +71,25 @@ TEST(utf8, every_multibyte_payload) {
     // Enumerate all sequences with the corresponding lead and continuation bit
     // patterns. RFC 3629 defines which payloads are legal for each width.
     // https://www.rfc-editor.org/rfc/rfc3629#section-4
-    for (u32 cp = 0; cp < 0x800; ++cp) {
-        const u8 kBytes[] = {static_cast<u8>(0xC0 | (cp >> 6)), continuation(cp)};
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> cp; cp < 0x800; ++cp) {
+        const u8 kBytes[] = {::rut::test::checked_test_integer<u8>(0xC0 | (cp.to<unsigned>() >> 6)),
+                             continuation(cp.to<unsigned>())};
         REQUIRE_EQ(utf8_valid(kBytes, sizeof(kBytes)), cp >= 0x80);
     }
-    for (u32 cp = 0; cp < 0x10000; ++cp) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> cp; cp < 0x10000; ++cp) {
         const u8 kBytes[] = {
-            static_cast<u8>(0xE0 | (cp >> 12)), continuation(cp >> 6), continuation(cp)};
+            ::rut::test::checked_test_integer<u8>(0xE0 | (cp.to<unsigned>() >> 12)),
+            continuation(cp.to<unsigned>() >> 6),
+            continuation(cp.to<unsigned>())};
         const bool kSurrogate = cp >= 0xD800 && cp <= 0xDFFF;
         REQUIRE_EQ(utf8_valid(kBytes, sizeof(kBytes)), cp >= 0x800 && !kSurrogate);
     }
-    for (u32 cp = 0; cp < 0x200000; ++cp) {
-        const u8 kBytes[] = {static_cast<u8>(0xF0 | (cp >> 18)),
-                             continuation(cp >> 12),
-                             continuation(cp >> 6),
-                             continuation(cp)};
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> cp; cp < 0x200000; ++cp) {
+        const u8 kBytes[] = {
+            ::rut::test::checked_test_integer<u8>(0xF0 | (cp.to<unsigned>() >> 18)),
+            continuation(cp.to<unsigned>() >> 12),
+            continuation(cp.to<unsigned>() >> 6),
+            continuation(cp.to<unsigned>())};
         REQUIRE_EQ(utf8_valid(kBytes, sizeof(kBytes)), cp >= 0x10000 && cp <= 0x10FFFF);
     }
 }
@@ -110,19 +115,20 @@ TEST(utf8, truncation_and_invalid_continuations_after_valid_prefix) {
     for (const u64 kOffset : kOffsets) {
         u8 bytes[kMaxOffset + sizeof(kScalar) + 1] = {};
         __builtin_memcpy(bytes, kPrefix, sizeof(kPrefix));
-        for (u64 i = sizeof(kPrefix); i < kOffset; ++i) bytes[i] = 'a';
+        for (auto i = ::rut::checked_loop_start(sizeof(kPrefix)); i < kOffset; ++i)
+            bytes[i.index()] = 'a';
         auto* scalar = bytes + kOffset;
         __builtin_memcpy(scalar, kScalar, sizeof(kScalar));
         const u64 kCompleteLength = test::checked_test_sum<size_t>(
             test::checked_test_sum<size_t>(kOffset, sizeof(kScalar)), 1);
         REQUIRE(utf8_valid(bytes, kCompleteLength));
-        for (u64 i = 1; i < sizeof(kScalar); ++i) {
-            REQUIRE_FALSE(utf8_valid(bytes, test::checked_test_sum<size_t>(kOffset, i)));
+        for (::safecpp::range_int<1, __int128_t{sizeof(kScalar)} + 1> i; i < sizeof(kScalar); ++i) {
+            REQUIRE_FALSE(utf8_valid(bytes, test::checked_test_sum<size_t>(kOffset, i.to_u64())));
             for (const u8 kInvalid : kInvalidContinuations) {
-                scalar[i] = kInvalid;
+                scalar[i.index()] = kInvalid;
                 REQUIRE_FALSE(utf8_valid(bytes, kCompleteLength));
             }
-            scalar[i] = kScalar[i];
+            scalar[i.index()] = kScalar[i.index()];
         }
     }
 }
