@@ -17,7 +17,7 @@
 #include <openssl/rand.h>  // OpenSSL: RAND_bytes (RNG path)
 #include <openssl/sha.h>   // OpenSSL
 #include <openssl/ssl.h>   // OpenSSL TLS
-#include "safecpp/checked_arithmetic.h"
+#include "safecpp/checked_arithmetic_c.h"
 
 static int on_match(unsigned int id, unsigned long long from, unsigned long long to,
                     unsigned int flags, void* ctx) {
@@ -25,7 +25,11 @@ static int on_match(unsigned int id, unsigned long long from, unsigned long long
     (void)from;
     (void)to;
     (void)flags;
-    return safecpp::try_add_to(static_cast<int*>(ctx), 1) ? 0 : 1;
+    int* hits = (int*)ctx;
+    int next = 0;
+    if (SAFECPP_ADD_OVERFLOW(*hits, 1, &next)) return 1;
+    *hits = next;
+    return 0;
 }
 
 int main(int argc, char** argv) {
@@ -91,7 +95,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     size_t size = 0;
-    if (fseek(f, 0, SEEK_END) != 0 || safecpp::add_overflow(ftell(f), 0, &size) ||
+    if (fseek(f, 0, SEEK_END) != 0 || SAFECPP_ADD_OVERFLOW(ftell(f), 0, &size) ||
         size == 0 || fseek(f, 0, SEEK_SET) != 0) {
         fprintf(stderr, "FAIL: invalid DB size for %s\n", argv[1]);
         fclose(f);

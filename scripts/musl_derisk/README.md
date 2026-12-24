@@ -69,7 +69,7 @@ docker run --rm -v "$PWD":/repo alpine:3.20 sh -c '
   /tmp/gen_db /tmp/db.bin
 
   # node 二进制:只链 hs_runtime + OpenSSL;-static 真静态。
-  g++ -std=c++20 -I /repo/libs/safecpp/include -static -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections \
+  g++ -I /repo/libs/safecpp/include -static -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections \
     $VS_INC -I /tmp/openssl-install/include \
     derisk.c -o /tmp/derisk_musl "$VS_RT" /tmp/openssl-install/lib/libssl.a /tmp/openssl-install/lib/libcrypto.a -lpthread
 
