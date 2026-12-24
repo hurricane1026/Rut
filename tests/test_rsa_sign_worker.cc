@@ -193,16 +193,17 @@ TEST(jwt_rs256_issue, fixed_profile_and_deadlines) {
     REQUIRE(modulus_len > 0 && modulus_len <= 512);
     REQUIRE(BN_bn2bin(modulus, raw_modulus) == modulus_len);
     u8 encoded_modulus[700];
-    size_t encoded_len = EVP_EncodeBlock(encoded_modulus, raw_modulus, modulus_len);
+    ::safecpp::range_int<0, sizeof(encoded_modulus)> encoded_len;
+    REQUIRE(encoded_len.try_set(EVP_EncodeBlock(encoded_modulus, raw_modulus, modulus_len)));
     REQUIRE(encoded_len > 0);
     while (encoded_len > 0 &&
-           encoded_modulus[test::checked_test_difference<size_t>(encoded_len, 1)] == '=')
+           encoded_modulus[test::checked_test_difference<size_t>(encoded_len.to_u64(), 1)] == '=')
         --encoded_len;
-    for (::safecpp::range_int<0> i; i < encoded_len; ++i) {
+    for (::safecpp::range_int<0> i; i < encoded_len.value(); ++i) {
         if (encoded_modulus[i.index()] == '+') encoded_modulus[i.index()] = '-';
         if (encoded_modulus[i.index()] == '/') encoded_modulus[i.index()] = '_';
     }
-    encoded_modulus[encoded_len] = 0;
+    encoded_modulus[encoded_len.index()] = 0;
     char jwks[1024];
     int jwks_len = snprintf(jwks,
                             sizeof(jwks),

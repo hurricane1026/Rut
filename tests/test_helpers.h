@@ -419,7 +419,7 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
         }
         if (metrics) {
             if (c.req_start_us != 0) {
-                if (metrics->requests_active > 0) metrics->requests_active--;
+                metrics->on_request_inactive();
             }
             metrics->on_close();
         }
@@ -700,12 +700,9 @@ struct AsyncMockBackend {
                bool /*upstream_recv_armed*/ = false,
                bool /*upstream_send_armed*/ = false,
                bool /*has_upstream*/ = false) {
-        u32 n = 0;
-        if (op_count < kMaxOps) {
-            append_mock_entry(ops, op_count) = {MockOp::Cancel, fd, conn_id, nullptr, 0};
-            n++;
-        }
-        return n;
+        if (op_count >= kMaxOps) return 0;
+        append_mock_entry(ops, op_count) = {MockOp::Cancel, fd, conn_id, nullptr, 0};
+        return 1;
     }
 
     void cancel_accept() {}
@@ -995,7 +992,7 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
         c.upstream_fd = -1;
         if (metrics) {
             if (c.req_start_us != 0) {
-                if (metrics->requests_active > 0) metrics->requests_active--;
+                metrics->on_request_inactive();
             }
             metrics->on_close();
         }
@@ -1042,7 +1039,7 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
             case IoEventType::HandlerTimer:
                 if (ev.conn_id < kMaxConns) {
                     auto& conn = conns[ev.conn_id];
-                    if (conn.pending_ops > 0) conn.pending_ops--;
+                    if (conn.pending_ops > 0) test::subtract_test_count(conn.pending_ops);
                     const bool matching_generation =
                         ev.result == static_cast<i32>(conn.yield_timer_gen);
                     const bool was_yield_armed = conn.yield_armed;
@@ -1092,7 +1089,7 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
                     auto& conn = conns[ev.conn_id];
                     // Async CQE accounting: decrement pending_ops on final CQE.
                     if (!ev.more) {
-                        if (conn.pending_ops > 0) conn.pending_ops--;
+                        if (conn.pending_ops > 0) test::subtract_test_count(conn.pending_ops);
                         if (ev.type == IoEventType::Recv) conn.recv_armed = false;
                         if (ev.type == IoEventType::Send) conn.send_armed = false;
                         if (ev.type == IoEventType::UpstreamSend) conn.upstream_send_armed = false;

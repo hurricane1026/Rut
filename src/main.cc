@@ -1850,20 +1850,20 @@ int main(int argc, char** argv) {
     RsaSigningKey signing_key;
     Str signing_id{};
     if (jwt_signing_key_file) {
-        i64 size = 0;
-        while (jwt_signing_key_id[size] && size <= 128) {
-            const char c = jwt_signing_key_id[size];
+        range_int<0, 130> size;
+        while (jwt_signing_key_id[size.index()] && size <= 128) {
+            const char c = jwt_signing_key_id[size.index()];
             if (c < 0x21 || c > 0x7e) {
                 write_str("invalid JWT signing key ID\n");
                 return 1;
             }
             ++size;
         }
-        if (!size || size > 128 || !signing_key.load(jwt_signing_key_file)) {
+        if (size == 0 || size > 128 || !signing_key.load(jwt_signing_key_file)) {
             write_str("invalid JWT signing key configuration\n");
             return 1;
         }
-        signing_id = {jwt_signing_key_id, size};
+        signing_id = {jwt_signing_key_id, size.value()};
     }
 
     if ((tls_cert_path && !tls_key_path) || (!tls_cert_path && tls_key_path)) {

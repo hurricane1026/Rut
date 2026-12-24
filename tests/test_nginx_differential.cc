@@ -1249,7 +1249,7 @@ static DockerProcSnapshot snapshot_docker_child_proc(
         } else {
             int fds[kDockerProcSnapshotFdLimit]{};
             size_t count = 0;
-            size_t scanned = 0;
+            ::safecpp::range_int<0, kDockerProcSnapshotDirEntryLimit + 1> scanned;
             bool complete = false;
             bool fd_output_limited = false;
             int directory_error = 0;
@@ -1269,28 +1269,28 @@ static DockerProcSnapshot snapshot_docker_child_proc(
                 if (errno != 0 || end == entry->d_name || *end != '\0' || number < 0 ||
                     number > INT_MAX)
                     continue;
-                size_t at = 0;
-                while (at < count && fds[at] < number) ++at;
+                ::safecpp::range_int<0, kDockerProcSnapshotFdLimit + 1> at;
+                while (at < count && fds[at.index()] < number) ++at;
                 if (count < kDockerProcSnapshotFdLimit) {
-                    for (auto move = ::rut::checked_loop_start(count); move > at; --move)
+                    for (auto move = ::rut::checked_loop_start(count); move > at.value(); --move)
                         fds[move.index()] =
                             fds[rut::test::checked_test_difference<size_t>(move.to_u64(), 1)];
-                    fds[at] = static_cast<int>(number);
+                    fds[at.index()] = rut::test::checked_test_integer<int>(number);
                     rut::test::add_test_count(count);
                 } else {
                     fd_output_limited = true;
                     if (at < count) {
                         for (auto move = ::rut::checked_loop_start(
                                  rut::test::checked_test_difference<size_t>(count, 1));
-                             move > at;
+                             move > at.value();
                              --move)
                             fds[move.index()] =
                                 fds[rut::test::checked_test_difference<size_t>(move.to_u64(), 1)];
-                        fds[at] = static_cast<int>(number);
+                        fds[at.index()] = rut::test::checked_test_integer<int>(number);
                     }
                 }
             }
-            snapshot.fd_scan_entries = scanned;
+            snapshot.fd_scan_entries = scanned.to_u64();
             snapshot.fd_scan_complete = complete;
             snapshot.fd_count = count;
             snapshot.fd_output_truncated = fd_output_limited;
@@ -2092,7 +2092,7 @@ static bool make_temp_directory_template(const char* configured_tmp,
         root != nullptr && root_len != 0u && root_len <= 256u && root_is_clean(root, root_len);
     if (valid && root_len > 1u &&
         root[rut::test::checked_test_difference<size_t>(root_len, 1u)] == '/')
-        --root_len;
+        rut::test::subtract_test_count(root_len);
     size_t separator_len = root_len == 1u && root[0] == '/' ? 0u : 1u;
     size_t candidate_len = rut::test::checked_test_sum<size_t>(
         rut::test::checked_test_sum<size_t>(root_len, separator_len), name_len);
@@ -3527,12 +3527,14 @@ static bool is_io_uring_enomem_startup_log(const std::string& output) {
         const std::string line =
             output.substr(line_begin, rut::test::checked_test_difference<size_t>(end, line_begin));
         if (line.compare(0, sizeof(kPrefix) - 1u, kPrefix) == 0) {
-            size_t digit = sizeof(kPrefix) - 1u;
-            const size_t first_digit = digit;
-            while (digit < line.size() && line[digit] >= '0' && line[digit] <= '9') digit++;
-            if (digit > first_digit && line.compare(digit, sizeof(kFailure) - 1u, kFailure) == 0 &&
+            auto digit = ::rut::checked_loop_start(sizeof(kPrefix) - 1u);
+            const size_t first_digit = digit.to_u64();
+            while (digit < line.size() && line[digit.index()] >= '0' && line[digit.index()] <= '9')
+                digit++;
+            if (digit > first_digit &&
+                line.compare(digit.to_u64(), sizeof(kFailure) - 1u, kFailure) == 0 &&
                 rut::test::checked_test_difference<size_t>(
-                    rut::test::checked_test_sum<size_t>(digit, sizeof(kFailure)), 1u) ==
+                    rut::test::checked_test_sum<size_t>(digit.to_u64(), sizeof(kFailure)), 1u) ==
                     line.size())
                 return true;
         }
@@ -23958,21 +23960,25 @@ static bool validate_wildcard_service_no_uri_generated_source(const std::string&
             const size_t end = source.find('\n', begin);
             const size_t length = rut::test::checked_test_difference<size_t>(
                 end == std::string::npos ? source.size() : end, begin);
-            size_t offset = 0u;
+            ::safecpp::range_int<0> offset;
             while (offset < length &&
-                   (source[rut::test::checked_test_sum<size_t>(begin, offset)] == ' ' ||
-                    source[rut::test::checked_test_sum<size_t>(begin, offset)] == '\t'))
+                   (source[rut::test::checked_test_sum<size_t>(begin, offset.to_u64())] == ' ' ||
+                    source[rut::test::checked_test_sum<size_t>(begin, offset.to_u64())] == '\t'))
                 offset++;
             const size_t keyword_len = strlen(keyword);
-            if (rut::test::checked_test_difference<size_t>(length, offset) >= keyword_len &&
-                source.compare(rut::test::checked_test_sum<size_t>(begin, offset),
+            if (rut::test::checked_test_difference<size_t>(length, offset.to_u64()) >=
+                    keyword_len &&
+                source.compare(rut::test::checked_test_sum<size_t>(begin, offset.to_u64()),
                                keyword_len,
                                keyword) == 0 &&
-                (rut::test::checked_test_difference<size_t>(length, offset) == keyword_len ||
+                (rut::test::checked_test_difference<size_t>(length, offset.to_u64()) ==
+                     keyword_len ||
                  source[rut::test::checked_test_sum<size_t>(
-                     rut::test::checked_test_sum<size_t>(begin, offset), keyword_len)] == ' ' ||
+                     rut::test::checked_test_sum<size_t>(begin, offset.to_u64()), keyword_len)] ==
+                     ' ' ||
                  source[rut::test::checked_test_sum<size_t>(
-                     rut::test::checked_test_sum<size_t>(begin, offset), keyword_len)] == '\t'))
+                     rut::test::checked_test_sum<size_t>(begin, offset.to_u64()), keyword_len)] ==
+                     '\t'))
                 rut::test::add_test_count(count);
             if (end == std::string::npos) break;
             begin = rut::test::checked_test_sum<size_t>(end, 1u);

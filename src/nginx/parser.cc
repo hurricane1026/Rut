@@ -1295,8 +1295,10 @@ private:
         }
         if (text.ptr[0] < '0' || text.ptr[0] > '9') return TimeoutParseStatus::Invalid;
 
-        i64 pos = 0;
-        while (pos < text.len.value() && text.ptr[pos] >= '0' && text.ptr[pos] <= '9') pos++;
+        range_int<0, kI64ExclusiveEnd> pos;
+        while (pos < text.len.value() && text.ptr[pos.index()] >= '0' &&
+               text.ptr[pos.index()] <= '9')
+            ++pos;
         const auto last = text.len.max(range_constant<1>()) - range_constant<1>();
         if (pos == last.value() && text.ptr[last.index()] == 's') {
             if (text.ptr[0] == '0' && pos > 1) return TimeoutParseStatus::Unsupported;
@@ -1306,13 +1308,13 @@ private:
             }
             range_int<0, 100> seconds;
             // At most two decimal digits reach this loop.
-            for (::safecpp::range_int<0> i; i < pos; ++i)
+            for (::safecpp::range_int<0> i; i < pos.value(); ++i)
                 if (!append_decimal_digit(seconds, text.ptr[i.index()]))
                     return TimeoutParseStatus::Invalid;
             *out = seconds.to<u32>();
             return TimeoutParseStatus::Ok;
         }
-        for (auto i = ::rut::checked_loop_start(pos); i < text.len.value(); ++i) {
+        for (auto i = ::rut::checked_loop_start(pos.value()); i < text.len.value(); ++i) {
             if (text.ptr[i.index()] == '.') return TimeoutParseStatus::Invalid;
         }
         // nginx accepts bare seconds, other units, quoted values, and compound
@@ -1402,10 +1404,11 @@ bool proxy_pass_replacement_uri_is_clean(Str uri) {
         uri.len.value() > range_constant<kMaxProxyPassUriLen>().value())
         return false;
 
-    i64 query_delimiter = 0;
-    while (query_delimiter < uri.len.value() && uri.ptr[query_delimiter] != '?') query_delimiter++;
+    range_int<0, __int128_t{kMaxProxyPassUriLen} + 1> query_delimiter;
+    while (query_delimiter < uri.len.value() && uri.ptr[query_delimiter.index()] != '?')
+        ++query_delimiter;
     return query_delimiter < uri.len.value() &&
-           proxy_pass_uri_is_clean(uri.slice(0, query_delimiter)) &&
+           proxy_pass_uri_is_clean(uri.slice(0, query_delimiter.value())) &&
            forward_target_transform_replacement_prefix(uri);
 }
 

@@ -109,7 +109,7 @@ Span expect_reject_impl(rut::test::TestCase* _tc,
     expect_reject_impl(_tc, (text), (code), (detail), (label))
 
 std::string line_at(const std::string& text, u32 line) {
-    u32 current = 1;
+    ::safecpp::range_int<0, UINT32_MAX + 1LL> current{::safecpp::range_constant<1>()};
     size_t start = 0;
     while (current < line) {
         start = text.find('\n', start);

@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 
 #include "downstream_publication_gate.h"
+#include "rut/common/checked_step_c.h"
 
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -134,7 +135,7 @@ static size_t gate_copy_iov_prefix(
     unsigned char* out, size_t capacity, const struct iovec* iov, size_t count, uint64_t* total) {
     size_t copied = 0;
     *total = 0;
-    for (size_t i = 0; i < count; i++) {
+    for (size_t i = 0; i < count; rut_advance_index(&i)) {
         uint64_t next_total;
         size_t available;
         if (SAFECPP_ADD_OVERFLOW(*total, iov[i].iov_len, &next_total) ||

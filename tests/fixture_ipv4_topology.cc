@@ -132,11 +132,11 @@ static bool command_outcome_uncertain(const CommandResult& result) {
 static std::string trim(std::string value) {
     while (!value.empty() && (value.back() == '\n' || value.back() == '\r' || value.back() == ' '))
         value.pop_back();
-    size_t first = 0;
-    while (first < value.size() &&
-           (value[first] == ' ' || value[first] == '\n' || value[first] == '\r'))
+    ::safecpp::range_int<0> first;
+    while (first < value.size() && (value[first.index()] == ' ' || value[first.index()] == '\n' ||
+                                    value[first.index()] == '\r'))
         first++;
-    return value.substr(first);
+    return value.substr(first.to_u64());
 }
 
 static pid_t group_wait_target(pid_t pgid) {
@@ -7026,17 +7026,20 @@ static bool nginx_proc_tokens(std::string_view line,
                               std::array<std::string_view, Size>& tokens,
                               std::size_t& count) {
     count = 0u;
-    std::size_t cursor = 0u;
+    ::safecpp::range_int<0> cursor;
     while (cursor < line.size()) {
-        while (cursor < line.size() && (line[cursor] == ' ' || line[cursor] == '\t')) ++cursor;
+        while (cursor < line.size() &&
+               (line[cursor.index()] == ' ' || line[cursor.index()] == '\t'))
+            ++cursor;
         if (cursor == line.size()) break;
-        const std::size_t begin = cursor;
-        while (cursor < line.size() && line[cursor] != ' ' && line[cursor] != '\t') ++cursor;
+        const std::size_t begin = cursor.to_u64();
+        while (cursor < line.size() && line[cursor.index()] != ' ' && line[cursor.index()] != '\t')
+            ++cursor;
         if (count == tokens.size() ||
-            rut::test::checked_test_difference<size_t>(cursor, begin) > 64u)
+            rut::test::checked_test_difference<size_t>(cursor.to_u64(), begin) > 64u)
             return false;
         tokens[count] =
-            line.substr(begin, rut::test::checked_test_difference<size_t>(cursor, begin));
+            line.substr(begin, rut::test::checked_test_difference<size_t>(cursor.to_u64(), begin));
         rut::test::add_test_count(count);
     }
     return true;

@@ -18,7 +18,7 @@ consteval bool completion_contract_matches() {
         const bool event_wait = arms.primary != YieldArm::None && arms.primary != YieldArm::Timer;
         bool saw_primary = false;
         bool saw_secondary = false;
-        constexpr unsigned kEventCount = std::to_underlying(IoEventType::Count);
+        constexpr i64 kEventCount = std::to_underlying(IoEventType::Count);
         for (const auto i : checked_index_range<kEventCount + 1>::constant<kEventCount + 1>()) {
             const auto event = IoEventType{i.to<u8>()};
             const auto tag = yield_kind_from_event(event);

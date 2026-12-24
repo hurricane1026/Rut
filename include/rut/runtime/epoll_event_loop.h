@@ -1122,7 +1122,7 @@ public:
         backend.clear_send_state(c.id);
         if (metrics) {
             if (c.req_start_us != 0) {
-                if (metrics->requests_active > 0) metrics->requests_active--;
+                metrics->on_request_inactive();
             }
             if (c.metrics_client()) metrics->on_close();
         }

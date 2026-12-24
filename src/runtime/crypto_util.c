@@ -1,3 +1,4 @@
+#include "rut/common/checked_step_c.h"
 #include "rut/runtime/crypto_c.h"
 
 #include <limits.h>
@@ -36,7 +37,7 @@ rut_crypto_flag_v1 rut_crypto_digest_hex_v1(rut_crypto_digest_id_v1 algorithm,
             if (output && capacity >= encoded_len) {
                 static const uint8_t hex[] = "0123456789abcdef";
                 const int64_t digest_length = digest_len;
-                for (int64_t i = 0; i < digest_length; ++i) {
+                for (int64_t i = 0; i < digest_length; rut_advance_i64(&i)) {
                     *output++ = hex[digest[i] >> 4];
                     *output++ = hex[digest[i] & 15];
                 }
@@ -80,7 +81,7 @@ rut_crypto_flag_v1 rut_crypto_hmac_sha256_matches_v1(const uint8_t* message,
         key_len > 4096 || !signature || prefix_size > 64 || (!prefix && prefix_size) ||
         signature_size != prefix_size + 64)
         return 0;
-    for (int64_t i = 0; i < prefix_size; ++i)
+    for (int64_t i = 0; i < prefix_size; rut_advance_i64(&i))
         if (signature[i] != prefix[i]) return 0;
     uint8_t encoded[128];
     uint32_t length = 0;

@@ -168,7 +168,8 @@ struct ShardMetrics {
     }
 
     void on_close() {
-        if (connections_active > 0) connections_active--;
+        if (connections_active > 0 && !try_subtract_from(&connections_active, u64{1}))
+            RUT_TRAP("active connection count underflow");
         TelemetryCounter<u64>::increment(&connections_closed);
     }
 
@@ -178,7 +179,8 @@ struct ShardMetrics {
     }
 
     void on_grpc_complete(u8 status, u64 duration_us) {
-        if (grpc_active > 0) grpc_active--;
+        if (grpc_active > 0 && !try_subtract_from(&grpc_active, u64{1}))
+            RUT_TRAP("active gRPC count underflow");
         range_int<0, sizeof(grpc_completed) / sizeof(grpc_completed[0])> status_slot;
         if (!status_slot.try_set(status)) status_slot = range_constant<2>();
         auto& completed = status_slot.at(grpc_completed);
@@ -230,9 +232,14 @@ struct ShardMetrics {
         TelemetryCounter<u64>::increment(&rejected);
     }
 
+    void on_request_inactive() {
+        if (requests_active > 0 && !try_subtract_from(&requests_active, u64{1}))
+            RUT_TRAP("active request count underflow");
+    }
+
     void on_request_complete(u32 duration_us) {
         TelemetryCounter<u64>::increment(&requests_total);
-        if (requests_active > 0) requests_active--;
+        on_request_inactive();
         request_latency.record(duration_us);
     }
 };

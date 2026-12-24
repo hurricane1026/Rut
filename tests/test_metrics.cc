@@ -174,6 +174,20 @@ TEST(shard_metrics, on_close_floor_at_zero) {
     CHECK_EQ(m.connections_closed, 1u);
 }
 
+TEST(shard_metrics, inactive_request_does_not_record_completion_or_underflow) {
+    ShardMetrics m;
+    m.init();
+    m.on_request_start();
+    m.on_request_inactive();
+    CHECK_EQ(m.requests_active, 0u);
+    m.on_request_inactive();
+    CHECK_EQ(m.requests_active, 0u);
+    CHECK_EQ(m.requests_total, 0u);
+    CHECK_EQ(m.request_latency.count, 0u);
+    m.on_grpc_complete(0, 1);
+    CHECK_EQ(m.grpc_active, 0u);
+}
+
 TEST(shard_metrics, request_lifecycle) {
     ShardMetrics m;
     m.init();

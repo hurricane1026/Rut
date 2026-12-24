@@ -68,7 +68,7 @@ using ConsistentHashCost = range_int<1, range_constant<65>().scaled_by<4'294'967
 
 [[nodiscard]] inline ConsistentHashCost consistent_hash_cost(u64 hash) {
     if (hash == 0) hash = 1;
-    constexpr u64 kFractionBits = 32u;
+    constexpr i64 kFractionBits = 32;
     using LeadingZeros = range_int<0, 65>;
     range_int<0, 64> leading_zeros;
     if (!leading_zeros.try_set(LeadingZeros::count_leading_zeros(hash).value())) return {};

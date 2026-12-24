@@ -175,19 +175,19 @@ bool source_position_is_coherent(uintptr_t source_base,
                                  const Span& inner_span) {
     if (!span_contains(source_span, inner_span) || source_base > UINTPTR_MAX - inner_span.start)
         return false;
-    u32 line = source_span.line;
-    u32 col = source_span.col;
+    range_int<0, __int128_t{UINT32_MAX} + 1> line, col;
+    if (!line.try_set(source_span.line) || !col.try_set(source_span.col)) return false;
     for (auto pos = ::rut::checked_loop_start<UINT32_MAX + 1LL>(source_span.start);
          pos < inner_span.start;
          ++pos) {
         const char value = *trusted_source_at(source_base, pos.to<unsigned>());
         if (value == '\n') {
             if (line == 0xFFFFFFFFu) return false;
-            line++;
-            col = 1;
+            ++line;
+            col = range_constant<1>();
         } else {
             if (col == 0xFFFFFFFFu) return false;
-            col++;
+            ++col;
         }
     }
     return line == inner_span.line && col == inner_span.col;

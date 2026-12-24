@@ -35,29 +35,33 @@ bool monotonic_now_ns(u64* result) {
            !add_overflow(seconds, now.tv_nsec, result);
 }
 bool pattern(const Entry& r, const Entry& p) {
+    if (r.len > sizeof(r.path) || p.len > sizeof(p.path)) return false;
     if (!dynamic_paths)
         return p.len >= r.len && (!r.len || !memcmp(r.path, p.path, r.len)) &&
                (p.len == r.len || !r.len || p.path[r.len] == '/');
-    u32 a = 0, b = 0;
+    range_int<0, sizeof(Entry::path) + 1> a, b;
     while (a < r.len) {
         if (b >= p.len) return false;
-        u32 ae = a, be = b;
-        while (ae < r.len && r.path[ae] != '/') ++ae;
-        while (be < p.len && p.path[be] != '/') ++be;
-        if (r.path[a] != ':') {
+        auto ae = a, be = b;
+        while (ae < r.len && r.path[ae.index()] != '/') ++ae;
+        while (be < p.len && p.path[be.index()] != '/') ++be;
+        if (r.path[a.index()] != ':') {
             size_t route_length = 0;
             size_t probe_length = 0;
-            if (sub_overflow(ae, a, &route_length) || sub_overflow(be, b, &probe_length) ||
-                route_length != probe_length || memcmp(r.path + a, p.path + b, route_length))
+            if (sub_overflow(ae.value(), a.value(), &route_length) ||
+                sub_overflow(be.value(), b.value(), &probe_length) ||
+                route_length != probe_length ||
+                memcmp(r.path + a.index(), p.path + b.index(), route_length))
                 return false;
         }
         a = ae;
         b = be;
-        if ((ae < r.len && !try_add_to(&a, 1u)) || (be < p.len && !try_add_to(&b, 1u)))
-            return false;
+        if (ae < r.len) ++a;
+        if (be < p.len) ++b;
     }
     return true;
 }
+
 __attribute__((noinline)) u16 linear(const Entry& p) {
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> j; j < count; ++j) {
         unsigned i = order[j.index()];

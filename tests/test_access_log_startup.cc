@@ -802,19 +802,21 @@ u16 listening_port(const std::string& output) {
     static constexpr char kTerminator[] = " with ";
     const size_t marker = output.find(kMarker);
     if (marker == std::string::npos) return 0u;
-    size_t cursor = test::checked_test_difference<size_t>(
-        test::checked_test_sum<size_t>(marker, sizeof(kMarker)), 1u);
+    auto cursor = ::rut::checked_loop_start(test::checked_test_difference<size_t>(
+        test::checked_test_sum<size_t>(marker, sizeof(kMarker)), 1u));
     u32 value = 0u;
     u32 digits = 0u;
-    while (cursor < output.size() && output[cursor] >= '0' && output[cursor] <= '9') {
+    while (cursor < output.size() && output[cursor.index()] >= '0' &&
+           output[cursor.index()] <= '9') {
         test::add_test_count(digits);
         if (digits > 5u) return 0u;
-        value = test::checked_test_sum(test::checked_test_product(value, 10u),
-                                       test::checked_test_difference<u8>(output[cursor], '0'));
+        value =
+            test::checked_test_sum(test::checked_test_product(value, 10u),
+                                   test::checked_test_difference<u8>(output[cursor.index()], '0'));
         cursor++;
     }
     if (digits == 0u || value == 0u || value > 65535u) return 0u;
-    if (output.compare(cursor, sizeof(kTerminator) - 1u, kTerminator) != 0) return 0u;
+    if (output.compare(cursor.to_u64(), sizeof(kTerminator) - 1u, kTerminator) != 0) return 0u;
     return static_cast<u16>(value);
 }
 

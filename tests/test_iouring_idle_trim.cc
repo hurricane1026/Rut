@@ -492,13 +492,13 @@ TEST(iouring_idle_trim, idle_keepalive_trimmed_once_then_serves_next_request) {
     CHECK_GE(resident_pages(send_slice, SlicePool::kSliceSize), 1u);
 
     // Not trimmed before the idle threshold, trimmed right after it.
-    u32 ticks = 0;
+    ::safecpp::range_int<0, 21> ticks;
     while (r.loop->idle_trim_conns == 0 && ticks < 20) {
         r.tick();
         ticks++;
     }
-    CHECK_GE(ticks, kMinIdleTicks);
-    CHECK_LE(ticks, kMinIdleTicks + 2);
+    CHECK_GE(ticks.value(), kMinIdleTicks);
+    CHECK_LE(ticks.value(), kMinIdleTicks + 2);
     CHECK_EQ(r.loop->idle_trim_conns, 1u);
     CHECK_EQ(r.loop->idle_trim_madvise, 2u);
     CHECK_EQ(resident_pages(recv_slice, SlicePool::kSliceSize), 0u);

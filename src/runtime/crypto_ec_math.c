@@ -1,4 +1,5 @@
 #include "crypto_ec_math_internal.h"
+#include "rut/common/checked_step_c.h"
 #include "rut/runtime/crypto_c.h"
 
 #include <openssl/bn.h>
@@ -27,7 +28,7 @@ EVP_PKEY* rut_crypto_ec_load_der_internal(const uint8_t* der, uint32_t length) {
     uint8_t canonical[8192];
     uint8_t* output = canonical;
     if (i2d_PUBKEY(candidate, &output) != kSize) goto fail;
-    for (int64_t i = 0; i < der_length; ++i)
+    for (int64_t i = 0; i < der_length; rut_advance_i64(&i))
         if (canonical[i] != der[i]) goto fail;
     return candidate;
 fail:
@@ -44,10 +45,10 @@ EVP_PKEY* rut_crypto_ec_from_coordinates_internal(const uint8_t x[32], const uin
                                       0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00, 0x04};
     uint8_t der[91];
     const int64_t prefix_len = sizeof(kPrefix);
-    for (int64_t i = 0; i < prefix_len; ++i) der[i] = kPrefix[i];
+    for (int64_t i = 0; i < prefix_len; rut_advance_i64(&i)) der[i] = kPrefix[i];
     uint8_t* dst_x = der + sizeof(kPrefix);
     uint8_t* dst_y = dst_x + 32;
-    for (int64_t i = 0; i < 32; ++i) {
+    for (int64_t i = 0; i < 32; rut_advance_i64(&i)) {
         dst_x[i] = x[i];
         dst_y[i] = y[i];
     }
@@ -58,11 +59,11 @@ void rut_crypto_ec_workspace_reset_internal(EVP_PKEY** key,
                                             EC_POINT** points,
                                             BIGNUM** values,
                                             BN_CTX** scratch) {
-    for (uint32_t i = 0; i < 4; ++i) {
+    for (size_t i = 0; i < 4; rut_advance_index(&i)) {
         EC_POINT_free(points[i]);
         points[i] = 0;
     }
-    for (uint32_t i = 0; i < 7; ++i) {
+    for (size_t i = 0; i < 7; rut_advance_index(&i)) {
         BN_free(values[i]);
         values[i] = 0;
     }
@@ -92,7 +93,7 @@ static int verify_digest(EVP_PKEY* key,
         !BN_mod_mul(u, e, w, order, scratch) || !BN_mod_mul(v, r, w, order, scratch) ||
         !EC_POINT_set_to_infinity(group, points[3]))
         return -1;
-    for (int bit = 255; bit >= 0; --bit) {
+    for (int bit = 255; bit >= 0; rut_retreat_int(&bit)) {
         const int kIndex = (BN_is_bit_set(u, bit) != 0) | ((BN_is_bit_set(v, bit) != 0) << 1);
         if (!EC_POINT_dbl(group, points[3], points[3], scratch) ||
             (kIndex && !EC_POINT_add(group, points[3], points[3], points[kIndex - 1], scratch)))
@@ -117,7 +118,7 @@ uint32_t rut_crypto_ec_workspace_init_internal(
     /* Reserve bounded scratch before serving, including exceptional point and
        inversion paths. No request-dependent lazy initialization is permitted. */
     BN_CTX_start(*scratch);
-    for (uint32_t i = 0; i < 64; ++i) {
+    for (size_t i = 0; i < 64; rut_advance_index(&i)) {
         BIGNUM* value = BN_CTX_get(*scratch);
         if (!value || !BN_set_bit(value, 1024)) {
             BN_CTX_end(*scratch);
@@ -125,11 +126,11 @@ uint32_t rut_crypto_ec_workspace_init_internal(
         }
     }
     BN_CTX_end(*scratch);
-    for (uint32_t i = 0; i < 7; ++i) {
+    for (size_t i = 0; i < 7; rut_advance_index(&i)) {
         values[i] = BN_new();
         if (!values[i] || !BN_set_bit(values[i], 1024)) goto fail;
     }
-    for (uint32_t i = 0; i < 4; ++i) {
+    for (size_t i = 0; i < 4; rut_advance_index(&i)) {
         points[i] = EC_POINT_new(group);
         if (!points[i]) goto fail;
     }
@@ -142,7 +143,7 @@ uint32_t rut_crypto_ec_workspace_init_internal(
        sequence, independently of Q (including Q=-G, where G+Q is infinity).
        Subsequent copies/doublings retain this point's allocated capacity. */
     if (!EC_POINT_copy(points[3], points[0])) goto fail;
-    for (uint32_t i = 0; i < 16; ++i)
+    for (size_t i = 0; i < 16; rut_advance_index(&i))
         if (!EC_POINT_dbl(group, points[3], points[3], *scratch) ||
             !EC_POINT_add(group, points[3], points[3], points[0], *scratch))
             goto fail;

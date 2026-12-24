@@ -2902,14 +2902,15 @@ TEST(timer, event_loop_timer_pool_failure_skips_and_reschedules) {
     loop->fire_due_timers();
     make_test_timer_due(*loop, 0);
     u8* held[16]{};
-    u32 held_count = 0;
-    while (held_count < 16 && (held[held_count] = loop->pool.alloc()) != nullptr) held_count++;
+    range_int<0, 17> held_count;
+    while (held_count < 16 && (held[held_count.index()] = loop->pool.alloc()) != nullptr)
+        ++held_count;
     REQUIRE_GT(held_count, 0u);
     loop->fire_due_timers();
     CHECK_EQ(g_timer_json_calls, 0u);
     CHECK_EQ(g_timer_json_successes, 0u);
     CHECK_EQ(loop->timer_fire_count[0], 0);
-    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < held_count; ++i)
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < held_count.value(); ++i)
         loop->pool.free(held[i.index()]);
     make_test_timer_due(*loop, 0);
     loop->fire_due_timers();
@@ -8922,8 +8923,8 @@ TEST(shard, spawn_stop_join) {
 TEST(shard, affinity_is_applied_before_event_loop_entry) {
     cpu_set_t allowed;
     REQUIRE_EQ(sched_getaffinity(0, sizeof(allowed), &allowed), 0);
-    int cpu = 0;
-    while (cpu < CPU_SETSIZE && !CPU_ISSET(cpu, &allowed)) ++cpu;
+    range_int<0, CPU_SETSIZE + 1> cpu;
+    while (cpu < CPU_SETSIZE && !CPU_ISSET(cpu.to<int>(), &allowed)) ++cpu;
     REQUIRE(cpu < CPU_SETSIZE);
     struct ProbeLoop {
         cpu_set_t observed{};
@@ -8933,11 +8934,11 @@ TEST(shard, affinity_is_applied_before_event_loop_entry) {
     } probe;
     Shard<ProbeLoop> shard;
     shard.loop = &probe;
-    REQUIRE(shard.spawn(cpu).has_value());
+    REQUIRE(shard.spawn(cpu.to<int>()).has_value());
     shard.join();
     CHECK_EQ(probe.result, 0);
     CHECK_EQ(CPU_COUNT(&probe.observed), 1);
-    CHECK(CPU_ISSET(cpu, &probe.observed));
+    CHECK(CPU_ISSET(cpu.to<int>(), &probe.observed));
     // The parent must retain its original allowed CPUs.
     cpu_set_t parent;
     REQUIRE_EQ(sched_getaffinity(0, sizeof(parent), &parent), 0);
@@ -10217,7 +10218,7 @@ TEST(tls_iouring, encrypted_body_prefix_is_classified_after_tls_body_progress) {
                 drain.type = IoEventType::Send;
                 drain.non_upstream_generation = generation;
                 conn.send_armed = false;
-                if (conn.pending_ops > 0) conn.pending_ops--;
+                if (conn.pending_ops > 0) ::rut::test::subtract_test_count(conn.pending_ops);
                 tls_on_out_drain<TlsIouringHarness>(&loop, conn, drain);
             };
             drain_tls_output();
@@ -10309,7 +10310,7 @@ TEST(tls_iouring, overflow_prefix_rebases_across_control_flights_without_recv_re
         event.type = IoEventType::Send;
         event.non_upstream_generation = generation;
         conn.send_armed = false;
-        if (conn.pending_ops > 0) conn.pending_ops--;
+        if (conn.pending_ops > 0) ::rut::test::subtract_test_count(conn.pending_ops);
         tls_on_out_drain<TlsIouringHarness>(&loop, conn, event);
     };
 
@@ -18454,19 +18455,19 @@ TEST(proxy_reuse, configurable_idle_capacity_controls_reuse) {
             const char req[] = "GET /api HTTP/1.1\r\nHost: x\r\n\r\n";
             REQUIRE(send_all(c, req, sizeof(req) - 1));
             char buf[1024];
-            u32 n = 0;
+            range_int<0, sizeof(buf) + 1> n;
             u32 header_end = 0;
             while (n < sizeof(buf) && header_end == 0) {
-                REQUIRE_EQ(recv_timeout(c, buf + n, 1, 2000), 1);
+                REQUIRE_EQ(recv_timeout(c, buf + n.index(), 1, 2000), 1);
                 ++n;
-                if (n >= 4 && buf[test::checked_test_difference(n, 4)] == '\r' &&
-                    buf[test::checked_test_difference(n, 3)] == '\n' &&
-                    buf[test::checked_test_difference(n, 2)] == '\r' &&
-                    buf[test::checked_test_difference(n, 1)] == '\n')
-                    header_end = n;
+                if (n >= 4 && buf[test::checked_test_difference(n.to<unsigned>(), 4)] == '\r' &&
+                    buf[test::checked_test_difference(n.to<unsigned>(), 3)] == '\n' &&
+                    buf[test::checked_test_difference(n.to<unsigned>(), 2)] == '\r' &&
+                    buf[test::checked_test_difference(n.to<unsigned>(), 1)] == '\n')
+                    header_end = n.to<unsigned>();
             }
             REQUIRE_GT(header_end, 0u);
-            CHECK(buf_contains(buf, n, "200", 3));
+            CHECK(buf_contains(buf, n.to<unsigned>(), "200", 3));
             for ([[maybe_unused]] const auto j : ::safecpp::checked_index_range<2>::constant<2>())
                 REQUIRE_EQ(recv_timeout(c, buf, 1, 2000), 1);
         }
@@ -19784,14 +19785,14 @@ struct BodyAwareKeepAliveUpstream {
                 if (map[k.index()] == kMaxConns) {
                     i32 c = accept(s->listen_fd, nullptr, nullptr);
                     if (c < 0) continue;
-                    u32 slot = 0;
-                    while (slot < kMaxConns && peers[slot].fd >= 0) slot++;
+                    range_int<0, kMaxConns + 1> slot;
+                    while (slot < kMaxConns && peers[slot.index()].fd >= 0) ++slot;
                     if (slot == kMaxConns) {
                         close(c);
                         continue;
                     }
-                    peers[slot].fd = c;
-                    peers[slot].have = 0;
+                    peers[slot.index()].fd = c;
+                    peers[slot.index()].have = 0;
                     continue;
                 }
                 Peer& p = peers[map[k.index()]];
@@ -20190,7 +20191,7 @@ struct FramedResponse {
 // error or timeout. Bytes past the last parsed response land in *rest.
 static u32 read_framed_responses(i32 fd, u32 count, FramedResponse* out, std::string* rest) {
     std::string stream;
-    u32 parsed = 0;
+    range_int<0, __int128_t{UINT32_MAX} + 1> parsed;
     for (;;) {
         while (parsed < count) {
             const size_t head_end = stream.find("\r\n\r\n");
@@ -20203,8 +20204,10 @@ static u32 read_framed_responses(i32 fd, u32 count, FramedResponse* out, std::st
             if (stream.size() < test::checked_test_sum<size_t>(
                                     test::checked_test_sum<size_t>(head_end, 4), body_len))
                 break;
-            out[parsed].status = static_cast<u32>(atoi(stream.c_str() + 9));
-            out[parsed].body = stream.substr(test::checked_test_sum<size_t>(head_end, 4), body_len);
+            out[parsed.index()].status =
+                test::checked_test_integer<unsigned>(atoi(stream.c_str() + 9));
+            out[parsed.index()].body =
+                stream.substr(test::checked_test_sum<size_t>(head_end, 4), body_len);
             parsed++;
             stream.erase(0,
                          test::checked_test_sum<size_t>(test::checked_test_sum<size_t>(head_end, 4),
@@ -20217,7 +20220,7 @@ static u32 read_framed_responses(i32 fd, u32 count, FramedResponse* out, std::st
         stream.append(buf, static_cast<size_t>(n));
     }
     if (rest) *rest = stream;
-    return parsed;
+    return parsed.to<unsigned>();
 }
 
 // True when some connection STILL carries deferred idle-return or parked-boundary state
@@ -20450,7 +20453,7 @@ struct TlsBoundaryClient {
     // Up to `count` framed responses, like read_framed_responses but through SSL_read.
     u32 read_framed(u32 count, FramedResponse* out, std::string* rest) {
         std::string stream;
-        u32 parsed = 0;
+        range_int<0, __int128_t{UINT32_MAX} + 1> parsed;
         for (;;) {
             while (parsed < count) {
                 const size_t head_end = stream.find("\r\n\r\n");
@@ -20464,8 +20467,9 @@ struct TlsBoundaryClient {
                 if (stream.size() < test::checked_test_sum<size_t>(
                                         test::checked_test_sum<size_t>(head_end, 4), body_len))
                     break;
-                out[parsed].status = static_cast<u32>(atoi(stream.c_str() + 9));
-                out[parsed].body =
+                out[parsed.index()].status =
+                    test::checked_test_integer<unsigned>(atoi(stream.c_str() + 9));
+                out[parsed.index()].body =
                     stream.substr(test::checked_test_sum<size_t>(head_end, 4), body_len);
                 parsed++;
                 stream.erase(0,
@@ -20479,7 +20483,7 @@ struct TlsBoundaryClient {
             stream.append(buf, static_cast<size_t>(n));
         }
         if (rest) *rest = stream;
-        return parsed;
+        return parsed.to<unsigned>();
     }
 };
 
@@ -22477,7 +22481,7 @@ TEST(websocket_e2e, terminate_survives_segmentation_while_echo_in_flight) {
 
         // Expect PING then PONG echoes.
         rhave = 0;
-        u32 got_frames = 0;
+        range_int<0, 3> got_frames;
         bool ok = true;
         for (::safecpp::range_int<0, 61> tries; tries < 60 && got_frames < 2; ++tries) {
             WsFrameHeader h;
@@ -22499,7 +22503,7 @@ TEST(websocket_e2e, terminate_survives_segmentation_while_echo_in_flight) {
         if (got_frames != 2 || !ok) {
             echo_failed = true;
             failed_split = split;
-            failed_frames = got_frames;
+            failed_frames = got_frames.to<unsigned>();
         }
         close(c);
     }
@@ -27123,12 +27127,15 @@ struct EchoPathServer {
             i32 n = recv_timeout(client, req, sizeof(req), 1000);
             if (n > 0) {
                 // Parse the path token: METHOD SP PATH SP VERSION.
-                u32 i = 0;
+                range_int<0, sizeof(req) + 1> i;
                 const auto len = static_cast<u32>(n);
-                while (i < len && req[i] != ' ') i++;
-                auto ps = test::checked_test_sum(i, 1), pe = ps;
-                while (pe < len && req[pe] != ' ') pe++;
-                const auto plen = pe > ps ? test::checked_test_difference(pe, ps) : 0;
+                while (i < len && req[i.index()] != ' ') ++i;
+                const auto ps = test::checked_test_sum(i.to<unsigned>(), 1);
+                range_int<0, sizeof(req) + 2> pe;
+                if (!pe.try_set(ps)) test::test_arithmetic_failure();
+                while (pe < len && req[pe.index()] != ' ') ++pe;
+                const auto plen =
+                    pe > ps ? test::checked_test_difference(pe.to<unsigned>(), ps) : 0;
                 char resp[2176];
                 int rn = snprintf(resp,
                                   sizeof(resp),
@@ -27498,13 +27505,14 @@ struct PostEchoServer {
                 }
                 if (want != 0 && total >= want) break;
             }
-            u32 i = 0;
-            while (i < total && req[i] != ' ') i++;
-            const auto ps = test::checked_test_sum(i, 1);
-            u32 pe = ps;
-            while (pe < total && req[pe] != ' ') pe++;
+            range_int<0, sizeof(req) + 1> i;
+            while (i < total && req[i.index()] != ' ') ++i;
+            const auto ps = test::checked_test_sum(i.to<unsigned>(), 1);
+            range_int<0, sizeof(req) + 2> pe;
+            if (!pe.try_set(ps)) test::test_arithmetic_failure();
+            while (pe < total && req[pe.index()] != ' ') ++pe;
             const auto body_off = find_test_http_header_end(req, total);
-            const auto plen = pe > ps ? test::checked_test_difference(pe, ps) : 0;
+            const auto plen = pe > ps ? test::checked_test_difference(pe.to<unsigned>(), ps) : 0;
             const auto blen =
                 (body_off && total > body_off) ? test::checked_test_difference(total, body_off) : 0;
             char resp[4352];
@@ -27732,9 +27740,10 @@ struct DrainingOrigin {
         u32 p = 0;
         while (p < hdr_end && buf[p] != ' ') test::add_test_count(p);
         test::add_test_count(p);
-        auto q = p;
-        while (q < hdr_end && buf[q] != ' ') q++;
-        for (::safecpp::range_int<0> k; test::checked_test_sum(p, k.to_u64()) < q &&
+        range_int<0, __int128_t{UINT32_MAX} + 1> q;
+        if (!q.try_set(p)) test::test_arithmetic_failure();
+        while (q < hdr_end && buf[q.index()] != ' ') ++q;
+        for (::safecpp::range_int<0> k; test::checked_test_sum(p, k.to_u64()) < q.to<unsigned>() &&
                                         test::checked_test_sum(k.to_u64(), 1) < sizeof(rec.path);
              ++k)
             rec.path[k.index()] = test::pattern_char(buf[test::checked_test_sum(p, k.to_u64())]);
@@ -28874,16 +28883,18 @@ struct EchoHeaderServer {
                 char value[256];
                 u32 vlen = 0;
                 bool found = false;
-                u32 i = 0;
+                range_int<0, sizeof(req) + 1> i;
                 while (i < len) {
-                    u32 ls = i;
-                    while (i < len && req[i] != '\n') i++;
-                    u32 le = i;  // points at '\n' (or len)
-                    if (i < len) i++;
+                    const auto ls = i.to<unsigned>();
+                    while (i < len && req[i.index()] != '\n') ++i;
+                    const auto le = i.to<unsigned>();  // points at '\n' (or len)
+                    if (i < len) ++i;
                     // line [ls, le), maybe ending with '\r'
-                    u32 colon = ls;
-                    while (colon < le && req[colon] != ':') colon++;
-                    if (colon < le && test::checked_test_difference(colon, ls) == hlen) {
+                    range_int<0, sizeof(req) + 1> colon;
+                    if (!colon.try_set(ls)) test::test_arithmetic_failure();
+                    while (colon < le && req[colon.index()] != ':') ++colon;
+                    if (colon < le &&
+                        test::checked_test_difference(colon.to<unsigned>(), ls) == hlen) {
                         bool match = true;
                         for (::safecpp::range_int<0, UINT32_MAX + 1LL> j; j < hlen; ++j) {
                             char c = req[test::checked_test_sum(ls, j.to<unsigned>())];
@@ -28895,15 +28906,26 @@ struct EchoHeaderServer {
                             }
                         }
                         if (match) {
-                            auto vs = test::checked_test_sum(colon, 1);
-                            while (vs < le && (req[vs] == ' ' || req[vs] == '\t')) vs++;
-                            u32 ve = le;
-                            while (ve > vs && (req[test::checked_test_difference(ve, 1)] == '\r' ||
-                                               req[test::checked_test_difference(ve, 1)] == ' '))
-                                ve--;
-                            vlen = ve > vs ? test::checked_test_difference(ve, vs) : 0;
+                            range_int<0, sizeof(req) + 2> vs;
+                            if (!vs.try_set((colon + range_constant<1>()).value()))
+                                test::test_arithmetic_failure();
+                            while (vs < le && (req[vs.index()] == ' ' || req[vs.index()] == '\t'))
+                                ++vs;
+                            range_int<0, sizeof(req) + 1> ve;
+                            if (!ve.try_set(le)) test::test_arithmetic_failure();
+                            while (
+                                ve.value() > vs.value() &&
+                                (req[(ve.max(range_constant<1>()) - range_constant<1>()).index()] ==
+                                     '\r' ||
+                                 req[(ve.max(range_constant<1>()) - range_constant<1>()).index()] ==
+                                     ' '))
+                                --ve;
+                            vlen = ve.value() > vs.value()
+                                       ? test::checked_test_difference(ve.to<unsigned>(),
+                                                                       vs.to<unsigned>())
+                                       : 0;
                             if (vlen >= sizeof(value)) vlen = sizeof(value) - 1;
-                            memcpy(value, req + vs, vlen);
+                            memcpy(value, req + vs.index(), vlen);
                             found = true;
                             break;
                         }

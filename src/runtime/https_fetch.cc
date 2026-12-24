@@ -160,17 +160,18 @@ BoundedJsonResponse::Result BoundedJsonResponse::consume() {
                     return Result::Error;
             } else if (equal_ci(header.name, lit_str("Content-Type"))) {
                 if ((++type_count).value() != 1) return Result::Error;
-                i64 end = 0;
-                while (end < header.value.len.value() && header.value.ptr[end] != ';') ++end;
-                while (end) {
+                range_int<0, kI64ExclusiveEnd> end;
+                while (end < header.value.len.value() && header.value.ptr[end.index()] != ';')
+                    ++end;
+                while (end != 0) {
                     range_int<1, kI64ExclusiveEnd> prefix;
-                    if (!prefix.try_set(end)) return Result::Error;
+                    if (!prefix.try_set(end.value())) return Result::Error;
                     const auto last_offset = prefix - range_constant<1>();
                     const char last = header.value.ptr[last_offset.index()];
                     if (last != ' ' && last != '\t') break;
-                    end = last_offset.value();
+                    end = last_offset;
                 }
-                const Str kType{header.value.ptr, end};
+                const Str kType{header.value.ptr, end.value()};
                 if (dns_ && !equal_ci(header.value, lit_str("application/dns-message")))
                     return Result::Error;
                 if (kNeedsType && !dns_ && !equal_ci(kType, lit_str("application/json")) &&

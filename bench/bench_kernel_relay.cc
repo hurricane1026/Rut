@@ -213,13 +213,13 @@ bool arm(Pair& pair, u32 index, u32 side, int operation) {
 }
 
 bool accept_pair(int client, u16 origin_port) {
-    u32 index = 0;
-    while (index < kConnections && pairs[index].active) ++index;
+    range_int<0, __int128_t{kConnections} + 1> index;
+    while (index < kConnections && pairs[index.index()].active) ++index;
     if (index == kConnections) {
         close(client);
         return false;
     }
-    auto& pair = pairs[index];
+    auto& pair = pairs[index.index()];
     pair.active = true;
     pair.generation = pair.generation.next();
     if (pair.generation.raw() == 0) pair.generation = pair.generation.next();
@@ -247,7 +247,8 @@ bool accept_pair(int client, u16 origin_port) {
         pair.connected = true;
     else if (errno != EINPROGRESS)
         return false;
-    return arm(pair, index, 0, EPOLL_CTL_ADD) && arm(pair, index, 1, EPOLL_CTL_ADD);
+    return arm(pair, index.to<unsigned>(), 0, EPOLL_CTL_ADD) &&
+           arm(pair, index.to<unsigned>(), 1, EPOLL_CTL_ADD);
 }
 }  // namespace
 

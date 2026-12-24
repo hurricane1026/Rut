@@ -110,11 +110,11 @@ bool ForwardAuthPolicy::load(Str configuration) {
     return (seen & 31u) == 31u && valid();
 }
 bool ForwardAuthPolicy::valid() const {
-    i64 length = 0;
     constexpr i64 kCapacity = range_constant<sizeof(identity_header)>().value();
-    while (length < kCapacity && identity_header[length]) ++length;
+    range_int<0, kCapacity + 1> length;
+    while (length < kCapacity && identity_header[length.index()]) ++length;
     if (length == kCapacity) return false;
-    const Str kIdentity{identity_header, length};
+    const Str kIdentity{identity_header, length.value()};
     return endpoint.valid() && safe_field(kIdentity) && kIdentity.len.value() > 2 &&
            (kIdentity.ptr[0] == 'X' || kIdentity.ptr[0] == 'x') && kIdentity.ptr[1] == '-';
 }

@@ -1178,15 +1178,15 @@ TEST(flight_ledger, handler_timer_close_and_target_drain_in_either_order_across_
         REQUIRE_EQ(conn->pending_ops, 2u);
         loop->free_conn(*conn);
         IoEvent events[2]{};
-        i64 count = 0;
+        ::safecpp::range_int<0, 3> count;
         const auto started = monotonic_ns();
         while (count < 2 &&
                test::checked_test_difference<size_t>(monotonic_ns(), started) < 1'000'000'000ull) {
-            if (FlightLedgerFixture::harvest(*loop, &events[count], 1) &&
-                events[count].type == IoEventType::HandlerTimer)
+            if (FlightLedgerFixture::harvest(*loop, &events[count.index()], 1) &&
+                events[count.index()].type == IoEventType::HandlerTimer)
                 ++count;
         }
-        REQUIRE_EQ(count, 2);
+        REQUIRE_EQ(count.value(), 2);
         const auto& cancel = events[events[0].aux == kHandlerTimerCancelAux ? 0 : 1];
         const auto& target = events[events[0].aux == kHandlerTimerCancelAux ? 1 : 0];
         REQUIRE_EQ(cancel.aux, kHandlerTimerCancelAux);

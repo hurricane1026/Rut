@@ -4248,11 +4248,12 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
                 // Preserve the established Raw-only fast path byte-for-byte: it
                 // neither obtains the new witness nor invokes the normalizer.
                 constexpr i64 kMaxReqPath = sizeof(conn.req_path);
-                i64 raw_target_len = 0;
-                while (raw_target_len < kMaxReqPath && conn.req_path[raw_target_len] != '\0')
-                    raw_target_len++;
+                range_int<0, kMaxReqPath + 1> raw_target_len;
+                while (raw_target_len < kMaxReqPath &&
+                       conn.req_path[raw_target_len.index()] != '\0')
+                    ++raw_target_len;
                 exact_policy_id = exact_view.match_exact_strict_local_response(
-                    Str{conn.req_path, raw_target_len}, request_method_key);
+                    Str{conn.req_path, raw_target_len.value()}, request_method_key);
             }
             if (exact_policy_id != 0) {
                 if (!exact_strict_local_response_request_is_admitted(conn)) {
@@ -4333,14 +4334,14 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
     // thread_local table needs no atomics — same rationale as the parse cache.
     if (route && route->rate_limit.count > 0 && config) {
         constexpr i64 kMaxPath = Connection::kMaxReqPathLen;
-        i64 path_len = 0;
-        while (path_len < kMaxPath && conn.req_path[path_len] != '\0') path_len++;
+        range_int<0, kMaxPath + 1> path_len;
+        while (path_len < kMaxPath && conn.req_path[path_len.index()] != '\0') ++path_len;
         RateLimitKeyInput key_in;
         key_in.peer_addr = conn.peer_addr;
         key_in.req_buf = reinterpret_cast<const char*>(conn.recv_buf.data());
         key_in.req_header_end = range_int{conn.req_header_end}.template to<i64>();
         key_in.path = conn.req_path;
-        key_in.path_len = path_len;
+        key_in.path_len = path_len.value();
         key_in.params = route_params;
         key_in.param_count = range_int{route_param_count}.template to<i64>();
         const RateLimitDecision rate_limit = rate_limit_decision(

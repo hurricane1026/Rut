@@ -448,9 +448,9 @@ static bool rir_function_needs_uncaptured_transport_metadata(const rir::Function
 }
 
 [[nodiscard]] static i64 visible_path_len(Str path) {
-    i64 n = 0;
-    while (n < path.len.value() && path.ptr[n] != '?' && path.ptr[n] != '#') n++;
-    return n;
+    range_int<0, kI64ExclusiveEnd> n;
+    while (n < path.len.value() && path.ptr[n.index()] != '?' && path.ptr[n.index()] != '#') ++n;
+    return n.value();
 }
 
 static u8 non_match_verdict_rank(Verdict verdict) {

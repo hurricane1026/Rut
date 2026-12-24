@@ -805,12 +805,14 @@ std::vector<RutNode> parse_rut_route_nodes(const std::string& rut_text) {
             if (fpos == std::string::npos) break;
             const size_t num_start =
                 test::checked_test_sum<size_t>(fpos, std::string("forward(envoy_cluster_").size());
-            size_t num_end = num_start;
-            while (num_end < body.size() && std::isdigit(static_cast<unsigned char>(body[num_end])))
+            ::safecpp::range_int<0> num_end;
+            if (!num_end.try_set(num_start)) test::test_arithmetic_failure();
+            while (num_end < body.size() && body[num_end.index()] >= '0' &&
+                   body[num_end.index()] <= '9')
                 num_end++;
             clusters.push_back(test::checked_test_integer<size_t>(std::stoul(body.substr(
-                num_start, test::checked_test_difference<size_t>(num_end, num_start)))));
-            fpos = num_end;
+                num_start, test::checked_test_difference<size_t>(num_end.to_u64(), num_start)))));
+            fpos = num_end.to_u64();
         }
         for (::safecpp::range_int<0> k; k < conditions.size(); ++k) {
             RutArm arm;

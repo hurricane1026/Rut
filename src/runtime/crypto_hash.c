@@ -1,4 +1,5 @@
 #include "crypto_hash_internal.h"
+#include "rut/common/checked_step_c.h"
 
 #include <openssl/crypto.h>
 #include <openssl/md5.h>
@@ -104,13 +105,13 @@ uint32_t rut_crypto_digest_unbounded_internal(uint32_t algorithm,
     if (!size || !output || capacity < size || (!parts && count) || count > 16 ||
         (keyed && !key && key_len))
         return 0;
-    for (uint32_t i = 0; i < count; ++i)
+    for (size_t i = 0; i < count; rut_advance_index(&i))
         if (!parts[i].data && parts[i].len) return 0;
     HashContext ctx = {0};
     uint8_t result[64] = {0};
     if (!keyed) {
         hash_init(&ctx, algorithm);
-        for (uint32_t i = 0; i < count; ++i)
+        for (size_t i = 0; i < count; rut_advance_index(&i))
             hash_update(&ctx, algorithm, parts[i].data, parts[i].len);
         hash_finish(&ctx, algorithm, result);
     } else {
@@ -124,15 +125,15 @@ uint32_t rut_crypto_digest_unbounded_internal(uint32_t algorithm,
             hash_update(&ctx, algorithm, key, key_len);
             hash_finish(&ctx, algorithm, block);
         } else {
-            for (int64_t i = 0; i < key_bytes; ++i) block[i] = key[i];
+            for (int64_t i = 0; i < key_bytes; rut_advance_i64(&i)) block[i] = key[i];
         }
-        for (int64_t i = 0; i < block_bytes; ++i) block[i] ^= 0x36;
+        for (int64_t i = 0; i < block_bytes; rut_advance_i64(&i)) block[i] ^= 0x36;
         hash_init(&ctx, algorithm);
         hash_update(&ctx, algorithm, block, block_size);
-        for (uint32_t i = 0; i < count; ++i)
+        for (size_t i = 0; i < count; rut_advance_index(&i))
             hash_update(&ctx, algorithm, parts[i].data, parts[i].len);
         hash_finish(&ctx, algorithm, inner);
-        for (int64_t i = 0; i < block_bytes; ++i) block[i] ^= 0x36 ^ 0x5c;
+        for (int64_t i = 0; i < block_bytes; rut_advance_i64(&i)) block[i] ^= 0x36 ^ 0x5c;
         hash_init(&ctx, algorithm);
         hash_update(&ctx, algorithm, block, block_size);
         hash_update(&ctx, algorithm, inner, size);
@@ -141,7 +142,7 @@ uint32_t rut_crypto_digest_unbounded_internal(uint32_t algorithm,
         OPENSSL_cleanse(inner, sizeof(inner));
     }
     const int64_t digest_bytes = size;
-    for (int64_t i = 0; i < digest_bytes; ++i) output[i] = result[i];
+    for (int64_t i = 0; i < digest_bytes; rut_advance_i64(&i)) output[i] = result[i];
     *output_len = size;
     OPENSSL_cleanse(result, sizeof(result));
     OPENSSL_cleanse(&ctx, sizeof(ctx));
@@ -183,7 +184,7 @@ rut_crypto_flag_v1 rut_crypto_digest_parts_v1(rut_crypto_digest_id_v1 algorithm,
         return 0;
     int64_t total = 0;
     const int64_t max_total = 1024 * 1024 + 4096;
-    for (uint32_t i = 0; i < count; ++i) {
+    for (size_t i = 0; i < count; rut_advance_index(&i)) {
         const int64_t current = total;
         const int64_t part_size = parts[i].len;
         if (!parts[i].data && part_size) return 0;

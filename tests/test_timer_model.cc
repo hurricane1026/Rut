@@ -279,8 +279,8 @@ TEST(cross_shard, cache_notify_fifo_wake_full_invalid_and_closed) {
     CHECK_EQ(received[1], 8);
     CHECK_FALSE(dispatch.has_incoming(0));
 
-    i32 staged = 0;
-    while (staged < 128 && dispatch.send(1, 2, {5, staged, 2, 0})) ++staged;
+    ::safecpp::range_int<0, 129> staged;
+    while (staged < 128 && dispatch.send(1, 2, {5, staged.to<int>(), 2, 0})) ++staged;
     REQUIRE(staged > 0);
     REQUIRE(staged < 128);
     CHECK_FALSE(dispatch.send(1, 2, {5, -1, 2, 0}));
@@ -289,12 +289,13 @@ TEST(cross_shard, cache_notify_fifo_wake_full_invalid_and_closed) {
     CHECK_FALSE(dispatch.send(1, i64{1} << 32, {5, -1, 2, 0}));
     CHECK_FALSE(dispatch.has_incoming(0));
     CHECK_FALSE(dispatch.has_incoming(1));
-    for (::safecpp::range_int<0, INT32_MAX + 1LL> turn; turn < staged && dispatch.has_incoming(2);
+    for (::safecpp::range_int<0, INT32_MAX + 1LL> turn;
+         turn < staged.value() && dispatch.has_incoming(2);
          ++turn)
         dispatch.drain(2);
     CHECK_FALSE(dispatch.has_incoming(2));
-    REQUIRE_EQ(received_count, test::checked_test_sum(staged, 2));
-    for (::safecpp::range_int<0, INT32_MAX + 1LL> i; i < staged; ++i)
+    REQUIRE_EQ(received_count, test::checked_test_sum(staged.to<int>(), 2));
+    for (::safecpp::range_int<0, INT32_MAX + 1LL> i; i < staged.value(); ++i)
         CHECK_EQ(received[test::checked_test_sum<size_t>(i.to<int>(), 2)], i.to<int>());
 
     REQUIRE(dispatch.send(1, 0, {5, 10, 2, 0}));

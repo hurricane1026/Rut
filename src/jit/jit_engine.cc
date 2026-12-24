@@ -126,10 +126,10 @@ static const HelperEntry kHelpers[] = {
 }
 
 static bool name_has_prefix(const char* name, size_t name_len, const char* prefix) {
-    size_t i = 0;
-    while (prefix[i]) {
-        if (i >= name_len || name[i] != prefix[i]) return false;
-        i++;
+    range_int<0, kI64ExclusiveEnd> i;
+    while (prefix[i.index()]) {
+        if (i.to_u64() >= name_len || name[i.index()] != prefix[i.index()]) return false;
+        ++i;
     }
     return true;
 }

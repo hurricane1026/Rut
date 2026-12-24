@@ -1888,19 +1888,22 @@ static bool is_route_param_name_byte(char c) {
 }
 
 static bool route_path_has_param(Str path, Str name) {
-    i64 segment_start = 0;
+    range_int<0, kI64ExclusiveEnd> segment_start;
     while (segment_start < path.len.value()) {
-        while (segment_start < path.len.value() && path.ptr[segment_start] == '/') segment_start++;
-        i64 segment_end = segment_start;
-        while (segment_end < path.len.value() && path.ptr[segment_end] != '/') segment_end++;
-        if (segment_end > segment_start && path.ptr[segment_start] == ':') {
+        while (segment_start < path.len.value() && path.ptr[segment_start.index()] == '/')
             ++segment_start;
-            const i64 name_start = segment_start;
-            i64 name_end = name_start;
-            while (name_end < segment_end && is_route_param_name_byte(path.ptr[name_end]))
-                name_end++;
-            if (name_end == segment_end && name_end > name_start &&
-                path.slice(name_start, name_end).eq(name))
+        auto segment_end = segment_start;
+        while (segment_end < path.len.value() && path.ptr[segment_end.index()] != '/')
+            ++segment_end;
+        if (segment_end.value() > segment_start.value() && path.ptr[segment_start.index()] == ':') {
+            ++segment_start;
+            const auto name_start = segment_start;
+            auto name_end = name_start;
+            while (name_end < segment_end.value() &&
+                   is_route_param_name_byte(path.ptr[name_end.index()]))
+                ++name_end;
+            if (name_end == segment_end.value() && name_end > name_start.value() &&
+                path.slice(name_start.value(), name_end.value()).eq(name))
                 return true;
         }
         if (segment_end == path.len.value()) break;
@@ -34271,7 +34274,7 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                                   kCacheNameCollisionDetail);
     }
 
-    u32 timer_count = 0;
+    range_int<0, __int128_t{HirModule::kMaxTimers} + 1> timer_count;
     range_int<0, HirModule::kMaxRoutes + 1> http_route_count;
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < file.items.len; ++i) {
         const auto& item = file.items[i.index()];
@@ -34301,7 +34304,7 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                 return frontend_error(FrontendError::OutOfMemory, item.timer.span);
             if (timer_count >= HirModule::kMaxTimers)
                 return frontend_error(FrontendError::TooManyItems, item.timer.span);
-            timer_count++;
+            ++timer_count;
             // A selector outside the process shard range would compile into a
             // timer that never fires on any shard.
             if (item.timer.shard >= range_constant<kMaxShards>().value())

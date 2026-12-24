@@ -52,14 +52,17 @@ bool split_tokens(std::string_view line,
                   std::array<std::string_view, kMaxTokensPerLine>& tokens,
                   std::size_t& count) {
     count = 0u;
-    std::size_t cursor = 0u;
+    ::safecpp::range_int<0> cursor;
     while (cursor < line.size()) {
-        while (cursor < line.size() && (line[cursor] == ' ' || line[cursor] == '\t')) cursor++;
+        while (cursor < line.size() &&
+               (line[cursor.index()] == ' ' || line[cursor.index()] == '\t'))
+            cursor++;
         if (cursor == line.size()) break;
-        const std::size_t begin = cursor;
-        while (cursor < line.size() && line[cursor] != ' ' && line[cursor] != '\t') cursor++;
+        const std::size_t begin = cursor.to_u64();
+        while (cursor < line.size() && line[cursor.index()] != ' ' && line[cursor.index()] != '\t')
+            cursor++;
         std::size_t length = 0;
-        if (count == tokens.size() || sub_overflow(cursor, begin, &length) || length > 64u)
+        if (count == tokens.size() || sub_overflow(cursor.to_u64(), begin, &length) || length > 64u)
             return false;
         tokens[count] = line.substr(begin, length);
         if (!try_add_to(&count, 1u)) return false;

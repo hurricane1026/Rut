@@ -14515,7 +14515,7 @@ TEST(iouring_send, pipelined_burst_sync_completion_accounts_once_and_serves_next
     // calling conn.on_send (see IoUringEventLoop::dispatch), rather than
     // actually waiting on the mocked ring for it.
     conn->send_armed = false;
-    if (conn->pending_ops > 0) conn->pending_ops--;
+    if (conn->pending_ops > 0) ::rut::test::subtract_test_count(conn->pending_ops);
     const u32 kSendLen = header_end;
     const u32 kPartialHeader = kSendLen / 2u;
     REQUIRE_GT(kPartialHeader, 0u);
@@ -14529,7 +14529,7 @@ TEST(iouring_send, pipelined_burst_sync_completion_accounts_once_and_serves_next
                  .msg_flags,
              static_cast<u32>(MSG_NOSIGNAL | MSG_MORE));
     conn->send_armed = false;
-    if (conn->pending_ops > 0) conn->pending_ops--;
+    if (conn->pending_ops > 0) ::rut::test::subtract_test_count(conn->pending_ops);
     const u32 sq_before_sendfile = guard.sq_tail;
 
     on_response_sent<IoUringEventLoop>(
@@ -18051,13 +18051,14 @@ TEST(rate_limit_key, malformed_h1_recovered_path_is_untrusted) {
     capture_request_metadata(conn);
     REQUIRE_EQ(conn.req_header_end, 0u);
 
-    u32 path_len = 0;
-    while (path_len < Connection::kMaxReqPathLen && conn.req_path[path_len] != '\0') path_len++;
+    range_int<0, Connection::kMaxReqPathLen + 1> path_len;
+    while (path_len < Connection::kMaxReqPathLen && conn.req_path[path_len.index()] != '\0')
+        ++path_len;
     RateLimitKeyInput recovered{};
     recovered.req_buf = reinterpret_cast<const char*>(conn.recv_buf.data());
     recovered.req_header_end = conn.req_header_end;
     recovered.path = conn.req_path;
-    recovered.path_len = path_len;
+    recovered.path_len = path_len.value();
     recovered.path_is_trusted = false;
     CHECK(query_value(recovered, "uid", 3).empty());
 
@@ -19187,11 +19188,11 @@ TEST(slice_pool, burst_overflow_preserves_hot_priority_and_all_slice_ownership) 
         u8* ptr = pool.alloc();
         REQUIRE(ptr);
         if (i.to<unsigned>() < 2) CHECK(ptr == slices[0] || ptr == slices[1]);
-        u32 original = 0;
-        while (original < 8 && slices[original] != ptr) ++original;
+        range_int<0, 9> original;
+        while (original < 8 && slices[original.index()] != ptr) ++original;
         REQUIRE(original < 8);
-        CHECK_FALSE(seen[original]);
-        seen[original] = true;
+        CHECK_FALSE(seen[original.index()]);
+        seen[original.index()] = true;
         for (::safecpp::range_int<0, __int128_t{SlicePool::kSliceSize} + 1> byte;
              byte < SlicePool::kSliceSize;
              ++byte)
@@ -38406,10 +38407,12 @@ TEST(metadata, format_static_response_wire_format) {
             if (!found_cl && test::checked_test_sum(i.to_u64(), 16) < len &&
                 data[i.index()] == 'C' && data[test::checked_test_sum(i.to_u64(), 1)] == 'o' &&
                 data[test::checked_test_sum(i.to_u64(), 8)] == 'L') {
-                auto j = test::checked_test_sum(i.to_u64(), 16);
-                while (j < len && data[j] >= '0' && data[j] <= '9') {
+                range_int<0, __int128_t{UINT32_MAX} + 1> j;
+                if (!j.try_set(test::checked_test_sum(i.to_u64(), 16)))
+                    test::test_arithmetic_failure();
+                while (j < len && data[j.index()] >= '0' && data[j.index()] <= '9') {
                     cl_val = test::checked_test_sum(test::checked_test_product(cl_val, 10),
-                                                    (data[j] - '0'));
+                                                    (data[j.index()] - '0'));
                     j++;
                 }
                 found_cl = true;
@@ -44702,7 +44705,7 @@ TEST(iouring_full_sq, submit_recv_flushes_and_arms_instead_of_failing) {
     peer[0] = -1;
     // Saturate the SQ with real queued recvs (never flushed: each add only flushes
     // when it finds the ring full, and the loop stops at the first full ring).
-    u32 queued = 0;
+    range_int<0, __int128_t{UINT32_MAX} + 1> queued;
     while (loop->backend.sq_has_room() &&
            queued < test::checked_test_product(2u, loop->backend.sq_ring_entries)) {
         REQUIRE(loop->backend.add_recv(filler[0], 0));

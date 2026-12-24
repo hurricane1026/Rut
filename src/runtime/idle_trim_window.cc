@@ -16,7 +16,8 @@ namespace {
     u32 next = kWindow.begin;
     constexpr i64 kMaxAge = range_int{IdleTrimWindow::kMinIdleTicks}.template to<i64>() +
                             range_int{IdleTrimWindow::kAgeWindow}.template to<i64>();
-    for (range_int<0, TimerWheel::kSlots + 1> age = range_constant<TimerWheel::kSlots>();
+    for (range_int<0, (range_constant<TimerWheel::kSlots>() + range_constant<1>()).value()> age =
+             range_constant<TimerWheel::kSlots>();
          age > 0;) {
         --age;
         if (timeout >= TimerWheel::kSlots || age >= timeout ||

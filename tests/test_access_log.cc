@@ -32,12 +32,12 @@ static AccessLogEntry make_entry(u16 status, u32 duration_us, u8 shard, const ch
     e.req_size = 256;
     e.resp_size = 1024;
     e.addr = 0x0100007F;  // 127.0.0.1 in network byte order
-    u32 i = 0;
-    while (path[i] && i < kAccessLogLegacyTargetWidth - 1u) {
-        e.path[i] = path[i];
+    ::safecpp::range_int<0, kAccessLogLegacyTargetWidth> i;
+    while (path[i.index()] && i < kAccessLogLegacyTargetWidth - 1u) {
+        e.path[i.index()] = path[i.index()];
         i++;
     }
-    e.path[i] = '\0';
+    e.path[i.index()] = '\0';
     e.upstream[0] = '\0';
     e.upstream_us = 0;
     return e;
@@ -590,12 +590,12 @@ TEST(format, buf_too_small) {
 TEST(format, includes_upstream_fields) {
     auto entry = make_entry(201, 4321, 4, "/proxy");
     const char upstream[] = "backend-a";
-    u32 i = 0;
-    while (upstream[i] && i < sizeof(entry.upstream) - 1) {
-        entry.upstream[i] = upstream[i];
+    ::safecpp::range_int<0, sizeof(entry.upstream)> i;
+    while (upstream[i.index()] && i < sizeof(entry.upstream) - 1) {
+        entry.upstream[i.index()] = upstream[i.index()];
         i++;
     }
-    entry.upstream[i] = '\0';
+    entry.upstream[i.index()] = '\0';
     entry.upstream_us = 987;
 
     char buf[512];
@@ -1098,12 +1098,12 @@ TEST(batch, flushes_when_batch_overflows) {
                        test::checked_test_sum(i.to<unsigned>(), 1000),
                        7,
                        long_path);
-        u32 j = 0;
-        while (upstream[j] && j < sizeof(entry.upstream) - 1) {
-            entry.upstream[j] = upstream[j];
+        ::safecpp::range_int<0, sizeof(entry.upstream)> j;
+        while (upstream[j.index()] && j < sizeof(entry.upstream) - 1) {
+            entry.upstream[j.index()] = upstream[j.index()];
             j++;
         }
-        entry.upstream[j] = '\0';
+        entry.upstream[j.index()] = '\0';
         entry.upstream_us = test::checked_test_sum(i.to<unsigned>(), 500);
         CHECK(ring.push(entry));
     }

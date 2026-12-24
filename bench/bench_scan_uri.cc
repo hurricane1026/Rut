@@ -35,17 +35,17 @@ i64 scan_uri_scalar_ref(const u8* buf,
                         simd::ScanExtent from,
                         simd::ScanExtent extent,
                         i64* canon_end_out) {
-    i64 pos = from.value();
+    auto pos = from;
     const i64 end = extent.value();
     i64 canon_end = end;
     while (pos < end) {
-        u8 b = buf[pos];
+        u8 b = buf[pos.index()];
         if (b == ' ') {
-            *canon_end_out = (canon_end != end) ? canon_end : pos;
-            return pos;
+            *canon_end_out = (canon_end != end) ? canon_end : pos.value();
+            return pos.value();
         }
         if (!kUriTable[b]) return -1;
-        if ((b == '?' || b == '#') && canon_end == end) canon_end = pos;
+        if ((b == '?' || b == '#') && canon_end == end) canon_end = pos.value();
         pos++;
     }
     *canon_end_out = canon_end;

@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 
+#include "rut/common/checked_step_c.h"
 #include "rut_iouring_gate.h"
 
 #include <errno.h>
@@ -414,7 +415,7 @@ static int target_upstream_connect(const struct io_uring_sqe* sqe, struct sockad
 
 static int append_connect_attempt_locked(const struct io_uring_sqe* sqe,
                                          const struct sockaddr_in* address) {
-    for (uint32_t i = 0; i < gate->connect_attempt_count; i++) {
+    for (size_t i = 0; i < gate->connect_attempt_count; rut_advance_index(&i)) {
         if (gate->connect_attempts[i].user_data == sqe->user_data) {
             gate->connect_journal_duplicate = 1;
             fail_locked(RUT_IOURING_GATE_ERROR_CONNECT_JOURNAL);
@@ -589,7 +590,7 @@ static int pbuf_registration_reserved_bytes_zero(const struct io_uring_buf_reg* 
     const unsigned char* bytes = (const unsigned char*)registration;
     for (size_t i = RUT_GATE_PBUF_REG_RESERVED_OFFSET;
          i < RUT_GATE_PBUF_REG_RESERVED_OFFSET + RUT_GATE_PBUF_REG_RESERVED_SIZE;
-         i++)
+         rut_advance_index(&i))
         if (bytes[i] != 0) return 0;
     return 1;
 }
@@ -1098,7 +1099,7 @@ static void shutdown_drain_commit(int64_t submitted) {
 static const unsigned char* buffer_bytes(uint16_t wanted) {
     uint64_t base = ring_view.buffer_ring->bufs[0].addr;
     if (base != gate_pointer_bits(ring_view.buffer_data_mapping)) return 0;
-    for (uint32_t i = 0; i < ring_view.buffer_entries; i++) {
+    for (size_t i = 0; i < ring_view.buffer_entries; rut_advance_index(&i)) {
         const struct io_uring_buf* buffer = &ring_view.buffer_ring->bufs[i];
         uint64_t offset, address;
         if (buffer->bid != i || buffer->len != RUT_GATE_BUFFER_SIZE ||

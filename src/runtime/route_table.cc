@@ -711,12 +711,12 @@ bool RouteConfig::add_proxy(const char* path, u8 method, u16 upstream_id) {
         route.method != method_key || route.ws_terminate || route.ws_frame_handler != nullptr)
         return false;
     constexpr i64 kMaxPathLen = range_constant<RouteEntry::kMaxPathLen>().value();
-    i64 path_len = 0;
-    while (path_len < kMaxPathLen && path[path_len]) path_len++;
+    range_int<0, kMaxPathLen + 1> path_len;
+    while (path_len < kMaxPathLen && path[path_len.index()]) ++path_len;
     if (path_len >= kMaxPathLen || path_len != range_int{route.path_len}.value() ||
-        path[path_len] != '\0')
+        path[path_len.index()] != '\0')
         return false;
-    for (::safecpp::range_int<0> i; i < path_len; ++i)
+    for (::safecpp::range_int<0> i; i < path_len.value(); ++i)
         if (route.path[i.index()] != path[i.index()]) return false;
     range_int<1, kWsMaxMessageCapacity + 1> size;
     if (!size.try_set(max_message_size)) return false;

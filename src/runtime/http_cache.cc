@@ -221,13 +221,13 @@ using HttpDateSeconds = range_int<0, 1ULL << 40u>;
     constexpr char kMonths[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
     constexpr i32 kDays[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
     constexpr u16 kDaysBeforeMonth[] = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334};
-    u32 month = 0;
-    while (month < 12 && !Str{p + 8, 3}.eq({kMonths + range_int{month}.scaled_by<3>().index(), 3}))
-        ++month;
+    range_int<0, 13> month;
+    while (month < 12 && !Str{p + 8, 3}.eq({kMonths + month.scaled_by<3>().index(), 3})) ++month;
     if (month == 12) return false;
     const bool kLeap =
         year.value() % 4 == 0 && (year.value() % 100 != 0 || year.value() % 400 == 0);
-    if (day.value() == 0 || day.value() > range_int{kDays[month]}.to<i64>() + (month == 1 && kLeap))
+    if (day.value() == 0 ||
+        day.value() > range_int{kDays[month.index()]}.to<i64>() + (month == 1 && kLeap))
         return false;
 
     constexpr range_int<0, 1> kZero{};
@@ -241,7 +241,7 @@ using HttpDateSeconds = range_int<0, 1ULL << 40u>;
     const auto leap_days =
         leap_years((year - kOne).max(kZero)) - leap_years(range_int<1969, 1970>{});
     const auto month_days =
-        range_int(kDaysBeforeMonth[month]) + range_int(u8{month > 1 && kLeap}) + day - kOne;
+        range_int(kDaysBeforeMonth[month.index()]) + range_int(u8{month > 1 && kLeap}) + day - kOne;
     const auto days = (year_days + leap_days + month_days).max(kZero);
     constexpr char kWeekdays[] = "SunMonTueWedThuFriSat";
     const auto weekday = bounded_remainder<7>((days + range_constant<4>()).to_u64()).scaled_by<3>();
