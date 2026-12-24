@@ -7384,7 +7384,7 @@ namespace {
 i64 g_h2_gauge_slot1_calls = 0;
 u64 h2_gauge_slot1_wait_handler(
     void* conn_ptr, jit::HandlerCtx*, const u8*, NativeRequestLength, void*) {
-    ++g_h2_gauge_slot1_calls;
+    test::add_test_count(g_h2_gauge_slot1_calls);
     auto* conn = reinterpret_cast<Connection*>(conn_ptr);
     if (!g_h2_gauge_test_table || !g_h2_gauge_test_table->try_acquire(1, 1))
         return jit::HandlerResult::make_status(503).pack();
@@ -7447,36 +7447,21 @@ TEST(h2_serving, gauge_resume_coalesced_stream_preserves_distinct_stream_ids) {
     conn.resume_event_result = 0;
 
     // Encode a coalesced HEADERS frame for stream 3 (GET /wait, END_HEADERS | END_STREAM).
-    hpack::Encoder enc;
-    enc.init(4096);
-    u8 hpack_buf[128]{};
     const hpack::Header hs[] = {
         {{":method", 7}, {"GET", 3}},
         {{":scheme", 7}, {"https", 5}},
         {{":authority", 10}, {"localhost", 9}},
         {{":path", 5}, {"/wait", 5}},
     };
-    i64 hpack_len = 0;
-    for (const auto& h : hs) {
-        const i64 n = enc.encode(hpack_buf + hpack_len, h.name, h.value);
-        REQUIRE(n > 0);
-        hpack_len += n;
-    }
     u8 frame[256]{};
-    Http2FrameHeader fh{};
-    REQUIRE(fh.length.try_set(hpack_len));
-    fh.type = std::to_underlying(Http2FrameType::Headers);
-    fh.flags = http2_flag::kEndHeaders | http2_flag::kEndStream;
-    fh.stream_id = 3;
-    REQUIRE_EQ(write_frame_header(frame, fh), kFrameHeaderSize);
-    memcpy(frame + kFrameHeaderSize, hpack_buf, fh.length.to_u64());
+    const i64 frame_len = http2_write_headers(frame, sizeof(frame), 3, hs, 4, /*end_stream=*/true);
+    REQUIRE_GT(frame_len, 0);
 
     u8 recv_storage[512]{};
     u8 send_storage[16384]{};
     conn.recv_buf.bind(recv_storage, sizeof(recv_storage));
     conn.send_buf.bind(send_storage, sizeof(send_storage));
-    REQUIRE_EQ(conn.recv_buf.write(frame, kFrameHeaderSize + hpack_len),
-               kFrameHeaderSize + hpack_len);
+    REQUIRE_EQ(conn.recv_buf.write(frame, frame_len), frame_len);
 
     // Resuming stream 1 acquires slot 0, parks its local gRPC outcome, and
     // synchronously calls on_h2_data() which dispatches stream 3 acquiring slot 1.

@@ -63,17 +63,17 @@ struct CidrSetTable {
     CidrSetKind kind = CidrSetKind::Cidr;
 
     [[nodiscard]] static constexpr u64 prefix_mask(i64 len) {
-        if (len <= 0) return 0ull;
         if (len >= 32) return 0xffffffffull;
-        range_int<0, 33> shift_r;
-        if (!shift_r.try_set(32 - len)) return 0ull;
+        range_int<1, 32> length;
+        if (!length.try_set(len)) return 0ull;
+        const auto shift_r = range_constant<32>() - length;
         return (0xffffffffull << shift_r.to<unsigned>()) & 0xffffffffull;
     }
 
     [[nodiscard]] static constexpr i64 bit_at(u64 ip, i64 pos) {
-        if (pos < 0 || pos >= 32) return 0;
-        range_int<0, 32> shift_r;
-        if (!shift_r.try_set(31 - pos)) return 0;
+        range_int<0, 32> position;
+        if (!position.try_set(pos)) return 0;
+        const auto shift_r = range_constant<31>() - position;
         return ((ip >> shift_r.to<unsigned>()) & 1ull) != 0 ? 1 : 0;
     }
 
