@@ -509,8 +509,8 @@ bool transact_loopback(u16 port,
 i64 monotonic_ns() {
     struct timespec now{};
     if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return 0;
-    return test::checked_test_sum<long long>(
-        test::checked_test_product<long long>(i64{now.tv_sec}, 1'000'000'000LL), i64{now.tv_nsec});
+    const auto seconds = test::checked_test_product<i64>(now.tv_sec, 1'000'000'000LL);
+    return test::checked_test_sum(seconds, now.tv_nsec);
 }
 
 // Milliseconds to wait in one poll step: at most 100, 0 once the deadline has passed.
