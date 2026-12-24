@@ -2094,6 +2094,7 @@ void rut_helper_time_unlatch() {
 namespace rut {
 struct CacheLocalState {
     i64 mapped_size = 0;
+    u64 lru_swept_generation = 0;
 
     struct ShardTables {
         CacheTable tables[CacheRegistry::kMaxInstances];
@@ -2268,10 +2269,31 @@ rut::CacheLocalState::ShardTables* shard_cache_tables() {
     return &state->shards[t_active_cache_shard];
 }
 
+void reclaim_retired_lru_tables() {
+    auto* state = t_active_cache_state ? t_active_cache_state : t_default_cache_state;
+    if (!state) return;
+    const u64 generation = lru_registry().generation.load(std::memory_order_seq_cst);
+    if (generation == 0 || (generation & 1u) != 0 || generation == state->lru_swept_generation)
+        return;
+    for (auto& shard : state->shards) {
+        for (range_int<0, RouteConfig::kMaxLruInstances + 1> i; i < RouteConfig::kMaxLruInstances;
+             ++i) {
+            range_int<0, RouteConfig::kMaxLruInstances> slot;
+            if (!slot.try_set(i.value())) break;
+            auto& known = slot.at(shard.lru_generations);
+            if (known != 0 && known < generation) {
+                slot.at(shard.lru_tables).destroy();
+                known = 0;
+            }
+        }
+    }
+    state->lru_swept_generation = generation;
+}
+
 [[nodiscard]] rut::LruTable* lru_table_for(
     void* conn, i64 instance, const char* name, i64 name_len, const rut::LruSpec& spec) {
     if (!conn || !valid_helper_span(name, name_len)) return nullptr;
-    const auto* config = static_cast<ConnectionBase*>(conn)->request_config.config_ptr();
+    const auto* config = reinterpret_cast<ConnectionBase*>(conn)->request_config.config_ptr();
     u64 generation = 0;
     if (!config || !lru_registry_lookup(*config, instance, name, name_len, spec, &generation))
         return nullptr;
@@ -2289,6 +2311,7 @@ rut::CacheLocalState::ShardTables* shard_cache_tables() {
         if (!table.init(spec.capacity, spec.max_key_bytes, spec.max_value_bytes, spec.ttl_us, seed))
             return nullptr;
         known = generation;
+        lru_reclaim_on_config_change = reclaim_retired_lru_tables;
     }
     return &table;
 }
@@ -2916,6 +2939,16 @@ void rut_helper_cache_set_bound(u32 instance, u64 identity, u32 key_ip, i64 valu
     if (table) table->set(key_ip, value);
 }
 
+i64 rut_helper_lru_local_table_count() {
+    const auto* state = t_active_cache_state ? t_active_cache_state : t_default_cache_state;
+    if (!state) return 0;
+    range_int<0, __int128_t{kMaxShards} * RouteConfig::kMaxLruInstances + 1> count;
+    for (const auto& shard : state->shards)
+        for (const auto generation : shard.lru_generations)
+            if (generation != 0 && !count.try_increment()) return count.value();
+    return count.value();
+}
+
 void rut_helper_lru_get(void* conn,
                         void* arena_ptr,
                         i64 instance,
@@ -2947,8 +2980,8 @@ void rut_helper_lru_get(void* conn,
         *out_ptr = "";
         return;
     }
-    auto* arena = static_cast<SliceArena*>(arena_ptr);
-    if (!arena && conn) arena = &static_cast<ConnectionBase*>(conn)->json_arena;
+    auto* arena = reinterpret_cast<SliceArena*>(arena_ptr);
+    if (!arena && conn) arena = &reinterpret_cast<ConnectionBase*>(conn)->json_arena;
     if (!arena || !arena->backend.pool) return;
     range_int<1, LruTable::kMaxValueBytes + 1> bytes;
     range_int<0, 262145> used;
@@ -2956,8 +2989,9 @@ void rut_helper_lru_get(void* conn,
         align_up<8>(bytes).to_u64() > (range_constant<262144>() - used).to_u64())
         return;
     if (!arena->current && !arena->init(arena->backend.pool)) return;
-    auto* copy = static_cast<char*>(arena->alloc_bulk(bytes.to<u32>()));
-    if (!copy) return;
+    void* storage = arena->alloc_bulk(bytes.to<u32>());
+    if (!storage) return;
+    auto* copy = ::new (storage) char[bytes.to<u32>()];
     i64 copied = 0;
     if (!table->get(key, key_len, now, copy, size, &copied)) return;
     *out_has = 1;

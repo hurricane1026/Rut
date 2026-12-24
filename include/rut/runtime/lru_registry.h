@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/runtime/lru_reclaim.h"
 #include "rut/runtime/lru_table.h"
 #include "rut/runtime/route_table.h"
 
@@ -42,6 +43,7 @@ inline void lru_registry_publish_config(const RouteConfig& config, const void* o
         registry.config_identity.load(std::memory_order_relaxed) != config.http_cache_identity)
         lru_registry_set_locked(registry, config.http_cache_identity, owner);
     lru_registry_unlock(registry);
+    lru_reclaim_retired();
 }
 [[nodiscard]] inline bool lru_registry_unpublish_if_owner(const void* owner) {
     if (!owner) return false;
@@ -50,6 +52,7 @@ inline void lru_registry_publish_config(const RouteConfig& config, const void* o
     const bool matches = registry.owner == reinterpret_cast<uintptr_t>(owner);
     if (matches) lru_registry_set_locked(registry, 0, nullptr);
     lru_registry_unlock(registry);
+    if (matches) lru_reclaim_retired();
     return matches;
 }
 

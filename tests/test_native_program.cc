@@ -128,11 +128,13 @@ TEST(native_program, lru_helpers_copy_expire_and_isolate_shards_and_reload) {
     };
     const char binary[] = {'x', '\0', 'y'};
     REQUIRE(set("a", 1, binary, 3));
+    CHECK_EQ(rut_helper_lru_local_table_count(), 1);
     get("a", 1, &arena);
     REQUIRE(has);
     REQUIRE_EQ(length, 3);
     const char* saved = out;
     lru_registry_publish_config(*config, &owner);
+    CHECK_EQ(rut_helper_lru_local_table_count(), 1);
     get("a", 1, &arena);
     CHECK(has);
     REQUIRE(set("b", 1, "z", 1));
@@ -161,6 +163,7 @@ TEST(native_program, lru_helpers_copy_expire_and_isolate_shards_and_reload) {
     clock = 21;
     REQUIRE(set("a", 1, "v", 1));
     lru_registry_publish_config(*next, &next_owner);
+    CHECK_EQ(rut_helper_lru_local_table_count(), 0);
     get("a", 1, &arena);
     CHECK_FALSE(has);
     conn->request_config.set_borrowed(next.get());
@@ -223,6 +226,36 @@ TEST(native_program, lru_get_allocation_failure_does_not_promote) {
     exhausted_pool.destroy();
     arena.destroy();
     pool.destroy();
+}
+
+TEST(native_program, lru_reclaims_retired_shards_when_adopted) {
+    auto config = rut::make_mapped<RouteConfig>();
+    auto empty = rut::make_mapped<RouteConfig>();
+    auto conn = rut::make_mapped<ConnectionBase>();
+    REQUIRE(config && empty && conn);
+    REQUIRE(config->add_lru_instance("cache", 5, 1, 100, 8, 8));
+    conn->request_config.set_borrowed(config.get());
+    auto* state = rut_helper_cache_create_local_state();
+    REQUIRE(state);
+    auto* previous_state = rut_helper_cache_select_local_state(state);
+    const u32 previous_shard = rut_helper_cache_select_local_shard(0);
+    int owner = 0, next_owner = 0;
+    lru_registry_publish_config(*config, &owner);
+    REQUIRE(rut_helper_lru_set(conn.get(), 0, "cache", 5, 1, 100, 8, 8, "a", 1, "v", 1));
+    rut_helper_cache_select_local_shard(1);
+    REQUIRE(rut_helper_lru_set(conn.get(), 0, "cache", 5, 1, 100, 8, 8, "a", 1, "v", 1));
+    CHECK_EQ(rut_helper_lru_local_table_count(), 2);
+    // Activation on a different selected state cannot reclaim this one.
+    rut_helper_cache_select_local_state(previous_state);
+    lru_registry_publish_config(*empty, &next_owner);
+    rut_helper_cache_select_local_state(state);
+    CHECK_EQ(rut_helper_lru_local_table_count(), 2);
+    lru_reclaim_retired();  // Same hook used by the shard's config-adoption loop.
+    CHECK_EQ(rut_helper_lru_local_table_count(), 0);
+    CHECK(lru_registry_unpublish_if_owner(&next_owner));
+    rut_helper_cache_select_local_shard(previous_shard);
+    rut_helper_cache_select_local_state(previous_state);
+    rut_helper_cache_destroy_local_state(state);
 }
 
 TEST(native_program, lru_layout_uses_version_48) {

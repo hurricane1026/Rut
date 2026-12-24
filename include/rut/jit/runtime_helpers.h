@@ -877,6 +877,7 @@ void rut_helper_cache_set_bound(rut::u32 instance,
                                 rut::u64 identity,
                                 rut::u32 key_ip,
                                 rut::i64 val);
+[[nodiscard]] rut::i64 rut_helper_lru_local_table_count();
 void rut_helper_lru_get(void* conn,
                         void* arena,
                         rut::i64 instance,
