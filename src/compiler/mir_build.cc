@@ -1580,6 +1580,27 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v.cache_index = expr.cache_index;
         return v;
     }
+    if (expr.kind == HirExprKind::SetContains || expr.kind == HirExprKind::SetAdd ||
+        expr.kind == HirExprKind::SetRemove) {
+        auto elem = mir_value(*expr.lhs, module, fn, ctx);
+        if (!elem) return core::make_unexpected(elem.error());
+        if (!fn->values.push(elem.value()))
+            return frontend_error(FrontendError::OutOfMemory, expr.span);
+        v.kind = expr.kind == HirExprKind::SetContains
+                     ? MirValueKind::SetContains
+                     : (expr.kind == HirExprKind::SetAdd ? MirValueKind::SetAdd
+                                                         : MirValueKind::SetRemove);
+        v.type = MirTypeKind::Bool;
+        v.cache_index = expr.cache_index;
+        v.lhs = &fn->values.back();
+        return v;
+    }
+    if (expr.kind == HirExprKind::SetCount) {
+        v.kind = MirValueKind::SetCount;
+        v.type = MirTypeKind::I64;
+        v.cache_index = expr.cache_index;
+        return v;
+    }
     if (expr.kind == HirExprKind::CacheSet || expr.kind == HirExprKind::CacheNotify) {
         auto key = mir_value(*expr.lhs, module, fn, ctx);
         if (!key) return core::make_unexpected(key.error());
@@ -2020,6 +2041,19 @@ struct BlockPlan {
         gi.capacity = module.gauges[i.index()].capacity;
         if (!mir->gauges.push(gi)) return frontend_error(FrontendError::TooManyItems, {});
     }
+    range_int<0, HirModule::kMaxSets + 1> set_count;
+    if (!set_count.try_set(module.sets.len)) return frontend_error(FrontendError::TooManyItems, {});
+    for (range_int<0, HirModule::kMaxSets + 1> i; i < set_count.value(); ++i) {
+        range_int<0, HirModule::kMaxSets> slot;
+        if (!slot.try_set(i.value())) break;
+        const auto& src = module.sets[slot.index()];
+        MirSetInstance si{};
+        si.span = src.span;
+        si.name = src.name;
+        si.kind = src.kind;
+        si.capacity = src.capacity;
+        if (!mir->sets.push(si)) return frontend_error(FrontendError::TooManyItems, {});
+    }
     for (u32 i = 0; i < module.upstreams.len; i++) {
         MirUpstream up{};
         up.span = module.upstreams[i].span;
@@ -2311,6 +2345,8 @@ struct BlockPlan {
                 source_route.locals[li].init.kind != HirExprKind::HashSet &&
                 source_route.locals[li].init.kind != HirExprKind::HashDelete &&
                 source_route.locals[li].init.kind != HirExprKind::GaugeAcquire &&
+                source_route.locals[li].init.kind != HirExprKind::SetAdd &&
+                source_route.locals[li].init.kind != HirExprKind::SetRemove &&
                 source_route.locals[li].init.kind != HirExprKind::ReqSetHeader &&
                 source_route.locals[li].init.kind != HirExprKind::ReqAddHeader &&
                 source_route.locals[li].init.kind != HirExprKind::ReqRemoveHeader &&

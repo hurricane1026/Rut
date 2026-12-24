@@ -4827,6 +4827,114 @@ route GET "/x" {
     }
 }
 
+TEST(frontend, set_decl_and_ops_analyze_and_lower) {
+    const auto src = R"rut(
+let deny = Set<CIDR>(capacity: 64)
+let exact = Set<IP>(capacity: 64)
+
+route GET "/s" {
+    guard deny.add("10.0.0.0/8") else { return 503 }
+    let hit = deny.contains(req.remoteAddr)
+    let rem = deny.remove("10.0.0.0/8")
+    let cnt = deny.count
+    let ipOk = exact.add(req.remoteAddr)
+    let ipHit = exact.contains(req.remoteAddr)
+    let ipRem = exact.remove(req.remoteAddr)
+    if hit && rem && cnt >= 0 && ipOk && ipHit && ipRem { return 200 } else { return 200 }
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    REQUIRE_EQ(hir->sets.len, 2u);
+    CHECK(hir->sets[0].name.eq(lit("deny")));
+    CHECK_EQ(hir->sets[0].kind, 1u);
+    CHECK_EQ(hir->sets[0].capacity, 64);
+    CHECK(hir->sets[1].name.eq(lit("exact")));
+    CHECK_EQ(hir->sets[1].kind, 0u);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    REQUIRE_EQ(mir->sets.len, 2u);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    CHECK_EQ(rir.module.set_instance_count, 2);
+    CHECK(function_has_op(rir.module.functions[0], rir::Opcode::SetAdd));
+    CHECK(function_has_op(rir.module.functions[0], rir::Opcode::SetContains));
+    CHECK(function_has_op(rir.module.functions[0], rir::Opcode::SetRemove));
+    CHECK(function_has_op(rir.module.functions[0], rir::Opcode::SetCount));
+    rir.destroy();
+}
+
+TEST(frontend, set_decl_rejects_invalid_forms) {
+    const char* bad_sources[] = {
+        R"rut(let s = Set<str>(capacity: 16)
+route GET "/x" { return 200 })rut",
+        R"rut(let s = Set<IP, i64>(capacity: 16)
+route GET "/x" { return 200 })rut",
+        R"rut(let s = Set<CIDR>(capacity: 0)
+route GET "/x" { return 200 })rut",
+        R"rut(let s = Set<CIDR>(capacity: 16)
+route GET "/x" { let ok = s.add(req.remoteAddr) return 200 })rut",
+        R"rut(let s = Set<IP>(capacity: 16)
+route GET "/x" { let ok = s.add("10.0.0.1") return 200 })rut",
+    };
+    for (const char* src : bad_sources) {
+        auto lexed = lex(lit(src));
+        REQUIRE(lexed);
+        auto ast = parse_file_heap(lexed.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        CHECK_FALSE(hir.has_value());
+    }
+}
+
+TEST(frontend, set_decl_rejects_imported_module) {
+    const std::string dir =
+        (std::filesystem::temp_directory_path() / "rut_import_set_frontend").string();
+    std::filesystem::remove_all(dir);
+    REQUIRE(std::filesystem::create_directories(dir));
+    struct DirCleanup {
+        std::string path;
+        ~DirCleanup() { std::filesystem::remove_all(path); }
+    } cleanup{dir};
+
+    const char* helper_sources[] = {
+        "let s = Set<CIDR>(capacity: 4)\n"
+        "func total() -> i64 { s.count }\n",
+        "let s = Set<IP>(capacity: 4)\n"
+        "func total() -> i64 { s.count }\n",
+    };
+    const auto main_src = R"rut(
+import "helper.rut"
+let local_s = Set<CIDR>(capacity: 4)
+route GET "/x" {
+    let v = total()
+    if v == 0 { return 200 } else { return 500 }
+}
+)rut";
+    for (const char* helper_src : helper_sources) {
+        std::ofstream out(dir + "/helper.rut", std::ios::binary | std::ios::trunc);
+        out << helper_src;
+        out.flush();
+        REQUIRE(out.good());
+        auto lexed = lex(lit(main_src));
+        REQUIRE(lexed);
+        auto ast = parse_file_heap(lexed.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap_with_path(ast.value(), dir + "/main.rut");
+        CHECK_FALSE(hir.has_value());
+        if (!hir.has_value()) {
+            CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
+            CHECK(hir.error().detail.eq(
+                lit_str("state declarations in imported modules are not supported yet")));
+        }
+    }
+}
+
 TEST(frontend, cache_notify_accepts_default_int_shard) {
     const auto src = R"rut(
 let c = Cache<IP, i64>(capacity: 64)

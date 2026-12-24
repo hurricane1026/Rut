@@ -184,6 +184,10 @@ enum class MirValueKind : u8 {
     GaugeGet,
     GaugeAcquire,
     GaugeCapacity,
+    SetContains,
+    SetAdd,
+    SetRemove,
+    SetCount,
     TimerSchedule,
     TimerHandleCancel,
     TimerHandleReschedule,
@@ -815,6 +819,13 @@ struct MirGaugeInstance {
     i64 capacity = 0;
 };
 
+struct MirSetInstance {
+    Span span{};
+    Str name{};
+    u8 kind = 0;  // 0=IP, 1=Cidr
+    i64 capacity = 0;
+};
+
 struct MirModule {
     static constexpr u32 kMaxUpstreams = 32;
     static constexpr u32 kMaxCaches = 8;
@@ -842,6 +853,8 @@ struct MirModule {
     FixedVec<MirHashInstance, kMaxHashes> hashes;
     static constexpr i64 kMaxGauges = 8;
     FixedVec<MirGaugeInstance, kMaxGauges> gauges;
+    static constexpr i64 kMaxSets = 8;
+    FixedVec<MirSetInstance, kMaxSets> sets;
     FixedVec<MirStruct, kMaxStructs> structs;
     FixedVec<MirVariant, kMaxVariants> variants;
     FixedVec<MirFunction, kMaxFunctions> functions;
@@ -858,6 +871,7 @@ struct MirModule {
           caches(other.caches),
           hashes(other.hashes),
           gauges(other.gauges),
+          sets(other.sets),
           structs(other.structs),
           variants(other.variants),
           functions(other.functions),
@@ -882,6 +896,7 @@ struct MirModule {
         caches = other.caches;
         hashes = other.hashes;
         gauges = other.gauges;
+        sets = other.sets;
         structs = other.structs;
         variants = other.variants;
         functions = other.functions;
@@ -898,6 +913,7 @@ struct MirModule {
           caches(other.caches),
           hashes(other.hashes),
           gauges(other.gauges),
+          sets(other.sets),
           structs(other.structs),
           variants(other.variants),
           functions(other.functions),
@@ -922,6 +938,7 @@ struct MirModule {
         caches = other.caches;
         hashes = other.hashes;
         gauges = other.gauges;
+        sets = other.sets;
         structs = other.structs;
         variants = other.variants;
         functions = other.functions;

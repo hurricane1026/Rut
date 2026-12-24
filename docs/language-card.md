@@ -812,7 +812,15 @@ let active   = inflight.get(0)          // i64? — current in-flight count (nil
 let cap      = inflight.capacity        // i64  — declared slot count
 
 let cache     = LRU<str, str>(capacity: 10000, ttl: 5m, coalesce: true)  // ⏳ pending
-let blacklist = Set<IP>(capacity: 100000)          // ⏳ pending (Set<CIDR> = LPM trie)
+// Exact IPv4 LPM radix trie set (eBPF BPF_MAP_TYPE_LPM_TRIE model):
+// preallocated 2*capacity+4 node pool with intrusive freelist; zero eviction,
+// full capacity or malformed CIDR fails visibly returning false.
+let blacklist = Set<IP>(capacity: 100000)      // exact IPv4 host set
+let denyCidr  = Set<CIDR>(capacity: 10000)     // IPv4 CIDR LPM prefix set
+let added     = denyCidr.add("10.0.0.0/8")     // bool (Set<IP>.add takes IP)
+let matched   = denyCidr.contains(req.remoteAddr)  // bool — true if any covering prefix matches
+let removed   = denyCidr.remove("10.0.0.0/8")  // bool — prunes and reclaims trie nodes
+let total     = denyCidr.count                 // i64  — live prefix count
 let seen      = Bloom<str>(capacity: 1000000, errorRate: 0.01)           // ⏳ pending
 let flags     = Bitmap(size: 256)                                        // ⏳ pending
 

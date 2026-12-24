@@ -904,6 +904,24 @@ void rut_helper_gauge_get_bound(
 [[nodiscard]] rut::u8 rut_helper_gauge_acquire_bound(
     void* conn, rut::i64 instance, rut::u64 identity, rut::i64 slot, rut::i64 limit);
 [[nodiscard]] rut::i64 rut_helper_gauge_capacity_bound(rut::i64 instance, rut::u64 identity);
+[[nodiscard]] rut::u8 rut_helper_set_contains_ip_bound(rut::i64 instance,
+                                                       rut::u64 identity,
+                                                       rut::u64 ip);
+[[nodiscard]] rut::u8 rut_helper_set_add_ip_bound(rut::i64 instance,
+                                                  rut::u64 identity,
+                                                  rut::u64 ip);
+[[nodiscard]] rut::u8 rut_helper_set_remove_ip_bound(rut::i64 instance,
+                                                     rut::u64 identity,
+                                                     rut::u64 ip);
+[[nodiscard]] rut::u8 rut_helper_set_add_cidr_bound(rut::i64 instance,
+                                                    rut::u64 identity,
+                                                    const char* ptr,
+                                                    rut::i64 len);
+[[nodiscard]] rut::u8 rut_helper_set_remove_cidr_bound(rut::i64 instance,
+                                                       rut::u64 identity,
+                                                       const char* ptr,
+                                                       rut::i64 len);
+[[nodiscard]] rut::i64 rut_helper_set_count_bound(rut::i64 instance, rut::u64 identity);
 rut::u8 rut_helper_notify_cache_set_to_shard(rut::u64 identity,
                                              rut::u32 key,
                                              rut::i64 value,

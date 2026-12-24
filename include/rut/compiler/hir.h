@@ -315,6 +315,11 @@ enum class HirExprKind : u8 {
     GaugeGet,
     GaugeAcquire,
     GaugeCapacity,
+    // Set<IP> / Set<CIDR> exact IPv4 LPM radix trie (eBPF LPM_TRIE model).
+    SetContains,
+    SetAdd,
+    SetRemove,
+    SetCount,
     TimerSchedule,
     TimerHandleCancel,
     TimerHandleReschedule,
@@ -716,14 +721,16 @@ struct HirExpr {
         (value.int_value == range_int{u8(json::Op::BytesConcat)}.value() ||
          value.int_value == range_int{u8(json::Op::FormatInt)}.value()))
         return true;
-    // Cache, Hash, and Gauge operations observe or mutate per-shard state. They
-    // must be evaluated at their source position rather than duplicated when a
-    // tuple/record local is substituted after a wait, or speculatively run
-    // across short-circuit/conditional branches.
+    // Cache, Hash, Gauge, and Set operations observe or mutate per-shard state.
+    // They must be evaluated at their source position rather than duplicated
+    // when a tuple/record local is substituted after a wait, or speculatively
+    // run across short-circuit/conditional branches.
     if (value.kind == HirExprKind::CacheGet || value.kind == HirExprKind::HashGet ||
         value.kind == HirExprKind::HashSet || value.kind == HirExprKind::HashDelete ||
         value.kind == HirExprKind::HashCount || value.kind == HirExprKind::GaugeGet ||
-        value.kind == HirExprKind::GaugeAcquire || value.kind == HirExprKind::GaugeCapacity)
+        value.kind == HirExprKind::GaugeAcquire || value.kind == HirExprKind::GaugeCapacity ||
+        value.kind == HirExprKind::SetContains || value.kind == HirExprKind::SetAdd ||
+        value.kind == HirExprKind::SetRemove || value.kind == HirExprKind::SetCount)
         return true;
     if (value.kind == HirExprKind::BoundValue) return false;
     if (value.lhs && hir_requires_ordered_evaluation(*value.lhs, depth + 1)) return true;
@@ -2050,6 +2057,13 @@ struct HirGaugeDecl {
     i64 capacity = 0;
 };
 
+struct HirSetDecl {
+    Span span{};
+    Str name{};
+    u8 kind = 0;  // 0=IP, 1=Cidr (matches rut::CidrSetKind)
+    i64 capacity = 0;
+};
+
 // One analyzer-synthesized function name. HIR stores function names as
 // non-owning Str views, so this node owns the bytes for the module's lifetime.
 struct HirGeneratedName {
@@ -2113,6 +2127,7 @@ struct HirModule {
     static constexpr u32 kMaxCaches = 8;
     static constexpr i64 kMaxHashes = 8;
     static constexpr i64 kMaxGauges = 8;
+    static constexpr i64 kMaxSets = 8;
 
     FixedVec<HirUpstream, kMaxUpstreams> upstreams;
     FixedVec<ForwardResponsePolicySpec, kMaxResponsePolicies> response_policies;
@@ -2131,6 +2146,7 @@ struct HirModule {
     FixedVec<HirCacheDecl, kMaxCaches> caches;
     FixedVec<HirHashDecl, kMaxHashes> hashes;
     FixedVec<HirGaugeDecl, kMaxGauges> gauges;
+    FixedVec<HirSetDecl, kMaxSets> sets;
     FixedVec<HirImport, kMaxImports> imports;
     FixedVec<HirAlias, kMaxAliases> aliases;
     std::deque<AstTypeRef> type_ref_storage;
@@ -2167,6 +2183,7 @@ struct HirModule {
           caches(other.caches),
           hashes(other.hashes),
           gauges(other.gauges),
+          sets(other.sets),
           imports(other.imports),
           aliases(other.aliases),
           type_ref_storage(other.type_ref_storage),
@@ -2214,6 +2231,7 @@ struct HirModule {
         caches = other.caches;
         hashes = other.hashes;
         gauges = other.gauges;
+        sets = other.sets;
         imports = other.imports;
         aliases = other.aliases;
         type_ref_storage = other.type_ref_storage;
