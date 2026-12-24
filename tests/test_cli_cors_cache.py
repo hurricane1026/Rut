@@ -27,6 +27,7 @@ class Origin(http.server.BaseHTTPRequestHandler):
         body = b'x' * 15700 if self.path == '/large' else f'origin:{count}'.encode()
         self.send_response(200)
         self.send_header('Cache-Control', 'public, max-age=60')
+        self.send_header('ETag', '"cors"')
         self.send_header('Content-Length', str(len(body)))
         self.send_header('Access-Control-Allow-Origin', 'https://evil.example')
         self.send_header('Access-Control-Allow-Credentials', 'false')
@@ -84,12 +85,14 @@ route GET "/only" use chain cache_cors { return forward(api, load_balance: .roun
                     else:
                         raise RuntimeError('gateway startup timed out')
                     conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
-                    def request(origins, route='/cached', only=False):
+                    def request(origins, route='/cached', only=False, conditional=None):
                         conn.putrequest('GET', route)
                         for value in origins:
                             conn.putheader('Origin', value)
                         if only:
                             conn.putheader('Cache-Control', 'only-if-cached')
+                        if conditional:
+                            conn.putheader('If-None-Match', conditional)
                         conn.endheaders()
                         response = conn.getresponse()
                         return response.status, response.headers, response.read()
@@ -138,6 +141,9 @@ route GET "/only" use chain cache_cors { return forward(api, load_balance: .roun
                             assert remaining[:length] == b'origin:1'
                             remaining = remaining[length:]
                     assert Origin.counts['/cached'] == 5
+                    status, headers, _ = request(a, conditional='"cors"')
+                    assert status == 200 and 'Age' not in headers
+                    assert Origin.counts['/cached'] == 6
                     status, headers, _ = request(a, '/only', only=True)
                     assert status == 200 and headers.get('Access-Control-Allow-Origin') == a[0]
                     assert 'Age' not in headers and Origin.counts['/only'] == 1
