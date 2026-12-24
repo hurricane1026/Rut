@@ -106,7 +106,7 @@
 | K057 | 按 API、Consumer、IP 等维度限流 | 部分支持 | `@rateLimit`（最多 4 条）、`examples/ratelimit.rut` | 缺按动态验证后 Consumer ID 精确限流（`P4`） | S3.1 |
 | K058 | 周期调用配额与多个限制窗口 | 部分支持 | 固定窗口与 GCRA（lossy `Cache` / 8192 槽内置表）、[等待前写入与恢复后查询](../examples/wait-cache.rut)。[单分片精确固定窗口](../examples/ratelimit-exact.rut)按客户端 IPv4 每分钟放行两次，[双窗口示例](../examples/ratelimit-exact-dual.rut)同时限制每小时三次，按单调时钟对齐，两项额度一次写回。超额 429，表满时新 IP 返回 503。[双后端测试](../tests/test_ratelimit_exact.py)覆盖窗口切换和满表隔离 | 跨窗只重置计数，不回收槽位，适用于有界键集合。缺跨分片共享额度与按日历周期对齐的配额 | S3.1 |
 | K059 | 跨实例共享计数 | 部分支持 | `examples/clients/redis-client.rut` 已提供 bounded Redis `redisIncr`/`redisDecr`，含 signed-i64 结果与 Redis overflow/error 传播；配置的 shared Redis endpoint 可跨 gateway instance 使用 | 缺 middleware/gateway integration、明确的故障降级与 retry/fencing 保证；动态 `tcp` 不是该 Redis client 的前置条件 | S3.1 |
-| K060 | 滑动窗口与高级分布式限流 | 缺失 | 无 | `P4`（精确状态）+ Redis `.rut` 模块 | S3.1 |
+| K060 | 滑动窗口与高级分布式限流 | 部分支持 | [精确滑动窗口](../examples/ratelimit-sliding.rut)在每个分片记录每个客户端 IPv4 最近两次放行的微秒时间戳，任意连续 60 秒最多放行两次。[双后端测试](../tests/test_ratelimit_sliding.py)覆盖窗口边界、同微秒请求、时钟回退和满表拒绝 | 仅支持固定两次额度，过期不回收 IP 槽位，表满后新 IP 返回 503。缺跨分片和分布式共享额度 | S3.1 |
 | K061 | 平滑突发与漏桶 | 部分支持 | GCRA 已内置及有 `.rut` 示例 | 缺延迟排队的真漏桶阻塞能力（`P1` `wait` 结合 `P4`） | S3.1 |
 | K062 | 并发限制（`limit-conn`） | 部分支持 | `UpstreamTarget::max_inflight` | 缺可编程连接托管 `Gauge`（断连自动单次释放，`P4`） | S3.1 |
 | K063 | 服务整体保护额度 | 部分支持 | 全局 `@rateLimit` 与 `max_inflight` | 缺 `P4` 精确全局额度与自定义降级 | S3.1 |
