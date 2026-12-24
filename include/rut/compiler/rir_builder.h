@@ -1986,6 +1986,70 @@ struct Builder {
         return vid;
     }
 
+    [[nodiscard]] Result<ValueId> emit_hash_get(i64 instance, ValueId key, SourceLoc loc = {}) {
+        if (!valid_val(key) ||
+            (!val_has_type(key, TypeKind::IP) && !val_has_type(key, TypeKind::I64) &&
+             !val_has_type(key, TypeKind::Str)))
+            return err(RirError::InvalidState);
+        range_int<0, __int128_t{INT32_MAX} + 1> checked_instance;
+        if (!checked_instance.try_set(instance)) return err(RirError::InvalidState);
+        if (opt_i64_cache == nullptr) {
+            auto* inner = TRY(make_type(TypeKind::I64));
+            opt_i64_cache = TRY(make_type(TypeKind::Optional, inner));
+        }
+        auto* ty = opt_i64_cache;
+        auto [inst, vid] = TRY(emit(Opcode::HashGet, ty, loc));
+        inst->operands[0] = key;
+        inst->operand_count = 1;
+        inst->imm.i32_val = checked_instance.to<Instruction::Immediate::RirImmediateI32>();
+        return vid;
+    }
+
+    [[nodiscard]] Result<ValueId> emit_hash_set(i64 instance,
+                                                ValueId key,
+                                                ValueId value,
+                                                SourceLoc loc = {}) {
+        if (!valid_val(key) ||
+            (!val_has_type(key, TypeKind::IP) && !val_has_type(key, TypeKind::I64) &&
+             !val_has_type(key, TypeKind::Str)) ||
+            !valid_val(value) || !val_has_type(value, TypeKind::I64))
+            return err(RirError::InvalidState);
+        range_int<0, __int128_t{INT32_MAX} + 1> checked_instance;
+        if (!checked_instance.try_set(instance)) return err(RirError::InvalidState);
+        auto* ty = TRY(make_type(TypeKind::Bool));
+        auto [inst, vid] = TRY(emit(Opcode::HashSet, ty, loc));
+        inst->operands[0] = key;
+        inst->operands[1] = value;
+        inst->operand_count = 2;
+        inst->imm.i32_val = checked_instance.to<Instruction::Immediate::RirImmediateI32>();
+        return vid;
+    }
+
+    [[nodiscard]] Result<ValueId> emit_hash_delete(i64 instance, ValueId key, SourceLoc loc = {}) {
+        if (!valid_val(key) ||
+            (!val_has_type(key, TypeKind::IP) && !val_has_type(key, TypeKind::I64) &&
+             !val_has_type(key, TypeKind::Str)))
+            return err(RirError::InvalidState);
+        range_int<0, __int128_t{INT32_MAX} + 1> checked_instance;
+        if (!checked_instance.try_set(instance)) return err(RirError::InvalidState);
+        auto* ty = TRY(make_type(TypeKind::Bool));
+        auto [inst, vid] = TRY(emit(Opcode::HashDelete, ty, loc));
+        inst->operands[0] = key;
+        inst->operand_count = 1;
+        inst->imm.i32_val = checked_instance.to<Instruction::Immediate::RirImmediateI32>();
+        return vid;
+    }
+
+    [[nodiscard]] Result<ValueId> emit_hash_count(i64 instance, SourceLoc loc = {}) {
+        range_int<0, __int128_t{INT32_MAX} + 1> checked_instance;
+        if (!checked_instance.try_set(instance)) return err(RirError::InvalidState);
+        auto* ty = TRY(make_type(TypeKind::I64));
+        auto [inst, vid] = TRY(emit(Opcode::HashCount, ty, loc));
+        inst->operand_count = 0;
+        inst->imm.i32_val = checked_instance.to<Instruction::Immediate::RirImmediateI32>();
+        return vid;
+    }
+
     Result<ValueId> emit_dynamic_timer(
         Opcode op, Str name, ValueId handle, ValueId delay, SourceLoc loc = {}) {
         const bool schedule = op == Opcode::TimerSchedule;

@@ -877,6 +877,28 @@ void rut_helper_cache_set_bound(rut::u32 instance,
                                 rut::u64 identity,
                                 rut::u32 key_ip,
                                 rut::i64 val);
+void rut_helper_hash_get_int_bound(
+    rut::i64 instance, rut::u64 identity, rut::i64 key, rut::u8* out_has, rut::i64* out_val);
+[[nodiscard]] rut::u8 rut_helper_hash_set_int_bound(rut::i64 instance,
+                                                    rut::u64 identity,
+                                                    rut::i64 key,
+                                                    rut::i64 val);
+[[nodiscard]] rut::u8 rut_helper_hash_del_int_bound(rut::i64 instance,
+                                                    rut::u64 identity,
+                                                    rut::i64 key);
+void rut_helper_hash_get_str_bound(rut::i64 instance,
+                                   rut::u64 identity,
+                                   const char* key_ptr,
+                                   rut::i64 key_len,
+                                   rut::u8* out_has,
+                                   rut::i64* out_val);
+[[nodiscard]] rut::u8 rut_helper_hash_set_str_bound(
+    rut::i64 instance, rut::u64 identity, const char* key_ptr, rut::i64 key_len, rut::i64 val);
+[[nodiscard]] rut::u8 rut_helper_hash_del_str_bound(rut::i64 instance,
+                                                    rut::u64 identity,
+                                                    const char* key_ptr,
+                                                    rut::i64 key_len);
+[[nodiscard]] rut::i64 rut_helper_hash_count_bound(rut::i64 instance, rut::u64 identity);
 rut::u8 rut_helper_notify_cache_set_to_shard(rut::u64 identity,
                                              rut::u32 key,
                                              rut::i64 value,

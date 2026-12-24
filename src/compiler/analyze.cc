@@ -25,6 +25,7 @@
 #include "rut/runtime/format_integer.h"
 #include "rut/runtime/forward_auth.h"
 #include "rut/runtime/hash.h"
+#include "rut/runtime/hash_table.h"
 #include "rut/runtime/http_call.h"
 #include "rut/runtime/json.h"
 #include "rut/runtime/jwt_sign_config.h"
@@ -7490,6 +7491,91 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
             out.rhs = &route->exprs.back();
             return out;
         }
+        i64 hash_index = -1;
+        using HashCount = range_int<0, HirModule::kMaxHashes + 1>;
+        using HashSlot = range_int<0, HirModule::kMaxHashes>;
+        HashCount hash_count;
+        if (!hash_count.try_set(mod.hashes.len))
+            return frontend_error(FrontendError::TooManyItems, expr.span);
+        for (HashCount hi; hi < hash_count.value(); ++hi) {
+            HashSlot slot;
+            if (!slot.try_set(hi.value())) break;
+            if (mod.hashes[slot.index()].name.eq(expr.lhs->name)) {
+                hash_index = slot.value();
+                break;
+            }
+        }
+        if (hash_index >= 0) {
+            const auto& decl = mod.hashes[hash_index];
+            const HirTypeKind expected_key_type =
+                decl.key_kind == hash_key_kind_to_u8(HashKeyKind::IP)
+                    ? HirTypeKind::IP
+                    : (decl.key_kind == hash_key_kind_to_u8(HashKeyKind::I64) ? HirTypeKind::I64
+                                                                              : HirTypeKind::Str);
+            const bool is_get = expr.name.eq({"get", 3});
+            const bool is_set = expr.name.eq({"set", 3});
+            const bool is_del = expr.name.eq({"remove", 6});
+            if (!is_get && !is_set && !is_del)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    expr.span,
+                    lit_str("Hash<K, i64> supports get(key), set(key, value), remove(key), and "
+                            ".count"));
+            const i64 expected_args = is_set ? 2 : 1;
+            if (range_int{expr.args.len}.value() != expected_args || expr.args[0] == nullptr ||
+                (is_set && expr.args[1] == nullptr))
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      expr.span,
+                                      lit_str("Hash method called with invalid argument count"));
+            auto key = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
+            if (!key) return core::make_unexpected(key.error());
+            if (expected_key_type == HirTypeKind::I64 &&
+                (key->bare_integer || key->type == HirTypeKind::Int)) {
+                auto conversion = convert_integer(*key, HirTypeKind::I64, *route);
+                if (!conversion) return core::make_unexpected(conversion.error());
+            }
+            if (key->type != expected_key_type || key->may_nil || key->may_error)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    expr.span,
+                    lit_str("Hash key type does not match declared Hash<K, i64> key type"));
+            HirExpr out{};
+            out.span = expr.span;
+            out.cache_index = range_int{hash_index}
+                                  .max(range_constant<0>())
+                                  .min(range_constant<HirModule::kMaxHashes>())
+                                  .to<decltype(out.cache_index)>();
+            if (!route->exprs.push(key.value()))
+                return frontend_error(FrontendError::OutOfMemory, expr.span);
+            out.lhs = &route->exprs.back();
+            if (is_get) {
+                out.kind = HirExprKind::HashGet;
+                out.type = HirTypeKind::I64;
+                out.may_nil = true;
+                return out;
+            }
+            if (is_del) {
+                out.kind = HirExprKind::HashDelete;
+                out.type = HirTypeKind::Bool;
+                return out;
+            }
+            auto value = analyze_expr(*expr.args[1], route, mod, locals, local_count, binding);
+            if (!value) return core::make_unexpected(value.error());
+            if (value->bare_integer || value->type == HirTypeKind::Int) {
+                auto conversion = convert_integer(*value, HirTypeKind::I64, *route);
+                if (!conversion) return core::make_unexpected(conversion.error());
+            }
+            if (value->type != HirTypeKind::I64 || value->may_nil || value->may_error)
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      expr.span,
+                                      lit_str("Hash<K, i64>.set value must be a non-optional i64"));
+            if (!route->exprs.push(value.value()))
+                return frontend_error(FrontendError::OutOfMemory, expr.span);
+            out.rhs = &route->exprs.back();
+            out.kind = HirExprKind::HashSet;
+            out.type = HirTypeKind::Bool;
+            return out;
+        }
     }
 
     // Builtin `time` namespace — nowMicros() and nowUnix(). Same shadowing rule as
@@ -9388,8 +9474,104 @@ static FrontendResult<HirExpr> ws_lifecycle_sequence(HirRoute& owner,
     return false;
 }
 
+constexpr i64 kHirExpressionVisitCapacity = 2048;
+
+template <typename Predicate>
+[[nodiscard]] static bool hir_expr_matches_bounded_impl(const HirExpr& value,
+                                                        Predicate& predicate,
+                                                        range_int<0, 130> depth,
+                                                        const HirExpr** visited) {
+    if (depth >= 128) return true;
+    // HIR is a graph: normalized expressions often share the same operands.
+    // Remember visited nodes so a wide DAG stays linear instead of expanding
+    // the shared subtrees once per incoming edge.
+    if (visited != nullptr) {
+        const u64 address = reinterpret_cast<u64>(&value);
+        const u64 mixed = (address >> 3u) ^ (address >> 11u) ^ (address >> 19u);
+        range_int<1, kHirExpressionVisitCapacity + 1> capacity;
+        if (!capacity.try_set(kHirExpressionVisitCapacity)) return true;
+        range_int<0, kHirExpressionVisitCapacity> slot_index;
+        if (!slot_index.try_set(mixed % capacity.to_u64())) return true;
+        bool inserted = false;
+        for (range_int<0, kHirExpressionVisitCapacity + 1> probes;
+             probes < kHirExpressionVisitCapacity;) {
+            const auto index = slot_index.index();
+            if (visited[index] == nullptr) {
+                visited[index] = &value;
+                inserted = true;
+                break;
+            }
+            if (visited[index] == &value) return false;
+            const i64 next_slot = slot_index == kHirExpressionVisitCapacity - 1
+                                      ? 0
+                                      : (slot_index + range_constant<1>()).value();
+            if (!slot_index.try_set(next_slot)) return true;
+            if (!probes.try_increment()) break;
+        }
+        // Preserve exact predicate semantics when the memo table is full. This
+        // uncommon subtree walk is uncached, but remains depth-bounded.
+        if (!inserted) return hir_expr_matches_bounded_impl(value, predicate, depth, nullptr);
+    }
+    if (predicate(value.kind)) return true;
+    range_int<0, 130> next_depth;
+    if (!next_depth.try_set((depth + range_constant<1>()).value())) return true;
+    if (value.lhs && hir_expr_matches_bounded_impl(*value.lhs, predicate, next_depth, visited))
+        return true;
+    if (value.rhs && hir_expr_matches_bounded_impl(*value.rhs, predicate, next_depth, visited))
+        return true;
+    range_int<0, kI64ExclusiveEnd> arg_count;
+    if (!arg_count.try_set(value.args.len)) return true;
+    for (range_int<0, kI64ExclusiveEnd> i; i < arg_count.value(); ++i)
+        if (value.args[i.index()] &&
+            hir_expr_matches_bounded_impl(*value.args[i.index()], predicate, next_depth, visited))
+            return true;
+    range_int<0, kI64ExclusiveEnd> field_count;
+    if (!field_count.try_set(value.field_inits.len)) return true;
+    for (range_int<0, kI64ExclusiveEnd> i; i < field_count.value(); ++i)
+        if (value.field_inits[i.index()].value &&
+            hir_expr_matches_bounded_impl(
+                *value.field_inits[i.index()].value, predicate, next_depth, visited))
+            return true;
+    return false;
+}
+
+template <typename Predicate>
+[[nodiscard]] static bool hir_expr_matches_bounded(const HirExpr& value, Predicate&& predicate) {
+    const HirExpr* visited[kHirExpressionVisitCapacity]{};
+    return hir_expr_matches_bounded_impl(value, predicate, {}, visited);
+}
+
+[[nodiscard]] static bool hir_contains_hash_mutation(const HirExpr& value) {
+    return hir_expr_matches_bounded(value, [](HirExprKind kind) {
+        return kind == HirExprKind::HashSet || kind == HirExprKind::HashDelete;
+    });
+}
+
+[[nodiscard]] static bool hir_contains_hash_op(const HirExpr& value) {
+    return hir_expr_matches_bounded(value, [](HirExprKind kind) {
+        return kind == HirExprKind::HashGet || kind == HirExprKind::HashSet ||
+               kind == HirExprKind::HashDelete || kind == HirExprKind::HashCount;
+    });
+}
+
+[[nodiscard]] static bool hir_contains_non_bindable_guard_op(const HirExpr& value) {
+    return hir_expr_matches_bounded(value, [](HirExprKind kind) {
+        return kind == HirExprKind::StringTransform || kind == HirExprKind::RegexReplace ||
+               kind == HirExprKind::StringSplit || kind == HirExprKind::ReqQueryAll;
+    });
+}
+
+[[nodiscard]] static bool hir_contains_non_hash_statement_effect(const HirExpr& value) {
+    return hir_expr_matches_bounded(value, [](HirExprKind kind) {
+        return kind == HirExprKind::CacheSet || kind == HirExprKind::CacheNotify ||
+               kind == HirExprKind::ReqSetHeader || kind == HirExprKind::ReqAddHeader ||
+               kind == HirExprKind::ReqRemoveHeader;
+    });
+}
+
 [[nodiscard]] static FrontendResult<HirExpr> function_call_body(const HirFunction& fn,
                                                                 const HirRoute* route,
+                                                                const HirModule& mod,
                                                                 Span span,
                                                                 bool force_lexical = false) {
     // Respond guards are represented separately for the normalized body. Use
@@ -9398,15 +9580,20 @@ static FrontendResult<HirExpr> ws_lifecycle_sequence(HirRoute& owner,
     // embedded guard and the lifted guard.
     const bool lexical_checked = fn.lexical_body_index < fn.exprs.len &&
                                  hir_has_checked_arithmetic(fn.exprs[fn.lexical_body_index]);
+    const bool lexical_hash_effect = mod.hashes.len != 0 && fn.lexical_body_index < fn.exprs.len &&
+                                     hir_contains_hash_mutation(fn.exprs[fn.lexical_body_index]);
     const bool lexical_respond = fn.respond_guards.len == 0 &&
                                  fn.lexical_body_index < fn.exprs.len &&
                                  function_has_embedded_respond_guard(fn);
-    if (fn.respond_guards.len != 0 && !force_lexical && !lexical_checked) return fn.body;
+    if (fn.respond_guards.len != 0 && !force_lexical && !lexical_checked && !lexical_hash_effect)
+        return fn.body;
     // The normalized value body can discard an unused binding initializer.
     // Inspect the retained lexical body when deciding whether this helper has
-    // resumable effects, so dead result values do not erase the operation.
-    const bool kLexical = force_lexical || lexical_checked || lexical_respond ||
-                          uses_lexical_values(route) || hir_has_resumable_call(fn.body) ||
+    // resumable or Hash-mutation effects, so dead result values do not erase
+    // the operation.
+    const bool kLexical = force_lexical || lexical_checked || lexical_hash_effect ||
+                          lexical_respond || uses_lexical_values(route) ||
+                          hir_has_resumable_call(fn.body) ||
                           (fn.respond_guards.len == 0 && hir_has_checked_arithmetic(fn.body)) ||
                           (fn.lexical_body_index < fn.exprs.len &&
                            (hir_has_resumable_call(fn.exprs[fn.lexical_body_index]) ||
@@ -9673,7 +9860,7 @@ struct LexicalCallArguments {
         auto bound = evaluated.bind(values[i]);
         if (!bound) return core::make_unexpected(bound.error());
     }
-    auto body = function_call_body(fn, route, span, force_lexical);
+    auto body = function_call_body(fn, route, mod, span, force_lexical);
     if (!body) return core::make_unexpected(body.error());
     auto result = instantiate_function_expr(body.value(),
                                             route,
@@ -10530,7 +10717,8 @@ static FrontendResult<void> collect_function_response_effects(HirFunction* fn,
     fn->has_non_response_statement_effect = false;
     for (u32 li = 0; li < scratch.locals.len; li++) {
         const auto kind = scratch.locals[li].init.kind;
-        if (kind == HirExprKind::CacheSet || kind == HirExprKind::ReqSetHeader ||
+        if (kind == HirExprKind::CacheSet || kind == HirExprKind::HashSet ||
+            kind == HirExprKind::HashDelete || kind == HirExprKind::ReqSetHeader ||
             kind == HirExprKind::ReqAddHeader || kind == HirExprKind::ReqRemoveHeader) {
             fn->has_non_response_statement_effect = true;
             continue;
@@ -12285,19 +12473,38 @@ static bool ast_contains_loop_control(const AstStatement& stmt) {
 // Function declarations retain their existing HTTP control/effect representation.
 // Message calls reuse the same analyzer with real lexical initializers, then
 // normalize the result into the function's owning pool (never retain AST views).
-static FrontendResult<void> build_lexical_function_body(const AstStatement& source,
-                                                        HirFunction& fn,
-                                                        const HirModule& mod,
-                                                        const HirLocal* params,
-                                                        u32 error_variant_index) {
+[[nodiscard]] static bool scratch_has_only_named_hash_effects(const HirRoute& scratch,
+                                                              bool has_hashes) {
+    if (!has_hashes) return false;
+    bool saw_hash = false;
+    range_int<0, kI64ExclusiveEnd> local_count;
+    if (!local_count.try_set(scratch.locals.len)) return false;
+    for (range_int<0, kI64ExclusiveEnd> li; li < local_count.value(); ++li) {
+        const auto& local = scratch.locals[li.index()];
+        if (hir_contains_non_hash_statement_effect(local.init)) return false;
+        if (has_hashes && hir_contains_hash_mutation(local.init)) {
+            if (local.name.len.value() == 0) return false;
+            saw_hash = true;
+        }
+    }
+    return saw_hash;
+}
+
+[[nodiscard]] static FrontendResult<void> build_lexical_function_body(
+    const AstStatement& source,
+    HirFunction& fn,
+    const HirModule& mod,
+    const HirLocal* params,
+    range_int<0, __int128_t{UINT32_MAX} + 1> error_variant_index,
+    bool allow_lexical_hash_effects = false) {
     fn.lexical_body_index = 0xffffffffu;
-    if (fn.has_non_response_statement_effect) return {};
+    if (fn.has_non_response_statement_effect && !allow_lexical_hash_effects) return {};
     auto scratch = make_mapped<HirRoute>();
     if (!scratch) return frontend_error(FrontendError::OutOfMemory);
     scratch->is_helper_scratch = true;
     scratch->is_lexical_helper = true;
     scratch->allow_respond_effects = true;
-    scratch->error_variant_index = error_variant_index;
+    scratch->error_variant_index = error_variant_index.to<decltype(scratch->error_variant_index)>();
     auto body = analyze_function_body_stmt(
         source, scratch.get(), mod, params, fn.params.len, nullptr, true);
     if (!body) {
@@ -15773,6 +15980,30 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
     }
     if (expr.kind == AstExprKind::Field) {
         if (expr.lhs == nullptr) return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
+        if (expr.lhs->kind == AstExprKind::Ident &&
+            !user_bound_ident_name(mod, locals, local_count, binding, expr.lhs->name)) {
+            using HashCount = range_int<0, HirModule::kMaxHashes + 1>;
+            using HashSlot = range_int<0, HirModule::kMaxHashes>;
+            HashCount hash_count;
+            if (!hash_count.try_set(mod.hashes.len))
+                return frontend_error(FrontendError::TooManyItems, expr.span);
+            for (HashCount hi; hi < hash_count.value(); ++hi) {
+                HashSlot slot;
+                if (!slot.try_set(hi.value())) break;
+                if (!mod.hashes[slot.index()].name.eq(expr.lhs->name)) continue;
+                if (!expr.name.eq({"count", 5}))
+                    return frontend_error(
+                        FrontendError::UnsupportedSyntax,
+                        expr.span,
+                        lit_str("Hash<K, i64> supports only the .count property"));
+                HirExpr count_expr{};
+                count_expr.kind = HirExprKind::HashCount;
+                count_expr.type = HirTypeKind::I64;
+                count_expr.span = expr.span;
+                count_expr.cache_index = slot.to<decltype(count_expr.cache_index)>();
+                return count_expr;
+            }
+        }
         if (expr.name.eq({"value", 5}) || expr.name.eq({"overflow", 8})) {
             auto checked = analyze_expr(*expr.lhs, route, mod, locals, local_count, binding);
             if (!checked) return core::make_unexpected(checked.error());
@@ -17125,13 +17356,25 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 return folded;
             }
             if (lhs_state == KnownValueState::Unknown && (lhs->may_nil || lhs->may_error)) {
-                if (!route->exprs.push(lhs.value()))
+                // ValueOf, HasValue and MissingOf all inspect the same pipe
+                // receiver. Capture effectful receivers once before building
+                // those projections (and keep stage arguments inside the
+                // successful branch so missing receivers skip their effects).
+                LexicalCallArguments pipe_binding{route, {}};
+                HirExpr receiver = lhs.value();
+                if (receiver.kind != HirExprKind::LocalRef &&
+                    receiver.kind != HirExprKind::BoundValue &&
+                    hir_requires_ordered_evaluation(receiver)) {
+                    auto bound = pipe_binding.bind(receiver);
+                    if (!bound) return core::make_unexpected(bound.error());
+                }
+                if (!route->exprs.push(receiver))
                     return frontend_error(FrontendError::OutOfMemory, expr.span);
                 HirExpr* lhs_ptr = &route->exprs.back();
 
                 HirExpr unwrapped{};
                 unwrapped.kind = HirExprKind::ValueOf;
-                copy_result_shape(&unwrapped, lhs.value());
+                copy_result_shape(&unwrapped, receiver);
                 unwrapped.span = expr.span;
                 unwrapped.may_nil = false;
                 unwrapped.may_error = false;
@@ -17191,7 +17434,7 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 out.rhs = then_ptr;
                 if (!out.args.push(else_ptr))
                     return frontend_error(FrontendError::TooManyItems, expr.span);
-                return out;
+                return pipe_binding.finish(out);
             }
             if (magic_req_receiver(*expr.lhs, mod, locals, local_count, binding)) {
                 method_stage.lhs = expr.lhs;
@@ -18555,10 +18798,11 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             return folded;
         }
         // Never-missing lhs would normally fold the whole any() to it — but
-        // the fallback operand is EAGERLY evaluated, so a presence test
-        // inside it must be kept (it consumes its carrier's runtime error).
+        // the fallback operand is EAGERLY evaluated, so a presence test or
+        // ordered operation (e.g., Hash mutation) inside it must be kept.
         if (!lhs->may_nil && !lhs->may_error && !rhs->may_error &&
-            !hir_contains_fallible_has_value(rhs) && !hir_has_checked_arithmetic(*rhs)) {
+            !hir_contains_fallible_has_value(rhs) && !hir_has_checked_arithmetic(*rhs) &&
+            !hir_requires_ordered_evaluation(*rhs)) {
             HirExpr folded = *lhs;
             folded.span = expr.span;
             return folded;
@@ -18587,6 +18831,20 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             out.error_variant_index =
                 lhs->may_error ? lhs->error_variant_index : rhs->error_variant_index;
             return out;
+        }
+        LexicalCallArguments eager_args{route, {}};
+        const bool eager_operands =
+            hir_requires_ordered_evaluation(*lhs) || hir_requires_ordered_evaluation(*rhs);
+        if (eager_operands) {
+            auto bound_lhs = eager_args.bind(*lhs, hir_contains_respond_guard_then(*lhs));
+            if (!bound_lhs) return core::make_unexpected(bound_lhs.error());
+            if (hir_has_checked_arithmetic(*rhs) || hir_requires_ordered_evaluation(*rhs)) {
+                auto bound_rhs = eager_args.bind(*rhs);
+                if (!bound_rhs) return core::make_unexpected(bound_rhs.error());
+            }
+            if (!route->exprs.push(*lhs))
+                return frontend_error(FrontendError::OutOfMemory, expr.span);
+            lhs_ptr = &route->exprs.back();
         }
         if (!lhs->may_nil && !lhs->may_error) {
             HirExpr true_expr{};
@@ -18619,6 +18877,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                 out.type != HirTypeKind::Int && out.may_error)
                 return frontend_error(
                     FrontendError::UnsupportedSyntax, expr.span, kI64FallibleDetail);
+            if (eager_operands) return eager_args.finish(out);
             return out;
         }
 
@@ -18663,6 +18922,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         if (integer_bits(out.type) && out.type != HirTypeKind::I32 &&
             out.type != HirTypeKind::Int && out.may_error)
             return frontend_error(FrontendError::UnsupportedSyntax, expr.span, kI64FallibleDetail);
+        if (eager_operands) return eager_args.finish(out);
         return out;
     }
 
@@ -18680,7 +18940,8 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         HirExpr* rhs = &rhs_value;
         LexicalCallArguments eager_args{route, {}};
         const bool eager_operands =
-            hir_has_checked_arithmetic(*lhs) || hir_has_checked_arithmetic(*rhs);
+            hir_has_checked_arithmetic(*lhs) || hir_has_checked_arithmetic(*rhs) ||
+            hir_requires_ordered_evaluation(*lhs) || hir_requires_ordered_evaluation(*rhs);
         if (rhs->may_nil) return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
 
         // A bare int-literal fallback adopts an i64 carrier's width, so
@@ -18741,10 +19002,10 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
             return result;
         }
         // Same eager-evaluation rule as any(): dropping the never-missing
-        // lhs must not discard a presence test it contains.
+        // lhs must not discard a presence test or ordered operation it contains.
         if (!lhs->may_nil && !lhs->may_error && !rhs->may_error &&
             !hir_contains_fallible_has_value(lhs) && !hir_has_checked_arithmetic(*lhs) &&
-            !hir_contains_respond_guard_then(*lhs)) {
+            !hir_contains_respond_guard_then(*lhs) && !hir_requires_ordered_evaluation(*lhs)) {
             HirExpr folded = *rhs;
             folded.span = expr.span;
             return folded;
@@ -18753,7 +19014,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         if (eager_operands) {
             auto bound_lhs = eager_args.bind(*lhs, hir_contains_respond_guard_then(*lhs));
             if (!bound_lhs) return core::make_unexpected(bound_lhs.error());
-            if (hir_has_checked_arithmetic(*rhs)) {
+            if (hir_has_checked_arithmetic(*rhs) || hir_requires_ordered_evaluation(*rhs)) {
                 auto bound_rhs = eager_args.bind(*rhs);
                 if (!bound_rhs) return core::make_unexpected(bound_rhs.error());
             }
@@ -20669,7 +20930,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
     const bool lexical_helper = route != nullptr && route->is_lexical_helper;
     const bool force_lexical_args =
         has_checked_argument || has_ordered_argument || has_guarded_argument || lexical_helper;
-    auto selected_body = function_call_body(fn, route, expr.span, force_lexical_args);
+    auto selected_body = function_call_body(fn, route, mod, expr.span, force_lexical_args);
     if (!selected_body) return core::make_unexpected(selected_body.error());
     bool has_embedded_respond_guard = false;
     if (fn.respond_guards.len != 0) {
@@ -20700,7 +20961,7 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         has_guarded_argument = true;
     }
     if (fn.respond_guards.len != 0 && !has_embedded_respond_guard && has_guarded_argument) {
-        auto lexical_call_body = function_call_body(fn, route, expr.span, true);
+        auto lexical_call_body = function_call_body(fn, route, mod, expr.span, true);
         if (!lexical_call_body) return core::make_unexpected(lexical_call_body.error());
         has_embedded_respond_guard =
             body_has_respond_guard && hir_contains_respond_guard_then(lexical_call_body.value());
@@ -22782,6 +23043,8 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                                               value->kind == HirExprKind::TimerHandleCancel ||
                                               value->kind == HirExprKind::TimerHandleReschedule ||
                                               value->kind == HirExprKind::CacheSet ||
+                                              value->kind == HirExprKind::HashSet ||
+                                              value->kind == HirExprKind::HashDelete ||
                                               value->kind == HirExprKind::ReqSetHeader ||
                                               value->kind == HirExprKind::ReqAddHeader ||
                                               value->kind == HirExprKind::ReqRemoveHeader;
@@ -23122,6 +23385,8 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                 auto typed = apply_declared_type_to_expr(&init.value(), mod, inner, *route);
                 if (!typed) return core::make_unexpected(typed.error());
                 body->lexical_checked_locals |= hir_has_checked_arithmetic(init.value());
+                body->lexical_checked_locals |=
+                    mod.hashes.len != 0 && hir_contains_hash_op(init.value());
                 local.type = init->type;
                 local.has_int_range = init->has_int_range;
                 local.int_range = init->int_range;
@@ -23151,6 +23416,7 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                     return frontend_error(FrontendError::TooManyItems, inner.span);
                 HirLocal hidden_local = local;
                 hidden_local.name = {};
+                hidden_local.is_control_metadata_only = true;
                 if (!route->locals.push(hidden_local))
                     return frontend_error(FrontendError::TooManyItems, inner.span);
                 auto inserted = insert_scoped_local(
@@ -23220,8 +23486,10 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                 // locals otherwise use expression substitution during MIR building.
                 for (u32 bi = 0; bi < body->locals.len; ++bi)
                     for (u32 li = 0; li < route->locals.len; ++li)
-                        if (route->locals[li].ref_index == body->locals[bi].ref_index)
+                        if (route->locals[li].ref_index == body->locals[bi].ref_index) {
+                            route->locals[li].is_control_metadata_only = false;
                             route->locals[li].is_runtime_synthetic = true;
+                        }
             }
             return result;
         }
@@ -23428,17 +23696,98 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
         // folding + pure-optional rejection). The narrowed binding is injected
         // into the THEN arm's scope only (the else arm keeps the outer scope).
         HirExpr cond_expr{};
+        HirExpr captured_if_let_source{};
+        bool has_captured_if_let_source = false;
+        const auto simple_branch = [](const AstStatement& branch) {
+            return is_ast_hir_terminator(branch);
+        };
+        const bool simple_terminators =
+            simple_branch(*stmt.then_stmt) && simple_branch(*stmt.else_stmt);
         if (stmt.bind_value) {
-            auto cond = analyze_guard_cond(stmt.expr,
-                                           route,
-                                           mod,
-                                           locals,
-                                           local_count,
-                                           binding,
-                                           /*binds_value=*/true,
-                                           /*is_match_guard=*/false);
-            if (!cond) return core::make_unexpected(cond.error());
-            cond_expr = cond.value();
+            if (mod.hashes.len != 0 && !simple_terminators) {
+                auto bound = analyze_expr(stmt.expr, route, mod, locals, local_count, binding);
+                if (!bound) return core::make_unexpected(bound.error());
+                const HirExpr original_bound = bound.value();
+                const bool capture_hash_carrier =
+                    (bound->may_nil || bound->may_error) && hir_contains_hash_op(bound.value()) &&
+                    bound->kind != HirExprKind::LocalRef && bound->kind != HirExprKind::BoundValue;
+                if (capture_hash_carrier && route->waits.len != 0 &&
+                    hir_expr_reads_wait_result(original_bound))
+                    return frontend_error(
+                        FrontendError::UnsupportedSyntax,
+                        stmt.span,
+                        lit_str("if-let cannot bind wait-result state after a wait"));
+                if (capture_hash_carrier) {
+                    HirLocal carrier{};
+                    carrier.span = stmt.expr.span;
+                    carrier.ref_index = next_local_ref_index(route, locals, local_count);
+                    carrier.type = bound->type;
+                    carrier.has_int_range = bound->has_int_range;
+                    carrier.int_range = bound->int_range;
+                    carrier.generic_index = bound->generic_index;
+                    carrier.associated_name = bound->associated_name;
+                    carrier.generic_has_error_constraint = bound->generic_has_error_constraint;
+                    carrier.generic_has_eq_constraint = bound->generic_has_eq_constraint;
+                    carrier.generic_has_ord_constraint = bound->generic_has_ord_constraint;
+                    carrier.generic_protocol_index = bound->generic_protocol_index;
+                    carrier.generic_protocol_count = bound->generic_protocol_count;
+                    for (range_int<0, HirExpr::kMaxGenericProtocols> pi;
+                         pi < carrier.generic_protocol_count;) {
+                        carrier.generic_protocol_indices[pi.index()] =
+                            bound->generic_protocol_indices[pi.index()];
+                        if (!pi.try_increment()) break;
+                    }
+                    carrier.may_nil = bound->may_nil;
+                    carrier.may_error = bound->may_error;
+                    carrier.variant_index = bound->variant_index;
+                    carrier.struct_index = bound->struct_index;
+                    carrier.tuple_len = bound->tuple_len;
+                    for (range_int<0, kMaxTupleSlots> ti; ti < carrier.tuple_len;) {
+                        carrier.tuple_types[ti.index()] = bound->tuple_types[ti.index()];
+                        carrier.tuple_variant_indices[ti.index()] =
+                            bound->tuple_variant_indices[ti.index()];
+                        carrier.tuple_struct_indices[ti.index()] =
+                            bound->tuple_struct_indices[ti.index()];
+                        if (!ti.try_increment()) break;
+                    }
+                    carrier.error_struct_index = bound->error_struct_index;
+                    carrier.error_variant_index = bound->error_variant_index;
+                    carrier.shape_index = bound->shape_index;
+                    carrier.is_runtime_synthetic = true;
+                    carrier.init = bound.value();
+                    if (!route->locals.push(carrier))
+                        return frontend_error(FrontendError::TooManyItems, stmt.span);
+                    bound->kind = HirExprKind::LocalRef;
+                    bound->local_index = carrier.ref_index;
+                    bound->lhs = nullptr;
+                    bound->rhs = nullptr;
+                    bound->args.len = 0;
+                    bound->field_inits.len = 0;
+                }
+                has_captured_if_let_source = true;
+                captured_if_let_source = bound.value();
+                auto cond = build_guard_cond_from_analyzed(bound.value(),
+                                                           stmt.expr.span,
+                                                           route,
+                                                           locals,
+                                                           local_count,
+                                                           true,
+                                                           false,
+                                                           kGuardBoolDetail);
+                if (!cond) return core::make_unexpected(cond.error());
+                cond_expr = cond.value();
+            } else {
+                auto cond = analyze_guard_cond(stmt.expr,
+                                               route,
+                                               mod,
+                                               locals,
+                                               local_count,
+                                               binding,
+                                               /*binds_value=*/true,
+                                               /*is_match_guard=*/false);
+                if (!cond) return core::make_unexpected(cond.error());
+                cond_expr = cond.value();
+            }
         } else {
             auto cond = analyze_expr(stmt.expr, route, mod, locals, local_count, binding);
             if (!cond) return core::make_unexpected(cond.error());
@@ -23446,10 +23795,7 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
                 return frontend_error(FrontendError::UnsupportedSyntax, stmt.expr.span);
             cond_expr = cond.value();
         }
-        const auto simple_branch = [](const AstStatement& branch) {
-            return is_ast_hir_terminator(branch);
-        };
-        if (simple_branch(*stmt.then_stmt) && simple_branch(*stmt.else_stmt)) {
+        if (simple_terminators) {
             // Terminator branches take no locals, so an `if let` binding here is
             // never referenceable — retain an ordered known-available producer
             // directly in the condition so an unused checked initializer is
@@ -23544,7 +23890,10 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
             // specifically, mirroring the post-wait `let` rejection. A binding
             // off a pre-wait local (persisted across the yield in its own
             // context slot) reads no wait-result state and is unaffected.
-            auto bound = analyze_expr(stmt.expr, route, mod, locals, local_count, binding);
+            FrontendResult<HirExpr> bound =
+                has_captured_if_let_source
+                    ? FrontendResult<HirExpr>{captured_if_let_source}
+                    : analyze_expr(stmt.expr, route, mod, locals, local_count, binding);
             if (!bound) return core::make_unexpected(bound.error());
             if (route->waits.len != 0 && hir_expr_reads_wait_result(bound.value()))
                 return frontend_error(FrontendError::UnsupportedSyntax,
@@ -29190,6 +29539,8 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
         if (expr.kind == HirExprKind::Uuid || expr.kind == HirExprKind::RandomBytes ||
             expr.kind == HirExprKind::TimeNowMicros || expr.kind == HirExprKind::TimeNowUnix ||
             expr.kind == HirExprKind::CacheGet || expr.kind == HirExprKind::CacheSet ||
+            expr.kind == HirExprKind::HashGet || expr.kind == HirExprKind::HashSet ||
+            expr.kind == HirExprKind::HashDelete || expr.kind == HirExprKind::HashCount ||
             expr.kind == HirExprKind::RespHeader)
             return true;
         if (expr.lhs != nullptr && self(self, *expr.lhs)) return true;
@@ -29579,31 +29930,9 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
         // lhs != nullptr is a qualified spelling (`foo.Cache<...>`): the
         // qualifier must not be silently discarded — it either names an
         // imported constructor (unsupported as state) or is a typo.
-        if (init == nullptr || init->kind != AstExprKind::StructInit ||
-            !init->name.eq({"Cache", 5}) || init->lhs != nullptr)
+        if (init == nullptr || init->kind != AstExprKind::StructInit || init->lhs != nullptr)
             return frontend_error(
                 FrontendError::UnsupportedSyntax, item.state.span, kStateDeclDetail);
-        // This slice supports exactly Cache<IP, i64>.
-        const bool args_ok = init->type_args.len == 2 &&
-                             init->type_args[0].namespace_name.len.value() == 0 &&
-                             init->type_args[0].name.eq({"IP", 2}) &&
-                             init->type_args[1].namespace_name.len.value() == 0 &&
-                             init->type_args[1].name.eq({"i64", 3});
-        if (!args_ok)
-            return frontend_error(
-                FrontendError::UnsupportedSyntax, item.state.span, kStateDeclDetail);
-        constexpr i64 kMaxCacheCapacity = 0x400000;  // 4M slots = 64 MB/instance/shard
-        if (init->field_inits.len != 1 || !init->field_inits[0].name.eq({"capacity", 8}) ||
-            init->field_inits[0].value == nullptr ||
-            init->field_inits[0].value->kind != AstExprKind::IntLit ||
-            init->field_inits[0].value->int_value <= 0 ||
-            init->field_inits[0].value->int_value > kMaxCacheCapacity)
-            return frontend_error(
-                FrontendError::UnsupportedSyntax, item.state.span, kCacheCapacityDetail);
-        // The runtime descriptor stores at most 31 name bytes and the
-        // hot-reload identity hashes the STORED name — two declarations
-        // differing only past byte 31 would silently share identity (and
-        // therefore state) across reloads.
         if (item.state.name.len.value() > 31)
             return frontend_error(
                 FrontendError::UnsupportedSyntax, item.state.span, kCacheNameLenDetail);
@@ -29612,15 +29941,121 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                 return frontend_error(
                     FrontendError::UnsupportedSyntax, item.state.span, kCacheDupNameDetail);
         }
-        HirCacheDecl decl{};
-        decl.span = item.state.span;
-        decl.name = item.state.name;
-        decl.capacity = range_int{init->field_inits[0].value->int_value}
-                            .max(range_constant<0>())
-                            .min(range_constant<0xffffffffLL>())
-                            .to<unsigned>();
-        if (!mod.caches.push(decl))
+        using HashCount = range_int<0, HirModule::kMaxHashes + 1>;
+        using HashSlot = range_int<0, HirModule::kMaxHashes>;
+        HashCount hash_count;
+        if (!hash_count.try_set(mod.hashes.len))
             return frontend_error(FrontendError::TooManyItems, item.state.span);
+        for (HashCount j; j < hash_count.value(); ++j) {
+            HashSlot slot;
+            if (!slot.try_set(j.value())) break;
+            if (mod.hashes[slot.index()].name.eq(item.state.name))
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax, item.state.span, kCacheDupNameDetail);
+        }
+        if (init->name.eq({"Cache", 5})) {
+            // This slice supports exactly Cache<IP, i64>.
+            const bool args_ok = init->type_args.len == 2 &&
+                                 init->type_args[0].namespace_name.len.value() == 0 &&
+                                 init->type_args[0].name.eq({"IP", 2}) &&
+                                 init->type_args[1].namespace_name.len.value() == 0 &&
+                                 init->type_args[1].name.eq({"i64", 3});
+            if (!args_ok)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax, item.state.span, kStateDeclDetail);
+            constexpr i64 kMaxCacheCapacity = 0x400000;  // 4M slots = 64 MB/instance/shard
+            if (init->field_inits.len != 1 || !init->field_inits[0].name.eq({"capacity", 8}) ||
+                init->field_inits[0].value == nullptr ||
+                init->field_inits[0].value->kind != AstExprKind::IntLit ||
+                init->field_inits[0].value->int_value <= 0 ||
+                init->field_inits[0].value->int_value > kMaxCacheCapacity)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax, item.state.span, kCacheCapacityDetail);
+            HirCacheDecl decl{};
+            decl.span = item.state.span;
+            decl.name = item.state.name;
+            decl.capacity = range_int{init->field_inits[0].value->int_value}
+                                .max(range_constant<0>())
+                                .min(range_constant<0xffffffffLL>())
+                                .to<unsigned>();
+            if (!mod.caches.push(decl))
+                return frontend_error(FrontendError::TooManyItems, item.state.span);
+            continue;
+        }
+        if (init->name.eq({"Hash", 4})) {
+            if (init->type_args.len != 2 || init->type_args[0].namespace_name.len.value() != 0 ||
+                init->type_args[1].namespace_name.len.value() != 0 ||
+                !init->type_args[1].name.eq({"i64", 3}))
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    item.state.span,
+                    lit_str("Hash state declaration requires Hash<IP | i64 | str, i64>"));
+            HashKeyKind key_kind = HashKeyKind::IP;
+            if (init->type_args[0].name.eq({"IP", 2})) {
+                key_kind = HashKeyKind::IP;
+            } else if (init->type_args[0].name.eq({"i64", 3})) {
+                key_kind = HashKeyKind::I64;
+            } else if (init->type_args[0].name.eq({"str", 3})) {
+                key_kind = HashKeyKind::Str;
+            } else {
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      item.state.span,
+                                      lit_str("Hash key type must be IP, i64, or str"));
+            }
+            bool saw_capacity = false;
+            bool saw_max_key_bytes = false;
+            i64 capacity_val = 0;
+            i64 max_key_bytes_val =
+                key_kind == HashKeyKind::Str ? HashTable::kDefaultMaxKeyBytes : 0;
+            range_int<0, kI64ExclusiveEnd> field_init_count;
+            if (!field_init_count.try_set(init->field_inits.len))
+                return frontend_error(FrontendError::TooManyItems, item.state.span);
+            for (range_int<0, kI64ExclusiveEnd> fi; fi < field_init_count.value(); ++fi) {
+                const auto& finit = init->field_inits[fi.index()];
+                if (finit.value == nullptr || finit.value->kind != AstExprKind::IntLit)
+                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                          item.state.span,
+                                          lit_str("Hash parameters must be integer literals"));
+                if (finit.name.eq({"capacity", 8})) {
+                    if (saw_capacity)
+                        return frontend_error(
+                            FrontendError::UnsupportedSyntax,
+                            item.state.span,
+                            lit_str("duplicate capacity parameter in Hash declaration"));
+                    saw_capacity = true;
+                    capacity_val = finit.value->int_value;
+                } else if (finit.name.eq({"maxKeyBytes", 11})) {
+                    if (key_kind != HashKeyKind::Str || saw_max_key_bytes)
+                        return frontend_error(
+                            FrontendError::UnsupportedSyntax,
+                            item.state.span,
+                            lit_str("maxKeyBytes is only valid once on Hash<str, i64>"));
+                    saw_max_key_bytes = true;
+                    max_key_bytes_val = finit.value->int_value;
+                } else {
+                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                          item.state.span,
+                                          lit_str("unknown parameter in Hash declaration"));
+                }
+            }
+            if (!saw_capacity ||
+                HashTable::compute_mapped_bytes(key_kind, capacity_val, max_key_bytes_val) == 0)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    item.state.span,
+                    lit_str("Hash capacity/maxKeyBytes out of supported bounds (max 2M entries, "
+                            "maxKeyBytes 1..4096, max 256 MiB/shard)"));
+            HirHashDecl decl{};
+            decl.span = item.state.span;
+            decl.name = item.state.name;
+            decl.key_kind = hash_key_kind_to_u8(key_kind);
+            decl.capacity = capacity_val;
+            decl.max_key_bytes = max_key_bytes_val;
+            if (!mod.hashes.push(decl))
+                return frontend_error(FrontendError::TooManyItems, item.state.span);
+            continue;
+        }
+        return frontend_error(FrontendError::UnsupportedSyntax, item.state.span, kStateDeclDetail);
     }
 
     for (u32 i = 0; i < file.items.len; i++) {
@@ -30729,13 +31164,13 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
     }
 
     // Imported modules must not declare state: their function bodies carry
-    // cache_index values assigned against the SOURCE module's cache list,
+    // state instance indices assigned against the SOURCE module's state lists,
     // and nothing remaps them into this module — a copied helper would read
-    // an unrelated cache (or none) at the same index. Reject until imported
-    // caches are merged and remapped alongside imported functions.
+    // an unrelated table (or none) at the same index. Reject until imported
+    // state declarations are merged and remapped alongside imported functions.
     for (u32 ii = 0; ii < imported_modules.len; ii++) {
         const auto& imp = imported_modules[ii];
-        if (imp.module != nullptr && imp.module->caches.len > 0)
+        if (imp.module != nullptr && (imp.module->caches.len > 0 || imp.module->hashes.len > 0))
             return frontend_error(FrontendError::UnsupportedSyntax, imp.span, kCacheImportDetail);
     }
 
@@ -31425,7 +31860,12 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
         fn.body = normalized.value();
         fn.uses_http_values = scratch->uses_http_values;
         return build_lexical_function_body(
-            *ast_func.body, fn, mod, param_locals, scratch->error_variant_index);
+            *ast_func.body,
+            fn,
+            mod,
+            param_locals,
+            range_int{scratch->error_variant_index},
+            scratch_has_only_named_hash_effects(*scratch, mod.hashes.len != 0));
     };
 
     auto resolve_impl_target_for_header =
@@ -33086,7 +33526,12 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
         fn.body = normalized.value();
         fn.uses_http_values = scratch.uses_http_values;
         auto lexical = build_lexical_function_body(
-            *item.func.body, fn, mod, param_locals, scratch.error_variant_index);
+            *item.func.body,
+            fn,
+            mod,
+            param_locals,
+            range_int{scratch.error_variant_index},
+            scratch_has_only_named_hash_effects(scratch, mod.hashes.len != 0));
         if (!lexical) return core::make_unexpected(lexical.error());
     }
 
@@ -33208,6 +33653,21 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
         if (reserved || user_bound_ident_name(mod, nullptr, 0, nullptr, name))
             return frontend_error(
                 FrontendError::UnsupportedSyntax, mod.caches[ci].span, kCacheNameCollisionDetail);
+    }
+    using HashCount = range_int<0, HirModule::kMaxHashes + 1>;
+    using HashSlot = range_int<0, HirModule::kMaxHashes>;
+    HashCount hash_count;
+    if (!hash_count.try_set(mod.hashes.len)) return frontend_error(FrontendError::TooManyItems, {});
+    for (HashCount hi; hi < hash_count.value(); ++hi) {
+        HashSlot slot;
+        if (!slot.try_set(hi.value())) break;
+        const Str name = mod.hashes[slot.index()].name;
+        const bool reserved = name.eq({"bitwise", 7}) || name.eq({"time", 4}) ||
+                              name.eq({"req", 3}) || name.eq({"resp", 4});
+        if (reserved || user_bound_ident_name(mod, nullptr, 0, nullptr, name))
+            return frontend_error(FrontendError::UnsupportedSyntax,
+                                  mod.hashes[slot.index()].span,
+                                  kCacheNameCollisionDetail);
     }
 
     u32 timer_count = 0;
@@ -33899,7 +34359,8 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                 if (route.guards.len > guards_before_set)
                     return frontend_error(
                         FrontendError::UnsupportedSyntax, stmt.span, kCacheStmtDetail);
-                if (value->kind != HirExprKind::CacheSet)
+                if (value->kind != HirExprKind::CacheSet && value->kind != HirExprKind::HashSet &&
+                    value->kind != HirExprKind::HashDelete)
                     return frontend_error(
                         FrontendError::UnsupportedSyntax, stmt.span, kCacheStmtDetail);
                 // Reuse the local-materialization pipeline via a synthetic,
@@ -34584,6 +35045,66 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                 auto bound = analyze_expr(
                     stmt.expr, &route, mod, route.locals.data, route.locals.len, nullptr);
                 if (!bound) return core::make_unexpected(bound.error());
+                if (stmt.bind_value && (bound->may_nil || bound->may_error) &&
+                    bound->kind != HirExprKind::LocalRef &&
+                    bound->kind != HirExprKind::BoundValue && mod.hashes.len != 0 &&
+                    hir_contains_hash_op(bound.value()) &&
+                    !hir_contains_non_bindable_guard_op(bound.value())) {
+                    // Capture fresh Hash guard initializers once so the presence
+                    // test and narrowed binding share the same evaluation.
+                    if (route.locals.len >= HirRoute::kMaxLocals)
+                        return frontend_error(FrontendError::TooManyItems, stmt.span);
+                    HirLocal tmp{};
+                    tmp.span = stmt.span;
+                    tmp.ref_index =
+                        next_local_ref_index(&route, route.locals.data, route.locals.len);
+                    tmp.type = bound->type;
+                    tmp.has_int_range = bound->has_int_range;
+                    tmp.int_range = bound->int_range;
+                    tmp.generic_index = bound->generic_index;
+                    tmp.associated_name = bound->associated_name;
+                    tmp.generic_has_error_constraint = bound->generic_has_error_constraint;
+                    tmp.generic_has_eq_constraint = bound->generic_has_eq_constraint;
+                    tmp.generic_has_ord_constraint = bound->generic_has_ord_constraint;
+                    tmp.generic_protocol_index = bound->generic_protocol_index;
+                    tmp.generic_protocol_count = bound->generic_protocol_count;
+                    range_int<0, kI64ExclusiveEnd> proto_count;
+                    if (!proto_count.try_set(tmp.generic_protocol_count))
+                        return frontend_error(FrontendError::TooManyItems, stmt.span);
+                    for (range_int<0, kI64ExclusiveEnd> cpi; cpi < proto_count.value(); ++cpi)
+                        tmp.generic_protocol_indices[cpi.index()] =
+                            bound->generic_protocol_indices[cpi.index()];
+                    tmp.may_nil = bound->may_nil;
+                    tmp.may_error = bound->may_error;
+                    tmp.variant_index = bound->variant_index;
+                    tmp.struct_index = bound->struct_index;
+                    tmp.tuple_len = bound->tuple_len;
+                    range_int<0, kI64ExclusiveEnd> tuple_count;
+                    if (!tuple_count.try_set(bound->tuple_len))
+                        return frontend_error(FrontendError::TooManyItems, stmt.span);
+                    for (range_int<0, kI64ExclusiveEnd> ti; ti < tuple_count.value(); ++ti) {
+                        tmp.tuple_types[ti.index()] = bound->tuple_types[ti.index()];
+                        tmp.tuple_variant_indices[ti.index()] =
+                            bound->tuple_variant_indices[ti.index()];
+                        tmp.tuple_struct_indices[ti.index()] =
+                            bound->tuple_struct_indices[ti.index()];
+                    }
+                    tmp.error_struct_index = bound->error_struct_index;
+                    tmp.error_variant_index = bound->error_variant_index;
+                    tmp.shape_index = bound->shape_index;
+                    tmp.is_runtime_synthetic = true;
+                    tmp.init = bound.value();
+                    if (!route.locals.push(tmp))
+                        return frontend_error(FrontendError::TooManyItems, stmt.span);
+                    HirExpr tmp_ref = bound.value();
+                    tmp_ref.kind = HirExprKind::LocalRef;
+                    tmp_ref.local_index = tmp.ref_index;
+                    tmp_ref.lhs = nullptr;
+                    tmp_ref.rhs = nullptr;
+                    tmp_ref.args.len = 0;
+                    tmp_ref.field_inits.len = 0;
+                    bound = tmp_ref;
+                }
                 auto cond = build_guard_cond_from_analyzed(bound.value(),
                                                            stmt.expr.span,
                                                            &route,

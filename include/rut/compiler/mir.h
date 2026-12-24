@@ -177,6 +177,10 @@ enum class MirValueKind : u8 {
     WaitField,
     CacheGet,
     CacheSet,
+    HashGet,
+    HashSet,
+    HashDelete,
+    HashCount,
     TimerSchedule,
     TimerHandleCancel,
     TimerHandleReschedule,
@@ -794,6 +798,14 @@ struct MirCacheInstance {
     u32 capacity = 0;
 };
 
+struct MirHashInstance {
+    Span span{};
+    Str name{};
+    u8 key_kind = 0;  // 0=IP, 1=I64, 2=Str
+    i64 capacity = 0;
+    i64 max_key_bytes = 0;
+};
+
 struct MirModule {
     static constexpr u32 kMaxUpstreams = 32;
     static constexpr u32 kMaxCaches = 8;
@@ -817,6 +829,8 @@ struct MirModule {
         exact_strict_local_response_bindings;
     FixedVec<RedirectPolicySpec, kMaxRedirectPolicies> redirect_policies;
     FixedVec<MirCacheInstance, kMaxCaches> caches;
+    static constexpr i64 kMaxHashes = 8;
+    FixedVec<MirHashInstance, kMaxHashes> hashes;
     FixedVec<MirStruct, kMaxStructs> structs;
     FixedVec<MirVariant, kMaxVariants> variants;
     FixedVec<MirFunction, kMaxFunctions> functions;
@@ -831,6 +845,7 @@ struct MirModule {
           exact_strict_local_response_bindings(other.exact_strict_local_response_bindings),
           redirect_policies(other.redirect_policies),
           caches(other.caches),
+          hashes(other.hashes),
           structs(other.structs),
           variants(other.variants),
           functions(other.functions),
@@ -853,6 +868,7 @@ struct MirModule {
         }
         redirect_policies = other.redirect_policies;
         caches = other.caches;
+        hashes = other.hashes;
         structs = other.structs;
         variants = other.variants;
         functions = other.functions;
@@ -867,6 +883,7 @@ struct MirModule {
           exact_strict_local_response_bindings(other.exact_strict_local_response_bindings),
           redirect_policies(other.redirect_policies),
           caches(other.caches),
+          hashes(other.hashes),
           structs(other.structs),
           variants(other.variants),
           functions(other.functions),
@@ -889,6 +906,7 @@ struct MirModule {
         }
         redirect_policies = other.redirect_policies;
         caches = other.caches;
+        hashes = other.hashes;
         structs = other.structs;
         variants = other.variants;
         functions = other.functions;

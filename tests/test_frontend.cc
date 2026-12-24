@@ -4516,6 +4516,218 @@ route GET "/x" {
     rir.destroy();
 }
 
+TEST(frontend, hash_decl_and_ops_analyze_and_lower) {
+    const auto src = R"rut(
+let byStr = Hash<str, i64>(capacity: 64, maxKeyBytes: 32)
+let byIp = Hash<IP, i64>(capacity: 128)
+let byId = Hash<i64, i64>(capacity: 256)
+
+route GET "/x" {
+    let key = req.header("X-Key").or("default")
+    let prev = byStr.get(key).or(0)
+    let next = prev + 1
+    let idVal = byId.get(42).or(0)
+    byId.set(42, idVal)
+    byId.remove(42)
+    guard !next.overflow else { return 500 }
+    guard byStr.set(key, next.value) else { return 503 }
+    let removed = byStr.remove("old")
+    let n = byStr.count
+    let ipOk = byIp.set(req.remoteAddr, n)
+    if removed && ipOk { return 200 } else { return 200 }
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    REQUIRE_EQ(hir->hashes.len, 3u);
+    CHECK(hir->hashes[0].name.eq(lit("byStr")));
+    CHECK_EQ(hir->hashes[0].key_kind, 2u);
+    CHECK_EQ(hir->hashes[0].capacity, 64u);
+    CHECK_EQ(hir->hashes[0].max_key_bytes, 32u);
+    CHECK(hir->hashes[1].name.eq(lit("byIp")));
+    CHECK_EQ(hir->hashes[1].key_kind, 0u);
+    CHECK_EQ(hir->hashes[1].max_key_bytes, 0u);
+    CHECK(hir->hashes[2].name.eq(lit("byId")));
+    CHECK_EQ(hir->hashes[2].key_kind, 1u);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    REQUIRE_EQ(mir->hashes.len, 3u);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    CHECK_EQ(rir.module.hash_instance_count, 3u);
+    CHECK(function_has_op(rir.module.functions[0], rir::Opcode::HashGet));
+    CHECK(function_has_op(rir.module.functions[0], rir::Opcode::HashSet));
+    CHECK(function_has_op(rir.module.functions[0], rir::Opcode::HashDelete));
+    CHECK(function_has_op(rir.module.functions[0], rir::Opcode::HashCount));
+    rir.destroy();
+}
+
+static i64 count_rir_op_for_test(const rir::Function& fn, rir::Opcode op) {
+    checked_index_range<UINT32_MAX> blocks;
+    if (!checked_index_range<UINT32_MAX>::try_make(fn.block_count, &blocks)) return -1;
+
+    range_int<0, INT64_MAX> count;
+    for (const auto bi : blocks) {
+        checked_index_range<UINT32_MAX> instructions;
+        if (!checked_index_range<UINT32_MAX>::try_make(fn.blocks[bi.index()].inst_count,
+                                                       &instructions))
+            return -1;
+        for (const auto ii : instructions) {
+            if (fn.blocks[bi.index()].insts[ii.index()].op == op && !count.try_increment())
+                return -1;
+        }
+    }
+    return count.value();
+}
+
+TEST(frontend, hash_guard_and_loop_effects_have_single_lexical_carriers) {
+    const auto src = R"rut(
+let h = Hash<i64, i64>(capacity: 16)
+route GET "/x" {
+    if let value = h.get(h.count) {
+        if value > 0 && h.count > 0 { return 200 } else { return 404 }
+    } else {
+        return 404
+    }
+}
+route GET "/guard" {
+    let seeded = h.set(0, 1)
+    guard let value = h.get(1) else {
+        let removed = h.remove(0)
+        if removed { return 404 } else { return 500 }
+    }
+    return 201
+}
+route GET "/simple" {
+    if let value = h.get(2) { return 200 } else { return 404 }
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    REQUIRE(rir::verify_module(rir.module).ok);
+    REQUIRE_EQ(rir.module.func_count, 3u);
+    CHECK_EQ(count_rir_op_for_test(rir.module.functions[0], rir::Opcode::HashGet), 1);
+    CHECK_EQ(count_rir_op_for_test(rir.module.functions[1], rir::Opcode::HashGet), 1);
+    CHECK_EQ(count_rir_op_for_test(rir.module.functions[1], rir::Opcode::HashDelete), 1);
+    CHECK_EQ(count_rir_op_for_test(rir.module.functions[2], rir::Opcode::HashGet), 1);
+    rir.destroy();
+}
+
+TEST(frontend, range_loop_hash_mutations_are_owned_by_iterations) {
+    const auto src = R"rut(
+let h = Hash<i64, i64>(capacity: 16)
+route GET "/zero" {
+    for i in 0..<0 {
+        let ok = h.set(h.count, 7)
+    }
+    let count = h.count
+    if count == 0 { return 200 } else { return 201 }
+}
+route GET "/two" {
+    for i in 0..<2 {
+        let ok = h.set(h.count, 7)
+    }
+    let count = h.count
+    if count == 2 { return 200 } else { return 201 }
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    REQUIRE(rir::verify_module(rir.module).ok);
+    REQUIRE_EQ(rir.module.func_count, 2u);
+    CHECK_EQ(count_rir_op_for_test(rir.module.functions[0], rir::Opcode::HashSet), 1);
+    CHECK_EQ(count_rir_op_for_test(rir.module.functions[0], rir::Opcode::HashCount), 2);
+    CHECK_EQ(count_rir_op_for_test(rir.module.functions[1], rir::Opcode::HashSet), 1);
+    CHECK_EQ(count_rir_op_for_test(rir.module.functions[1], rir::Opcode::HashCount), 2);
+    rir.destroy();
+}
+
+TEST(frontend, hash_decl_and_ops_reject_invalid_forms) {
+    const char* bad_sources[] = {
+        R"rut(let h = Hash<bool, i64>(capacity: 16)
+route GET "/x" { return 200 })rut",
+        R"rut(let h = Hash<str, str>(capacity: 16)
+route GET "/x" { return 200 })rut",
+        R"rut(let h = Hash<IP, i64>(capacity: 16, maxKeyBytes: 32)
+route GET "/x" { return 200 })rut",
+        R"rut(let h = Hash<str, i64>(capacity: 2000000, maxKeyBytes: 4096)
+route GET "/x" { return 200 })rut",
+        R"rut(let h = Hash<str, i64>(capacity: 16, maxKeyBytes: 0)
+route GET "/x" { return 200 })rut",
+        R"rut(let dup = Cache<IP, i64>(capacity: 16)
+let dup = Hash<IP, i64>(capacity: 16)
+route GET "/x" { return 200 })rut",
+        R"rut(let h = Hash<str, i64>(capacity: 16)
+route GET "/x" { let v = h.get(123).or(0) return 200 })rut",
+        R"rut(let h = Hash<str, i64>(capacity: 16)
+route GET "/x" { let v = h.unknownProp return 200 })rut",
+    };
+    for (const char* src : bad_sources) {
+        auto lexed = lex(lit(src));
+        REQUIRE(lexed);
+        auto ast = parse_file_heap(lexed.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        CHECK_FALSE(hir.has_value());
+    }
+}
+
+TEST(frontend, hash_decl_rejects_imported_module) {
+    const std::string dir = std::filesystem::temp_directory_path().string() +
+                            "/rut_hash_import_reject_" + std::to_string(::getpid());
+    struct DirCleanup {
+        std::string path;
+        ~DirCleanup() { std::filesystem::remove_all(path); }
+    } cleanup{dir};
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    {
+        std::ofstream out(dir + "/state.rut", std::ios::binary);
+        out << "let h = Hash<i64, i64>(capacity: 8)\n"
+               "func bump() -> bool => h.set(1, 2)\n";
+        REQUIRE(out.good());
+    }
+    const std::string main_path = dir + "/main.rut";
+    static constexpr char kMain[] =
+        "import \"state.rut\"\n"
+        "route GET \"/x\" { return 200 }\n";
+    auto lexed = lex({kMain, sizeof(kMain) - 1});
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    range_int<0, kI64ExclusiveEnd> path_len;
+    REQUIRE(path_len.try_set(main_path.size()));
+    const Str path_str{main_path.c_str(), path_len.value()};
+    auto hir = analyze_file(ast.value(), path_str);
+    CHECK_FALSE(hir.has_value());
+    if (!hir.has_value()) {
+        CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
+        CHECK(hir.error().detail.eq(
+            lit("state declarations in imported modules are not supported yet")));
+    }
+}
+
 TEST(frontend, cache_notify_accepts_default_int_shard) {
     const auto src = R"rut(
 let c = Cache<IP, i64>(capacity: 64)

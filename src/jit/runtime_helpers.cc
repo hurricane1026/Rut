@@ -34,6 +34,7 @@
 #include "rut/runtime/forward_auth.h"
 #include "rut/runtime/grpc_protocol.h"
 #include "rut/runtime/hash.h"
+#include "rut/runtime/hash_table.h"
 #include "rut/runtime/http_call.h"
 #include "rut/runtime/http_parser.h"
 #include "rut/runtime/http_tokens.h"
@@ -2097,6 +2098,13 @@ struct CacheLocalState {
         u32 birth_generations[CacheRegistry::kMaxInstances] = {};
         u32 generation = 0;
         bool alloc_failed_logged[CacheRegistry::kMaxInstances] = {};
+        HashTable hash_tables[HashRegistry::kMaxInstances];
+        u64 hash_identities[HashRegistry::kMaxInstances] = {};
+        u8 hash_key_kinds[HashRegistry::kMaxInstances] = {};
+        i64 hash_max_key_bytes[HashRegistry::kMaxInstances] = {};
+        u64 hash_birth_generations[HashRegistry::kMaxInstances] = {};
+        u64 hash_generation = 0;
+        bool hash_alloc_failed_logged[HashRegistry::kMaxInstances] = {};
         void reset() {
             for (auto& t : tables) t.destroy();
             for (u32 i = 0; i < CacheRegistry::kMaxInstances; i++) {
@@ -2105,6 +2113,19 @@ struct CacheLocalState {
                 alloc_failed_logged[i] = false;
             }
             generation = 0;
+            for (auto& ht : hash_tables) ht.destroy();
+            using HashCount = range_int<0, HashRegistry::kMaxInstances + 1>;
+            using HashSlot = range_int<0, HashRegistry::kMaxInstances>;
+            for (HashCount i; i < HashRegistry::kMaxInstances; ++i) {
+                HashSlot slot;
+                if (!slot.try_set(i.value())) break;
+                slot.at(hash_identities) = 0;
+                slot.at(hash_key_kinds) = 0;
+                slot.at(hash_max_key_bytes) = 0;
+                slot.at(hash_birth_generations) = 0;
+                slot.at(hash_alloc_failed_logged) = false;
+            }
+            hash_generation = 0;
         }
         ~ShardTables() { reset(); }
     };
@@ -2331,6 +2352,143 @@ bool read_cache_registry(CacheRegistrySnapshot& snapshot, bool* retryable = null
     }
     return &t;
 }
+
+struct HashRegistrySnapshot {
+    u64 generation;
+    i64 count;
+    u64 seed;
+    i64 capacities[rut::HashRegistry::kMaxInstances];
+    u64 identities[rut::HashRegistry::kMaxInstances];
+    u8 key_kinds[rut::HashRegistry::kMaxInstances];
+    i64 max_key_bytes[rut::HashRegistry::kMaxInstances];
+    u64 births[rut::HashRegistry::kMaxInstances];
+
+    [[nodiscard]] i64 resolve(u64 identity, i64 hint) const {
+        if (count <= 0) return 0;
+        using HashCount = range_int<0, rut::HashRegistry::kMaxInstances + 1>;
+        using HashSlot = range_int<0, rut::HashRegistry::kMaxInstances>;
+        HashCount bounded_count;
+        if (!bounded_count.try_set(count))
+            bounded_count = range_constant<rut::HashRegistry::kMaxInstances>();
+        HashSlot hint_slot;
+        if (hint_slot.try_set(hint) && hint_slot.value() < bounded_count.value() &&
+            hint_slot.at(identities) == identity)
+            return hint_slot.value();
+        for (HashCount i; i < bounded_count.value(); ++i) {
+            HashSlot slot;
+            if (!slot.try_set(i.value())) break;
+            if (slot.at(identities) == identity) return slot.value();
+        }
+        return bounded_count.value();
+    }
+};
+
+inline void hash_registry_pause() {
+#if defined(__x86_64__) || defined(_M_X64)
+    __builtin_ia32_pause();
+#elif defined(__aarch64__)
+    __asm__ __volatile__("yield");
+#endif
+}
+
+[[nodiscard]] bool read_hash_registry(HashRegistrySnapshot& snapshot) {
+    auto& reg = rut::hash_registry();
+    using InstanceCount = range_int<0, rut::HashRegistry::kMaxInstances + 1>;
+    using InstanceSlot = range_int<0, rut::HashRegistry::kMaxInstances>;
+    // hash_registry_publish_locked() only writes kMaxInstances relaxed atomics
+    // while generation is odd (never blocks on I/O or syscalls), so spin until
+    // a consistent even generation is observed; return false only if unpublished.
+    for (;;) {
+        const u64 generation = reg.generation.load(std::memory_order_acquire);
+        if (generation == 0) return false;
+        if ((generation & 1u) != 0) {
+            hash_registry_pause();
+            continue;
+        }
+        snapshot.generation = generation;
+        snapshot.count = reg.count.load(std::memory_order_relaxed);
+        snapshot.seed = reg.seed.load(std::memory_order_relaxed);
+        for (InstanceCount i; i < rut::HashRegistry::kMaxInstances; ++i) {
+            InstanceSlot slot;
+            if (!slot.try_set(i.value())) break;
+            slot.at(snapshot.capacities) = slot.at(reg.capacities).load(std::memory_order_relaxed);
+            slot.at(snapshot.identities) = slot.at(reg.identities).load(std::memory_order_relaxed);
+            slot.at(snapshot.key_kinds) = slot.at(reg.key_kinds).load(std::memory_order_relaxed);
+            slot.at(snapshot.max_key_bytes) =
+                slot.at(reg.max_key_bytes).load(std::memory_order_relaxed);
+            slot.at(snapshot.births) =
+                slot.at(reg.birth_generations).load(std::memory_order_relaxed);
+        }
+        std::atomic_thread_fence(std::memory_order_acq_rel);
+        if (reg.generation.load(std::memory_order_acquire) == generation) return true;
+        hash_registry_pause();
+    }
+}
+
+[[nodiscard]] rut::HashTable* hash_table_for(i64 instance, rut::u64 expected_identity) {
+    if (expected_identity == 0) return nullptr;
+    rut::CacheLocalState::ShardTables* t_state_ptr = shard_cache_tables();
+    if (t_state_ptr == nullptr) {
+        log_cache_state_error_once();
+        return nullptr;
+    }
+    rut::CacheLocalState::ShardTables& t_state = *t_state_ptr;
+    HashRegistrySnapshot snapshot;
+    if (!read_hash_registry(snapshot)) return nullptr;
+    const u64 gen = snapshot.generation;
+    const i64 live_count = snapshot.count;
+    using HashCount = range_int<0, rut::HashRegistry::kMaxInstances + 1>;
+    using HashSlot = range_int<0, rut::HashRegistry::kMaxInstances>;
+    if (gen != t_state.hash_generation) {
+        for (HashCount i; i < rut::HashRegistry::kMaxInstances; ++i) {
+            HashSlot slot;
+            if (!slot.try_set(i.value())) break;
+            if (slot.at(t_state.hash_tables).storage == nullptr) continue;
+            const bool kLive =
+                slot.value() < live_count &&
+                slot.at(snapshot.identities) == slot.at(t_state.hash_identities) &&
+                slot.at(snapshot.births) == slot.at(t_state.hash_birth_generations) &&
+                slot.at(snapshot.capacities) == slot.at(t_state.hash_tables).capacity.value() &&
+                slot.at(snapshot.key_kinds) == slot.at(t_state.hash_key_kinds) &&
+                slot.at(snapshot.max_key_bytes) == slot.at(t_state.hash_max_key_bytes);
+            if (!kLive) {
+                slot.at(t_state.hash_tables).destroy();
+                slot.at(t_state.hash_identities) = 0;
+                slot.at(t_state.hash_key_kinds) = 0;
+                slot.at(t_state.hash_max_key_bytes) = 0;
+                slot.at(t_state.hash_birth_generations) = 0;
+            }
+        }
+        t_state.hash_generation = gen;
+    }
+    instance = snapshot.resolve(expected_identity, instance);
+    HashSlot slot;
+    if (!slot.try_set(instance) || slot.value() >= live_count) return nullptr;
+    const i64 cap = slot.at(snapshot.capacities);
+    const u8 kind_raw = slot.at(snapshot.key_kinds);
+    const i64 max_kb = slot.at(snapshot.max_key_bytes);
+    if (cap <= 0 || kind_raw > 2u) return nullptr;
+    rut::HashTable& t = slot.at(t_state.hash_tables);
+    if (t.storage == nullptr) {
+        if (!t.init(rut::hash_key_kind_from_u8(kind_raw), cap, max_kb, snapshot.seed)) {
+            if (!slot.at(t_state.hash_alloc_failed_logged)) {
+                slot.at(t_state.hash_alloc_failed_logged) = true;
+                fprintf(stderr,
+                        "rut: hash table mmap failed (instance %" PRId64 ", capacity %" PRId64
+                        ") — hash ops fail closed on this shard\n",
+                        slot.value(),
+                        cap);
+            }
+            return nullptr;
+        }
+        slot.at(t_state.hash_identities) = slot.at(snapshot.identities);
+        slot.at(t_state.hash_key_kinds) = kind_raw;
+        slot.at(t_state.hash_max_key_bytes) = max_kb;
+        slot.at(t_state.hash_birth_generations) = slot.at(snapshot.births);
+        slot.at(t_state.hash_alloc_failed_logged) = false;
+    }
+    return &t;
+}
 }  // namespace
 
 void rut_helper_cache_get(u32 instance, u32 key_ip, u8* out_has, i64* out_val) {
@@ -2380,6 +2538,52 @@ void rut_helper_cache_get_bound(u32 instance, u64 identity, u32 key_ip, u8* out_
 void rut_helper_cache_set_bound(u32 instance, u64 identity, u32 key_ip, i64 value) {
     rut::CacheTable* table = identity != 0 ? cache_table_for(instance, identity) : nullptr;
     if (table) table->set(key_ip, value);
+}
+
+void rut_helper_hash_get_int_bound(i64 instance, u64 identity, i64 key, u8* out_has, i64* out_val) {
+    const rut::HashTable* table = hash_table_for(instance, identity);
+    i64 value = 0;
+    const bool kFound = table != nullptr && table->get_int(key, &value);
+    *out_has = kFound ? 1u : 0u;
+    *out_val = kFound ? value : 0;
+}
+
+u8 rut_helper_hash_set_int_bound(i64 instance, u64 identity, i64 key, i64 value) {
+    rut::HashTable* table = hash_table_for(instance, identity);
+    return table != nullptr && table->set_int(key, value) ? 1u : 0u;
+}
+
+u8 rut_helper_hash_del_int_bound(i64 instance, u64 identity, i64 key) {
+    rut::HashTable* table = hash_table_for(instance, identity);
+    return table != nullptr && table->del_int(key) ? 1u : 0u;
+}
+
+void rut_helper_hash_get_str_bound(
+    i64 instance, u64 identity, const char* key_ptr, i64 key_len, u8* out_has, i64* out_val) {
+    const rut::HashTable* table =
+        valid_helper_span(key_ptr, key_len) ? hash_table_for(instance, identity) : nullptr;
+    i64 value = 0;
+    const bool kFound = table != nullptr && table->get_str(key_ptr, key_len, &value);
+    *out_has = kFound ? 1u : 0u;
+    *out_val = kFound ? value : 0;
+}
+
+u8 rut_helper_hash_set_str_bound(
+    i64 instance, u64 identity, const char* key_ptr, i64 key_len, i64 value) {
+    if (!valid_helper_span(key_ptr, key_len)) return 0u;
+    rut::HashTable* table = hash_table_for(instance, identity);
+    return table != nullptr && table->set_str(key_ptr, key_len, value) ? 1u : 0u;
+}
+
+u8 rut_helper_hash_del_str_bound(i64 instance, u64 identity, const char* key_ptr, i64 key_len) {
+    if (!valid_helper_span(key_ptr, key_len)) return 0u;
+    rut::HashTable* table = hash_table_for(instance, identity);
+    return table != nullptr && table->del_str(key_ptr, key_len) ? 1u : 0u;
+}
+
+i64 rut_helper_hash_count_bound(i64 instance, u64 identity) {
+    const rut::HashTable* table = hash_table_for(instance, identity);
+    return table != nullptr ? table->count() : 0;
 }
 
 u8 rut_helper_notify_cache_set_to_shard(u64 identity, u32 key, i64 value, i64 target_shard) {

@@ -777,8 +777,7 @@ buckets.set(req.remoteAddr, v)                   // bare statement, before any g
                                                  // may evict a colliding neighbor
 // Never store anything whose absence yields a wrong answer (sessions,
 // in-flight counts). Rate limiting over Cache is implemented in
-// examples/ratelimit.rut;
-// Counter<K> is deleted; Hash is a RESERVED name (strict table, future).
+// examples/ratelimit.rut; Counter<K> is deleted.
 // A leading set is materialized in the entry prelude and meters every attempt.
 // A set inside a selected if/match branch executes on that branch immediately
 // before its terminal body, enabling meter-on-accept policies. Cache ops are
@@ -786,6 +785,21 @@ buckets.set(req.remoteAddr, v)                   // bare statement, before any g
 // in static-for routes until their unrolled step graph carries effects.
 // `return forward(...)` is a terminator, NOT a wait — the rate-limit-then-
 // forward proxy pattern composes fine. set is not an expression.
+
+// Strict non-evicting per-shard hash table (eBPF BPF_MAP_TYPE_HASH model):
+// fixed capacity (<= 2M entries, <= 256 MiB/shard), open-addressed with <=50%
+// load factor and backward-shift deletion (zero tombstones). Keys are stored
+// verbatim in fixed-stride slots (exact byte comparison; zero collision aliasing).
+// Full table or oversized str key (> maxKeyBytes) fails visibly returning false.
+let counts = Hash<str, i64>(capacity: 4096)                  // default maxKeyBytes: 256
+let shortK = Hash<str, i64>(capacity: 4096, maxKeyBytes: 64) // maxKeyBytes in 1..4096
+let byIp   = Hash<IP, i64>(capacity: 4096)
+let byId   = Hash<i64, i64>(capacity: 4096)
+
+let v      = counts.get(key)            // i64? — nil iff absent (never evicted)
+let ok     = counts.set(key, 1)         // bool — false when full or key.len > maxKeyBytes
+let gone   = counts.remove(key)         // bool — true if key existed and was removed
+let live   = counts.count               // i64  — current live entry count
 
 let cache     = LRU<str, str>(capacity: 10000, ttl: 5m, coalesce: true)  // ⏳ pending
 let blacklist = Set<IP>(capacity: 100000)          // ⏳ pending (Set<CIDR> = LPM trie)

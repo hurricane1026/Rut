@@ -1509,6 +1509,42 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v.lhs = &fn->values.back();
         return v;
     }
+    if (expr.kind == HirExprKind::HashGet || expr.kind == HirExprKind::HashDelete) {
+        auto key = mir_value(*expr.lhs, module, fn, ctx);
+        if (!key) return core::make_unexpected(key.error());
+        if (!fn->values.push(key.value()))
+            return frontend_error(FrontendError::OutOfMemory, expr.span);
+        v.kind =
+            expr.kind == HirExprKind::HashGet ? MirValueKind::HashGet : MirValueKind::HashDelete;
+        v.type = expr.kind == HirExprKind::HashGet ? MirTypeKind::I64 : MirTypeKind::Bool;
+        v.may_nil = expr.kind == HirExprKind::HashGet;
+        v.cache_index = expr.cache_index;
+        v.lhs = &fn->values.back();
+        return v;
+    }
+    if (expr.kind == HirExprKind::HashSet) {
+        auto key = mir_value(*expr.lhs, module, fn, ctx);
+        if (!key) return core::make_unexpected(key.error());
+        auto value = mir_value(*expr.rhs, module, fn, ctx);
+        if (!value) return core::make_unexpected(value.error());
+        if (!fn->values.push(key.value()))
+            return frontend_error(FrontendError::OutOfMemory, expr.span);
+        MirValue* key_ptr = &fn->values.back();
+        if (!fn->values.push(value.value()))
+            return frontend_error(FrontendError::OutOfMemory, expr.span);
+        v.kind = MirValueKind::HashSet;
+        v.type = MirTypeKind::Bool;
+        v.cache_index = expr.cache_index;
+        v.lhs = key_ptr;
+        v.rhs = &fn->values.back();
+        return v;
+    }
+    if (expr.kind == HirExprKind::HashCount) {
+        v.kind = MirValueKind::HashCount;
+        v.type = MirTypeKind::I64;
+        v.cache_index = expr.cache_index;
+        return v;
+    }
     if (expr.kind == HirExprKind::CacheSet || expr.kind == HirExprKind::CacheNotify) {
         auto key = mir_value(*expr.lhs, module, fn, ctx);
         if (!key) return core::make_unexpected(key.error());
@@ -1922,6 +1958,23 @@ struct BlockPlan {
         ci.capacity = module.caches[i].capacity;
         if (!mir->caches.push(ci)) return frontend_error(FrontendError::TooManyItems, {});
     }
+    using HashCount = range_int<0, HirModule::kMaxHashes + 1>;
+    using HashSlot = range_int<0, HirModule::kMaxHashes>;
+    HashCount hash_count;
+    if (!hash_count.try_set(module.hashes.len))
+        return frontend_error(FrontendError::TooManyItems, {});
+    for (HashCount i; i < hash_count.value(); ++i) {
+        HashSlot slot;
+        if (!slot.try_set(i.value())) break;
+        const auto& src = module.hashes[slot.index()];
+        MirHashInstance hi{};
+        hi.span = src.span;
+        hi.name = src.name;
+        hi.key_kind = src.key_kind;
+        hi.capacity = src.capacity;
+        hi.max_key_bytes = src.max_key_bytes;
+        if (!mir->hashes.push(hi)) return frontend_error(FrontendError::TooManyItems, {});
+    }
     for (u32 i = 0; i < module.upstreams.len; i++) {
         MirUpstream up{};
         up.span = module.upstreams[i].span;
@@ -2156,6 +2209,28 @@ struct BlockPlan {
 
         for (u32 li = 0; li < source_route.locals.len; li++) {
             if (source_route.locals[li].run_at_route_return) continue;
+            bool loop_owned = false;
+            for (range_int<0, HirRoute::kMaxForLoops> fi; fi < source_route.for_loops.len;) {
+                const auto& loop = source_route.for_loops[fi.index()];
+                loop_owned |= source_route.locals[li].ref_index == loop.loop_var_ref_index;
+                for (range_int<0, HirForLoopBody::kMaxLocals> bi; bi < loop.body.locals.len;) {
+                    loop_owned |=
+                        source_route.locals[li].ref_index == loop.body.locals[bi.index()].ref_index;
+                    if (!bi.try_increment()) break;
+                }
+                if (!fi.try_increment()) break;
+            }
+            if (loop_owned) continue;
+            if (source_route.locals[li].is_control_metadata_only) continue;
+            bool decision_subject_owned = false;
+            for (range_int<0, HirRoute::kMaxTerminalDecisions> di;
+                 di < source_route.terminal_decisions.len;) {
+                decision_subject_owned |=
+                    range_int{source_route.locals[li].ref_index}.value() ==
+                    source_route.terminal_decisions[di.index()].subject_ref_index;
+                if (!di.try_increment()) break;
+            }
+            if (decision_subject_owned) continue;
             // Pure named tuples are substituted at reads. Keep the runtime bindings for
             // destructuring, checked arithmetic, and initializers with ordered effects.
             if (source_route.locals[li].type == HirTypeKind::Tuple &&
@@ -2188,6 +2263,8 @@ struct BlockPlan {
             if (source_route.locals[li].name.len.value() == 0 &&
                 !source_route.locals[li].is_runtime_synthetic &&
                 source_route.locals[li].init.kind != HirExprKind::CacheSet &&
+                source_route.locals[li].init.kind != HirExprKind::HashSet &&
+                source_route.locals[li].init.kind != HirExprKind::HashDelete &&
                 source_route.locals[li].init.kind != HirExprKind::ReqSetHeader &&
                 source_route.locals[li].init.kind != HirExprKind::ReqAddHeader &&
                 source_route.locals[li].init.kind != HirExprKind::ReqRemoveHeader &&

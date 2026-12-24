@@ -645,6 +645,23 @@ struct RouteConfig {
 
     [[nodiscard]] bool add_cache_instance(const char* name, i64 name_len, i64 capacity);
 
+    // Hash<K, i64> strict non-evicting per-shard table descriptors.
+    static constexpr i64 kMaxHashInstances = 8;
+    static constexpr u64 kMaxHashCapacity = 0x200000ull;  // 2M entries
+    static constexpr u64 kMaxHashKeyBytes = 4096ull;
+    struct HashInstanceEntry {
+        char name[32];
+        NativeMetadataSize name_len = 0;
+        NativeMetadataSize capacity = 0;
+        NativeMetadataSize max_key_bytes = 0;
+        u8 key_kind = 0;  // 0=IP, 1=I64, 2=Str
+    };
+    HashInstanceEntry hash_instances[kMaxHashInstances];
+    NativeMetadataSize hash_instance_count = 0;
+
+    [[nodiscard]] bool add_hash_instance(
+        const char* name, i64 name_len, u8 key_kind, i64 capacity, i64 max_key_bytes);
+
     // Firewall rules support source IPv4 exact, CIDR, inclusive range, and
     // source-port checks. IP values are packed host-order u32:
     //   ip = (a << 24) | (b << 16) | (c << 8) | d  for a.b.c.d

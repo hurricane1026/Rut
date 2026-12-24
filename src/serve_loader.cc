@@ -41,6 +41,7 @@ namespace {
 
 void LoadedProgram::destroy() {
     cache_registry_unpublish_if_owner(this);
+    [[maybe_unused]] const bool hash_unpublished = hash_registry_unpublish_if_owner(this);
     jit::dispose_module(native_module, native_context);
     native_module = nullptr;
     native_context = nullptr;
@@ -724,6 +725,7 @@ void activate_rut_program(const LoadedProgram& program) {
     // config installation instead of mutating live Cache semantics merely
     // because load_rut_program() succeeded.
     cache_registry_publish_config(program.config, &program);
+    hash_registry_publish_config(program.config, &program);
 }
 
 namespace {

@@ -305,6 +305,12 @@ enum class HirExprKind : u8 {
     // the value in rhs and echoes it (type I64).
     CacheGet,
     CacheSet,
+    // Hash<K, i64> strict non-evicting state ops (eBPF BPF_MAP_TYPE_HASH model).
+    // cache_index selects the declared instance in HirModule::hashes.
+    HashGet,
+    HashSet,
+    HashDelete,
+    HashCount,
     TimerSchedule,
     TimerHandleCancel,
     TimerHandleReschedule,
@@ -706,10 +712,14 @@ struct HirExpr {
         (value.int_value == range_int{u8(json::Op::BytesConcat)}.value() ||
          value.int_value == range_int{u8(json::Op::FormatInt)}.value()))
         return true;
-    // Cache reads observe mutable per-shard state.  They must be evaluated at
-    // their source position rather than duplicated when a tuple/record local
-    // is substituted after a wait.
-    if (value.kind == HirExprKind::CacheGet) return true;
+    // Cache and Hash operations observe or mutate per-shard state.  They must
+    // be evaluated at their source position rather than duplicated when a
+    // tuple/record local is substituted after a wait, or speculatively run
+    // across short-circuit/conditional branches.
+    if (value.kind == HirExprKind::CacheGet || value.kind == HirExprKind::HashGet ||
+        value.kind == HirExprKind::HashSet || value.kind == HirExprKind::HashDelete ||
+        value.kind == HirExprKind::HashCount)
+        return true;
     if (value.kind == HirExprKind::BoundValue) return false;
     if (value.lhs && hir_requires_ordered_evaluation(*value.lhs, depth + 1)) return true;
     if (value.rhs && hir_requires_ordered_evaluation(*value.rhs, depth + 1)) return true;
@@ -1036,6 +1046,9 @@ struct HirLocal {
     bool is_mutable = false;
     bool is_magic_request_proxy = false;
     bool is_runtime_synthetic = false;
+    // Route-local copy retained only as scoped control-flow metadata. Its
+    // lexical owner emits the initializer at the original branch position.
+    bool is_control_metadata_only = false;
     // Set after a guard proves the failure bit of this local's arithmetic
     // carrier is false.  This is deliberately tied to the local producer;
     // checking another carrier must not authorize this one.
@@ -2018,6 +2031,14 @@ struct HirCacheDecl {
     u32 capacity = 0;
 };
 
+struct HirHashDecl {
+    Span span{};
+    Str name{};
+    u8 key_kind = 0;  // 0=IP, 1=I64, 2=Str (matches rut::HashKeyKind)
+    i64 capacity = 0;
+    i64 max_key_bytes = 0;
+};
+
 // One analyzer-synthesized function name. HIR stores function names as
 // non-owning Str views, so this node owns the bytes for the module's lifetime.
 struct HirGeneratedName {
@@ -2079,6 +2100,7 @@ struct HirModule {
     // Must not exceed RouteConfig::kMaxCacheInstances (static_assert in
     // compile_to_config.h).
     static constexpr u32 kMaxCaches = 8;
+    static constexpr i64 kMaxHashes = 8;
 
     FixedVec<HirUpstream, kMaxUpstreams> upstreams;
     FixedVec<ForwardResponsePolicySpec, kMaxResponsePolicies> response_policies;
@@ -2095,6 +2117,7 @@ struct HirModule {
     bool has_access_log = false;
     HirAccessLogDecl access_log{};
     FixedVec<HirCacheDecl, kMaxCaches> caches;
+    FixedVec<HirHashDecl, kMaxHashes> hashes;
     FixedVec<HirImport, kMaxImports> imports;
     FixedVec<HirAlias, kMaxAliases> aliases;
     std::deque<AstTypeRef> type_ref_storage;
@@ -2129,6 +2152,7 @@ struct HirModule {
           has_access_log(other.has_access_log),
           access_log(other.access_log),
           caches(other.caches),
+          hashes(other.hashes),
           imports(other.imports),
           aliases(other.aliases),
           type_ref_storage(other.type_ref_storage),
@@ -2174,6 +2198,7 @@ struct HirModule {
         has_access_log = other.has_access_log;
         access_log = other.access_log;
         caches = other.caches;
+        hashes = other.hashes;
         imports = other.imports;
         aliases = other.aliases;
         type_ref_storage = other.type_ref_storage;

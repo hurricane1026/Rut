@@ -1971,11 +1971,35 @@ budget is exceeded, either the write fails visibly or old data dies (eBPF's
 a `Cache` whose absence yields a wrong answer** (sessions, in-flight
 counts). Multi-field algorithm state can pack into the single i64 using
 `bitwise.*`. Expiry is lazy (window index in the value), there is no `ttl:`.
-The name `Hash` is **reserved** for a future strict, visible-failure table:
-"hash map" carries a lossless prior this structure does not honor. (The
-former `Hash<string, Session>` example is retired for a second reason:
-per-shard KV gives wrong answers for cross-connection sessions; that use
-case needs `consistent:`/`backend:` machinery.)
+**Hash\<IP | i64 | str, i64>** — strict non-evicting per-shard hash table
+(implemented; eBPF `BPF_MAP_TYPE_HASH` model).
+
+```swift
+let counts = Hash<str, i64>(capacity: 4096)                  // default maxKeyBytes: 256
+let shortK = Hash<str, i64>(capacity: 4096, maxKeyBytes: 64) // maxKeyBytes in 1..4096
+let byIp   = Hash<IP, i64>(capacity: 4096)
+let byId   = Hash<i64, i64>(capacity: 4096)
+
+let v    = counts.get(key)        // i64? — nil iff absent (never evicted)
+let ok   = counts.set(key, 1)     // bool — false when full or key.len > maxKeyBytes
+let gone = counts.remove(key)     // bool — true if key existed and was removed
+let live = counts.count           // i64  — current live entry count
+```
+
+Compile-time bounds cap `capacity` at 2,097,152 entries (≤ 256 MiB per
+instance/shard), and `maxKeyBytes` is accepted only on `Hash<str, i64>` in
+`1..4096` (default `256`). Storage is open-addressed with ≤ 50% load factor and
+backward-shift deletion (zero tombstones). Keys are stored verbatim in
+fixed-stride slots and compared byte-for-byte after a keyed hash match (zero
+collision aliasing). Unlike `Cache`, `Hash` never evicts live entries:
+inserting a new key into a full table or passing an oversized `str` key
+(`> maxKeyBytes`) fails visibly by returning `false` while updating an existing
+key at full capacity still succeeds. Reload identity includes both declaration
+name and key kind (`HashKeyKind`), so changing a table's key type across a
+reload binds to a distinct identity rather than reusing an incompatible table.
+(The former `Hash<string, Session>` example remains retired: per-shard KV gives
+wrong answers for cross-connection sessions; that use case needs
+`consistent:`/`backend:` machinery.)
 
 **LRU<K, V>** — key-value with LRU eviction when full.
 
@@ -6132,6 +6156,7 @@ udp() -> UdpSock              // UDP socket (StatsD, syslog, DNS)
 
 // --- State (per-shard by default, all bounded) ---
 Cache<K, i64>(capacity:)      // lossy per-key state slots (§3.3.6)
+Hash<IP | i64 | str, i64>(capacity:, maxKeyBytes:) // strict non-evicting table (§3.3.6)
 LRU<K,V>(capacity:, ttl:)     // key-value with LRU eviction
 Set<T>(capacity:)              // membership testing (CIDR → auto LPM trie)
 // Counter<K> is deleted — rate limiting is Rut code over Cache (§3.3.6)
@@ -6651,7 +6676,7 @@ For the audited 140-item mapping against actual compiler/codegen/runtime evidenc
 | Host routing & bounded callout profiles | `@host("...") route` scopes, fixed-endpoint sequential `httpCall` (S2.1a, `#1395`), bounded two-arm HTTP callout races in `wait any` (S2.1b, `#1396`), bounded 1–4 handle parallel `submit httpCall(...)` + `wait(h1, ...)` fanout (S2.1), and HTTP-callout `wait` composition with `Cache`/`uuid()`/`hash`/`chain after`, plus bounded Redis/OAuth/JWT-session/durable-replay `.rut` profiles |
 | Request & header mutation | `req.set` / `req.add` / `req.remove` (including request-owned dynamic header values), `ReqSetPath`, `ReqSetBody`, `ReqSetHash`, `ReqHeaderAll` / `ReqQueryAll` / `ReqUniqueCookie`, `uuid() -> str?` |
 | Auth, session & crypto profiles | `auth` helpers (API Key, Basic, rotating key, multi-auth pair, anonymous fallback, static Consumer groups), `constantTimeEqual`, MD5/SHA/HMAC, GitHub & Standard Webhooks, `SignedRequestValid`, HS256/384/512, RS256 & ES256 JWKS (`jwtHasGroup`), bounded RS256 JWT issuance/reissue (`#1427`), browser password login/session renewal/logout & replicated JWT revocation with writable-Redis fencing (`#1404`/`#1408`/`#1419`/`#1421`), OIDC browser login/Consumer reload/signing key rollover (`#1411`), bounded fixed-directory LDAPS simple Bind (`#1416`), Casbin/Wolf adapters (`#1417`), pinned-mTLS CAS ticket validation (`#1420`), `ReqTlsClientCertSha256`, `req.remove` credential stripping |
-| Rate limiting & state | Built-in `@rateLimit` (shard/global GCRA, up to 4 stacked rules, `Retry-After`) and Rut GCRA over lossy `Cache<IP, i64>` (`examples/ratelimit.rut`) with `CacheNotify` |
+| Rate limiting & state | Built-in `@rateLimit` (shard/global GCRA, up to 4 stacked rules, `Retry-After`), Rut GCRA over lossy `Cache<IP, i64>` (`examples/ratelimit.rut`) with `CacheNotify`, and strict non-evicting per-shard `Hash<IP | i64 | str, i64>` (bounded `capacity` ≤ 2M entries / ≤ 256 MiB per shard, optional `maxKeyBytes` 1..4096 defaulting to 256 for `str`, `.get(...) -> i64?`, `.set(...) -> bool`, `.remove(...) -> bool`, `.count -> i64`) |
 | Public HTTP response cache & compression | `@cache(ttl:)` for anonymous public GETs (64 entries/shard, ≤16KB wire size); streaming HTTP response compression (`gzip`, `deflate`, `br`, `zstd`) with `@compress` encoding dot-enums (`#1467`/`#1468`) |
 | CORS & local responses | Unified `middleware/cors.rut` policy (`chain before/after`, failure/timeout/cache-hit decoration), `chain after` response-header mutations, `response(status, body:)`, and H1 cleartext `redirect({...})` serialization with `authority: .requestHost`, `port: .actualListener`, and `query: .preserveRaw` |
 | Strings, JSON, integers & loops | `StrSplit`, `StrTransform`, `StrTrim*`, `StrRegexMatch`/`Replace`/`Capture`, `IpParse`/`IpInCidr`, bounded RFC 8259 JSON ops with configurable limits, checked & range-bounded integers (`Int<Lo...Hi>`, on-demand `i64->i128` width selection & `wait`-frame compaction `#1394`/`#1401`/`#1466`), handler-local `var`, verified bounded range loops, compile-time static loops, and bounded `Array` |
@@ -6667,7 +6692,7 @@ For the audited 140-item mapping against actual compiler/codegen/runtime evidenc
 | Async outbound HTTP / `fire` / dynamic `tcp` | Sequential `httpCall` (`#1395`) and bounded two-arm `wait any` races (`#1396`) exist in codegen/runtime; general multi-handle `submit`/fanout, non-blocking `fire`, and arbitrary runtime-address `tcp`/`udp` remain pending (`S2.1`–`S2.2`) |
 | Remaining scalar / crypto primitives | `aesGcm`, RSA-OAEP, and JWE remain pending (`S2.4`); `IpInCidr`, handler-local `var`, bounded loops, `time.nowUnix()`, `randomBytes(n)`, RS256 issuance, and configurable JSON/AST limits are merged |
 | Redirect boundary | H1 cleartext redirects can derive `authority: .requestHost`, `port: .actualListener` and preserve `query: .preserveRaw`; arbitrary expression targets, HTTPS upgrade policy and H2 redirect coverage remain pending (`S2.3`) |
-| Exact state & distributed limits | Lossy `Cache<IP, i64>` and fixed `@rateLimit` remain; bounded Redis client/session/replay profiles exist, while strict `Hash`, `LRU`, `Set<CIDR>`, `Gauge`, and gateway-cache integration remain pending (`S3.1`) |
+| Exact state & distributed limits | Lossy `Cache<IP, i64>`, strict non-evicting per-shard `Hash<IP | i64 | str, i64>`, and fixed `@rateLimit` are implemented; bounded Redis client/session/replay profiles exist, while `LRU`, `Set<CIDR>`, `Gauge`, and gateway-cache integration remain pending (`S3.1`) |
 | Upstream H1 TLS & full mTLS/SNI | Basic HTTP/1 upstream TLS and Host scopes are implemented; SNI multi-cert, SAN/Issuer mapping, connection-reuse gaps, and programmable `forward(backend: idx)` remain pending (`S3.2`) |
 | Enterprise auth & protocols | Bounded Forward Auth/OPA/OAuth/OIDC/LDAPS/Casbin/Wolf/CAS/JWT-session/replay profiles exist; dynamic OIDC discovery, LDAP search/directory profiles, SAML, JWE, Protobuf/GraphQL, AI/MCP, L4 TCP/UDP, and Admin/Control Plane remain pending (`S2.4`–`S4.2`) |
 
