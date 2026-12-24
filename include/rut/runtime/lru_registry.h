@@ -76,7 +76,7 @@ inline void lru_registry_publish_config(const RouteConfig& config, const void* o
     auto& registry = lru_registry();
     for (range_int<0, 4> attempt; attempt < 3; ++attempt) {
         const u64 before = registry.generation.load(std::memory_order_seq_cst);
-        if (before == 0 || (before & 1) != 0) continue;
+        if (before == 0 || (before & 1u) != 0) continue;
         const u64 identity = registry.config_identity.load(std::memory_order_seq_cst);
         const u64 after = registry.generation.load(std::memory_order_seq_cst);
         if (before != after) continue;
