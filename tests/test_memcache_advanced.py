@@ -101,7 +101,8 @@ func extPack(_ key: Bytes, _ flags: Bytes, _ cas: Bytes, _ data: Bytes) -> Bytes
     concatBytes(fifth, data, 8192)
 }
 func extManyReplyBody(_ reply: MemcacheManyReply, _ index: i32) -> Bytes {
-    guard let item = memcacheManyItem(reply, index) else { nil }
+    let pending = memcacheManyItem(reply, index)
+    guard let item = pending else { nil }
     extPack(item.key, item.flags, item.cas, item.data)
 }
 func extManyBody(_ result: MemcacheManyResult, _ index: i32) -> Bytes {
@@ -118,9 +119,12 @@ func extManyOutput(_ result: MemcacheManyResult, _ index: i32, _ countOnly: bool
     else { extManyBody(result, index) }
 }
 func extManyTriple(_ reply: MemcacheManyReply, _ index: i32) -> Bytes {
-    guard let first = extManyReplyBody(reply, index) else { nil }
-    guard let second = extManyReplyBody(reply, index) else { nil }
-    guard let third = extManyReplyBody(reply, index) else { nil }
+    let pendingFirst = extManyReplyBody(reply, index)
+    guard let first = pendingFirst else { nil }
+    let pendingSecond = extManyReplyBody(reply, index)
+    guard let second = pendingSecond else { nil }
+    let pendingThird = extManyReplyBody(reply, index)
+    guard let third = pendingThird else { nil }
     guard let a = concatBytes(first, second, 8192) else { nil }
     concatBytes(a, third, 8192)
 }
@@ -159,15 +163,18 @@ route POST "/unsigned" {
     return 204
 }
 route POST "/keys" {
-    guard let body = memcacheManyRequest(MemcacheKeys(bytes: req.bodyBytes,
+    let pendingBody = memcacheManyRequest(MemcacheKeys(bytes: req.bodyBytes,
         count: parseInt(req.header("X-Count").or("2")).or(0)),
-        extMode(req.header("X-Mode").or("get")), parseInt(req.header("X-TTL").or("0")).or(-1)) else { return 400 }
+        extMode(req.header("X-Mode").or("get")), parseInt(req.header("X-TTL").or("0")).or(-1))
+    guard let body = pendingBody else { return 400 }
     return response(200, body: body)
 }
 route POST "/addkey" {
-    guard let keys = memcacheKeysAdd(MemcacheKeys(bytes: Bytes(req.header("X-Keys").or("")),
-        count: parseInt(req.header("X-Count").or("0")).or(-1)), req.bodyBytes) else { return 400 }
-    guard let body = memcacheManyRequest(keys, MemcacheRetrievalMode.cas, 0) else { return 400 }
+    let pendingKeys = memcacheKeysAdd(MemcacheKeys(bytes: Bytes(req.header("X-Keys").or("")),
+        count: parseInt(req.header("X-Count").or("0")).or(-1)), req.bodyBytes)
+    guard let keys = pendingKeys else { return 400 }
+    let pendingBody = memcacheManyRequest(keys, MemcacheRetrievalMode.cas, 0)
+    guard let body = pendingBody else { return 400 }
     return response(200, body: body)
 }
 route POST "/cas" {
@@ -227,7 +234,8 @@ route POST "/many-triple" {
         extMode(req.header("X-Mode").or("get")), 0)
     let finished = extManyFinish(connection, result)
     guard finished else { return 500 }
-    guard let body = extManyTripleResult(result, parseInt(req.header("X-Index").or("-1")).or(-1)) else { return 404 }
+    let pendingBody = extManyTripleResult(result, parseInt(req.header("X-Index").or("-1")).or(-1))
+    guard let body = pendingBody else { return 404 }
     return response(200, body: body)
 }
 route POST "/many" {
@@ -244,8 +252,9 @@ route POST "/many" {
     guard status != 503 else { return 503 }
     guard status != 504 else { return 504 }
     guard status == 200 else { return 502 }
-    guard let body = extManyOutput(result, parseInt(req.header("X-Index").or("0")).or(-1),
-        req.header("X-Count-Only").or("") == "yes") else { return 404 }
+    let pendingBody = extManyOutput(result, parseInt(req.header("X-Index").or("0")).or(-1),
+        req.header("X-Count-Only").or("") == "yes")
+    guard let body = pendingBody else { return 404 }
     return response(200, body: body)
 }
 route POST "/gets" {
@@ -261,7 +270,8 @@ route POST "/gets" {
     guard status != 503 else { return 503 }
     guard status != 504 else { return 504 }
     guard status == 200 else { return 502 }
-    guard let body = extGetsBody(result) else { return 502 }
+    let pendingBody = extGetsBody(result)
+    guard let body = pendingBody else { return 502 }
     return response(200, body: body)
 }
 route POST "/gats" {
@@ -277,7 +287,8 @@ route POST "/gats" {
     guard status != 503 else { return 503 }
     guard status != 504 else { return 504 }
     guard status == 200 else { return 502 }
-    guard let body = extGetsBody(result) else { return 502 }
+    let pendingBody = extGetsBody(result)
+    guard let body = pendingBody else { return 502 }
     return response(200, body: body)
 }
 route POST "/gat" {
@@ -302,7 +313,8 @@ route POST "/retain" {
     let later = memcacheGet(connection, b"key")
     let closed = connection.close()
     guard getStatus(later) == 200 else { return 500 }
-    guard let body = extManyBody(result, 0) else { return 500 }
+    let pendingBody = extManyBody(result, 0)
+    guard let body = pendingBody else { return 500 }
     return response(200, body: body)
 }
 '''

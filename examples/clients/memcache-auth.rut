@@ -35,7 +35,9 @@ func memcacheAuthRequest(_ username: Bytes, _ password: Bytes) {
 func memcacheAuthReceive(_ connection: TcpConnection, _ stream: MemcacheStream, _ key: Bytes) {
     if stream.reply.kind == 0 {
         guard stream.bytes.count < 8192 else { nil }
-        let reading = connection.receive(8192 - stream.bytes.count, 1000)
+        let remaining = 8192 - stream.bytes.count
+        guard !remaining.overflow else { nil }
+        let reading = connection.receive(remaining.value, 1000)
         guard let chunk = reading else { nil }
         guard chunk.count > 0 else { nil }
         memcacheFeed(stream, chunk, key)
