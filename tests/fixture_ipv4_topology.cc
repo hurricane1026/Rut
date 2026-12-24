@@ -2578,7 +2578,7 @@ static bool collect_ipv4_conflicts(const std::string& ip_path,
         return false;
     }
 
-    if (!run_command({"docker", "network", "ls", "-q"},
+    if (!run_command({"docker", "network", "ls", "--no-trunc", "-q"},
                      result,
                      15000,
                      false,
@@ -2593,21 +2593,25 @@ static bool collect_ipv4_conflicts(const std::string& ip_path,
     std::string id;
     while (ids >> id) {
         CommandResult inspect;
-        if (!run_command({"docker",
-                          "network",
-                          "inspect",
-                          "-f",
-                          "{{range .IPAM.Config}}{{println .Subnet}}{{end}}",
-                          id},
-                         inspect,
-                         15000,
-                         false,
-                         false,
-                         nullptr,
-                         kInventoryOutputLimit) ||
-            !exited_zero(inspect)) {
-            error = "Docker network IPv4 subnet inspection failed for " + id + ": " +
-                    trim(inspect.output);
+        const bool inspected = run_command({"docker",
+                                            "network",
+                                            "inspect",
+                                            "-f",
+                                            "{{range .IPAM.Config}}{{println .Subnet}}{{end}}",
+                                            id},
+                                           inspect,
+                                           15000,
+                                           false,
+                                           false,
+                                           nullptr,
+                                           kInventoryOutputLimit);
+        if (!inspected || !exited_zero(inspect)) {
+            const auto diagnostic = trim(inspect.output);
+            // A network can disappear between enumeration and inspection.
+            if (inspected && inspect.started && !inspect.timed_out && WIFEXITED(inspect.status) &&
+                diagnostic == "Error response from daemon: network " + id + " not found")
+                continue;
+            error = "Docker network IPv4 subnet inspection failed for " + id + ": " + diagnostic;
             return false;
         }
         std::istringstream subnet_lines(inspect.output);
