@@ -2022,36 +2022,33 @@ completion/reset, or client disconnect releases the lease exactly once without
 `defer`. Out-of-range slots, non-positive limits, or reaching the per-connection
 lease cap fail visibly by returning `false`.
 
-**LRU<K, V>** — key-value with LRU eviction when full.
+**`LRU<str, str>`** is a fixed-capacity, shard-local byte cache with TTL and
+LRU eviction. Both `capacity:` and a positive duration literal `ttl:` are
+required. `maxKeyBytes:` and `maxValueBytes:` are optional; they default to
+256 and 4096 and must be in 1–4096 and 1–16384 respectively. Capacity is at
+most 2M entries, subject to a combined 256 MiB index and node budget per shard.
 
 ```swift
-let responseCache = LRU<string, CachedResponse>(capacity: 10000, ttl: 5m)
-
-responseCache.set(key, resp)
-let cached = responseCache.get(key)   // V? — hit refreshes access time
-```
-
-Optional `coalesce: true` — request coalescing (singleflight). Prevents thundering
-herd on cache miss: only one request fetches from upstream, others wait for the result.
-Same pattern as nginx `proxy_cache_lock`.
-
-```swift
-let cache = LRU<string, string>(capacity: 10000, ttl: 5m, coalesce: true)
-
-get /users/:id {
-    let key = "/users/\(req.params.id)"
-    // miss + in-flight → auto wait for first request
-    if let cached = cache.get(key) { return 200, cached }
-    let resp = forward(userService, load_balance: .roundRobin, buffered: true)
-    cache.set(key, resp.body)        // stores result + wakes all waiting connections
-    return resp
+let recent = LRU<str, str>(capacity: 128, ttl: 5m)
+route GET "/sample" {
+    let stored = recent.set("key", "value")
+    if let value = recent.get("key") { return 200 } else { return 404 }
 }
 ```
 
-Implementation: per-shard, single-threaded. On `cache.get()` miss with pending
-in-flight request for same key, the runtime suspends the connection (adds to
-intrusive linked list). On `cache.set()`, resumes all waiters with the value.
-No mutex needed — single thread per shard.
+`get(key) -> str?` copies the value into request-owned memory and promotes a
+hit without extending its expiration. `set(key, value) -> bool` refreshes the
+expiration; `remove(key) -> bool` reports whether a live entry was removed.
+Expired entries miss. A new entry at capacity replaces an expired entry first,
+otherwise the least recently used entry. Empty and NUL-containing strings are
+valid. Oversized values, allocation failures, or unavailable state fail closed
+as `false` or a miss. Each shard owns its table; program replacement clears
+entries and repeated activation of the same program is idempotent. This is
+lossy state and must not hold data whose absence produces a wrong answer.
+
+Other key/value types, persistence, cross-shard sharing, `coalesce: true`, and
+LRU operations in wait, timer, or WebSocket contexts remain unsupported. The
+[synthetic executable example](examples/lru.rut) exercises the supported API.
 
 **Set\<IP> / Set\<CIDR>** — exact per-shard IPv4 membership sets (implemented; `Set<string>` remains pending).
 
@@ -2109,9 +2106,9 @@ Use cases: feature flags, upstream health status, compact boolean arrays.
 | `ttl:` | LRU | Entry expiry time (Cache has no ttl — expiry is lazy, packed into the value) |
 | `errorRate:` | Bloom (required) | False positive rate, determines memory usage |
 | `size:` | Bitmap (required) | Number of bits |
-| `persist: true` | all | Preserve data across hot reload; compile error if struct layout changed |
+| `persist: true` | all | ⏳ Pending; LRU entries are cleared on program replacement |
 | `consistent: true` | Cache, Set | Single-owner routing by key hash (removes shard divergence; lossy containers stay approximate); SPSC round-trip cost; compiler warning, suppress with `// rut:allow(consistent)` |
-| `coalesce: true` | LRU | Request coalescing — on cache miss with in-flight request for same key, suspend and wait instead of sending duplicate upstream request |
+| `coalesce: true` | LRU | ⏳ Pending request coalescing |
 | `backend: .redis(addr)` | — (reserved) | ⏳ Future cross-node storage; no Cache form is specified until reads have an explicit freshness/refresh contract |
 
 **All state is per-shard by default.** Each shard owns an independent copy, single-threaded access,
@@ -4043,21 +4040,10 @@ defaults {
 }
 ```
 
-For custom caching logic, use `LRU` state type + `forward(buffered: true)`:
-
-```swift
-let responseCache = LRU<string, string>(capacity: 10000, ttl: 5m)
-
-get /users/:id {
-    let key = "/users/\(req.params.id)"
-    if let cached = responseCache.get(key) {
-        return 200, cached
-    }
-    let resp = forward(userService, load_balance: .roundRobin, buffered: true)
-    responseCache.set(key, resp.body)
-    return resp
-}
-```
+The supported `LRU<str, str>` is an independent per-shard cache. Automatic
+HTTP response caching and buffered forwarding are separate features; LRU does
+not provide request coalescing, shared state, or gateway-cache integration.
+See [the synthetic LRU example](examples/lru.rut).
 
 #### 3.4.7 Traffic Mirroring
 
@@ -6181,8 +6167,8 @@ udp() -> UdpSock              // UDP socket (StatsD, syslog, DNS)
 // --- State (per-shard by default, all bounded) ---
 Cache<K, i64>(capacity:)      // lossy per-key state slots (§3.3.6)
 Hash<IP | i64 | str, i64>(capacity:, maxKeyBytes:) // strict non-evicting table (§3.3.6)
-LRU<K,V>(capacity:, ttl:)     // key-value with LRU eviction
-Set<IP>(capacity:) / Set<CIDR>(capacity:) // implemented exact IPv4 LPM radix trie (§3.3.6); Set<string> pending
+LRU<str,str>(capacity:, ttl:, maxKeyBytes:, maxValueBytes:) // per-shard LRU
+Set<IP>(capacity:) / Set<CIDR>(capacity:) // exact IPv4 LPM radix trie (§3.3.6); Set<str> pending
 // Counter<K> is deleted — rate limiting is Rut code over Cache (§3.3.6)
 Bloom<T>(capacity:, errorRate:) // probabilistic set, memory-efficient
 Bitmap(size:)                  // fixed-size bit array
@@ -6488,6 +6474,11 @@ checked-result semantics, described in the integer arithmetic section.
 
 ### 3.9 Complete Example
 
+⏳ This is a historical design sketch, not an executable production example.
+It includes unsupported APIs such as LRU coalescing and buffered forwarding;
+per-shard lossy LRU is not suitable for caching authorization or session data.
+For the implemented LRU surface see [§3.3.6](#336-state-types).
+
 ```swift
 // production.rut
 
@@ -6716,7 +6707,7 @@ For the audited 140-item mapping against actual compiler/codegen/runtime evidenc
 | Async outbound HTTP / `fire` / dynamic `tcp` | Sequential `httpCall` (`#1395`) and bounded two-arm `wait any` races (`#1396`) exist in codegen/runtime; general multi-handle `submit`/fanout, non-blocking `fire`, and arbitrary runtime-address `tcp`/`udp` remain pending (`S2.1`–`S2.2`) |
 | Remaining scalar / crypto primitives | `aesGcm`, RSA-OAEP, and JWE remain pending (`S2.4`); `IpInCidr`, handler-local `var`, bounded loops, `time.nowUnix()`, `randomBytes(n)`, RS256 issuance, and configurable JSON/AST limits are merged |
 | Redirect boundary | H1 cleartext redirects can derive `authority: .requestHost`, `port: .actualListener` and preserve `query: .preserveRaw`; arbitrary expression targets, HTTPS upgrade policy and H2 redirect coverage remain pending (`S2.3`) |
-| Exact state & distributed limits | Lossy `Cache<IP, i64>`, strict non-evicting per-shard `Hash<IP | i64 | str, i64>`, exact per-shard `Gauge(capacity:)` with auto-released leases, exact per-shard `Set<CIDR>` / `Set<IP>` IPv4 LPM radix trie tables, and fixed `@rateLimit` are implemented; bounded Redis client/session/replay profiles exist, while `LRU`, `Set<string>`, and gateway-cache integration remain pending (`S3.1`) |
+| Exact state & distributed limits | Lossy `Cache<IP, i64>`, strict non-evicting per-shard `Hash<IP | i64 | str, i64>`, and fixed `@rateLimit` are implemented; bounded Redis client/session/replay profiles exist, while LRU coalescing and gateway-cache integration remain pending (`S3.1`) |
 | Upstream H1 TLS & full mTLS/SNI | Basic HTTP/1 upstream TLS and Host scopes are implemented; SNI multi-cert, SAN/Issuer mapping, connection-reuse gaps, and programmable `forward(backend: idx)` remain pending (`S3.2`) |
 | Enterprise auth & protocols | Bounded Forward Auth/OPA/OAuth/OIDC/LDAPS/Casbin/Wolf/CAS/JWT-session/replay profiles exist; dynamic OIDC discovery, LDAP search/directory profiles, SAML, JWE, Protobuf/GraphQL, AI/MCP, L4 TCP/UDP, and Admin/Control Plane remain pending (`S2.4`–`S4.2`) |
 

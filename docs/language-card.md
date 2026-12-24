@@ -811,7 +811,6 @@ let admitted = inflight.acquire(0, 10)  // bool — increments slot 0 iff < 10; 
 let active   = inflight.get(0)          // i64? — current in-flight count (nil if out of range)
 let cap      = inflight.capacity        // i64  — declared slot count
 
-let cache     = LRU<str, str>(capacity: 10000, ttl: 5m, coalesce: true)  // ⏳ pending
 // Exact IPv4 LPM radix trie set (eBPF BPF_MAP_TYPE_LPM_TRIE model):
 // preallocated 2*capacity+4 node pool with intrusive freelist; zero eviction,
 // full capacity or malformed CIDR fails visibly returning false.
@@ -821,6 +820,11 @@ let added     = denyCidr.add("10.0.0.0/8")     // bool (Set<IP>.add takes IP)
 let matched   = denyCidr.contains(req.remoteAddr)  // bool — true if any covering prefix matches
 let removed   = denyCidr.remove("10.0.0.0/8")  // bool — prunes and reclaims trie nodes
 let total     = denyCidr.count                 // i64  — live prefix count
+// Fixed-TTL, per-shard LRU; contents are disposable and reset on program replacement.
+let cache = LRU<str, str>(capacity: 10000, ttl: 5m) // key/value defaults: 256/4096 bytes
+let hit = cache.get("a")                         // str?; hit promotes recency
+let stored = cache.set("a", "b")                 // bool; false if oversized or unavailable
+let removed = cache.remove("a")                  // bool; false on miss or expiry
 let seen      = Bloom<str>(capacity: 1000000, errorRate: 0.01)           // ⏳ pending
 let flags     = Bitmap(size: 256)                                        // ⏳ pending
 
@@ -828,6 +832,20 @@ let flags     = Bitmap(size: 256)                                        // ⏳ 
 // remains lossy and separate get/set operations are not an atomic update.
 // ⏳ cross-node backend is unspecified until Cache has a freshness contract.
 ```
+
+`LRU<str, str>` requires positive `capacity` and a positive duration literal
+`ttl`. Optional `maxKeyBytes` and `maxValueBytes` default to 256 and 4096;
+their ranges are 1–4096 and 1–16384. Capacity is at most 2M entries and the
+combined index and node storage must fit within 256 MiB per instance and shard.
+Keys and values may contain NUL bytes or be empty. Successful reads copy the
+value into request-owned storage and promote it without extending its TTL;
+writes refresh TTL. An expired entry is a miss. Insertion at capacity first
+reuses an expired entry, otherwise evicts the least recently used entry.
+A failed allocation or oversized input returns a miss or `false`. Program
+replacement clears the cache; no cross-shard consistency or persistence is
+promised. `coalesce`, other key/value types, and use in wait, timer and
+WebSocket contexts are not supported. See [state decisions](state-types.md)
+and [the executable synthetic example](../examples/lru.rut).
 
 ### Cross-shard notification
 

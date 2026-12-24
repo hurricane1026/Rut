@@ -136,7 +136,7 @@
 | 编号 | TODO 条目 | 当前状态 | 已有代码 / 文档证据 | 缺口与所需原语 | 目标 Batch |
 |---|---|---|---|---|---|
 | K079 | HTTP 响应缓存 | 部分支持 | `@cache(ttl:)`（64 条/shard、≤16KB、仅匿名 GET） | 缺可配容量、Vary/304/Stale/Purge/私有隔离（`P4`） | S3.1 |
-| K080 | Redis 等高级缓存 | 部分支持 | [examples/clients/redis-client.rut](../examples/clients/redis-client.rut) 已提供固定端点 Redis GET/SET、命令与会话 profiles | 缺 gateway-cache integration、LRU/Vary/TTL/Purge 等精确缓存语义；不以动态 TCP 作为已有 client 的前置条件 | S3.1 |
+| K080 | Redis 等高级缓存 | 部分支持 | [examples/clients/redis-client.rut](../examples/clients/redis-client.rut) 已提供固定端点 Redis GET/SET、命令与会话 profiles | 已支持分片内 `LRU<str, str>` 与固定 TTL；仍缺 gateway-cache integration、回源合并、Vary/Purge 等缓存语义；不以动态 TCP 作为已有 client 的前置条件 | S3.1 |
 | K081 | GraphQL 查询缓存 | 缺失 | 无 | `P2` + `P4` + GraphQL `.rut` 模块 | S4.1 |
 | K082 | LLM 结果/语义缓存 | 缺失 | 无 | `P1`（向量库调用）+ `P4` + `.rut` 模块 | S4.1 |
 | K083 | Gzip/Brotli 压缩 | 部分支持 | 流式 HTTP 响应压缩（`gzip`、`deflate`、`br`、`zstd`，基于 safecpp 加固的 zlib-ng/brotli/zstd，[#1467](https://github.com/hurricane1026/Rut/pull/1467)）与 `@compress` 编码枚举（[#1468](https://github.com/hurricane1026/Rut/pull/1468)）已合并 | 缺请求/响应解压与可编程体压缩原语（`P2`） | S2.3 |

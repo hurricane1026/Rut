@@ -4585,6 +4585,16 @@ if(RUT_ENABLE_JIT)
 
     if(Python3_Interpreter_FOUND)
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            foreach(lru_backend epoll io_uring)
+                foreach(lru_opt 0 2)
+                    add_test(NAME test_lru_e2e_${lru_backend}_opt${lru_opt}
+                        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_lru_e2e.py
+                            --server $<TARGET_FILE:rut> --source ${PROJECT_SOURCE_DIR}/examples/lru.rut
+                            --backend ${lru_backend} --opt ${lru_opt})
+                    set_tests_properties(test_lru_e2e_${lru_backend}_opt${lru_opt} PROPERTIES
+                        LABELS "integration;state" TIMEOUT 90 SKIP_RETURN_CODE 77)
+                endforeach()
+            endforeach()
             foreach(jwt_access_backend epoll io_uring)
                 foreach(jwt_access_opt 0 2)
                     add_test(NAME test_jwt_access_profile_${jwt_access_backend}_opt${jwt_access_opt}

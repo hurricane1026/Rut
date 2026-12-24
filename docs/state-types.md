@@ -70,8 +70,10 @@ hashing, no eviction, present-from-creation.
 ## D5. Exact byte keys and fixed TTL in the shard-local LRU
 
 [`LruTable`](../include/rut/runtime/lru_table.h) is a C++ runtime component.
-Rut declarations, JIT helpers, reload persistence and sharing across shards
-remain outside this implementation.
+`LRU<str, str>` declarations and JIT/native helpers use this component. Each
+shard owns its table; a new program activation discards old entries, while
+repeated activation of the same program is idempotent. Cross-shard sharing,
+reload persistence and request coalescing remain unavailable.
 
 - A caller supplies one positive TTL in microseconds and a hash seed at
   initialization. The key and value limits are 1–4096 and 1–16384 bytes
@@ -94,3 +96,7 @@ remain outside this implementation.
 
 [Unit tests](../tests/test_lru_table.cc) compare eviction, removal and expiry
 against a linear reference model and exercise binary data and clock limits.
+
+[Real-socket tests](../tests/test_lru_e2e.py) exercise the synthetic
+[example](../examples/lru.rut) with both Linux backends and O0/O2. The native
+and JIT loader tests cover pinned configurations and program replacement.
