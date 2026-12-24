@@ -2855,8 +2855,9 @@ void on_h2_sent(void* lp, Connection& conn, IoEvent ev) {
             return;
         }
         conn.transition_to_sending(&on_h2_sent<Loop>);
-        u32 remaining = 0;
+        i64 remaining = 0;
         if (sub_overflow(kSendLen, kNext, &remaining) ||
+            remaining > range_constant<UINT32_MAX>().value() ||
             !loop->submit_send(conn, conn.send_buf.data() + kNext, remaining)) {
             if (Http2Conn* h2 = resolve_h2(loop, conn)) h2_clear_outbound(*h2);
             loop->close_conn(conn);

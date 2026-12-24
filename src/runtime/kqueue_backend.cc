@@ -90,7 +90,7 @@ core::Expected<void, Error> KqueueBackend::init(u32 /*shard_id*/, i32 listener) 
     tls_read_hint_ = kMaxFdMap;
     failure_.store(0, std::memory_order_relaxed);
     for (const auto index : checked_index_range<kMaxFdMap>::constant<kMaxFdMap>()) {
-        const auto i = index.to<u32>();
+        const auto i = index.to<decltype(IoEvent::conn_id)>();
         downstream_fd_map[i] = upstream_fd_map[i] = -1;
         active_upstream_episode[i] = 0;
         downstream_read_[i] = upstream_read_[i] = ReadMode::Disabled;
@@ -279,7 +279,11 @@ void KqueueBackend::clear_send_state(u32 id) {
     return true;
 }
 
-bool KqueueBackend::queue(u32 id, IoEventType type, i32 result, u32 episode, u8 aux) {
+[[nodiscard]] bool KqueueBackend::queue(decltype(IoEvent::conn_id) id,
+                                        IoEventType type,
+                                        IoEvent::Result result,
+                                        decltype(IoEvent::upstream_episode) episode,
+                                        u8 aux) {
     return queue(completion(id, type, result, episode, aux));
 }
 
@@ -708,7 +712,7 @@ bool KqueueBackend::receive(Connection& conn, bool upstream, IoEvent& event) {
         socklen_t length = sizeof(error);
         if (getsockopt(upstream_fd_map[id], SOL_SOCKET, SO_ERROR, &error, &length) < 0)
             error = errno;
-        const i32 result =
+        const IoEvent::Result result =
             error == 0 ? 0 : Error::make(error, Error::Source::Socket).negative_result();
         *events = completion(id, type, result, episode);
         return 1;

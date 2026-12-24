@@ -1223,8 +1223,9 @@ void grpc_on_upstream_sent(void* lp, Connection& conn, IoEvent ev) {
         return;
     }
     if (next < length) {
-        u32 remaining = 0;
+        i64 remaining = 0;
         if (sub_overflow(length, next, &remaining) ||
+            remaining > range_constant<UINT32_MAX>().value() ||
             !loop->submit_send(conn, conn.send_buf.data() + next, remaining))
             loop->close_conn(conn);
         return;

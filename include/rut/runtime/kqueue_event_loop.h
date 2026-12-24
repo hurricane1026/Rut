@@ -226,7 +226,7 @@ public:
         timer.init();
         constexpr auto kCapacity = ConnectionSlotCount::constant<kMaxConns>();
         for (const auto index : checked_index_range<kMaxConns>::constant<kMaxConns>()) {
-            const auto i = index.to<u32>();
+            const auto i = index.to<decltype(IoEvent::conn_id)>();
             conns[i].reset();
             conns[i].id = i;
             conns[i].shard_id = bounded_remainder<256>(id).to<u8>();
@@ -914,7 +914,7 @@ public:
                 // event retries due probe deadlines after the catch-up batch is gone.
                 if (!catchup_reaches_probe_timeout && !is_draining())
                     request_health_sweep_after_batch();
-                for (i32 remaining = ticks; remaining > 0;) {
+                for (auto remaining = ticks; remaining > 0;) {
                     if (!try_subtract_from(&remaining, 1))
                         RUT_TRAP("kqueue timer catch-up count underflow");
                     timer.advance([this](Connection* c) {
@@ -985,7 +985,7 @@ public:
                     i64 period = drain_period_.load(std::memory_order_relaxed);
                     u64 now = monotonic_secs();
                     for (const auto index : checked_index_range<kMaxConns>::constant<kMaxConns>()) {
-                        const auto i = index.to<u32>();
+                        const auto i = index.to<decltype(IoEvent::conn_id)>();
                         if (const Http2Conn* h2 = conns[i].h2.resolve(h2_pool);
                             conns[i].fd >= 0 && conns[i].state == ConnState::ReadingHeader && h2 &&
                             h2->grpc.active && !h2->goaway_sent)
@@ -1115,7 +1115,7 @@ private:
 public:
     void force_close_all() {
         for (const auto index : checked_index_range<kMaxConns>::constant<kMaxConns>()) {
-            const auto i = index.to<u32>();
+            const auto i = index.to<decltype(IoEvent::conn_id)>();
             // A health probe deliberately has fd == -1 with upstream_fd >= 0 (no
             // downstream socket), so the fd >= 0 guard alone would leak its
             // upstream socket + slot when graceful drain hits its deadline mid-
