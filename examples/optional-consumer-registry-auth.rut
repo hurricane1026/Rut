@@ -1,0 +1,27 @@
+// AUTH_REGISTRY is trusted version-1 JSON or "@live" with --consumer-registry-file.
+// Only Authorization and X-API-Key carry credentials here. Missing both means
+// anonymous access (204). A presented credential must authenticate on its own.
+// Query parameters, cookies and client-supplied identity headers are ignored.
+listen :8080
+
+func authenticate(_ keyCount: i32, _ key: str, _ value: str) -> Json {
+    if keyCount == 1 {
+        consumerAuthenticate(key, env("AUTH_REGISTRY"), "header")
+    } else {
+        if let token = bearerToken(value) {
+            consumerAuthenticate(value, env("AUTH_REGISTRY"), "bearer")
+        } else {
+            consumerAuthenticate(value, env("AUTH_REGISTRY"), "basic")
+        }
+    }
+}
+
+route GET "/optional" {
+    let authCount = req.headerCount("Authorization")
+    let keyCount = req.headerCount("X-API-Key")
+    guard authCount != 0 || keyCount != 0 else { return 204 }
+    guard (authCount == 1 && keyCount == 0) || (authCount == 0 && keyCount == 1) else { return 401 }
+    guard let identity = authenticate(keyCount, req.uniqueHeader("X-API-Key").or(""), req.authorization.or("")) else { return 401 }
+    guard let subject = json.string(json.get(identity, "/consumerId").or(identity)) else { return 503 }
+    return response(200, body: subject)
+}
