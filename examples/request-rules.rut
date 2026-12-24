@@ -1,0 +1,27 @@
+// RULES_ENDPOINT is a configuration-owned httpCall TLS policy for a GET endpoint.
+// Every request fetches a complete policy; no downstream data is sent to it.
+import "middleware/request_rules.rut"
+listen :8080
+upstream backend at "127.0.0.1:9000"
+
+route GET "/reports/:id" {
+    guard req.headerCount("User-Agent") >= 0 && req.headerCount("User-Agent") <= 1 &&
+        req.headerCount("Referer") >= 0 && req.headerCount("Referer") <= 1 else { return 400 }
+    let ua = req.header("User-Agent").or("")
+    let path = req.pathOnly
+    let referer = req.header("Referer").or("")
+    guard let request = request_rules.request() else { return 503 }
+    let pending = httpCall(env("RULES_ENDPOINT"), request, 300)
+    guard let reply = pending else { return 503 }
+    guard let policy = request_rules.policy(reply) else { return 503 }
+    let pendingRows = policy.split("\n")
+    guard let rows = pendingRows else { return 503 }
+    var decision = 0
+    for i in 0..<64 {
+        guard i < int(rows.count) else { break }
+        decision = max(decision, request_rules.check(rows.get(i).or(""), ua, path, referer))
+    }
+    guard decision != 2 else { return 503 }
+    guard decision == 0 else { return 403 }
+    return forward(backend, load_balance: .roundRobin)
+}
