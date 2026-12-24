@@ -4728,6 +4728,105 @@ TEST(frontend, hash_decl_rejects_imported_module) {
     }
 }
 
+TEST(frontend, gauge_decl_and_ops_analyze_and_lower) {
+    const auto src = R"rut(
+let inflight = Gauge(capacity: 16)
+
+route GET "/g" {
+    guard inflight.acquire(0, 4) else { return 503 }
+    let cur = inflight.get(0).or(0)
+    let cap = inflight.capacity
+    if cur > 0 && cap == 16 { return 200 } else { return 500 }
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    REQUIRE_EQ(hir->gauges.len, 1u);
+    CHECK(hir->gauges[0].name.eq(lit("inflight")));
+    CHECK_EQ(hir->gauges[0].capacity, 16);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    REQUIRE_EQ(mir->gauges.len, 1u);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    CHECK_EQ(rir.module.gauge_instance_count, 1);
+    CHECK(function_has_op(rir.module.functions[0], rir::Opcode::GaugeAcquire));
+    CHECK(function_has_op(rir.module.functions[0], rir::Opcode::GaugeGet));
+    CHECK(function_has_op(rir.module.functions[0], rir::Opcode::GaugeCapacity));
+    rir.destroy();
+}
+
+TEST(frontend, gauge_decl_rejects_invalid_forms) {
+    const char* bad_sources[] = {
+        R"rut(let g = Gauge<i64>(capacity: 16)
+route GET "/x" { return 200 })rut",
+        R"rut(let g = Gauge(capacity: 0)
+route GET "/x" { return 200 })rut",
+        R"rut(let g = Gauge(capacity: 70000)
+route GET "/x" { return 200 })rut",
+        R"rut(let g = Gauge(capacity: 16)
+route GET "/x" { let v = g.get("bad").or(0) return 200 })rut",
+        R"rut(let g = Gauge(capacity: 16)
+route GET "/x" { let v = g.unknownProp return 200 })rut",
+    };
+    for (const char* src : bad_sources) {
+        auto lexed = lex(lit(src));
+        REQUIRE(lexed);
+        auto ast = parse_file_heap(lexed.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        CHECK_FALSE(hir.has_value());
+    }
+}
+
+TEST(frontend, gauge_decl_rejects_imported_module) {
+    const std::string dir =
+        (std::filesystem::temp_directory_path() / "rut_import_gauge_frontend").string();
+    std::filesystem::remove_all(dir);
+    REQUIRE(std::filesystem::create_directories(dir));
+    struct DirCleanup {
+        std::string path;
+        ~DirCleanup() { std::filesystem::remove_all(path); }
+    } cleanup{dir};
+
+    const char* helper_sources[] = {
+        "let g = Gauge(capacity: 4)\n"
+        "func peek() -> i64 { g.get(0).or(0) }\n",
+        "let h = Hash<i64, i64>(capacity: 4)\n"
+        "func peek() -> i64 { h.get(0).or(0) }\n",
+    };
+    const auto main_src = R"rut(
+import "helper.rut"
+let local_g = Gauge(capacity: 4)
+route GET "/x" {
+    let v = peek()
+    if v == 0 { return 200 } else { return 500 }
+}
+)rut";
+    for (const char* helper_src : helper_sources) {
+        std::ofstream out(dir + "/helper.rut", std::ios::binary | std::ios::trunc);
+        out << helper_src;
+        out.flush();
+        REQUIRE(out.good());
+        auto lexed = lex(lit(main_src));
+        REQUIRE(lexed);
+        auto ast = parse_file_heap(lexed.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap_with_path(ast.value(), dir + "/main.rut");
+        CHECK_FALSE(hir.has_value());
+        if (!hir.has_value()) {
+            CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
+            CHECK(hir.error().detail.eq(
+                lit_str("state declarations in imported modules are not supported yet")));
+        }
+    }
+}
+
 TEST(frontend, cache_notify_accepts_default_int_shard) {
     const auto src = R"rut(
 let c = Cache<IP, i64>(capacity: 64)

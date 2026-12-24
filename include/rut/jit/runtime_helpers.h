@@ -899,6 +899,11 @@ void rut_helper_hash_get_str_bound(rut::i64 instance,
                                                     const char* key_ptr,
                                                     rut::i64 key_len);
 [[nodiscard]] rut::i64 rut_helper_hash_count_bound(rut::i64 instance, rut::u64 identity);
+void rut_helper_gauge_get_bound(
+    rut::i64 instance, rut::u64 identity, rut::i64 slot, rut::u8* out_has, rut::i64* out_val);
+[[nodiscard]] rut::u8 rut_helper_gauge_acquire_bound(
+    void* conn, rut::i64 instance, rut::u64 identity, rut::i64 slot, rut::i64 limit);
+[[nodiscard]] rut::i64 rut_helper_gauge_capacity_bound(rut::i64 instance, rut::u64 identity);
 rut::u8 rut_helper_notify_cache_set_to_shard(rut::u64 identity,
                                              rut::u32 key,
                                              rut::i64 value,

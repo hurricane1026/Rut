@@ -32,6 +32,7 @@
 #include "rut/runtime/crypto_c.h"
 #include "rut/runtime/format_integer.h"
 #include "rut/runtime/forward_auth.h"
+#include "rut/runtime/gauge_table.h"
 #include "rut/runtime/grpc_protocol.h"
 #include "rut/runtime/hash.h"
 #include "rut/runtime/hash_table.h"
@@ -2105,6 +2106,11 @@ struct CacheLocalState {
         u64 hash_birth_generations[HashRegistry::kMaxInstances] = {};
         u64 hash_generation = 0;
         bool hash_alloc_failed_logged[HashRegistry::kMaxInstances] = {};
+        GaugeTable gauge_tables[GaugeRegistry::kMaxInstances];
+        u64 gauge_identities[GaugeRegistry::kMaxInstances] = {};
+        u64 gauge_birth_generations[GaugeRegistry::kMaxInstances] = {};
+        u64 gauge_generation = 0;
+        bool gauge_alloc_failed_logged[GaugeRegistry::kMaxInstances] = {};
         void reset() {
             for (auto& t : tables) t.destroy();
             for (u32 i = 0; i < CacheRegistry::kMaxInstances; i++) {
@@ -2126,6 +2132,17 @@ struct CacheLocalState {
                 slot.at(hash_alloc_failed_logged) = false;
             }
             hash_generation = 0;
+            for (auto& gt : gauge_tables) gt.destroy();
+            using GaugeCount = range_int<0, GaugeRegistry::kMaxInstances + 1>;
+            using GaugeSlot = range_int<0, GaugeRegistry::kMaxInstances>;
+            for (GaugeCount i; i < GaugeRegistry::kMaxInstances; ++i) {
+                GaugeSlot slot;
+                if (!slot.try_set(i.value())) break;
+                slot.at(gauge_identities) = 0;
+                slot.at(gauge_birth_generations) = 0;
+                slot.at(gauge_alloc_failed_logged) = false;
+            }
+            gauge_generation = 0;
         }
         ~ShardTables() { reset(); }
     };
@@ -2489,6 +2506,167 @@ inline void hash_registry_pause() {
     }
     return &t;
 }
+
+struct GaugeRegistrySnapshot {
+    u64 generation;
+    i64 count;
+    i64 capacities[rut::GaugeRegistry::kMaxInstances];
+    u64 identities[rut::GaugeRegistry::kMaxInstances];
+    u64 births[rut::GaugeRegistry::kMaxInstances];
+
+    [[nodiscard]] i64 resolve(u64 identity, i64 hint) const {
+        if (hint >= 0 && hint < count && hint < rut::GaugeRegistry::kMaxInstances) {
+            range_int<0, rut::GaugeRegistry::kMaxInstances> slot;
+            if (slot.try_set(hint) && slot.at(identities) == identity) return slot.value();
+        }
+        for (range_int<0, rut::GaugeRegistry::kMaxInstances + 1> i;
+             i.value() < count && i.value() < rut::GaugeRegistry::kMaxInstances;
+             ++i) {
+            range_int<0, rut::GaugeRegistry::kMaxInstances> slot;
+            if (!slot.try_set(i.value())) break;
+            if (slot.at(identities) == identity) return slot.value();
+        }
+        return count;
+    }
+};
+
+[[nodiscard]] bool read_gauge_registry(GaugeRegistrySnapshot& snapshot) {
+    auto& reg = rut::gauge_registry();
+    for (;;) {
+        const u64 generation = reg.generation.load(std::memory_order_acquire);
+        if (generation == 0) return false;
+        if ((generation & 1u) != 0) {
+            hash_registry_pause();
+            continue;
+        }
+        snapshot.generation = generation;
+        snapshot.count = reg.count.load(std::memory_order_relaxed);
+        for (range_int<0, rut::GaugeRegistry::kMaxInstances + 1> i;
+             i.value() < rut::GaugeRegistry::kMaxInstances;
+             ++i) {
+            range_int<0, rut::GaugeRegistry::kMaxInstances> slot;
+            if (!slot.try_set(i.value())) break;
+            slot.at(snapshot.capacities) = slot.at(reg.capacities).load(std::memory_order_relaxed);
+            slot.at(snapshot.identities) = slot.at(reg.identities).load(std::memory_order_relaxed);
+            slot.at(snapshot.births) =
+                slot.at(reg.birth_generations).load(std::memory_order_relaxed);
+        }
+        std::atomic_thread_fence(std::memory_order_acq_rel);
+        if (reg.generation.load(std::memory_order_acquire) == generation) return true;
+        hash_registry_pause();
+    }
+}
+
+[[nodiscard]] rut::GaugeTable* gauge_table_for(i64 instance,
+                                               rut::u64 expected_identity,
+                                               rut::i64* out_resolved_instance = nullptr,
+                                               rut::u64* out_birth = nullptr) {
+    if (expected_identity == 0) return nullptr;
+    rut::CacheLocalState::ShardTables* t_state_ptr = shard_cache_tables();
+    if (t_state_ptr == nullptr) {
+        log_cache_state_error_once();
+        return nullptr;
+    }
+    rut::CacheLocalState::ShardTables& t_state = *t_state_ptr;
+    GaugeRegistrySnapshot snapshot;
+    if (!read_gauge_registry(snapshot)) return nullptr;
+    using GaugeCount = range_int<0, rut::GaugeRegistry::kMaxInstances + 1>;
+    using GaugeSlot = range_int<0, rut::GaugeRegistry::kMaxInstances>;
+    const u64 gen = snapshot.generation;
+    GaugeCount live_count;
+    if (!live_count.try_set(snapshot.count)) return nullptr;
+    if (gen != t_state.gauge_generation) {
+        rut::GaugeTable old_tables[rut::GaugeRegistry::kMaxInstances]{};
+        u64 old_identities[rut::GaugeRegistry::kMaxInstances] = {};
+        u64 old_births[rut::GaugeRegistry::kMaxInstances] = {};
+        for (GaugeCount i; i.value() < rut::GaugeRegistry::kMaxInstances; ++i) {
+            GaugeSlot slot;
+            if (!slot.try_set(i.value())) break;
+            slot.at(old_tables) = slot.at(t_state.gauge_tables);
+            slot.at(old_identities) = slot.at(t_state.gauge_identities);
+            slot.at(old_births) = slot.at(t_state.gauge_birth_generations);
+            slot.at(t_state.gauge_tables) = {};
+            slot.at(t_state.gauge_identities) = 0;
+            slot.at(t_state.gauge_birth_generations) = 0;
+            slot.at(t_state.gauge_alloc_failed_logged) = false;
+        }
+        for (GaugeCount i; i.value() < rut::GaugeRegistry::kMaxInstances; ++i) {
+            GaugeSlot old_slot;
+            if (!old_slot.try_set(i.value())) break;
+            auto& old_table = old_slot.at(old_tables);
+            if (old_table.slots == nullptr) continue;
+            bool retained = false;
+            for (GaugeCount new_index; new_index.value() < live_count.value(); ++new_index) {
+                GaugeSlot new_slot;
+                if (!new_slot.try_set(new_index.value())) break;
+                if (new_slot.at(snapshot.identities) != old_slot.at(old_identities) ||
+                    new_slot.at(snapshot.births) != old_slot.at(old_births) ||
+                    new_slot.at(snapshot.capacities) != old_table.capacity.value() ||
+                    new_slot.at(t_state.gauge_tables).slots != nullptr)
+                    continue;
+                new_slot.at(t_state.gauge_tables) = old_table;
+                new_slot.at(t_state.gauge_identities) = new_slot.at(snapshot.identities);
+                new_slot.at(t_state.gauge_birth_generations) = new_slot.at(snapshot.births);
+                new_slot.at(t_state.gauge_alloc_failed_logged) = false;
+                old_table = {};
+                retained = true;
+                break;
+            }
+            if (!retained) old_table.destroy();
+        }
+        t_state.gauge_generation = gen;
+    }
+    GaugeSlot resolved_slot;
+    if (!resolved_slot.try_set(snapshot.resolve(expected_identity, instance)) ||
+        resolved_slot.value() >= live_count.value())
+        return nullptr;
+    const i64 cap = resolved_slot.at(snapshot.capacities);
+    if (cap <= 0) return nullptr;
+    rut::GaugeTable& t = resolved_slot.at(t_state.gauge_tables);
+    if (t.slots == nullptr) {
+        if (!t.init(cap)) {
+            if (!resolved_slot.at(t_state.gauge_alloc_failed_logged)) {
+                resolved_slot.at(t_state.gauge_alloc_failed_logged) = true;
+                fprintf(stderr,
+                        "rut: gauge table mmap failed (instance %" PRId64 ", capacity %" PRId64
+                        ") — gauge ops fail closed on this shard\n",
+                        resolved_slot.value(),
+                        cap);
+            }
+            return nullptr;
+        }
+        resolved_slot.at(t_state.gauge_identities) = resolved_slot.at(snapshot.identities);
+        resolved_slot.at(t_state.gauge_birth_generations) = resolved_slot.at(snapshot.births);
+        resolved_slot.at(t_state.gauge_alloc_failed_logged) = false;
+    }
+    if (out_resolved_instance != nullptr) *out_resolved_instance = resolved_slot.value();
+    if (out_birth != nullptr) *out_birth = resolved_slot.at(t_state.gauge_birth_generations);
+    return &t;
+}
+
+void release_gauge_lease_on_shard(i64 instance, u64 identity, u64 birth_generation, i64 slot) {
+    if (identity == 0 || birth_generation == 0) return;
+    rut::CacheLocalState::ShardTables* t_state_ptr = shard_cache_tables();
+    if (t_state_ptr == nullptr) return;
+    rut::CacheLocalState::ShardTables& t_state = *t_state_ptr;
+    using GaugeCount = range_int<0, rut::GaugeRegistry::kMaxInstances + 1>;
+    using GaugeSlot = range_int<0, rut::GaugeRegistry::kMaxInstances>;
+    GaugeSlot hint;
+    if (hint.try_set(instance) && hint.at(t_state.gauge_identities) == identity &&
+        hint.at(t_state.gauge_birth_generations) == birth_generation) {
+        hint.at(t_state.gauge_tables).release(slot);
+        return;
+    }
+    for (GaugeCount i; i.value() < rut::GaugeRegistry::kMaxInstances; ++i) {
+        GaugeSlot idx;
+        if (!idx.try_set(i.value())) break;
+        if (idx.at(t_state.gauge_identities) == identity &&
+            idx.at(t_state.gauge_birth_generations) == birth_generation) {
+            idx.at(t_state.gauge_tables).release(slot);
+            return;
+        }
+    }
+}
 }  // namespace
 
 void rut_helper_cache_get(u32 instance, u32 key_ip, u8* out_has, i64* out_val) {
@@ -2584,6 +2762,36 @@ u8 rut_helper_hash_del_str_bound(i64 instance, u64 identity, const char* key_ptr
 i64 rut_helper_hash_count_bound(i64 instance, u64 identity) {
     const rut::HashTable* table = hash_table_for(instance, identity);
     return table != nullptr ? table->count() : 0;
+}
+
+void rut_helper_gauge_get_bound(i64 instance, u64 identity, i64 slot, u8* out_has, i64* out_val) {
+    const rut::GaugeTable* table = gauge_table_for(instance, identity);
+    i64 value = 0;
+    const bool kFound = table != nullptr && table->get(slot, &value);
+    *out_has = kFound ? 1u : 0u;
+    *out_val = kFound ? value : 0;
+}
+
+u8 rut_helper_gauge_acquire_bound(void* conn_ptr, i64 instance, u64 identity, i64 slot, i64 limit) {
+    if (conn_ptr == nullptr) return 0u;
+    auto* conn = reinterpret_cast<rut::ConnectionBase*>(conn_ptr);
+    if (conn->gauge_lease_count >= rut::ConnectionBase::kMaxGaugeLeases) return 0u;
+    rut::register_gauge_lease_release_hook(release_gauge_lease_on_shard);
+    i64 resolved = 0;
+    u64 birth = 0;
+    rut::GaugeTable* table = gauge_table_for(instance, identity, &resolved, &birth);
+    if (table == nullptr || !table->try_acquire(slot, limit)) return 0u;
+    const rut::GaugeLeaseToken kToken{resolved, identity, birth, slot};
+    if (!conn->record_gauge_lease(kToken)) {
+        table->release(slot);
+        return 0u;
+    }
+    return 1u;
+}
+
+i64 rut_helper_gauge_capacity_bound(i64 instance, u64 identity) {
+    const rut::GaugeTable* table = gauge_table_for(instance, identity);
+    return table != nullptr ? table->capacity.value() : 0;
 }
 
 u8 rut_helper_notify_cache_set_to_shard(u64 identity, u32 key, i64 value, i64 target_shard) {

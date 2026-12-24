@@ -181,6 +181,9 @@ enum class MirValueKind : u8 {
     HashSet,
     HashDelete,
     HashCount,
+    GaugeGet,
+    GaugeAcquire,
+    GaugeCapacity,
     TimerSchedule,
     TimerHandleCancel,
     TimerHandleReschedule,
@@ -806,6 +809,12 @@ struct MirHashInstance {
     i64 max_key_bytes = 0;
 };
 
+struct MirGaugeInstance {
+    Span span{};
+    Str name{};
+    i64 capacity = 0;
+};
+
 struct MirModule {
     static constexpr u32 kMaxUpstreams = 32;
     static constexpr u32 kMaxCaches = 8;
@@ -831,6 +840,8 @@ struct MirModule {
     FixedVec<MirCacheInstance, kMaxCaches> caches;
     static constexpr i64 kMaxHashes = 8;
     FixedVec<MirHashInstance, kMaxHashes> hashes;
+    static constexpr i64 kMaxGauges = 8;
+    FixedVec<MirGaugeInstance, kMaxGauges> gauges;
     FixedVec<MirStruct, kMaxStructs> structs;
     FixedVec<MirVariant, kMaxVariants> variants;
     FixedVec<MirFunction, kMaxFunctions> functions;
@@ -846,6 +857,7 @@ struct MirModule {
           redirect_policies(other.redirect_policies),
           caches(other.caches),
           hashes(other.hashes),
+          gauges(other.gauges),
           structs(other.structs),
           variants(other.variants),
           functions(other.functions),
@@ -869,6 +881,7 @@ struct MirModule {
         redirect_policies = other.redirect_policies;
         caches = other.caches;
         hashes = other.hashes;
+        gauges = other.gauges;
         structs = other.structs;
         variants = other.variants;
         functions = other.functions;
@@ -884,6 +897,7 @@ struct MirModule {
           redirect_policies(other.redirect_policies),
           caches(other.caches),
           hashes(other.hashes),
+          gauges(other.gauges),
           structs(other.structs),
           variants(other.variants),
           functions(other.functions),
@@ -907,6 +921,7 @@ struct MirModule {
         redirect_policies = other.redirect_policies;
         caches = other.caches;
         hashes = other.hashes;
+        gauges = other.gauges;
         structs = other.structs;
         variants = other.variants;
         functions = other.functions;

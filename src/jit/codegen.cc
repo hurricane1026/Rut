@@ -14,6 +14,7 @@
 #include "rut/jit/handler_abi.h"
 #include "rut/runtime/cache_table.h"
 #include "rut/runtime/format_integer.h"
+#include "rut/runtime/gauge_table.h"
 #include "rut/runtime/hash.h"
 #include "rut/runtime/hash_table.h"
 #include "rut/runtime/json.h"
@@ -170,6 +171,9 @@ struct Ctx {
     LLVMValueRef fn_hash_set_str;
     LLVMValueRef fn_hash_del_str;
     LLVMValueRef fn_hash_count;
+    LLVMValueRef fn_gauge_get;
+    LLVMValueRef fn_gauge_acquire;
+    LLVMValueRef fn_gauge_capacity;
     LLVMValueRef fn_time_now_micros;
     LLVMValueRef fn_parse_prime;
     LLVMValueRef fn_parse_unprime;
@@ -766,6 +770,33 @@ struct Ctx {
             fn_hash_count = LLVMAddFunction(llvm_mod, "rut_helper_hash_count_bound", ft);
         }
         return fn_hash_count;
+    }
+
+    [[nodiscard]] LLVMValueRef get_gauge_get() {
+        if (!fn_gauge_get) {
+            LLVMTypeRef params[] = {i64_ty, i64_ty, i64_ty, ptr_ty, ptr_ty};
+            LLVMTypeRef ft = LLVMFunctionType(void_ty, params, 5, 0);
+            fn_gauge_get = LLVMAddFunction(llvm_mod, "rut_helper_gauge_get_bound", ft);
+        }
+        return fn_gauge_get;
+    }
+
+    [[nodiscard]] LLVMValueRef get_gauge_acquire() {
+        if (!fn_gauge_acquire) {
+            LLVMTypeRef params[] = {ptr_ty, i64_ty, i64_ty, i64_ty, i64_ty};
+            LLVMTypeRef ft = LLVMFunctionType(i8_ty, params, 5, 0);
+            fn_gauge_acquire = LLVMAddFunction(llvm_mod, "rut_helper_gauge_acquire_bound", ft);
+        }
+        return fn_gauge_acquire;
+    }
+
+    [[nodiscard]] LLVMValueRef get_gauge_capacity() {
+        if (!fn_gauge_capacity) {
+            LLVMTypeRef params[] = {i64_ty, i64_ty};
+            LLVMTypeRef ft = LLVMFunctionType(i64_ty, params, 2, 0);
+            fn_gauge_capacity = LLVMAddFunction(llvm_mod, "rut_helper_gauge_capacity_bound", ft);
+        }
+        return fn_gauge_capacity;
     }
 
     LLVMValueRef get_cache_notify() {
@@ -5470,6 +5501,73 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             break;
         }
 
+        // ── Gauge state (exact indexed in-flight concurrency counter) ──
+        case rir::Opcode::GaugeGet: {
+            range_int<0, rir::Module::kMaxGaugeInstances> gauge_index;
+            if (!gauge_index.try_set(inst.imm.i32_val)) RUT_TRAP("invalid gauge instance");
+            const auto& gi = c.source_module->gauge_instances[gauge_index.index()];
+            LLVMValueRef instance = LLVMConstInt(c.i64_ty, gauge_index.to_u64(), 0);
+            LLVMValueRef identity = LLVMConstInt(
+                c.i64_ty, gauge_instance_identity(gi.name.ptr, gi.name.len.value()), 0);
+            LLVMValueRef slot = c.get_value(inst.operands[0]);
+            LLVMValueRef out_has = LLVMBuildAlloca(c.builder, c.i8_ty, "gauge.has");
+            LLVMValueRef out_val = LLVMBuildAlloca(c.builder, c.i64_ty, "gauge.val");
+            LLVMValueRef args[] = {instance, identity, slot, out_has, out_val};
+            LLVMBuildCall2(c.builder,
+                           LLVMGlobalGetValueType(c.get_gauge_get()),
+                           c.get_gauge_get(),
+                           args,
+                           5,
+                           "");
+            LLVMValueRef h = LLVMBuildLoad2(c.builder, c.i8_ty, out_has, "gauge.h");
+            LLVMValueRef v = LLVMBuildLoad2(c.builder, c.i64_ty, out_val, "gauge.v");
+            LLVMTypeRef opt_ty = c.map_type(c.cur_fn->values[inst.result.id].type);
+            LLVMValueRef opt = LLVMGetUndef(opt_ty);
+            opt = LLVMBuildInsertValue(c.builder, opt, h, 0, "gauge.opt.has");
+            opt = LLVMBuildInsertValue(c.builder, opt, v, 1, "gauge.opt.val");
+            c.set_value(inst.result, opt);
+            break;
+        }
+        case rir::Opcode::GaugeAcquire: {
+            range_int<0, rir::Module::kMaxGaugeInstances> gauge_index;
+            if (!gauge_index.try_set(inst.imm.i32_val)) RUT_TRAP("invalid gauge instance");
+            const auto& gi = c.source_module->gauge_instances[gauge_index.index()];
+            LLVMValueRef instance = LLVMConstInt(c.i64_ty, gauge_index.to_u64(), 0);
+            LLVMValueRef identity = LLVMConstInt(
+                c.i64_ty, gauge_instance_identity(gi.name.ptr, gi.name.len.value()), 0);
+            LLVMValueRef slot = c.get_value(inst.operands[0]);
+            LLVMValueRef limit = c.get_value(inst.operands[1]);
+            LLVMValueRef args[] = {c.param_conn, instance, identity, slot, limit};
+            LLVMValueRef ok_u8 = LLVMBuildCall2(c.builder,
+                                                LLVMGlobalGetValueType(c.get_gauge_acquire()),
+                                                c.get_gauge_acquire(),
+                                                args,
+                                                5,
+                                                "gauge.acq.ok");
+            c.set_value(
+                inst.result,
+                LLVMBuildICmp(
+                    c.builder, LLVMIntNE, ok_u8, LLVMConstInt(c.i8_ty, 0, 0), "gauge.acq.b"));
+            break;
+        }
+        case rir::Opcode::GaugeCapacity: {
+            range_int<0, rir::Module::kMaxGaugeInstances> gauge_index;
+            if (!gauge_index.try_set(inst.imm.i32_val)) RUT_TRAP("invalid gauge instance");
+            const auto& gi = c.source_module->gauge_instances[gauge_index.index()];
+            LLVMValueRef instance = LLVMConstInt(c.i64_ty, gauge_index.to_u64(), 0);
+            LLVMValueRef identity = LLVMConstInt(
+                c.i64_ty, gauge_instance_identity(gi.name.ptr, gi.name.len.value()), 0);
+            LLVMValueRef args[] = {instance, identity};
+            LLVMValueRef cap = LLVMBuildCall2(c.builder,
+                                              LLVMGlobalGetValueType(c.get_gauge_capacity()),
+                                              c.get_gauge_capacity(),
+                                              args,
+                                              2,
+                                              "gauge.cap");
+            c.set_value(inst.result, cap);
+            break;
+        }
+
         case rir::Opcode::CacheNotify: {
             range_int<0, rir::Module::kMaxCacheInstances> cache_index;
             if (!cache_index.try_set(inst.imm.i32_val)) RUT_TRAP("invalid cache instance");
@@ -6909,6 +7007,16 @@ static CodegenResult codegen_impl(const rir::Module& rir_mod,
                         hi.key_kind > 2u)
                         return {nullptr, nullptr, false};
                 }
+                if (inst.op == rir::Opcode::GaugeGet || inst.op == rir::Opcode::GaugeAcquire ||
+                    inst.op == rir::Opcode::GaugeCapacity) {
+                    range_int<0, rir::Module::kMaxGaugeInstances> gauge_index;
+                    if (!gauge_index.try_set(inst.imm.i32_val) ||
+                        gauge_index >= rir_mod.gauge_instance_count)
+                        return {nullptr, nullptr, false};
+                    const auto& gi = rir_mod.gauge_instances[gauge_index.index()];
+                    if (!gi.name.ptr || gi.name.len.value() == 0 || gi.name.len.value() > 31)
+                        return {nullptr, nullptr, false};
+                }
                 // Neither HTTP inputs nor HTTP mutation/response effects belong
                 // to an application-message invocation, including hidden helper
                 // accesses. Context slots are compiler storage, not HTTP values.
@@ -7155,6 +7263,9 @@ static CodegenResult codegen_impl(const rir::Module& rir_mod,
     c.fn_hash_set_str = nullptr;
     c.fn_hash_del_str = nullptr;
     c.fn_hash_count = nullptr;
+    c.fn_gauge_get = nullptr;
+    c.fn_gauge_acquire = nullptr;
+    c.fn_gauge_capacity = nullptr;
     c.fn_time_now_micros = nullptr;
     c.fn_parse_prime = nullptr;
     c.fn_parse_unprime = nullptr;

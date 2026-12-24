@@ -48,6 +48,7 @@
 
 namespace rut {
 inline void release_completed_jit_json(Connection& conn) {
+    conn.release_gauge_leases();
     conn.json_arena.destroy();
     conn.jit_response_body = {};
     conn.jit_response_body_valid = false;
@@ -3550,6 +3551,10 @@ void handle_early_upstream_recv(Loop* loop, Connection& conn, IoEvent ev, bool s
 
 template <typename Loop>
 void on_request_complete(Loop* loop, Connection& conn, u16 status, i64 resp_size) {
+    // Release any per-request/proxy gauge leases before parking a keep-alive
+    // connection (covers on_response_sent, on_proxy_response_sent,
+    // proxy_stream_complete, WS upgrade, and terminal/error completions).
+    conn.release_gauge_leases();
 #if RUT_ENABLE_WEBSOCKET
     // The handshake owner is needed through the response decision. Every ordinary
     // response completion (including a non-101 response) retires it here before
@@ -3961,6 +3966,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
     conn.forward_load_balance = {};
     conn.upstream_attempted_backends = 0;
     conn.req_start_us = monotonic_us();
+    conn.release_gauge_leases();
     conn.json_arena.destroy();
     conn.jit_response_body = {};
     conn.jit_response_body_valid = false;
@@ -11181,7 +11187,10 @@ void h2_proxy_teardown_upstream(Loop* loop, Connection& conn) {
 template <typename Loop>
 void h2_proxy_flush(Loop* loop, Connection& conn, const u8* src, u32 resp_len) {
     Http2Conn* h2 = resolve_h2(loop, conn);
-    if (h2) h2_clear_async(*h2);
+    if (h2) {
+        if (h2->async_stream != 0) conn.release_gauge_leases_for_stream(h2->async_stream);
+        h2_clear_async(*h2);
+    }
     h2_async_epoch_leave(loop, conn);  // proxy episode done — release the config epoch
     if (resp_len == 0) {
         loop->close_conn(conn);
@@ -11442,6 +11451,7 @@ void h2_proxy_finish(Loop* loop,
         }
         h2_commit_owned_hpack(d);
         h2_proxy_teardown_upstream(loop, conn);
+        if (h2->async_stream != 0) conn.release_gauge_leases_for_stream(h2->async_stream);
         h2_clear_async(*h2);
         loop->timer.refresh(&conn, loop->keepalive_timeout);
         conn.send_progress = 0;

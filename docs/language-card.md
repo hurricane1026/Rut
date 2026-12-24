@@ -801,6 +801,16 @@ let ok     = counts.set(key, 1)         // bool — false when full or key.len >
 let gone   = counts.remove(key)         // bool — true if key existed and was removed
 let live   = counts.count               // i64  — current live entry count
 
+// Exact indexed per-shard in-flight concurrency counter (eBPF ARRAY model):
+// fixed capacity (1..65536 slots), zero hashing, zero eviction. Each acquire()
+// binds a value-only lease token to the request/connection lifecycle so
+// completion, early return, timeout, or client disconnect releases it exactly
+// once without `defer`.
+let inflight = Gauge(capacity: 64)
+let admitted = inflight.acquire(0, 10)  // bool — increments slot 0 iff < 10; auto-released
+let active   = inflight.get(0)          // i64? — current in-flight count (nil if out of range)
+let cap      = inflight.capacity        // i64  — declared slot count
+
 let cache     = LRU<str, str>(capacity: 10000, ttl: 5m, coalesce: true)  // ⏳ pending
 let blacklist = Set<IP>(capacity: 100000)          // ⏳ pending (Set<CIDR> = LPM trie)
 let seen      = Bloom<str>(capacity: 1000000, errorRate: 0.01)           // ⏳ pending

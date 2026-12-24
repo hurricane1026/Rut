@@ -51,6 +51,11 @@ void h2ws_open_sessions(Loop*, Connection&);
 bool h2_apply_forward_request_overrides(Connection& conn, const RouteConfig* config = nullptr);
 
 inline void h2_reset_request_mutations(Connection& conn, bool release_json_body = true) {
+    // Only untagged (stream 0) leases belong to connection-level mutation reset;
+    // active HTTP/2 stream leases (gRPC, suspended timer/proxy, parked local
+    // outcomes) are tagged with their wire stream_id and released on that
+    // stream's completion or reset.
+    conn.release_gauge_leases_for_stream(0);
     if (release_json_body) {
         conn.json_arena.destroy();
         conn.jit_response_body = {};
@@ -77,6 +82,9 @@ inline void h2_reset_request_mutations(Connection& conn, bool release_json_body 
 }
 
 inline void h2_release_completed_jit_json(Connection& conn) {
+    // Gauge leases are tracked separately per HTTP/2 stream (not tied to
+    // retain_json) so Forward/gRPC streams retain their leases until completion
+    // or cancellation while synchronous outcomes release on exit.
     conn.json_arena.destroy();
     conn.jit_response_body = {};
     conn.jit_response_body_valid = false;
@@ -1734,6 +1742,26 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
         return;
     }
     H2PasswordTaskGuard password_task{passwords, conn->id, stream_id};
+    const i64 lease_mark = conn->gauge_lease_count;
+    bool retain_leases = false;
+    struct LeaseLifetime {
+        Connection* conn;
+        i64 mark;
+        i64 stream_id;
+        bool* retain;
+        bool tagged = false;
+        void tag() {
+            if (tagged) return;
+            tagged = true;
+            conn->tag_gauge_leases_since(mark, stream_id);
+        }
+        ~LeaseLifetime() {
+            if (!*retain) {
+                tag();
+                conn->release_gauge_leases_for_stream(stream_id);
+            }
+        }
+    } lease_lifetime{conn, lease_mark, stream_id, &retain_leases};
     bool retain_json = false;
     struct JsonLifetime {
         Connection* conn;
@@ -1774,6 +1802,7 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
                                                         /*arena=*/nullptr,
                                                         d.loop,
                                                         stream_id);
+    lease_lifetime.tag();
     if (kOutcome.kind == JitDispatchOutcome::Kind::Forward) {
         if (kOutcome.policy_bundle_id != 0) {
             if (cfg == nullptr || !cfg->policy_bundle_id_is_valid(kOutcome.policy_bundle_id)) {
@@ -1826,6 +1855,7 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
             h2_emit_status(d, stream_id, 503);  // a stream is already suspended
         else {
             retain_json = true;
+            retain_leases = true;
             password_task.retain = true;
         }
         return;
@@ -1900,6 +1930,8 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
                                   forward_len,
                                   !request_body_followed))
                 h2_emit_status(d, stream_id, h2_forward_failure_status(*h2, stream_id));
+            else
+                retain_leases = true;
             return;
         }
         const bool parked =
@@ -1916,6 +1948,7 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
         if (!parked)
             h2_emit_status(d, stream_id, 503);
         else {
+            retain_leases = true;
             const u32 ttl = route ? route->http_cache_ttl : 0;
             range_int<0, __int128_t{UINT32_MAX} + 1> route_index;
             if (route && !route_index.try_set(route - cfg->routes)) route_index = {};
@@ -1941,10 +1974,12 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
     if (open_request != nullptr && open_request->has_content_length &&
         grpc_request(*open_request)) {
         if (h2_park_local_outcome(
-                d, stream_id, kOutcome, cfg, is_head, open_request->content_length))
+                d, stream_id, kOutcome, cfg, is_head, open_request->content_length)) {
             retain_json = true;
-        else
+            retain_leases = true;
+        } else {
             h2_emit_status(d, stream_id, 503);
+        }
         return;
     }
     h2_emit_outcome(d, stream_id, kOutcome, cfg, is_head);
@@ -1962,6 +1997,7 @@ void h2_finish_body(H2Dispatch<Loop>& d, Http2WireStreamId stream_id) {
     if (h2->pending_overflow) {
         const bool kBuffered = h2->pending_buffer_body;
         h2_clear_pending(*h2);
+        conn->release_gauge_leases_for_stream(stream_id);
         h2_emit_status(d, stream_id, kBuffered ? 413 : 400);
         return;
     }
@@ -1969,6 +2005,7 @@ void h2_finish_body(H2Dispatch<Loop>& d, Http2WireStreamId stream_id) {
     // for every deferred action — not just body-reading handlers.
     if (h2->pending_has_content_length && h2->pending_content_length != h2->pending_body_len) {
         h2_clear_pending(*h2);
+        conn->release_gauge_leases_for_stream(stream_id);
         h2_emit_status(d, stream_id, 400);
         return;
     }
@@ -2001,6 +2038,7 @@ void h2_finish_body(H2Dispatch<Loop>& d, Http2WireStreamId stream_id) {
             if (!i.try_set((i + range_constant<1>()).value())) break;
         }
         h2_clear_pending(*h2);
+        conn->release_gauge_leases_for_stream(stream_id);
         // The parked outcome may own a dynamic JSON body; keep its arena alive
         // until h2_emit_outcome has staged the bytes.
         h2_reset_request_mutations(*conn, false);
@@ -2054,6 +2092,7 @@ void h2_finish_body(H2Dispatch<Loop>& d, Http2WireStreamId stream_id) {
         range_int<0, __int128_t{Http2Conn::kBodySynthCap} + 1> bounded_synth;
         if (!bounded_synth.try_set(h2->pending_synth_len)) {
             h2_clear_pending(*h2);
+            conn->release_gauge_leases_for_stream(stream_id);
             h2_emit_status(d, stream_id, 503);
             return;
         }
@@ -2066,12 +2105,15 @@ void h2_finish_body(H2Dispatch<Loop>& d, Http2WireStreamId stream_id) {
         const u8* synth = h2->pending_synth;
         h2_clear_pending(*h2);
         if (kBodyLen != 0) {
+            conn->release_gauge_leases_for_stream(stream_id);
             h2_emit_status(d, stream_id, 503);
             return;
         }
         if (!h2_suspend_proxy(
-                d, stream_id, cfg, kUpstreamId, synth, kSynthLen, kCacheTtl, kCacheRoute))
+                d, stream_id, cfg, kUpstreamId, synth, kSynthLen, kCacheTtl, kCacheRoute)) {
+            conn->release_gauge_leases_for_stream(stream_id);
             h2_emit_status(d, stream_id, 503);
+        }
         return;
     }
 
@@ -2737,6 +2779,7 @@ void h2_on_reset_dispatch_cb(void* ctx, Http2Conn& c, Http2WireStreamId stream_i
         if (GrpcExchange* x = grpc_find(d->loop->pool, c, stream_id))
             grpc_release(d->loop, x, true);
     }
+    if (conn && stream_id != 0) conn->release_gauge_leases_for_stream(stream_id);
     const bool kOutboundOwner = c.outbound_stream == stream_id;
     if (d->close_after_process) return;
     if (kOutboundOwner && d->owned_hpack_pending && d->owned_stream == stream_id) {
@@ -2861,6 +2904,7 @@ void on_h2_sent(void* lp, Connection& conn, IoEvent ev) {
         if (h2->outbound_final_staged) {
             const Http2WireStreamId stream_id = h2->outbound_stream;
             h2_close_stream(h2, stream_id);
+            conn.release_gauge_leases_for_stream(stream_id);
             if (h2->queued_stream != 0) {
                 h2_promote_queued(*h2);
                 H2PumpStatus queued_status = H2PumpStatus::Blocked;
@@ -3182,6 +3226,26 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
     loop->timer.refresh(&conn, loop->keepalive_timeout);
     const u32 kStreamId = h2->async_stream;
     H2PasswordTaskGuard password_task{request_password_gateway(loop), conn.id, kStreamId};
+    const i64 lease_mark = conn.gauge_lease_count;
+    bool retain_leases = false;
+    struct LeaseLifetime {
+        Connection* conn;
+        i64 mark;
+        i64 stream_id;
+        bool* retain;
+        bool tagged = false;
+        void tag() {
+            if (tagged) return;
+            tagged = true;
+            conn->tag_gauge_leases_since(mark, stream_id);
+        }
+        ~LeaseLifetime() {
+            if (!*retain) {
+                tag();
+                conn->release_gauge_leases_for_stream(stream_id);
+            }
+        }
+    } lease_lifetime{&conn, lease_mark, kStreamId, &retain_leases};
     const bool kIsHead = h2->async_is_head;
     auto* ctx = conn.jit_ctx();
     ctx->state = conn.handler_state;
@@ -3204,6 +3268,7 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
                                                         /*arena=*/nullptr,
                                                         loop,
                                                         kStreamId);
+    lease_lifetime.tag();
 
     const RouteConfig* const async_cfg = h2->async_cfg.config_ptr();
     if (kOutcome.kind == JitDispatchOutcome::Kind::Forward) {
@@ -3263,8 +3328,10 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
         h2->async_state = kOutcome.next_state;
         if (!h2_arm_async_timer<Loop>(loop, conn))
             loop->close_conn(conn);
-        else
+        else {
+            retain_leases = true;
             password_task.retain = true;
+        }
         return;
     }
 
@@ -3364,6 +3431,7 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
                                            /*replace_owned_async=*/true)) {
                 failure_status = 503;
             } else {
+                retain_leases = true;
                 conn.pending_handler_fn = nullptr;
                 h2_clear_async(*h2);
                 conn.transition_to_reading_h2(&on_h2_data<Loop>);
@@ -3398,6 +3466,7 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
                                       !h2->async_request_stream_open)) {
                     failure_status = h2_forward_failure_status(*h2, kStreamId);
                 } else {
+                    retain_leases = true;
                     conn.pending_handler_fn = nullptr;
                     h2_clear_async(*h2);
                     conn.transition_to_reading_h2(&on_h2_data<Loop>);
@@ -3422,6 +3491,7 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
             // The timer already owns the single async slot and its config epoch.
             // Convert it in place instead of calling h2_suspend_proxy (which
             // correctly refuses an occupied slot).
+            retain_leases = true;
             h2->async_synth_len =
                 h2_stash_synth(*h2, forward_synth, forward_len).to<decltype(h2->async_synth_len)>();
             h2->async_synth_sent = 0;
@@ -3478,6 +3548,7 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
                                           h2->async_request_content_length,
                                           true)) {
                     retain_json = true;
+                    retain_leases = true;
                     conn.pending_handler_fn = nullptr;
                     conn.transition_to_reading_h2(&on_h2_data<Loop>);
                     if (conn.recv_buf.len() > 0) {

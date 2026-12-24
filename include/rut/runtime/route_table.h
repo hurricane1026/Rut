@@ -662,6 +662,19 @@ struct RouteConfig {
     [[nodiscard]] bool add_hash_instance(
         const char* name, i64 name_len, u8 key_kind, i64 capacity, i64 max_key_bytes);
 
+    // Gauge exact indexed per-shard concurrency counter descriptors.
+    static constexpr i64 kMaxGaugeInstances = 8;
+    static constexpr u64 kMaxGaugeCapacity = 65536ull;
+    struct GaugeInstanceEntry {
+        char name[32];
+        NativeMetadataSize name_len = 0;
+        NativeMetadataSize capacity = 0;
+    };
+    GaugeInstanceEntry gauge_instances[kMaxGaugeInstances];
+    NativeMetadataSize gauge_instance_count = 0;
+
+    [[nodiscard]] bool add_gauge_instance(const char* name, i64 name_len, i64 capacity);
+
     // Firewall rules support source IPv4 exact, CIDR, inclusive range, and
     // source-port checks. IP values are packed host-order u32:
     //   ip = (a << 24) | (b << 16) | (c << 8) | d  for a.b.c.d
