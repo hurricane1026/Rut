@@ -103,10 +103,11 @@ public:
         char digits[5];
         char* const end = digits + sizeof(digits);
         char* cursor = end;
-        auto remaining = value;
+        auto remaining = range_int{value};
         do {
-            *--cursor = (range_constant<'0'>() + bounded_remainder<10>(remaining)).to<char>();
-            remaining /= 10u;
+            *--cursor =
+                (range_constant<'0'>() + bounded_remainder<10>(remaining.to_u64())).to<char>();
+            remaining = remaining.divided_by<10>();
         } while (remaining != 0);
         size_t length = 0;
         return !add_overflow(end - cursor, 0, &length) && put_lit(cursor, length);

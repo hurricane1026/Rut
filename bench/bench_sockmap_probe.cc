@@ -106,7 +106,8 @@ bool attach(int map, int program, bpf_attach_type type) {
     attr.attach_type = type;
     return bpf_call(BPF_PROG_ATTACH, attr) == 0;
 }
-bool insert(int map, uint32_t key, int socket_fd) {
+using SockmapKey = uint32_t;  // RUT_32BIT: ABI BPF_MAP_TYPE_SOCKMAP keys.
+bool insert(int map, SockmapKey key, int socket_fd) {
     uint32_t value;
     if (!range_int(socket_fd).to(&value)) {
         errno = EBADF;
@@ -226,7 +227,7 @@ const char* setup(Resources& resources,
         resources.fds[3] = bpf_call(BPF_MAP_CREATE, attr);
         if (resources.fds[3] < 0) return "budget_map_create";
         for (auto index : checked_index_range<2>::constant<2>()) {
-            const auto key = index.to<uint32_t>();
+            const auto key = index.to<SockmapKey>();
             const uint32_t kValue = 1048576;
             attr = {};
             attr.map_fd = resources.fds[3];
@@ -505,7 +506,7 @@ int main(int argc, char** argv) {
             if (!strcmp(mode, "required") && !kIneligible) return 1;
             if (resources.fds[0] >= 0) {
                 for (auto index : checked_index_range<2>::constant<2>()) {
-                    const auto key = index.to<uint32_t>();
+                    const auto key = index.to<SockmapKey>();
                     if (!resources.inserted[key]) continue;
                     union bpf_attr remove{};
                     remove.map_fd = resources.fds[0];

@@ -40,11 +40,12 @@ struct Direction {
     bool shutdown_sent = false;
 };
 struct RelayGenerationTag {};
+using RelayTokenWord = u32;  // RUT_32BIT: PROTOCOL A half of the packed epoll event token.
 
 struct Pair {
     int fds[2] = {-1, -1};
     Direction directions[2]{};
-    WrapSeq<RelayGenerationTag, u32> generation;
+    WrapSeq<RelayGenerationTag, RelayTokenWord> generation;
     bool active = false;
     bool connected = false;
     bool enrolled = false;
@@ -335,20 +336,21 @@ int main(int argc, char** argv) {
                 }
                 continue;
             }
-            const u32 encoded_slot = bounded_remainder<(u64{1} << 32)>(kToken).to<u32>();
-            u32 kSlot = 0;
-            if (sub_overflow(encoded_slot, 1u, &kSlot)) return 2;
-            const u32 kIndex = kSlot / 2u;
-            if (kIndex >= kConnections) return 2;
-            auto& pair = pairs[kIndex];
-            if (!pair.active ||
-                pair.generation.raw() != bounded_quotient<(u64{1} << 32)>(kToken).to<u32>())
+            const auto encoded_slot = bounded_remainder<(u64{1} << 32)>(kToken);
+            if (encoded_slot == 0) return 2;
+            const auto kSlot = encoded_slot.max(range_constant<1>()) - range_constant<1>();
+            range_int<0, kConnections> index;
+            if (!index.try_set(kSlot.divided_by<2>().value())) return 2;
+            const auto kIndex = index.to<RelayTokenWord>();
+            auto& pair = index.at(pairs);
+            if (!pair.active || pair.generation.raw() !=
+                                    bounded_quotient<(u64{1} << 32)>(kToken).to<RelayTokenWord>())
                 continue;
             if (!pair.connected) {
                 // EPOLLHUP is reported even for a zero interest mask. A client
                 // can close a readiness probe before the upstream establishes;
                 // do not attempt to enroll that still-connecting source socket.
-                if ((kSlot & 1u) == 0) {
+                if ((kSlot.value() & 1) == 0) {
                     close_pair(pair);
                     continue;
                 }

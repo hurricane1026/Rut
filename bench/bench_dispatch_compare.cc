@@ -191,12 +191,12 @@ struct LinearTable {
     }
 
     u16 match(const char* p, u32 plen) const {
-        const auto route_count = count;
-        for (u32 i = 0; i < route_count; i++) {
-            if (lens[i] != plen || std::memcmp(routes[i], p, plen) != 0) continue;
-            u16 index = 0;
-            if (add_overflow(i, 0u, &index)) RUT_TRAP("benchmark route index exceeds storage");
-            return index;
+        checked_index_range<kMaxRoutes> slots;
+        if (!decltype(slots)::try_make(count, &slots))
+            RUT_TRAP("benchmark route count exceeds table capacity");
+        for (const auto slot : slots) {
+            if (slot.at(lens) != plen || std::memcmp(slot.at(routes), p, plen) != 0) continue;
+            return slot.to<u16>();
         }
         return 0xFFFF;
     }
@@ -204,12 +204,10 @@ struct LinearTable {
 
 ArtTrie build_art(u32 n) {
     ArtTrie t;
-    if (n > kMaxRoutes) RUT_TRAP("benchmark route count exceeds table capacity");
-    for (u32 i = 0; i < n; i++) {
-        u16 index = 0;
-        if (add_overflow(i, 0u, &index)) RUT_TRAP("benchmark route index exceeds storage");
-        t.insert(kSaasRoutes[i], 0, index);
-    }
+    checked_index_range<kMaxRoutes> slots;
+    if (!decltype(slots)::try_make(n, &slots))
+        RUT_TRAP("benchmark route count exceeds table capacity");
+    for (const auto slot : slots) t.insert(kSaasRoutes[slot.index()], 0, slot.to<u16>());
     return t;
 }
 
@@ -227,12 +225,16 @@ struct CanonProbes {
 
 // Measure a strategy at the probe selected by the caller.
 template <typename Match>
-double run_bench(Match match, u32 iters) {
+double run_bench(Match match, i64 iters) {
+    if (iters <= 0) RUT_TRAP("benchmark needs a positive iteration count");
     volatile u32 sink = 0;
     // Warmup
-    for (u32 i = 0; i < 50000; i++) sink ^= match();
+    for (i64 i = 0; i < 50000; i++) sink ^= match();
     auto start = std::chrono::high_resolution_clock::now();
-    for (u32 i = 0; i < iters; i++) sink ^= match();
+    for (auto remaining = iters; remaining > 0;) {
+        sink ^= match();
+        if (!try_subtract_from(&remaining, 1)) RUT_TRAP("benchmark iteration count underflow");
+    }
     auto end = std::chrono::high_resolution_clock::now();
     [[maybe_unused]] const auto result = sink;
     return std::chrono::duration<double, std::nano>(end - start).count() / iters;
@@ -282,10 +284,11 @@ int main() {
                     "JIT vs linear");
         std::printf("--------+--------------+--------------+--------------+--------------\n");
 
-        u32 last = 0;
-        if (sub_overflow(n, 1u, &last)) return 1;
+        if (n == 0) return 1;
+        const auto last = range_int{n}.max(range_constant<1>()) - range_constant<1>();
         for (auto sk : checked_index_range<4>::constant<4>()) {
-            const auto idx = sk == 1 ? n / 2 : (sk == 2 ? last : 0);
+            const auto idx =
+                sk == 1 ? range_int{n}.divided_by<2>().value() : (sk == 2 ? last.value() : 0);
             // Linear: feeds raw probe (with leading '/').
             auto m_lin = [&]() -> u16 {
                 if (sk == 3) {

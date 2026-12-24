@@ -44,8 +44,8 @@ bool pattern(const Entry& r, const Entry& p) {
         while (ae < r.len && r.path[ae] != '/') ++ae;
         while (be < p.len && p.path[be] != '/') ++be;
         if (r.path[a] != ':') {
-            u32 route_length = 0;
-            u32 probe_length = 0;
+            size_t route_length = 0;
+            size_t probe_length = 0;
             if (sub_overflow(ae, a, &route_length) || sub_overflow(be, b, &probe_length) ||
                 route_length != probe_length || memcmp(r.path + a, p.path + b, route_length))
                 return false;

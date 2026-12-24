@@ -1,5 +1,6 @@
 // Exercise permanent upstream enrollment and byte-accurate atomic ownership.
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/ebpf_bytecode.h"
 #include "rut/common/ebpf_handoff_bytecode.h"
 #include "rut/common/range_int.h"
@@ -146,23 +147,26 @@ void* write_response(void* argument) {
         return nullptr;
     memcpy(initial, writer.header, kHeaderSize);
     u8* const data = initial + kHeaderSize;
-    for (u32 i = 0; i < writer.prequeue; ++i) data[i] = payload(i);
+    checked_index_range<sizeof(initial)> prequeued;
+    if (!decltype(prequeued)::try_make(writer.prequeue, &prequeued)) return nullptr;
+    for (const auto slot : prequeued)
+        data[slot.index()] = payload(slot.to<decltype(writer.prequeue)>());
     if (!send_all(writer.fd, initial, initial_size)) return nullptr;
     if (writer.delay) usleep(writer.delay);
     constexpr char kSuccessor[] = "next-response-1234";
     u8 block[65536 + sizeof(kSuccessor) - 1];
     for (u32 offset = writer.prequeue; offset < writer.size;) {
-        u32 left = 0;
-        if (sub_overflow(writer.size, offset, &left)) return nullptr;
-        const auto kCount = left < writer.chunk_bytes ? left : writer.chunk_bytes;
-        if (kCount == 0 || kCount > 65536u) return nullptr;
-        for (u32 i = 0; i < kCount; ++i) {
-            block[i] = payload(offset);
+        const auto left = range_int{writer.size} - range_int{offset};
+        const auto count = left.min(range_int{writer.chunk_bytes});
+        checked_index_range<65536> slots;
+        if (count == 0 || !decltype(slots)::try_make(count.value(), &slots)) return nullptr;
+        for (const auto slot : slots) {
+            slot.at(block) = payload(offset);
             if (!try_add_to(&offset, 1u)) return nullptr;
         }
-        u32 send_size = kCount;
+        auto send_size = slots.size().index();
         if (writer.coalesced_tail && offset == writer.size) {
-            memcpy(block + kCount, kSuccessor, sizeof(kSuccessor) - 1);
+            memcpy(block + slots.size().index(), kSuccessor, sizeof(kSuccessor) - 1);
             if (!try_add_to(&send_size, sizeof(kSuccessor) - 1)) return nullptr;
         }
         if (!send_all(writer.fd, block, send_size)) return nullptr;
@@ -192,17 +196,18 @@ void* read_response(void* argument) {
         memcmp(block, reader.header, kHeaderSize) != 0)
         return nullptr;
     for (u32 offset = 0; offset < reader.size;) {
-        u32 left = 0;
-        if (sub_overflow(reader.size, offset, &left)) return nullptr;
-        const auto kCount = left < reader.chunk_bytes ? left : reader.chunk_bytes;
-        if (kCount == 0 || kCount > sizeof(block)) return nullptr;
-        const ssize_t kReceived = recv(reader.fd, block, kCount, 0);
+        const auto left = range_int{reader.size} - range_int{offset};
+        const auto count = left.min(range_int{reader.chunk_bytes});
+        checked_index_range<sizeof(block)> capacity;
+        if (count == 0 || !decltype(capacity)::try_make(count.value(), &capacity)) return nullptr;
+        const ssize_t kReceived = recv(reader.fd, block, capacity.size().index(), 0);
         if (kReceived < 0 && errno == EINTR) continue;
-        u32 received;
-        if (kReceived <= 0 || !range_int(i64{kReceived}).to(&received) || received > kCount)
+        decltype(capacity) received;
+        if (kReceived <= 0 || !decltype(received)::try_make(kReceived, &received) ||
+            received.size().value() > capacity.size().value())
             return nullptr;
-        for (u32 i = 0; i < received; ++i) {
-            if (block[i] != payload(offset)) {
+        for (const auto slot : received) {
+            if (slot.at(block) != payload(offset)) {
                 fprintf(stderr, "response mismatch at %u\n", offset);
                 return nullptr;
             }
@@ -217,7 +222,7 @@ bool number(const char* text, u32& out) {
     out = 0;
     for (; *text; ++text) {
         if (*text < '0' || *text > '9' || mul_overflow(out, 10u, &out) ||
-            !try_add_to(&out, bounded_remainder<16>(byte_value(*text)).to<u32>()))
+            !try_add_to(&out, bounded_remainder<16>(byte_value(*text)).value()))
             return false;
     }
     return true;
@@ -288,9 +293,9 @@ bool control_selftest(EbpfHandoffKernel& kernel) {
     return kernel.inspect(source_cookie, state) && state.control == 0 &&
            kernel.retire(source_cookie, target_cookie);
 }
-constexpr u32 notification_capacity(u32 ring_size) {
-    u32 available = 0;
-    return sub_overflow(ring_size, 1u, &available) ? 0u : available / 24u;
+constexpr i64 notification_capacity(i64 ring_size) {
+    const auto available = range_int{ring_size}.max(range_constant<1>()) - range_constant<1>();
+    return available.divided_by<24>().value();
 }
 static_assert(notification_capacity(4u * 1024u) == 170u);
 static_assert(notification_capacity(16u * 1024u) == 682u);
@@ -300,17 +305,17 @@ bool notification_selftest(EbpfHandoffKernel& kernel) {
     // Reusing connection slots before draining old events can exhaust the ring.
     // Verify that overflow is visible in flow state, and that draining preserves
     // the old cookie/generation rather than confusing it with a reused slot.
-    const u32 kCapacity = notification_capacity(kernel.ring_size);
+    const auto kCapacity = notification_capacity(kernel.ring_size);
     // init(16) makes the ring one base page; 64 KiB is the largest supported
     // Linux base page size. Keep this storage bounded and heap-free.
-    constexpr u32 kMaxCapacity = notification_capacity(64u * 1024u);
+    constexpr auto kMaxCapacity = notification_capacity(64u * 1024u);
     static u64 cookies[kMaxCapacity + 3u]{};
-    u32 iterations = 0;
+    i64 iterations = 0;
     if (kCapacity > kMaxCapacity || add_overflow(kCapacity, 3u, &iterations)) return false;
-    for (u32 i = 0; i < iterations; ++i) {
+    for (i64 i = 0; i < iterations; ++i) {
         Connection source, target;
         u64 target_cookie = 0;
-        u32 generation = 0;
+        decltype(ebpf::HandoffNotification::generation) generation = 0;
         if (add_overflow(i, 1u, &generation)) return false;
         if (!source.open() || !target.open() ||
             !kernel.enroll(
@@ -333,8 +338,8 @@ bool notification_selftest(EbpfHandoffKernel& kernel) {
         if (!kernel.retire(cookies[i], target_cookie)) return false;
     }
     ebpf::HandoffNotification event{};
-    for (u32 i = 0; i < kCapacity; ++i) {
-        u32 generation = 0;
+    for (i64 i = 0; i < kCapacity; ++i) {
+        decltype(ebpf::HandoffNotification::generation) generation = 0;
         if (add_overflow(i, 1u, &generation) || !kernel.next_notification(event) ||
             event.source_cookie != cookies[i] || event.connection_id != 7 ||
             event.generation != generation)
@@ -530,7 +535,7 @@ int main(int argc, char** argv) {
         return sub_overflow(now_ns(), kStarted, &age) || age > 5000000000ull;
     };
     while (ok && copied < size) {
-        u32 left = 0;
+        decltype(size) left = 0;
         if (sub_overflow(size, copied, &left)) {
             ok = false;
             break;
@@ -586,7 +591,7 @@ int main(int argc, char** argv) {
                     break;
                 }
                 u32 sent;
-                u32 remaining = 0;
+                decltype(size) remaining = 0;
                 if (kSent > pending || !range_int(i64{kSent}).to(&sent) ||
                     sub_overflow(size, copied, &remaining) || sent > remaining ||
                     !try_subtract_from(&pending, kSent) || !try_add_to(&copied, sent) ||
@@ -652,8 +657,8 @@ int main(int argc, char** argv) {
     if (ok && committed && packet && state.tail_body) {
         const u64 kBarrierStart = now_ns();
         u64 prefix = output_start;
-        u32 redirected_prefix = 0;
-        ok = !sub_overflow(size, state.tail_body, &redirected_prefix) &&
+        i64 redirected_prefix = 0;
+        ok = !sub_overflow(size, state.tail_body, &redirected_prefix) && redirected_prefix >= 0 &&
              try_add_to(&prefix, strlen(rewritten)) && try_add_to(&prefix, redirected_prefix);
         while (ok) {
             u64 progress = 0;
@@ -718,7 +723,7 @@ int main(int argc, char** argv) {
     getrusage(RUSAGE_SELF, &after);
     rusage relay_after{};
     getrusage(RUSAGE_THREAD, &relay_after);
-    u32 copied_body = 0;
+    decltype(copied) copied_body = 0;
     u64 elapsed = 0, cpu = 0, setup_ns = 0, header_ns = 0, copy_ns = 0, redirect_ns = 0,
         tail_ns = 0, peer_ns = 0, retire_ns = 0;
     const bool timestamps_ok =

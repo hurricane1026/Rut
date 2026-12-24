@@ -233,9 +233,10 @@ struct Bench {
             RUT_TRAP("benchmark iteration count overflow");
 
         // Warmup
-        for (u64 i = 0; i < warmup_iters_; i++) {
+        for (auto remaining = warmup_iters_; remaining != 0;) {
             fn();
             clobber();
+            if (!try_subtract_from(&remaining, 1)) RUT_TRAP("benchmark warmup count underflow");
         }
 
         // Collect epoch timings
@@ -244,9 +245,10 @@ struct Bench {
 
         for (const auto epoch : epochs) {
             u64 t0 = now_ns();
-            for (u64 i = 0; i < iters_per_epoch; i++) {
+            for (auto remaining = iters_per_epoch; remaining != 0;) {
                 fn();
                 clobber();
+                if (!try_subtract_from(&remaining, 1)) RUT_TRAP("benchmark iteration count underflow");
             }
             const u64 t1 = now_ns();
             u64 elapsed = 0;
