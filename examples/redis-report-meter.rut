@@ -1,0 +1,91 @@
+// Fixed public read-only report. Never use this for money, billing, or accounts.
+// The Redis balance is pre-provisioned by an administrator in a dedicated keyspace.
+import "clients/redis-client.rut"
+
+func reportUnits(_ reply: Json) -> i32 {
+    guard json.get(reply, "/headers/x-usage-units/1") == nil else { nil }
+    guard let field = json.get(reply, "/headers/x-usage-units/0") else { nil }
+    guard let text = json.string(field) else { nil }
+    guard let count = parseInt(text) else { nil }
+    guard count >= 1 && count <= 1000 else { nil }
+    guard let canonical = formatInt(count) else { nil }
+    guard canonical == text else { nil }
+    count
+}
+// httpCall preserves hop-by-hop fields. Only harmless connection policies are
+// admitted so a source cannot nominate the metering field as hop-by-hop.
+func reportConnectionValid(_ reply: Json) -> bool {
+    guard json.get(reply, "/headers/proxy-connection") == nil &&
+        json.get(reply, "/headers/connection/1") == nil else { false }
+    if json.get(reply, "/headers/connection/0") == nil { true } else {
+        guard let value = json.get(reply, "/headers/connection/0") else { false }
+        guard let text = json.string(value) else { false }
+        let lowering = text.lower()
+        guard let normalized = lowering else { false }
+        normalized == "close" || normalized == "keep-alive"
+    }
+}
+func reportValid(_ reply: Json) -> bool {
+    guard let status = json.get(reply, "/status") else { false }
+    guard json.int(status).or(0) == 200 else { false }
+    guard reportConnectionValid(reply) &&
+        json.get(reply, "/headers/transfer-encoding") == nil &&
+        json.get(reply, "/headers/trailer") == nil &&
+        json.get(reply, "/headers/content-encoding") == nil &&
+        json.get(reply, "/headers/content-range") == nil &&
+        json.get(reply, "/headers/set-cookie") == nil &&
+        json.get(reply, "/headers/set-cookie2") == nil &&
+        json.get(reply, "/headers/vary") == nil &&
+        json.get(reply, "/headers/content-length/1") == nil else { false }
+    guard let length = json.get(reply, "/headers/content-length/0") else { false }
+    guard json.string(length).or("") == "9" else { false }
+    guard let body = json.get(reply, "/body") else { false }
+    json.string(body).or("") == "report-ok"
+}
+func reportFetch() -> Json {
+    guard let request = json.value({method: "GET"}) else { nil }
+    httpCall(env("REPORT_ORIGIN"), request, 1000)
+}
+func reportDebitResult(_ result: RedisResult) -> i32 {
+    match result {
+        .reply(reply) => if reply.frame == b":1\r\n" { 1 } else {
+            if reply.frame == b":0\r\n" { 0 } else { -1 }
+        }
+        _ => -1
+    }
+}
+func reportDebit(_ units: i32) -> i32 {
+    let script = b"if ARGV[2]~='1000000' then return redis.error_reply('bad limit') end local c=ARGV[1] if not string.match(c,'^[1-9][0-9]*$') or #c>4 or tonumber(c)>1000 then return redis.error_reply('bad cost') end local v=redis.call('GET',KEYS[1]) if not v or (v~='0' and not string.match(v,'^[1-9][0-9]*$')) or #v>7 or tonumber(v)>1000000 then return redis.error_reply('bad balance') end if redis.call('PTTL',KEYS[1])~=-1 then return redis.error_reply('bad ttl') end local n=tonumber(v) local cost=tonumber(c) if n<cost then return 0 end local remain=redis.call('DECRBY',KEYS[1],cost) if remain~=n-cost then return redis.error_reply('bad debit') end return 1"
+    guard let decimal = formatInt(units) else { -1 }
+    guard let command = redisFamilyCommand(script, b"rut:example:report:balance:v1", Bytes(decimal), b"1000000") else { -1 }
+    let opening = tcp(env("REPORT_REDIS_ENDPOINT"), 1000)
+    guard let connection = opening else { -1 }
+    let result = redisIntegerCommand(connection, command)
+    if redisResultMustClose(result) { -1 } else {
+        let closed = connection.close()
+        reportDebitResult(result)
+    }
+}
+func reportNoStore(_ req: i32, _ resp: Response) -> i32 {
+    resp.set("Cache-Control", "no-store")
+    0
+}
+chain report_headers { after reportNoStore(req, resp) }
+
+route HEAD "/report" use chain report_headers { return 405 }
+route GET "/report" use chain report_headers {
+    guard req.method == GET && req.path == "/report" &&
+        req.headerCount("Range") == 0 && req.headerCount("If-None-Match") == 0 &&
+        req.headerCount("If-Modified-Since") == 0 && req.headerCount("If-Match") == 0 &&
+        req.headerCount("If-Unmodified-Since") == 0 && req.headerCount("If-Range") == 0 &&
+        req.headerCount("X-Usage-Units") == 0 && req.headerCount("Content-Length") == 0 &&
+        req.headerCount("Transfer-Encoding") == 0 else { return 400 }
+    let fetching = reportFetch()
+    guard let reply = fetching else { return 503 }
+    guard reportValid(reply) else { return 503 }
+    guard let units = reportUnits(reply) else { return 503 }
+    let debit = reportDebit(units)
+    guard debit != 0 else { return 429 }
+    guard debit == 1 else { return 503 }
+    return response(200, body: "report-ok")
+}
