@@ -34,6 +34,8 @@ TEST(lru_codegen, rejects_malformed_operations_before_llvm) {
     REQUIRE(number);
     auto value = builder.emit_lru(Opcode::LruGet, 0, key.value(), kNoValue);
     REQUIRE(value);
+    auto set = builder.emit_lru(Opcode::LruSet, 0, key.value(), key.value());
+    REQUIRE(set);
     REQUIRE(builder.emit_ret_status(200));
     auto& op = fn->entry()->insts[2];
     REQUIRE(verify_module(module).ok);
@@ -45,6 +47,9 @@ TEST(lru_codegen, rejects_malformed_operations_before_llvm) {
     op.operand_count = 0;
     CHECK_FALSE(jit::codegen(module).ok);
     op = saved;
+    op.operands[0] = kNoValue;
+    CHECK_FALSE(jit::codegen(module).ok);
+    op = saved;
     op.operands[0] = number.value();
     CHECK_FALSE(jit::codegen(module).ok);
     op = saved;
@@ -52,6 +57,11 @@ TEST(lru_codegen, rejects_malformed_operations_before_llvm) {
     fn->values[value.value().id].type = fn->values[number.value().id].type;
     CHECK_FALSE(jit::codegen(module).ok);
     fn->values[value.value().id].type = original_type;
+    auto& set_op = fn->entry()->insts[3];
+    const auto saved_set = set_op;
+    set_op.operands[1] = number.value();
+    CHECK_FALSE(jit::codegen(module).ok);
+    set_op = saved_set;
     fn->is_timer = true;
     CHECK_FALSE(jit::codegen(module).ok);
     fn->is_timer = false;
