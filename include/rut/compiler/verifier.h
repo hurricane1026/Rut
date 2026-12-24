@@ -273,7 +273,7 @@ inline bool valid_integer_parse(const Function& fn, const Instruction& inst) {
            !result->inner->inner && !result->inner->struct_def;
 }
 
-inline bool valid_lru_instruction(const Function& fn, const Instruction& inst) {
+[[nodiscard]] inline bool valid_lru_instruction(const Function& fn, const Instruction& inst) {
     if (inst.op != Opcode::LruGet && inst.op != Opcode::LruSet && inst.op != Opcode::LruRemove)
         return true;
     const auto exact = [&](ValueId id, TypeKind kind) {
