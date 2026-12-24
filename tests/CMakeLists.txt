@@ -5973,6 +5973,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter
                     --server $<TARGET_FILE:rut> --backend ${backend} --opt ${parsing_opt})
             set_tests_properties(test_ip_parse_${backend}_opt${parsing_opt} PROPERTIES
                 LABELS "integration;network" TIMEOUT 120 SKIP_RETURN_CODE 77)
+            add_test(NAME test_request_schema_${backend}_opt${parsing_opt}
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_request_schema.py
+                    --server $<TARGET_FILE:rut> --backend ${backend} --opt ${parsing_opt})
+            set_tests_properties(test_request_schema_${backend}_opt${parsing_opt} PROPERTIES
+                LABELS "integration;network;kong-core" TIMEOUT 120 SKIP_RETURN_CODE 77)
             add_test(NAME test_string_split_${backend}_opt${parsing_opt}
                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_string_split.py
                     --server $<TARGET_FILE:rut> --backend ${backend} --opt ${parsing_opt})

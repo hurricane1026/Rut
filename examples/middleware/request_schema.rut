@@ -1,0 +1,32 @@
+// Small composable JSON validators. Missing fields never fall back to the root.
+func objectSize(_ doc: Json, _ n: i32) -> bool {
+    guard n >= 0 && json.kind(doc).or("") == "object" else { false }
+    guard let count = json.count(doc) else { false }
+    count == n
+}
+
+func requiredString(_ doc: Json, _ pointer: str, _ minBytes: i32, _ maxBytes: i32) -> bool {
+    guard minBytes >= 0 && minBytes <= maxBytes else { false }
+    guard let field = json.get(doc, pointer) else { false }
+    guard let value = json.string(field) else { false }
+    Bytes(value).count >= minBytes && Bytes(value).count <= maxBytes
+}
+
+func requiredInteger(_ doc: Json, _ pointer: str, _ lo: i64, _ hi: i64) -> bool {
+    guard lo <= hi else { false }
+    guard let field = json.get(doc, pointer) else { false }
+    guard let value = json.int(field) else { false }
+    value >= lo && value <= hi
+}
+
+func requiredBool(_ doc: Json, _ pointer: str) -> bool {
+    guard let field = json.get(doc, pointer) else { false }
+    guard let value = json.bool(field) else { false }
+    true
+}
+
+func arraySize(_ doc: Json, _ lo: i32, _ hi: i32) -> bool {
+    guard lo >= 0 && lo <= hi && json.kind(doc).or("") == "array" else { false }
+    guard let count = json.count(doc) else { false }
+    count >= lo && count <= hi
+}
