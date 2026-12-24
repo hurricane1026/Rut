@@ -529,6 +529,18 @@ void print_opcode(PrintBuf& buf, Opcode op) {
         case Opcode::GaugeCapacity:
             buf.put_cstr("gauge.capacity");
             break;
+        case Opcode::SetContains:
+            buf.put_cstr("set.contains");
+            break;
+        case Opcode::SetAdd:
+            buf.put_cstr("set.add");
+            break;
+        case Opcode::SetRemove:
+            buf.put_cstr("set.remove");
+            break;
+        case Opcode::SetCount:
+            buf.put_cstr("set.count");
+            break;
         case Opcode::TimerSchedule:
             buf.put_cstr("timer.schedule");
             break;
@@ -1279,6 +1291,10 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
         case Opcode::GaugeGet:
         case Opcode::GaugeAcquire:
         case Opcode::GaugeCapacity:
+        case Opcode::SetContains:
+        case Opcode::SetAdd:
+        case Opcode::SetRemove:
+        case Opcode::SetCount:
             buf.put(' ');
             for (u32 i = 0; i < inst.operand_count; ++i) {
                 if (i != 0) buf.put_cstr(", ");

@@ -285,6 +285,47 @@ bool RouteConfig::refresh_timer_generation() {
     return true;
 }
 
+[[nodiscard]] bool RouteConfig::add_set_instance(const char* name,
+                                                 i64 name_len,
+                                                 u8 kind,
+                                                 i64 capacity) {
+    range_int<0, sizeof(SetInstanceEntry::name)> length;
+    range_int<1, __int128_t{kMaxSetCapacity} + 1> slots;
+    range_int<0, kMaxSetInstances> slot;
+    if (!slot.try_set(set_instance_count) || !length.try_set(name_len) ||
+        !slots.try_set(capacity) || (!name && length.value() != 0) || kind > 1u)
+        return false;
+    range_int<0, kMaxSetInstances> i;
+    while (i < slot.value()) {
+        const SetInstanceEntry& e = i.at(set_instances);
+        if (range_int{e.name_len}.value() == length.value()) {
+            bool same = true;
+            range_int<0, sizeof(SetInstanceEntry::name)> c;
+            while (c < length.value()) {
+                if (c.at(e.name) != name[c.index()]) {
+                    same = false;
+                    break;
+                }
+                if (!c.try_set_at_most(c + range_constant<1>(), length)) return false;
+            }
+            if (same) return false;
+        }
+        if (!i.try_set_at_most(i + range_constant<1>(), slot)) return false;
+    }
+    SetInstanceEntry& e = slot.at(set_instances);
+    range_int<0, sizeof(SetInstanceEntry::name)> c;
+    while (c < length.value()) {
+        c.at(e.name) = name[c.index()];
+        if (!c.try_set_at_most(c + range_constant<1>(), length)) return false;
+    }
+    e.name[length.index()] = '\0';
+    e.name_len = length.to<NativeMetadataSize>();
+    e.capacity = slots.to<NativeMetadataSize>();
+    e.kind = kind;
+    set_instance_count = (slot + range_constant<1>()).to<NativeMetadataSize>();
+    return true;
+}
+
 bool RouteConfig::is_routable_path(const char* path) {
     if (path == nullptr || path[0] != '/') return false;
     constexpr i64 kMaxPathLen = range_constant<RouteEntry::kMaxPathLen>().value();

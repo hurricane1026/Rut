@@ -2053,20 +2053,23 @@ in-flight request for same key, the runtime suspends the connection (adds to
 intrusive linked list). On `cache.set()`, resumes all waiters with the value.
 No mutex needed — single thread per shard.
 
-**Set\<T>** — membership testing.
+**Set\<IP> / Set\<CIDR>** — exact per-shard IPv4 membership sets (implemented; `Set<string>` remains pending).
 
 ```swift
-let blacklist = Set<IP>(capacity: 100000)
-let trustedNets = Set<CIDR>(capacity: 1000)
+let blacklist   = Set<IP>(capacity: 100000)      // exact IPv4 host set
+let trustedNets = Set<CIDR>(capacity: 1000)      // IPv4 CIDR LPM prefix set
 
-blacklist.contains(req.remoteAddr)     // bool
-trustedNets.contains(req.remoteAddr)   // bool — CIDR set does longest prefix match on IP
-blacklist.add(ip)
-blacklist.remove(ip)
+let added   = trustedNets.add("10.0.0.0/8")      // bool (Set<IP>.add takes IP)
+let matched = trustedNets.contains(req.remoteAddr)  // bool — true if any covering prefix matches
+let removed = trustedNets.remove("10.0.0.0/8")   // bool — prunes and reclaims trie nodes
+let total   = trustedNets.count                  // i64  — live prefix count
 ```
 
-Compiler picks implementation by element type: `Set<IP>` / `Set<string>` → hash set,
-`Set<CIDR>` → LPM trie (longest prefix match tree).
+Both `Set<IP>` and `Set<CIDR>` use a preallocated exact IPv4 LPM radix trie
+(eBPF `BPF_MAP_TYPE_LPM_TRIE` model) with a `2 * capacity + 4` node pool and
+intrusive freelist (`Set<IP>` stores `/32` entries; `Set<CIDR>` matches any
+covering prefix). There is no eviction: full capacity or malformed CIDR fails
+closed returning `false`. `Set<string>` / `Set<str>` is not implemented yet.
 
 **Rate limiting** is not a state type: GCRA token buckets and packed
 fixed windows are ordinary `.rut` code over `Cache<K, i64>`. Working
@@ -6179,7 +6182,7 @@ udp() -> UdpSock              // UDP socket (StatsD, syslog, DNS)
 Cache<K, i64>(capacity:)      // lossy per-key state slots (§3.3.6)
 Hash<IP | i64 | str, i64>(capacity:, maxKeyBytes:) // strict non-evicting table (§3.3.6)
 LRU<K,V>(capacity:, ttl:)     // key-value with LRU eviction
-Set<T>(capacity:)              // membership testing (CIDR → auto LPM trie)
+Set<IP>(capacity:) / Set<CIDR>(capacity:) // implemented exact IPv4 LPM radix trie (§3.3.6); Set<string> pending
 // Counter<K> is deleted — rate limiting is Rut code over Cache (§3.3.6)
 Bloom<T>(capacity:, errorRate:) // probabilistic set, memory-efficient
 Bitmap(size:)                  // fixed-size bit array
@@ -6713,7 +6716,7 @@ For the audited 140-item mapping against actual compiler/codegen/runtime evidenc
 | Async outbound HTTP / `fire` / dynamic `tcp` | Sequential `httpCall` (`#1395`) and bounded two-arm `wait any` races (`#1396`) exist in codegen/runtime; general multi-handle `submit`/fanout, non-blocking `fire`, and arbitrary runtime-address `tcp`/`udp` remain pending (`S2.1`–`S2.2`) |
 | Remaining scalar / crypto primitives | `aesGcm`, RSA-OAEP, and JWE remain pending (`S2.4`); `IpInCidr`, handler-local `var`, bounded loops, `time.nowUnix()`, `randomBytes(n)`, RS256 issuance, and configurable JSON/AST limits are merged |
 | Redirect boundary | H1 cleartext redirects can derive `authority: .requestHost`, `port: .actualListener` and preserve `query: .preserveRaw`; arbitrary expression targets, HTTPS upgrade policy and H2 redirect coverage remain pending (`S2.3`) |
-| Exact state & distributed limits | Lossy `Cache<IP, i64>`, strict non-evicting per-shard `Hash<IP | i64 | str, i64>`, exact per-shard `Gauge(capacity:)` with auto-released leases, and fixed `@rateLimit` are implemented; bounded Redis client/session/replay profiles exist, while `LRU`, `Set<CIDR>`, and gateway-cache integration remain pending (`S3.1`) |
+| Exact state & distributed limits | Lossy `Cache<IP, i64>`, strict non-evicting per-shard `Hash<IP | i64 | str, i64>`, exact per-shard `Gauge(capacity:)` with auto-released leases, exact per-shard `Set<CIDR>` / `Set<IP>` IPv4 LPM radix trie tables, and fixed `@rateLimit` are implemented; bounded Redis client/session/replay profiles exist, while `LRU`, `Set<string>`, and gateway-cache integration remain pending (`S3.1`) |
 | Upstream H1 TLS & full mTLS/SNI | Basic HTTP/1 upstream TLS and Host scopes are implemented; SNI multi-cert, SAN/Issuer mapping, connection-reuse gaps, and programmable `forward(backend: idx)` remain pending (`S3.2`) |
 | Enterprise auth & protocols | Bounded Forward Auth/OPA/OAuth/OIDC/LDAPS/Casbin/Wolf/CAS/JWT-session/replay profiles exist; dynamic OIDC discovery, LDAP search/directory profiles, SAML, JWE, Protobuf/GraphQL, AI/MCP, L4 TCP/UDP, and Admin/Control Plane remain pending (`S2.4`–`S4.2`) |
 
