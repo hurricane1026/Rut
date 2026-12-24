@@ -19,6 +19,7 @@
 #include "rut/runtime/hash.h"
 #include "rut/runtime/hash_table.h"
 #include "rut/runtime/json.h"
+#include "rut/runtime/lru_table.h"
 #include "rut/runtime/mapped_array.h"
 #include "rut/runtime/net_client.h"
 #include "rut/runtime/ws_frame.h"
@@ -5415,6 +5416,126 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             break;
         }
 
+        case rir::Opcode::LruGet:
+        case rir::Opcode::LruSet:
+        case rir::Opcode::LruRemove: {
+            range_int<0, rir::Module::kMaxLruInstances> slot;
+            if (!slot.try_set(inst.imm.i32_val)) RUT_TRAP("invalid LRU instance");
+            const auto& spec = slot.at(c.source_module->lru_instances);
+            auto key = c.get_value(inst.operands[0]);
+            auto key_ptr = LLVMBuildExtractValue(c.builder, key, 0, "lru.key");
+            auto key_len = LLVMBuildExtractValue(c.builder, key, 1, "lru.key_len");
+            auto name = c.make_global_str(spec.name, "lru.name");
+            auto index = LLVMConstInt(c.i64_ty, slot.to_u64(), 0);
+            auto name_len = LLVMConstInt(c.i64_ty, spec.name.len.to_u64(), 0);
+            auto capacity = LLVMConstInt(
+                c.i64_ty, range_int{spec.capacity}.max(range_constant<0>()).to_u64(), 0);
+            auto ttl =
+                LLVMConstInt(c.i64_ty, range_int{spec.ttl_us}.max(range_constant<0>()).to_u64(), 0);
+            auto max_key = LLVMConstInt(
+                c.i64_ty, range_int{spec.max_key_bytes}.max(range_constant<0>()).to_u64(), 0);
+            auto max_value = LLVMConstInt(
+                c.i64_ty, range_int{spec.max_value_bytes}.max(range_constant<0>()).to_u64(), 0);
+            if (inst.op == rir::Opcode::LruGet) {
+                LLVMTypeRef types[] = {c.ptr_ty,
+                                       c.ptr_ty,
+                                       c.i64_ty,
+                                       c.ptr_ty,
+                                       c.i64_ty,
+                                       c.i64_ty,
+                                       c.i64_ty,
+                                       c.i64_ty,
+                                       c.i64_ty,
+                                       c.ptr_ty,
+                                       c.i64_ty,
+                                       c.ptr_ty,
+                                       c.ptr_ty,
+                                       c.ptr_ty};
+                auto ft = LLVMFunctionType(c.void_ty, types, 14, 0);
+                auto fn = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_lru_get");
+                if (!fn) fn = LLVMAddFunction(c.llvm_mod, "rut_helper_lru_get", ft);
+                auto has_out = LLVMBuildAlloca(c.builder, c.i8_ty, "lru.has");
+                auto ptr_out = LLVMBuildAlloca(c.builder, c.ptr_ty, "lru.ptr");
+                auto len_out = LLVMBuildAlloca(c.builder, c.i64_ty, "lru.len");
+                LLVMValueRef args[] = {c.param_conn,
+                                       c.param_arena,
+                                       index,
+                                       name,
+                                       name_len,
+                                       capacity,
+                                       ttl,
+                                       max_key,
+                                       max_value,
+                                       key_ptr,
+                                       key_len,
+                                       has_out,
+                                       ptr_out,
+                                       len_out};
+                LLVMBuildCall2(c.builder, ft, fn, args, 14, "");
+                auto result = LLVMGetUndef(c.opt_str_ty);
+                result = LLVMBuildInsertValue(
+                    c.builder,
+                    result,
+                    LLVMBuildLoad2(c.builder, c.i8_ty, has_out, "lru.has.value"),
+                    0,
+                    "");
+                result = LLVMBuildInsertValue(
+                    c.builder,
+                    result,
+                    LLVMBuildLoad2(c.builder, c.ptr_ty, ptr_out, "lru.ptr.value"),
+                    1,
+                    "");
+                result = LLVMBuildInsertValue(
+                    c.builder,
+                    result,
+                    LLVMBuildLoad2(c.builder, c.i64_ty, len_out, "lru.len.value"),
+                    2,
+                    "");
+                c.set_value(inst.result, result);
+            } else {
+                const bool set = inst.op == rir::Opcode::LruSet;
+                LLVMTypeRef types[] = {c.ptr_ty,
+                                       c.i64_ty,
+                                       c.ptr_ty,
+                                       c.i64_ty,
+                                       c.i64_ty,
+                                       c.i64_ty,
+                                       c.i64_ty,
+                                       c.i64_ty,
+                                       c.ptr_ty,
+                                       c.i64_ty,
+                                       c.ptr_ty,
+                                       c.i64_ty};
+                const u32 count = set ? 12 : 10;
+                auto ft = LLVMFunctionType(c.i8_ty, types, count, 0);
+                const char* helper_name = set ? "rut_helper_lru_set" : "rut_helper_lru_remove";
+                auto fn = LLVMGetNamedFunction(c.llvm_mod, helper_name);
+                if (!fn) fn = LLVMAddFunction(c.llvm_mod, helper_name, ft);
+                LLVMValueRef args[] = {c.param_conn,
+                                       index,
+                                       name,
+                                       name_len,
+                                       capacity,
+                                       ttl,
+                                       max_key,
+                                       max_value,
+                                       key_ptr,
+                                       key_len,
+                                       nullptr,
+                                       nullptr};
+                if (set) {
+                    auto value = c.get_value(inst.operands[1]);
+                    args[10] = LLVMBuildExtractValue(c.builder, value, 0, "lru.value");
+                    args[11] = LLVMBuildExtractValue(c.builder, value, 1, "lru.value_len");
+                }
+                auto ok = LLVMBuildCall2(c.builder, ft, fn, args, count, "lru.ok");
+                c.set_value(inst.result,
+                            LLVMBuildICmp(
+                                c.builder, LLVMIntNE, ok, LLVMConstInt(c.i8_ty, 0, 0), "lru.bool"));
+            }
+            break;
+        }
+
         // ── Hash state (strict non-evicting fixed-capacity table) ──
         case rir::Opcode::HashGet: {
             range_int<0, rir::Module::kMaxHashInstances> hash_index;
@@ -7163,6 +7284,19 @@ static CodegenResult codegen_impl(const rir::Module& rir_mod,
                         return {nullptr, nullptr, false};
                     if (inst.op == rir::Opcode::CacheNotify &&
                         (ws_body_mode || !rir::valid_cache_notification(fn, inst)))
+                        return {nullptr, nullptr, false};
+                }
+                if (inst.op == rir::Opcode::LruGet || inst.op == rir::Opcode::LruSet ||
+                    inst.op == rir::Opcode::LruRemove) {
+                    range_int<0, rir::Module::kMaxLruInstances> slot;
+                    if (!slot.try_set(inst.imm.i32_val) ||
+                        slot.value() >= rir_mod.lru_instance_count)
+                        return {nullptr, nullptr, false};
+                    const auto& spec = slot.at(rir_mod.lru_instances);
+                    if (!spec.name.ptr || spec.name.len.value() == 0 ||
+                        spec.name.len.value() > 31 ||
+                        !LruTable::validate_spec(
+                            {spec.capacity, spec.ttl_us, spec.max_key_bytes, spec.max_value_bytes}))
                         return {nullptr, nullptr, false};
                 }
                 if (inst.op == rir::Opcode::HashGet || inst.op == rir::Opcode::HashSet ||

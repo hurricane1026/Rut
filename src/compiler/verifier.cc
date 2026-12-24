@@ -16,6 +16,7 @@
 #include "rut/compiler/http_call_profile.h"
 #include "rut/compiler/password_profile.h"
 #include "rut/compiler/rir.h"
+#include "rut/runtime/lru_table.h"
 #include "rut/runtime/route_method.h"
 #include <utility>
 
@@ -567,6 +568,30 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
                     return verify_fail(
                         summary, VerifyIssueCode::InvalidWsMessageField, function_index, bi, ii);
             }
+            if (inst.op == Opcode::LruGet || inst.op == Opcode::LruSet ||
+                inst.op == Opcode::LruRemove) {
+                const auto exact = [&](ValueId id, TypeKind kind) {
+                    if (id == kNoValue || id.id >= fn->value_count || !fn->values) return false;
+                    const Type* type = fn->values[id.id].type;
+                    return type && type->kind == kind && !type->inner && !type->struct_def;
+                };
+                const bool get = inst.op == Opcode::LruGet;
+                const bool set = inst.op == Opcode::LruSet;
+                const Type* result =
+                    inst.result != kNoValue && inst.result.id < fn->value_count && fn->values
+                        ? fn->values[inst.result.id].type
+                        : nullptr;
+                const bool valid_result =
+                    get ? result && result->kind == TypeKind::Optional && result->inner &&
+                              result->inner->kind == TypeKind::Str && !result->inner->inner &&
+                              !result->inner->struct_def && !result->struct_def
+                        : exact(inst.result, TypeKind::Bool);
+                if (inst.extra_operands || inst.operand_count != (set ? 2u : 1u) || !valid_result ||
+                    !exact(inst.operands[0], TypeKind::Str) ||
+                    (set && !exact(inst.operands[1], TypeKind::Str)) || inst.imm.i32_val < 0)
+                    return verify_fail(
+                        summary, VerifyIssueCode::InvalidLruOperation, function_index, bi, ii);
+            }
             if (!valid_string_instruction(*fn, inst))
                 return verify_fail(
                     summary, VerifyIssueCode::InvalidStringOperation, function_index, bi, ii);
@@ -1047,6 +1072,23 @@ VerifyResult verify_module_impl(const Module& mod,
                            VerifyIssueCode::ConcurrentProtocolFailure,
                            options.environment->function_index);
 
+    range_int<0, Module::kMaxLruInstances + 1> lru_count;
+    if (!lru_count.try_set(mod.lru_instance_count))
+        return verify_fail(summary, VerifyIssueCode::InvalidLruOperation, 0);
+    for (range_int<0, Module::kMaxLruInstances + 1> i; i < lru_count.value(); ++i) {
+        const auto& entry = mod.lru_instances[i.index()];
+        range_int<1, 32> name_len;
+        if (!entry.name.ptr || !name_len.try_set(entry.name.len.value()) ||
+            !LruTable::validate_spec(
+                {entry.capacity, entry.ttl_us, entry.max_key_bytes, entry.max_value_bytes}))
+            return verify_fail(summary, VerifyIssueCode::InvalidLruOperation, 0);
+        for (range_int<0, 32> c; c < name_len.value(); ++c)
+            if (entry.name.ptr[c.index()] == '\0')
+                return verify_fail(summary, VerifyIssueCode::InvalidLruOperation, 0);
+        for (range_int<0, Module::kMaxLruInstances + 1> j; j < i.value(); ++j)
+            if (entry.name.eq(mod.lru_instances[j.index()].name))
+                return verify_fail(summary, VerifyIssueCode::InvalidLruOperation, 0);
+    }
     static_assert(kRouteMethodSlots == kStrictLocalResponseMethodSlots);
     const bool has_exact_strict_local_response_inventory =
         exact_strict_local_response_inventory_present(
@@ -1632,6 +1674,18 @@ VerifyResult verify_module_impl(const Module& mod,
             if (!instructions.try_set(block.inst_count))
                 return verify_fail(summary, VerifyIssueCode::MissingTerminator, fi, bi);
             const auto last = instructions - range_constant<1>();
+            for (range_int<0, __int128_t{UINT32_MAX} + 1> i; i < instructions.value(); ++i) {
+                const auto& inst = block.insts[i.index()];
+                if ((inst.op == Opcode::LruGet || inst.op == Opcode::LruSet ||
+                     inst.op == Opcode::LruRemove) &&
+                    (inst.imm.i32_val < 0 ||
+                     range_int{inst.imm.i32_val}.value() >= lru_count.value()))
+                    return verify_fail(summary,
+                                       VerifyIssueCode::InvalidLruOperation,
+                                       fi,
+                                       bi,
+                                       i.to<decltype(VerifyIssue::inst_index)>());
+            }
             const auto& term = block.insts[last.index()];
             if (term.op == Opcode::RetRedirect) {
                 const i64 id = term.imm.i32_val;

@@ -71,6 +71,7 @@ enum class VerifyIssueCode : u8 {
     InvalidIntegerParse,
     InvalidIntegerOperation,
     InvalidCacheNotification,
+    InvalidLruOperation,
 };
 
 struct VerifyIssue {
@@ -1727,6 +1728,8 @@ inline const char* verify_issue_code_name(VerifyIssueCode code) {
             return "InvalidJwtClaimsLifetime";
         case VerifyIssueCode::InvalidCacheNotification:
             return "InvalidCacheNotification";
+        case VerifyIssueCode::InvalidLruOperation:
+            return "InvalidLruOperation";
         case VerifyIssueCode::InvalidPhi:
             return "InvalidPhi";
         case VerifyIssueCode::InvalidWsOutput:
