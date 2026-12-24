@@ -1,5 +1,6 @@
 #include "rut/compiler/verifier.h"
 
+#include "rut/common/checked_index_range.h"
 #include "rut/common/failure_policy.h"
 #include "rut/common/forward_policy_head_mode.h"
 #include "rut/common/forward_preflight.h"
@@ -368,18 +369,23 @@ namespace {
 
 [[nodiscard]] static bool collect_phi_predecessors(const Function& fn,
                                                    verifier_detail::PhiPredecessors* predecessors) {
-    for (i64 source_index = 0; source_index < range_int{fn.block_count}.value(); ++source_index) {
-        const Block& source = fn.blocks[source_index];
+    checked_index_range<verifier_detail::kMaxNodes> source_range;
+    if (!checked_index_range<verifier_detail::kMaxNodes>::try_make(fn.block_count, &source_range))
+        return false;
+    for (const auto source_index : source_range) {
+        const Block& source = fn.blocks[source_index.index()];
         if (!source.insts) return false;
         const Instruction* term = source.terminator();
         if (!term) return false;
         const i64 edges = term->op == Opcode::Br ? 2 : term->op == Opcode::Jmp ? 1 : 0;
-        BlockId id{};
-        if (add_overflow(source_index, 0, &id.id)) return false;
-        for (i64 edge = 0; edge < edges; ++edge) {
-            const auto target = term->imm.block_targets[edge];
-            if (target.id >= fn.block_count) return false;
-            auto& incoming = predecessors[target.id];
+        const BlockId id{source_index.to<decltype(BlockId::id)>()};
+        checked_index_range<2> edge_range;
+        if (!checked_index_range<2>::try_make(edges, &edge_range)) return false;
+        for (const auto edge : edge_range) {
+            const auto raw_target = term->imm.block_targets[edge.index()].id;
+            verifier_detail::NodeIndex target;
+            if (!target.try_set(raw_target) || target >= fn.block_count) return false;
+            auto& incoming = predecessors[target.index()];
             if (incoming.first == id || incoming.second == id) continue;
             if (incoming.first == kNoBlock)
                 incoming.first = id;

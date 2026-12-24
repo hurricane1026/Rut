@@ -3469,6 +3469,31 @@ TEST(RirBuilder, PhiValidatesEdgesTypesAndIncomingDominance) {
     tc.destroy();
 }
 
+TEST(RirVerifier, PhiCollectsBothBranchEdges) {
+    TestContext ctx;
+    REQUIRE(ctx.init());
+    Builder b;
+    b.init(&ctx.mod);
+    auto* fn = V(b.create_function(lit("branch_phi"), lit("/"), 1));
+    const auto entry = V(b.create_block(fn, lit("entry")));
+    const auto left = V(b.create_block(fn, lit("left")));
+    const auto merge = V(b.create_block(fn, lit("merge")));
+
+    b.set_insert_point(fn, entry);
+    const auto condition = V(b.emit_const_bool(true));
+    const auto shared = V(b.emit_const_i32(200));
+    VOK(b.emit_br(condition, left, merge));
+    b.set_insert_point(fn, left);
+    const auto second = V(b.emit_const_i32(201));
+    VOK(b.emit_jmp(merge));
+    b.set_insert_point(fn, merge);
+    const auto selected = V(b.emit_phi(shared, entry, second, left));
+    VOK(b.emit_ret_status(selected));
+
+    REQUIRE(verify_function(fn).ok);
+    ctx.destroy();
+}
+
 TEST(RirVerifier, WebSocketOutputChecksCarrierOpcodeArityAndResultType) {
     TestContext ctx;
     REQUIRE(ctx.init());
