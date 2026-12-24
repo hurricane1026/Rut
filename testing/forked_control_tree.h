@@ -159,8 +159,10 @@ inline bool control_next_child_token(FILE* children, char (&token)[32], bool& ha
     char* cursor = token;
     const char* const last = token + sizeof(token) - 1;
     while (character != EOF && !isspace(static_cast<unsigned char>(character))) {
-        if (cursor == last) return false;
-        *cursor++ = static_cast<char>(character);
+        unsigned char byte = 0;
+        if (cursor == last || safecpp::add_overflow(character, 0, &byte)) return false;
+        __builtin_memcpy(cursor, &byte, sizeof(byte));
+        ++cursor;
         character = fgetc(children);
     }
     if (character == EOF && ferror(children)) return false;
@@ -208,8 +210,7 @@ inline void fallback_control_cleanup(FILE* children,
     if (!worker_reaped && worker > 1) {
         (void)kill(worker, SIGKILL);
         pid_t group = 0;
-        if (worker_group_owned && !safecpp::sub_overflow(0, worker, &group))
-            (void)kill(group, SIGKILL);
+        if (worker_group_owned && !safecpp::sub_overflow(0, worker, &group)) kill(group, SIGKILL);
     }
     // Keep retrying enumeration for a fixed number of passes. A broken clock
     // must not turn cleanup into an unbounded wait, and a broken procfs must

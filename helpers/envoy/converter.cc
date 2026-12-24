@@ -1066,7 +1066,7 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
             return unsupported(match.span, lit_str("route match value exceeds 64 bytes"));
         const char* const end = text.ptr + text.len.value();
         for (const char* p = text.ptr; p != end; ++p) {
-            const auto b = static_cast<unsigned char>(*p);
+            const auto b = byte_value(*p);
             // `"` and `\` are additionally excluded here (beyond the parser's
             // own `route_match_byte_ok`, src/envoy/parser.cc): `put_escaped`
             // below inserts a `\` before either byte so the emitted RUT

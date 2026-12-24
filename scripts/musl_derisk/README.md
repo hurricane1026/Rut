@@ -44,6 +44,7 @@ docker run --rm -v "$PWD":/repo alpine:3.20 sh -c '
   # 1) vendored Vectorscan:full(给 gen_db 编译用)+ runtime(给 derisk 节点用)
   cmake -B /tmp/vs -G Ninja /repo/third_party/vectorscan \
     -DCMAKE_BUILD_TYPE=Release -DFAT_RUNTIME=OFF \
+    -DVECTORSCAN_SAFECPP_DIR=/repo/libs/safecpp \
     -DCMAKE_C_FLAGS="$VS_FLAGS" -DCMAKE_CXX_FLAGS="$VS_FLAGS" \
     -DBUILD_STATIC_LIBS=ON -DBUILD_SHARED_LIBS=OFF \
     -DBUILD_UNIT=OFF -DBUILD_TOOLS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_BENCHMARKS=OFF

@@ -79,7 +79,8 @@ using rut::test_fault::ScopedSyscallFault;
 using rut::test_fault::SyscallFaultConfig;
 
 // One release returns one additional slot to a pool whose count can fill its slot table.
-static u64 free_count_after_release(decltype(EpollEventLoop::free_top) count) {
+template <typename Count>
+static u64 free_count_after_release(Count count) {
     return (range_int{count} + range_constant<1>()).to_u64();
 }
 
