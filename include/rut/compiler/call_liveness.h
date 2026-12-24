@@ -1,4 +1,5 @@
 #pragma once
+#include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 #include "rut/compiler/http_call_profile.h"
 #include "rut/runtime/arena.h"
@@ -29,21 +30,31 @@ struct Region {
 };
 
 [[nodiscard]] inline bool build_regions(const Function& fn, Region* regions, Region** work) {
-    for (i64 b = 0; b < range_int{fn.block_count}.value(); ++b) {
-        auto& region = regions[b];
-        region.index = b;
-        const auto& block = fn.blocks[b];
+    checked_index_range<kCallLivenessMaxBlockCount> block_range;
+    if (!checked_index_range<kCallLivenessMaxBlockCount>::try_make(fn.block_count, &block_range))
+        return false;
+    for (const auto b : block_range) {
+        auto& region = regions[b.index()];
+        region.index = b.value();
+        const auto& block = fn.blocks[b.index()];
         if (!block.insts) return false;
         const auto* term = block.terminator();
         if (!term) return false;
-        for (i64 i = 0; i < range_int{block.inst_count}.value(); ++i)
-            region.suspends |= is_http_call(block.insts[i]) || is_http_race(block.insts[i]);
+        checked_index_range<UINT32_MAX> instruction_range;
+        if (!checked_index_range<UINT32_MAX>::try_make(block.inst_count, &instruction_range))
+            return false;
+        for (const auto i : instruction_range)
+            region.suspends |=
+                is_http_call(block.insts[i.index()]) || is_http_race(block.insts[i.index()]);
         region.suspends |= fn.uses_event_frame && term->op == Opcode::YieldTimer;
         i64 targets[2]{};
         i64 count = 0;
         if (term->op == Opcode::Br || term->op == Opcode::Jmp) {
             count = term->op == Opcode::Br ? 2 : 1;
-            for (i64 i = 0; i < count; ++i) targets[i] = term->imm.block_targets[i].id;
+            checked_index_range<2> target_range;
+            if (!checked_index_range<2>::try_make(count, &target_range)) return false;
+            for (const auto i : target_range)
+                targets[i.index()] = term->imm.block_targets[i.index()].id;
         } else if (term->op == Opcode::YieldHttpRace ||
                    (fn.uses_event_frame && term->op == Opcode::YieldTimer)) {
             range_int<0, kI64ExclusiveEnd> immediate;
@@ -57,12 +68,16 @@ struct Region {
             targets[0] = state.at(fn.resume_blocks);
             count = 1;
         }
-        for (i64 i = 0; i < count; ++i) {
-            if (targets[i] >= range_int{fn.block_count}.value()) return false;
-            auto& target = regions[targets[i]];
-            region.successors[i] = &target;
-            region.outgoing[i] = {&region, target.predecessors};
-            target.predecessors = &region.outgoing[i];
+        checked_index_range<2> target_range;
+        if (!checked_index_range<2>::try_make(count, &target_range)) return false;
+        for (const auto i : target_range) {
+            range_int<0, kCallLivenessMaxBlockCount> target_index;
+            if (!target_index.try_set(targets[i.index()]) || target_index >= fn.block_count)
+                return false;
+            auto& target = regions[target_index.index()];
+            region.successors[i.index()] = &target;
+            region.outgoing[i.index()] = {&region, target.predecessors};
+            target.predecessors = &region.outgoing[i.index()];
         }
     }
 
@@ -77,8 +92,8 @@ struct Region {
             visited = true;
             work[(pending++).index()] = &region;
         };
-        for (i64 b = 0; b < range_int{fn.block_count}.value(); ++b)
-            if (regions[b].suspends) mark(regions[b]);
+        for (const auto b : block_range)
+            if (regions[b.index()].suspends) mark(regions[b.index()]);
         while (pending != 0) {
             --pending;
             const auto& region = *work[pending.index()];
@@ -129,13 +144,22 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
         }
         return true;
     };
-    for (i64 b = 0; b < range_int{fn.block_count}.value(); ++b) {
-        const auto& block = fn.blocks[b];
-        const auto& region = regions[b];
-        for (i64 i = 0; i < range_int{block.inst_count}.value(); ++i) {
-            const auto& inst = block.insts[i];
-            for (decltype(inst.operand_count) o = 0; o < inst.operand_count; ++o) {
-                const auto id = inst.operand(o);
+    checked_index_range<kCallLivenessMaxBlockCount> block_range;
+    if (!checked_index_range<kCallLivenessMaxBlockCount>::try_make(fn.block_count, &block_range))
+        return false;
+    for (const auto b : block_range) {
+        const auto& block = fn.blocks[b.index()];
+        const auto& region = regions[b.index()];
+        checked_index_range<UINT32_MAX> instruction_range;
+        if (!checked_index_range<UINT32_MAX>::try_make(block.inst_count, &instruction_range))
+            return false;
+        for (const auto i : instruction_range) {
+            const auto& inst = block.insts[i.index()];
+            checked_index_range<UINT32_MAX> operand_range;
+            if (!checked_index_range<UINT32_MAX>::try_make(inst.operand_count, &operand_range))
+                return false;
+            for (const auto o : operand_range) {
+                const auto id = inst.operand(o.to<decltype(inst.operand_count)>());
                 if (id == kNoValue || id.id >= fn.value_count) return false;
                 const auto definition = fn.values[id.id].def_block.id;
                 if (definition >= fn.block_count) return false;
@@ -155,6 +179,9 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
     range_int<0, kCallLivenessMaxBlockCount + 1> block_count;
     if (!block_count.try_set(fn.block_count)) return false;
     const i64 kWords = kWordCount.value();
+    checked_index_range<kCallLivenessMaxValueCount> word_range;
+    if (!checked_index_range<kCallLivenessMaxValueCount>::try_make(kWords, &word_range))
+        return false;
     const auto kCells = kWordCount * block_count;
     range_int<0, kCallLivenessMaxCells + 1> cells;
     if (!cells.try_set(kCells.value())) return false;
@@ -180,28 +207,37 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
                     u64{1} << bounded_remainder<kCallLivenessWordBits>(kOffset.to_u64()).to_u64());
             }
         }
-        if (inst.op != Opcode::Phi)
-            for (decltype(inst.operand_count) o = 0; o < inst.operand_count; ++o)
-                set(live, inst.operand(o).id);
+        if (inst.op != Opcode::Phi) {
+            checked_index_range<UINT32_MAX> operand_range;
+            if (!checked_index_range<UINT32_MAX>::try_make(inst.operand_count, &operand_range))
+                return false;
+            for (const auto o : operand_range)
+                set(live, inst.operand(o.to<decltype(inst.operand_count)>()).id);
+        }
         return true;
     };
-    const auto load_live_out = [&](i64 source) {
-        for (i64 w = 0; w < kWords; ++w) live[w] = 0;
-        for (const auto* successor : regions[source].successors) {
+    const auto load_live_out = [&](range_int<0, kCallLivenessMaxBlockCount> source) {
+        for (const auto w : word_range) live[w.index()] = 0;
+        for (const auto* successor : regions[source.index()].successors) {
             if (!successor) continue;
             range_int<0, kCallLivenessMaxBlockCount> target;
             if (!target.try_set(successor->index)) return false;
             const auto* incoming = inputs + (target * kWordCount).index();
-            for (i64 w = 0; w < kWords; ++w) live[w] |= incoming[w];
+            for (const auto w : word_range) live[w.index()] |= incoming[w.index()];
             const auto& next = fn.blocks[target.index()];
-            for (i64 i = 0; i < range_int{next.inst_count}.value(); ++i) {
-                const auto& phi = next.insts[i];
+            checked_index_range<UINT32_MAX> instruction_range;
+            if (!checked_index_range<UINT32_MAX>::try_make(next.inst_count, &instruction_range))
+                return false;
+            for (const auto i : instruction_range) {
+                const auto& phi = next.insts[i.index()];
                 if (phi.op != Opcode::Phi) continue;
-                for (i64 edge = 0; edge < 2; ++edge) {
-                    if (range_int{phi.imm.block_targets[edge].id}.value() != source) continue;
-                    const auto id = phi.operands[edge];
-                    if (id == kNoValue || id.id >= fn.value_count) return false;
-                    set(live, id.id);
+                for (const auto edge : checked_index_range<2>::constant<2>()) {
+                    if (range_int{phi.imm.block_targets[edge.index()].id}.value() ==
+                        source.value()) {
+                        const auto id = phi.operands[edge.index()];
+                        if (id == kNoValue || id.id >= fn.value_count) return false;
+                        set(live, id.id);
+                    }
                 }
             }
         }
@@ -210,28 +246,27 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
     // Iterate backward until the live-in rows stop growing. A changed row
     // can affect only its predecessors; keep at most one queue entry per block.
     auto pending = block_count;
-    for (i64 b = 0; b < range_int{fn.block_count}.value(); ++b) {
-        regions[b].queued = true;
-        region_work[b] = &regions[b];
+    for (const auto b : block_range) {
+        regions[b.index()].queued = true;
+        region_work[b.index()] = &regions[b.index()];
     }
     while (pending != 0) {
         --pending;
         auto& region = *region_work[pending.index()];
         region.queued = false;
-        if (!load_live_out(region.index)) return false;
-        const auto& block = fn.blocks[region.index];
+        range_int<0, kCallLivenessMaxBlockCount> region_index;
+        if (!region_index.try_set(region.index) || !load_live_out(region_index)) return false;
+        const auto& block = fn.blocks[region_index.index()];
         const auto inst_count = range_int{block.inst_count};
         auto inst_slot = inst_count.max(range_constant<1>()) - range_constant<1>();
         do {
             if (!transfer(block.insts[inst_slot.index()])) return false;
         } while (inst_slot.try_decrement());
-        range_int<0, kCallLivenessMaxBlockCount> block_slot;
-        if (!block_slot.try_set(region.index)) return false;
-        auto* incoming = inputs + (block_slot * kWordCount).index();
+        auto* incoming = inputs + (region_index * kWordCount).index();
         bool changed = false;
-        for (i64 w = 0; w < kWords; ++w) {
-            if (incoming[w] != live[w]) {
-                incoming[w] = live[w];
+        for (const auto w : word_range) {
+            if (incoming[w.index()] != live[w.index()]) {
+                incoming[w.index()] = live[w.index()];
                 changed = true;
             }
         }
@@ -243,9 +278,9 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
             region_work[(pending++).index()] = &predecessor;
         }
     }
-    for (i64 b = 0; b < range_int{fn.block_count}.value(); ++b) {
+    for (const auto b : block_range) {
         if (!load_live_out(b)) return false;
-        const auto& block = fn.blocks[b];
+        const auto& block = fn.blocks[b.index()];
         const auto inst_count = range_int{block.inst_count};
         if (inst_count == 0) continue;
         auto inst_slot = inst_count.max(range_constant<1>()) - range_constant<1>();

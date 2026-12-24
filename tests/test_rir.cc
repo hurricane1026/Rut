@@ -267,6 +267,8 @@ TEST(RirLiveness, CompactWordBoundaries) {
     for (u32 candidate_count : {63u, 64u, 65u}) {
         TestContext ctx;
         REQUIRE(ctx.init());
+        checked_index_range<65> candidate_range;
+        REQUIRE(checked_index_range<65>::try_make(candidate_count, &candidate_range));
 
         Function fn{};
         fn.blocks = ctx.arena.alloc_array<Block>(2);
@@ -284,12 +286,12 @@ TEST(RirLiveness, CompactWordBoundaries) {
         fn.blocks[1].insts = ctx.arena.alloc_array<Instruction>(call_capacity);
         REQUIRE(fn.blocks[0].insts && fn.blocks[1].insts);
 
-        for (u32 i = 0; i < candidate_count; ++i) {
-            auto& definition = fn.blocks[0].insts[i];
+        for (const auto i : candidate_range) {
+            auto& definition = fn.blocks[0].insts[i.index()];
             definition = {};
             definition.op = Opcode::ConstI32;
-            definition.result = ValueId{i};
-            fn.values[i] = {nullptr, BlockId{0}, i};
+            definition.result = ValueId{i.to<decltype(ValueId::id)>()};
+            fn.values[i.index()] = {nullptr, BlockId{0}, i.to<decltype(Value::def_inst)>()};
         }
         auto& jump = fn.blocks[0].insts[candidate_count];
         jump = {};
@@ -302,13 +304,13 @@ TEST(RirLiveness, CompactWordBoundaries) {
         call.op = Opcode::JsonOp;
         call.result = kNoValue;
         call.imm.i32_val = i32(json::Op::HttpCall);
-        for (u32 i = 0; i < candidate_count; ++i) {
-            auto& use = fn.blocks[1].insts[(range_int{i} + range_constant<1>()).index()];
+        for (const auto i : candidate_range) {
+            auto& use = fn.blocks[1].insts[(i + range_constant<1>()).index()];
             use = {};
             use.op = Opcode::ReqSetHeader;
             use.result = kNoValue;
             use.operand_count = 1;
-            use.operands[0] = ValueId{i};
+            use.operands[0] = ValueId{i.to<decltype(ValueId::id)>()};
         }
         auto& ret = fn.blocks[1].insts[entry_capacity];
         ret = {};
@@ -317,9 +319,46 @@ TEST(RirLiveness, CompactWordBoundaries) {
 
         u32 saved[65]{};
         REQUIRE(rir::call_live_values(fn, ctx.arena, saved));
-        for (u32 i = 0; i < candidate_count; ++i) CHECK_EQ(saved[i], 1u);
+        for (const auto i : candidate_range) CHECK_EQ(saved[i.index()], 1u);
         ctx.destroy();
     }
+}
+
+TEST(RirLiveness, BranchBuildsBothSuccessorEdges) {
+    TestContext ctx;
+    REQUIRE(ctx.init());
+
+    Function fn{};
+    fn.block_count = 3;
+    fn.block_cap = 3;
+    fn.blocks = ctx.arena.alloc_array<Block>(3);
+    REQUIRE(fn.blocks);
+    for (const auto i : checked_index_range<3>::constant<3>()) {
+        fn.blocks[i.index()] = {BlockId{i.to<decltype(BlockId::id)>()},
+                                lit("branch"),
+                                ctx.arena.alloc_array<Instruction>(1),
+                                1,
+                                1};
+        REQUIRE(fn.blocks[i.index()].insts);
+        fn.blocks[i.index()].insts[0] = {};
+        fn.blocks[i.index()].insts[0].result = kNoValue;
+    }
+    fn.blocks[0].insts[0].op = Opcode::Br;
+    fn.blocks[0].insts[0].imm.block_targets[0] = BlockId{1};
+    fn.blocks[0].insts[0].imm.block_targets[1] = BlockId{2};
+    fn.blocks[1].insts[0].op = Opcode::RetStatus;
+    fn.blocks[2].insts[0].op = Opcode::RetStatus;
+
+    call_liveness_detail::Region regions[3]{};
+    call_liveness_detail::Region* work[3]{};
+    REQUIRE(call_liveness_detail::build_regions(fn, regions, work));
+    CHECK_EQ(regions[0].successors[0], &regions[1]);
+    CHECK_EQ(regions[0].successors[1], &regions[2]);
+    REQUIRE(regions[1].predecessors);
+    REQUIRE(regions[2].predecessors);
+    CHECK_EQ(regions[1].predecessors->source, &regions[0]);
+    CHECK_EQ(regions[2].predecessors->source, &regions[0]);
+    ctx.destroy();
 }
 
 // ── Type System Tests ───────────────────────────────────────────────
