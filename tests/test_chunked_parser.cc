@@ -261,7 +261,7 @@ TEST(chunked, split_across_calls) {
     const auto* input = reinterpret_cast<const u8*>(raw);
 
     // Split at every possible byte boundary and verify correctness.
-    for (u32 split = 1; split < len; split++) {
+    for (size_t split = 1; split < len; test::add_test_count(split)) {
         ChunkedParser p;
         p.reset();
 

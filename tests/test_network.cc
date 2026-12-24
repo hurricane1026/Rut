@@ -22437,7 +22437,7 @@ static Connection* setup_proxy_conn(SmallLoop& loop) {
     u32 req_len = 30;
     conn->recv_buf.reset();
     u8* dst = conn->recv_buf.write_ptr();
-    for (u32 i = 0; i < req_len; i++) dst[i] = static_cast<u8>(req[i]);
+    __builtin_memcpy(dst, req, req_len);
     conn->recv_buf.commit(req_len);
     IoEvent recv_ev = make_ev(conn->id, IoEventType::Recv, static_cast<i32>(req_len));
     loop.backend.inject(recv_ev);
@@ -22473,7 +22473,7 @@ static Connection* setup_proxy_conn_head(SmallLoop& loop) {
     u32 req_len = 31;
     conn->recv_buf.reset();
     u8* dst = conn->recv_buf.write_ptr();
-    for (u32 i = 0; i < req_len; i++) dst[i] = static_cast<u8>(req[i]);
+    __builtin_memcpy(dst, req, req_len);
     conn->recv_buf.commit(req_len);
 
     // Dispatch the recv event (this parses the request and captures metadata).
@@ -22516,7 +22516,7 @@ TEST(streaming, large_content_length) {
     auto initial_body = test::checked_test_difference(SmallLoop::kBufSize, hdr_len);
     conn->upstream_recv_buf.reset();
     u8* dst = conn->upstream_recv_buf.write_ptr();
-    for (u32 i = 0; i < hdr_len; i++) dst[i] = static_cast<u8>(resp_hdr[i]);
+    __builtin_memcpy(dst, resp_hdr, hdr_len);
     for (size_t i = 0; i < initial_body; i++)
         dst[test::checked_test_sum(hdr_len, i)] = test::checked_test_integer<u8>(i & 0xffu);
     conn->upstream_recv_buf.commit(test::checked_test_sum(hdr_len, initial_body));
@@ -22591,7 +22591,7 @@ TEST(streaming, chunked_response) {
 
     conn->upstream_recv_buf.reset();
     u8* dst = conn->upstream_recv_buf.write_ptr();
-    for (u32 i = 0; i < hdr_len; i++) dst[i] = static_cast<u8>(resp_hdr[i]);
+    __builtin_memcpy(dst, resp_hdr, hdr_len);
     conn->upstream_recv_buf.commit(hdr_len);
 
     IoEvent ev = make_ev(conn->id, IoEventType::UpstreamRecv, static_cast<i32>(hdr_len));
@@ -22649,7 +22649,7 @@ TEST(streaming, no_body_204) {
 
     conn->upstream_recv_buf.reset();
     u8* dst = conn->upstream_recv_buf.write_ptr();
-    for (u32 i = 0; i < resp_len; i++) dst[i] = static_cast<u8>(resp[i]);
+    __builtin_memcpy(dst, resp, resp_len);
     conn->upstream_recv_buf.commit(resp_len);
 
     IoEvent ev = make_ev(conn->id, IoEventType::UpstreamRecv, static_cast<i32>(resp_len));
@@ -22679,7 +22679,7 @@ TEST(streaming, head_no_body) {
 
     conn->upstream_recv_buf.reset();
     u8* dst = conn->upstream_recv_buf.write_ptr();
-    for (u32 i = 0; i < resp_len; i++) dst[i] = static_cast<u8>(resp[i]);
+    __builtin_memcpy(dst, resp, resp_len);
     conn->upstream_recv_buf.commit(resp_len);
 
     IoEvent ev = make_ev(conn->id, IoEventType::UpstreamRecv, static_cast<i32>(resp_len));
@@ -22725,7 +22725,7 @@ TEST(streaming, until_close) {
 
     conn->upstream_recv_buf.reset();
     u8* dst = conn->upstream_recv_buf.write_ptr();
-    for (u32 i = 0; i < hdr_len; i++) dst[i] = static_cast<u8>(resp_hdr[i]);
+    __builtin_memcpy(dst, resp_hdr, hdr_len);
     conn->upstream_recv_buf.commit(hdr_len);
 
     IoEvent ev = make_ev(conn->id, IoEventType::UpstreamRecv, static_cast<i32>(hdr_len));
@@ -22783,7 +22783,7 @@ TEST(streaming, chunked_over_content_length) {
 
     conn->upstream_recv_buf.reset();
     u8* dst = conn->upstream_recv_buf.write_ptr();
-    for (u32 i = 0; i < resp_len; i++) dst[i] = static_cast<u8>(resp[i]);
+    __builtin_memcpy(dst, resp, resp_len);
     conn->upstream_recv_buf.commit(resp_len);
 
     IoEvent ev = make_ev(conn->id, IoEventType::UpstreamRecv, static_cast<i32>(resp_len));
@@ -22821,7 +22821,7 @@ TEST(streaming, no_body_head_strips_trailing_bytes) {
 
     conn->upstream_recv_buf.reset();
     u8* dst = conn->upstream_recv_buf.write_ptr();
-    for (u32 i = 0; i < resp_len; i++) dst[i] = static_cast<u8>(resp[i]);
+    __builtin_memcpy(dst, resp, resp_len);
     conn->upstream_recv_buf.commit(resp_len);
 
     loop.backend.clear_ops();
@@ -22862,7 +22862,7 @@ TEST(streaming, content_length_excess_bytes_trimmed) {
 
     conn->upstream_recv_buf.reset();
     u8* dst = conn->upstream_recv_buf.write_ptr();
-    for (u32 i = 0; i < resp_len; i++) dst[i] = static_cast<u8>(resp[i]);
+    __builtin_memcpy(dst, resp, resp_len);
     conn->upstream_recv_buf.commit(resp_len);
 
     loop.backend.clear_ops();
@@ -22906,7 +22906,7 @@ TEST(streaming, request_body_content_length_multi_chunk) {
     auto initial_body = test::checked_test_difference(SmallLoop::kBufSize, req_hdr_len);
     conn->recv_buf.reset();
     u8* dst = conn->recv_buf.write_ptr();
-    for (u32 i = 0; i < req_hdr_len; i++) dst[i] = static_cast<u8>(req[i]);
+    __builtin_memcpy(dst, req, req_hdr_len);
     for (size_t i = 0; i < initial_body; i++)
         dst[test::checked_test_sum(req_hdr_len, i)] = test::checked_test_integer<u8>(i & 0xffu);
     auto total_in_buf = test::checked_test_sum(req_hdr_len, initial_body);
@@ -23004,7 +23004,7 @@ TEST(streaming, request_body_surplus_during_upload_is_forwarded) {
     const auto req_hdr_len = __builtin_strlen(req);
     constexpr u32 kInitialBody = 500;
     u8 initial[1024];
-    for (u32 i = 0; i < req_hdr_len; i++) initial[i] = static_cast<u8>(req[i]);
+    __builtin_memcpy(initial, req, req_hdr_len);
     for (size_t i = 0; i < kInitialBody; i++)
         initial[test::checked_test_sum(req_hdr_len, i)] = body_pattern_byte(i);
     conn->recv_buf.reset();
@@ -23100,7 +23100,7 @@ TEST(streaming, request_body_surplus_keeps_pipelined_successor_out_of_the_upload
         "\r\n";
     const auto req_hdr_len = __builtin_strlen(req);
     u8 initial[1024];
-    for (u32 i = 0; i < req_hdr_len; i++) initial[i] = static_cast<u8>(req[i]);
+    __builtin_memcpy(initial, req, req_hdr_len);
     for (size_t i = 0; i < 300; i++)
         initial[test::checked_test_sum(req_hdr_len, i)] = body_pattern_byte(i);
     conn->recv_buf.reset();
@@ -23142,7 +23142,7 @@ TEST(streaming, request_body_surplus_keeps_pipelined_successor_out_of_the_upload
     CHECK_EQ(conn->on_upstream_recv, &on_upstream_response<SmallLoop>);
     REQUIRE_EQ(conn->pipeline_stash_len, static_cast<u16>(next_len));
     bool stashed = true;
-    for (u32 i = 0; i < next_len; i++)
+    for (size_t i = 0; i < next_len; test::add_test_count(i))
         stashed =
             stashed && conn->send_buf.data()[test::checked_test_sum(conn->retry_req_send_len, i)] ==
                            byte_value(next[i]);
@@ -23235,7 +23235,7 @@ TEST(streaming, keep_alive_after_chunked_request_no_stale_state) {
 
     conn->recv_buf.reset();
     u8* dst = conn->recv_buf.write_ptr();
-    for (u32 i = 0; i < req_len; i++) dst[i] = static_cast<u8>(req[i]);
+    __builtin_memcpy(dst, req, req_len);
     conn->recv_buf.commit(req_len);
 
     IoEvent recv_ev = make_ev(conn->id, IoEventType::Recv, static_cast<i32>(req_len));
@@ -23264,7 +23264,7 @@ TEST(streaming, keep_alive_after_chunked_request_no_stale_state) {
 
     conn->recv_buf.reset();
     dst = conn->recv_buf.write_ptr();
-    for (u32 i = 0; i < req2_len; i++) dst[i] = static_cast<u8>(req2[i]);
+    __builtin_memcpy(dst, req2, req2_len);
     conn->recv_buf.commit(req2_len);
 
     IoEvent recv_ev2 = make_ev(conn->id, IoEventType::Recv, static_cast<i32>(req2_len));
@@ -23294,7 +23294,7 @@ TEST(streaming, http10_until_close) {
 
     conn->upstream_recv_buf.reset();
     u8* dst = conn->upstream_recv_buf.write_ptr();
-    for (u32 i = 0; i < resp_len; i++) dst[i] = static_cast<u8>(resp[i]);
+    __builtin_memcpy(dst, resp, resp_len);
     conn->upstream_recv_buf.commit(resp_len);
 
     IoEvent ev = make_ev(conn->id, IoEventType::UpstreamRecv, static_cast<i32>(resp_len));
@@ -23351,7 +23351,7 @@ TEST(streaming, keepalive_no_cl_no_body) {
 
     conn->upstream_recv_buf.reset();
     u8* dst = conn->upstream_recv_buf.write_ptr();
-    for (u32 i = 0; i < resp_len; i++) dst[i] = static_cast<u8>(resp[i]);
+    __builtin_memcpy(dst, resp, resp_len);
     conn->upstream_recv_buf.commit(resp_len);
 
     IoEvent ev = make_ev(conn->id, IoEventType::UpstreamRecv, static_cast<i32>(resp_len));
@@ -23393,7 +23393,7 @@ TEST(streaming, request_cl_initial_send_capped) {
 
     conn->recv_buf.reset();
     u8* dst = conn->recv_buf.write_ptr();
-    for (u32 i = 0; i < req_len; i++) dst[i] = static_cast<u8>(req[i]);
+    __builtin_memcpy(dst, req, req_len);
     conn->recv_buf.commit(req_len);
 
     // Dispatch the recv event — parses request headers and body metadata.
@@ -23449,7 +23449,7 @@ TEST(streaming, request_no_body_get_caps_at_headers) {
 
     conn->recv_buf.reset();
     u8* dst = conn->recv_buf.write_ptr();
-    for (u32 i = 0; i < req_len; i++) dst[i] = static_cast<u8>(req[i]);
+    __builtin_memcpy(dst, req, req_len);
     conn->recv_buf.commit(req_len);
 
     // Dispatch the recv event — parses request.
@@ -23497,7 +23497,7 @@ TEST(streaming, upstream_armed_cleared_after_body_complete) {
     auto initial_body = test::checked_test_difference(SmallLoop::kBufSize, hdr_len);
     conn->upstream_recv_buf.reset();
     u8* dst = conn->upstream_recv_buf.write_ptr();
-    for (u32 i = 0; i < hdr_len; i++) dst[i] = static_cast<u8>(resp_hdr[i]);
+    __builtin_memcpy(dst, resp_hdr, hdr_len);
     for (size_t i = 0; i < initial_body; i++)
         dst[test::checked_test_sum(hdr_len, i)] = test::checked_test_integer<u8>(i & 0xffu);
     conn->upstream_recv_buf.commit(test::checked_test_sum(hdr_len, initial_body));
@@ -23550,7 +23550,7 @@ TEST(streaming, upstream_armed_cleared_after_body_complete) {
 
     conn->recv_buf.reset();
     dst = conn->recv_buf.write_ptr();
-    for (u32 i = 0; i < req2_len; i++) dst[i] = static_cast<u8>(req2[i]);
+    __builtin_memcpy(dst, req2, req2_len);
     conn->recv_buf.commit(req2_len);
 
     IoEvent recv_ev2 = make_ev(conn->id, IoEventType::Recv, static_cast<i32>(req2_len));
@@ -23601,7 +23601,7 @@ TEST(streaming, malformed_chunked_request_rejected) {
 
     conn->recv_buf.reset();
     u8* dst = conn->recv_buf.write_ptr();
-    for (u32 i = 0; i < req_len; i++) dst[i] = static_cast<u8>(req[i]);
+    __builtin_memcpy(dst, req, req_len);
     conn->recv_buf.commit(req_len);
 
     // Dispatch: parse request (will detect malformed chunked body).
@@ -23645,7 +23645,7 @@ TEST(streaming, response_body_sent_trimmed_not_closed) {
 
     conn->upstream_recv_buf.reset();
     u8* dst = conn->upstream_recv_buf.write_ptr();
-    for (u32 i = 0; i < hdr_len; i++) dst[i] = static_cast<u8>(resp_hdr[i]);
+    __builtin_memcpy(dst, resp_hdr, hdr_len);
     conn->upstream_recv_buf.commit(hdr_len);
 
     // Dispatch: parse upstream response headers (no body yet).
@@ -23700,7 +23700,7 @@ TEST(streaming, skip_1xx_continue_then_200) {
 
     conn->upstream_recv_buf.reset();
     u8* dst = conn->upstream_recv_buf.write_ptr();
-    for (u32 i = 0; i < resp_len; i++) dst[i] = static_cast<u8>(resp[i]);
+    __builtin_memcpy(dst, resp, resp_len);
     conn->upstream_recv_buf.commit(resp_len);
 
     IoEvent ev = make_ev(conn->id, IoEventType::UpstreamRecv, static_cast<i32>(resp_len));
@@ -23738,7 +23738,7 @@ TEST(streaming, _101_not_skipped) {
 
     conn->upstream_recv_buf.reset();
     u8* dst = conn->upstream_recv_buf.write_ptr();
-    for (u32 i = 0; i < resp_len; i++) dst[i] = static_cast<u8>(resp[i]);
+    __builtin_memcpy(dst, resp, resp_len);
     conn->upstream_recv_buf.commit(resp_len);
 
     IoEvent ev = make_ev(conn->id, IoEventType::UpstreamRecv, static_cast<i32>(resp_len));
@@ -23822,7 +23822,7 @@ TEST(streaming, _101_without_client_upgrade_is_rejected) {
     const auto resp_len = test_cstr_length(resp);
     conn->upstream_recv_buf.reset();
     u8* dst = conn->upstream_recv_buf.write_ptr();
-    for (u32 i = 0; i < resp_len; i++) dst[i] = static_cast<u8>(resp[i]);
+    __builtin_memcpy(dst, resp, resp_len);
     conn->upstream_recv_buf.commit(resp_len);
 
     loop.backend.inject(make_ev(cid, IoEventType::UpstreamRecv, static_cast<i32>(resp_len)));
@@ -23850,7 +23850,7 @@ TEST(streaming, _101_rejected_while_request_upload_pending) {
     const auto resp_len = test_cstr_length(resp);
     conn->upstream_recv_buf.reset();
     u8* dst = conn->upstream_recv_buf.write_ptr();
-    for (u32 i = 0; i < resp_len; i++) dst[i] = static_cast<u8>(resp[i]);
+    __builtin_memcpy(dst, resp, resp_len);
     conn->upstream_recv_buf.commit(resp_len);
 
     loop.backend.inject(make_ev(cid, IoEventType::UpstreamRecv, static_cast<i32>(resp_len)));
@@ -23877,7 +23877,7 @@ TEST(streaming, status_205_no_body) {
 
     conn->upstream_recv_buf.reset();
     u8* dst = conn->upstream_recv_buf.write_ptr();
-    for (u32 i = 0; i < resp_len; i++) dst[i] = static_cast<u8>(resp[i]);
+    __builtin_memcpy(dst, resp, resp_len);
     conn->upstream_recv_buf.commit(resp_len);
 
     IoEvent ev = make_ev(conn->id, IoEventType::UpstreamRecv, static_cast<i32>(resp_len));
@@ -23906,7 +23906,7 @@ TEST(streaming, response_body_ignores_client_recv) {
 
     conn->upstream_recv_buf.reset();
     u8* dst = conn->upstream_recv_buf.write_ptr();
-    for (u32 i = 0; i < hdr_len; i++) dst[i] = static_cast<u8>(resp_hdr[i]);
+    __builtin_memcpy(dst, resp_hdr, hdr_len);
     conn->upstream_recv_buf.commit(hdr_len);
 
     IoEvent ev = make_ev(conn->id, IoEventType::UpstreamRecv, static_cast<i32>(hdr_len));
@@ -23981,7 +23981,7 @@ TEST(streaming, chunked_response_initial_buffer_capped) {
 
     conn->upstream_recv_buf.reset();
     u8* dst = conn->upstream_recv_buf.write_ptr();
-    for (u32 i = 0; i < resp_len; i++) dst[i] = static_cast<u8>(resp[i]);
+    __builtin_memcpy(dst, resp, resp_len);
     conn->upstream_recv_buf.commit(resp_len);
 
     loop.backend.clear_ops();
@@ -26346,7 +26346,7 @@ TEST(exact_local_response,
             const auto capture_before = capture.available();
             const u64 epoch_before = epoch.epoch.load(std::memory_order_acquire);
             CHECK_EQ(requests_active_before, 0u);
-            (void)dispatch_unmatched_request(loop, config, request);
+            dispatch_unmatched_request(loop, config, request);
             CHECK_EQ(loop.free_top, free_before);
             CHECK_EQ(loop.backend.count_ops(MockOp::Send), 0u);
             CHECK_EQ(loop.backend.count_ops(MockOp::Connect), 0u);
@@ -30836,7 +30836,7 @@ TEST(buffer_isolation, late_pipeline_data_preserved_after_proxy) {
     const auto next_len = __builtin_strlen(next_req);
     conn->recv_buf.reset();
     u8* dst = conn->recv_buf.write_ptr();
-    for (u32 i = 0; i < next_len; i++) dst[i] = static_cast<u8>(next_req[i]);
+    __builtin_memcpy(dst, next_req, next_len);
     conn->recv_buf.commit(next_len);
 
     // Complete the proxy response send.
@@ -30864,7 +30864,7 @@ TEST(buffer_isolation, recv_rearm_during_body_streaming) {
     const auto hdr_len = test_cstr_length(resp_hdr);
     conn->upstream_recv_buf.reset();
     u8* dst = conn->upstream_recv_buf.write_ptr();
-    for (u32 i = 0; i < hdr_len; i++) dst[i] = static_cast<u8>(resp_hdr[i]);
+    __builtin_memcpy(dst, resp_hdr, hdr_len);
     conn->upstream_recv_buf.commit(hdr_len);
     IoEvent ev = make_ev(conn->id, IoEventType::UpstreamRecv, static_cast<i32>(hdr_len));
     loop.backend.inject(ev);
@@ -30898,7 +30898,7 @@ TEST(buffer_isolation, client_eof_during_body_streaming_closes) {
     const auto hdr_len = test_cstr_length(resp_hdr);
     conn->upstream_recv_buf.reset();
     u8* dst2 = conn->upstream_recv_buf.write_ptr();
-    for (u32 i = 0; i < hdr_len; i++) dst2[i] = static_cast<u8>(resp_hdr[i]);
+    __builtin_memcpy(dst2, resp_hdr, hdr_len);
     conn->upstream_recv_buf.commit(hdr_len);
     IoEvent ev2 = make_ev(conn->id, IoEventType::UpstreamRecv, static_cast<i32>(hdr_len));
     loop.backend.inject(ev2);
@@ -42425,15 +42425,8 @@ static u64 state_invariant_configured_jit_result(void*, jit::HandlerCtx*, const 
 
 static u64 state_invariant_req_body_payload(
     void*, jit::HandlerCtx*, const u8* req, u32 len, void*) {
-    const u8 needle[] = {'\r', '\n', '\r', '\n'};
-    u32 body_start = len;
-    for (size_t i = 0; i + sizeof(needle) <= len; test::add_test_count(i)) {
-        if (__builtin_memcmp(req + i, needle, sizeof(needle)) == 0) {
-            body_start = test::checked_test_sum(i, sizeof(needle));
-            break;
-        }
-    }
-    const bool match = test::checked_test_sum(body_start, 7) <= len &&
+    const auto body_start = find_test_http_header_end(req, len);
+    const bool match = body_start != 0 && test::checked_test_sum(body_start, 7) <= len &&
                        __builtin_memcmp(req + body_start, "payload", 7) == 0;
     return jit::HandlerResult::make_status(match ? 204 : 400).pack();
 }
@@ -52360,7 +52353,7 @@ TEST(response_read_deadline_coalesced_get_phase1,
         REQUIRE_GT(request2_len, stash_len + sizeof(kEnd) - 1u);
         const auto pad_len = test::checked_test_difference(
             test::checked_test_difference(request2_len, stash_len), (sizeof(kEnd) - 1u));
-        std::vector<u8> late(pad_len + sizeof(kEnd) - 1u, 'p');
+        std::vector<u8> late(test::checked_test_sum<size_t>(pad_len, sizeof(kEnd) - 1u), 'p');
         __builtin_memcpy(late.data() + pad_len, kEnd, sizeof(kEnd) - 1u);
 
         // Origin completion begins first; request 2 remains fragmented and has
@@ -79701,7 +79694,7 @@ TEST(iouring_retirement, all_send_recv_completion_permutations_preserve_exact_ow
     constexpr u8 kTargets = kUpstreamOpSend | kUpstreamOpRecv;
     static constexpr u8 kPayload[] = {'r', 'u', 't'};
     u32 checked_orders = 0;
-    for (u32 a = 0; a < 4; ++a)
+    for (size_t a = 0; a < 4; test::add_test_count(a))
         for (u32 b = 0; b < 4; ++b)
             for (u32 c = 0; c < 4; ++c) {
                 if (a == b || a == c || b == c) continue;
@@ -87860,7 +87853,7 @@ TEST(coverage, pipeline_stash_overflow_closes) {
     u8* rb = c->recv_buf.write_ptr();
     // Fill recv_buf close to capacity
     auto fill = test::checked_test_difference(c->recv_buf.capacity(), 100);
-    for (u32 j = 0; j < fill; j++) rb[j] = 'X';
+    __builtin_memset(rb, 'X', fill);
     c->recv_buf.commit(fill);
     u32 cid = c->id;
     loop.inject_and_dispatch(
@@ -88391,7 +88384,7 @@ TEST(coverage, body_sent_pipeline_merge_overflow) {
     c->recv_buf.reset();
     u8* rb = c->recv_buf.write_ptr();
     auto fill = test::checked_test_difference(c->recv_buf.capacity(), 10);
-    for (u32 j = 0; j < fill; j++) rb[j] = 'X';
+    __builtin_memset(rb, 'X', fill);
     c->recv_buf.commit(fill);
     c->resp_body_remaining = 0;
     u32 cid = c->id;
@@ -89374,7 +89367,7 @@ static Connection* async_setup_proxy(AsyncSmallLoop& loop) {
     u32 req_len = 30;
     conn->recv_buf.reset();
     u8* dst = conn->recv_buf.write_ptr();
-    for (u32 i = 0; i < req_len; i++) dst[i] = static_cast<u8>(req[i]);
+    __builtin_memcpy(dst, req, req_len);
     conn->recv_buf.commit(req_len);
     IoEvent recv_ev = make_ev(conn->id, IoEventType::Recv, static_cast<i32>(req_len));
     loop.backend.inject(recv_ev);
@@ -89454,7 +89447,7 @@ TEST(async_coverage, content_length_streaming) {
     auto initial_body = test::checked_test_difference(AsyncSmallLoop::kBufSize, hdr_len);
     conn->upstream_recv_buf.reset();
     u8* dst = conn->upstream_recv_buf.write_ptr();
-    for (u32 i = 0; i < hdr_len; i++) dst[i] = static_cast<u8>(resp_hdr[i]);
+    __builtin_memcpy(dst, resp_hdr, hdr_len);
     for (size_t i = 0; i < initial_body; i++)
         dst[test::checked_test_sum(hdr_len, i)] = test::checked_test_integer<u8>(i & 0xffu);
     conn->upstream_recv_buf.commit(test::checked_test_sum(hdr_len, initial_body));

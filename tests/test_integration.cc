@@ -11282,7 +11282,7 @@ static void count_tls_session_tickets(
     int write, int, int content_type, const void* data, size_t len, SSL*, void* arg) {
     if (write && content_type == SSL3_RT_HANDSHAKE && len != 0 &&
         static_cast<const u8*>(data)[0] == SSL3_MT_NEWSESSION_TICKET)
-        test::add_test_count(*static_cast<size_t*>(arg));
+        test::add_test_count(*reinterpret_cast<size_t*>(arg));
 }
 
 TEST(tls_engine, deferred_tickets_survive_write_retries_and_resume_sessions) {
@@ -37756,12 +37756,15 @@ TEST(route, response_policy_consumes_one_upstream_connection_header) {
         CHECK_EQ(n, static_cast<u32>(expected_len));
         CHECK(memcmp(normalized, expected, static_cast<size_t>(expected_len)) == 0);
 
-        u32 connection_lines = 0;
-        for (size_t pos = 0; pos + sizeof("Connection:") - 1 <= n; test::add_test_count(pos)) {
-            if (memcmp(normalized + pos, "Connection:", sizeof("Connection:") - 1) == 0)
-                test::add_test_count(connection_lines);
-        }
-        CHECK_EQ(connection_lines, 1u);
+        constexpr std::string_view kConnectionHeader = "Connection:";
+        const std::string_view normalized_response(normalized,
+                                                   test::checked_test_integer<size_t>(n));
+        const auto connection = normalized_response.find(kConnectionHeader);
+        REQUIRE_NE(connection, std::string_view::npos);
+        CHECK_EQ(
+            normalized_response.find(kConnectionHeader,
+                                     test::checked_test_sum(connection, kConnectionHeader.size())),
+            std::string_view::npos);
         if (test.preserve_x_hop) CHECK(buf_contains(normalized, n, "X-Hop: secret\r\n", 15));
         CHECK_EQ(backend.accepted_count.load(std::memory_order_acquire), 1u);
         CHECK_EQ(backend.request_count.load(std::memory_order_acquire), 1u);

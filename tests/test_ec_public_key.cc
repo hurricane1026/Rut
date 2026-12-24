@@ -62,7 +62,8 @@ Str replace(char* output, Str source, Str before, Str after) {
                 {source.ptr, i},
                 after,
                 {source.ptr + i + before.len.value(),
-                 test::checked_test_difference<i64>(source.len.value() - i, before.len.value())});
+                 test::checked_test_difference(test::checked_test_difference(source.len.value(), i),
+                                               before.len.value())});
     }
     return {};
 }

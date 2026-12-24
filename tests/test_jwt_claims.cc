@@ -842,7 +842,7 @@ TEST(jwt_claims, all_scopes_require_the_complete_valid_list) {
 TEST(jwt_claims, all_scopes_matches_independent_three_permission_set_oracle) {
     constexpr Str kTokens[] = {lit_str("read"), lit_str("write"), lit_str("admin")};
     json::Document scratch;
-    for (u32 granted = 0; granted < 8; ++granted) {
+    for (size_t granted = 0; granted < 8; test::add_test_count(granted)) {
         char claims[128];
         json::Writer output{claims};
         output.text(lit_str("{\"scope\":\""));
@@ -854,7 +854,7 @@ TEST(jwt_claims, all_scopes_matches_independent_three_permission_set_oracle) {
             output.text(kTokens[bit]);
         }
         output.text(lit_str("\"}"));
-        for (u32 required = 1; required < 8; ++required) {
+        for (size_t required = 1; required < 8; test::add_test_count(required)) {
             char scopes[64];
             json::Writer policy{scopes};
             first = true;

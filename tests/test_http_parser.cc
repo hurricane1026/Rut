@@ -3670,7 +3670,7 @@ static bool find_resp_header(const ParsedResponse& resp, const char* name, Str* 
     for (u32 i = 0; i < resp.header_count; i++) {
         if (resp.headers[i].name.len.value() == name_len) {
             bool match = true;
-            for (u32 j = 0; j < name_len; j++) {
+            for (size_t j = 0; j < name_len; test::add_test_count(j)) {
                 if (resp.headers[i].name.ptr[j] != name[j]) {
                     match = false;
                     break;
@@ -4276,7 +4276,7 @@ TEST(response_parser, headers_truncated_flag) {
         constexpr char value[] = ": v\r\n";
         constexpr char terminator[] = "\r\n";
         test::append_test_bytes(out, o, status, sizeof(status) - 1);
-        for (u32 i = 0; i < n; i++) {
+        for (size_t i = 0; i < n; test::add_test_count(i)) {
             test::append_test_bytes(out, o, name, sizeof(name) - 1);
             if (i >= 10) test::append_test_byte(out, o) = test::checked_test_sum<char>('0', i / 10);
             test::append_test_byte(out, o) = test::checked_test_sum<char>('0', i % 10);
