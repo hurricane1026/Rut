@@ -40,13 +40,14 @@ void append_test_http2_settings(u8 (&buffer)[Capacity],
     append_test_bytes(buffer, used, encoded, length.to_u64());
 }
 
-template <size_t Capacity>
-void append_test_hpack_header(u8 (&buffer)[Capacity], u32& used, const hpack::Header& header) {
+template <size_t Capacity, typename Offset>
+void append_test_hpack_header(u8 (&buffer)[Capacity], Offset& used, const hpack::Header& header) {
     // Literal encoding can use one name index and two string length prefixes.
     constexpr size_t kMaxPrefixBytes = 3u * 6u;
-    size_t end = used;
-    if (!try_add_to(&end, header.name.len.value()) || !try_add_to(&end, header.value.len.value()) ||
-        !try_add_to(&end, kMaxPrefixBytes) || end > Capacity)
+    size_t end = 0;
+    if (add_overflow(used, 0, &end) || !try_add_to(&end, header.name.len.value()) ||
+        !try_add_to(&end, header.value.len.value()) || !try_add_to(&end, kMaxPrefixBytes) ||
+        end > Capacity)
         test_arithmetic_failure();
     const i64 length = hpack::encode_header(buffer + used, header.name, header.value);
     if (length <= 0 || !try_add_to(&used, length) || used > end) test_arithmetic_failure();

@@ -15,10 +15,10 @@ bool is_digit(char c) {
 bool is_hex(char c) {
     return is_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
 }
-u32 hex_value(char c) {
+i64 hex_value(char c) {
     const bool decimal = c <= '9';
     const char base = decimal ? '0' : (c <= 'F' ? 'A' : 'a');
-    u32 value = 0;
+    i64 value = 0;
     if (sub_overflow(c, base, &value) || (!decimal && !try_add_to(&value, 10u)))
         RUT_TRAP("invalid hexadecimal digit");
     return value;
@@ -283,11 +283,11 @@ private:
         return true;
     }
 
-    FrontendResult<u32> parse_value(u32 depth) {
+    FrontendResult<decltype(JsonDocument::root)> parse_value(i64 depth) {
         if (at_end())
             return frontend_error(
                 FrontendError::UnexpectedEof, here(), lit_str("unexpected end of JSON text"));
-        if (depth > kMaxJsonDepth)
+        if (depth > range_int{kMaxJsonDepth}.value())
             return frontend_error(FrontendError::TooManyItems,
                                   here(),
                                   lit_str("JSON nesting exceeds the bounded depth"));
@@ -322,7 +322,7 @@ private:
             FrontendError::UnexpectedChar, here(), lit_str("unexpected byte in JSON value"));
     }
 
-    FrontendResult<u32> parse_array(u32 child_depth) {
+    FrontendResult<decltype(JsonDocument::root)> parse_array(i64 child_depth) {
         const u32 start = pos_;
         const u32 line = line_;
         const u32 col = col_;
@@ -360,7 +360,7 @@ private:
         }
     }
 
-    FrontendResult<u32> parse_object(u32 child_depth) {
+    FrontendResult<decltype(JsonDocument::root)> parse_object(i64 child_depth) {
         const u32 start = pos_;
         const u32 line = line_;
         const u32 col = col_;
@@ -477,15 +477,14 @@ FrontendResult<u32> parse_json(Str source, JsonDocument& doc) {
 bool json_u32(const JsonNode& node, u32* out) {
     if (node.kind != JsonKind::Number || out == nullptr || node.raw.len == 0u) return false;
     if (node.raw.len > 1u && node.raw.ptr[0] == '0') return false;
-    u32 value = 0;
+    i64 value = 0;
     for (const char *p = node.raw.ptr, *end = p + node.raw.len.value(); p != end; ++p) {
-        u32 digit = 0;
+        i64 digit = 0;
         if (!is_digit(*p) || sub_overflow(*p, '0', &digit) || mul_overflow(value, 10u, &value) ||
-            !try_add_to(&value, digit))
+            !try_add_to(&value, digit) || value > range_constant<UINT32_MAX>().value())
             return false;
     }
-    *out = value;
-    return true;
+    return range_int{value}.to(out);
 }
 
 }  // namespace rut::envoy

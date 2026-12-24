@@ -320,7 +320,7 @@ private:
         u32 address = 0;
         for (u32 octet = 0; octet < 4u; octet++) {
             const char* const start = cursor;
-            u32 value = 0;
+            i64 value = 0;
             while (cursor != end && *cursor >= '0' && *cursor <= '9') {
                 if (cursor - start == 3 || !append_decimal_digit(*cursor, &value) || value > 255u)
                     return false;
@@ -338,8 +338,8 @@ private:
         return true;
     }
 
-    static bool append_decimal_digit(char digit, u32* value) {
-        u32 part = 0;
+    static bool append_decimal_digit(char digit, i64* value) {
+        i64 part = 0;
         return !sub_overflow(digit, '0', &part) && !mul_overflow(*value, 10u, value) &&
                try_add_to(value, part);
     }
@@ -356,23 +356,24 @@ private:
         const char* const suffix = s.ptr + s.len.value() - 1;
         if (*suffix != 's') return format_error();
         const char* cursor = s.ptr;
-        u32 seconds = 0;
+        i64 seconds = 0;
         while (cursor != suffix && *cursor >= '0' && *cursor <= '9') {
-            if (!append_decimal_digit(*cursor, &seconds) || seconds > UINT32_MAX / 1000u)
+            if (!append_decimal_digit(*cursor, &seconds) ||
+                seconds > range_constant<UINT32_MAX>().divided_by<1000>().value())
                 return unsupported(span, lit_str("duration is too large"));
             ++cursor;
         }
         if (cursor == s.ptr || (cursor != s.ptr + 1 && *s.ptr == '0')) return format_error();
-        u32 millis = 0;
+        i64 millis = 0;
         if (cursor != suffix && *cursor == '.') {
             ++cursor;
             const char* const fraction_start = cursor;
-            u32 scale = 100;
+            i64 scale = 100;
             while (cursor != suffix && *cursor >= '0' && *cursor <= '9') {
                 if (scale == 0)
                     return unsupported(
                         span, lit_str("durations finer than milliseconds are unsupported"));
-                u32 part = 0;
+                i64 part = 0;
                 if (sub_overflow(*cursor, '0', &part) || mul_overflow(part, scale, &part) ||
                     !try_add_to(&millis, part))
                     return unsupported(span, lit_str("duration is too large"));
@@ -382,11 +383,13 @@ private:
             if (cursor == fraction_start) return format_error();
         }
         if (cursor != suffix) return format_error();
-        u32 total = 0;
-        if (mul_overflow(seconds, 1000u, &total) || !try_add_to(&total, millis))
+        i64 total = 0;
+        decltype(out->milliseconds) milliseconds = 0;
+        if (mul_overflow(seconds, 1000u, &total) || !try_add_to(&total, millis) ||
+            !range_int{total}.to(&milliseconds))
             return unsupported(span, lit_str("duration is too large"));
-        if (!allow_zero && total == 0u) return invalid(span, lit_str("duration must be positive"));
-        out->milliseconds = total;
+        if (!allow_zero && total == 0) return invalid(span, lit_str("duration must be positive"));
+        out->milliseconds = milliseconds;
         out->text = s;
         out->span = span;
         return true;

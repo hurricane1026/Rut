@@ -22,6 +22,7 @@
 //   }
 
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 #include "rut/common/trap.h"
 #include "rut/common/types.h"
@@ -154,7 +155,7 @@ inline u64 now_ns() {
 // Sort (for median) — simple insertion sort, N is small
 // ============================================================================
 
-inline void sort_u64(u64* arr, u32 n) {
+inline void sort_u64(u64* arr, i64 n) {
     if (n < 2) return;
     u64* const end = arr + n;
     for (u64* current = arr + 1; current != end; ++current) {
@@ -172,7 +173,7 @@ inline void sort_u64(u64* arr, u32 n) {
 // Bench — the main benchmark runner
 // ============================================================================
 
-static constexpr u32 kMaxEpochs = 64;
+static constexpr i64 kMaxEpochs = 64;
 
 struct Result {
     const char* name;
@@ -183,7 +184,7 @@ struct Result {
     u64 bytes_per_op;  // bytes processed per operation (for throughput)
 };
 
-[[nodiscard]] inline u64 scaled_ratio(u64 numerator, u32 scale, u64 denominator) {
+[[nodiscard]] inline u64 scaled_ratio(u64 numerator, u64 scale, u64 denominator) {
     __uint128_t scaled = 0;
     if (mul_overflow(numerator, scale, &scaled))
         RUT_TRAP("benchmark ratio numerator exceeds its storage");
@@ -197,7 +198,7 @@ struct Bench {
     const char* title_ = "Benchmark";
     u64 min_iters_ = 100000;
     u64 warmup_iters_ = 10000;
-    u32 epochs_ = 11;      // odd number for clean median
+    i64 epochs_ = 11;      // odd number for clean median
     u64 epoch_iters_ = 0;  // 0 = auto (min_iters / epochs)
     u64 bytes_per_op_ = 0;
 
@@ -207,25 +208,28 @@ struct Bench {
     void title(const char* t) { title_ = t; }
     void min_iterations(u64 n) { min_iters_ = n; }
     void warmup(u64 n) { warmup_iters_ = n; }
-    void epochs(u32 n) {
-        constexpr u32 kMaxOddEpochs = kMaxEpochs - 1u;
-        const u32 bounded = n < 1u ? 1u : (n > kMaxOddEpochs ? kMaxOddEpochs : n);
-        epochs_ = bounded | 1u;
+    void epochs(u64 n) {
+        range_int<1, kMaxEpochs> bounded;
+        if (bounded.try_set(n))
+            epochs_ = bounded.value() | 1;
+        else
+            epochs_ = n == 0 ? 1 : kMaxEpochs - 1;
     }
     void bytes_per_op(u64 n) { bytes_per_op_ = n; }
 
     template <typename Fn>
     Result run(const char* name, Fn&& fn) {
-        const u32 epoch_count = epochs_;
-        if (epoch_count == 0 || epoch_count > kMaxEpochs)
+        checked_index_range<kMaxEpochs> epochs;
+        if (epochs_ == 0 || !decltype(epochs)::try_make(epochs_, &epochs))
             RUT_TRAP("benchmark epoch count exceeds storage");
+        const auto epoch_count = epochs.size();
         u64 iters_per_epoch = epoch_iters_;
         if (iters_per_epoch == 0 &&
-            !safecpp::try_unsigned_divide(min_iters_, epoch_count, &iters_per_epoch))
+            !safecpp::try_unsigned_divide(min_iters_, epoch_count.to_u64(), &iters_per_epoch))
             RUT_TRAP("benchmark could not calculate iterations per epoch");
         if (iters_per_epoch == 0) iters_per_epoch = 1;
         u64 total_iterations = 0;
-        if (mul_overflow(iters_per_epoch, epoch_count, &total_iterations))
+        if (mul_overflow(iters_per_epoch, epoch_count.to_u64(), &total_iterations))
             RUT_TRAP("benchmark iteration count overflow");
 
         // Warmup
@@ -238,7 +242,7 @@ struct Bench {
         u64 epoch_ns[kMaxEpochs];
         u64 total_ns = 0;
 
-        for (u32 e = 0; e < epoch_count; e++) {
+        for (const auto epoch : epochs) {
             u64 t0 = now_ns();
             for (u64 i = 0; i < iters_per_epoch; i++) {
                 fn();
@@ -247,19 +251,19 @@ struct Bench {
             const u64 t1 = now_ns();
             u64 elapsed = 0;
             if (sub_overflow(t1, t0, &elapsed) || !try_add_to(&total_ns, elapsed) ||
-                !safecpp::try_unsigned_divide(elapsed, iters_per_epoch, &epoch_ns[e]))
+                !safecpp::try_unsigned_divide(elapsed, iters_per_epoch, &epoch.at(epoch_ns)))
                 RUT_TRAP("benchmark elapsed time exceeds its storage");
         }
 
         // Statistics
         u64 sorted[kMaxEpochs];
-        for (u32 i = 0; i < epoch_count; i++) sorted[i] = epoch_ns[i];
-        sort_u64(sorted, epoch_count);
+        for (const auto epoch : epochs) epoch.at(sorted) = epoch.at(epoch_ns);
+        sort_u64(sorted, epoch_count.value());
 
         Result r;
         r.name = name;
         r.min_ns = sorted[0];
-        r.median_ns = sorted[epoch_count / 2];
+        r.median_ns = epoch_count.divided_by<2>().at(sorted);
         if (!safecpp::try_unsigned_divide(total_ns, total_iterations, &r.mean_ns))
             RUT_TRAP("benchmark cannot calculate a mean without iterations");
         r.iterations = total_iterations;

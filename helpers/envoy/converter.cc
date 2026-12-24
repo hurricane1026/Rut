@@ -103,7 +103,7 @@ public:
         char digits[5];
         char* const end = digits + sizeof(digits);
         char* cursor = end;
-        u32 remaining = value;
+        auto remaining = value;
         do {
             *--cursor = (range_constant<'0'>() + bounded_remainder<10>(remaining)).to<char>();
             remaining /= 10u;
@@ -632,10 +632,10 @@ FrontendResult<NodePlanResult> build_node_plan(
     }
     // Non-root: the last kept arm is always this node's own prefix arm (see
     // the algorithm comment, "Remainder"). Drop its condition.
-    u32 tail = 0;
-    if (sub_overflow(result.arms.len, 1u, &tail))
-        return unsupported(last_span, lit_str("missing terminal route arm"));
-    result.arms[tail].is_terminal = true;
+    const auto arms = range_int{result.arms.len};
+    if (arms == 0) return unsupported(last_span, lit_str("missing terminal route arm"));
+    const auto tail = arms.max(range_constant<1>()) - range_constant<1>();
+    result.arms[tail.index()].is_terminal = true;
     if (saw_own_exact) return result;  // the earlier exact arm already covers p == N
     // p == N has no Envoy route: same "no RUT form for a nested 404" problem
     // root hits below, PLUS `route exact` cannot stand in for it here either
@@ -1400,7 +1400,7 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
 // `rut_compiler` test-only): this over-counts the routes (a)/(b)/(c) goldens
 // by 0-2 tokens each, comfortably within their headroom under
 // `LexedTokens::kMaxTokens`.
-u32 estimate_conservative_token_count(Str text) {
+i64 estimate_conservative_token_count(Str text) {
     auto is_ident_start = [](char c) {
         return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
     };
@@ -1408,7 +1408,7 @@ u32 estimate_conservative_token_count(Str text) {
     auto is_digit = [](char c) { return c >= '0' && c <= '9'; };
 
     // Every program also pays for the trailing EOF token.
-    u32 count = 1;
+    i64 count = 1;
     if (text.len == 0) return count;
     const char* const end = text.ptr + text.len.value();
     for (const char* p = text.ptr; p != end;) {
@@ -1421,7 +1421,8 @@ u32 estimate_conservative_token_count(Str text) {
             while (p != end && *p != '\n') ++p;
             continue;
         }
-        if (!try_add_to(&count, 1u)) return UINT32_MAX;
+        if (count == range_constant<UINT32_MAX>().value()) return count;
+        if (!try_add_to(&count, 1)) RUT_TRAP("token estimate exceeds its storage");
         if (c == '"') {
             while (p != end && *p != '"') {
                 const bool escaped = *p++ == '\\';
@@ -1501,7 +1502,7 @@ FrontendResult<RutSource> lower_to_rut(const Bootstrap& model,
     // still exceed `rut`'s own frontend lexer token budget (see
     // `estimate_conservative_token_count`'s doc comment above); fail closed
     // here instead of reporting success for a program `rut` cannot load.
-    const u32 estimated_tokens = estimate_conservative_token_count(emitted.value().view());
+    const auto estimated_tokens = estimate_conservative_token_count(emitted.value().view());
     if (estimated_tokens > LexedTokens::kMaxTokens)
         return too_many_tokens(
             model.span,

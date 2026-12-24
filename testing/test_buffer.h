@@ -7,10 +7,10 @@
 
 namespace rut::test {
 
-[[nodiscard]] inline uint8_t test_pattern_byte(uint32_t index,
-                                               uint32_t multiplier,
-                                               uint32_t increment = 0) {
-    using Bits = safecpp::ModularBits<uint32_t>;
+[[nodiscard]] inline uint8_t test_pattern_byte(uint64_t index,
+                                               uint64_t multiplier,
+                                               uint64_t increment = 0) {
+    using Bits = safecpp::ModularBits<uint64_t>;
     const auto value = Bits{index} * Bits{multiplier} + Bits{increment};
     return checked_test_integer<uint8_t>((value & Bits{UINT8_MAX}).bits());
 }
@@ -58,8 +58,9 @@ void append_test_bytes(Byte (&buffer)[Capacity], Count& used, const void* bytes,
 template <size_t Capacity, typename Offset, typename Encoder, typename... Args>
 void append_test_frame(uint8_t (&buffer)[Capacity], Offset& used, Encoder encode, Args... args) {
     size_t start = 0;
-    uint32_t capacity = 0;
-    if (safecpp::add_overflow(used, 0, &start) || safecpp::sub_overflow(Capacity, start, &capacity))
+    safecpp::i64 capacity = 0;
+    if (safecpp::add_overflow(used, 0, &start) ||
+        safecpp::sub_overflow(Capacity, start, &capacity) || capacity < 0)
         test_arithmetic_failure();
     const auto written = encode(buffer + start, capacity, args...);
     if (written <= 0 || written > capacity || !safecpp::try_add_to(&used, written))

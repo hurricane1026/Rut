@@ -426,7 +426,7 @@ static int append_connect_attempt_locked(const struct io_uring_sqe* sqe,
         fail_locked(RUT_IOURING_GATE_ERROR_CONNECT_JOURNAL);
         return 0;
     }
-    const uint32_t index = gate->connect_attempt_count;
+    const __typeof__(gate->connect_attempt_count) index = gate->connect_attempt_count;
     if (SAFECPP_ADD_OVERFLOW(index, 1u, &gate->connect_attempt_count)) {
         gate->connect_journal_overflow = 1;
         fail_locked(RUT_IOURING_GATE_ERROR_CONNECT_JOURNAL);
@@ -463,7 +463,7 @@ static int setup_params_valid(const struct io_uring_params* params) {
 
     uint64_t cq_bytes, sq_bytes, cq_size, sq_size;
     if (SAFECPP_MUL_OVERFLOW(params->cq_entries, sizeof(struct io_uring_cqe), &cq_bytes) ||
-        SAFECPP_MUL_OVERFLOW(params->sq_entries, sizeof(uint32_t), &sq_bytes) ||
+        SAFECPP_MUL_OVERFLOW(params->sq_entries, sizeof(rut_iouring_gate_ring_word), &sq_bytes) ||
         SAFECPP_ADD_OVERFLOW(params->cq_off.cqes, cq_bytes, &cq_size) ||
         SAFECPP_ADD_OVERFLOW(params->sq_off.array, sq_bytes, &sq_size))
         return 0;
@@ -699,7 +699,7 @@ void* mmap(void* address, size_t length, int protection, int flags, int fd, off_
             if ((uint64_t)offset == IORING_OFF_SQ_RING && length == expected_sq_length &&
                 ring_view.sq_ring != 0 && duplicate_sq_mapping_injected && inject != 0 &&
                 strcmp(inject, "1") == 0) {
-                uint32_t count;
+                __typeof__(gate->duplicate_sq_injection_count) count;
                 if (!SAFECPP_ADD_OVERFLOW(gate->duplicate_sq_injection_count, 1u, &count))
                     gate->duplicate_sq_injection_count = count;
             }
@@ -757,13 +757,14 @@ static int inspect_submission(uint32_t to_submit) {
     const struct io_uring_sqe* ingress_recv = 0;
     uint32_t ingress_recv_count = 0;
     uint32_t ingress_send_count = 0;
-    const uint32_t queued = ring_distance(last, first);
+    const rut_iouring_gate_ring_word queued = ring_distance(last, first);
     if (to_submit > queued || queued > ring_view.params.sq_entries) {
         fail(RUT_IOURING_GATE_ERROR_SQ);
         return 0;
     }
-    const uint32_t end = ring_advance(first, to_submit);
-    for (uint32_t cursor = first; cursor != end; cursor = ring_advance(cursor, 1u)) {
+    const rut_iouring_gate_ring_word end = ring_advance(first, to_submit);
+    for (rut_iouring_gate_ring_word cursor = first; cursor != end;
+         cursor = ring_advance(cursor, 1u)) {
         const uint32_t index = array[cursor & *mask];
         if (index >= ring_view.params.sq_entries) {
             fail(RUT_IOURING_GATE_ERROR_SQ);
@@ -1047,7 +1048,7 @@ static int shutdown_drain_controls(rut_iouring_gate_enter_arg to_submit,
     rut_iouring_gate_ring_word* mask = mask_address;
     const rut_iouring_gate_ring_word first = __atomic_load_n(head, __ATOMIC_ACQUIRE);
     const rut_iouring_gate_ring_word last = __atomic_load_n(tail, __ATOMIC_ACQUIRE);
-    const uint32_t queued = ring_distance(last, first);
+    const rut_iouring_gate_ring_word queued = ring_distance(last, first);
     if (to_submit > queued || queued > ring_view.params.sq_entries) return 0;
     int64_t remaining_controls;
     if (shutdown_drain_progress < 0 ||
@@ -1115,7 +1116,7 @@ static const unsigned char* buffer_bytes(uint16_t wanted) {
 }
 
 static int witness_request_two(void) {
-    const uint32_t expected_length = gate->request_two_length;
+    const __typeof__(gate->request_two_length) expected_length = gate->request_two_length;
     if (expected_length == 0 || expected_length > RUT_DOWNSTREAM_GATE_REQUEST_CAPACITY) return 0;
     char* cq = ring_view.cq_ring;
     uint32_t* head = (uint32_t*)(cq + ring_view.params.cq_off.head);
@@ -1151,7 +1152,7 @@ static int witness_request_two(void) {
                 const uint32_t metadata_mask = (1U << IORING_CQE_BUFFER_SHIFT) - 1U;
                 const uint32_t allowed = IORING_CQE_F_BUFFER | IORING_CQE_F_MORE | (1U << 2);
                 const uint32_t metadata = cqe->flags & metadata_mask;
-                uint32_t next;
+                __typeof__(copied) next;
                 if (cqe->res <= 0 || (metadata & IORING_CQE_F_BUFFER) == 0 ||
                     (metadata & IORING_CQE_F_MORE) == 0 || (metadata & ~allowed) != 0 ||
                     (uint32_t)cqe->res > RUT_GATE_BUFFER_SIZE ||
