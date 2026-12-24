@@ -11692,7 +11692,7 @@ static bool run_pinned_clean_proxy_uri_oracle(u16 frontend_port,
         }
         return true;
     };
-    const auto wait_exact_count = [&](Recorder& recorder, Child& nginx, u32 expected) {
+    const auto wait_exact_count = [&](Recorder& recorder, Child& nginx, size_t expected) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (std::chrono::steady_clock::now() < deadline) {
             if (poll_child(nginx) || !recorder_live(recorder)) {
@@ -11797,7 +11797,8 @@ static bool run_pinned_clean_proxy_uri_oracle(u16 frontend_port,
         kSuccessResponseNormalized + sizeof(kSuccessResponseNormalized) - 1u);
     for (size_t i = 0; i < 3; i++) {
         if (!send_vector(nginx.child, i, success) ||
-            !wait_exact_count(forward_recorder, nginx.child, rut::test::checked_test_sum<u32>(i, 1u)))
+            !wait_exact_count(
+                forward_recorder, nginx.child, rut::test::checked_test_sum<size_t>(i, 1u)))
             return false;
     }
     if (!observe_exact_count(forward_recorder, nginx.child, 3, "live no-fourth-forward window"))
@@ -12448,7 +12449,7 @@ static bool capture_pinned_bounded_exact_local_path_order(
             }
             return true;
         };
-    const auto wait_exact_count = [&](Recorder& recorder, Child& nginx, u32 expected) {
+    const auto wait_exact_count = [&](Recorder& recorder, Child& nginx, size_t expected) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (std::chrono::steady_clock::now() < deadline) {
             if (poll_child(nginx) || !recorder_live(recorder)) {
@@ -12545,7 +12546,8 @@ static bool capture_pinned_bounded_exact_local_path_order(
     }
     for (size_t i = 2; i < 5; i++) {
         if (kLocal[i] || !send_vector(nginx.child, i, kSuccessResponseNormalized) ||
-            !wait_exact_count(forward_recorder, nginx.child, rut::test::checked_test_difference<u32>(i, 1u)))
+            !wait_exact_count(
+                forward_recorder, nginx.child, rut::test::checked_test_difference<size_t>(i, 1u)))
             return false;
     }
     if (!observe_exact_count(forward_recorder, nginx.child, 3, "live no-fourth-forward window"))
@@ -13768,7 +13770,7 @@ static bool capture_pinned_exact_local_return204_order(
     };
     const auto observe_count = [&](Recorder& recorder,
                                    Child& nginx,
-                                   u32 expected,
+                                   size_t expected,
                                    const char* phase,
                                    std::chrono::milliseconds duration) {
         const auto deadline = std::chrono::steady_clock::now() + duration;
@@ -13787,7 +13789,7 @@ static bool capture_pinned_exact_local_return204_order(
             usleep(5000);
         }
     };
-    const auto wait_count = [&](Recorder& recorder, Child& nginx, u32 expected) {
+    const auto wait_count = [&](Recorder& recorder, Child& nginx, size_t expected) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (std::chrono::steady_clock::now() < deadline) {
             if (poll_child(nginx) || !recorder_live(recorder)) {
@@ -14613,7 +14615,7 @@ static bool capture_generated_exact_local_return204_order(
         return false;
     };
     const auto observe_count = [&](Recorder& recorder,
-                                   u32 expected,
+                                   size_t expected,
                                    const char* phase,
                                    std::chrono::milliseconds duration) {
         const auto deadline = std::chrono::steady_clock::now() + duration;
@@ -15505,7 +15507,7 @@ static bool capture_generated_bounded_no_content_path_order(
     for (size_t i = 2u; i < 5u; i++) {
         if (!request(i, kSuccessResponseNormalized)) return false;
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-        const auto expected = rut::test::checked_test_difference<u32>(i, 1u);
+        const auto expected = rut::test::checked_test_difference<size_t>(i, 1u);
         while (std::chrono::steady_clock::now() < deadline) {
             const u32 accepts = fallback.accepted.load(std::memory_order_acquire);
             const u32 requests_seen = fallback.requests.load(std::memory_order_acquire);
@@ -16188,7 +16190,7 @@ static bool capture_pinned_normalized_exact_trailing_slash_order(
             }
             return true;
         };
-    const auto wait_exact_count = [&](Recorder& recorder, Child& nginx, u32 expected) {
+    const auto wait_exact_count = [&](Recorder& recorder, Child& nginx, size_t expected) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (std::chrono::steady_clock::now() < deadline) {
             if (poll_child(nginx) || !recorder_live(recorder)) {
@@ -16287,7 +16289,8 @@ static bool capture_pinned_normalized_exact_trailing_slash_order(
     }
     for (size_t i = 3; i < 5; i++) {
         if (kLocal[i] || !send_vector(nginx.child, i, kSuccessResponseNormalized) ||
-            !wait_exact_count(forward_recorder, nginx.child, rut::test::checked_test_difference<u32>(i, 2u)))
+            !wait_exact_count(
+                forward_recorder, nginx.child, rut::test::checked_test_difference<size_t>(i, 2u)))
             return false;
     }
     if (!observe_exact_count(forward_recorder, nginx.child, 2, "live no-third-forward window"))
@@ -17310,7 +17313,7 @@ static bool capture_pinned_max_boundary_side(u16 frontend_port,
         }
         return true;
     };
-    const auto wait_count = [&](Recorder& recorder, u32 expected) {
+    const auto wait_count = [&](Recorder& recorder, size_t expected) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (std::chrono::steady_clock::now() < deadline) {
             if (poll_child(nginx.child) || !recorder_live(recorder)) return false;
@@ -17418,7 +17421,7 @@ static bool capture_pinned_max_boundary_side(u16 frontend_port,
         !wait_live(forward, "fallback") || !observe(forward, 0u, "pre-fallback zero window"))
         return false;
     for (size_t i = 3u; i < vector_count; i++) {
-        const auto expected = rut::test::checked_test_difference<u32>(i, 2u);
+        const auto expected = rut::test::checked_test_difference<size_t>(i, 2u);
         if (!request(i, kSuccessResponseNormalized) || !wait_count(forward, expected) ||
             !observe(forward, expected, "ordered fallback count")) {
             error = "#330 fallback count/order/retry evidence failed";
@@ -17999,7 +18002,7 @@ static bool capture_pinned_bodyful_normalized_exact_side(
         }
         return true;
     };
-    const auto wait_count = [&](Recorder& recorder, u32 expected) {
+    const auto wait_count = [&](Recorder& recorder, size_t expected) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (std::chrono::steady_clock::now() < deadline) {
             if (poll_child(nginx.child) || !recorder_live(recorder)) return false;
@@ -18104,7 +18107,7 @@ static bool capture_pinned_bodyful_normalized_exact_side(
         !wait_live(forward, "fallback") || !observe(forward, 0u, "pre-fallback zero window"))
         return false;
     for (size_t i = 4u; i < targets.size(); i++) {
-        const auto expected = rut::test::checked_test_difference<u32>(i, 3u);
+        const auto expected = rut::test::checked_test_difference<size_t>(i, 3u);
         if (!request(i, kBodyfulNormalizedFallbackResponseNormalized)) return false;
         if (!wait_count(forward, expected) ||
             !observe(forward, expected, "ordered fallback count")) {
@@ -18881,7 +18884,7 @@ static bool capture_generated_trailing_slash_no_content_order(
     for (size_t i = 3u; i < 5u; i++) {
         if (!request(i, kSuccessResponseNormalized)) return false;
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-        const auto expected = rut::test::checked_test_difference<u32>(i, 2u);
+        const auto expected = rut::test::checked_test_difference<size_t>(i, 2u);
         while (std::chrono::steady_clock::now() < deadline) {
             const u32 accepts = fallback.accepted.load(std::memory_order_acquire);
             const u32 requests_seen = fallback.requests.load(std::memory_order_acquire);
@@ -19838,7 +19841,7 @@ static bool capture_generated_max_boundary_side(u16 frontend_port,
     }
     for (size_t i = 3u; i < vector_count; i++) {
         if (!request(i, kSuccessResponseNormalized)) return false;
-        const auto expected = rut::test::checked_test_difference<u32>(i, 2u);
+        const auto expected = rut::test::checked_test_difference<size_t>(i, 2u);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (std::chrono::steady_clock::now() < deadline) {
             const u32 accepts = fallback.accepted.load(std::memory_order_acquire);
@@ -21502,7 +21505,7 @@ static bool capture_generated_bodyful_normalized_exact_side(
         return false;
     }
     for (size_t i = 4u; i < targets.size(); i++) {
-        const auto expected = rut::test::checked_test_difference<u32>(i, 3u);
+        const auto expected = rut::test::checked_test_difference<size_t>(i, 3u);
         if (!request(i, kBodyfulNormalizedFallbackResponseNormalized)) {
             const std::string downstream_error = error;
             if (i != 4u || !observation.wires[i].empty() ||
@@ -22995,7 +22998,7 @@ static bool capture_generated_bounded_exact_local_path_order(
             }
             return true;
         };
-    const auto wait_exact_count = [&](Recorder& recorder, Child& rut, u32 expected) {
+    const auto wait_exact_count = [&](Recorder& recorder, Child& rut, size_t expected) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (std::chrono::steady_clock::now() < deadline) {
             if (poll_child(rut) || !recorder_live(recorder)) {
@@ -23067,7 +23070,8 @@ static bool capture_generated_bounded_exact_local_path_order(
     }
     for (size_t i = 2; i < 5; i++) {
         if (!send_vector(rut.child, i, kSuccessResponseNormalized) ||
-            !wait_exact_count(forward_recorder, rut.child, rut::test::checked_test_difference<u32>(i, 1u)))
+            !wait_exact_count(
+                forward_recorder, rut.child, rut::test::checked_test_difference<size_t>(i, 1u)))
             return false;
     }
     if (!observe_exact_count(forward_recorder, rut.child, 3, "live no-fourth-forward window"))
@@ -23382,7 +23386,7 @@ static bool run_generated_clean_proxy_uri_side(
             }
             return true;
         };
-    const auto wait_exact_count = [&](Recorder& recorder, Child& rut, u32 expected) {
+    const auto wait_exact_count = [&](Recorder& recorder, Child& rut, size_t expected) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (std::chrono::steady_clock::now() < deadline) {
             if (poll_child(rut) || !recorder_live(recorder)) {
@@ -23514,7 +23518,8 @@ static bool run_generated_clean_proxy_uri_side(
         kSuccessResponseNormalized + sizeof(kSuccessResponseNormalized) - 1u);
     for (size_t i = 0; i < 3; i++) {
         if (!send_vector(rut.child, i, success) ||
-            !wait_exact_count(forward_recorder, rut.child, rut::test::checked_test_sum<u32>(i, 1u)))
+            !wait_exact_count(
+                forward_recorder, rut.child, rut::test::checked_test_sum<size_t>(i, 1u)))
             return false;
     }
     if (!observe_exact_count(forward_recorder, rut.child, 3, "live no-fourth-forward window"))
@@ -24126,7 +24131,7 @@ static bool prepare_wildcard_service_no_uri_generated_side(
                     return false;
             const auto& bundle =
                 program.config
-                    .policy_bundles[rut::test::checked_test_difference<u32>(bundle_id, 1u)];
+                    .policy_bundles[rut::test::checked_test_difference<size_t>(bundle_id, 1u)];
             if (!program.config.response_policy_id_is_valid(bundle.response_policy_id) ||
                 !program.config.failure_policy_id_is_valid(bundle.failure_policy_id) ||
                 bundle.timeout_failure_policy_id != 0u ||
@@ -25898,8 +25903,8 @@ static bool capture_max_proxy_prefix_side(
               server.listen.ipv4_host != 0x7f000001u ||
               !server.listen.value.eq(
                   {borrowed_fragment.data() + listener_value_offset,
-                   rut::test::checked_test_sum<u32>(sizeof("127.0.0.1:") - 1u,
-                                                    std::to_string(frontend_port).size())}) ||
+                   rut::test::checked_test_sum<size_t>(sizeof("127.0.0.1:") - 1u,
+                                                       std::to_string(frontend_port).size())}) ||
               !same_source(server.listen.value, server.listen.value_span))) ||
             (!exact_address_profile &&
              (server.listen.address != rut::ListenerAddress::IPv4Wildcard ||
@@ -26131,7 +26136,7 @@ static bool capture_max_proxy_prefix_side(
     if (strict_boundary) observation.source_ownership_proven = true;
 
     const auto observe_count =
-        [&](u32 expected, const char* phase, std::chrono::milliseconds duration) {
+        [&](size_t expected, const char* phase, std::chrono::milliseconds duration) {
             const auto deadline = std::chrono::steady_clock::now() + duration;
             for (;;) {
                 if (poll_child(process.child) || !recorder_live(backend)) {
@@ -26149,7 +26154,7 @@ static bool capture_max_proxy_prefix_side(
                 usleep(5000);
             }
         };
-    const auto wait_count = [&](u32 expected) {
+    const auto wait_count = [&](size_t expected) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (std::chrono::steady_clock::now() < deadline) {
             if (poll_child(process.child) || !recorder_live(backend)) return false;
@@ -26162,7 +26167,7 @@ static bool capture_max_proxy_prefix_side(
         }
         return false;
     };
-    const auto access_count_is = [&](u32 expected) {
+    const auto access_count_is = [&](size_t expected) {
         u32 actual = 0u;
         return count_complete_access_records(observation.access_path, actual) && actual == expected;
     };
@@ -26211,8 +26216,8 @@ static bool capture_max_proxy_prefix_side(
             return false;
         }
         if (i < 3u) {
-            if (!wait_count(rut::test::checked_test_sum<u32>(i, 1u)) ||
-                !observe_count(rut::test::checked_test_sum<u32>(i, 1u),
+            if (!wait_count(rut::test::checked_test_sum<size_t>(i, 1u)) ||
+                !observe_count(rut::test::checked_test_sum<size_t>(i, 1u),
                                profile.uses_target_transform ? "ordered transform episode"
                                                              : "ordered unchanged-target episode",
                                std::chrono::milliseconds(100))) {
@@ -27265,7 +27270,7 @@ static bool capture_max_proxy_replacement_side(u16 frontend_port,
     }
 
     const auto observe_count =
-        [&](u32 expected, const char* phase, std::chrono::milliseconds duration) {
+        [&](size_t expected, const char* phase, std::chrono::milliseconds duration) {
             const auto deadline = std::chrono::steady_clock::now() + duration;
             for (;;) {
                 if (poll_child(process.child) || !recorder_live(backend)) {
@@ -27283,7 +27288,7 @@ static bool capture_max_proxy_replacement_side(u16 frontend_port,
                 usleep(5000);
             }
         };
-    const auto wait_count = [&](u32 expected) {
+    const auto wait_count = [&](size_t expected) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (std::chrono::steady_clock::now() < deadline) {
             if (poll_child(process.child) || !recorder_live(backend)) return false;
@@ -27324,8 +27329,8 @@ static bool capture_max_proxy_replacement_side(u16 frontend_port,
             return false;
         }
         if (i < 3u) {
-            if (!wait_count(rut::test::checked_test_sum<u32>(i, 1u)) ||
-                !observe_count(rut::test::checked_test_sum<u32>(i, 1u),
+            if (!wait_count(rut::test::checked_test_sum<size_t>(i, 1u)) ||
+                !observe_count(rut::test::checked_test_sum<size_t>(i, 1u),
                                "ordered transform episode",
                                std::chrono::milliseconds(100))) {
                 error = "#336 transform episode did not settle without retry";
@@ -32011,7 +32016,7 @@ static bool capture_pinned_exact_absolute_redirect_302_order(
         return true;
     };
     const auto observe_count =
-        [&](Recorder& recorder, Child& process, u32 expected, const char* phase) {
+        [&](Recorder& recorder, Child& process, size_t expected, const char* phase) {
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
             while (std::chrono::steady_clock::now() < deadline) {
                 if (poll_child(process)) {
@@ -32032,7 +32037,7 @@ static bool capture_pinned_exact_absolute_redirect_302_order(
             }
             return true;
         };
-    const auto wait_request_count = [&](Recorder& recorder, Child& process, u32 expected) {
+    const auto wait_request_count = [&](Recorder& recorder, Child& process, size_t expected) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (std::chrono::steady_clock::now() < deadline) {
             if (poll_child(process) || !recorder_live(recorder)) {
@@ -32120,7 +32125,8 @@ static bool capture_pinned_exact_absolute_redirect_302_order(
     for (size_t i = 3; i < sizeof(kVectors) / sizeof(kVectors[0]); i++) {
         observation.wires.emplace_back();
         if (!send_vector(nginx.child, kVectors[i], observation.wires.back()) ||
-            !wait_request_count(forward_recorder, nginx.child, rut::test::checked_test_difference<u32>(i, 2u)))
+            !wait_request_count(
+                forward_recorder, nginx.child, rut::test::checked_test_difference<size_t>(i, 2u)))
             return false;
     }
     if (!observe_count(forward_recorder, nginx.child, 2, "live no-third-forward window"))
@@ -32504,7 +32510,11 @@ static bool capture_converter_exact_absolute_redirect_order(
         return false;
     };
     const auto observe_count =
-        [&](Recorder& recorder, Child& process, const char* side, u32 expected, const char* phase) {
+        [&](Recorder& recorder,
+            Child& process,
+            const char* side,
+            size_t expected,
+            const char* phase) {
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
             while (std::chrono::steady_clock::now() < deadline) {
                 if (poll_child(process)) {
@@ -32527,7 +32537,7 @@ static bool capture_converter_exact_absolute_redirect_order(
             return true;
         };
     const auto wait_request_count =
-        [&](Recorder& recorder, Child& process, const char* side, u32 expected) {
+        [&](Recorder& recorder, Child& process, const char* side, size_t expected) {
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
             while (std::chrono::steady_clock::now() < deadline) {
                 if (poll_child(process) || !recorder_live(recorder)) {
@@ -32619,7 +32629,10 @@ static bool capture_converter_exact_absolute_redirect_order(
         for (size_t i = 3; i < sizeof(kVectors) / sizeof(kVectors[0]); i++) {
             side_observation.wires.emplace_back();
             if (!send_vector(process, side, kVectors[i], side_observation.wires.back()) ||
-                !wait_request_count(forward_recorder, process, side, rut::test::checked_test_difference<u32>(i, 2u)))
+                !wait_request_count(forward_recorder,
+                                    process,
+                                    side,
+                                    rut::test::checked_test_difference<size_t>(i, 2u)))
                 return false;
         }
         return observe_count(forward_recorder, process, side, 2, "live no-third-forward window");
@@ -34904,7 +34917,7 @@ route exact "/static" { return local_response({
                     !observe_live_count(upstream, process, side, "local zero-upstream window", 0))
                     return false;
             } else {
-                const auto expected = rut::test::checked_test_difference<u32>(index, 4);
+                const auto expected = rut::test::checked_test_difference<size_t>(index, 4);
                 if (!wait_for_request_count(upstream, process, side, expected)) return false;
             }
         }
@@ -35164,7 +35177,7 @@ route exact GET "/static" { return local_response({
         return false;
     };
     const auto observe_count = [&](Recorder& recorder,
-                                   u32 expected,
+                                   size_t expected,
                                    const char* phase,
                                    std::chrono::milliseconds duration) {
         const auto deadline = std::chrono::steady_clock::now() + duration;
@@ -35187,7 +35200,7 @@ route exact GET "/static" { return local_response({
             usleep(5000);
         }
     };
-    const auto wait_count = [&](Recorder& recorder, u32 expected, const char* phase) {
+    const auto wait_count = [&](Recorder& recorder, size_t expected, const char* phase) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (std::chrono::steady_clock::now() < deadline) {
             if (poll_child(runtime.child) || !recorder_live(recorder)) {
@@ -35638,7 +35651,7 @@ route exact slash_normalized GET "/health/check/" { return local_response({
         return false;
     };
     const auto observe_count = [&](Recorder& recorder,
-                                   u32 expected,
+                                   size_t expected,
                                    const char* phase,
                                    std::chrono::milliseconds duration) {
         const auto deadline = std::chrono::steady_clock::now() + duration;
@@ -35661,7 +35674,7 @@ route exact slash_normalized GET "/health/check/" { return local_response({
             usleep(5000);
         }
     };
-    const auto wait_count = [&](Recorder& recorder, u32 expected, const char* phase) {
+    const auto wait_count = [&](Recorder& recorder, size_t expected, const char* phase) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (std::chrono::steady_clock::now() < deadline) {
             if (poll_child(runtime.child) || !recorder_live(recorder)) {
@@ -35761,7 +35774,9 @@ route exact slash_normalized GET "/health/check/" { return local_response({
     }
     for (size_t index = 3; index < 5; index++) {
         if (!request_vector(kVectors[index], wires[index]) ||
-            !wait_count(backend, rut::test::checked_test_difference<u32>(index, 2u), kVectors[index].name))
+            !wait_count(backend,
+                        rut::test::checked_test_difference<size_t>(index, 2u),
+                        kVectors[index].name))
             return false;
     }
     if (!observe_count(
@@ -38190,7 +38205,7 @@ static bool capture_static_query_proxy_oracle_side(
     }
 
     const auto observe_count =
-        [&](u32 expected, const char* phase, std::chrono::milliseconds duration) {
+        [&](size_t expected, const char* phase, std::chrono::milliseconds duration) {
             const auto deadline = std::chrono::steady_clock::now() + duration;
             for (;;) {
                 if (poll_child(nginx.cli()) || !recorder_live(backend)) {
@@ -38209,7 +38224,7 @@ static bool capture_static_query_proxy_oracle_side(
                 usleep(5000);
             }
         };
-    const auto wait_count = [&](u32 expected) {
+    const auto wait_count = [&](size_t expected) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (std::chrono::steady_clock::now() < deadline) {
             if (poll_child(nginx.cli()) || !recorder_live(backend)) return false;
@@ -38268,8 +38283,8 @@ static bool capture_static_query_proxy_oracle_side(
                     " did not match its exact Date-normalized forward/redirect wire";
             return false;
         }
-        const auto expected_forwards = rut::test::checked_test_integer<u32>(
-            std::min(rut::test::checked_test_sum<size_t>(i, 1u), profile.forward_count));
+        const auto expected_forwards =
+            std::min(rut::test::checked_test_sum<size_t>(i, 1u), profile.forward_count);
         if (!wait_count(expected_forwards) ||
             !observe_count(
                 expected_forwards, "ordered live episode window", std::chrono::milliseconds(100))) {
@@ -38513,9 +38528,9 @@ static bool validate_static_query_proxy_generated_source(
         "            strip_prefix: \"/api/\",\n"
         "            replace_prefix: \"" +
         std::string(profile.configured_uri) + "\"\n";
-    const auto route_declarations = rut::test::checked_test_sum<u32>(
+    const auto route_declarations = rut::test::checked_test_sum<size_t>(
         source.starts_with("route "), count_text(source, "\nroute "));
-    const auto pre_route_declarations = rut::test::checked_test_sum<u32>(
+    const auto pre_route_declarations = rut::test::checked_test_sum<size_t>(
         source.starts_with("pre_route "), count_text(source, "\npre_route "));
     if ((profile.expected_generated_source_size != 0u &&
          (source.size() != profile.expected_generated_source_size ||
@@ -38930,7 +38945,7 @@ static bool capture_generated_static_query_proxy_side(
     }
 
     const auto observe_count =
-        [&](u32 expected, const char* phase, std::chrono::milliseconds duration) {
+        [&](size_t expected, const char* phase, std::chrono::milliseconds duration) {
             const auto deadline = std::chrono::steady_clock::now() + duration;
             for (;;) {
                 if (poll_child(process.child) || !recorder_live(backend)) {
@@ -38949,7 +38964,7 @@ static bool capture_generated_static_query_proxy_side(
                 usleep(5000);
             }
         };
-    const auto wait_count = [&](u32 expected) {
+    const auto wait_count = [&](size_t expected) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (std::chrono::steady_clock::now() < deadline) {
             if (poll_child(process.child) || !recorder_live(backend)) return false;
@@ -38995,8 +39010,8 @@ static bool capture_generated_static_query_proxy_side(
                     " did not match its exact Date-normalized forward/redirect wire";
             return false;
         }
-        const auto expected_forwards = rut::test::checked_test_integer<u32>(
-            std::min(rut::test::checked_test_sum<size_t>(i, 1u), profile.forward_count));
+        const auto expected_forwards =
+            std::min(rut::test::checked_test_sum<size_t>(i, 1u), profile.forward_count);
         if (!wait_count(expected_forwards) ||
             !observe_count(
                 expected_forwards, "ordered transform episode", std::chrono::milliseconds(100))) {
@@ -39363,7 +39378,7 @@ static bool run_static_query_proxy_differential_self_checks(std::string& error) 
                         pre_route_source,
                         "real-pre-route-hook"))
         return false;
-    const auto canonical_pre_routes = rut::test::checked_test_sum<u32>(
+    const auto canonical_pre_routes = rut::test::checked_test_sum<size_t>(
         sources[0].starts_with("pre_route "), count_text(sources[0], "\npre_route "));
     if (canonical_pre_routes != 1u ||
         count_text(sources[0], kStaticQueryCanonicalTraceHook) != 1u ||
@@ -41447,7 +41462,7 @@ static bool capture_wildcard_listen_oracle_side(
         error = std::string(profile.issue) + " recorder readiness timed out";
         return false;
     }
-    const auto observe_count = [&](u32 expected, std::chrono::milliseconds duration) {
+    const auto observe_count = [&](size_t expected, std::chrono::milliseconds duration) {
         const auto deadline = std::chrono::steady_clock::now() + duration;
         for (;;) {
             if (poll_child(nginx.cli()) || !recorder_live()) return false;
@@ -41459,7 +41474,7 @@ static bool capture_wildcard_listen_oracle_side(
             usleep(5000);
         }
     };
-    const auto access_count_is = [&](u32 expected) {
+    const auto access_count_is = [&](size_t expected) {
         u32 records = 0u;
         return count_exact_loopback_access_records(temp.nginx_access_log, scope, records) &&
                records == expected;
@@ -42635,7 +42650,7 @@ static bool capture_pinned_exact_loopback_action_side(
         error = std::string(profile.issue) + " recorder readiness timed out";
         return false;
     }
-    const auto observe_count = [&](u32 expected, std::chrono::milliseconds duration) {
+    const auto observe_count = [&](size_t expected, std::chrono::milliseconds duration) {
         const auto deadline = std::chrono::steady_clock::now() + duration;
         for (;;) {
             if (poll_child(nginx.child) || !recorder_live()) return false;
@@ -42647,13 +42662,13 @@ static bool capture_pinned_exact_loopback_action_side(
             usleep(5000);
         }
     };
-    const auto access_count_is = [&](u32 expected) {
+    const auto access_count_is = [&](size_t expected) {
         u32 count = 0u;
         return count_exact_loopback_access_records(
                    temp.nginx_access_log, observation.access_scope, count) &&
                count == expected;
     };
-    const auto wait_access_count = [&](u32 expected) {
+    const auto wait_access_count = [&](size_t expected) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (!access_count_is(expected) && std::chrono::steady_clock::now() < deadline) {
             if (poll_child(nginx.child) || !recorder_live()) return false;
@@ -44271,13 +44286,13 @@ static bool capture_pinned_exact_loopback_fixed_redirect_side(
         error = "#350 recorder readiness timed out";
         return false;
     }
-    const auto access_count_is = [&](u32 expected) {
+    const auto access_count_is = [&](size_t expected) {
         u32 actual = 0u;
         return count_exact_loopback_access_records(
                    temp.nginx_access_log, observation.access_scope, actual) &&
                actual == expected;
     };
-    const auto wait_access_count = [&](u32 expected) {
+    const auto wait_access_count = [&](size_t expected) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (!access_count_is(expected) && std::chrono::steady_clock::now() < deadline) {
             if (poll_child(nginx.child) || !recorder_live()) return false;
@@ -44285,7 +44300,7 @@ static bool capture_pinned_exact_loopback_fixed_redirect_side(
         }
         return access_count_is(expected);
     };
-    const auto observe_count = [&](u32 expected, std::chrono::milliseconds duration) {
+    const auto observe_count = [&](size_t expected, std::chrono::milliseconds duration) {
         const auto deadline = std::chrono::steady_clock::now() + duration;
         for (;;) {
             if (poll_child(nginx.child) || !recorder_live() ||
@@ -44352,7 +44367,7 @@ static bool capture_pinned_exact_loopback_fixed_redirect_side(
     observation.negative_probe_before_quiet = true;
     for (size_t i = 0u; i < 3u; i++) {
         if (!send_vector(i) || !observe_count(0u, std::chrono::milliseconds(150)) ||
-            !wait_access_count(static_cast<u32>(fixture_position(i)))) {
+            !wait_access_count(fixture_position(i))) {
             if (error.empty())
                 error = "#350 redirect vector caused upstream or access inventory mismatch";
             return false;
@@ -44364,10 +44379,10 @@ static bool capture_pinned_exact_loopback_fixed_redirect_side(
     }
     observation.redirect_upstream_quiet = true;
     for (size_t i = 3u; i < 5u; i++) {
-        const auto expected_episodes = rut::test::checked_test_difference<u32>(i, 2u);
+        const auto expected_episodes = rut::test::checked_test_difference<size_t>(i, 2u);
         if (!send_vector(i) || !wait_episode_count(expected_episodes) ||
             !observe_count(expected_episodes, std::chrono::milliseconds(250)) ||
-            !wait_access_count(static_cast<u32>(fixture_position(i)))) {
+            !wait_access_count(fixture_position(i))) {
             if (error.empty())
                 error = "#350 fallback vector did not produce exactly one new forward episode";
             return false;
@@ -44528,7 +44543,7 @@ static std::string make_exact_loopback_fixed_redirect_fragment(u16 frontend_port
     return "server {\n" + listener + (exact_first ? exact + root : root + exact) + "}\n";
 }
 
-static u32 wildcard_listen_source_declarations(const std::string& source, const char* keyword);
+static size_t wildcard_listen_source_declarations(const std::string& source, const char* keyword);
 
 static bool make_exact_loopback_fixed_redirect_representative_source(u16 redirect_status,
                                                                      std::string& source,
@@ -45305,7 +45320,7 @@ static bool capture_generated_exact_loopback_fixed_redirect_side(
     }
     observation.source_lifetime_proven = true;
 
-    const auto observe_count = [&](u32 expected, std::chrono::milliseconds duration) {
+    const auto observe_count = [&](size_t expected, std::chrono::milliseconds duration) {
         const auto deadline = std::chrono::steady_clock::now() + duration;
         for (;;) {
             if (poll_child(process.child) || !recorder_live() ||
@@ -45317,11 +45332,11 @@ static bool capture_generated_exact_loopback_fixed_redirect_side(
             usleep(5000);
         }
     };
-    const auto access_count_is = [&](u32 expected) {
+    const auto access_count_is = [&](size_t expected) {
         u32 actual = 0u;
         return count_complete_access_records(temp.rut_access_log, actual) && actual == expected;
     };
-    const auto wait_access_count = [&](u32 expected) {
+    const auto wait_access_count = [&](size_t expected) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (!access_count_is(expected) && std::chrono::steady_clock::now() < deadline) {
             if (poll_child(process.child) || !recorder_live()) return false;
@@ -45406,7 +45421,7 @@ static bool capture_generated_exact_loopback_fixed_redirect_side(
     observation.negative_probe_before_quiet = true;
     for (size_t i = 0u; i < 3u; i++) {
         if (!send_vector(i) || !observe_count(0u, std::chrono::milliseconds(150)) ||
-            !wait_access_count(static_cast<u32>(fixture_position(i)))) {
+            !wait_access_count(fixture_position(i))) {
             if (error.empty()) error = "#350 generated redirect vector changed inventory";
             return false;
         }
@@ -45417,10 +45432,10 @@ static bool capture_generated_exact_loopback_fixed_redirect_side(
     }
     observation.redirect_upstream_quiet = true;
     for (size_t i = 3u; i < 5u; i++) {
-        const auto expected_episodes = rut::test::checked_test_difference<u32>(i, 2u);
+        const auto expected_episodes = rut::test::checked_test_difference<size_t>(i, 2u);
         if (!send_vector(i) || !wait_episode_count(expected_episodes) ||
             !observe_count(expected_episodes, std::chrono::milliseconds(250)) ||
-            !wait_access_count(static_cast<u32>(fixture_position(i)))) {
+            !wait_access_count(fixture_position(i))) {
             if (error.empty()) error = "#350 generated fallback episode inventory mismatch";
             return false;
         }
@@ -47758,7 +47773,7 @@ static bool capture_pinned_exact_loopback_prefix_root_side(
         error = std::string(profile.issue) + " recorder readiness timed out";
         return false;
     }
-    const auto observe_count = [&](u32 expected, std::chrono::milliseconds duration) {
+    const auto observe_count = [&](size_t expected, std::chrono::milliseconds duration) {
         const auto deadline = std::chrono::steady_clock::now() + duration;
         for (;;) {
             if (poll_child(nginx.child) || !recorder_live() ||
@@ -47770,7 +47785,7 @@ static bool capture_pinned_exact_loopback_prefix_root_side(
             usleep(5000);
         }
     };
-    const auto wait_count = [&](u32 expected) {
+    const auto wait_count = [&](size_t expected) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (std::chrono::steady_clock::now() < deadline && !poll_child(nginx.child) &&
                recorder_live()) {
@@ -47783,11 +47798,11 @@ static bool capture_pinned_exact_loopback_prefix_root_side(
         }
         return false;
     };
-    const auto access_count_is = [&](u32 expected) {
+    const auto access_count_is = [&](size_t expected) {
         u32 actual = 0u;
         return count_complete_access_records(temp.nginx_access_log, actual) && actual == expected;
     };
-    const auto wait_access_count = [&](u32 expected) {
+    const auto wait_access_count = [&](size_t expected) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (!access_count_is(expected) && std::chrono::steady_clock::now() < deadline) {
             if (poll_child(nginx.child) || !recorder_live()) return false;
@@ -47842,9 +47857,10 @@ static bool capture_pinned_exact_loopback_prefix_root_side(
     }
     observation.negative_probe_before_quiet = true;
     for (size_t i = 0u; i < 3u; i++) {
-        if (!send_vector(i) || !wait_count(rut::test::checked_test_sum<u32>(i, 1u)) ||
-            !observe_count(rut::test::checked_test_sum<u32>(i, 1u), std::chrono::milliseconds(150)) ||
-            !wait_access_count(static_cast<u32>(fixture_position(i)))) {
+        if (!send_vector(i) || !wait_count(rut::test::checked_test_sum<size_t>(i, 1u)) ||
+            !observe_count(rut::test::checked_test_sum<size_t>(i, 1u),
+                           std::chrono::milliseconds(150)) ||
+            !wait_access_count(fixture_position(i))) {
             if (error.empty())
                 error =
                     std::string(profile.issue) + " forward vector did not add exactly one episode";
@@ -47859,7 +47875,7 @@ static bool capture_pinned_exact_loopback_prefix_root_side(
     observation.forward_epoch_settled = true;
     for (size_t i = 3u; i < 5u; i++) {
         if (!send_vector(i) || !observe_count(3u, std::chrono::milliseconds(150)) ||
-            !wait_access_count(static_cast<u32>(fixture_position(i)))) {
+            !wait_access_count(fixture_position(i))) {
             if (error.empty())
                 error = std::string(profile.issue) + " redirect vector added an upstream episode";
             return false;
@@ -48652,7 +48668,7 @@ static bool capture_generated_exact_loopback_prefix_root_side(
         for (u32 i = 0u; i < ast->items.len; i++)
             if (ast->items[i].kind == rut::AstItemKind::Route &&
                 ast->items[i].route.path.eq({profile.semantics->location,
-                                             rut::test::checked_test_difference<u32>(
+                                             rut::test::checked_test_difference<size_t>(
                                                  strlen(profile.semantics->location), 1u)}))
                 ast_route = &ast->items[i].route;
         if (ast_route == nullptr || ast_route->statements.len != 1u ||
@@ -49035,11 +49051,11 @@ static bool capture_generated_exact_loopback_prefix_root_side(
     }
     observation.source_lifetime_proven = true;
 
-    const auto access_count_is = [&](u32 expected) {
+    const auto access_count_is = [&](size_t expected) {
         u32 actual = 0u;
         return count_complete_access_records(temp.rut_access_log, actual) && actual == expected;
     };
-    const auto observe_count = [&](u32 expected, std::chrono::milliseconds duration) {
+    const auto observe_count = [&](size_t expected, std::chrono::milliseconds duration) {
         const auto deadline = std::chrono::steady_clock::now() + duration;
         for (;;) {
             if (poll_child(process.child) || !recorder_live() ||
@@ -49051,7 +49067,7 @@ static bool capture_generated_exact_loopback_prefix_root_side(
             usleep(5000);
         }
     };
-    const auto wait_inventory = [&](u32 episodes, u32 accesses) {
+    const auto wait_inventory = [&](size_t episodes, size_t accesses) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (std::chrono::steady_clock::now() < deadline && !poll_child(process.child) &&
                recorder_live()) {
@@ -49106,14 +49122,15 @@ static bool capture_generated_exact_loopback_prefix_root_side(
     if (!observe_count(0u, std::chrono::milliseconds(150)) || !access_count_is(0u)) return false;
     observation.negative_probe_before_quiet = true;
     for (size_t i = 0u; i < 3u; i++) {
-        if (!send_vector(i) || !wait_inventory(rut::test::checked_test_sum<u32>(i, 1u), rut::test::checked_test_sum<u32>(i, 1u)))
+        if (!send_vector(i) || !wait_inventory(rut::test::checked_test_sum<size_t>(i, 1u),
+                                               rut::test::checked_test_sum<size_t>(i, 1u)))
             return false;
     }
     if (!observe_count(3u, std::chrono::milliseconds(500)) || !access_count_is(3u)) return false;
     observation.forward_epoch_settled = true;
     for (size_t i = 3u; i < 5u; i++) {
         if (!send_vector(i) || !observe_count(3u, std::chrono::milliseconds(150)) ||
-            !wait_inventory(3u, rut::test::checked_test_sum<u32>(i, 1u)))
+            !wait_inventory(3u, rut::test::checked_test_sum<size_t>(i, 1u)))
             return false;
     }
     if (!observe_count(3u, std::chrono::milliseconds(500)) || !access_count_is(5u)) return false;
@@ -50508,10 +50525,10 @@ static bool run_wildcard_max_no_uri_prefix_self_checks(std::string& error) {
     return true;
 }
 
-static u32 wildcard_listen_source_declarations(const std::string& source, const char* keyword) {
+static size_t wildcard_listen_source_declarations(const std::string& source, const char* keyword) {
     const std::string prefix = std::string(keyword) + " ";
-    return rut::test::checked_test_sum<u32>(source.starts_with(prefix),
-                                            count_text(source, "\n" + prefix));
+    return rut::test::checked_test_sum<size_t>(source.starts_with(prefix),
+                                               count_text(source, "\n" + prefix));
 }
 
 static constexpr char kExactLoopbackReturn204Route[] =
@@ -51057,7 +51074,7 @@ static bool capture_generated_exact_loopback_action_side(
     }
     observation.source_lifetime_proven = true;
 
-    const auto observe_count = [&](u32 expected, std::chrono::milliseconds duration) {
+    const auto observe_count = [&](size_t expected, std::chrono::milliseconds duration) {
         const auto deadline = std::chrono::steady_clock::now() + duration;
         for (;;) {
             if (poll_child(process.child) || !recorder_live(backend)) return false;
@@ -51069,11 +51086,11 @@ static bool capture_generated_exact_loopback_action_side(
             usleep(5000);
         }
     };
-    const auto access_count_is = [&](u32 expected) {
+    const auto access_count_is = [&](size_t expected) {
         u32 records = 0u;
         return count_complete_access_records(temp.rut_access_log, records) && records == expected;
     };
-    const auto wait_access_count = [&](u32 expected) {
+    const auto wait_access_count = [&](size_t expected) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (!access_count_is(expected) && std::chrono::steady_clock::now() < deadline) {
             if (poll_child(process.child) || !recorder_live(backend)) return false;
@@ -51474,11 +51491,11 @@ static bool validate_exact_loopback_conditional_get_structure(const std::string&
                          rut::ForwardResponseBufferingMode::CompleteContentLength)) &&
                    (!require_timeout ||
                     rut::complete_content_length_buffering_policies_valid(
-                        ast->response_policies[rut::test::checked_test_difference<u32>(
+                        ast->response_policies[rut::test::checked_test_difference<size_t>(
                             term.forward_response_policy_id, 1u)],
-                        ast->failure_policies[rut::test::checked_test_difference<u32>(
+                        ast->failure_policies[rut::test::checked_test_difference<size_t>(
                             term.forward_failure_policy_id, 1u)],
-                        ast->failure_policies[rut::test::checked_test_difference<u32>(
+                        ast->failure_policies[rut::test::checked_test_difference<size_t>(
                             term.forward_timeout_failure_policy_id, 1u)]));
         };
     if (!valid_bundle_term(head_term, 1u, false) || !valid_bundle_term(get_true, 1u, true) ||
@@ -52018,7 +52035,7 @@ static bool capture_generated_wildcard_listen_side(
         return false;
     }
 
-    const auto observe_count = [&](u32 expected, std::chrono::milliseconds duration) {
+    const auto observe_count = [&](size_t expected, std::chrono::milliseconds duration) {
         const auto deadline = std::chrono::steady_clock::now() + duration;
         for (;;) {
             if (poll_child(process.child) || !recorder_live(backend)) return false;
@@ -52030,7 +52047,7 @@ static bool capture_generated_wildcard_listen_side(
             usleep(5000);
         }
     };
-    const auto access_count_is = [&](u32 expected) {
+    const auto access_count_is = [&](size_t expected) {
         u32 records = 0u;
         return count_complete_access_records(temp.rut_access_log, records) && records == expected;
     };
@@ -59363,8 +59380,8 @@ static bool validate_proxy_hide_header_generated_source(const std::string& sourc
     const std::string four_headers =
         "hide_headers: [\"Date\", \"Server\", \"X-Pad\", \"X-Compat-Hidden\"]";
     const std::string three_headers = "hide_headers: [\"Date\", \"Server\", \"X-Pad\"]";
-    const auto routes = rut::test::checked_test_sum<u32>(source.starts_with("route "),
-                                                         count_text(source, "\nroute "));
+    const auto routes = rut::test::checked_test_sum<size_t>(source.starts_with("route "),
+                                                            count_text(source, "\nroute "));
     const u32 forwards =
         count_text(source, "return forward(nginx_upstream, load_balance: .roundRobin");
     if (source.empty() || source.size() != 5341u || source.find('\0') != std::string::npos ||
@@ -61752,11 +61769,11 @@ static bool validate_explicit_timeout_head_generated_source(const std::string& s
             error = "#270 exact GET AST lost its ID1/direct-forward timeout bundle";
             return false;
         }
-        const auto& response = ast->response_policies[rut::test::checked_test_difference<u32>(
+        const auto& response = ast->response_policies[rut::test::checked_test_difference<size_t>(
             forward.forward_response_policy_id, 1u)];
-        const auto& failure = ast->failure_policies[rut::test::checked_test_difference<u32>(
+        const auto& failure = ast->failure_policies[rut::test::checked_test_difference<size_t>(
             forward.forward_failure_policy_id, 1u)];
-        const auto& timeout = ast->failure_policies[rut::test::checked_test_difference<u32>(
+        const auto& timeout = ast->failure_policies[rut::test::checked_test_difference<size_t>(
             forward.forward_timeout_failure_policy_id, 1u)];
         if (!rut::complete_content_length_buffering_policies_valid(response, failure, timeout) ||
             timeout.status_code != 504u) {
@@ -63831,7 +63848,7 @@ static bool run_fixed_upload_head_success_differential(const char* rut_path, std
     configure_fixed_upload_head_origin(origins[0]);
     configure_fixed_upload_head_origin(origins[1]);
     for (u32 side = 0u; side < 2u; side++) {
-        const u32 backend = paired_port_index(side, 1u);
+        const auto backend = paired_port_index(side, 1u);
         if (!handoff_held_loopback_port(&reservations.fds[backend],
                                         ports[backend],
                                         "#270 fixed-upload HEAD origin bind",
@@ -64162,7 +64179,7 @@ static bool run_fixed_upload_head_zero_response_timeout_differential(const char*
         origins[side].read_exact_content_length_12_body = true;
         origins[side].zero_response_stall_first_only = true;
         origins[side].observe_extra_requests_until_stop = true;
-        const u32 backend = paired_port_index(side, 1u);
+        const auto backend = paired_port_index(side, 1u);
         if (!handoff_held_loopback_port(&reservations.fds[backend],
                                         ports[backend],
                                         "#270 fixed-upload HEAD zero-response origin bind",
@@ -64626,7 +64643,7 @@ static bool run_fixed_upload_head_incomplete_fragments_timeout_differential(
         origins[side].response_fragment_bytes[1] = kSecondIncompleteHeader;
         origins[side].response_fragment_lengths[1] = sizeof(kSecondIncompleteHeader) - 1u;
         origins[side].observe_extra_requests_until_stop = true;
-        const u32 backend = paired_port_index(side, 1u);
+        const auto backend = paired_port_index(side, 1u);
         if (!handoff_held_loopback_port(&reservations.fds[backend],
                                         ports[backend],
                                         "#270 fixed-upload HEAD incomplete-progress origin bind",

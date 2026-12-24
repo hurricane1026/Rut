@@ -2758,7 +2758,7 @@ TEST(nginx_parser, accepts_and_rejects_local_return_body_capacity_boundaries) {
         const size_t close = source.find('"', next);
         REQUIRE_NE(close, std::string::npos);
         CHECK_EQ(rejected.error().span.start, quote);
-        CHECK_EQ(rejected.error().span.end, test::checked_test_sum<u32>(close, 1u));
+        CHECK_EQ(rejected.error().span.end, test::checked_test_sum<decltype(Span::end)>(close, 1u));
     }
 }
 
@@ -5069,7 +5069,7 @@ TEST(nginx_parser, rejects_excluded_static_query_bytes_and_invalid_query_paths) 
 
     for (const auto& vector : rejected) {
         char source[512]{};
-        u32 length = 0;
+        size_t length = 0;
         test::append_test_bytes(source, length, kPrefix, sizeof(kPrefix) - 1u);
         test::append_test_bytes(source, length, vector.uri, vector.len);
         test::append_test_bytes(source, length, kSuffix, sizeof(kSuffix) - 1u);
@@ -7354,7 +7354,7 @@ TEST(nginx_converter, validates_exact_local_return_before_dynamic_reads_and_late
     REQUIRE(maximum_parsed);
     auto oversized = maximum_parsed.value();
     REQUIRE(oversized.exact_local_return.path.try_set_len(
-        test::checked_test_sum<u32>(oversized.exact_local_return.path.len.value(), 1u)));
+        test::checked_test_sum<i64>(oversized.exact_local_return.path.len.value(), 1u)));
     change_fixture_field(oversized.exact_local_return.path_span.end, 1);
     expect_rejected(oversized,
                     lit_str("invalid bounded exact local return path model"),
@@ -10106,7 +10106,7 @@ TEST(nginx_converter, emitted_exact_redirect_reaches_owned_runtime_config) {
     CHECK_EQ(populated->unmatched_policy_ids[kRouteMethodConnect], 1u);
     CHECK_EQ(populated->unmatched_policy_ids[kRouteMethodAny], 3u);
     CHECK(populated->strict_local_response_table_is_valid());
-    for (u32 index = 0; index < populated->strict_local_response_policy_count; ++index) {
+    for (size_t index = 0; index < populated->strict_local_response_policy_count; ++index) {
         const u16 id = test::checked_test_sum<u16>(index, 1u);
         REQUIRE(populated->strict_local_response_policy_id_is_owned(id));
         const auto& policy = populated->strict_local_response_policies[index];
@@ -11102,7 +11102,7 @@ static void check_query_replacement_reaches_owned_runtime_config(rut::test::Test
         REQUIRE_LT(static_cast<u32>(nginx_source_len), static_cast<u32>(sizeof(nginx_source)));
         nginx_begin = reinterpret_cast<uintptr_t>(nginx_source);
         nginx_end = test::checked_test_sum<uintptr_t>(
-            nginx_begin, test::checked_test_sum<u32>(nginx_source_len, 1u));
+            nginx_begin, test::checked_test_sum<i64>(nginx_source_len, 1u));
         auto parsed = nginx::parse({nginx_source, static_cast<u32>(nginx_source_len)});
         REQUIRE(parsed);
         auto lowered = nginx::lower_to_rut(parsed.value());
@@ -11528,7 +11528,7 @@ TEST(nginx_converter_issue252,
         REQUIRE_GT(branch_bundle[0], 0);
         REQUIRE_LE(static_cast<u32>(branch_bundle[0]), populated->policy_bundle_count);
         const auto& populated_bundle =
-            populated->policy_bundles[test::checked_test_difference<u32>(branch_bundle[0], 1u)];
+            populated->policy_bundles[test::checked_test_difference<size_t>(branch_bundle[0], 1u)];
         CHECK_EQ(populated_bundle.response_read_timeout_seconds, 60u);
         CHECK_EQ(populated_bundle.response_buffering,
                  ForwardResponseBufferingMode::CompleteContentLength);
@@ -11660,7 +11660,7 @@ TEST(nginx_converter_issue468,
     CHECK_EQ(branch_policies[1], static_cast<i32>(RequestPolicyId::Http11FixedStrip));
     REQUIRE_GT(branch_bundles[0], 0);
     REQUIRE_LE(static_cast<u32>(branch_bundles[0]), rir.module.policy_bundle_count);
-    CHECK_EQ(rir.module.policy_bundles[test::checked_test_difference<u32>(branch_bundles[0], 1u)]
+    CHECK_EQ(rir.module.policy_bundles[test::checked_test_difference<size_t>(branch_bundles[0], 1u)]
                  .response_buffering,
              ForwardResponseBufferingMode::None);
 }
@@ -12004,7 +12004,7 @@ TEST(nginx_converter, lowers_static_query_proxy_uri_to_exact_guarded_ordinary_ru
     static constexpr char kQueryReplacement[] = "            replace_prefix: \"/v1/?fixed=1\"\n";
     const size_t replacement_offset = expected.find(kSlashReplacement);
     REQUIRE_NE(replacement_offset, std::string::npos);
-    CHECK_EQ(expected.find(kSlashReplacement, test::checked_test_sum<u32>(replacement_offset, 1u)),
+    CHECK_EQ(expected.find(kSlashReplacement, test::checked_test_sum(replacement_offset, 1u)),
              std::string::npos);
     expected.replace(replacement_offset, sizeof(kSlashReplacement) - 1u, kQueryReplacement);
     CHECK_EQ(expected, canonical);
@@ -12174,9 +12174,8 @@ TEST(nginx_converter, issue360_lowers_terminal_empty_query_to_exact_ordinary_rut
     static constexpr char kEmptyQueryReplacement[] = "            replace_prefix: \"/v1/?\"\n";
     const size_t replacement_offset = expected.find(kPathOnlyReplacement);
     REQUIRE_NE(replacement_offset, std::string::npos);
-    CHECK_EQ(
-        expected.find(kPathOnlyReplacement, test::checked_test_sum<u32>(replacement_offset, 1u)),
-        std::string::npos);
+    CHECK_EQ(expected.find(kPathOnlyReplacement, test::checked_test_sum(replacement_offset, 1u)),
+             std::string::npos);
     expected.replace(replacement_offset, sizeof(kPathOnlyReplacement) - 1u, kEmptyQueryReplacement);
     CHECK_EQ(expected, canonical);
     CHECK_EQ(canonical_lowered.value().len,
@@ -14618,7 +14617,7 @@ TEST(nginx_parser,
                            forged.location.path_span);
         forged = server;
         REQUIRE(forged.location.proxy_pass.uri.try_set_len(
-            test::checked_test_sum<u32>(forged.location.proxy_pass.uri.len.value(), 1u)));
+            test::checked_test_sum<i64>(forged.location.proxy_pass.uri.len.value(), 1u)));
         CHECK_NE(forged.location.proxy_pass.uri.len.value(), proxy.uri.len.value());
         expect_unsupported(
             forged, lit_str("invalid proxy location spans"), forged.location.proxy_pass.uri_span);
@@ -16242,7 +16241,7 @@ TEST(nginx_converter, issue355_exact_loopback_api_no_uri_has_canonical_no_transf
     REQUIRE(ast_if.then_stmt->kind == AstStmtKind::Redirect);
     REQUIRE_NE(ast_if.then_stmt->redirect_policy_id, 0u);
     REQUIRE_LE(ast_if.then_stmt->redirect_policy_id, ast->redirect_policies.len);
-    CHECK(ast->redirect_policies[test::checked_test_difference<u32>(
+    CHECK(ast->redirect_policies[test::checked_test_difference<size_t>(
                                      ast_if.then_stmt->redirect_policy_id, 1u)]
               .target_path.eq(lit_str("/api/")));
     const AstStatement* ast_forward = ast_if.else_stmt;
@@ -16714,7 +16713,7 @@ TEST(nginx_converter,
     REQUIRE(ast_if.then_stmt->kind == AstStmtKind::Redirect);
     REQUIRE_NE(ast_if.then_stmt->redirect_policy_id, 0u);
     REQUIRE_LE(ast_if.then_stmt->redirect_policy_id, ast->redirect_policies.len);
-    const auto& ast_redirect = ast->redirect_policies[test::checked_test_difference<u32>(
+    const auto& ast_redirect = ast->redirect_policies[test::checked_test_difference<size_t>(
         ast_if.then_stmt->redirect_policy_id, 1u)];
     CHECK(ast_redirect.scheme == RedirectPolicyScheme::Http);
     CHECK(ast_redirect.authority == RedirectPolicyAuthority::RequestHost);
@@ -16743,10 +16742,10 @@ TEST(nginx_converter,
     REQUIRE_LE(ast_forward->forward_response_policy_id, ast->response_policies.len);
     REQUIRE_NE(ast_forward->forward_failure_policy_id, 0u);
     REQUIRE_LE(ast_forward->forward_failure_policy_id, ast->failure_policies.len);
-    CHECK(response_policy_spec_valid(ast->response_policies[test::checked_test_difference<u32>(
+    CHECK(response_policy_spec_valid(ast->response_policies[test::checked_test_difference<size_t>(
         ast_forward->forward_response_policy_id, 1u)]));
-    CHECK(
-        forward_failure_policy_spec_valid(ast->failure_policies[test::checked_test_difference<u32>(
+    CHECK(forward_failure_policy_spec_valid(
+        ast->failure_policies[test::checked_test_difference<size_t>(
             ast_forward->forward_failure_policy_id, 1u)]));
     const auto analyzed = analyze_file(*ast);
     REQUIRE(analyzed);
@@ -16759,7 +16758,7 @@ TEST(nginx_converter,
     REQUIRE(hir->routes[0].control.then_term.kind == HirTerminatorKind::Redirect);
     REQUIRE_NE(hir->routes[0].control.then_term.redirect_policy_id, 0u);
     REQUIRE_LE(hir->routes[0].control.then_term.redirect_policy_id, hir->redirect_policies.len);
-    const auto& hir_redirect = hir->redirect_policies[test::checked_test_difference<u32>(
+    const auto& hir_redirect = hir->redirect_policies[test::checked_test_difference<size_t>(
         hir->routes[0].control.then_term.redirect_policy_id, 1u)];
     CHECK(hir_redirect.target_path.eq({p63.data(), 63u}));
     const HirTerminator& hir_forward = hir->routes[0].control.else_term;
@@ -16770,10 +16769,10 @@ TEST(nginx_converter,
     REQUIRE_LE(hir_forward.forward_response_policy_id, hir->response_policies.len);
     REQUIRE_NE(hir_forward.forward_failure_policy_id, 0u);
     REQUIRE_LE(hir_forward.forward_failure_policy_id, hir->failure_policies.len);
-    CHECK(response_policy_spec_valid(hir->response_policies[test::checked_test_difference<u32>(
+    CHECK(response_policy_spec_valid(hir->response_policies[test::checked_test_difference<size_t>(
         hir_forward.forward_response_policy_id, 1u)]));
-    CHECK(
-        forward_failure_policy_spec_valid(hir->failure_policies[test::checked_test_difference<u32>(
+    CHECK(forward_failure_policy_spec_valid(
+        hir->failure_policies[test::checked_test_difference<size_t>(
             hir_forward.forward_failure_policy_id, 1u)]));
     const auto mir_result = build_mir(*hir);
     REQUIRE(mir_result);
@@ -17139,7 +17138,7 @@ TEST(nginx_converter, issue357_wildcard_complete_clean_no_uri_prefix_class_is_ca
     REQUIRE(ast_if.then_stmt->kind == AstStmtKind::Redirect);
     REQUIRE_NE(ast_if.then_stmt->redirect_policy_id, 0u);
     REQUIRE_LE(ast_if.then_stmt->redirect_policy_id, ast->redirect_policies.len);
-    CHECK(ast->redirect_policies[test::checked_test_difference<u32>(
+    CHECK(ast->redirect_policies[test::checked_test_difference<size_t>(
                                      ast_if.then_stmt->redirect_policy_id, 1u)]
               .target_path.eq({p63.data(), test::checked_test_integer<i64>(p63.size())}));
     const AstStatement* ast_forward = ast_if.else_stmt;
@@ -17303,8 +17302,8 @@ TEST(nginx_converter,
     const auto listener_is_canonical = [](const std::string& source) {
         return source.rfind("listen 127.0.0.1:8080\n", 0u) == 0u &&
                count_text(source, "listen 127.0.0.1:8080\n") == 1u &&
-               (test::checked_test_sum<u32>(source.starts_with("listen "),
-                                            count_text(source, "\nlisten "))) == 1u &&
+               (test::checked_test_sum<size_t>(source.starts_with("listen "),
+                                               count_text(source, "\nlisten "))) == 1u &&
                source.find("listen :") == std::string::npos &&
                source.find("127.0.0.2") == std::string::npos;
     };
@@ -17455,7 +17454,7 @@ TEST(nginx_converter,
     REQUIRE(ast_if.then_stmt->has_redirect_policy);
     REQUIRE_NE(ast_if.then_stmt->redirect_policy_id, 0u);
     REQUIRE_LE(ast_if.then_stmt->redirect_policy_id, ast->redirect_policies.len);
-    const auto& ast_redirect = ast->redirect_policies[test::checked_test_difference<u32>(
+    const auto& ast_redirect = ast->redirect_policies[test::checked_test_difference<size_t>(
         ast_if.then_stmt->redirect_policy_id, 1u)];
     CHECK(ast_redirect.authority == RedirectPolicyAuthority::RequestHost);
     CHECK(ast_redirect.port == RedirectPolicyPort::ActualListener);
@@ -17496,7 +17495,7 @@ TEST(nginx_converter,
     REQUIRE_NE(redirect_id, 0u);
     REQUIRE_LE(redirect_id, hir->redirect_policies.len);
     const auto& hir_redirect =
-        hir->redirect_policies[test::checked_test_difference<u32>(redirect_id, 1u)];
+        hir->redirect_policies[test::checked_test_difference<size_t>(redirect_id, 1u)];
     CHECK(hir_redirect.authority == RedirectPolicyAuthority::RequestHost);
     CHECK(hir_redirect.port == RedirectPolicyPort::ActualListener);
     CHECK(hir_redirect.query == RedirectPolicyQuery::PreserveRaw);
@@ -17643,8 +17642,8 @@ TEST(nginx_converter, issue354_exact_loopback_fixed_replacement_has_canonical_or
     const auto listener_is_canonical = [](const std::string& source) {
         return source.rfind("listen 127.0.0.1:8080\n", 0u) == 0u &&
                count_text(source, "listen 127.0.0.1:8080\n") == 1u &&
-               (test::checked_test_sum<u32>(source.starts_with("listen "),
-                                            count_text(source, "\nlisten "))) == 1u &&
+               (test::checked_test_sum<size_t>(source.starts_with("listen "),
+                                               count_text(source, "\nlisten "))) == 1u &&
                source.find("listen :") == std::string::npos &&
                source.find("127.0.0.2") == std::string::npos;
     };
@@ -17994,7 +17993,7 @@ TEST(nginx_converter, issue354_exact_loopback_fixed_replacement_has_canonical_or
     REQUIRE(ast_if.then_stmt->has_redirect_policy);
     REQUIRE_NE(ast_if.then_stmt->redirect_policy_id, 0u);
     REQUIRE_LE(ast_if.then_stmt->redirect_policy_id, ast->redirect_policies.len);
-    const auto& ast_redirect = ast->redirect_policies[test::checked_test_difference<u32>(
+    const auto& ast_redirect = ast->redirect_policies[test::checked_test_difference<size_t>(
         ast_if.then_stmt->redirect_policy_id, 1u)];
     CHECK(ast_redirect.authority == RedirectPolicyAuthority::RequestHost);
     CHECK(ast_redirect.port == RedirectPolicyPort::ActualListener);
@@ -18035,7 +18034,7 @@ TEST(nginx_converter, issue354_exact_loopback_fixed_replacement_has_canonical_or
     REQUIRE_NE(redirect_id, 0u);
     REQUIRE_LE(redirect_id, hir->redirect_policies.len);
     const auto& hir_redirect =
-        hir->redirect_policies[test::checked_test_difference<u32>(redirect_id, 1u)];
+        hir->redirect_policies[test::checked_test_difference<size_t>(redirect_id, 1u)];
     CHECK(hir_redirect.authority == RedirectPolicyAuthority::RequestHost);
     CHECK(hir_redirect.port == RedirectPolicyPort::ActualListener);
     CHECK(hir_redirect.query == RedirectPolicyQuery::PreserveRaw);
@@ -18794,8 +18793,8 @@ TEST(nginx_converter, explicit_ipv4_wildcard_listen_has_port_only_golden) {
     };
     const auto pre_route_inventory_is_canonical = [](const std::string& candidate) {
         return count_text(candidate, kCanonicalTraceHook) == 1u &&
-               (test::checked_test_sum<u32>(candidate.starts_with("pre_route "),
-                                            count_text(candidate, "\npre_route "))) == 1u;
+               (test::checked_test_sum<size_t>(candidate.starts_with("pre_route "),
+                                               count_text(candidate, "\npre_route "))) == 1u;
     };
     const auto fixed_inventory_is_canonical = [&](const std::string& candidate) {
         return upstream_inventory_is_canonical(candidate) &&
@@ -18903,8 +18902,8 @@ TEST(nginx_converter, explicit_ipv4_wildcard_listen_has_port_only_golden) {
     CHECK_NE(wrong_pre_route, canonical);
     CHECK_EQ(count_text(wrong_pre_route, kCanonicalTraceHook), 0u);
     CHECK_EQ(count_text(wrong_pre_route, changed_trace_hook), 1u);
-    CHECK_EQ(test::checked_test_sum<u32>(wrong_pre_route.starts_with("pre_route "),
-                                         count_text(wrong_pre_route, "\npre_route ")),
+    CHECK_EQ(test::checked_test_sum<size_t>(wrong_pre_route.starts_with("pre_route "),
+                                            count_text(wrong_pre_route, "\npre_route ")),
              1u);
     const auto wrong_pre_route_lexed =
         lex({wrong_pre_route.data(), static_cast<u32>(wrong_pre_route.size())});
@@ -19218,8 +19217,8 @@ route "/" {
     const auto listener_inventory_is_canonical = [](const std::string& candidate) {
         return candidate.rfind("listen 127.0.0.1:8080\n", 0u) == 0u &&
                count_text(candidate, "listen 127.0.0.1:8080\n") == 1u &&
-               (test::checked_test_sum<u32>(candidate.starts_with("listen "),
-                                            count_text(candidate, "\nlisten "))) == 1u &&
+               (test::checked_test_sum<size_t>(candidate.starts_with("listen "),
+                                               count_text(candidate, "\nlisten "))) == 1u &&
                candidate.find("listen :") == std::string::npos;
     };
     const auto upstream_inventory_is_canonical = [](const std::string& candidate) {
@@ -19234,8 +19233,8 @@ route "/" {
                    candidate.substr(
                        pre_route, test::checked_test_difference<size_t>(pre_route_end, pre_route)),
                    "status: 405") == 1u &&
-               (test::checked_test_sum<u32>(candidate.starts_with("pre_route "),
-                                            count_text(candidate, "\npre_route "))) == 1u;
+               (test::checked_test_sum<size_t>(candidate.starts_with("pre_route "),
+                                               count_text(candidate, "\npre_route "))) == 1u;
     };
     const auto route_inventory_is_canonical = [](const std::string& candidate) {
         return count_route_declarations(candidate) == 3u &&
@@ -19571,8 +19570,8 @@ TEST(nginx_converter, issue348_exact_loopback_no_content_has_canonical_ordinary_
     const auto listener_is_canonical = [](const std::string& candidate) {
         return candidate.rfind("listen 127.0.0.1:8080\n", 0u) == 0u &&
                count_text(candidate, "listen 127.0.0.1:8080\n") == 1u &&
-               (test::checked_test_sum<u32>(candidate.starts_with("listen "),
-                                            count_text(candidate, "\nlisten "))) == 1u &&
+               (test::checked_test_sum<size_t>(candidate.starts_with("listen "),
+                                               count_text(candidate, "\nlisten "))) == 1u &&
                candidate.find("listen :") == std::string::npos;
     };
     const auto upstream_is_canonical = [](const std::string& candidate) {
@@ -19583,8 +19582,8 @@ TEST(nginx_converter, issue348_exact_loopback_no_content_has_canonical_ordinary_
         const size_t pre_route = candidate.find("pre_route TRACE {");
         const size_t pre_route_end = candidate.find("}) }\n", pre_route);
         return pre_route != std::string::npos && pre_route_end != std::string::npos &&
-               (test::checked_test_sum<u32>(candidate.starts_with("pre_route "),
-                                            count_text(candidate, "\npre_route "))) == 1u &&
+               (test::checked_test_sum<size_t>(candidate.starts_with("pre_route "),
+                                               count_text(candidate, "\npre_route "))) == 1u &&
                count_text(candidate, "pre_route TRACE { return local_response({\n") == 1u &&
                count_text(
                    candidate.substr(
@@ -19775,8 +19774,8 @@ TEST(nginx_converter, issue349_exact_loopback_bodyful_has_canonical_ordinary_rut
     const auto listener_is_canonical = [](const std::string& candidate) {
         return candidate.rfind("listen 127.0.0.1:8080\n", 0u) == 0u &&
                count_text(candidate, "listen 127.0.0.1:8080\n") == 1u &&
-               (test::checked_test_sum<u32>(candidate.starts_with("listen "),
-                                            count_text(candidate, "\nlisten "))) == 1u &&
+               (test::checked_test_sum<size_t>(candidate.starts_with("listen "),
+                                               count_text(candidate, "\nlisten "))) == 1u &&
                candidate.find("listen :") == std::string::npos;
     };
     const auto upstream_is_canonical = [](const std::string& candidate) {
@@ -19787,8 +19786,8 @@ TEST(nginx_converter, issue349_exact_loopback_bodyful_has_canonical_ordinary_rut
         const size_t begin = candidate.find("pre_route TRACE {");
         const size_t end = candidate.find("}) }\n", begin);
         return begin != std::string::npos && end != std::string::npos &&
-               (test::checked_test_sum<u32>(candidate.starts_with("pre_route "),
-                                            count_text(candidate, "\npre_route "))) == 1u &&
+               (test::checked_test_sum<size_t>(candidate.starts_with("pre_route "),
+                                               count_text(candidate, "\npre_route "))) == 1u &&
                count_text(candidate, "pre_route TRACE { return local_response({\n") == 1u &&
                count_text(
                    candidate.substr(begin, test::checked_test_difference<size_t>(end, begin)),
@@ -19969,7 +19968,7 @@ TEST(nginx_converter, issue349_exact_loopback_bodyful_has_canonical_ordinary_rut
     REQUIRE_NE(ast_binding.policy_id, 0u);
     REQUIRE_LE(ast_binding.policy_id, ast_owned->strict_local_response_policies.len);
     const auto& ast_policy =
-        ast_owned->strict_local_response_policies[test::checked_test_difference<u32>(
+        ast_owned->strict_local_response_policies[test::checked_test_difference<size_t>(
             ast_binding.policy_id, 1u)];
     CHECK_EQ(strict_local_response_profile(ast_policy.status_code),
              StrictLocalResponseProfile::Representation200);
@@ -19995,7 +19994,7 @@ TEST(nginx_converter, issue349_exact_loopback_bodyful_has_canonical_ordinary_rut
     REQUIRE_NE(hir_binding.policy_id, 0u);
     REQUIRE_LE(hir_binding.policy_id, hir_owned->strict_local_response_policies.len);
     const auto& hir_policy =
-        hir_owned->strict_local_response_policies[test::checked_test_difference<u32>(
+        hir_owned->strict_local_response_policies[test::checked_test_difference<size_t>(
             hir_binding.policy_id, 1u)];
     CHECK_EQ(strict_local_response_profile(hir_policy.status_code),
              StrictLocalResponseProfile::Representation200);
@@ -20116,8 +20115,8 @@ TEST(nginx_converter, issue350_exact_loopback_302_has_canonical_ordinary_rut_gol
     const auto listener_is_canonical = [](const std::string& candidate) {
         return candidate.rfind("listen 127.0.0.1:8080\n", 0u) == 0u &&
                count_text(candidate, "listen 127.0.0.1:8080\n") == 1u &&
-               (test::checked_test_sum<u32>(candidate.starts_with("listen "),
-                                            count_text(candidate, "\nlisten "))) == 1u &&
+               (test::checked_test_sum<size_t>(candidate.starts_with("listen "),
+                                               count_text(candidate, "\nlisten "))) == 1u &&
                candidate.find("listen :") == std::string::npos &&
                candidate.find("127.0.0.2") == std::string::npos;
     };
@@ -20129,8 +20128,8 @@ TEST(nginx_converter, issue350_exact_loopback_302_has_canonical_ordinary_rut_gol
         const size_t begin = candidate.find("pre_route TRACE {");
         const size_t end = candidate.find("}) }\n", begin);
         return begin != std::string::npos && end != std::string::npos &&
-               (test::checked_test_sum<u32>(candidate.starts_with("pre_route "),
-                                            count_text(candidate, "\npre_route "))) == 1u &&
+               (test::checked_test_sum<size_t>(candidate.starts_with("pre_route "),
+                                               count_text(candidate, "\npre_route "))) == 1u &&
                count_text(candidate, "pre_route TRACE { return local_response({\n") == 1u &&
                count_text(
                    candidate.substr(begin, test::checked_test_difference<size_t>(end, begin)),
@@ -20319,7 +20318,7 @@ TEST(nginx_converter, issue350_exact_loopback_302_has_canonical_ordinary_rut_gol
     REQUIRE_NE(ast_if.then_stmt->redirect_policy_id, 0u);
     REQUIRE_LE(ast_if.then_stmt->redirect_policy_id, ast->redirect_policies.len);
     REQUIRE(ast_if.else_stmt->kind == AstStmtKind::ForwardUpstream);
-    const auto& ast_policy = ast->redirect_policies[test::checked_test_difference<u32>(
+    const auto& ast_policy = ast->redirect_policies[test::checked_test_difference<size_t>(
         ast_if.then_stmt->redirect_policy_id, 1u)];
     CHECK_EQ(ast_policy.status_code, 302u);
     CHECK(ast_policy.reason.eq(lit_str("Moved Temporarily")));
@@ -20354,7 +20353,7 @@ TEST(nginx_converter, issue350_exact_loopback_302_has_canonical_ordinary_rut_gol
     REQUIRE_LE(hir_policy_id, hir->redirect_policies.len);
     REQUIRE(hir_get->control.else_term.kind == HirTerminatorKind::ForwardUpstream);
     const auto& hir_policy =
-        hir->redirect_policies[test::checked_test_difference<u32>(hir_policy_id, 1u)];
+        hir->redirect_policies[test::checked_test_difference<size_t>(hir_policy_id, 1u)];
     CHECK_EQ(hir_policy.status_code, 302u);
     CHECK(hir_policy.reason.eq(lit_str("Moved Temporarily")));
     CHECK(hir_policy.static_authority.eq(lit_str("redirect.example")));
@@ -20606,7 +20605,7 @@ TEST(nginx_converter, issue351_exact_loopback_301_has_canonical_ordinary_rut_gol
     REQUIRE_NE(ast_if.then_stmt->redirect_policy_id, 0u);
     REQUIRE_LE(ast_if.then_stmt->redirect_policy_id, ast->redirect_policies.len);
     REQUIRE(ast_if.else_stmt->kind == AstStmtKind::ForwardUpstream);
-    const auto& ast_policy = ast->redirect_policies[test::checked_test_difference<u32>(
+    const auto& ast_policy = ast->redirect_policies[test::checked_test_difference<size_t>(
         ast_if.then_stmt->redirect_policy_id, 1u)];
     CHECK_EQ(ast_policy.status_code, 301u);
     CHECK(ast_policy.reason.eq(lit_str("Moved Permanently")));
@@ -20634,7 +20633,7 @@ TEST(nginx_converter, issue351_exact_loopback_301_has_canonical_ordinary_rut_gol
     REQUIRE_NE(hir_get->control.then_term.redirect_policy_id, 0u);
     REQUIRE_LE(hir_get->control.then_term.redirect_policy_id, hir->redirect_policies.len);
     REQUIRE(hir_get->control.else_term.kind == HirTerminatorKind::ForwardUpstream);
-    const auto& hir_policy = hir->redirect_policies[test::checked_test_difference<u32>(
+    const auto& hir_policy = hir->redirect_policies[test::checked_test_difference<size_t>(
         hir_get->control.then_term.redirect_policy_id, 1u)];
     CHECK_EQ(hir_policy.status_code, 301u);
     CHECK(hir_policy.body.eq({kRedirectBody, sizeof(kRedirectBody) - 1u}));
