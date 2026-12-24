@@ -15,7 +15,7 @@ public:
 
     LruTable() = default;
     LruTable(const LruTable&) = delete;
-    LruTable& operator=(const LruTable&) = delete;
+    [[nodiscard]] LruTable& operator=(const LruTable&) = delete;
     ~LruTable() { destroy(); }
 
     [[nodiscard]] bool init(
