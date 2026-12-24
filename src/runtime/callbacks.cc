@@ -279,6 +279,8 @@ void capture_request_metadata(Connection& conn) {
     conn.req_body_remaining = 0;
     conn.req_body_abandoned = false;
     conn.req_chunk_parser.reset();
+    conn.req_chunk_decoded_bytes = 0;
+    conn.req_chunk_limit_route_ref = 0;
     conn.req_malformed = false;
     // Default to "request asked the origin to close": only a cleanly parsed
     // keep-alive request flips this true. A request we can't strictly parse
@@ -292,9 +294,11 @@ void capture_request_metadata(Connection& conn) {
     conn.req_client_content_length_count = 0;
     conn.req_client_transfer_encoding = RequestTransferEncoding::Unparsed;
     conn.req_client_has_transfer_encoding = false;
+    conn.req_client_single_chunked = false;
     conn.req_client_has_te = false;
     conn.req_client_has_expect = false;
     conn.req_client_has_upgrade_header = false;
+    conn.req_client_upgrade_token = false;
     conn.req_client_connection_count = 0;
     conn.req_http_version = 255;
     conn.req_wants_upgrade = false;
@@ -388,8 +392,16 @@ void capture_request_metadata(Connection& conn) {
         conn.req_client_transfer_encoding = req.transfer_encoding;
         for (u32 i = 0; i < req.header_count; i++) {
             const Str name = req.headers[i].name;
-            conn.req_client_has_transfer_encoding |=
+            const bool is_transfer_encoding =
                 http_header_name_eq_ci(name.ptr, name.len.value(), "transfer-encoding", 17);
+            if (is_transfer_encoding) {
+                const Str value = req.headers[i].value;
+                conn.req_client_single_chunked =
+                    !conn.req_client_has_transfer_encoding &&
+                    req.transfer_encoding == RequestTransferEncoding::FinalChunked &&
+                    http_header_name_eq_ci(value.ptr, value.len.value(), "chunked", 7);
+            }
+            conn.req_client_has_transfer_encoding |= is_transfer_encoding;
             conn.req_client_has_te |= http_header_name_eq_ci(name.ptr, name.len.value(), "te", 2);
             conn.req_client_has_expect |=
                 http_header_name_eq_ci(name.ptr, name.len.value(), "expect", 6);
@@ -397,6 +409,8 @@ void capture_request_metadata(Connection& conn) {
                 http_header_name_eq_ci(name.ptr, name.len.value(), "upgrade", 7);
             if (http_header_name_eq_ci(
                     req.headers[i].name.ptr, req.headers[i].name.len.value(), "connection", 10)) {
+                conn.req_client_upgrade_token |= http_outbound_connection_value_nominates(
+                    req.headers[i].value.ptr, req.headers[i].value.len.value(), "upgrade", 7);
                 if (conn.req_client_connection_count < 255) {
                     range_int<0, 255> previous;
                     if (!previous.try_set(conn.req_client_connection_count))
@@ -488,6 +502,15 @@ void capture_request_metadata(Connection& conn) {
                         break;
                     }
 
+                    if (kChunkStatus == ChunkStatus::Data) {
+                        range_int<0, __int128_t{UINT32_MAX} + 1> previous, chunk, total;
+                        if (!previous.try_set(conn.req_chunk_decoded_bytes) ||
+                            !chunk.try_set(out_len) || !total.try_set((previous + chunk).value())) {
+                            conn.req_malformed = true;
+                            break;
+                        }
+                        conn.req_chunk_decoded_bytes = total.value();
+                    }
                     if (kChunkStatus == ChunkStatus::Done || kChunkStatus == ChunkStatus::NeedMore)
                         break;
                     if (kChunkStatus == ChunkStatus::Error) {

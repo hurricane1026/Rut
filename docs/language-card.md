@@ -1152,6 +1152,17 @@ must fit 1 through 4294967295 bytes. Native artifact version 28 records the
 combined connect-attempt and route metadata layout; older artifacts (including
 version 27) must be rebuilt.
 
+The CLI option `--allow-limited-chunked-requests` opts eligible HTTP/1.1
+routes into accepting a single `Transfer-Encoding: chunked` field. The entire
+framed request must fit the bounded receive buffer and pass validation before
+the handler or upstream runs. The limit counts decoded chunk data; exceeding it
+or filling the receive buffer returns 413 and closes the connection. Malformed
+framing returns 400. Requests with Expect or upgrade, routes requiring
+`req.body`, and other transfer encodings remain unsupported. Without the option,
+HTTP/1 Transfer-Encoding on a limited route still receives 411. HTTP/2 upstream
+forwarding is not supported by this path. A pending request keeps its matched
+configuration until validation completes; the CLI does not hot-reload `.rut`.
+
 ## Passive HTTP upstream health checks
 
 ```swift

@@ -1122,7 +1122,10 @@ using Http1BufferExtent = range_int<0, UINT32_MAX + 1LL>;
 [[nodiscard]] inline ChunkStatus scan_request_chunks(ChunkedParser& parser,
                                                      const u8* data,
                                                      Http1BufferExtent length,
-                                                     Http1BufferExtent* consumed) {
+                                                     Http1BufferExtent* consumed,
+                                                     i64* decoded = nullptr,
+                                                     i64 decoded_limit = INT64_MAX,
+                                                     bool* exceeded = nullptr) {
     Http1BufferExtent offset;
     ChunkStatus status = ChunkStatus::NeedMore;
     range_int<0, UINT32_MAX> start;
@@ -1137,6 +1140,17 @@ using Http1BufferExtent = range_int<0, UINT32_MAX + 1LL>;
             return ChunkStatus::Error;
         if (status != ChunkStatus::Data) break;
         if (step == 0) return ChunkStatus::Error;
+        if (decoded) {
+            i64 next = 0;
+            if (*decoded < 0 || out_len < 0 || add_overflow(*decoded, out_len, &next))
+                return ChunkStatus::Error;
+            if (next > decoded_limit) {
+                if (exceeded) *exceeded = true;
+                *consumed = offset;
+                return status;
+            }
+            *decoded = next;
+        }
     }
     *consumed = offset;
     return status;
@@ -3858,6 +3872,30 @@ inline bool http1_raw_header_has_leading_line_break_prefix(const u8* data, u32 h
 }
 
 template <typename Loop>
+void on_limited_chunked_recv(void* lp, Connection& conn, IoEvent ev);
+
+template <typename Loop>
+void reject_limited_chunked(Loop* loop,
+                            Connection& conn,
+                            decltype(Connection::resp_status) status) {
+    conn.keep_alive = false;
+    conn.resp_status = status;
+    format_static_response(
+        conn, status, false, http1_request_is_head(conn), ordinary_local_response_version(conn));
+    conn.transition_to_sending(&on_response_sent<Loop>);
+    send_terminal_response(loop, conn);
+}
+
+template <typename Loop>
+void dispatch_matched_h1_request(Loop* loop,
+                                 Connection& conn,
+                                 const RouteConfig* config,
+                                 const RouteEntry* route,
+                                 RouteParam* route_params,
+                                 decltype(jit::HandlerCtx::route_param_count) route_param_count,
+                                 bool kKeepAlive);
+
+template <typename Loop>
 void on_header_received(void* lp, Connection& conn, IoEvent ev) {
     auto* loop = static_cast<Loop*>(lp);
     // Slot: on_recv. dispatch_event guarantees ev.type == Recv.
@@ -4343,8 +4381,24 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
     }
 
     if (route && route->request_body_limit != 0) {
+        bool allow_chunked = false;
+        if constexpr (requires { loop->allow_limited_chunked_requests; })
+            allow_chunked = loop->allow_limited_chunked_requests;
+        const bool chunked_eligible =
+            allow_chunked && conn.req_client_single_chunked &&
+            conn.req_http_version == std::to_underlying(HttpVersion::Http11) &&
+            conn.req_body_mode == BodyMode::Chunked && !conn.req_client_has_expect &&
+            !conn.req_client_has_upgrade_header && !conn.req_client_upgrade_token &&
+            !route->ws_terminate && !route->needs_req_body &&
+            (route->action == RouteAction::Proxy || route->action == RouteAction::Static ||
+             route->action == RouteAction::JitHandler);
         const u16 status =
-            conn.req_client_has_transfer_encoding ? 411
+            conn.req_client_has_transfer_encoding
+                ? (!chunked_eligible ? 411
+                   : conn.req_chunk_decoded_bytes > range_int{route->request_body_limit}.value()
+                       ? 413
+                   : conn.req_malformed ? 400
+                                        : 0)
             : conn.req_client_has_content_length &&
                     conn.req_content_length > range_int{route->request_body_limit}.value()
                 ? 413
@@ -4361,8 +4415,43 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
             send_terminal_response(loop, conn);
             return;
         }
+        if (chunked_eligible && conn.req_chunk_parser.state != ChunkedParser::State::Complete) {
+            checked_index_range<kMaxRouteParams> parameters;
+            if (!config || !decltype(parameters)::try_make(route_param_count, &parameters)) {
+                loop->close_conn(conn);
+                return;
+            }
+            conn.req_chunk_limit_route_ref = config->route_ref_of(route);
+            if (conn.req_chunk_limit_route_ref <= 0) {
+                loop->close_conn(conn);
+                return;
+            }
+            auto* saved = conn.reset_jit_ctx();
+            saved->route_param_count = route_param_count;
+            for (const auto i : parameters)
+                saved->route_params[i.index()] = route_params[i.index()];
+            if (conn.recv_buf.write_avail() == 0) {
+                reject_limited_chunked(loop, conn, 413);
+                return;
+            }
+            conn.transition_to_reading_body(&on_limited_chunked_recv<Loop>);
+            if (!loop->submit_recv(conn)) loop->close_conn(conn);
+            return;
+        }
     }
 
+    dispatch_matched_h1_request(
+        loop, conn, config, route, route_params, route_param_count, kKeepAlive);
+}
+
+template <typename Loop>
+void dispatch_matched_h1_request(Loop* loop,
+                                 Connection& conn,
+                                 const RouteConfig* config,
+                                 const RouteEntry* route,
+                                 RouteParam* route_params,
+                                 decltype(jit::HandlerCtx::route_param_count) route_param_count,
+                                 bool kKeepAlive) {
     // Matched routes always win. Only a genuine miss consults the generic
     // configured unmatched table; the helper returns false exclusively for the
     // metadata-absent or valid-table/no-applicable-slot legacy-200 cases.
@@ -4732,6 +4821,86 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
         conn.transition_to_sending(&on_response_sent<Loop>);
         send_terminal_response(loop, conn);
     }
+}
+
+template <typename Loop>
+void on_limited_chunked_recv(void* lp, Connection& conn, IoEvent ev) {
+    auto* loop = reinterpret_cast<Loop*>(lp);
+    const RouteConfig* config = conn.request_config.config_ptr();
+    const RouteEntry* route =
+        config ? config->route_from_ref(conn.req_chunk_limit_route_ref) : nullptr;
+    if (ev.result <= 0 || !route || !route->request_body_limit || !conn.recv_buf.valid() ||
+        !conn.handler_ctx || conn.req_body_mode != BodyMode::Chunked) {
+        loop->close_conn(conn);
+        return;
+    }
+    Http1BufferExtent start, available, total;
+    if (!start.try_set(conn.req_initial_send_len) || !total.try_set(conn.recv_buf.len()) ||
+        start > total.value() || !available.try_set((total - start).value()) || available == 0) {
+        loop->close_conn(conn);
+        return;
+    }
+    range_int<0, UINT32_MAX> index;
+    if (!index.try_set(start.value())) {
+        loop->close_conn(conn);
+        return;
+    }
+    Http1BufferExtent consumed;
+    bool exceeded = false;
+    const auto result = scan_request_chunks(conn.req_chunk_parser,
+                                            conn.recv_buf.data() + index.index(),
+                                            available,
+                                            &consumed,
+                                            &conn.req_chunk_decoded_bytes,
+                                            range_int{route->request_body_limit}.value(),
+                                            &exceeded);
+    Http1BufferExtent next;
+    if (!next.try_set_at_most(start + consumed, total)) {
+        loop->close_conn(conn);
+        return;
+    }
+    conn.req_initial_send_len = next.value();
+    conn.downstream_req_size = next.value();
+    conn.req_size = next.value();
+    if (exceeded) {
+        reject_limited_chunked(loop, conn, 413);
+        return;
+    }
+    if (result == ChunkStatus::Error) {
+        reject_limited_chunked(loop, conn, 400);
+        return;
+    }
+    if (result != ChunkStatus::Done) {
+        if (conn.recv_buf.write_avail() == 0) {
+            reject_limited_chunked(loop, conn, 413);
+            return;
+        }
+        conn.transition_to_reading_body(&on_limited_chunked_recv<Loop>);
+        if (!loop->submit_recv(conn)) loop->close_conn(conn);
+        return;
+    }
+    RouteParam parameters[kMaxRouteParams]{};
+    decltype(jit::HandlerCtx::route_param_count) count = 0;
+    const auto method = route_method_key(LogHttpMethod{conn.req_method});
+    const RouteEntry* matched = config->match_canonical(
+        conn.req_path_canon, method, parameters, &count, kMaxRouteParams, conn.routing_host());
+    checked_index_range<kMaxRouteParams> indices;
+    if (matched != route || count != conn.handler_ctx->route_param_count ||
+        !decltype(indices)::try_make(count, &indices)) {
+        loop->close_conn(conn);
+        return;
+    }
+    for (const auto i : indices) {
+        const auto& old = conn.handler_ctx->route_params[i.index()];
+        const auto& current = parameters[i.index()];
+        if (old.name != current.name || old.name_len != current.name_len ||
+            old.value != current.value || old.value_len != current.value_len) {
+            loop->close_conn(conn);
+            return;
+        }
+    }
+    conn.req_chunk_limit_route_ref = 0;
+    dispatch_matched_h1_request(loop, conn, config, route, parameters, count, conn.keep_alive);
 }
 
 [[nodiscard]] inline bool checked_buffered_request_end(const Connection& conn,

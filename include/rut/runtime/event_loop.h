@@ -90,6 +90,7 @@ class EventLoopCRTP {
     ConnHandle jit_ready_tail_ = ConnHandle::invalid();
 
 public:
+    bool allow_limited_chunked_requests = false;
     LiveDnsDispatch* live_dns_dispatch = nullptr;
     PinnedConfigSlot live_dns_config{};
     LiveDnsShardSlot live_dns_slots[RouteConfig::kMaxUpstreams]{};

@@ -187,6 +187,7 @@ gracefully before exiting.
 | `--no-pin` | Do not pin shard threads to CPUs | pin on |
 | `--drain N` | Graceful drain window, seconds | `30` |
 | `--opt N` | JIT optimization level: `0` (low, fastest startup) .. `3` (high) | `2` |
+| `--allow-limited-chunked-requests` | Opt in to bounded HTTP/1 chunked requests on eligible `@requestBodyLimit` routes | off |
 | `--pool-prealloc N` | Pre-commit N buffer slices per shard | `0` (lazy) |
 | `--max-connections-per-shard N` | Maximum connection slots allocated by each shard (Linux; macOS accepts only the default) | `16384` |
 | `--upstream-keepalive-idle-timeout N` | Idle lifetime in seconds for pooled plaintext HTTP/1 upstream connections; `0` disables expiry | downstream keepalive timeout (60 seconds by default) |

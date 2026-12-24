@@ -2011,9 +2011,11 @@ struct RUT_POOLED_OBJECT ConnectionBase {
     // rewrite. SuppressBody HEAD admission must not lose these when rewritten
     // requests strip hop-by-hop fields.
     bool req_client_has_transfer_encoding;
+    bool req_client_single_chunked;
     bool req_client_has_te;
     bool req_client_has_expect;
     bool req_client_has_upgrade_header;
+    bool req_client_upgrade_token;
     u8 req_client_connection_count;
     bool req_wants_upgrade;          // client sent Connection: upgrade (gates 101 tunnel)
     bool req_upgrade_is_websocket;   // the request Upgrade list offered "websocket"
@@ -2021,6 +2023,8 @@ struct RUT_POOLED_OBJECT ConnectionBase {
     BodyMode req_body_mode;
     i64 req_body_remaining;          // bytes left for request body (Content-Length)
     ChunkedParser req_chunk_parser;  // for chunked request body end detection
+    i64 req_chunk_decoded_bytes;     // decoded octets already consumed by req_chunk_parser
+    i64 req_chunk_limit_route_ref;   // route pinned during bounded body reception
     // True once any request-body byte has started streaming upstream (recv_buf is
     // reset + refilled with body chunks, so the original headers+body are gone).
     // Once set, the request can no longer be replayed from recv_buf, so the
@@ -2776,9 +2780,11 @@ struct RUT_POOLED_OBJECT ConnectionBase {
         req_client_content_length_count = 0;
         req_client_transfer_encoding = RequestTransferEncoding::Unparsed;
         req_client_has_transfer_encoding = false;
+        req_client_single_chunked = false;
         req_client_has_te = false;
         req_client_has_expect = false;
         req_client_has_upgrade_header = false;
+        req_client_upgrade_token = false;
         req_client_connection_count = 0;
         req_wants_upgrade = false;
         req_upgrade_is_websocket = false;
@@ -2786,6 +2792,8 @@ struct RUT_POOLED_OBJECT ConnectionBase {
         req_body_mode = BodyMode::None;
         req_body_remaining = 0;
         req_chunk_parser.reset();
+        req_chunk_decoded_bytes = 0;
+        req_chunk_limit_route_ref = 0;
         req_body_streamed = false;
         clear_response_accounting();
         recv_armed = false;
