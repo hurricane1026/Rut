@@ -1,3 +1,4 @@
+#include "../testing/test.h"
 #include "fixture_privileged_listener.h"
 #include "rut/serve_loader.h"
 #include <cerrno>
@@ -24,13 +25,16 @@ int main() {
         plan, listener::ListenerSourceKind::Exact, source, diagnostic);
     std::size_t offset = 0u;
     while (ok && offset < source.size()) {
-        const ssize_t count = write(fd, source.data() + offset, source.size() - offset);
+        const ssize_t count =
+            write(fd,
+                  source.data() + offset,
+                  rut::test::checked_test_difference<size_t>(source.size(), offset));
         if (count < 0 && errno == EINTR) continue;
         if (count <= 0) {
             ok = false;
             break;
         }
-        offset += static_cast<std::size_t>(count);
+        if (!safecpp::try_add_to(&offset, count) || offset > source.size()) return false;
     }
     if (close(fd) != 0) ok = false;
     rut::LoadedProgram program;

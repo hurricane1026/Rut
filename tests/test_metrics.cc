@@ -12,7 +12,7 @@ namespace {
 bool prom_contains(const char* hay, u32 hlen, const char* needle) {
     const u32 nlen = static_cast<u32>(strlen(needle));
     if (nlen > hlen) return false;
-    for (u32 i = 0; i + nlen <= hlen; i++)
+    for (size_t i = 0; test::checked_test_sum(i, nlen) <= hlen; test::add_test_count(i))
         if (memcmp(hay + i, needle, nlen) == 0) return true;
     return false;
 }
@@ -127,9 +127,14 @@ TEST(shard_metrics, rate_limit_rejection_has_one_stable_reason) {
     CHECK_EQ(m.rate_limit_attempts_total, 2u);
     CHECK_EQ(m.rate_limit_rejected_total, 1u);
     CHECK_EQ(m.rate_limit_rejected_by_reason[1], 1u);
-    CHECK_EQ(m.rate_limit_rejected_by_reason[0] + m.rate_limit_rejected_by_reason[1] +
-                 m.rate_limit_rejected_by_reason[2] + m.rate_limit_rejected_by_reason[3] +
-                 m.rate_limit_rejected_by_reason[4],
+    CHECK_EQ(test::checked_test_sum<size_t>(
+                 test::checked_test_sum<size_t>(
+                     test::checked_test_sum<size_t>(
+                         test::checked_test_sum<size_t>(m.rate_limit_rejected_by_reason[0],
+                                                        m.rate_limit_rejected_by_reason[1]),
+                         m.rate_limit_rejected_by_reason[2]),
+                     m.rate_limit_rejected_by_reason[3]),
+                 m.rate_limit_rejected_by_reason[4]),
              m.rate_limit_rejected_total);
     CHECK_EQ(m.rate_limit_rules_evaluated_by_scope[0], 2u);
     CHECK_EQ(m.rate_limit_rules_evaluated_by_scope[1], 1u);
@@ -383,8 +388,8 @@ TEST_F(MetricsLoopF, requests_active_decremented_after_partial_send_completes) {
     self.loop.inject_and_dispatch(
         make_ev(self.cid, IoEventType::Send, static_cast<i32>(partial_len)));
     CHECK_EQ(self.m.requests_active, 1u);
-    self.loop.inject_and_dispatch(
-        make_ev(self.cid, IoEventType::Send, static_cast<i32>(send_len - partial_len)));
+    self.loop.inject_and_dispatch(make_ev(
+        self.cid, IoEventType::Send, test::checked_test_difference<int>(send_len, partial_len)));
     CHECK_EQ(self.m.requests_active, 0u);
 }
 

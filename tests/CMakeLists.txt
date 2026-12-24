@@ -1155,7 +1155,8 @@ target_include_directories(test_http2_conn PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
 add_test(NAME test_http2_conn COMMAND test_http2_conn)
-set_tests_properties(test_http2_conn PROPERTIES LABELS "unit" TIMEOUT 300)
+# The wide-header case validates several full passes over a 4 GiB span.
+set_tests_properties(test_http2_conn PROPERTIES LABELS "unit" TIMEOUT 480)
 
 add_executable(test_chunked_parser test_chunked_parser.cc)
 target_link_libraries(test_chunked_parser rut_runtime)
@@ -4516,7 +4517,8 @@ if(RUT_ENABLE_JIT)
     add_test(NAME test_jit COMMAND test_jit)
     # GCC Debug CI reached the test's timeout after reporting only PASS cases;
     # the expanded JIT suite needs more than the workflow's 120s default.
-    set_tests_properties(test_jit PROPERTIES LABELS "unit;jit" TIMEOUT 300)
+    # Debug validation compiles several complete session and gateway examples.
+    set_tests_properties(test_jit PROPERTIES LABELS "unit;jit" TIMEOUT 480)
 
     add_executable(test_jwt_group_policies test_jwt_group_policies.cc
         ${PROJECT_SOURCE_DIR}/src/placement_new.cc)
@@ -5239,12 +5241,13 @@ add_test(NAME test_string_split COMMAND test_string_split)
 set_tests_properties(test_string_split PROPERTIES LABELS "unit")
 
 # Strict decimal parser has no LLVM or external-library dependencies.
-add_executable(test_parse_integer test_parse_integer.cc)
+add_executable(test_parse_integer test_parse_integer.cc ${PROJECT_SOURCE_DIR}/src/placement_new.cc)
 target_link_libraries(test_parse_integer PRIVATE rut_integer_parser)
 target_include_directories(test_parse_integer PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/testing)
 add_test(NAME test_parse_integer COMMAND test_parse_integer)
 # Debug builds take longer to scan the integer cases above the 32-bit length limit.
-set_tests_properties(test_parse_integer PROPERTIES LABELS "unit" TIMEOUT 300)
+# The wide leading-zero case scans more than 4 GiB in the Debug build.
+set_tests_properties(test_parse_integer PROPERTIES LABELS "unit" TIMEOUT 480)
 
 # Strict IPv4 parser; no LLVM dependency.
 add_executable(test_parse_ip test_parse_ip.cc)
@@ -5558,7 +5561,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_compile_definitions(test_grpc_proxy PRIVATE RUT_GRPC_JIT=1)
     endif()
     add_test(NAME test_grpc_proxy COMMAND test_grpc_proxy)
-    set_tests_properties(test_grpc_proxy PROPERTIES LABELS "network" RUN_SERIAL TRUE TIMEOUT 60)
+    # Debug runs exercise multiple TLS and mTLS configurations on both backends.
+    set_tests_properties(test_grpc_proxy PROPERTIES LABELS "network" RUN_SERIAL TRUE TIMEOUT 120)
 
     if(RUT_ENABLE_JIT AND RUT_ENABLE_WEBSOCKET)
         # Exercise the same wire scenarios using source-free native artifacts.

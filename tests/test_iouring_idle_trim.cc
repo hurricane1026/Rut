@@ -8,11 +8,12 @@
 // slowed to 10 s so a stray real tick cannot perturb the tick arithmetic.
 
 #include "receive_slice_fixture.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/runtime/iouring_event_loop.h"
 #include "rut/runtime/json.h"
 #include "rut/runtime/route_table.h"
 #include "rut/runtime/slice_pool.h"
-#include "test.h"
+#include "test_buffer.h"
 #include "test_helpers.h"
 #include <iostream>
 #include <string>
@@ -80,7 +81,7 @@ char g_big_body[kBigBodyLen];
 
 // ReturnStatus 200 with response body #1 (carried in upstream_id).
 u64 big_body_handler(void*, jit::HandlerCtx*, const u8*, u32, void*) {
-    ++g_big_body_calls;
+    test::add_test_count(g_big_body_calls);
     return jit::HandlerResult{jit::HandlerAction::ReturnStatus, 200, 1, 0, jit::YieldKind::HttpGet}
         .pack();
 }
@@ -92,34 +93,41 @@ u64 waiting_handler(void*, jit::HandlerCtx* ctx, const u8*, u32, void*) {
 }
 
 u32 resident_pages(const u8* p, u32 len) {
-    const long page_size = sysconf(_SC_PAGESIZE);
-    if (page_size <= 0 || reinterpret_cast<uintptr_t>(p) % static_cast<uintptr_t>(page_size) != 0)
+    range_int<1, u64{1} << 32u> page_size;
+    if (!page_size.try_set(sysconf(_SC_PAGESIZE)) ||
+        bounded_remainder(reinterpret_cast<uintptr_t>(p), page_size) != 0)
         return 0xffffffffu;
-    const u32 pages = (len + static_cast<u32>(page_size) - 1) / static_cast<u32>(page_size);
     unsigned char vec[16];
-    if (pages > sizeof(vec)) return 0;
+    size_t pages = 0;
+    if (add_overflow(
+            len / page_size.to_u64(), bounded_remainder(len, page_size) != 0 ? 1u : 0u, &pages))
+        return 0;
+    checked_index_range<sizeof(vec)> resident;
+    if (!decltype(resident)::try_make(pages, &resident)) return 0;
     if (mincore(const_cast<u8*>(p), len, vec) != 0) return 0xffffffffu;
     u32 n = 0;
-    for (u32 i = 0; i < pages; i++) n += vec[i] & 1u;
+    for (const auto i : resident) test::add_test_count(n, i.at(vec) & 1u);
     return n;
 }
 
 u32 slice_page_count() {
-    const long page_size = sysconf(_SC_PAGESIZE);
-    if (page_size <= 0 || static_cast<u64>(page_size) > SlicePool::kSliceSize ||
-        SlicePool::kSliceSize % static_cast<u32>(page_size) != 0)
+    range_int<1, SlicePool::kSliceSize + 1> page_size;
+    if (!page_size.try_set(sysconf(_SC_PAGESIZE)) ||
+        bounded_remainder(SlicePool::kSliceSize, page_size) != 0)
         return 0;
-    return SlicePool::kSliceSize / static_cast<u32>(page_size);
+    return SlicePool::kSliceSize / page_size.to_u64();
 }
 
 void touch_slice_pages(u8* slice, u32 page_size) {
-    for (u32 offset = 0; offset < SlicePool::kSliceSize; offset += page_size)
+    range_int<1, SlicePool::kSliceSize + 1> stride;
+    if (!stride.try_set(page_size) || bounded_remainder(SlicePool::kSliceSize, stride) != 0)
+        test::test_arithmetic_failure();
+    for (size_t offset = 0; offset < SlicePool::kSliceSize; test::add_test_count(offset, page_size))
         *reinterpret_cast<volatile u8*>(slice + offset) = 1;
 }
 
 bool slice_pages_are_independent() {
-    const long page_size = sysconf(_SC_PAGESIZE);
-    return page_size > 0 && SlicePool::kSliceSize % static_cast<u32>(page_size) == 0;
+    return slice_page_count() != 0;
 }
 
 void drain_client(i32 fd, std::string& out) {
@@ -140,9 +148,13 @@ bool complete_responses(const std::string& data, u32 count, size_t* total) {
         if (he == std::string::npos) return false;
         size_t body = 0;
         const size_t cl = data.find("Content-Length: ", pos);
-        if (cl != std::string::npos && cl < he) body = strtoul(data.c_str() + cl + 16, nullptr, 10);
-        pos = he + 4 + body;
-        if (pos > data.size()) return false;
+        if (cl != std::string::npos && cl < he) {
+            size_t value_start = 0;
+            if (add_overflow(cl, 16u, &value_start) || value_start > he) return false;
+            body = strtoul(data.c_str() + value_start, nullptr, 10);
+        }
+        if (add_overflow(he, 4u, &pos) || !try_add_to(&pos, body) || pos > data.size())
+            return false;
     }
     if (total != nullptr) *total = pos;
     return true;
@@ -252,7 +264,7 @@ struct TrimRig {
     template <typename Pred>
     bool pump(Pred pred, i64 max_ms = 8000) {
         IoEvent events[kMaxEventsPerWait];
-        const i64 deadline = test_mono_ms() + max_ms;
+        const i64 deadline = test::checked_test_sum<i64>(test_mono_ms(), max_ms);
         while (!pred()) {
             if (test_mono_ms() > deadline) return false;
             const u32 n = loop->backend.wait(
@@ -331,16 +343,13 @@ bool add_routes(TrimRig& r) {
 // ---------------------------------------------------------------------------
 
 TEST(slice_pool_discard, returns_pages_of_a_bound_slice_and_keeps_it_bound) {
-    if (!slice_pages_are_independent()) SKIP("host pages exceed SlicePool slices");
-    const long page_size = sysconf(_SC_PAGESIZE);
-    REQUIRE(page_size > 0);
+    const auto expected_pages = slice_page_count();
+    if (expected_pages == 0) SKIP("host pages exceed SlicePool slices");
     SlicePool pool;
     REQUIRE(pool.init(512).has_value());
     u8* s = pool.alloc();
     REQUIRE(s != nullptr);
     __builtin_memset(s, 0x5a, SlicePool::kSliceSize);
-    const u32 expected_pages =
-        (SlicePool::kSliceSize + static_cast<u32>(page_size) - 1) / static_cast<u32>(page_size);
     CHECK_EQ(resident_pages(s, SlicePool::kSliceSize), expected_pages);
     const u32 avail = pool.available();
     CHECK(pool.bound_slice_valid(s));
@@ -352,7 +361,7 @@ TEST(slice_pool_discard, returns_pages_of_a_bound_slice_and_keeps_it_bound) {
     // The slice stays fully usable and frees normally.
     s[7] = 1;
     pool.free(s);
-    CHECK_EQ(pool.available(), avail + 1);
+    CHECK_EQ(pool.available(), test::checked_test_sum(avail, 1u));
     u8* again = pool.alloc();
     CHECK(again == s);
     CHECK_EQ(again[7], 0u);  // the free path's zero-fill invariant still holds
@@ -597,8 +606,11 @@ TEST(iouring_idle_trim, slow_reader_with_pipelined_request_is_not_trimmed_until_
     }));
     size_t first_len = 0;
     REQUIRE(complete_responses(resp, 1, &first_len));
-    CHECK_EQ(first_len, resp.find("\r\n\r\n") + 4 + kBigBodyLen);
-    CHECK_EQ(memcmp(resp.data() + resp.find("\r\n\r\n") + 4, g_big_body, kBigBodyLen), 0);
+    const size_t first_header = resp.find("\r\n\r\n");
+    REQUIRE(first_header != std::string::npos);
+    const size_t first_body = test::checked_test_sum<size_t>(first_header, 4u);
+    REQUIRE_EQ(first_len, test::checked_test_sum<size_t>(first_body, kBigBodyLen));
+    CHECK_EQ(memcmp(resp.data() + first_body, g_big_body, kBigBodyLen), 0);
     CHECK(resp.compare(first_len, 15, "HTTP/1.1 200 OK") == 0);
 
     // Once fully drained the connection is at rest and then does get trimmed.
@@ -666,8 +678,9 @@ TickDelta tick_delta(TrimRig& r, i32 n = 1) {
     const u64 t = r.loop->idle_trim_conns;
     const u64 m = r.loop->idle_trim_madvise;
     r.tick(n);
-    return {
-        r.loop->idle_trim_examined - e, r.loop->idle_trim_conns - t, r.loop->idle_trim_madvise - m};
+    return {test::checked_test_difference<u64>(r.loop->idle_trim_examined, e),
+            test::checked_test_difference<u64>(r.loop->idle_trim_conns, t),
+            test::checked_test_difference<u64>(r.loop->idle_trim_madvise, m)};
 }
 
 }  // namespace
@@ -683,13 +696,15 @@ TEST(iouring_idle_trim, burst_larger_than_budget_is_trimmed_exactly_once_over_la
     r.loop->idle_trim_budget_ns = ~0ull >> 1;  // only the count caps apply
     Connection* sample = nullptr;
     for (u32 i = 0; i < kLive; i++) {
-        Connection* c = stage_idle(r, 100000 + static_cast<i32>(i));
+        Connection* c = stage_idle(r, test::checked_test_sum(100000, i));
         REQUIRE(c != nullptr);
         if (i == 0) sample = c;
     }
     // Fault in every host page of both slices. mincore reports all pages that
     // back the range (including any huge-page-backed pages), not only byte zero.
-    const u32 page_size = SlicePool::kSliceSize / expected_resident_pages;
+    range_int<1, SlicePool::kSliceSize + 1> resident_pages_checked;
+    REQUIRE(resident_pages_checked.try_set(expected_resident_pages));
+    const auto page_size = SlicePool::kSliceSize / resident_pages_checked.to_u64();
     touch_slice_pages(sample->recv_slice.data(), page_size);
     touch_slice_pages(sample->send_slice.data(), page_size);
     const auto recv_resident_pages =
@@ -750,7 +765,8 @@ TEST(iouring_idle_trim,
     TrimRig r;
     if (!r.init(kLive + 8, false)) SKIP("io_uring or process_madvise unavailable");
     r.loop->idle_trim_budget_ns = 1;
-    for (u32 i = 0; i < kLive; i++) REQUIRE(stage_idle(r, 100000 + static_cast<i32>(i)) != nullptr);
+    for (size_t i = 0; i < kLive; i++)
+        REQUIRE(stage_idle(r, test::checked_test_sum(100000, i)) != nullptr);
     for (u32 t = 1; t <= 55; t++) {
         const TickDelta d = tick_delta(r);
         CHECK_EQ(d.examined,
@@ -771,7 +787,8 @@ TEST(iouring_idle_trim, capacity_does_not_change_when_or_what_the_sweep_touches)
     for (u32 v = 0; v < 2; v++) {
         TrimRig r;
         if (!r.init(caps[v], false)) SKIP("io_uring or process_madvise unavailable");
-        for (u32 i = 0; i < kLive; i++) REQUIRE(stage_idle(r, 100000 + static_cast<i32>(i)));
+        for (size_t i = 0; i < kLive; i++)
+            REQUIRE(stage_idle(r, test::checked_test_sum(100000, i)));
         // Bytes of never-allocated slots must be neither read (counted) nor written.
         const u32 kWatch = 32;
         // alloc_conn hands out ids in ascending order, so the slots past the
@@ -864,7 +881,8 @@ TEST(iouring_idle_trim, clipped_window_scans_oldest_first_across_cursor_wrap) {
         owners[i].fd = -1;
         owners[i].timer_node.init();
         // Expiries at now + [0,4]: already due, three eligible, too young.
-        loop.timer.cursor = TimerWheel::Tick{kNow - (loop.keepalive_timeout - i)};
+        const auto rewind = test::checked_test_difference(loop.keepalive_timeout, i);
+        loop.timer.cursor = TimerWheel::Tick{test::checked_test_difference(kNow, rewind)};
         loop.timer.add(&owners[i], loop.keepalive_timeout);
     }
     loop.timer.cursor = TimerWheel::Tick{kNow};
@@ -949,7 +967,8 @@ TEST(iouring_idle_trim, rotation_keeps_expiry_refresh_and_remove_working) {
     }
     auto live = [&] {
         u32 n = 0;
-        for (u32 i = 0; i < r.loop->slots_initialized; i++) n += r.loop->conns[i].fd >= 0;
+        for (size_t i = 0; i < r.loop->slots_initialized; i++)
+            if (r.loop->conns[i].fd >= 0) test::add_test_count(n);
         return n;
     };
     // All four were armed at the same cursor, so they share one wheel list.
@@ -1316,7 +1335,8 @@ TEST(iouring_idle_trim,
     TrimRig r;
     if (!r.init(kLive + 8, false)) SKIP("io_uring or process_madvise unavailable");
     r.loop->idle_trim_budget_ns = 1;  // one node per tick
-    for (u32 i = 0; i < kLive; i++) REQUIRE(stage_idle(r, 100000 + static_cast<i32>(i)) != nullptr);
+    for (size_t i = 0; i < kLive; i++)
+        REQUIRE(stage_idle(r, test::checked_test_sum(100000, i)) != nullptr);
     for (u32 t = 0; t < 30; t++) r.tick();
     const u64 before = r.loop->idle_trim_examined;
     CHECK_EQ(before, 30u - kMinIdleTicks + 1);  // ticks 5..30, one node each
@@ -1346,7 +1366,7 @@ TEST(iouring_idle_trim, batched_tick_advises_everything_in_one_call_up_to_the_ch
         Connection* first = nullptr;
         Connection* lastc = nullptr;
         for (u32 i = 0; i < kConns; i++) {
-            lastc = stage_idle(r, 100000 + static_cast<i32>(i));
+            lastc = stage_idle(r, test::checked_test_sum(100000, i));
             REQUIRE(lastc != nullptr);
             if (first == nullptr) first = lastc;
         }
@@ -1367,7 +1387,7 @@ TEST(iouring_idle_trim, batched_tick_advises_everything_in_one_call_up_to_the_ch
         Connection* c0 = nullptr;
         Connection* clast = nullptr;
         for (u32 i = 0; i < kConns; i++) {
-            Connection* c = stage_idle_with_upstream(r, 100000 + static_cast<i32>(i));
+            Connection* c = stage_idle_with_upstream(r, test::checked_test_sum(100000, i));
             REQUIRE(c != nullptr);
             if (c0 == nullptr) c0 = c;
             clast = c;
@@ -1400,7 +1420,7 @@ TEST(iouring_idle_trim, short_batch_return_falls_back_to_per_slice_for_the_remai
         Connection* first = nullptr;
         Connection* lastc = nullptr;
         for (u32 i = 0; i < kConns; i++) {
-            lastc = stage_idle(r, 100000 + static_cast<i32>(i));
+            lastc = stage_idle(r, test::checked_test_sum(100000, i));
             REQUIRE(lastc != nullptr);
             if (first == nullptr) first = lastc;
         }
@@ -1410,7 +1430,7 @@ TEST(iouring_idle_trim, short_batch_return_falls_back_to_per_slice_for_the_remai
         CHECK_EQ(r.loop->idle_trim_conns, static_cast<u64>(kConns));
         CHECK_EQ(r.loop->idle_trim_madvise, 2ull * kConns);
         CHECK_EQ(r.loop->idle_trim_fallback,
-                 2ull * kConns - static_cast<u64>(allowed < 0 ? 0 : allowed));
+                 test::checked_test_difference<u64>(2ull * kConns, allowed < 0 ? 0 : allowed));
         CHECK_EQ(r.loop->idle_trim_batches, 1u);  // attempted calls, injected or real
         CHECK(r.loop->idle_trim_pidfd >= 0);      // a soft failure keeps the feature on
         CHECK_EQ(resident_pages(first->recv_slice.data(), SlicePool::kSliceSize), 0u);
@@ -1431,7 +1451,7 @@ TEST(iouring_idle_trim, short_return_inside_the_second_chunk_advises_the_tail_pe
     Connection* c0 = nullptr;
     Connection* clast = nullptr;
     for (u32 i = 0; i < kConns; i++) {
-        clast = stage_idle_with_upstream(r, 100000 + static_cast<i32>(i));
+        clast = stage_idle_with_upstream(r, test::checked_test_sum(100000, i));
         REQUIRE(clast != nullptr);
         if (c0 == nullptr) c0 = clast;
     }
@@ -1458,7 +1478,7 @@ TEST(iouring_idle_trim, hard_batch_failure_finishes_the_tick_then_turns_the_feat
     auto& loop = *r.loop;
     Connection* c[kConns];
     for (u32 i = 0; i < kConns; i++) {
-        c[i] = stage_idle(r, 100000 + static_cast<i32>(i));
+        c[i] = stage_idle(r, test::checked_test_sum(100000, i));
         REQUIRE(c[i] != nullptr);
     }
     g_batch_allowed = 0;  // process_madvise fails hard (EPERM)
@@ -1493,7 +1513,7 @@ TEST(iouring_idle_trim, hard_batch_failure_finishes_the_tick_then_turns_the_feat
     d->recv_slice.data()[0] = 1;
     const u64 b2 = r2.loop->idle_trim_batches;
     for (u32 t = 0; t < kMinIdleTicks + 1; t++) r2.tick();
-    CHECK_EQ(r2.loop->idle_trim_batches, b2 + 1);
+    CHECK_EQ(r2.loop->idle_trim_batches, test::checked_test_sum<u64>(b2, 1u));
     CHECK_EQ(resident_pages(d->recv_slice.data(), SlicePool::kSliceSize), 0u);
 }
 
@@ -1504,7 +1524,7 @@ TEST(iouring_idle_trim, connection_counts_only_if_a_slice_was_really_advised) {
     if (!r.init(kConns + 8, false)) SKIP("io_uring or process_madvise unavailable");
     Connection* c[kConns];
     for (u32 i = 0; i < kConns; i++) {
-        c[i] = stage_idle(r, 100000 + static_cast<i32>(i));
+        c[i] = stage_idle(r, test::checked_test_sum(100000, i));
         REQUIRE(c[i] != nullptr);
     }
     // The batch fails softly; connection 1 loses both slices to a failing per-slice
@@ -1528,8 +1548,8 @@ TEST(iouring_idle_trim, connection_counts_only_if_a_slice_was_really_advised) {
     const u64 conns_before = r.loop->idle_trim_conns;
     const u64 madvise_before = r.loop->idle_trim_madvise;
     for (u32 t = 0; t < kMinIdleTicks + 1; t++) r.tick();
-    CHECK_EQ(r.loop->idle_trim_conns, conns_before + 1);
-    CHECK_EQ(r.loop->idle_trim_madvise, madvise_before + 1);
+    CHECK_EQ(r.loop->idle_trim_conns, test::checked_test_sum<u64>(conns_before, 1u));
+    CHECK_EQ(r.loop->idle_trim_madvise, test::checked_test_sum<u64>(madvise_before, 1u));
     CHECK_EQ(resident_pages(c[4]->recv_slice.data(), SlicePool::kSliceSize), 0u);
     CHECK_EQ(resident_pages(c[4]->send_slice.data(), SlicePool::kSliceSize), 1u);
 }
@@ -1611,14 +1631,16 @@ struct TestUpstream {
         while (!__atomic_load_n(&u->stop, __ATOMIC_ACQUIRE)) {
             pollfd pfds[9];
             pfds[0] = {u->lfd, POLLIN, 0};
-            for (u32 i = 0; i < n; i++) pfds[1 + i] = {conns[i], POLLIN, 0};
+            for (size_t i = 0; i < n; i++)
+                pfds[test::checked_test_sum(1u, i)] = {conns[i], POLLIN, 0};
             const u32 polled = n;
-            if (poll(pfds, 1 + polled, 50) <= 0) continue;
+            if (poll(pfds, test::checked_test_sum<nfds_t>(1u, polled), 50) <= 0) continue;
             // Service the connections that were polled (their revents are valid),
             // newest index first so dropping one does not shift an unserviced one.
-            for (u32 i = polled; i-- != 0;) {
+            for (auto i = polled; i != 0;) {
+                if (!try_subtract_from(&i, 1u)) test::test_arithmetic_failure();
                 bool drop = false;
-                if ((pfds[1 + i].revents & (POLLIN | POLLHUP)) != 0) {
+                if ((pfds[test::checked_test_sum(1u, i)].revents & (POLLIN | POLLHUP)) != 0) {
                     char buf[4096];
                     const ssize_t got = recv(conns[i], buf, sizeof(buf), MSG_DONTWAIT);
                     if (got <= 0) {
@@ -1628,7 +1650,7 @@ struct TestUpstream {
                         for (;;) {
                             const size_t end = u->request_buffers[i].find("\r\n\r\n");
                             if (end == std::string::npos) break;
-                            u->request_buffers[i].erase(0, end + 4);
+                            u->request_buffers[i].erase(0, test::checked_test_sum<size_t>(end, 4u));
                             __atomic_add_fetch(&u->requests, 1u, __ATOMIC_SEQ_CST);
                             send(conns[i], kResp, sizeof(kResp) - 1, MSG_NOSIGNAL);
                             send(conns[i], kUpstreamBody, sizeof(kUpstreamBody) - 1, MSG_NOSIGNAL);
@@ -1637,7 +1659,8 @@ struct TestUpstream {
                 }
                 if (drop) {
                     ::close(conns[i]);
-                    const u32 last = --n;
+                    if (!try_subtract_from(&n, 1u)) test::test_arithmetic_failure();
+                    const auto last = n;
                     conns[i] = conns[last];
                     u->request_buffers[i].swap(u->request_buffers[last]);
                     u->request_buffers[last].clear();
@@ -1647,7 +1670,7 @@ struct TestUpstream {
                 const i32 c = accept(u->lfd, nullptr, nullptr);
                 if (c >= 0) {
                     u->request_buffers[n].clear();
-                    conns[n++] = c;
+                    test::append_test_byte(conns, n) = c;
                 }
             }
         }
@@ -1688,7 +1711,9 @@ TEST(iouring_idle_trim, proxied_connection_is_trimmed_and_serves_the_next_proxie
     std::string first;
     REQUIRE(r.exchange(cli, kReqProxy, first));
     CHECK(first.compare(0, 12, "HTTP/1.1 200") == 0);
-    CHECK_EQ(first.substr(first.size() - (sizeof(kUpstreamBody) - 1)), std::string(kUpstreamBody));
+    CHECK_EQ(first.substr(
+                 test::checked_test_difference<size_t>(first.size(), sizeof(kUpstreamBody) - 1)),
+             std::string(kUpstreamBody));
     CHECK_EQ(__atomic_load_n(&up.requests, __ATOMIC_ACQUIRE), 1u);
     REQUIRE(r.wait_idle());
     Connection* c = r.live_conn();

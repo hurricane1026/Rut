@@ -1,5 +1,6 @@
 #include "fault_injection.h"
 
+#include "rut/common/checked_arithmetic.h"
 #include <atomic>
 
 #include <dlfcn.h>
@@ -218,7 +219,9 @@ int probe_clock_gettime(clockid_t id, struct timespec* ts) {
 bool consume_fault(std::atomic<int>& counter) {
     int remaining = counter.load(std::memory_order_relaxed);
     while (remaining > 0) {
-        if (counter.compare_exchange_weak(remaining, remaining - 1, std::memory_order_relaxed)) {
+        int next = remaining;
+        if (!try_subtract_from(&next, 1)) return false;
+        if (counter.compare_exchange_weak(remaining, next, std::memory_order_relaxed)) {
             return true;
         }
     }
@@ -744,8 +747,7 @@ bool test_fail_iouring_submit(u8 operation) noexcept {
     else if (operation == 2)
         remaining = &fault.iouring_staged_send_submit_failures;
     if (remaining == nullptr || *remaining <= 0) return false;
-    --*remaining;
-    return true;
+    return try_subtract_from(remaining, 1);
 }
 
 }  // namespace rut::detail
@@ -753,7 +755,8 @@ bool test_fail_iouring_submit(u8 operation) noexcept {
 extern "C" void* mmap(void* addr, size_t len, int prot, int flags, int fd, off_t offset) {
     pthread_once(&rut::test_fault::g_syscall_once, rut::test_fault::resolve_syscalls);
     auto& state = rut::test_fault::state();
-    if (state.mmap_fail_call > 0 && ++state.mmap_call_count == state.mmap_fail_call) {
+    if (state.mmap_fail_call > 0 && rut::try_add_to(&state.mmap_call_count, 1) &&
+        state.mmap_call_count == state.mmap_fail_call) {
         errno = ENOMEM;
         return MAP_FAILED;
     }
@@ -808,8 +811,8 @@ extern "C" int mprotect(void* addr, size_t len, int prot) {
 extern "C" int socket(int domain, int type, int protocol) {
     pthread_once(&rut::test_fault::g_syscall_once, rut::test_fault::resolve_syscalls);
     auto& state = rut::test_fault::state();
-    if (state.socket_failures > 0 && domain == AF_INET && (type & SOCK_STREAM) == SOCK_STREAM) {
-        --state.socket_failures;
+    if (state.socket_failures > 0 && domain == AF_INET && (type & SOCK_STREAM) == SOCK_STREAM &&
+        rut::try_subtract_from(&state.socket_failures, 1)) {
         errno = EMFILE;
         return -1;
     }
@@ -833,8 +836,7 @@ extern "C" ssize_t recv(int sockfd, void* buf, size_t len, int flags) {
     pthread_once(&rut::test_fault::g_syscall_once, rut::test_fault::resolve_syscalls);
     auto& state = rut::test_fault::state();
     if (state.recv_fd >= 0 && sockfd == state.recv_fd) {
-        if (state.recv_eintrs > 0) {
-            state.recv_eintrs--;
+        if (state.recv_eintrs > 0 && rut::try_subtract_from(&state.recv_eintrs, 1)) {
             errno = EINTR;
             return -1;
         }

@@ -1,5 +1,6 @@
 #include "fixture_executable_lease.h"
 
+#include "rut/common/checked_arithmetic.h"
 #include <array>
 #include <cerrno>
 #include <cstdio>
@@ -14,6 +15,16 @@
 
 namespace rut::test::fixture_executable_lease {
 namespace {
+
+constexpr struct DescriptorPair {
+    std::size_t first;
+    std::size_t second;
+} kDescriptorPairs[] = {{0, 1}, {0, 2}, {1, 2}};
+
+template <typename Counter>
+void record_attempt(Counter& count) {
+    if (!try_add_to(&count, 1u)) count = std::numeric_limits<Counter>::max();
+}
 
 void fail(Diagnostic& diagnostic, FailurePhase phase, int error_number = 0) {
     diagnostic = {phase, error_number == 0 ? EINVAL : error_number};
@@ -283,7 +294,7 @@ bool ExecutableLease::same_open_file_description(int first,
 void ExecutableLease::record_semantic_validation(bool succeeded,
                                                  const Diagnostic& diagnostic) const {
     if (!cleanup_state_) return;
-    ++cleanup_state_->semantic_validation.attempts;
+    record_attempt(cleanup_state_->semantic_validation.attempts);
     cleanup_state_->semantic_validation.succeeded = succeeded;
     cleanup_state_->semantic_validation.diagnostic = diagnostic;
 }
@@ -291,7 +302,7 @@ void ExecutableLease::record_semantic_validation(bool succeeded,
 void ExecutableLease::record_custody_validation(bool succeeded,
                                                 const Diagnostic& diagnostic) const {
     if (!cleanup_state_) return;
-    ++cleanup_state_->custody_validation.attempts;
+    record_attempt(cleanup_state_->custody_validation.attempts);
     cleanup_state_->custody_validation.succeeded = succeeded;
     cleanup_state_->custody_validation.diagnostic = diagnostic;
 }
@@ -346,27 +357,28 @@ bool ExecutableLease::authorize_cleanup(bool require_cloexec,
     unsigned same_edges = 0u;
     int comparison_error = 0;
     bool any_different = false;
-    for (std::size_t first = 0; first < descriptors.size(); ++first) {
-        for (std::size_t second = first + 1u; second < descriptors.size(); ++second) {
-            if (!candidates[first] || !candidates[second]) {
-                relations[first][second] = Relation::Different;
-                any_different = true;
-                continue;
+    for (const auto [first, second] : kDescriptorPairs) {
+        if (!candidates[first] || !candidates[second]) {
+            relations[first][second] = Relation::Different;
+            any_different = true;
+            continue;
+        }
+        errno = 0;
+        const KcmpForTesting compare =
+            kcmp_for_testing_ == nullptr ? ordinary_kcmp : kcmp_for_testing_;
+        const int result = compare(descriptors[first], descriptors[second], hook_context_);
+        if (result == 0) {
+            relations[first][second] = Relation::Same;
+            if (!try_add_to(&same_edges, 1u)) {
+                fail(diagnostic, FailurePhase::Kcmp, EOVERFLOW);
+                return false;
             }
-            errno = 0;
-            const KcmpForTesting compare =
-                kcmp_for_testing_ == nullptr ? ordinary_kcmp : kcmp_for_testing_;
-            const int result = compare(descriptors[first], descriptors[second], hook_context_);
-            if (result == 0) {
-                relations[first][second] = Relation::Same;
-                ++same_edges;
-            } else if (result > 0) {
-                relations[first][second] = Relation::Different;
-                any_different = true;
-            } else {
-                relations[first][second] = Relation::Unknown;
-                if (comparison_error == 0) comparison_error = errno == 0 ? EIO : errno;
-            }
+        } else if (result > 0) {
+            relations[first][second] = Relation::Different;
+            any_different = true;
+        } else {
+            relations[first][second] = Relation::Unknown;
+            if (comparison_error == 0) comparison_error = errno == 0 ? EIO : errno;
         }
     }
     if (same_edges == 0u) {
@@ -375,12 +387,12 @@ bool ExecutableLease::authorize_cleanup(bool require_cloexec,
              comparison_error != 0 ? comparison_error : (any_different ? EXDEV : EIO));
         return false;
     }
-    for (std::size_t first = 0; first < descriptors.size(); ++first)
-        for (std::size_t second = first + 1u; second < descriptors.size(); ++second)
-            if (relations[first][second] == Relation::Same) {
-                original_members[first] = true;
-                original_members[second] = true;
-            }
+    for (const auto [first, second] : kDescriptorPairs) {
+        if (relations[first][second] == Relation::Same) {
+            original_members[first] = true;
+            original_members[second] = true;
+        }
+    }
     const unsigned member_count = static_cast<unsigned>(original_members[0]) +
                                   static_cast<unsigned>(original_members[1]) +
                                   static_cast<unsigned>(original_members[2]);
@@ -445,7 +457,7 @@ bool ExecutableLease::close_one(int& descriptor, CloseOutcome& outcome, Diagnost
     if (descriptor < 0) return true;
     const int closing = descriptor;
     descriptor = -1;  // Never retry an uncertain close against a reused slot.
-    ++outcome.attempts;
+    record_attempt(outcome.attempts);
     outcome.attempted = true;
     const CloseForTesting operation =
         close_for_testing_ == nullptr ? ordinary_close : close_for_testing_;

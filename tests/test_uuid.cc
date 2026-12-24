@@ -15,7 +15,7 @@ TEST(uuid, rfc9562_version_variant_and_lowercase_vectors) {
         char text[kUuidTextLength];
         u32 calls = 0;
         REQUIRE(generate_uuid(text, [&](u8* bytes, u32 size) -> i32 {
-            ++calls;
+            test::add_test_count(calls);
             CHECK_EQ(size, 16u);
             for (u32 i = 0; i < size; ++i) bytes[i] = test.fill;
             return static_cast<i32>(size);
@@ -38,7 +38,7 @@ TEST(uuid, failed_or_short_entropy_never_publishes_partial_output_or_retries) {
         for (char& ch : text) ch = '!';
         u32 calls = 0;
         CHECK(!generate_uuid(text, [&](u8* bytes, u32 size) -> i32 {
-            ++calls;
+            test::add_test_count(calls);
             for (u32 i = 0; i < size; ++i) bytes[i] = 0xff;
             return result;
         }));

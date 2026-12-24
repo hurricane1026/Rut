@@ -1,5 +1,6 @@
 #include "fixture_wildcard_source_lease.h"
 
+#include "rut/common/checked_arithmetic.h"
 #include <array>
 #include <cerrno>
 #include <cstdio>
@@ -119,10 +120,11 @@ bool safe_path_component(const std::string& value) {
 bool write_all(int fd, const std::string& bytes) {
     std::size_t offset = 0u;
     while (offset < bytes.size()) {
-        const ssize_t count = write(fd, bytes.data() + offset, bytes.size() - offset);
+        std::size_t remaining = 0;
+        if (sub_overflow(bytes.size(), offset, &remaining)) return false;
+        const ssize_t count = write(fd, bytes.data() + offset, remaining);
         if (count < 0 && errno == EINTR) continue;
-        if (count <= 0) return false;
-        offset += static_cast<std::size_t>(count);
+        if (count <= 0 || !try_add_to(&offset, count) || offset > bytes.size()) return false;
     }
     return true;
 }
@@ -174,16 +176,18 @@ bool read_exact_buffer(int fd,
     }
     std::size_t offset = 0u;
     while (offset < expected_size) {
-        const ssize_t count = retrying_pread(operation,
-                                             fd,
-                                             buffer.data() + offset,
-                                             expected_size - offset,
-                                             static_cast<off_t>(offset));
-        if (count <= 0) {
+        std::size_t remaining = 0;
+        off_t position = 0;
+        if (sub_overflow(expected_size, offset, &remaining) || add_overflow(offset, 0, &position)) {
+            fail(diagnostic, FailurePhase::Bytes, EOVERFLOW);
+            return false;
+        }
+        const ssize_t count =
+            retrying_pread(operation, fd, buffer.data() + offset, remaining, position);
+        if (count <= 0 || !try_add_to(&offset, count) || offset > expected_size) {
             fail(diagnostic, FailurePhase::Bytes, count < 0 ? errno : EIO);
             return false;
         }
-        offset += static_cast<std::size_t>(count);
     }
     char trailing = '\0';
     const ssize_t trailing_count =
@@ -200,15 +204,18 @@ bool random_quarantine_name(std::string& name) {
     std::array<unsigned char, 16> random{};
     std::size_t offset = 0u;
     while (offset < random.size()) {
-        const ssize_t count =
-            getrandom(random.data() + offset, random.size() - offset, GRND_NONBLOCK);
+        std::size_t remaining = 0;
+        if (sub_overflow(random.size(), offset, &remaining)) return false;
+        const ssize_t count = getrandom(random.data() + offset, remaining, GRND_NONBLOCK);
         if (count < 0 && errno == EINTR) continue;
-        if (count <= 0) return false;
-        offset += static_cast<std::size_t>(count);
+        if (count <= 0 || !try_add_to(&offset, count) || offset > random.size()) return false;
     }
     constexpr char hex[] = "0123456789abcdef";
     name = ".rut377-quarantine-";
-    name.reserve(name.size() + random.size() * 2u);
+    std::size_t name_capacity = 0;
+    constexpr std::size_t kHexBytes = sizeof(random) * 2u;
+    if (add_overflow(name.size(), kHexBytes, &name_capacity)) return false;
+    name.reserve(name_capacity);
     for (const unsigned char byte : random) {
         name.push_back(hex[byte >> 4u]);
         name.push_back(hex[byte & 0x0fu]);
@@ -599,17 +606,17 @@ bool WildcardAttemptSourceLease::finalize_exact_bytes(const std::string& exact_b
     unsigned write_attempts = 0u;
     while (offset < exact_bytes.size()) {
         if (write_attempts == kFinalizeWriteAttempts) return terminal(FailurePhase::Write, EAGAIN);
-        ++write_attempts;
+        std::size_t amount = 0;
+        off_t position = 0;
+        if (!try_add_to(&write_attempts, 1u) || sub_overflow(exact_bytes.size(), offset, &amount) ||
+            add_overflow(offset, 0, &position))
+            return terminal(FailurePhase::Write, EOVERFLOW);
         errno = 0;
-        const ssize_t count = write_operation(writer_fd_,
-                                              exact_bytes.data() + offset,
-                                              exact_bytes.size() - offset,
-                                              static_cast<off_t>(offset),
-                                              staged_hooks_.context);
+        const ssize_t count = write_operation(
+            writer_fd_, exact_bytes.data() + offset, amount, position, staged_hooks_.context);
         if (count < 0 && errno == EINTR) continue;
-        if (count <= 0 || static_cast<std::size_t>(count) > exact_bytes.size() - offset)
+        if (count <= 0 || !try_add_to(&offset, count) || offset > exact_bytes.size())
             return terminal(FailurePhase::Write, count < 0 ? errno : EIO);
-        offset += static_cast<std::size_t>(count);
     }
     errno = 0;
     if (truncate_operation(

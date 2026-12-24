@@ -61,9 +61,12 @@ static std::string formatted(const AccessLogEntry& entry) {
 static std::string formatted_target(const AccessLogEntry& entry) {
     const std::string line = formatted(entry);
     const size_t begin = line.find("GET ");
-    const size_t end = line.find(" 200 ", begin == std::string::npos ? 0u : begin + 4u);
+    const size_t end = line.find(
+        " 200 ", begin == std::string::npos ? 0u : test::checked_test_sum<size_t>(begin, 4u));
     if (begin == std::string::npos || end == std::string::npos) return {};
-    return line.substr(begin + 4u, end - begin - 4u);
+    return line.substr(test::checked_test_sum<size_t>(begin, 4u),
+                       test::checked_test_difference<size_t>(
+                           test::checked_test_difference<size_t>(end, begin), 4u));
 }
 
 static bool decompress_with_isolated_helper(const char* compressed,
@@ -100,18 +103,23 @@ static bool decompress_with_isolated_helper(const char* compressed,
     close(result[1]);
     size_t sent = 0u;
     while (sent < compressed_size) {
-        const ssize_t count = write(input[1], compressed + sent, compressed_size - sent);
+        const ssize_t count = write(input[1],
+                                    compressed + sent,
+                                    test::checked_test_difference<size_t>(compressed_size, sent));
         if (count <= 0) break;
-        sent += static_cast<size_t>(count);
+        test::add_test_count(sent, test::checked_test_integer<size_t>(count));
     }
     close(input[1]);
     char plain[8192];
     size_t plain_size = 0u;
     while (plain_size < sizeof(plain)) {
-        const ssize_t count = read(result[0], plain + plain_size, sizeof(plain) - plain_size);
+        const ssize_t count =
+            read(result[0],
+                 plain + plain_size,
+                 test::checked_test_difference<size_t>(sizeof(plain), plain_size));
         if (count < 0) break;
         if (count == 0) break;
-        plain_size += static_cast<size_t>(count);
+        test::add_test_count(plain_size, test::checked_test_integer<size_t>(count));
     }
     close(result[0]);
     i32 status = 0;
@@ -126,7 +134,7 @@ static bool decompress_with_isolated_helper(const char* compressed,
 static u32 count_lines(const char* buf, u32 len) {
     u32 n = 0;
     for (u32 i = 0; i < len; i++)
-        if (buf[i] == '\n') n++;
+        if (buf[i] == '\n') test::add_test_count(n);
     return n;
 }
 
@@ -134,9 +142,9 @@ static u32 count_lines(const char* buf, u32 len) {
 static u32 read_all(i32 fd, char* buf, u32 buf_size) {
     u32 total = 0;
     while (total < buf_size) {
-        ssize_t n = read(fd, buf + total, buf_size - total);
+        ssize_t n = read(fd, buf + total, test::checked_test_difference(buf_size, total));
         if (n <= 0) break;
-        total += static_cast<u32>(n);
+        test::add_test_count(total, n);
     }
     return total;
 }
@@ -144,7 +152,7 @@ static u32 read_all(i32 fd, char* buf, u32 buf_size) {
 static void write_request(Connection& c, const char* raw) {
     c.recv_buf.reset();
     u32 len = 0;
-    while (raw[len]) len++;
+    while (raw[len]) test::add_test_count(len);
     u8* dst = c.recv_buf.write_ptr();
     for (u32 i = 0; i < len; i++) dst[i] = static_cast<u8>(raw[i]);
     c.recv_buf.commit(len);
@@ -411,12 +419,14 @@ TEST(ring, push_pop_one) {
 TEST(ring, push_pop_multiple) {
     AccessLogRing ring;
     ring.init();
-    for (u32 i = 0; i < 10; i++) ring.push(make_entry(static_cast<u16>(200 + i), i * 100, 0, "/"));
+    for (size_t i = 0; i < 10; i++)
+        ring.push(make_entry(
+            test::checked_test_sum<u16>(200, i), test::checked_test_product(i, 100), 0, "/"));
     CHECK_EQ(ring.available(), 10u);
     for (u32 i = 0; i < 10; i++) {
         AccessLogEntry out{};
         CHECK(ring.pop(out));
-        CHECK_EQ(out.status, static_cast<u16>(200 + i));
+        CHECK_EQ(out.status, test::checked_test_sum<u16>(200, i));
     }
     CHECK_EQ(ring.available(), 0u);
 }
@@ -527,7 +537,7 @@ TEST(format, basic_text) {
     CHECK(strstr(buf, "1234us") != nullptr);
     CHECK(strstr(buf, "127.0.0.1") != nullptr);
     CHECK(strstr(buf, "s=3") != nullptr);
-    CHECK_EQ(buf[n - 1], '\n');
+    CHECK_EQ(buf[test::checked_test_difference<i64>(n, 1)], '\n');
     CHECK_EQ(std::string(buf, buf + n),
              std::string("2024-03-22T16:04:16.789Z GET /api/users 200 1234us 256 1024 "
                          "127.0.0.1 s=3\n"));
@@ -657,14 +667,15 @@ TEST(format, transactional_null_small_and_exact_size) {
 
     char too_small[kAccessLogTextLineCapacity];
     memset(too_small, 0x5A, sizeof(too_small));
-    CHECK_EQ(format_access_log_text(entry, too_small, size - 1u), 0u);
+    CHECK_EQ(format_access_log_text(entry, too_small, test::checked_test_difference<i64>(size, 1u)),
+             0u);
     for (char byte : too_small) CHECK_EQ(static_cast<unsigned char>(byte), 0x5Au);
 
     char exact[kAccessLogTextLineCapacity];
     memset(exact, 0x6B, sizeof(exact));
     CHECK_EQ(format_access_log_text(entry, exact, size), size);
     CHECK(memcmp(exact, full, size) == 0);
-    for (i64 i = size; i < sizeof(exact); i++)
+    for (i64 i = size; i < sizeof(exact); test::add_test_count(i))
         CHECK_EQ(static_cast<unsigned char>(exact[i]), 0x6Bu);
 }
 
@@ -701,7 +712,9 @@ TEST(format_downstream_request_bytes_line, exact_boundaries_and_transactional_ca
 
         char too_small[kAccessLogDownstreamRequestBytesLineCapacity];
         memset(too_small, 0x7C, sizeof(too_small));
-        CHECK_EQ(format_access_log_downstream_request_bytes_line(entry, too_small, size - 1u), 0u);
+        CHECK_EQ(format_access_log_downstream_request_bytes_line(
+                     entry, too_small, test::checked_test_difference(size, 1u)),
+                 0u);
         for (char byte : too_small) CHECK_EQ(static_cast<unsigned char>(byte), 0x7Cu);
 
         CHECK_EQ(format_access_log_downstream_request_bytes_line(entry, nullptr, size), 0u);
@@ -1003,7 +1016,10 @@ TEST(batch, many_entries_text) {
     ring.init();
     u32 count = 200;
     for (u32 i = 0; i < count; i++)
-        ring.push(make_entry(static_cast<u16>(200 + (i % 5)), i * 10, 0, "/batch"));
+        ring.push(make_entry(test::checked_test_integer<u16>(200 + (i % 5)),
+                             test::checked_test_product(i, 10),
+                             0,
+                             "/batch"));
 
     i32 fds[2];
     REQUIRE(pipe(fds) == 0);
@@ -1053,14 +1069,17 @@ TEST(batch, flushes_when_batch_overflows) {
 
     const char upstream[] = "backend-service-long";
     for (u32 i = 0; i < AccessLogRing::kCapacity; i++) {
-        AccessLogEntry entry = make_entry(static_cast<u16>(200 + (i % 5)), 1000 + i, 7, long_path);
+        AccessLogEntry entry = make_entry(test::checked_test_integer<u16>(200 + (i % 5)),
+                                          test::checked_test_sum(i, 1000),
+                                          7,
+                                          long_path);
         u32 j = 0;
         while (upstream[j] && j < sizeof(entry.upstream) - 1) {
             entry.upstream[j] = upstream[j];
             j++;
         }
         entry.upstream[j] = '\0';
-        entry.upstream_us = 500 + i;
+        entry.upstream_us = test::checked_test_sum(i, 500);
         CHECK(ring.push(entry));
     }
 
@@ -1091,7 +1110,8 @@ TEST(batch, flushes_when_batch_overflows) {
 TEST(zstd, compressed_output_is_smaller) {
     AccessLogRing ring;
     ring.init();
-    for (u32 i = 0; i < 100; i++) ring.push(make_entry(200, i * 10, 0, "/api/users"));
+    for (size_t i = 0; i < 100; i++)
+        ring.push(make_entry(200, test::checked_test_product(i, 10), 0, "/api/users"));
 
     // Plain text size.
     i32 fds_plain[2];
@@ -1107,7 +1127,8 @@ TEST(zstd, compressed_output_is_smaller) {
 
     // Refill ring for compressed test.
     ring.init();
-    for (u32 i = 0; i < 100; i++) ring.push(make_entry(200, i * 10, 0, "/api/users"));
+    for (size_t i = 0; i < 100; i++)
+        ring.push(make_entry(200, test::checked_test_product(i, 10), 0, "/api/users"));
 
     // Compressed size.
     i32 fds_zstd[2];
@@ -1354,7 +1375,10 @@ TEST(zstd, stop_completes_frame_under_backpressure) {
     ring.init();
     // Push enough entries to generate meaningful compressed output.
     for (u32 i = 0; i < 100; i++)
-        ring.push(make_entry(static_cast<u16>(200 + (i % 5)), i * 10, 0, "/api/backpressure"));
+        ring.push(make_entry(test::checked_test_integer<u16>(200 + (i % 5)),
+                             test::checked_test_product(i, 10),
+                             0,
+                             "/api/backpressure"));
 
     i32 fds[2];
     REQUIRE(pipe(fds) == 0);
@@ -1391,9 +1415,11 @@ TEST(zstd, stop_completes_frame_under_backpressure) {
             auto* ctx = static_cast<DrainCtx*>(arg);
             while (true) {
                 ssize_t n =
-                    read(ctx->read_fd, ctx->buf + ctx->total, sizeof(ctx->buf) - ctx->total);
+                    read(ctx->read_fd,
+                         ctx->buf + ctx->total,
+                         test::checked_test_difference<size_t>(sizeof(ctx->buf), ctx->total));
                 if (n <= 0) break;
-                ctx->total += static_cast<u32>(n);
+                test::add_test_count(ctx->total, n);
             }
             ctx->done = true;
             return nullptr;
@@ -1431,7 +1457,7 @@ TEST(access_log, grpc_status_text_and_ring) {
     AccessLogEntry entry = make_entry(200, 123, 0, "/test.Echo/Call");
     CHECK(formatted(entry).find("grpc_status=") == std::string::npos);
     for (u8 status = 0; status <= 16; status++) {
-        entry.grpc_status_plus_one = status + 1;
+        entry.grpc_status_plus_one = test::checked_test_sum<u8>(status, 1);
         const auto line = formatted(entry);
         const auto suffix = " grpc_status=" + std::to_string(status) + "\n";
         CHECK(line.ends_with(suffix));

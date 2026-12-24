@@ -1,3 +1,4 @@
+#include "../testing/test_buffer.h"
 #include "fixture_wildcard_source_lease.h"
 #include <array>
 #include <cerrno>
@@ -96,13 +97,16 @@ bool write_all_at(int directory, const char* name, const std::string& bytes, int
     std::size_t offset = 0u;
     while (offset < bytes.size()) {
         const ssize_t count =
-            pwrite(fd, bytes.data() + offset, bytes.size() - offset, static_cast<off_t>(offset));
+            pwrite(fd,
+                   bytes.data() + offset,
+                   rut::test::checked_test_difference<std::size_t>(bytes.size(), offset),
+                   rut::test::checked_test_integer<off_t>(offset));
         if (count < 0 && errno == EINTR) continue;
         if (count <= 0) {
             close(fd);
             return false;
         }
-        offset += static_cast<std::size_t>(count);
+        if (!safecpp::try_add_to(&offset, count) || offset > bytes.size()) return false;
     }
     const bool ok = fsync(fd) == 0 && close(fd) == 0;
     return ok;
@@ -158,14 +162,14 @@ PreadInjection* active_pread_injection = nullptr;
 ssize_t injecting_pread(int fd, void* buffer, std::size_t count, off_t offset) {
     if (active_pread_injection != nullptr && offset == 0 &&
         active_pread_injection->data_interruptions == 0u) {
-        ++active_pread_injection->data_interruptions;
+        rut::test::add_test_count(active_pread_injection->data_interruptions);
         errno = EINTR;
         return -1;
     }
     if (active_pread_injection != nullptr &&
         offset == static_cast<off_t>(active_pread_injection->expected_size) &&
         active_pread_injection->trailing_interruptions == 0u) {
-        ++active_pread_injection->trailing_interruptions;
+        rut::test::add_test_count(active_pread_injection->trailing_interruptions);
         errno = EINTR;
         return -1;
     }
@@ -544,7 +548,7 @@ bool length_mutation_test(bool truncate_source) {
     if (fd < 0) return check(false, "length mutation open failed");
     bool mutated = false;
     if (truncate_source) {
-        mutated = ftruncate(fd, static_cast<off_t>(bytes.size() - 1u)) == 0;
+        mutated = ftruncate(fd, rut::test::checked_test_difference<off_t>(bytes.size(), 1u)) == 0;
     } else {
         const char extra = '!';
         mutated = pwrite(fd, &extra, 1u, static_cast<off_t>(bytes.size())) == 1;

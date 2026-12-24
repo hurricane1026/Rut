@@ -1,5 +1,6 @@
 #include "fixture_collision_release_protocol.h"
 
+#include "fixture_wire.h"
 #include <array>
 #include <cstddef>
 #include <vector>
@@ -9,31 +10,20 @@ namespace {
 
 using worker::u64;
 
-void append_u64(std::vector<unsigned char>& payload, u64 value) {
-    for (unsigned int shift = 0u; shift != 64u; shift += 8u)
-        payload.push_back(static_cast<unsigned char>(value >> shift));
-}
-
-u64 read_u64(const unsigned char* bytes) {
-    u64 value = 0u;
-    for (unsigned int shift = 0u; shift != 64u; shift += 8u)
-        value |= static_cast<u64>(bytes[shift / 8u]) << shift;
-    return value;
-}
-
 template <std::size_t Size>
 std::vector<unsigned char> encode_fields(const std::array<u64, Size>& fields) {
     std::vector<unsigned char> payload;
     payload.reserve(Size * sizeof(u64));
-    for (const u64 field : fields) append_u64(payload, field);
+    for (const u64 field : fields) append_fixture_integer(payload, field);
     return payload;
 }
 
 template <std::size_t Size>
 bool decode_fields(const std::vector<unsigned char>& payload, std::array<u64, Size>& fields) {
     if (payload.size() != Size * sizeof(u64)) return false;
-    for (std::size_t index = 0u; index != Size; ++index)
-        fields[index] = read_u64(payload.data() + index * sizeof(u64));
+    std::size_t offset = 0;
+    for (u64& field : fields)
+        if (!read_fixture_integer(payload.data(), payload.size(), offset, field)) return false;
     return true;
 }
 

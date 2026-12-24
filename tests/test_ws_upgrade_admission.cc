@@ -26,13 +26,13 @@ TEST(websocket_upgrade_admission, parser_truncated_header_block_is_not_admitted)
     for (u32 i = 0; i <= kMaxHeaders; i++) {
         static constexpr char kFiller[] = "X-Filler: a\r\n";
         memcpy(raw + length, kFiller, sizeof(kFiller) - 1);
-        length += sizeof(kFiller) - 1;
+        test::add_test_count(length, sizeof(kFiller) - 1);
     }
     static constexpr char kTail[] =
         "Upgrade: websocket\r\nConnection: Upgrade\r\n"
         "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n";
     memcpy(raw + length, kTail, sizeof(kTail) - 1);
-    length += sizeof(kTail) - 1;
+    test::add_test_count(length, sizeof(kTail) - 1);
     HttpResponseParser parser{};
     parser.reset();
     ParsedResponse response{};
@@ -276,11 +276,15 @@ TEST(websocket_upgrade_admission, required_subprotocol_constrains_both_handshake
                                     "sec-websocket-protocol",
                                     22))
             continue;
-        count++;
+        test::add_test_count(count);
         CHECK(parsed.headers[i].value.eq(required));
     }
     CHECK_EQ(count, 1u);
-    CHECK_EQ(ws_restrict_subprotocol(request, header, header + sizeof(kTail) - 1, required),
+    CHECK_EQ(ws_restrict_subprotocol(request,
+                                     header,
+                                     test::checked_test_difference<i64>(
+                                         test::checked_test_sum<size_t>(header, sizeof(kTail)), 1),
+                                     required),
              header);
 }
 
@@ -615,10 +619,10 @@ TEST(websocket_upgrade_admission, validated_101_pending_send_close_retires_owned
     memcpy(response, kResponseStart, response_len);
     for (i64 i = 3; i < kMaxHeaders; ++i) {
         memcpy(response + response_len, kFiller, sizeof(kFiller) - 1);
-        response_len += sizeof(kFiller) - 1;
+        test::add_test_count(response_len, sizeof(kFiller) - 1);
     }
     memcpy(response + response_len, kUpgrade, sizeof(kUpgrade));
-    response_len += sizeof(kUpgrade) - 1;
+    test::add_test_count(response_len, sizeof(kUpgrade) - 1);
     ParsedResponse parsed_response{};
     REQUIRE(parse_response(response, &parsed_response));
     REQUIRE_EQ(parsed_response.header_count, kMaxHeaders);

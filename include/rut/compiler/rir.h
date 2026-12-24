@@ -640,6 +640,10 @@ struct Function {
     // Event results occupy slots [0, kPersistentLocalSlotBase). The next
     // slot points to the request-owned SSA frame instead of scalar locals.
     bool uses_event_frame = false;
+    // Bounded collectors expand into forward-only control flow. Leave room for
+    // one protocol location per block and per peer binding, plus the terminal.
+    static constexpr i64 kMaxVerifiedBlocks = 30'000;
+    static_assert(kMaxVerifiedBlocks * 2 + 1 <= UINT16_MAX);
     static constexpr u32 kMaxResumeBlocks = 8;
     u32 resume_blocks[kMaxResumeBlocks];
 

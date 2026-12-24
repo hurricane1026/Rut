@@ -1,5 +1,6 @@
 #include "fixture_collision_release_evidence_protocol.h"
 
+#include "fixture_wire.h"
 #include <cerrno>
 #include <climits>
 #include <cstring>
@@ -15,16 +16,16 @@ namespace {
 using Bytes = std::vector<unsigned char>;
 
 void put(Bytes& bytes, u64 value) {
-    for (unsigned shift = 0u; shift < 64u; shift += 8u)
-        bytes.push_back(static_cast<unsigned char>(value >> shift));
+    append_fixture_integer(bytes, value);
 }
 
 bool get(const Bytes& bytes, std::size_t& position, u64& value) {
-    if (position > bytes.size() || bytes.size() - position < sizeof(u64)) return false;
-    value = 0u;
-    for (unsigned shift = 0u; shift < 64u; shift += 8u)
-        value |= static_cast<u64>(bytes[position++]) << shift;
-    return true;
+    return read_fixture_integer(bytes.data(), bytes.size(), position, value);
+}
+
+bool remaining_bytes_are(const Bytes& bytes, std::size_t position, u64 expected) {
+    std::size_t remaining = 0;
+    return !sub_overflow(bytes.size(), position, &remaining) && remaining == expected;
 }
 
 void put_bytes(Bytes& bytes, const std::string& value) {
@@ -32,9 +33,13 @@ void put_bytes(Bytes& bytes, const std::string& value) {
 }
 
 bool get_bytes(const Bytes& bytes, std::size_t& position, std::size_t length, std::string& value) {
-    if (position > bytes.size() || length > bytes.size() - position) return false;
-    value.assign(reinterpret_cast<const char*>(bytes.data() + position), length);
-    position += length;
+    std::size_t end = 0;
+    if (add_overflow(position, length, &end) || end > bytes.size()) return false;
+    if (length != 0)
+        value.assign(reinterpret_cast<const char*>(bytes.data() + position), length);
+    else
+        value.clear();
+    position = end;
     return true;
 }
 
@@ -243,8 +248,8 @@ bool parse(const Bytes& bytes, Envelope& value, std::size_t& position) {
         !get(bytes, position, value.target.pid) || !get(bytes, position, value.target.start) ||
         !get(bytes, position, value.target.netns) || !get(bytes, position, body_length))
         return false;
-    if (body_length != bytes.size() - kEnvelopeBytes || kind < 1u || kind > 9u || binding < 1u ||
-        binding > 2u || phase < 1u || phase > 5u)
+    if (!remaining_bytes_are(bytes, kEnvelopeBytes, body_length) || kind < 1u || kind > 9u ||
+        binding < 1u || binding > 2u || phase < 1u || phase > 5u)
         return false;
     value.kind = static_cast<ReportKind>(kind);
     value.binding = static_cast<Binding>(binding);
@@ -273,8 +278,9 @@ worker::Frame make(const worker::Token& token,
                    ReportKind kind,
                    const Bytes& body,
                    std::size_t maximum) {
+    std::size_t capacity = 0;
     if (envelope_value.kind != kind || !valid_envelope(envelope_value, kind) ||
-        body.size() > maximum - kEnvelopeBytes)
+        sub_overflow(maximum, kEnvelopeBytes, &capacity) || body.size() > capacity)
         return {};
     Bytes payload = envelope(envelope_value, body.size());
     payload.insert(payload.end(), body.begin(), body.end());
@@ -286,7 +292,7 @@ bool bounded_string(const std::string& value, std::size_t maximum) {
 }
 
 bool capture_body(const Bytes& bytes, std::size_t& position, u64 length, std::string& value) {
-    return length <= kMaxCapture && length == bytes.size() - position &&
+    return length <= kMaxCapture && remaining_bytes_are(bytes, position, length) &&
            get_bytes(bytes, position, static_cast<std::size_t>(length), value) &&
            at_end(bytes, position);
 }
@@ -350,8 +356,10 @@ bool valid_cmdline(const std::string& value, const std::string& path) {
     for (unsigned index = 0u; index < 9u; ++index) {
         const std::size_t end = value.find('\0', position);
         if (end == std::string::npos || end == position) return false;
-        arguments[index] = value.substr(position, end - position);
-        position = end + 1u;
+        size_t length = 0;
+        if (sub_overflow(end, position, &length)) return false;
+        arguments[index] = value.substr(position, length);
+        if (add_overflow(end, 1u, &position)) return false;
     }
     if (position != value.size() || arguments[0].size() > 4095u ||
         arguments[1].size() > kMaxSourcePath || (!path.empty() && arguments[1] != path))
@@ -595,7 +603,8 @@ bool decode_reservation_source(const worker::Frame& frame,
     if (!start(frame, token, expected, ReportKind::ReservationSource, got, position)) return false;
     for (u64* field : fields)
         if (!get(frame.payload, position, *field)) return false;
-    const std::size_t remaining = frame.payload.size() - position;
+    std::size_t remaining = 0;
+    if (sub_overflow(frame.payload.size(), position, &remaining)) return false;
     if (value.reservation_state != static_cast<u64>(ReservationState::Held) ||
         value.g_f_getfd != static_cast<u64>(FD_CLOEXEC) ||
         (value.g_f_getfl & static_cast<u64>(O_ACCMODE)) != static_cast<u64>(O_RDWR) ||
@@ -604,8 +613,8 @@ bool decode_reservation_source(const worker::Frame& frame,
         !canonical_bool(value.reuseaddr) || !canonical_bool(value.reuseport) ||
         !canonical_bool(value.acceptconn) || value.proc_link_len > kMaxProcLink ||
         value.path_len > kMaxSourcePath || value.bytes_len > kMaxSourceBytes ||
-        value.proc_link_len > remaining || value.path_len > remaining - value.proc_link_len ||
-        value.bytes_len != remaining - value.proc_link_len - value.path_len)
+        !try_subtract_from(&remaining, value.proc_link_len) ||
+        !try_subtract_from(&remaining, value.path_len) || value.bytes_len != remaining)
         return false;
     if (!get_bytes(frame.payload, position, value.proc_link_len, value.proc_link) ||
         !get_bytes(frame.payload, position, value.path_len, value.source_path) ||
@@ -653,7 +662,7 @@ bool decode_collision_attempt(const worker::Frame& frame,
     if (value.classifier.backend < static_cast<u64>(ClassifierBackend::Epoll) ||
         value.classifier.backend > static_cast<u64>(ClassifierBackend::IoUring) ||
         value.classifier.capture_len > kMaxCapture || value.header.cmdline_len > kMaxCmdline ||
-        value.header.cmdline_len != frame.payload.size() - position ||
+        !remaining_bytes_are(frame.payload, position, value.header.cmdline_len) ||
         !get_bytes(frame.payload, position, value.header.cmdline_len, value.cmdline) ||
         !at_end(frame.payload, position) || !valid_cmdline(value.cmdline))
         return false;
@@ -761,9 +770,8 @@ bool decode_retry_live(const worker::Frame& frame,
         value.startup.backend > static_cast<u64>(ClassifierBackend::IoUring) ||
         value.startup.capture_len > kMaxCapture || value.source_path_len > kMaxSourcePath ||
         value.header.cmdline_len > kMaxCmdline ||
-        value.source_path_len > frame.payload.size() - position ||
         !get_bytes(frame.payload, position, value.source_path_len, value.source_path) ||
-        value.header.cmdline_len != frame.payload.size() - position ||
+        !remaining_bytes_are(frame.payload, position, value.header.cmdline_len) ||
         !get_bytes(frame.payload, position, value.header.cmdline_len, value.cmdline) ||
         !at_end(frame.payload, position) || !bounded_string(value.source_path, kMaxSourcePath) ||
         !valid_cmdline(value.cmdline, value.source_path))

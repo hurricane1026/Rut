@@ -1,5 +1,7 @@
 #include "fixture_ancestry_bundle.h"
 
+#include "fixture_wire.h"
+#include "rut/common/checked_index_range.h"
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -13,31 +15,6 @@
 
 namespace rut::test::fixture_ancestry_bundle {
 namespace {
-
-void put16(std::vector<unsigned char>& out, u16 value) {
-    out.push_back(static_cast<unsigned char>(value));
-    out.push_back(static_cast<unsigned char>(value >> 8));
-}
-
-void put32(std::vector<unsigned char>& out, u32 value) {
-    for (unsigned shift = 0; shift != 32; shift += 8)
-        out.push_back(static_cast<unsigned char>(value >> shift));
-}
-
-bool get16(const unsigned char* data, size_t size, size_t& at, u16& value) {
-    if (at > size || size - at < 2) return false;
-    value = static_cast<u16>(data[at]) | static_cast<u16>(data[at + 1] << 8);
-    at += 2;
-    return true;
-}
-
-bool get32(const unsigned char* data, size_t size, size_t& at, u32& value) {
-    if (at > size || size - at < 4) return false;
-    value = static_cast<u32>(data[at]) | (static_cast<u32>(data[at + 1]) << 8) |
-            (static_cast<u32>(data[at + 2]) << 16) | (static_cast<u32>(data[at + 3]) << 24);
-    at += 4;
-    return true;
-}
 
 bool wait_fd(int fd, short events, std::chrono::steady_clock::time_point deadline) {
     for (;;) {
@@ -60,13 +37,11 @@ bool send_plain(int fd,
     size_t offset = 0;
     while (offset != size) {
         if (!wait_fd(fd, POLLOUT, deadline)) return false;
-        const ssize_t count = send(fd, data + offset, size - offset, MSG_NOSIGNAL);
-        if (count > 0)
-            offset += static_cast<size_t>(count);
-        else if (count < 0 && errno == EINTR)
-            continue;
-        else
-            return false;
+        size_t remaining = 0;
+        if (sub_overflow(size, offset, &remaining)) return false;
+        const ssize_t count = send(fd, data + offset, remaining, MSG_NOSIGNAL);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0 || !try_add_to(&offset, count) || offset > size) return false;
     }
     return true;
 }
@@ -82,14 +57,17 @@ bool parse_header(const std::array<unsigned char, kHeaderBytes>& wire,
     u16 fds = 0;
     u16 flags = 0;
     u16 reserved = 0;
-    if (!get32(wire.data(), wire.size(), at, magic) ||
-        !get16(wire.data(), wire.size(), at, version) ||
-        !get16(wire.data(), wire.size(), at, type) || !get16(wire.data(), wire.size(), at, nodes) ||
-        !get16(wire.data(), wire.size(), at, fds) || !get16(wire.data(), wire.size(), at, flags) ||
-        !get16(wire.data(), wire.size(), at, reserved) || at != wire.size() || magic != kMagic ||
-        version != kVersion || type != kType || flags != kAnchorLast || reserved != 0 ||
-        nodes == 0 || nodes > kMaxNodes || fds != static_cast<u16>(nodes * kFdsPerNode) ||
-        fds > kMaxFdCount)
+    u16 expected_fds = 0;
+    if (!read_fixture_integer(wire.data(), wire.size(), at, magic) ||
+        !read_fixture_integer(wire.data(), wire.size(), at, version) ||
+        !read_fixture_integer(wire.data(), wire.size(), at, type) ||
+        !read_fixture_integer(wire.data(), wire.size(), at, nodes) ||
+        !read_fixture_integer(wire.data(), wire.size(), at, fds) ||
+        !read_fixture_integer(wire.data(), wire.size(), at, flags) ||
+        !read_fixture_integer(wire.data(), wire.size(), at, reserved) || at != wire.size() ||
+        magic != kMagic || version != kVersion || type != kType || flags != kAnchorLast ||
+        reserved != 0 || nodes == 0 || nodes > kMaxNodes ||
+        mul_overflow(nodes, kFdsPerNode, &expected_fds) || fds != expected_fds || fds > kMaxFdCount)
         return false;
     node_count = nodes;
     fd_count = fds;
@@ -110,10 +88,11 @@ void close_rights(const msghdr& message) {
         if (header->cmsg_level != SOL_SOCKET || header->cmsg_type != SCM_RIGHTS ||
             header->cmsg_len < CMSG_LEN(0) || header->cmsg_len > message.msg_controllen)
             continue;
-        const size_t bytes = header->cmsg_len - CMSG_LEN(0);
+        size_t bytes = 0;
+        if (sub_overflow(header->cmsg_len, CMSG_LEN(0), &bytes)) continue;
         const int* values = reinterpret_cast<const int*>(CMSG_DATA(header));
-        for (size_t index = 0; index != bytes / sizeof(int); ++index)
-            if (values[index] >= 0) close(values[index]);
+        for (const int* end = values + bytes / sizeof(int); values != end; ++values)
+            if (*values >= 0) close(*values);
     }
 }
 
@@ -157,19 +136,25 @@ bool receive_fragment(int fd,
         close_rights(message);
         return false;
     }
-    const size_t bytes = only->cmsg_len - CMSG_LEN(0);
-    if (bytes == 0 || bytes % sizeof(int) != 0 || bytes / sizeof(int) > kMaxFdCount) {
+    size_t bytes = 0;
+    if (sub_overflow(only->cmsg_len, CMSG_LEN(0), &bytes) || bytes == 0 ||
+        bytes % sizeof(int) != 0 || bytes / sizeof(int) > kMaxFdCount) {
         close_rights(message);
         return false;
     }
     rights_count = bytes / sizeof(int);
     const int* values = reinterpret_cast<const int*>(CMSG_DATA(only));
-    for (size_t index = 0; index != rights_count; ++index) {
-        if (values[index] < 0) {
+    checked_index_range<kMaxFdCount> received;
+    if (!decltype(received)::try_make(rights_count, &received)) {
+        close_rights(message);
+        return false;
+    }
+    for (const auto index : received) {
+        if (values[index.index()] < 0) {
             close_rights(message);
             return false;
         }
-        rights[index] = values[index];
+        rights[index.index()] = values[index.index()];
     }
     return true;
 }
@@ -217,15 +202,18 @@ void AncestryBundle::close() {
 }
 
 std::vector<unsigned char> encode_header(size_t node_count) {
+    u16 nodes = 0;
+    u16 fds = 0;
+    if (add_overflow(node_count, 0, &nodes) || mul_overflow(nodes, kFdsPerNode, &fds)) return {};
     std::vector<unsigned char> output;
     output.reserve(kHeaderBytes);
-    put32(output, kMagic);
-    put16(output, kVersion);
-    put16(output, kType);
-    put16(output, static_cast<u16>(node_count));
-    put16(output, static_cast<u16>(node_count * kFdsPerNode));
-    put16(output, kAnchorLast);
-    put16(output, 0);
+    append_fixture_integer(output, kMagic);
+    append_fixture_integer(output, kVersion);
+    append_fixture_integer(output, kType);
+    append_fixture_integer(output, nodes);
+    append_fixture_integer(output, fds);
+    append_fixture_integer(output, kAnchorLast);
+    append_fixture_integer(output, u16{0});
     return output;
 }
 
@@ -265,12 +253,17 @@ bool validate_bundle(const AncestryBundle& bundle, std::string& error) {
     size_t count = 0;
     for (const identity::RoleBundle& node : bundle.nodes)
         for (const int fd : node.fds) {
-            for (size_t previous = 0; previous != count; ++previous)
-                if (raw[previous] == fd) {
+            for (const int* previous = raw.data(); previous != raw.data() + count; ++previous)
+                if (*previous == fd) {
                     error = "ancestry source reused a raw FD";
                     return false;
                 }
-            raw[count++] = fd;
+            if (count >= raw.size()) {
+                error = "ancestry source FD count exceeded capacity";
+                return false;
+            }
+            raw[count] = fd;
+            if (!try_add_to(&count, 1u)) return false;
         }
     return true;
 }
@@ -285,26 +278,34 @@ bool send_bundle(int fd,
     rights.fill(-1);
     size_t count = 0;
     for (const identity::RoleBundle& node : bundle.nodes)
-        for (const int node_fd : node.fds) rights[count++] = node_fd;
+        for (const int node_fd : node.fds) {
+            if (count >= rights.size()) return false;
+            rights[count] = node_fd;
+            if (!try_add_to(&count, 1u)) return false;
+        }
+    range_int<0, kMaxFdCount + 1> bounded_count;
+    if (!bounded_count.try_set(count)) return false;
+    const auto rights_bytes = bounded_count.scaled_by<sizeof(int)>();
     alignas(cmsghdr) std::array<unsigned char, CMSG_SPACE(kMaxFdCount * sizeof(int))> control{};
     iovec vector{const_cast<unsigned char*>(wire.data()), wire.size()};
     msghdr message{};
     message.msg_iov = &vector;
     message.msg_iovlen = 1;
     message.msg_control = control.data();
-    message.msg_controllen = CMSG_SPACE(count * sizeof(int));
+    message.msg_controllen = CMSG_SPACE(rights_bytes.to_u64());
     cmsghdr* header = CMSG_FIRSTHDR(&message);
     header->cmsg_level = SOL_SOCKET;
     header->cmsg_type = SCM_RIGHTS;
-    header->cmsg_len = CMSG_LEN(count * sizeof(int));
-    memcpy(CMSG_DATA(header), rights.data(), count * sizeof(int));
+    header->cmsg_len = CMSG_LEN(rights_bytes.to_u64());
+    memcpy(CMSG_DATA(header), rights.data(), rights_bytes.to_u64());
     if (!wait_fd(fd, POLLOUT, deadline)) return false;
     ssize_t sent;
     do {
         sent = sendmsg(fd, &message, MSG_NOSIGNAL);
     } while (sent < 0 && errno == EINTR);
-    if (sent <= 0 || static_cast<size_t>(sent) > wire.size()) return false;
-    return send_plain(fd, wire.data() + sent, wire.size() - static_cast<size_t>(sent), deadline);
+    size_t remaining = 0;
+    if (sent <= 0 || sub_overflow(wire.size(), sent, &remaining)) return false;
+    return send_plain(fd, wire.data() + sent, remaining, deadline);
 }
 
 bool receive_bundle(int fd,
@@ -324,21 +325,28 @@ bool receive_bundle(int fd,
         error = "ancestry header/rights receive failed";
         return false;
     }
-    size_t offset = static_cast<size_t>(received);
+    size_t offset = 0;
+    if (add_overflow(received, 0, &offset)) {
+        close_raw(raw);
+        error = "invalid ancestry header length";
+        return false;
+    }
     while (offset != wire.size()) {
-        if (!receive_fragment(fd,
+        size_t remaining = 0;
+        if (sub_overflow(wire.size(), offset, &remaining) ||
+            !receive_fragment(fd,
                               wire.data() + offset,
-                              wire.size() - offset,
+                              remaining,
                               deadline,
                               raw,
                               rights_count,
                               false,
-                              received)) {
+                              received) ||
+            !try_add_to(&offset, received)) {
             close_raw(raw);
             error = "ancestry fragmented header receive failed";
             return false;
         }
-        offset += static_cast<size_t>(received);
     }
     size_t node_count = 0;
     size_t fd_count = 0;
@@ -347,9 +355,10 @@ bool receive_bundle(int fd,
         error = "ancestry header or exact FD count was invalid";
         return false;
     }
-    for (size_t left = 0; left != rights_count; ++left)
-        for (size_t right = left + 1; right != rights_count; ++right)
-            if (raw[left] == raw[right]) {
+    const int* const last = raw.data() + rights_count;
+    for (const int* left = raw.data(); left != last; ++left)
+        for (const int* right = left + 1; right != last; ++right)
+            if (*left == *right) {
                 close_raw(raw);
                 error = "ancestry receiver observed a duplicate raw FD";
                 return false;
@@ -359,12 +368,12 @@ bool receive_bundle(int fd,
         return false;
     }
     bundle.nodes.reserve(node_count);
-    for (size_t node = 0; node != node_count; ++node) {
+    int* next_fd = raw.data();
+    for (size_t node = 0; node < node_count; ++node) {
         std::array<int, identity::kFdsPerRole> node_fds{};
-        node_fds.fill(-1);
-        for (size_t slot = 0; slot != node_fds.size(); ++slot) {
-            node_fds[slot] = raw[node * node_fds.size() + slot];
-            raw[node * node_fds.size() + slot] = -1;
+        for (int& slot : node_fds) {
+            slot = *next_fd;
+            *next_fd++ = -1;
         }
         identity::RoleBundle adopted;
         if (!identity::adopt_role(identity::Role::Ancestry, node_fds, adopted, error)) {

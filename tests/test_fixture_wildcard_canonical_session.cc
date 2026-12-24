@@ -1,3 +1,4 @@
+#include "../testing/test.h"
 #include "fixture_anonymous_log_capture.h"
 #include "fixture_executable_lease.h"
 #include "fixture_private_directory_lease.h"
@@ -33,6 +34,8 @@ namespace executable = rut::test::fixture_executable_lease;
 namespace private_directory = rut::test::fixture_private_directory_lease;
 namespace protocol = rut::test::fixture_worker_protocol;
 namespace source = rut::test::fixture_wildcard_source_lease;
+
+namespace arithmetic = rut::test;
 
 namespace {
 
@@ -146,15 +149,18 @@ bool parse_startup_bytes(const std::string& bytes,
         bytes.find("Fatal") != std::string::npos)
         return false;
 
-    const std::size_t first_end = bytes.find('\n');
-    const std::size_t second_end = bytes.find('\n', first_end + 1u);
-    const std::size_t third_end = bytes.find('\n', second_end + 1u);
-    if (first_end == std::string::npos || second_end == std::string::npos ||
-        third_end != bytes.size() - 1u)
-        return false;
-    const std::string loaded = bytes.substr(0u, first_end);
-    const std::string backend = bytes.substr(first_end + 1u, second_end - first_end - 1u);
-    const std::string listening = bytes.substr(second_end + 1u, third_end - second_end - 1u);
+    std::string_view remaining(bytes);
+    const auto next_line = [&]() {
+        const auto separator = remaining.find('\n');
+        if (separator == std::string_view::npos) return std::string_view{};
+        const auto line = remaining.substr(0, separator);
+        remaining.remove_prefix(arithmetic::checked_test_sum<std::size_t>(separator, 1u));
+        return line;
+    };
+    const auto loaded = next_line();
+    const auto backend = next_line();
+    const auto listening = next_line();
+    if (!remaining.empty()) return false;
     if (loaded != "Loaded program: " + exact_source_path + " (opt O2)" ||
         (backend != "Backend: epoll" && backend != "Backend: io_uring"))
         return false;
@@ -164,8 +170,9 @@ bool parse_startup_bytes(const std::string& bytes,
     if (!listening.starts_with(prefix) || !listening.ends_with(suffix) ||
         listening.size() <= prefix.size() + suffix.size())
         return false;
-    const std::string_view port_text(listening.data() + prefix.size(),
-                                     listening.size() - prefix.size() - suffix.size());
+    auto port_text = listening;
+    port_text.remove_prefix(prefix.size());
+    port_text.remove_suffix(suffix.size());
     unsigned int port = 0u;
     const auto [parsed_end, parse_error] =
         std::from_chars(port_text.data(), port_text.data() + port_text.size(), port, 10);
@@ -197,13 +204,20 @@ bool evidence_mutations_rejected(const std::string& canonical,
     mutations.push_back(wrong_backend);
 
     const std::size_t first_end = canonical.find('\n');
-    const std::size_t second_end = canonical.find('\n', first_end + 1u);
-    mutations.push_back(canonical.substr(first_end + 1u, second_end - first_end) +
-                        canonical.substr(0u, first_end + 1u) + canonical.substr(second_end + 1u));
+    if (!check(first_end != std::string::npos, "first evidence line")) return false;
+    const auto second_begin = arithmetic::checked_test_sum<std::size_t>(first_end, 1u);
+    const std::size_t second_end = canonical.find('\n', second_begin);
+    if (!check(second_end != std::string::npos, "second evidence line")) return false;
+    const auto third_begin = arithmetic::checked_test_sum<std::size_t>(second_end, 1u);
+    const auto second_size =
+        arithmetic::checked_test_difference<std::size_t>(third_begin, second_begin);
+    const std::string second = canonical.substr(second_begin, second_size);
+    mutations.push_back(second + canonical.substr(0, second_begin) + canonical.substr(third_begin));
 
-    mutations.push_back(canonical.substr(0u, canonical.size() - 1u));
+    mutations.push_back(canonical.substr(
+        0, arithmetic::checked_test_difference<std::size_t>(canonical.size(), 1u)));
     mutations.push_back(canonical + "extra\n");
-    mutations.push_back(canonical + canonical.substr(first_end + 1u, second_end - first_end));
+    mutations.push_back(canonical + second);
 
     std::string embedded_nul = canonical;
     embedded_nul[embedded_nul.size() / 2u] = '\0';
@@ -211,7 +225,11 @@ bool evidence_mutations_rejected(const std::string& canonical,
     mutations.push_back(std::string(capture::kMaxCaptureBytes + 1u, 'x'));
 
     const std::string port = std::to_string(evidence.port);
-    const std::size_t port_offset = canonical.find("Listening on port ") + 18u;
+    constexpr std::string_view kPortText = "Listening on port ";
+    const std::size_t port_marker = canonical.find(kPortText);
+    if (!check(port_marker != std::string::npos, "port evidence line")) return false;
+    const auto port_offset =
+        arithmetic::checked_test_sum<std::size_t>(port_marker, kPortText.size());
     std::string zero_port = canonical;
     zero_port.replace(port_offset, port.size(), "0");
     mutations.push_back(zero_port);
@@ -387,7 +405,8 @@ bool run_one_canonical_session() {
                    "SIGKILL terminal+reaped attempt settlement") &&
             settlement && settlement->child_pid == launched_pid && settlement->terminal &&
             settlement->reaped && settlement->error_number == 0 &&
-            WIFSIGNALED(settlement->wait_status) && WTERMSIG(settlement->wait_status) == SIGKILL;
+            !WIFEXITED(settlement->wait_status) && !WIFSTOPPED(settlement->wait_status) &&
+            WTERMSIG(settlement->wait_status) == SIGKILL;
         if (exact_settlement) {
             StartupEvidence final_evidence;
             (void)record(

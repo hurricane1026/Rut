@@ -1,10 +1,14 @@
 // Function-pointer callback model for io_uring.
 // Complete example: accept → recv → parse → proxy → send → loop.
 //
-// Build: included in project, or standalone:
-//   c++ -std=c++23 -fno-exceptions -fno-rtti -o fp_example fp_callback.cc
+// Build from the repository root:
+//   c++ -std=c++23 -fno-exceptions -fno-rtti -Ilibs/safecpp/include //       -o fp_example
+//   examples/fp_callback.cc
+
+#include "safecpp/range_int.h"
 
 #include <stdint.h>
+#include <string.h>
 #include <unistd.h>
 
 // ---- Minimal types (from our codebase) ----
@@ -83,9 +87,13 @@ static void on_accepted(EventLoop& loop, Connection& conn, IoEvent ev) {
 
 // Step 2: headers received → parse, connect to upstream
 static void on_header_received(EventLoop& loop, Connection& conn, IoEvent ev) {
-    if (ev.result <= 0) { loop.close_conn(conn); return; }
+    safecpp::range_int<1, sizeof(conn.recv_buf) + 1> received;
+    if (!received.try_set(ev.result)) {
+        loop.close_conn(conn);
+        return;
+    }
 
-    conn.recv_len = static_cast<u32>(ev.result);
+    conn.recv_len = received.to<decltype(conn.recv_len)>();
     // parse_request(conn.recv_buf, conn.recv_len) → determine upstream
     // For demo: just forward the request as-is
 
@@ -122,10 +130,14 @@ static void on_upstream_sent(EventLoop& loop, Connection& conn, IoEvent ev) {
 
 // Step 5: upstream response received → send to client
 static void on_upstream_response(EventLoop& loop, Connection& conn, IoEvent ev) {
-    if (ev.result <= 0) { loop.close_conn(conn); return; }
+    safecpp::range_int<1, sizeof(conn.recv_buf) + 1> received;
+    if (!received.try_set(ev.result)) {
+        loop.close_conn(conn);
+        return;
+    }
 
-    __builtin_memcpy(conn.send_buf, conn.recv_buf, static_cast<u32>(ev.result));
-    conn.send_len = static_cast<u32>(ev.result);
+    conn.send_len = received.to<decltype(conn.send_len)>();
+    __builtin_memcpy(conn.send_buf, conn.recv_buf, conn.send_len);
 
     conn.on_complete = on_response_sent;
     loop.submit_send(conn);
@@ -177,12 +189,11 @@ static void fire_mirror(EventLoop& loop, Connection& origin) {
 // ---- Demo: simulate the full flow ----
 
 static void write_str(const char* s) {
-    int len = 0; while (s[len]) len++;
-    (void)write(1, s, len);
+    (void)write(STDOUT_FILENO, s, strlen(s));
 }
 
 int main() {
-    EventLoop loop;
+    static EventLoop loop{};
 
     // Simulate accept
     Connection& conn = loop.conns[0];
@@ -194,9 +205,10 @@ int main() {
     write_str("1. accepted, on_complete → on_header_received\n");
 
     // Simulate recv completion
-    const char* fake_req = "GET /users/123 HTTP/1.1\r\n\r\n";
-    int req_len = 0; while (fake_req[req_len]) req_len++;
-    __builtin_memcpy(conn.recv_buf, fake_req, static_cast<u32>(req_len));
+    constexpr char fake_req[] = "GET /users/123 HTTP/1.1\r\n\r\n";
+    constexpr auto req_len =
+        safecpp::range_constant<sizeof(fake_req) - 1>().to<decltype(IoEvent::result)>();
+    __builtin_memcpy(conn.recv_buf, fake_req, req_len);
     IoEvent recv_ev = {0, 0, req_len, 0};
     loop.dispatch(recv_ev);
     write_str("2. headers parsed, on_complete → on_upstream_connected\n");
@@ -216,9 +228,10 @@ int main() {
     write_str("5. request forwarded, on_complete → on_upstream_response\n");
 
     // Simulate upstream response
-    const char* fake_resp = "HTTP/1.1 200 OK\r\n\r\n{\"id\":123}";
-    int resp_len = 0; while (fake_resp[resp_len]) resp_len++;
-    __builtin_memcpy(conn.recv_buf, fake_resp, static_cast<u32>(resp_len));
+    constexpr char fake_resp[] = "HTTP/1.1 200 OK\r\n\r\n{\"id\":123}";
+    constexpr auto resp_len =
+        safecpp::range_constant<sizeof(fake_resp) - 1>().to<decltype(IoEvent::result)>();
+    __builtin_memcpy(conn.recv_buf, fake_resp, resp_len);
     IoEvent resp_ev = {0, 0, resp_len, 0};
     loop.dispatch(resp_ev);
     write_str("6. upstream responded, on_complete → on_response_sent\n");

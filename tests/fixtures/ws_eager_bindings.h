@@ -69,13 +69,13 @@ void check(const Config& config, TestCase* _tc) {
     for (u32 i = 0; i < 8; ++i) {
         held[i] = pool.alloc();
         REQUIRE(held[i]);
-        held[i][0] = static_cast<u8>(i + 1);
+        held[i][0] = checked_test_sum<u8>(i, 1u);
     }
     CHECK(once(connection.get(), WsOpcode::Text, nullptr, 0, true) == WsFrameAction::Close);
     CHECK(unused(connection.get(), WsOpcode::Text, nullptr, 0, true) == WsFrameAction::Forward);
     CHECK_EQ(pool.in_use(), 8u);
     for (u32 i = 0; i < 8; ++i) {
-        CHECK_EQ(held[i][0], i + 1);
+        CHECK_EQ(held[i][0], checked_test_sum<u8>(i, 1u));
         pool.free(held[i]);
     }
     connection->json_arena.destroy();

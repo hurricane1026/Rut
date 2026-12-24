@@ -1,3 +1,4 @@
+#include "../testing/test_buffer.h"
 #include "fixture_collision_release_evidence_protocol.h"
 #include <algorithm>
 #include <array>
@@ -13,6 +14,7 @@
 
 #include <fcntl.h>
 
+namespace arithmetic = rut::test;
 namespace p = rut::test::fixture_collision_release_evidence_protocol;
 namespace w = rut::test::fixture_worker_protocol;
 using u64 = w::u64;
@@ -20,44 +22,62 @@ using Bytes = std::vector<unsigned char>;
 
 static w::Token token() {
     w::Token value{};
-    for (std::size_t index = 0u; index < value.bytes.size(); ++index)
-        value.bytes[index] = static_cast<unsigned char>(index + 3u);
+    unsigned char next = 3u;
+    for (auto& byte : value.bytes) {
+        byte = next;
+        arithmetic::add_test_count(next);
+    }
     return value;
 }
 
 static void put(Bytes& bytes, u64 value) {
-    for (unsigned shift = 0u; shift < 64u; shift += 8u)
-        bytes.push_back(static_cast<unsigned char>(value >> shift));
+    unsigned char encoded[sizeof(value)];
+    arithmetic::write_test_little_endian(value, encoded);
+    bytes.insert(bytes.end(), encoded, encoded + sizeof(encoded));
 }
 
 static u64 read(const Bytes& bytes, std::size_t offset) {
-    u64 value = 0u;
-    for (unsigned shift = 0u; shift < 64u; shift += 8u)
-        value |= static_cast<u64>(bytes[offset + shift / 8u]) << shift;
-    return value;
+    const auto end = arithmetic::checked_test_sum<std::size_t>(offset, sizeof(u64));
+    if (end > bytes.size()) arithmetic::test_arithmetic_failure();
+    safecpp::ModularBits<u64> value{};
+    const auto* begin = bytes.data() + offset;
+    for (const auto* cursor = bytes.data() + end; cursor != begin;) {
+        --cursor;
+        value = value.shift_left<8>() | safecpp::ModularBits<u64>{*cursor};
+    }
+    return value.bits();
+}
+
+static void write_word_at(w::Frame& frame, std::size_t offset, u64 value) {
+    unsigned char encoded[sizeof(value)];
+    arithmetic::write_test_little_endian(value, encoded);
+    if (arithmetic::checked_test_sum<std::size_t>(offset, sizeof(encoded)) > frame.payload.size())
+        arithmetic::test_arithmetic_failure();
+    std::memcpy(frame.payload.data() + offset, encoded, sizeof(encoded));
 }
 
 static void set_word(w::Frame& frame, std::size_t body_index, u64 value) {
-    Bytes encoded;
-    put(encoded, value);
-    const std::size_t offset = p::kEnvelopeBytes + body_index * sizeof(u64);
-    std::copy(encoded.begin(), encoded.end(), frame.payload.begin() + offset);
+    const auto body_offset = arithmetic::checked_test_product<std::size_t>(body_index, sizeof(u64));
+    write_word_at(
+        frame, arithmetic::checked_test_sum<std::size_t>(p::kEnvelopeBytes, body_offset), value);
 }
 
 static void set_envelope_word(w::Frame& frame, std::size_t index, u64 value) {
-    Bytes encoded;
-    put(encoded, value);
-    const std::size_t offset = index * sizeof(u64);
-    std::copy(encoded.begin(), encoded.end(), frame.payload.begin() + offset);
+    write_word_at(frame, arithmetic::checked_test_product<std::size_t>(index, sizeof(u64)), value);
 }
 
 static std::string cmdline(const std::string& path = "/tmp/source", std::size_t total = 0u) {
     const std::string executable = "/bin/rut";
     const char* fixed[] = {"--shards", "1", "--no-pin", "--drain", "0", "--opt", "2"};
-    std::size_t base = executable.size() + 1u + path.size() + 1u;
-    for (const char* argument : fixed) base += std::strlen(argument) + 1u;
+    std::size_t base = arithmetic::checked_test_sum<std::size_t>(executable.size(), path.size());
+    arithmetic::add_test_count(base, 2u);
+    for (const char* argument : fixed) {
+        arithmetic::add_test_count(base, std::strlen(argument));
+        arithmetic::add_test_count(base);
+    }
     std::string first = executable;
-    if (total != 0u) first.append(total - base, 'x');
+    if (total != 0u)
+        first.append(arithmetic::checked_test_difference<std::size_t>(total, base), 'x');
     std::string value = first;
     value.push_back('\0');
     value += path;
@@ -299,9 +319,13 @@ static Bytes independent_payload(const p::Envelope& envelope_value,
 }
 
 static void assert_exact_words(const Bytes& payload, const std::vector<u64>& expected) {
-    assert(payload.size() >= expected.size() * sizeof(u64));
-    for (std::size_t index = 0u; index < expected.size(); ++index)
-        assert(read(payload, index * sizeof(u64)) == expected[index]);
+    assert(payload.size() >=
+           arithmetic::checked_test_product<std::size_t>(expected.size(), sizeof(u64)));
+    std::size_t offset = 0;
+    for (const u64 word : expected) {
+        assert(read(payload, offset) == word);
+        arithmetic::add_test_count(offset, sizeof(u64));
+    }
 }
 
 static void golden() {

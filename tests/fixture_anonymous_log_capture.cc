@@ -1,5 +1,6 @@
 #include "fixture_anonymous_log_capture.h"
 
+#include "rut/common/checked_arithmetic.h"
 #include <cerrno>
 #include <cstdint>
 
@@ -291,17 +292,21 @@ bool AnonymousLogCapture::snapshot_at_offset(off_t offset,
     bytes.resize(static_cast<std::size_t>(offset));
     std::size_t read_offset = 0u;
     while (read_offset < bytes.size()) {
-        const ssize_t result = reader(fd_,
-                                      bytes.data() + read_offset,
-                                      bytes.size() - read_offset,
-                                      static_cast<off_t>(read_offset));
+        std::size_t remaining = 0;
+        off_t position = 0;
+        if (sub_overflow(bytes.size(), read_offset, &remaining) ||
+            add_overflow(read_offset, 0, &position)) {
+            fail(diagnostic, FailurePhase::Read, EOVERFLOW);
+            bytes.clear();
+            return false;
+        }
+        const ssize_t result = reader(fd_, bytes.data() + read_offset, remaining, position);
         if (result < 0 && errno == EINTR) continue;
-        if (result <= 0 || static_cast<std::size_t>(result) > bytes.size() - read_offset) {
+        if (result <= 0 || !try_add_to(&read_offset, result) || read_offset > bytes.size()) {
             fail(diagnostic, FailurePhase::Read, result < 0 ? errno : EIO);
             bytes.clear();
             return false;
         }
-        read_offset += static_cast<std::size_t>(result);
     }
     return true;
 }

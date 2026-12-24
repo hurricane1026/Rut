@@ -1,5 +1,8 @@
 #include "rut/envoy/json.h"
 
+#include "rut/common/checked_arithmetic.h"
+#include "rut/common/trap.h"
+
 namespace rut::envoy {
 namespace {
 
@@ -12,10 +15,13 @@ bool is_digit(char c) {
 bool is_hex(char c) {
     return is_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
 }
-u32 hex_value(char c) {
-    if (c <= '9') return static_cast<u32>(c - '0');
-    if (c <= 'F') return static_cast<u32>(c - 'A') + 10u;
-    return static_cast<u32>(c - 'a') + 10u;
+i64 hex_value(char c) {
+    const bool decimal = c <= '9';
+    const char base = decimal ? '0' : (c <= 'F' ? 'A' : 'a');
+    i64 value = 0;
+    if (sub_overflow(c, base, &value) || (!decimal && !try_add_to(&value, 10u)))
+        RUT_TRAP("invalid hexadecimal digit");
+    return value;
 }
 
 class Parser {
@@ -25,6 +31,10 @@ public:
     FrontendResult<u32> run() {
         doc_.nodes.len = 0;
         doc_.root = kJsonNoNode;
+        if (source_.len >= UINT32_MAX)
+            return frontend_error(FrontendError::TooManyItems,
+                                  here(),
+                                  lit_str("JSON input exceeds source span capacity"));
         skip_space();
         if (pos_ >= source_.len)
             return frontend_error(FrontendError::UnexpectedEof, here(), lit_str("empty JSON text"));
@@ -44,12 +54,12 @@ private:
 
     void advance() {
         if (source_.ptr[pos_] == '\n') {
-            line_++;
+            if (!try_add_to(&line_, 1u)) RUT_TRAP("JSON line exceeds source span capacity");
             col_ = 1;
         } else {
-            col_++;
+            if (!try_add_to(&col_, 1u)) RUT_TRAP("JSON column exceeds source span capacity");
         }
-        pos_++;
+        if (!try_add_to(&pos_, 1u)) RUT_TRAP("JSON offset exceeds source span capacity");
     }
 
     void skip_space() {
@@ -63,11 +73,12 @@ private:
         JsonNode node{};
         node.kind = kind;
         node.span = span;
+        const auto index = doc_.nodes.len;
         if (!doc_.nodes.push(node))
             return frontend_error(FrontendError::TooManyItems,
                                   span,
                                   lit_str("JSON document exceeds the bounded node capacity"));
-        return doc_.nodes.len - 1u;
+        return index;
     }
 
     void finish_span(u32 index, u32 start, u32 line, u32 col) {
@@ -140,11 +151,13 @@ private:
         Span pending_high_span{};
         while (!at_end()) {
             const char c = peek();
-            if (pending_high_surrogate &&
-                !(c == '\\' && pos_ + 1u < source_.len && source_.ptr[pos_ + 1u] == 'u')) {
-                return frontend_error(FrontendError::UnexpectedChar,
-                                      pending_high_span,
-                                      lit_str("unpaired UTF-16 surrogate in \\u escape"));
+            if (pending_high_surrogate) {
+                auto next = pos_;
+                if (c != '\\' || !try_add_to(&next, 1u) || next >= source_.len ||
+                    source_.ptr[next] != 'u')
+                    return frontend_error(FrontendError::UnexpectedChar,
+                                          pending_high_span,
+                                          lit_str("unpaired UTF-16 surrogate in \\u escape"));
             }
             if (c == '"') {
                 const Str raw = source_.slice(start, pos_);
@@ -176,7 +189,9 @@ private:
                             return frontend_error(FrontendError::UnexpectedChar,
                                                   here(),
                                                   lit_str("invalid \\u escape in JSON string"));
-                        value = value * 16u + hex_value(peek());
+                        if (mul_overflow(value, 16u, &value) ||
+                            !try_add_to(&value, hex_value(peek())))
+                            RUT_TRAP("JSON Unicode escape exceeds its storage");
                         advance();
                     }
                     const Span escape_span{esc_start, pos_, esc_line, esc_col};
@@ -261,19 +276,18 @@ private:
     }
 
     bool match_word(const char* word, u32 n) {
-        if (pos_ + n > source_.len) return false;
-        for (u32 i = 0; i < n; i++) {
-            if (source_.ptr[pos_ + i] != word[i]) return false;
-        }
+        auto end = pos_;
+        if (!try_add_to(&end, n) || end > source_.len) return false;
+        if (__builtin_memcmp(source_.ptr + pos_, word, n) != 0) return false;
         for (u32 i = 0; i < n; i++) advance();
         return true;
     }
 
-    FrontendResult<u32> parse_value(u32 depth) {
+    FrontendResult<decltype(JsonDocument::root)> parse_value(i64 depth) {
         if (at_end())
             return frontend_error(
                 FrontendError::UnexpectedEof, here(), lit_str("unexpected end of JSON text"));
-        if (depth > kMaxJsonDepth)
+        if (depth > range_int{kMaxJsonDepth}.value())
             return frontend_error(FrontendError::TooManyItems,
                                   here(),
                                   lit_str("JSON nesting exceeds the bounded depth"));
@@ -281,8 +295,11 @@ private:
         const u32 line = line_;
         const u32 col = col_;
         const char c = peek();
-        if (c == '{') return parse_object(depth);
-        if (c == '[') return parse_array(depth);
+        if (c == '{' || c == '[') {
+            auto child_depth = depth;
+            if (!try_add_to(&child_depth, 1u)) RUT_TRAP("JSON nesting counter exceeds its storage");
+            return c == '{' ? parse_object(child_depth) : parse_array(child_depth);
+        }
         if (c == '"') {
             bool has_escape = false;
             auto raw = scan_string(&has_escape);
@@ -305,7 +322,7 @@ private:
             FrontendError::UnexpectedChar, here(), lit_str("unexpected byte in JSON value"));
     }
 
-    FrontendResult<u32> parse_array(u32 depth) {
+    FrontendResult<decltype(JsonDocument::root)> parse_array(i64 child_depth) {
         const u32 start = pos_;
         const u32 line = line_;
         const u32 col = col_;
@@ -321,7 +338,7 @@ private:
         u32 last = kJsonNoNode;
         for (;;) {
             skip_space();
-            auto element = parse_value(depth + 1u);
+            auto element = parse_value(child_depth);
             if (!element) return element;
             link_child(array.value(), &last, element.value());
             skip_space();
@@ -343,7 +360,7 @@ private:
         }
     }
 
-    FrontendResult<u32> parse_object(u32 depth) {
+    FrontendResult<decltype(JsonDocument::root)> parse_object(i64 child_depth) {
         const u32 start = pos_;
         const u32 line = line_;
         const u32 col = col_;
@@ -396,7 +413,7 @@ private:
                                       lit_str("expected ':' after JSON object key"));
             advance();
             skip_space();
-            auto value = parse_value(depth + 1u);
+            auto value = parse_value(child_depth);
             if (!value) return value;
             JsonNode& member = doc_.nodes[value.value()];
             member.has_key = true;
@@ -430,7 +447,7 @@ private:
             doc_.nodes[*last].next_sibling = child;
         }
         *last = child;
-        p.child_count++;
+        if (!try_add_to(&p.child_count, 1u)) RUT_TRAP("JSON child count exceeds its storage");
     }
 
     Str source_{};
@@ -460,15 +477,14 @@ FrontendResult<u32> parse_json(Str source, JsonDocument& doc) {
 bool json_u32(const JsonNode& node, u32* out) {
     if (node.kind != JsonKind::Number || out == nullptr || node.raw.len == 0u) return false;
     if (node.raw.len > 1u && node.raw.ptr[0] == '0') return false;
-    u64 value = 0;
-    for (u32 i = 0; i < node.raw.len; i++) {
-        const char c = node.raw.ptr[i];
-        if (!is_digit(c)) return false;
-        value = value * 10u + static_cast<u64>(c - '0');
-        if (value > 0xffffffffu) return false;
+    i64 value = 0;
+    for (const char *p = node.raw.ptr, *end = p + node.raw.len.value(); p != end; ++p) {
+        i64 digit = 0;
+        if (!is_digit(*p) || sub_overflow(*p, '0', &digit) || mul_overflow(value, 10u, &value) ||
+            !try_add_to(&value, digit) || value > range_constant<UINT32_MAX>().value())
+            return false;
     }
-    *out = static_cast<u32>(value);
-    return true;
+    return range_int{value}.to(out);
 }
 
 }  // namespace rut::envoy

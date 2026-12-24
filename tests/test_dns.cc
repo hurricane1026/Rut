@@ -2,7 +2,7 @@
 #include "rut/runtime/dns.h"
 #include "rut/runtime/https_fetch.h"
 #include "rut/runtime/net_client.h"
-#include "test.h"
+#include "test_buffer.h"
 
 #include <arpa/inet.h>
 #include <poll.h>
@@ -17,14 +17,20 @@ void put(u8* p, u16 v) {
     p[0] = static_cast<u8>(v >> 8);
     p[1] = static_cast<u8>(v);
 }
-u32 response(u8* p, u32 length, u16 type = 1, u32 ttl = 1) {
-    put(p + 2, 0x8180);
-    put(p + 6, 1);
-    const u8 record[] = {0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 1, 0, 4, 127, 0, 0, 1};
-    memcpy(p + length, record, sizeof(record));
-    put(p + length + 2, type);
-    p[length + 9] = static_cast<u8>(ttl);
-    return length + sizeof(record);
+constexpr u8 kAddressRecord[] = {0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 1, 0, 4, 127, 0, 0, 1};
+constexpr u8 kAliasRecord[] = {0xc0, 12,  0,   5,   0, 1,   0,   0,   0,   0,   0,   15,  5, 'a',
+                               'l',  'i', 'a', 's', 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 0};
+
+template <size_t Capacity>
+size_t response(u8 (&packet)[Capacity], size_t length, u16 type = 1, i64 ttl = 1) {
+    put(packet + 2, 0x8180);
+    put(packet + 6, 1);
+    u8 record[sizeof(kAddressRecord)];
+    memcpy(record, kAddressRecord, sizeof(record));
+    put(record + 2, type);
+    record[9] = test::checked_test_integer<u8>(ttl);
+    test::append_test_bytes(packet, length, record, sizeof(record));
+    return length;
 }
 struct Peer {
     int udp = -1, tcp = -1;
@@ -71,41 +77,42 @@ struct Peer {
             socklen_t size = sizeof(from);
             const auto n = recvfrom(
                 p.udp, packet, sizeof(packet), 0, reinterpret_cast<sockaddr*>(&from), &size);
-            if (n > 12) {
+            constexpr size_t kResponseReserve = sizeof(kAliasRecord) + sizeof(kAddressRecord);
+            constexpr ssize_t kMaxRequestSize = sizeof(packet) - kResponseReserve;
+            if (n > 12 && n <= kMaxRequestSize) {
                 __atomic_add_fetch(&p.queries, 1u, __ATOMIC_RELAXED);
                 if (!p.silence) {
-                    u32 length = response(packet, static_cast<u32>(n), 1, p.ttl);
+                    const auto question = test::checked_test_integer<size_t>(n);
+                    auto length = response(packet, question, 1, p.ttl);
                     if (p.alias && packet[12] == 5 && !memcmp(packet + 13, "cache", 5)) {
-                        const u8 cname[] = {0xc0, 12,  0,   5,   0,   1,   0,   0,   0,
-                                            0,    0,   15,  5,   'a', 'l', 'i', 'a', 's',
-                                            7,    'e', 'x', 'a', 'm', 'p', 'l', 'e', 0};
-                        memcpy(packet + n, cname, sizeof(cname));
-                        length = static_cast<u32>(n) + sizeof(cname);
+                        length = question;
+                        test::append_test_bytes(packet, length, kAliasRecord, sizeof(kAliasRecord));
                     }
                     if (p.multiple) {
                         // A TCP connection to the limited broadcast address is
                         // rejected immediately on every supported platform.
-                        packet[length - 4] = 255;
-                        packet[length - 3] = 255;
-                        packet[length - 2] = 255;
-                        packet[length - 1] = 255;
-                        memcpy(packet + length, packet + n, 16);
-                        packet[length + 12] = 127;
-                        packet[length + 13] = 0;
-                        packet[length + 14] = 0;
-                        packet[length + 15] = 1;
-                        length += 16;
+                        constexpr u8 kBroadcast[] = {255, 255, 255, 255};
+                        const auto address =
+                            test::checked_test_difference(length, sizeof(kBroadcast));
+                        memcpy(packet + address, kBroadcast, sizeof(kBroadcast));
+                        u8 duplicate[sizeof(kAddressRecord)];
+                        memcpy(duplicate, packet + question, sizeof(duplicate));
+                        constexpr size_t kAddressOffset = sizeof(duplicate) - sizeof(kBroadcast);
+                        memcpy(duplicate + kAddressOffset,
+                               kAddressRecord + kAddressOffset,
+                               sizeof(kBroadcast));
+                        test::append_test_bytes(packet, length, duplicate, sizeof(duplicate));
                         put(packet + 6, 2);
                     }
                     if (p.truncation) {
                         put(packet + 2, 0x8380);
                         put(packet + 6, 0);
-                        length = static_cast<u32>(n);
+                        length = question;
                     }
                     if (p.nxdomain) {
                         put(packet + 2, 0x8183);
                         put(packet + 6, 0);
-                        length = static_cast<u32>(n);
+                        length = question;
                     }
                     sendto(p.udp, packet, length, 0, reinterpret_cast<sockaddr*>(&from), size);
                 }
@@ -253,31 +260,12 @@ TEST(dns, parser_cname_reordering_ttl_and_unrelated_glue) {
     put(packet + 2, 0x8180);
     put(packet + 6, 2);
     u32 at = n;
-    packet[at++] = 5;
-    memcpy(packet + at, "alias", 5);
-    at += 5;
-    packet[at++] = 0xc0;
-    packet[at++] = 18;
-    put(packet + at, 1);
-    put(packet + at + 2, 1);
-    memset(packet + at + 4, 0, 4);
-    packet[at + 7] = 20;
-    put(packet + at + 8, 4);
-    at += 10;
-    packet[at++] = 127;
-    packet[at++] = 0;
-    packet[at++] = 0;
-    packet[at++] = 1;
-    packet[at++] = 0xc0;
-    packet[at++] = 12;
-    put(packet + at, 5);
-    put(packet + at + 2, 1);
-    memset(packet + at + 4, 0, 4);
-    packet[at + 7] = 2;
-    put(packet + at + 8, 2);
-    at += 10;
-    packet[at++] = 0xc0;
-    packet[at++] = static_cast<u8>(n);
+    constexpr u8 kAliasThenAddress[] = {
+        5,   'a', 'l', 'i', 'a',  's', 0xc0, 18, 0, 1, 0, 1, 0, 0, 0, 20, 0,    4,
+        127, 0,   0,   1,   0xc0, 12,  0,    5,  0, 1, 0, 0, 0, 2, 0, 2,  0xc0,
+    };
+    test::append_test_bytes(packet, at, kAliasThenAddress, sizeof(kAliasThenAddress));
+    test::append_test_byte(packet, at) = test::checked_test_integer<u8>(n);
     DnsResult result;
     CHECK(dns_answer(packet, at, "cache.example", 9, result) == DnsAnswer::Addresses);
     CHECK_EQ(result.ttl, 2u);
@@ -424,21 +412,21 @@ TEST(dns, distinct_address_overflow_is_reported_without_counting_duplicates) {
     const auto question = question_size.to<decltype(DnsQuery::question_size)>();
     REQUIRE(question > 0);
     u32 end = question;
-    const u8 record[] = {0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 1, 0, 4, 127, 0, 0, 1};
+    u8 record[sizeof(kAddressRecord)];
+    memcpy(record, kAddressRecord, sizeof(record));
     put(packet + 2, 0x8180);
     put(packet + 6, 10);
     for (u32 i = 0; i < 10; ++i) {
-        memcpy(packet + end, record, sizeof(record));
-        packet[end + 15] = static_cast<u8>(i == 9 ? 1 : i + 1);
-        end = static_cast<u32>(static_cast<i64>(end) + sizeof(record));
+        record[15] = i == 9 ? u8{1} : test::checked_test_sum<u8>(i, 1u);
+        test::append_test_bytes(packet, end, record, sizeof(record));
     }
     DnsResult result;
     CHECK(dns_answer(packet, end, "cache.example", 7, result) == DnsAnswer::Addresses);
     CHECK_EQ(result.count, 8u);
     CHECK(result.overflow);
     put(packet + 6, 9);
-    end = static_cast<u32>(static_cast<i64>(end) - sizeof(record));
-    packet[end - 1] = 1;
+    test::subtract_test_count(end, sizeof(record));
+    packet[test::checked_test_difference(end, 1u)] = 1;
     CHECK(dns_answer(packet, end, "cache.example", 7, result) == DnsAnswer::Addresses);
     CHECK_EQ(result.count, 8u);
     CHECK_FALSE(result.overflow);

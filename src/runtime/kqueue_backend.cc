@@ -1,5 +1,6 @@
 #include "rut/runtime/kqueue_backend.h"
 
+#include "rut/common/checked_index_range.h"
 #include "rut/platform/socket.h"
 #include "rut/runtime/access_log.h"
 #include "rut/runtime/send_progress.h"
@@ -72,7 +73,8 @@ IoEvent completion(u32 id, IoEventType type, i32 result, u32 episode = 0, u8 aux
 int tls_error(SSL* ssl, int result) {
     const int error = SSL_get_error(ssl, result);
     if (error == SSL_ERROR_ZERO_RETURN) return 0;
-    if (error == SSL_ERROR_SYSCALL) return errno ? -errno : -ECONNRESET;
+    if (error == SSL_ERROR_SYSCALL)
+        return errno ? Error::from_errno(Error::Source::Socket).negative_result() : -ECONNRESET;
     return -EPROTO;
 }
 }  // namespace
@@ -87,7 +89,8 @@ core::Expected<void, Error> KqueueBackend::init(u32 /*shard_id*/, i32 listener) 
     pending_count = pending_streak_ = 0;
     tls_read_hint_ = kMaxFdMap;
     failure_.store(0, std::memory_order_relaxed);
-    for (u32 i = 0; i < kMaxFdMap; i++) {
+    for (const auto index : checked_index_range<kMaxFdMap>::constant<kMaxFdMap>()) {
+        const auto i = index.to<decltype(IoEvent::conn_id)>();
         downstream_fd_map[i] = upstream_fd_map[i] = -1;
         active_upstream_episode[i] = 0;
         downstream_read_[i] = upstream_read_[i] = ReadMode::Disabled;
@@ -268,22 +271,38 @@ void KqueueBackend::clear_send_state(u32 id) {
     upstream_send_state[id].type = IoEventType::UpstreamSend;
 }
 
-bool KqueueBackend::queue(u32 id, IoEventType type, i32 result, u32 episode, u8 aux) {
-    if (pending_count == kPendingCap) return false;
-    pending_[pending_count++] = completion(id, type, result, episode, aux);
+[[nodiscard]] bool KqueueBackend::queue(const IoEvent& event) {
+    range_int<0, kPendingCap> index;
+    if (!index.try_set(pending_count)) return false;
+    index.at(pending_) = event;
+    pending_count = (index + range_constant<1>()).to<decltype(pending_count)>();
     return true;
+}
+
+[[nodiscard]] bool KqueueBackend::queue(decltype(IoEvent::conn_id) id,
+                                        IoEventType type,
+                                        IoEvent::Result result,
+                                        decltype(IoEvent::upstream_episode) episode,
+                                        u8 aux) {
+    return queue(completion(id, type, result, episode, aux));
 }
 
 [[nodiscard]] i64 KqueueBackend::pop_pending(IoEvent* event, Connection* conns, i64 max_conns) {
     while (pending_count) {
-        const IoEvent candidate = pending_[--pending_count];
+        range_int<1, kPendingCap + 1> count;
+        if (!count.try_set(pending_count)) RUT_TRAP("invalid kqueue pending completion count");
+        const auto index = count - range_constant<1>();
+        const IoEvent candidate = index.at(pending_);
+        pending_count = index.to<decltype(pending_count)>();
         if (io_event_is_upstream(candidate.type) &&
             (!valid_owner(candidate.conn_id, candidate.upstream_episode) || !conns ||
              range_int{candidate.conn_id}.value() >= max_conns ||
              conns[candidate.conn_id].upstream_episode != candidate.upstream_episode))
             continue;
         *event = candidate;
-        pending_streak_++;
+        range_int<0, kPendingBurstQuota> streak;
+        if (!streak.try_set(pending_streak_)) RUT_TRAP("invalid kqueue pending completion streak");
+        pending_streak_ = (streak + range_constant<1>()).to<decltype(pending_streak_)>();
         return 1;
     }
     return 0;
@@ -337,7 +356,9 @@ i32 KqueueBackend::flush_send(SendState& state, SSL* ssl) {
                            platform::kSendFlags);
             if (written < 0 && errno == EINTR) continue;
             if (written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return kWouldBlock;
-            if (written <= 0) return written == 0 ? -EPIPE : -errno;
+            if (written <= 0)
+                return written == 0 ? -EPIPE
+                                    : Error::from_errno(Error::Source::Socket).negative_result();
         }
         range_int<1, __int128_t{INT32_MAX} + 1> completed;
         if (!completed.try_set(written) ||
@@ -356,7 +377,7 @@ bool KqueueBackend::finish_send(u32 id, SendState& state, SSL* ssl, IoEvent& eve
         if (arm_send(id, state)) return false;
         event = completion(id,
                            state.type,
-                           -errno,
+                           Error::from_errno(Error::Source::Kqueue).negative_result(),
                            state.upstream_episode,
                            state.upstream_episode ? kLocalSubmitFailureAux : 0);
     } else {
@@ -404,7 +425,8 @@ bool KqueueBackend::finish_send(u32 id, SendState& state, SSL* ssl, IoEvent& eve
         return false;
     }
     IoEvent event{};
-    if (finish_send(id, state, nullptr, event)) pending_[pending_count++] = event;
+    if (finish_send(id, state, nullptr, event) && !queue(event))
+        RUT_TRAP("kqueue send completion queue unexpectedly full");
     return true;
 }
 
@@ -423,7 +445,8 @@ bool KqueueBackend::finish_send(u32 id, SendState& state, SSL* ssl, IoEvent& eve
 bool KqueueBackend::add_recv_tls(Connection& conn) {
     if (pending_count == kPendingCap || !add_recv(conn.fd, conn.id)) return false;
     IoEvent event{};
-    if (receive(conn, false, event)) pending_[pending_count++] = event;
+    if (receive(conn, false, event) && !queue(event))
+        RUT_TRAP("kqueue receive completion queue unexpectedly full");
     return true;
 }
 
@@ -451,7 +474,8 @@ bool KqueueBackend::add_recv_tls(Connection& conn) {
         return false;
     }
     IoEvent event{};
-    if (finish_send(id, send_state[id], conn.tls, event)) pending_[pending_count++] = event;
+    if (finish_send(id, send_state[id], conn.tls, event) && !queue(event))
+        RUT_TRAP("kqueue TLS send completion queue unexpectedly full");
     return true;
 }
 
@@ -473,7 +497,11 @@ bool KqueueBackend::add_recv_tls(Connection& conn) {
     upstream_read_[id] = ReadMode::Disabled;
     const int result = connect(fd, static_cast<const sockaddr*>(addr), native_length);
     if (result == 0) return queue(id, IoEventType::UpstreamConnect, 0, episode);
-    if (errno != EINPROGRESS) return queue(id, IoEventType::UpstreamConnect, -errno, episode);
+    if (errno != EINPROGRESS)
+        return queue(id,
+                     IoEventType::UpstreamConnect,
+                     Error::from_errno(Error::Source::Socket).negative_result(),
+                     episode);
     if (fd < 0 || change(kqueue_fd,
                          range_int{fd}.max(range_constant<0>()).to_u64(),
                          EVFILT_WRITE,
@@ -481,7 +509,11 @@ bool KqueueBackend::add_recv_tls(Connection& conn) {
                          0,
                          0,
                          token(id, IoEventType::UpstreamConnect, episode)) < 0)
-        return queue(id, IoEventType::UpstreamConnect, -errno, episode, kLocalSubmitFailureAux);
+        return queue(id,
+                     IoEventType::UpstreamConnect,
+                     Error::from_errno(Error::Source::Kqueue).negative_result(),
+                     episode,
+                     kLocalSubmitFailureAux);
     return true;
 }
 
@@ -577,7 +609,7 @@ bool KqueueBackend::receive(Connection& conn, bool upstream, IoEvent& event) {
         if (result > 0)
             buf.commit(range_int{result}.max(range_constant<0>()).to<unsigned>());
         else if (result < 0)
-            result = -errno;
+            result = Error::from_errno(Error::Source::Socket).negative_result();
     }
     event = completion(id, type, result, episode);
     return true;
@@ -680,7 +712,9 @@ bool KqueueBackend::receive(Connection& conn, bool upstream, IoEvent& event) {
         socklen_t length = sizeof(error);
         if (getsockopt(upstream_fd_map[id], SOL_SOCKET, SO_ERROR, &error, &length) < 0)
             error = errno;
-        *events = completion(id, type, -error, episode);
+        const IoEvent::Result result =
+            error == 0 ? 0 : Error::make(error, Error::Source::Socket).negative_result();
+        *events = completion(id, type, result, episode);
         return 1;
     }
     if (type == IoEventType::Send || type == IoEventType::UpstreamSend) {
@@ -717,10 +751,14 @@ u32 KqueueBackend::cancel(i32 fd, u32 id, bool, bool, bool, bool, bool) {
         upstream_fd_map[id] = -1;
         upstream_read_[id] = ReadMode::Disabled;
     }
-    u32 keep = 0;
-    for (u32 i = 0; i < pending_count; i++)
-        if (pending_[i].conn_id != id) pending_[keep++] = pending_[i];
-    pending_count = keep;
+    checked_index_range<kPendingCap> pending;
+    if (!decltype(pending)::try_make(pending_count, &pending))
+        RUT_TRAP("invalid kqueue pending completion count");
+    pending_count = 0;
+    for (const auto i : pending) {
+        const auto& event = i.at(pending_);
+        if (event.conn_id != id && !queue(event)) RUT_TRAP("kqueue cancel compaction overflow");
+    }
     return 0;
 }
 

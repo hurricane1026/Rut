@@ -9,6 +9,7 @@
 #include "rut/compiler/verifier.h"
 #include "test.h"
 #include <string>
+#include <string_view>
 
 using namespace rut;
 using namespace rut::rir;
@@ -24,9 +25,21 @@ TEST(RirRateLimit, WideRuleFieldsRemainSigned64ThroughRuleSet) {
 // ── Helpers ─────────────────────────────────────────────────────────
 
 static Str lit(const char* s) {
-    u32 n = 0;
-    while (s[n]) n++;
-    return {s, n};
+    return {s, __builtin_strlen(s)};
+}
+
+static size_t instruction_fixture_index(const Block& block, size_t from_end) {
+    size_t index = 0;
+    if (sub_overflow(block.inst_count, from_end, &index)) test::test_arithmetic_failure();
+    return index;
+}
+
+static bool fixture_contains(Str output, Str needle) {
+    if (needle.empty()) return true;
+    if (output.empty() || output.ptr == nullptr || needle.ptr == nullptr) return false;
+    const std::string_view text(output.ptr, output.len.to_u64());
+    const std::string_view match(needle.ptr, needle.len.to_u64());
+    return text.find(match) != std::string_view::npos;
 }
 
 // Unwrap Expected in tests: check success then extract value.
@@ -173,14 +186,14 @@ TEST(RirVerifier, InternalHttpRaceRequiresExactAggregateResumeShape) {
 
     auto& entry_block = fn->blocks[entry.id];
     auto& resume_block = fn->blocks[resume.id];
-    auto& race_inst = entry_block.insts[entry_block.inst_count - 1];
+    auto& race_inst = entry_block.insts[instruction_fixture_index(entry_block, 1u)];
     auto expect_internal = [&](VerifyIssueCode code) {
         const auto result = verify_function(fn, 0, internal);
         CHECK_FALSE(result.ok);
         CHECK_EQ(result.issue.code, code);
     };
     const auto saved_race = race_inst;
-    race_inst.operands[0] = {fn->value_count + 1};
+    race_inst.operands[0] = {test::checked_test_sum(fn->value_count, 1u)};
     expect_internal(VerifyIssueCode::UnsupportedYieldTerminator);
     race_inst = saved_race;
     const Type* saved_operand_type = fn->values[p0.id].type;
@@ -192,11 +205,11 @@ TEST(RirVerifier, InternalHttpRaceRequiresExactAggregateResumeShape) {
     expect_internal(VerifyIssueCode::UnsupportedYieldTerminator);
     fn->values[p0.id].type = saved_operand_type;
     const Value saved_input_def = fn->values[p0.id];
-    fn->values[p0.id].def_inst = entry_block.inst_count - 1;
+    fn->values[p0.id].def_inst = instruction_fixture_index(entry_block, 1u);
     expect_internal(VerifyIssueCode::UnsupportedYieldTerminator);
     fn->values[p0.id] = saved_input_def;
     const Value saved_result_def = fn->values[race.id];
-    fn->values[race.id].def_inst = entry_block.inst_count - 2;
+    fn->values[race.id].def_inst = instruction_fixture_index(entry_block, 2u);
     expect_internal(VerifyIssueCode::YieldMetadataMismatch);
     fn->values[race.id] = saved_result_def;
     const Type* saved_reply_type = sd->fields()[2].type;
@@ -254,6 +267,8 @@ TEST(RirLiveness, CompactWordBoundaries) {
     for (u32 candidate_count : {63u, 64u, 65u}) {
         TestContext ctx;
         REQUIRE(ctx.init());
+        checked_index_range<65> candidate_range;
+        REQUIRE(checked_index_range<65>::try_make(candidate_count, &candidate_range));
 
         Function fn{};
         fn.blocks = ctx.arena.alloc_array<Block>(2);
@@ -263,19 +278,20 @@ TEST(RirLiveness, CompactWordBoundaries) {
         fn.value_count = candidate_count;
         fn.value_cap = candidate_count;
         REQUIRE(fn.blocks && fn.values);
-        fn.blocks[0] = {
-            BlockId{0}, lit("entry"), nullptr, candidate_count + 1, candidate_count + 1};
-        fn.blocks[1] = {BlockId{1}, lit("call"), nullptr, candidate_count + 2, candidate_count + 2};
-        fn.blocks[0].insts = ctx.arena.alloc_array<Instruction>(candidate_count + 1);
-        fn.blocks[1].insts = ctx.arena.alloc_array<Instruction>(candidate_count + 2);
+        const auto entry_capacity = test::checked_test_sum(candidate_count, 1u);
+        const auto call_capacity = test::checked_test_sum(candidate_count, 2u);
+        fn.blocks[0] = {BlockId{0}, lit("entry"), nullptr, entry_capacity, entry_capacity};
+        fn.blocks[1] = {BlockId{1}, lit("call"), nullptr, call_capacity, call_capacity};
+        fn.blocks[0].insts = ctx.arena.alloc_array<Instruction>(entry_capacity);
+        fn.blocks[1].insts = ctx.arena.alloc_array<Instruction>(call_capacity);
         REQUIRE(fn.blocks[0].insts && fn.blocks[1].insts);
 
-        for (u32 i = 0; i < candidate_count; ++i) {
-            auto& definition = fn.blocks[0].insts[i];
+        for (const auto i : candidate_range) {
+            auto& definition = fn.blocks[0].insts[i.index()];
             definition = {};
             definition.op = Opcode::ConstI32;
-            definition.result = ValueId{i};
-            fn.values[i] = {nullptr, BlockId{0}, i};
+            definition.result = ValueId{i.to<decltype(ValueId::id)>()};
+            fn.values[i.index()] = {nullptr, BlockId{0}, i.to<decltype(Value::def_inst)>()};
         }
         auto& jump = fn.blocks[0].insts[candidate_count];
         jump = {};
@@ -288,24 +304,61 @@ TEST(RirLiveness, CompactWordBoundaries) {
         call.op = Opcode::JsonOp;
         call.result = kNoValue;
         call.imm.i32_val = i32(json::Op::HttpCall);
-        for (u32 i = 0; i < candidate_count; ++i) {
-            auto& use = fn.blocks[1].insts[i + 1];
+        for (const auto i : candidate_range) {
+            auto& use = fn.blocks[1].insts[(i + range_constant<1>()).index()];
             use = {};
             use.op = Opcode::ReqSetHeader;
             use.result = kNoValue;
             use.operand_count = 1;
-            use.operands[0] = ValueId{i};
+            use.operands[0] = ValueId{i.to<decltype(ValueId::id)>()};
         }
-        auto& ret = fn.blocks[1].insts[candidate_count + 1];
+        auto& ret = fn.blocks[1].insts[entry_capacity];
         ret = {};
         ret.op = Opcode::RetStatus;
         ret.result = kNoValue;
 
         u32 saved[65]{};
         REQUIRE(rir::call_live_values(fn, ctx.arena, saved));
-        for (u32 i = 0; i < candidate_count; ++i) CHECK_EQ(saved[i], 1u);
+        for (const auto i : candidate_range) CHECK_EQ(saved[i.index()], 1u);
         ctx.destroy();
     }
+}
+
+TEST(RirLiveness, BranchBuildsBothSuccessorEdges) {
+    TestContext ctx;
+    REQUIRE(ctx.init());
+
+    Function fn{};
+    fn.block_count = 3;
+    fn.block_cap = 3;
+    fn.blocks = ctx.arena.alloc_array<Block>(3);
+    REQUIRE(fn.blocks);
+    for (const auto i : checked_index_range<3>::constant<3>()) {
+        fn.blocks[i.index()] = {BlockId{i.to<decltype(BlockId::id)>()},
+                                lit("branch"),
+                                ctx.arena.alloc_array<Instruction>(1),
+                                1,
+                                1};
+        REQUIRE(fn.blocks[i.index()].insts);
+        fn.blocks[i.index()].insts[0] = {};
+        fn.blocks[i.index()].insts[0].result = kNoValue;
+    }
+    fn.blocks[0].insts[0].op = Opcode::Br;
+    fn.blocks[0].insts[0].imm.block_targets[0] = BlockId{1};
+    fn.blocks[0].insts[0].imm.block_targets[1] = BlockId{2};
+    fn.blocks[1].insts[0].op = Opcode::RetStatus;
+    fn.blocks[2].insts[0].op = Opcode::RetStatus;
+
+    call_liveness_detail::Region regions[3]{};
+    call_liveness_detail::Region* work[3]{};
+    REQUIRE(call_liveness_detail::build_regions(fn, regions, work));
+    CHECK_EQ(regions[0].successors[0], &regions[1]);
+    CHECK_EQ(regions[0].successors[1], &regions[2]);
+    REQUIRE(regions[1].predecessors);
+    REQUIRE(regions[2].predecessors);
+    CHECK_EQ(regions[1].predecessors->source, &regions[0]);
+    CHECK_EQ(regions[2].predecessors->source, &regions[0]);
+    ctx.destroy();
 }
 
 // ── Type System Tests ───────────────────────────────────────────────
@@ -834,12 +887,7 @@ TEST(RirPrinter, TargetTransformInstructionPrintsImmediateInFunction) {
     Str output{pb.data, pb.len};
     const Str expected = lit("req.set_target_transform 1");
     bool found = false;
-    for (u32 i = 0; i + expected.len.value() <= output.len.value(); i++) {
-        if (output.slice(i, i + expected.len.value()).eq(expected)) {
-            found = true;
-            break;
-        }
-    }
+    found = fixture_contains(output, expected);
     CHECK(found);
 
     // A directly forged negative immediate must remain visible in complete
@@ -850,12 +898,7 @@ TEST(RirPrinter, TargetTransformInstructionPrintsImmediateInFunction) {
     output = {pb.data, pb.len};
     const Str forged = lit("req.set_target_transform -1");
     found = false;
-    for (u32 i = 0; i + forged.len.value() <= output.len.value(); i++) {
-        if (output.slice(i, i + forged.len.value()).eq(forged)) {
-            found = true;
-            break;
-        }
-    }
+    found = fixture_contains(output, forged);
     CHECK(found);
     ctx.destroy();
 }
@@ -882,19 +925,14 @@ TEST(RirRedirect, BuilderVerifierAndPrinterRejectInvalidIds) {
     const Str output{pb.data, pb.len};
     const Str expected = lit("ret.redirect 65535");
     bool found = false;
-    for (u32 i = 0; i + expected.len.value() <= output.len.value(); i++) {
-        if (output.slice(i, i + expected.len.value()).eq(expected)) {
-            found = true;
-            break;
-        }
-    }
+    found = fixture_contains(output, expected);
     CHECK(found);
 
-    fn->entry()->insts[fn->entry()->inst_count - 1].imm.i32_val = 0;
+    fn->entry()->insts[instruction_fixture_index(*fn->entry(), 1u)].imm.i32_val = 0;
     verify = verify_function(fn);
     CHECK_FALSE(verify.ok);
     CHECK_EQ(verify.issue.code, VerifyIssueCode::InvalidRedirectPolicyId);
-    fn->entry()->insts[fn->entry()->inst_count - 1].imm.i32_val = -1;
+    fn->entry()->insts[instruction_fixture_index(*fn->entry(), 1u)].imm.i32_val = -1;
     verify = verify_function(fn);
     CHECK_FALSE(verify.ok);
     CHECK_EQ(verify.issue.code, VerifyIssueCode::InvalidRedirectPolicyId);
@@ -1917,7 +1955,7 @@ TEST(RirVerifier, PeerContractDetectsReceiveBeforeSendInGeneratedHandler) {
         VOK(b.set_explicit_resume_blocks(fn, blocks, 4));
         for (u32 i = 0; i < 3; ++i) {
             b.set_insert_point(fn, blocks[i]);
-            VOK(b.emit_yield_event(kinds[i], 1, static_cast<u16>(i + 1)));
+            VOK(b.emit_yield_event(kinds[i], 1, test::checked_test_sum<u16>(i, 1u)));
         }
         b.set_insert_point(fn, blocks[3]);
         VOK(b.emit_ret_status(204));
@@ -2291,7 +2329,9 @@ TEST(RirBuilder, InstructionOverflow) {
     CHECK_EQ(fn->value_count, 40u);
     CHECK_EQ(fn->entry()->inst_count, 40u);
 
-    ValueId last = {fn->value_count - 1};
+    decltype(ValueId::id) last_index = 0;
+    REQUIRE(!sub_overflow(fn->value_count, 1u, &last_index));
+    ValueId last = {last_index};
     CHECK_EQ(fn->entry()->insts[39].result, last);
     CHECK_EQ(fn->entry()->insts[39].imm.i32_val, 39);
 
@@ -2314,7 +2354,8 @@ TEST(RirBuilder, ValueOverflow) {
         b.set_insert_point(fn, bid);
 
         for (u32 i = 0; i < 32; i++) {
-            auto vid = V(b.emit_const_i32(static_cast<i32>(blk_idx * 32 + i)));
+            auto vid = V(b.emit_const_i32(
+                test::checked_test_sum(test::checked_test_product<i64>(blk_idx, 32), i)));
             CHECK(vid != kNoValue);
         }
     }
@@ -2354,12 +2395,7 @@ TEST(RirBuilder, YieldHttpGetNoHeaders) {
     Str output = {pb.data, pb.len};
     bool found_bogus = false;
     Str bogus = lit("%4294967295");
-    for (u32 i = 0; i + bogus.len.value() <= output.len.value(); i++) {
-        if (output.slice(i, i + bogus.len.value()).eq(bogus)) {
-            found_bogus = true;
-            break;
-        }
-    }
+    found_bogus = fixture_contains(output, bogus);
     CHECK(!found_bogus);
 
     ctx.destroy();
@@ -2568,7 +2604,9 @@ TEST(RirVerifier, ExactStrictLocalResponseRejectsForgedInventory) {
         mod.strict_local_response_policy_count = 1;
         auto& binding = mod.exact_strict_local_response_bindings[0];
         const Str path{"/static", 7};
-        for (u32 i = 0; i < path.len.value(); i++) binding.path[i] = path.ptr[i];
+        const auto bytes = path.len.to_u64();
+        if (bytes > sizeof(binding.path)) test::test_arithmetic_failure();
+        __builtin_memcpy(binding.path, path.ptr, bytes);
         CHECK(path.len.to(&binding.path_len));
         binding.method = kRouteMethodGet;
         binding.policy_id = 1;
@@ -2939,10 +2977,7 @@ TEST(RirPrinter, StrictLocalResponsePrintsHeaderOrder) {
 
     auto contains = [&](const char* needle) {
         const Str expected = lit(needle);
-        for (u32 i = 0; i + expected.len.value() <= output.len.value(); i++) {
-            if (output.slice(i, i + expected.len.value()).eq(expected)) return true;
-        }
-        return false;
+        return fixture_contains(output, expected);
     };
     CHECK(
         contains("local_response#1: version=HTTP/1.1, status=400, reason=\"Bad Request\", "
@@ -3046,10 +3081,7 @@ TEST(RirPrinter, FailurePolicyPrintsHeaderOrder) {
 
     auto contains = [&](const char* needle) {
         const Str expected = lit(needle);
-        for (u32 i = 0; i + expected.len.value() <= output.len.value(); i++) {
-            if (output.slice(i, i + expected.len.value()).eq(expected)) return true;
-        }
-        return false;
+        return fixture_contains(output, expected);
     };
     CHECK(
         contains("failure_policy#1: version=HTTP/1.1, status=502, reason=\"Bad Gateway\", "
@@ -3168,7 +3200,7 @@ TEST(RirVerifier, WebSocketMessageFieldsCheckIdentityArityAndResultType) {
     auto entry = V(b.create_block(fn, lit("entry")));
     b.set_insert_point(fn, entry);
     CHECK_FALSE(b.emit_ws_message_field(static_cast<WsMessageFieldId>(255)));
-    for (u32 field = 0; ws_message_field_valid(field); ++field)
+    for (i64 field = 0; ws_message_field_valid(field); test::add_test_count(field))
         V(b.emit_ws_message_field(static_cast<WsMessageFieldId>(field)));
     VOK(b.emit_ret_status(200));
     REQUIRE(verify_function(fn).ok);
@@ -3435,6 +3467,31 @@ TEST(RirBuilder, PhiValidatesEdgesTypesAndIncomingDominance) {
     VOK(b.emit_jmp(merge));
     CHECK(verify_function(fn).issue.code == VerifyIssueCode::InvalidPhi);
     tc.destroy();
+}
+
+TEST(RirVerifier, PhiCollectsBothBranchEdges) {
+    TestContext ctx;
+    REQUIRE(ctx.init());
+    Builder b;
+    b.init(&ctx.mod);
+    auto* fn = V(b.create_function(lit("branch_phi"), lit("/"), 1));
+    const auto entry = V(b.create_block(fn, lit("entry")));
+    const auto left = V(b.create_block(fn, lit("left")));
+    const auto merge = V(b.create_block(fn, lit("merge")));
+
+    b.set_insert_point(fn, entry);
+    const auto condition = V(b.emit_const_bool(true));
+    const auto shared = V(b.emit_const_i32(200));
+    VOK(b.emit_br(condition, left, merge));
+    b.set_insert_point(fn, left);
+    const auto second = V(b.emit_const_i32(201));
+    VOK(b.emit_jmp(merge));
+    b.set_insert_point(fn, merge);
+    const auto selected = V(b.emit_phi(shared, entry, second, left));
+    VOK(b.emit_ret_status(selected));
+
+    REQUIRE(verify_function(fn).ok);
+    ctx.destroy();
 }
 
 TEST(RirVerifier, WebSocketOutputChecksCarrierOpcodeArityAndResultType) {
@@ -4290,7 +4347,7 @@ TEST(RirBuilder, StructOperandsKeepInlineAndSpillOrder) {
         REQUIRE(value.try_set(i));
         values[i] = V(b.emit_const_i32(value.to<decltype(Instruction{}.imm.i32_val)>()));
     }
-    for (decltype(StructDef::field_count) count = 0; count <= 8; ++count) {
+    for (decltype(StructDef::field_count) count = 0; count <= 8; test::add_test_count(count)) {
         auto* sd = V(b.create_struct(lit("shape"), fields, count));
         auto value = V(b.emit_struct_create(sd, values, count));
         auto& inst = b.cur_block->insts[fn->values[value.id].def_inst];
@@ -4558,8 +4615,9 @@ TEST(RirVerifier, RuntimeWalkAcceptsFullByteTransitionCountsAndPreservesFailureC
     }
     auto result = verify_handler_runtime_states(automaton);
     REQUIRE(result.ok);
-    CHECK_EQ(result.runtime_state_count, 8192u);
-    CHECK_EQ(result.runtime_transition_count, 2093056u);
+    CHECK_EQ(result.runtime_state_count, 2 * VerifyHandlerAutomaton::kMaxNodes);
+    CHECK_EQ(result.runtime_transition_count,
+             VerifyHandlerAutomaton::kMaxNodes * (1 + 2 * UINT8_MAX));
     automaton.nodes[0].runtime.ok = false;
     result = verify_handler_runtime_states(automaton);
     CHECK_FALSE(result.ok);
@@ -4584,15 +4642,15 @@ TEST(RirVerifier, AutomatonBuilderRetainsMaximumCountsAndChecksResumeStorage) {
     }
     VerifyHandlerAutomaton automaton{};
     REQUIRE(build_verify_handler_automaton(&fn, automaton));
-    CHECK_EQ(automaton.node_count, 4096u);
-    CHECK_EQ(automaton.edge_count, 8192u);
+    CHECK_EQ(automaton.node_count, VerifyHandlerAutomaton::kMaxNodes);
+    CHECK_EQ(automaton.edge_count, 2 * VerifyHandlerAutomaton::kMaxNodes);
     term.op = Opcode::YieldTimer;
     term.imm.i64_val = (i64{u8(jit::YieldKind::Any)} << 48) | 25;
     REQUIRE(build_verify_handler_automaton(&fn, automaton));
-    CHECK_EQ(automaton.yield_count, 4096u);
-    CHECK_EQ(automaton.runtime_submit_count, 8192u);
-    CHECK_EQ(automaton.runtime_completion_count, 8192u);
-    CHECK_EQ(automaton.runtime_fail_closed_count, 8192u);
+    CHECK_EQ(automaton.yield_count, VerifyHandlerAutomaton::kMaxNodes);
+    CHECK_EQ(automaton.runtime_submit_count, 2 * VerifyHandlerAutomaton::kMaxNodes);
+    CHECK_EQ(automaton.runtime_completion_count, 2 * VerifyHandlerAutomaton::kMaxNodes);
+    CHECK_EQ(automaton.runtime_fail_closed_count, 2 * VerifyHandlerAutomaton::kMaxNodes);
     fn.block_count = 1;
     fn.has_explicit_resume_blocks = true;
     fn.yield_count = Function::kMaxResumeBlocks;
@@ -4646,9 +4704,9 @@ TEST(RirVerifier, FunctionReachabilityRetainsMaximumQueueAndEdgeCounts) {
     }
     auto result = verify_function(&fn);
     REQUIRE(result.ok);
-    CHECK_EQ(result.summary.block_count, 4096u);
-    CHECK_EQ(result.summary.reachable_block_count, 4096u);
-    CHECK_EQ(result.summary.branch_edge_count, 8190u);
+    CHECK_EQ(result.summary.block_count, VerifyHandlerAutomaton::kMaxNodes);
+    CHECK_EQ(result.summary.reachable_block_count, VerifyHandlerAutomaton::kMaxNodes);
+    CHECK_EQ(result.summary.branch_edge_count, 2 * (VerifyHandlerAutomaton::kMaxNodes - 1));
     CHECK_EQ(result.summary.terminal_block_count, 1u);
     fn.has_explicit_resume_blocks = true;
     fn.resume_blocks[0] = VerifyHandlerAutomaton::kMaxNodes - 1;
@@ -4672,10 +4730,10 @@ TEST(RirVerifier, FunctionReachabilityRetainsMaximumQueueAndEdgeCounts) {
     result = verify_module(ctx.mod);
     REQUIRE(result.ok);
     CHECK_EQ(result.summary.function_count, 3u);
-    CHECK_EQ(result.summary.block_count, 12288u);
-    CHECK_EQ(result.summary.reachable_block_count, 12288u);
+    CHECK_EQ(result.summary.block_count, 3 * VerifyHandlerAutomaton::kMaxNodes);
+    CHECK_EQ(result.summary.reachable_block_count, 3 * VerifyHandlerAutomaton::kMaxNodes);
     CHECK_EQ(result.summary.terminal_block_count, 3u);
-    CHECK_EQ(result.summary.branch_edge_count, 24570u);
+    CHECK_EQ(result.summary.branch_edge_count, 6 * (VerifyHandlerAutomaton::kMaxNodes - 1));
     ctx.destroy();
 }
 
@@ -4774,9 +4832,9 @@ TEST(RirVerifier, InternalRaceSsaAndCycleWalkRetainMaximumBlockDomain) {
     }
     auto result = verify_function(fn);
     REQUIRE(result.ok);
-    CHECK_EQ(result.summary.block_count, 4096u);
-    CHECK_EQ(result.summary.reachable_block_count, 4096u);
-    CHECK_EQ(result.summary.branch_edge_count, 8186u);
+    CHECK_EQ(result.summary.block_count, VerifyHandlerAutomaton::kMaxNodes);
+    CHECK_EQ(result.summary.reachable_block_count, VerifyHandlerAutomaton::kMaxNodes);
+    CHECK_EQ(result.summary.branch_edge_count, 2 * (VerifyHandlerAutomaton::kMaxNodes - 3));
     CHECK_EQ(result.summary.yield_count, 1u);
     auto& last = fn->blocks[VerifyHandlerAutomaton::kMaxNodes - 1].insts[0];
     last.imm.block_targets[0] = resume;

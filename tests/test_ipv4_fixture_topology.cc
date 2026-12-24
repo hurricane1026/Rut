@@ -1,3 +1,4 @@
+#include "../testing/test.h"
 #include "fixture_ipv4_topology.h"
 #include <cstdlib>
 #include <iostream>
@@ -30,18 +31,21 @@ const timespec kPhaseClockStart = phase_clock_start();
 void log_phase(const char* name, const char* event) {
     timespec now{};
     clock_gettime(CLOCK_MONOTONIC, &now);
-    long elapsed_sec = now.tv_sec - kPhaseClockStart.tv_sec;
-    long elapsed_nsec = now.tv_nsec - kPhaseClockStart.tv_nsec;
+    long elapsed_sec =
+        rut::test::checked_test_difference<long>(now.tv_sec, kPhaseClockStart.tv_sec);
+    long elapsed_nsec =
+        rut::test::checked_test_difference<long>(now.tv_nsec, kPhaseClockStart.tv_nsec);
     if (elapsed_nsec < 0) {
         elapsed_nsec += 1000000000L;
-        elapsed_sec -= 1;
+        rut::test::subtract_test_count(elapsed_sec);
     }
     if (elapsed_sec < 0) {
         elapsed_sec = 0;
         elapsed_nsec = 0;
     }
     std::string millis = std::to_string(elapsed_nsec / 1000000L);
-    if (millis.size() < 3) millis.insert(0, 3 - millis.size(), '0');
+    if (millis.size() < 3)
+        millis.insert(0, rut::test::checked_test_difference<size_t>(3u, millis.size()), '0');
     std::cout << "[+" << elapsed_sec << "." << millis << "s] phase: " << name << " " << event
               << "\n";
     std::cout.flush();
@@ -379,7 +383,7 @@ int main() {
                     [&](const rut::test::ipv4_topology::HeldNamespaceGenerationRotationReceipt&
                             receipt,
                         std::string& error) {
-                        ++receipt_callback_count;
+                        rut::test::add_test_count(receipt_callback_count);
                         return rut::test::ipv4_topology::
                             validate_held_namespace_generation_rotation_receipt(receipt, error);
                     };

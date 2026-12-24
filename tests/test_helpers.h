@@ -5,8 +5,11 @@
 #include "completion_dispatch_fixture.h"
 #include "mock_backend.h"
 #include "receive_slice_fixture.h"
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/mapped_unique.h"
+#include "rut/common/modular_int.h"
 #include "rut/common/trap.h"
+#include "rut/runtime/access_log.h"
 #include "rut/runtime/callbacks_impl.h"
 #include "rut/runtime/connection.h"
 #ifdef __APPLE__
@@ -37,6 +40,21 @@
 #include <unistd.h>
 
 using namespace rut;
+
+// The mock queues store their live count separately from their backing arrays.
+template <typename T, size_t Capacity, typename Count>
+inline T& append_mock_entry(T (&entries)[Capacity], Count& count) {
+    range_int<0, Capacity> index;
+    if (!index.try_set(count) || !try_add_to(&count, 1u)) test::test_arithmetic_failure();
+    return index.at(entries);
+}
+
+template <typename T, size_t Capacity, typename Count>
+inline T& remove_mock_entry(T (&entries)[Capacity], Count& count) {
+    range_int<0, Capacity> index;
+    if (!try_subtract_from(&count, 1u) || !index.try_set(count)) test::test_arithmetic_failure();
+    return index.at(entries);
+}
 
 // Mock loops borrow fixture memory. Only production receive bindings take a pool lease.
 template <typename Size>
@@ -82,8 +100,8 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
         if (h2 == nullptr) return;
         for (i64 i = 0; i < kMaxExternalH2; ++i) {
             if (external_h2[i] == nullptr) {
+                test::add_test_count(external_h2_gen[i]);
                 external_h2[i] = h2;
-                external_h2_gen[i] += 1;
                 c.h2.slot_handle = H2Handle{i, external_h2_gen[i]};
                 return;
             }
@@ -140,7 +158,7 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
     u32 ws_client_write_shutdowns = 0;
     bool end_ws_client_stream_impl(Connection& c) {
         if (c.ws_upstream_send_pending) return false;
-        ++ws_client_write_shutdowns;
+        test::add_test_count(ws_client_write_shutdowns);
         return true;
     }
 
@@ -178,13 +196,19 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
     // Epoch helpers — functional when epoch pointer is wired.
     void epoch_enter() {
         if (epoch)
-            epoch->epoch.store(epoch->epoch.load(std::memory_order_relaxed) + 1,
-                               std::memory_order_release);
+            epoch->epoch.store(
+                wrap_seq<GenerationSeqTag>(epoch->epoch.load(std::memory_order_relaxed))
+                    .next()
+                    .raw(),
+                std::memory_order_release);
     }
     void epoch_leave() {
         if (epoch)
-            epoch->epoch.store(epoch->epoch.load(std::memory_order_relaxed) + 1,
-                               std::memory_order_release);
+            epoch->epoch.store(
+                wrap_seq<GenerationSeqTag>(epoch->epoch.load(std::memory_order_relaxed))
+                    .next()
+                    .raw(),
+                std::memory_order_release);
     }
 
     // Poll the per-shard control block (mirrors EventLoop::poll_command).
@@ -271,7 +295,7 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
         if (ptr != ws_handshake_storage || !ws_handshake_in_use)
             RUT_TRAP("Test fixture released an unowned WebSocket handshake slice");
         ws_handshake_in_use = false;
-        ws_handshake_free_calls++;
+        test::add_test_count(ws_handshake_free_calls);
     }
 
     bool alloc_ws_terminate_bufs(ConnectionBase& c) {
@@ -303,7 +327,7 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
 
     Connection* alloc_conn_impl() {
         if (free_top == 0) return nullptr;
-        u32 id = free_stack[--free_top];
+        auto id = remove_mock_entry(free_stack, free_top);
         if (!conn_generations.acquire(id))
             RUT_TRAP("SmallLoop::alloc_conn_impl failed to acquire generation");
         conns[id].reset();
@@ -329,7 +353,7 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
         unbind_h2(c);
         c.reset();
         const bool exhausted = conn_generations.release(cid);
-        if (!exhausted) free_stack[free_top++] = cid;
+        if (!exhausted) append_mock_entry(free_stack, free_top) = cid;
     }
     bool submit_recv_impl(Connection& c) {
         if (fail_next_recv_submit) {
@@ -339,7 +363,7 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
         return backend.add_recv(c.fd, c.id);
     }
     bool submit_send_impl(Connection& c, const u8* buf, u32 len) {
-        send_submit_attempts++;
+        test::add_test_count(send_submit_attempts);
         const bool submitted = backend.add_send(c.fd, c.id, buf, len);
         if (!submitted && close_on_failed_send) close_conn(c);
         return submitted;
@@ -628,13 +652,13 @@ struct AsyncMockBackend {
 
     void add_accept() {
         if (op_count < kMaxOps) {
-            ops[op_count++] = {MockOp::Accept, -1, 0, nullptr, 0};
+            append_mock_entry(ops, op_count) = {MockOp::Accept, -1, 0, nullptr, 0};
         }
     }
 
     bool add_recv(i32 fd, u32 conn_id) {
         if (op_count < kMaxOps) {
-            ops[op_count++] = {MockOp::Recv, fd, conn_id, nullptr, 0};
+            append_mock_entry(ops, op_count) = {MockOp::Recv, fd, conn_id, nullptr, 0};
         }
         return true;
     }
@@ -646,7 +670,7 @@ struct AsyncMockBackend {
 
     bool add_send(i32 fd, u32 conn_id, const u8* buf, u32 len) {
         if (op_count < kMaxOps) {
-            ops[op_count++] = {MockOp::Send, fd, conn_id, buf, len};
+            append_mock_entry(ops, op_count) = {MockOp::Send, fd, conn_id, buf, len};
         }
         return true;
     }
@@ -661,7 +685,7 @@ struct AsyncMockBackend {
         i32 fd, u32 conn_id, const void* /*addr*/, u32 /*len*/, u32 /*upstream_episode*/ = 1) {
         if (fail_connect) return false;
         if (op_count < kMaxOps) {
-            ops[op_count++] = {MockOp::Connect, fd, conn_id, nullptr, 0};
+            append_mock_entry(ops, op_count) = {MockOp::Connect, fd, conn_id, nullptr, 0};
         }
         return true;
     }
@@ -675,7 +699,7 @@ struct AsyncMockBackend {
                bool /*has_upstream*/ = false) {
         u32 n = 0;
         if (op_count < kMaxOps) {
-            ops[op_count++] = {MockOp::Cancel, fd, conn_id, nullptr, 0};
+            append_mock_entry(ops, op_count) = {MockOp::Cancel, fd, conn_id, nullptr, 0};
             n++;
         }
         return n;
@@ -686,7 +710,7 @@ struct AsyncMockBackend {
 
     void inject(IoEvent ev) {
         if (pending_count < kMaxEvents) {
-            pending[pending_count++] = ev;
+            append_mock_entry(pending, pending_count) = ev;
         }
     }
 
@@ -696,22 +720,25 @@ struct AsyncMockBackend {
             events[i] = {};
             events[i] = pending[i];
         }
-        for (u32 i = n; i < pending_count; i++) pending[i - n] = pending[i];
-        pending_count -= n;
+        if (pending_count > kMaxEvents) test::test_arithmetic_failure();
+        IoEvent* destination = pending;
+        for (const IoEvent *source = pending + n, *end = pending + pending_count; source != end;)
+            *destination++ = *source++;
+        if (!try_subtract_from(&pending_count, n)) test::test_arithmetic_failure();
         return n;
     }
 
     const MockOp* last_op(MockOp::Type type) const {
-        for (i32 i = static_cast<i32>(op_count) - 1; i >= 0; i--) {
-            if (ops[i].type == type) return &ops[i];
-        }
+        if (op_count > kMaxOps) test::test_arithmetic_failure();
+        for (const MockOp* cursor = ops + op_count; cursor != ops;)
+            if ((--cursor)->type == type) return cursor;
         return nullptr;
     }
 
     u32 count_ops(MockOp::Type type) const {
         u32 n = 0;
         for (u32 i = 0; i < op_count; i++) {
-            if (ops[i].type == type) n++;
+            if (ops[i].type == type) test::add_test_count(n);
         }
         return n;
     }
@@ -784,13 +811,19 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
     // Epoch helpers — functional when epoch pointer is wired.
     void epoch_enter() {
         if (epoch)
-            epoch->epoch.store(epoch->epoch.load(std::memory_order_relaxed) + 1,
-                               std::memory_order_release);
+            epoch->epoch.store(
+                wrap_seq<GenerationSeqTag>(epoch->epoch.load(std::memory_order_relaxed))
+                    .next()
+                    .raw(),
+                std::memory_order_release);
     }
     void epoch_leave() {
         if (epoch)
-            epoch->epoch.store(epoch->epoch.load(std::memory_order_relaxed) + 1,
-                               std::memory_order_release);
+            epoch->epoch.store(
+                wrap_seq<GenerationSeqTag>(epoch->epoch.load(std::memory_order_relaxed))
+                    .next()
+                    .raw(),
+                std::memory_order_release);
     }
 
     void clear_upstream_fd(u32 /*conn_id*/) {}
@@ -845,7 +878,7 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
 
     Connection* alloc_conn_impl() {
         if (free_top == 0) return nullptr;
-        u32 id = free_stack[--free_top];
+        auto id = remove_mock_entry(free_stack, free_top);
         if (!conn_generations.acquire(id))
             RUT_TRAP("SmallLoop::alloc_conn_impl failed to acquire generation");
         conns[id].reset();
@@ -866,7 +899,7 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
         if (c.pending_ops == 0) {
             // No in-flight ops: reclaim immediately.
             c.reset();
-            if (!exhausted) free_stack[free_top++] = cid;
+            if (!exhausted) append_mock_entry(free_stack, free_top) = cid;
         } else {
             // Defer until CQEs drain pending_ops to 0.
             const SliceSlot rs = ReceiveSliceFixture::slot(c.recv_slice);
@@ -879,14 +912,14 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
             conns[cid].send_slice = ss;
             ReceiveSliceFixture::slot(conns[cid].upstream_recv_slice) = us;
             conns[cid].pending_ops = ops;
-            pending_free[pending_free_count++] = cid;
+            append_mock_entry(pending_free, pending_free_count) = cid;
         }
     }
 
     bool submit_recv_impl(Connection& c) {
         if (c.recv_armed) return true;
         if (backend.add_recv(c.fd, c.id)) {
-            c.pending_ops++;
+            test::add_test_count(c.pending_ops);
             c.recv_armed = true;
             return true;
         }
@@ -895,7 +928,7 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
     bool pause_recv(Connection&) { return !fail_pause_recv; }
     bool submit_send_impl(Connection& c, const u8* buf, u32 len) {
         if (backend.add_send(c.fd, c.id, buf, len)) {
-            c.pending_ops++;
+            test::add_test_count(c.pending_ops);
             c.send_armed = true;
             return true;
         }
@@ -903,7 +936,7 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
     }
     bool submit_send_upstream_impl(Connection& c, const u8* buf, u32 len) {
         if (backend.add_send_upstream(c.upstream_fd, c.id, buf, len, c.upstream_episode)) {
-            c.pending_ops++;
+            test::add_test_count(c.pending_ops);
             c.upstream_send_armed = true;
             return true;
         }
@@ -912,7 +945,7 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
     bool submit_recv_upstream_impl(Connection& c) {
         if (c.upstream_recv_armed) return true;
         if (backend.add_recv_upstream(c.upstream_fd, c.id, c.upstream_episode)) {
-            c.pending_ops++;
+            test::add_test_count(c.pending_ops);
             c.upstream_recv_armed = true;
             return true;
         }
@@ -920,7 +953,7 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
     }
     bool submit_connect_impl(Connection& c, const void* addr, u32 addr_len) {
         if (backend.add_connect(c.upstream_fd, c.id, addr, addr_len, c.upstream_episode)) {
-            c.pending_ops++;
+            test::add_test_count(c.pending_ops);
             return true;
         }
         return false;
@@ -946,13 +979,14 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
     void close_conn_impl(Connection& c) {
         if (c.req_start_us != 0) epoch_leave();
         if (c.pending_ops > 0) {
-            c.pending_ops += backend.cancel(c.fd,
-                                            c.id,
-                                            c.recv_armed,
-                                            c.send_armed,
-                                            c.upstream_recv_armed,
-                                            c.upstream_send_armed,
-                                            c.upstream_fd >= 0);
+            test::add_test_count(c.pending_ops,
+                                 backend.cancel(c.fd,
+                                                c.id,
+                                                c.recv_armed,
+                                                c.send_armed,
+                                                c.upstream_recv_armed,
+                                                c.upstream_send_armed,
+                                                c.upstream_fd >= 0));
         }
         c.fd = -1;
         c.upstream_fd = -1;
@@ -967,10 +1001,10 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
 
     void reclaim_slot(u32 cid) {
         // Inline reclaim from dispatch: push to free_stack, remove from pending_free.
-        free_stack[free_top++] = cid;
+        append_mock_entry(free_stack, free_top) = cid;
         for (u32 i = 0; i < pending_free_count; i++) {
             if (pending_free[i] == cid) {
-                pending_free[i] = pending_free[--pending_free_count];
+                pending_free[i] = remove_mock_entry(pending_free, pending_free_count);
                 break;
             }
         }
@@ -981,9 +1015,9 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
         for (u32 i = 0; i < pending_free_count; i++) {
             u32 cid = pending_free[i];
             if (conns[cid].pending_ops == 0) {
-                free_stack[free_top++] = cid;
+                append_mock_entry(free_stack, free_top) = cid;
             } else {
-                pending_free[remaining++] = cid;
+                append_mock_entry(pending_free, remaining) = cid;
             }
         }
         pending_free_count = remaining;
@@ -1162,13 +1196,19 @@ struct FailRecvAsyncSmallLoop : EventLoopCRTP<FailRecvAsyncSmallLoop> {
     // Epoch helpers — functional when epoch pointer is wired.
     void epoch_enter() {
         if (epoch)
-            epoch->epoch.store(epoch->epoch.load(std::memory_order_relaxed) + 1,
-                               std::memory_order_release);
+            epoch->epoch.store(
+                wrap_seq<GenerationSeqTag>(epoch->epoch.load(std::memory_order_relaxed))
+                    .next()
+                    .raw(),
+                std::memory_order_release);
     }
     void epoch_leave() {
         if (epoch)
-            epoch->epoch.store(epoch->epoch.load(std::memory_order_relaxed) + 1,
-                               std::memory_order_release);
+            epoch->epoch.store(
+                wrap_seq<GenerationSeqTag>(epoch->epoch.load(std::memory_order_relaxed))
+                    .next()
+                    .raw(),
+                std::memory_order_release);
     }
 
     void clear_upstream_fd(u32 /*conn_id*/) {}
@@ -1214,7 +1254,7 @@ struct FailRecvAsyncSmallLoop : EventLoopCRTP<FailRecvAsyncSmallLoop> {
 
     Connection* alloc_conn_impl() {
         if (free_top == 0) return nullptr;
-        u32 id = free_stack[--free_top];
+        auto id = remove_mock_entry(free_stack, free_top);
         if (!conn_generations.acquire(id))
             RUT_TRAP("SmallLoop::alloc_conn_impl failed to acquire generation");
         conns[id].reset();
@@ -1233,13 +1273,13 @@ struct FailRecvAsyncSmallLoop : EventLoopCRTP<FailRecvAsyncSmallLoop> {
         timer.remove(&c);
         c.reset();
         const bool exhausted = conn_generations.release(cid);
-        if (!exhausted) free_stack[free_top++] = cid;
+        if (!exhausted) append_mock_entry(free_stack, free_top) = cid;
     }
 
     bool submit_recv_impl(Connection& c) {
         if (c.recv_armed) return true;
         if (backend.add_recv(c.fd, c.id)) {
-            c.pending_ops++;
+            test::add_test_count(c.pending_ops);
             c.recv_armed = true;
             return true;
         }
@@ -1247,14 +1287,14 @@ struct FailRecvAsyncSmallLoop : EventLoopCRTP<FailRecvAsyncSmallLoop> {
     }
     bool submit_send_impl(Connection& c, const u8* buf, u32 len) {
         if (backend.add_send(c.fd, c.id, buf, len)) {
-            c.pending_ops++;
+            test::add_test_count(c.pending_ops);
             return true;
         }
         return false;
     }
     bool submit_send_upstream_impl(Connection& c, const u8* buf, u32 len) {
         if (backend.add_send_upstream(c.upstream_fd, c.id, buf, len, c.upstream_episode)) {
-            c.pending_ops++;
+            test::add_test_count(c.pending_ops);
             return true;
         }
         return false;
@@ -1262,7 +1302,7 @@ struct FailRecvAsyncSmallLoop : EventLoopCRTP<FailRecvAsyncSmallLoop> {
     bool submit_recv_upstream_impl(Connection& c) {
         if (c.upstream_recv_armed) return true;
         if (backend.add_recv_upstream(c.upstream_fd, c.id, c.upstream_episode)) {
-            c.pending_ops++;
+            test::add_test_count(c.pending_ops);
             c.upstream_recv_armed = true;
             return true;
         }
@@ -1270,7 +1310,7 @@ struct FailRecvAsyncSmallLoop : EventLoopCRTP<FailRecvAsyncSmallLoop> {
     }
     bool submit_connect_impl(Connection& c, const void* addr, u32 addr_len) {
         if (backend.add_connect(c.upstream_fd, c.id, addr, addr_len, c.upstream_episode)) {
-            c.pending_ops++;
+            test::add_test_count(c.pending_ops);
             return true;
         }
         return false;
@@ -1455,39 +1495,53 @@ inline bool connect_bound_client_socket(i32 fd, u16 server_port) {
     return true;
 }
 
-inline bool send_all(i32 fd, const char* d, u32 len) {
-    u32 sent = 0;
-    while (sent < len) {
-        ssize_t n = send(fd, d + sent, len - sent, MSG_NOSIGNAL);
-        if (n <= 0) return false;
-        sent += static_cast<u32>(n);
+inline bool send_all(int fd, const char* d, size_t len) {
+    while (len != 0) {
+        const ssize_t written = send(fd, d, len, MSG_NOSIGNAL);
+        if (written <= 0 || !try_subtract_from(&len, written)) return false;
+        d += written;
     }
     return true;
 }
 
 inline i64 test_mono_ms() {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return static_cast<i64>(ts.tv_sec) * 1000 + ts.tv_nsec / 1'000'000;
+    return bounded_quotient<1'000'000>(rut::monotonic_ns()).value();
 }
 
-inline i32 recv_timeout(i32 fd, char* buf, u32 len, i32 ms) {
+inline u64 test_monotonic_ns_ago(u64 nanoseconds) {
+    u64 earlier = 0;
+    if (sub_overflow(rut::monotonic_ns(), nanoseconds, &earlier)) test::test_arithmetic_failure();
+    return earlier;
+}
+
+inline int recv_timeout(int fd, char* buf, size_t len, int ms) {
     // SO_RCVTIMEO makes recv() non-restartable (man 7 signal): a stop/cont
     // cycle on a loaded CI runner interrupts it with EINTR even though no
     // handler exists. Field evidence (PR #186 dump): step=recv-101-nothing
     // errno=4. Retry with the remaining budget instead of surfacing a
     // spurious failure; a genuinely expired budget still returns -EAGAIN.
-    const i64 deadline = test_mono_ms() + ms;
+    i64 deadline = 0;
+    if (add_overflow(test_mono_ms(), ms, &deadline)) return -EOVERFLOW;
     for (;;) {
-        i64 left = deadline - test_mono_ms();
-        if (left < 1) left = 1;
-        struct timeval tv;
-        tv.tv_sec = left / 1000;
-        tv.tv_usec = static_cast<long>(left % 1000) * 1000L;
+        i64 remaining = 0;
+        if (sub_overflow(deadline, test_mono_ms(), &remaining)) return -EOVERFLOW;
+        range_int<1> left;
+        if (remaining > 0 && !left.try_set(remaining)) return -EOVERFLOW;
+        timeval tv{};
+        const auto millis = bounded_remainder<1000>(left.to_u64());
+        if (add_overflow(left.value() / 1000, 0, &tv.tv_sec) ||
+            mul_overflow(millis.value(), 1000, &tv.tv_usec))
+            return -EOVERFLOW;
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-        ssize_t n = recv(fd, buf, len, 0);
-        if (n >= 0) return static_cast<i32>(n);
-        if (errno != EINTR) return -errno;
+        const ssize_t n = recv(fd, buf, len, 0);
+        if (n >= 0) {
+            auto received = 0;
+            return add_overflow(n, 0, &received) ? -EOVERFLOW : received;
+        }
+        if (errno != EINTR) {
+            auto error = 0;
+            return sub_overflow(0, errno, &error) ? -EOVERFLOW : error;
+        }
         if (test_mono_ms() >= deadline) {
             // Leave errno matching the synthetic timeout: callers that
             // record errno (the ws-flake setup evidence) must see EAGAIN,
@@ -1498,28 +1552,53 @@ inline i32 recv_timeout(i32 fd, char* buf, u32 len, i32 ms) {
     }
 }
 
+template <typename Byte, size_t Capacity, typename Offset>
+inline int recv_timeout_into(int fd, Byte (&buffer)[Capacity], Offset offset, int timeout_ms) {
+    static_assert(__is_same(Byte, char) || __is_same(Byte, u8));
+    size_t start = 0;
+    size_t remaining = 0;
+    if (add_overflow(offset, 0, &start) || sub_overflow(Capacity, start, &remaining)) {
+        errno = EOVERFLOW;
+        return -EOVERFLOW;
+    }
+    return recv_timeout(fd, reinterpret_cast<char*>(buffer + start), remaining, timeout_ms);
+}
+
+inline size_t test_cstr_length(const char* text) {
+    return __builtin_strlen(text);
+}
+
 inline bool has_200(const char* buf, i32 n) {
-    for (i32 i = 0; i < n - 2; i++)
-        if (buf[i] == '2' && buf[i + 1] == '0' && buf[i + 2] == '0') return true;
+    if (n < 3) return false;
+    for (const char *p = buf, *last = buf + n - 2; p != last; ++p)
+        if (p[0] == '2' && p[1] == '0' && p[2] == '0') return true;
     return false;
 }
 
 // Byte-literal substring search over a fixed-length buffer. Returns true
 // iff `[needle, needle+nlen)` appears anywhere in `[hay, hay+hlen)`.
 // Handles nlen == 0 (always true) and nlen > hlen (always false).
-inline bool buf_contains(const char* hay, u32 hlen, const char* needle, u32 nlen) {
-    if (nlen > hlen) return false;
-    for (u32 i = 0; i + nlen <= hlen; i++) {
-        bool match = true;
-        for (u32 j = 0; j < nlen; j++) {
-            if (hay[i + j] != needle[j]) {
-                match = false;
-                break;
-            }
-        }
-        if (match) return true;
-    }
+inline bool buf_contains(const char* hay, i64 hlen, const char* needle, i64 nlen) {
+    if (nlen == 0) return true;
+    if (nlen < 0 || nlen > hlen || !hay || !needle) return false;
+    const char* const limit = (hay + hlen) - nlen + 1;
+    const auto needle_size = range_int{nlen}.max(range_constant<1>()).to_u64();
+    for (const char* p = hay; p != limit; ++p)
+        if (__builtin_memcmp(p, needle, needle_size) == 0) return true;
     return false;
+}
+
+// Return the byte offset immediately after the first HTTP header terminator.
+template <typename Byte>
+inline i64 find_test_http_header_end(const Byte* bytes, i64 length) {
+    static_assert(__is_same(Byte, char) || __is_same(Byte, u8));
+    if (length < 4) return 0;
+    const Byte* const limit = bytes + length - 3;
+    for (const Byte* cursor = bytes; cursor != limit; ++cursor) {
+        if (__builtin_memcmp(cursor, "\r\n\r\n", 4) != 0) continue;
+        return test::checked_test_sum<i64>(cursor - bytes, 4);
+    }
+    return 0;
 }
 
 struct LoopThread {
@@ -1536,18 +1615,16 @@ struct LoopThread {
     // Tests whose client drives a multi-round-trip conversation should set
     // this to cover the whole conversation; stop() remains the normal exit.
     i64 max_run_ms = 0;
-    static i64 mono_ms() {
-        struct timespec ts;
-        clock_gettime(CLOCK_MONOTONIC, &ts);
-        return static_cast<i64>(ts.tv_sec) * 1000 + ts.tv_nsec / 1'000'000;
-    }
+    static i64 mono_ms() { return test_mono_ms(); }
     static void* run(void* arg) {
         auto* lt = static_cast<LoopThread*>(arg);
         auto* lp = lt->loop;
         lp->backend.add_accept();
         IoEvent events[256];
         i32 iters = 0;
-        const i64 deadline = lt->max_run_ms > 0 ? mono_ms() + lt->max_run_ms : 0;
+        i64 deadline = 0;
+        if (lt->max_run_ms > 0 && add_overflow(mono_ms(), lt->max_run_ms, &deadline))
+            test::test_arithmetic_failure();
         while (lp->is_running()) {
             lp->drain_ready_jit_handlers();
             u32 n = lp->backend.wait(events,
@@ -1558,8 +1635,9 @@ struct LoopThread {
             for (u32 i = 0; i < n; i++) lp->dispatch(events[i]);
             if (deadline != 0) {
                 if (mono_ms() >= deadline) break;
-            } else if (++iters >= lt->max_iters) {
-                break;
+            } else {
+                test::add_test_count(iters);
+                if (iters >= lt->max_iters) break;
             }
         }
         return nullptr;

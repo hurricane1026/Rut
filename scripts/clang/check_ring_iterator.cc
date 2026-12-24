@@ -143,15 +143,14 @@ private:
                 }
             }
             auto guard = guarded_branch(block->getLastCondition(), cursor, boundary);
-            unsigned edge = 0;
+            bool first_edge = true;
             for (const auto& successor : block->succs()) {
                 if (const auto* next = successor.getReachableBlock()) {
-                    const bool next_safe = guard.known && block->succ_size() == 2
-                                               ? (guard.value == (edge == 0))
-                                               : safe;
+                    const bool next_safe =
+                        guard.known && block->succ_size() == 2 ? (guard.value == first_edge) : safe;
                     enqueue(next, next_safe);
                 }
-                ++edge;
+                first_edge = false;
             }
         }
         return reached;

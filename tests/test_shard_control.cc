@@ -1478,17 +1478,17 @@ TEST_F(EpochLoopF, concurrent_requests) {
 TEST_F(EpochLoopF, monotonic_under_load) {
     // 5 full request cycles → epoch = 10.
     for (u32 i = 0; i < 5; i++) {
-        i32 fake_fd = static_cast<i32>(100 + i);
+        auto fake_fd = test::checked_test_sum<int>(100, i);
         self.loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, fake_fd));
         auto* c = self.loop.find_fd(fake_fd);
         REQUIRE(c != nullptr);
 
         REQUIRE(self.dispatch_complete_request(*c));
-        CHECK_EQ(self.ep.epoch, i * 2 + 1);
+        CHECK_EQ(self.ep.epoch, test::checked_test_sum(test::checked_test_product(i, 2), 1));
 
         self.loop.inject_and_dispatch(
             make_ev(c->id, IoEventType::Send, static_cast<i32>(c->send_buf.len())));
-        CHECK_EQ(self.ep.epoch, i * 2 + 2);
+        CHECK_EQ(self.ep.epoch, test::checked_test_sum(test::checked_test_product(i, 2), 2));
     }
     CHECK_EQ(self.ep.epoch, 10u);
 }

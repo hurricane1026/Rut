@@ -192,7 +192,9 @@ TEST(jwt_rs256_issue, fixed_profile_and_deadlines) {
     u8 encoded_modulus[700];
     size_t encoded_len = EVP_EncodeBlock(encoded_modulus, raw_modulus, modulus_len);
     REQUIRE(encoded_len > 0);
-    while (encoded_len > 0 && encoded_modulus[encoded_len - 1] == '=') --encoded_len;
+    while (encoded_len > 0 &&
+           encoded_modulus[test::checked_test_difference<size_t>(encoded_len, 1)] == '=')
+        --encoded_len;
     for (size_t i = 0; i < encoded_len; ++i) {
         if (encoded_modulus[i] == '+') encoded_modulus[i] = '-';
         if (encoded_modulus[i] == '/') encoded_modulus[i] = '_';
@@ -293,8 +295,8 @@ TEST(jwt_rs256_issue, fixed_profile_and_deadlines) {
                                1700000010,
                                200,
                                1000));
-    const char original = token[length - 1];
-    token[length - 1] = original == 'A' ? 'B' : 'A';
+    const char original = token[test::checked_test_difference<i64>(length, 1)];
+    token[test::checked_test_difference<i64>(length, 1)] = original == 'A' ? 'B' : 'A';
     CHECK(!resign.begin_resign(worker,
                                source_policies,
                                0,
@@ -304,7 +306,7 @@ TEST(jwt_rs256_issue, fixed_profile_and_deadlines) {
                                1700000010,
                                200,
                                1000));
-    token[length - 1] = original;
+    token[test::checked_test_difference<i64>(length, 1)] = original;
     target.scope = lit_str("admin");
     CHECK(!resign.begin_resign(worker,
                                source_policies,

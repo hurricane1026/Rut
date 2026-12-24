@@ -1,3 +1,4 @@
+#include "../testing/test_buffer.h"
 #include "fixture_direct_launch.h"
 #include <iostream>
 #include <string>
@@ -51,7 +52,7 @@ ProcIdentity identity(LaunchStage stage, pid_t pid = kDirectPid) {
     ProcIdentity result;
     result.pid = pid;
     result.ppid = pid == kDirectPid ? 4000 : kDirectPid;
-    result.start = pid == kDirectPid ? 9001 : static_cast<std::uint64_t>(9001 + pid);
+    result.start = pid == kDirectPid ? 9001 : rut::test::checked_test_sum<std::uint64_t>(9001, pid);
     result.pgid = kLaunchPgid;
     result.uid = uid;
     result.gid = gid;
@@ -182,12 +183,12 @@ bool run_checks(std::string& error) {
     for (const char* mutation : {"pid", "start", "pgid", "argv", "exe", "uid", "netns"}) {
         DirectLaunch changed = make_launch();
         ProcIdentity value = sudo;
-        if (std::string(mutation) == "pid") ++value.pid;
-        if (std::string(mutation) == "start") ++value.start;
+        if (std::string(mutation) == "pid") rut::test::add_test_count(value.pid);
+        if (std::string(mutation) == "start") rut::test::add_test_count(value.start);
         if (std::string(mutation) == "pgid") value.pgid = 1;
         if (std::string(mutation) == "argv") value.cmdline += "altered";
-        if (std::string(mutation) == "exe") ++value.exe_ino;
-        if (std::string(mutation) == "uid") ++value.uid;
+        if (std::string(mutation) == "exe") rut::test::add_test_count(value.exe_ino);
+        if (std::string(mutation) == "uid") rut::test::add_test_count(value.uid);
         if (std::string(mutation) == "netns") value.netns = kHolderNetns;
         if (!expect(!observe_direct(changed, value, reason), mutation, error)) return false;
     }
@@ -239,13 +240,13 @@ bool run_checks(std::string& error) {
         if (std::string(stage_name).find("argv") != std::string::npos)
             value.cmdline += "altered";
         else
-            ++value.exe_ino;
+            rut::test::add_test_count(value.exe_ino);
         if (!expect(!observe_direct(changed, value, reason), stage_name, error)) return false;
     }
 
     DirectLaunch bad_ancestry = make_launch();
     ProcIdentity unknown = intermediary;
-    ++unknown.exe_dev;
+    rut::test::add_test_count(unknown.exe_dev);
     if (!expect(!validate_launcher_ancestry(
                     bad_ancestry, wrapper_launcher, {unknown, wrapper_sudo}, reason),
                 "unknown intermediary",
@@ -262,7 +263,7 @@ bool run_checks(std::string& error) {
                 error))
         return false;
     DirectLaunch broken_link = make_launch();
-    wrapper_launcher.ppid++;
+    rut::test::add_test_count(wrapper_launcher.ppid);
     if (!expect(!validate_launcher_ancestry(
                     broken_link, wrapper_launcher, {intermediary, wrapper_sudo}, reason),
                 "broken ancestry link",
@@ -295,7 +296,7 @@ bool run_checks(std::string& error) {
         return false;
     DirectLaunch stale_ancestry = make_launch();
     ProcIdentity stale_direct = wrapper_sudo;
-    ++stale_direct.start;
+    rut::test::add_test_count(stale_direct.start);
     if (!expect(
             !validate_launcher_ancestry(stale_ancestry, adjacent_launcher, {stale_direct}, reason),
             "stale direct ancestry anchor",
@@ -368,7 +369,7 @@ bool run_checks(std::string& error) {
                 error))
         return false;
     ProcIdentity stale = sudo;
-    ++stale.start;
+    rut::test::add_test_count(stale.start);
     ProcIdentity unsafe = sudo;
     unsafe.pgid = 1;
     ProcIdentity altered = sudo;
@@ -380,7 +381,7 @@ bool run_checks(std::string& error) {
                 error))
         return false;
     DirectLaunchAnchor unsafe_anchor = signal.anchor;
-    unsafe_anchor.pgid = unsafe_anchor.pid + 1;
+    unsafe_anchor.pgid = rut::test::checked_test_sum<pid_t>(unsafe_anchor.pid, 1);
     DirectLaunch unsafe_anchor_launch(unsafe_anchor, signal.allowed);
     if (!expect(!observe_direct(unsafe_anchor_launch, sudo, reason),
                 "unsafe immutable anchor rejection",

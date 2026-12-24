@@ -1,4 +1,5 @@
 #include "../include/rut/platform/socket.h"
+#include "../testing/test.h"
 #include "fixture_bounded_http_exchange.h"
 #include <algorithm>
 #include <cerrno>
@@ -15,6 +16,7 @@
 #include <unistd.h>
 
 using namespace rut::test::bounded_http_exchange;
+namespace arithmetic = rut::test;
 
 static bool check(bool condition, const char* message) {
     if (!condition) std::fprintf(stderr, "FAIL: %s (errno=%d)\n", message, errno);
@@ -86,7 +88,7 @@ static int open_unlistened_socket(std::uint16_t& port) {
 static int open_fd_count() {
     int count = 0;
     for (int fd = 0; fd < 4096; ++fd)
-        if (fcntl(fd, F_GETFD) >= 0) ++count;
+        if (fcntl(fd, F_GETFD) >= 0) arithmetic::add_test_count(count);
     return count;
 }
 
@@ -154,19 +156,22 @@ static void serve_response(int listener, const std::string& response, ServerStat
                     break;
                 }
                 const std::size_t available = std::min(received_total, sizeof(request));
-                const ssize_t received =
-                    recv(client, request + available, sizeof(request) - available, 0);
+                const auto remaining =
+                    arithmetic::checked_test_difference<std::size_t>(sizeof(request), available);
+                const ssize_t received = recv(client, request + available, remaining, 0);
                 if (received == 0) break;
                 if (received < 0 && errno == EINTR) continue;
                 if (received < 0) {
                     server_failure(state, "server recv failed");
                     break;
                 }
-                if (received_total + static_cast<std::size_t>(received) > sizeof(request)) {
+                std::size_t next = 0;
+                if (safecpp::add_overflow(received_total, received, &next) ||
+                    next > sizeof(request)) {
                     server_failure(state, "server request exceeded bounded size");
                     break;
                 }
-                received_total += static_cast<std::size_t>(received);
+                received_total = next;
                 if (!state.wait_for_request_eof && received_total >= 4u &&
                     std::string(request, received_total).find("\r\n\r\n") != std::string::npos)
                     break;
@@ -179,14 +184,18 @@ static void serve_response(int listener, const std::string& response, ServerStat
             }
             std::size_t sent = 0;
             while (sent < response.size()) {
-                const ssize_t count =
-                    send(client, response.data() + sent, response.size() - sent, MSG_NOSIGNAL);
+                const auto remaining =
+                    arithmetic::checked_test_difference<std::size_t>(response.size(), sent);
+                const ssize_t count = send(client, response.data() + sent, remaining, MSG_NOSIGNAL);
                 if (count <= 0 && state.allow_send_failure) break;
                 if (!check(count > 0, "server send response")) {
                     server_failure(state, "server send failed");
                     break;
                 }
-                sent += static_cast<std::size_t>(count);
+                if (!safecpp::try_add_to(&sent, count) || sent > response.size()) {
+                    server_failure(state, "server send exceeded bounded response");
+                    break;
+                }
             }
         } while (false);
     } catch (...) {
@@ -255,12 +264,12 @@ static std::int64_t fixed_seam_clock() {
 }
 
 static std::int64_t threshold_seam_clock() {
-    ++seam_clock_calls;
+    arithmetic::add_test_count(seam_clock_calls);
     return seam_clock_calls >= seam_deadline_call ? seam_deadline : seam_now_value;
 }
 
 static int shutdown_eintr_then_success(int fd, int how) {
-    ++shutdown_calls;
+    arithmetic::add_test_count(shutdown_calls);
     if (shutdown_calls == 1) {
         errno = EINTR;
         return -1;
@@ -269,15 +278,15 @@ static int shutdown_eintr_then_success(int fd, int how) {
 }
 
 static int shutdown_not_connected(int, int) {
-    ++shutdown_calls;
+    arithmetic::add_test_count(shutdown_calls);
     errno = ENOTCONN;
     return -1;
 }
 
 static int shutdown_eintr_until_deadline(int, int) {
-    ++shutdown_calls;
+    arithmetic::add_test_count(shutdown_calls);
     errno = EINTR;
-    seam_now_value += 250000000LL;
+    arithmetic::add_test_count(seam_now_value, 250000000LL);
     return -1;
 }
 #endif
@@ -302,7 +311,8 @@ int main() {
     nul_value.replace(nul_value.find("text/html"), 9u, std::string("bad\0value", 9u));
     for (const std::string& mutation_response :
          {valid_response() + "x",
-          valid_response().substr(0, valid_response().size() - 1),
+          valid_response().substr(
+              0, arithmetic::checked_test_difference<std::size_t>(valid_response().size(), 1u)),
           duplicate_length,
           control_value,
           nul_value}) {
@@ -318,13 +328,23 @@ int main() {
     std::string order_mutation = valid_response();
     const std::size_t server = order_mutation.find("Server:");
     const std::size_t date = order_mutation.find("Date:");
-    const std::size_t date_end = order_mutation.find("\r\n", date) + 2u;
-    const std::string server_line = order_mutation.substr(server, date - server);
-    const std::string date_line = order_mutation.substr(date, date_end - date);
-    order_mutation.replace(server, date_end - server, date_line + server_line);
+    const std::size_t line_break = order_mutation.find("\r\n", date);
+    if (!check(line_break != std::string::npos, "date terminator exists")) return false;
+    const auto date_end = arithmetic::checked_test_sum<std::size_t>(line_break, 2u);
+    const std::string server_line = order_mutation.substr(
+        server, arithmetic::checked_test_difference<std::size_t>(date, server));
+    const std::string date_line = order_mutation.substr(
+        date, arithmetic::checked_test_difference<std::size_t>(date_end, date));
+    order_mutation.replace(server,
+                           arithmetic::checked_test_difference<std::size_t>(date_end, server),
+                           date_line + server_line);
     if (!check(parse_response(order_mutation, parsed, error), "header order mutation parses"))
         ok = false;
-    if (!check(!parse_response(valid_response(), parsed, error, valid_response().size() - 1u),
+    if (!check(!parse_response(
+                   valid_response(),
+                   parsed,
+                   error,
+                   arithmetic::checked_test_difference<std::size_t>(valid_response().size(), 1u)),
                "response limit is enforced"))
         ok = false;
     const std::string oversized_response_error = error;
@@ -387,10 +407,12 @@ int main() {
     }
     {
         bool found = false;
-        for (seam_deadline_call = 6; seam_deadline_call <= 24 && !found; ++seam_deadline_call) {
+        for (seam_deadline_call = 6; seam_deadline_call <= 24 && !found;
+             arithmetic::add_test_count(seam_deadline_call)) {
             Observation observation;
             seam_now_value = 1000000000000LL;
-            seam_deadline = seam_now_value + 1000000000LL;
+            seam_deadline =
+                arithmetic::checked_test_sum<std::int64_t>(seam_now_value, 1000000000LL);
             seam_clock_calls = 0;
             test_seam::install(threshold_seam_clock, nullptr);
             (void)exchange_server(valid_response(),
@@ -410,7 +432,7 @@ int main() {
         Observation observation;
         shutdown_calls = 0;
         seam_now_value = 1000000000000LL;
-        seam_deadline = seam_now_value + 1000000000LL;
+        seam_deadline = arithmetic::checked_test_sum<std::int64_t>(seam_now_value, 1000000000LL);
         test_seam::install(fixed_seam_clock, shutdown_eintr_until_deadline);
         const bool exchanged = exchange_server(
             valid_response(), Outcome::DeadlineExceeded, &observation, true, seam_deadline);
@@ -424,7 +446,8 @@ int main() {
             ok = false;
     }
 #endif
-    const std::string truncated = valid_response().substr(0, valid_response().size() - 1u);
+    const std::string truncated = valid_response().substr(
+        0, arithmetic::checked_test_difference<std::size_t>(valid_response().size(), 1u));
     if (!exchange_server(truncated, Outcome::ResponseTruncated)) ok = false;
     if (!exchange_server(std::string(5000u, 'x'), Outcome::ResponseLimitExceeded)) ok = false;
     if (!check(open_fd_count() == descriptors_before, "FD count after server exchanges"))

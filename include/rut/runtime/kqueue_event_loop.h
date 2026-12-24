@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/expected.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/types.h"
 #include "rut/runtime/access_log.h"
 #include "rut/runtime/access_log_live_producer.h"
@@ -224,7 +225,8 @@ public:
         handler_retired_count = {};
         timer.init();
         constexpr auto kCapacity = ConnectionSlotCount::constant<kMaxConns>();
-        for (u32 i = 0; i < kMaxConns; i++) {
+        for (const auto index : checked_index_range<kMaxConns>::constant<kMaxConns>()) {
+            const auto i = index.to<decltype(IoEvent::conn_id)>();
             conns[i].reset();
             conns[i].id = i;
             conns[i].shard_id = bounded_remainder<256>(id).to<u8>();
@@ -724,9 +726,9 @@ public:
         // cannot resurrect a stale send (see KqueueBackend::clear_send_state).
         backend.clear_send_state(c.id);
         if (metrics) {
-            if (c.req_start_us != 0) {
-                if (metrics->requests_active > 0) metrics->requests_active--;
-            }
+            if (c.req_start_us != 0 && metrics->requests_active > 0 &&
+                !try_subtract_from(&metrics->requests_active, 1u))
+                RUT_TRAP("kqueue active request count underflow");
             if (c.metrics_client()) metrics->on_close();
         }
         this->free_conn(c);
@@ -864,8 +866,9 @@ public:
     void dispatch_batch(const IoEvent* events, i64 count) {
         const bool was_dispatching = dispatching_event_batch_;
         dispatching_event_batch_ = true;
-        for (i64 i = 0; i < count; i++) {
-            dispatch(events[i]);
+        while (count > 0) {
+            dispatch(*events++);
+            if (!try_subtract_from(&count, 1)) RUT_TRAP("kqueue event batch count underflow");
         }
         dispatching_event_batch_ = was_dispatching;
         if (!dispatching_event_batch_) drain_deferred_health_sweep();
@@ -911,7 +914,9 @@ public:
                 // event retries due probe deadlines after the catch-up batch is gone.
                 if (!catchup_reaches_probe_timeout && !is_draining())
                     request_health_sweep_after_batch();
-                for (i32 t = 0; t < ticks; t++) {
+                for (auto remaining = ticks; remaining > 0;) {
+                    if (!try_subtract_from(&remaining, 1))
+                        RUT_TRAP("kqueue timer catch-up count underflow");
                     timer.advance([this](Connection* c) {
                         // A stalled active health probe: it accepted the connect
                         // (or stayed pending) but never produced a parseable
@@ -979,7 +984,8 @@ public:
                     u64 start = drain_start_.load(std::memory_order_relaxed);
                     i64 period = drain_period_.load(std::memory_order_relaxed);
                     u64 now = monotonic_secs();
-                    for (u32 i = 0; i < kMaxConns; i++) {
+                    for (const auto index : checked_index_range<kMaxConns>::constant<kMaxConns>()) {
+                        const auto i = index.to<decltype(IoEvent::conn_id)>();
                         if (const Http2Conn* h2 = conns[i].h2.resolve(h2_pool);
                             conns[i].fd >= 0 && conns[i].state == ConnState::ReadingHeader && h2 &&
                             h2->grpc.active && !h2->goaway_sent)
@@ -1108,7 +1114,8 @@ private:
 
 public:
     void force_close_all() {
-        for (u32 i = 0; i < kMaxConns; i++) {
+        for (const auto index : checked_index_range<kMaxConns>::constant<kMaxConns>()) {
+            const auto i = index.to<decltype(IoEvent::conn_id)>();
             // A health probe deliberately has fd == -1 with upstream_fd >= 0 (no
             // downstream socket), so the fd >= 0 guard alone would leak its
             // upstream socket + slot when graceful drain hits its deadline mid-

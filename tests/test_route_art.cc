@@ -19,9 +19,21 @@ using namespace rut;
 
 namespace {
 constexpr Str S(const char* s) {
-    u32 n = 0;
-    while (s[n]) n++;
-    return Str{s, n};
+    return Str{s, __builtin_strlen(s)};
+}
+
+char route_test_byte(u8 first, size_t offset) {
+    u8 byte = 0;
+    if (add_overflow(first, offset, &byte)) test::test_arithmetic_failure();
+    char result = 0;
+    __builtin_memcpy(&result, &byte, sizeof(result));
+    return result;
+}
+
+u16 route_test_id(u16 base, size_t offset) {
+    u16 id = 0;
+    if (add_overflow(base, offset, &id)) test::test_arithmetic_failure();
+    return id;
 }
 }  // namespace
 
@@ -175,7 +187,7 @@ TEST(route_art, method_post_put_patch_are_distinct) {
 namespace {
 u32 art_jit_probe_calls = 0;
 u16 art_jit_probe(const char*, u32, u8) {
-    ++art_jit_probe_calls;
+    test::add_test_count(art_jit_probe_calls);
     return 0;
 }
 }  // namespace
@@ -313,7 +325,7 @@ TEST(route_art, root_grows_node16_to_node48_at_fanout_17) {
     char paths[17][3];
     for (u32 i = 0; i < 17; i++) {
         paths[i][0] = '/';
-        paths[i][1] = static_cast<char>('a' + i);
+        paths[i][1] = route_test_byte('a', i);
         paths[i][2] = '\0';
         REQUIRE(t.insert(Str{paths[i], 2}, 0, static_cast<u16>(i)));
     }
@@ -328,7 +340,7 @@ TEST(route_art, root_grows_node48_to_node256_at_fanout_49) {
     char paths[49][3];
     for (u32 i = 0; i < 49; i++) {
         paths[i][0] = '/';
-        paths[i][1] = static_cast<char>(0x40 + i);
+        paths[i][1] = route_test_byte(0x40, i);
         paths[i][2] = '\0';
         REQUIRE(t.insert(Str{paths[i], 2}, 0, static_cast<u16>(i)));
     }
@@ -344,9 +356,9 @@ TEST(route_art, nested_node16_child_dispatches_by_next_byte) {
     for (u32 i = 0; i < 5; i++) {
         paths[i][0] = '/';
         paths[i][1] = 'a';
-        paths[i][2] = static_cast<char>('0' + i);
+        paths[i][2] = route_test_byte('0', i);
         paths[i][3] = '\0';
-        REQUIRE(t.insert(Str{paths[i], 3}, 0, static_cast<u16>(10 + i)));
+        REQUIRE(t.insert(Str{paths[i], 3}, 0, route_test_id(10, i)));
     }
     CHECK_EQ(t.n16_count(), 1u);
     CHECK_EQ(t.match(Str{paths[0], 3}, 0), 10u);
@@ -360,9 +372,9 @@ TEST(route_art, nested_node256_child_dispatches_by_next_byte) {
     for (u32 i = 0; i < 49; i++) {
         paths[i][0] = '/';
         paths[i][1] = 'a';
-        paths[i][2] = static_cast<char>(0x40 + i);
+        paths[i][2] = route_test_byte(0x40, i);
         paths[i][3] = '\0';
-        REQUIRE(t.insert(Str{paths[i], 3}, 0, static_cast<u16>(20 + i)));
+        REQUIRE(t.insert(Str{paths[i], 3}, 0, route_test_id(20, i)));
     }
     CHECK_EQ(t.n256_count(), 1u);
     CHECK_EQ(t.match(Str{paths[0], 3}, 0), 20u);
@@ -381,9 +393,9 @@ TEST(route_art, split_node48_edge_preserves_existing_children) {
         paths[i][4] = 'd';
         paths[i][5] = 'e';
         paths[i][6] = 'f';
-        paths[i][7] = static_cast<char>('A' + i);
+        paths[i][7] = route_test_byte('A', i);
         paths[i][8] = '\0';
-        REQUIRE(t.insert(Str{paths[i], 8}, 0, static_cast<u16>(100 + i)));
+        REQUIRE(t.insert(Str{paths[i], 8}, 0, route_test_id(100, i)));
     }
     REQUIRE_GE(t.n48_count(), 1u);
 
@@ -404,9 +416,9 @@ TEST(route_art, split_node256_edge_preserves_existing_children) {
         paths[i][4] = 'd';
         paths[i][5] = 'e';
         paths[i][6] = 'f';
-        paths[i][7] = static_cast<char>(0x40 + i);
+        paths[i][7] = route_test_byte(0x40, i);
         paths[i][8] = '\0';
-        REQUIRE(t.insert(Str{paths[i], 8}, 0, static_cast<u16>(200 + i)));
+        REQUIRE(t.insert(Str{paths[i], 8}, 0, route_test_id(200, i)));
     }
     REQUIRE_GE(t.n256_count(), 1u);
 
@@ -429,7 +441,7 @@ TEST(route_art, accepts_kMaxRoutes_distinct_top_level_prefixes) {
     char paths[128][2];
     for (u32 i = 0; i < 128; i++) {
         paths[i][0] = '/';
-        paths[i][1] = static_cast<char>(0x40 + i);
+        paths[i][1] = route_test_byte(0x40, i);
         REQUIRE(t.insert(Str{paths[i], 2}, 0, static_cast<u16>(i)));
     }
     CHECK_EQ(t.n256_count(), 1u);
@@ -458,7 +470,7 @@ TEST(route_art, atomic_insert_on_pool_exhaustion) {
     char p1_paths[5][3];
     for (u32 i = 0; i < 4; i++) {
         p1_paths[i][0] = '/';
-        p1_paths[i][1] = static_cast<char>('a' + i);
+        p1_paths[i][1] = route_test_byte('a', i);
         p1_paths[i][2] = '\0';
         REQUIRE(t.insert(Str{p1_paths[i], 2}, 0, static_cast<u16>(i)));
     }
@@ -473,13 +485,14 @@ TEST(route_art, atomic_insert_on_pool_exhaustion) {
         for (u32 j = 0; j < 256 && t.n4_count() < ArtTrie::kMaxN4 - 1; j++) {
             // Skip bytes that would collide with previously inserted tails.
             if (j == 0 || j == '/') continue;
-            const u32 idx = added++;
+            const auto idx = added;
+            test::add_test_count(added);
             if (idx >= ArtTrie::kMaxN4) break;
             p2_buf[idx][0] = '/';
-            p2_buf[idx][1] = static_cast<char>('a' + i);
+            p2_buf[idx][1] = route_test_byte('a', i);
             p2_buf[idx][2] = static_cast<char>(j);
             p2_buf[idx][3] = '\0';
-            REQUIRE(t.insert(Str{p2_buf[idx], 3}, 0, static_cast<u16>(1000 + idx)));
+            REQUIRE(t.insert(Str{p2_buf[idx], 3}, 0, route_test_id(1000, idx)));
         }
     }
     REQUIRE_EQ(t.n4_count(), ArtTrie::kMaxN4 - 1);
@@ -534,12 +547,12 @@ TEST(route_art, fills_max_routes_under_node48_pressure) {
     for (u32 pi = 0; pi < kPrefixes; pi++) {
         for (u32 j = 0; j < kPerPrefix; j++) {
             paths[idx][0] = '/';
-            paths[idx][1] = static_cast<char>('a' + pi);
+            paths[idx][1] = route_test_byte('a', pi);
             paths[idx][2] = '/';
             paths[idx][3] = kSecondBytes[j];
             paths[idx][4] = '\0';
             REQUIRE(t.insert(Str{paths[idx], 4}, 0, static_cast<u16>(idx)));
-            idx++;
+            test::add_test_count(idx);
         }
     }
     CHECK_EQ(idx, kPrefixes * kPerPrefix);
@@ -621,7 +634,9 @@ TEST(route_config, source_reference_capture_reaches_capacity_and_rejects_reuse) 
                                    200,
                                    StrictLocalResponseHeadMode::SuppressBody);
         range_int<1, __int128_t{kMaxStrictLocalResponsePolicies} + 1> id;
-        REQUIRE(id.try_set(i + 1));
+        i64 route_id = 0;
+        REQUIRE(!add_overflow(i, 1u, &route_id));
+        REQUIRE(id.try_set(route_id));
         exact[i] = exact_local_binding(paths[i], kRouteMethodGet, id.to<u16>());
     }
     const auto valid = [&](i64 policy_count, i64 binding_count) {
@@ -768,9 +783,10 @@ TEST(route_config, unmatched_copy_rebases_integer_addresses_without_pointer_subt
         stored.body = numeric_view(stored.body);
     }
     const uintptr_t source_base = reinterpret_cast<uintptr_t>(source->strict_local_response_bytes);
+    uintptr_t end = 0;
+    REQUIRE(!add_overflow(source_base, source->strict_local_response_bytes_used, &end));
     auto& one_past = source->strict_local_response_policies[2].body;
-    one_past = {
-        reinterpret_cast<const char*>(source_base + source->strict_local_response_bytes_used), 0};
+    one_past = {reinterpret_cast<const char*>(end), 0};
     REQUIRE(source->unmatched_policy_table_is_valid());
 
     auto copied = rut::make_mapped<RouteConfig>();
@@ -1128,7 +1144,7 @@ TEST(route_config, exact_strict_mixed_view_capacity_and_normalized_duplicates_ar
         bindings[i] = exact_local_binding(
             path.c_str(),
             kRouteMethodGet,
-            static_cast<u16>(i + 1),
+            route_test_id(1, i),
             (i & 1u) == 0u ? ExactPathView::Raw : ExactPathView::SlashNormalized);
     }
     u16 unmatched[kStrictLocalResponseMethodSlots]{};
@@ -1307,10 +1323,12 @@ TEST(route_config, no_content204_owned_install_normalizes_empty_views_and_dedupl
     const Str empty_views[4] = {{nullptr, 0}, {&empty_a, 0}, {&empty_b + 1, 0}, {nullptr, 0}};
     StrictLocalResponsePolicySpec policies[4]{};
     for (u32 i = 0; i < 4; i++) {
-        policies[i] = local_policy({reasons[i].data(), static_cast<u32>(reasons[i].size())},
+        size_t reverse = 0;
+        REQUIRE(!sub_overflow(3u, i, &reverse));
+        policies[i] = local_policy({reasons[i].data(), reasons[i].size()},
                                    empty_views[i],
-                                   {servers[i].data(), static_cast<u32>(servers[i].size())},
-                                   empty_views[3 - i],
+                                   {servers[i].data(), servers[i].size()},
+                                   empty_views[reverse],
                                    204,
                                    StrictLocalResponseHeadMode::SuppressBody);
         REQUIRE_EQ(strict_local_response_policy_profile(policies[i]),
@@ -1451,8 +1469,8 @@ TEST(route_art, segment_prefix_promoted_nodes) {
         for (u32 i = 0; i < count; ++i) {
             paths[i][0] = '/';
             paths[i][1] = 'a';
-            paths[i][2] = static_cast<char>(0x40 + i);
-            REQUIRE(t.insert({paths[i], 3}, 0, static_cast<u16>(i + 1)));
+            paths[i][2] = route_test_byte(0x40, i);
+            REQUIRE(t.insert({paths[i], 3}, 0, route_test_id(1, i)));
         }
         CHECK_EQ(t.match(S("/a@"), 'G'), 1u);
         CHECK_EQ(t.match(S("/a@/child"), 'G'), 1u);

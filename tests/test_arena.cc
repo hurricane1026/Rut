@@ -2,6 +2,7 @@
 // MmapArena: mmap-backed, variable-size blocks (compiler use).
 // SliceArena: SlicePool-backed, fixed 16KB blocks (runtime hot path).
 #include "fault_injection.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/runtime/arena.h"
 #include "rut/runtime/mapped_array.h"
 #include "rut/runtime/response_body_chain.h"
@@ -19,6 +20,24 @@ static_assert(align_up<4096>(ArenaBytes::constant<kArenaMaxBytes>()).value() == 
 static_assert((ArenaBytes::constant<kArenaMaxBytes>() + ArenaBytes::constant<kArenaMaxBytes>())
                   .value() == 2 * kArenaMaxBytes);
 
+template <size_t NumBlocks, size_t BlockSize, typename Count>
+static u8* acquire_test_block(u8 (&storage)[NumBlocks][BlockSize], Count& used) {
+    range_int<0, NumBlocks> slot;
+    if (!slot.try_set(used)) return nullptr;
+    test::add_test_count(used);
+    return slot.at(storage);
+}
+
+template <size_t Scale, size_t Divisor, size_t Length>
+static void fill_test_body_pattern(u8 (&bytes)[Length]) {
+    for (auto i : checked_index_range<Length>::template constant<Length>()) {
+        u64 pattern = 0;
+        if (mul_overflow(i.value(), Scale, &pattern) || !try_add_to(&pattern, i.to_u64() / Divisor))
+            test::test_arithmetic_failure();
+        i.at(bytes) = bounded_remainder<256>(pattern).template to<u8>();
+    }
+}
+
 struct ShortArenaBackend {
     alignas(16) u8 storage[64];
     u32 acquire_count = 0;
@@ -33,12 +52,12 @@ struct ShortArenaBackend {
     core::Expected<void, Error> init() { return {}; }
     u8* acquire(i64, i64* out_size) {
         *out_size = reported_size;
-        ++acquire_count;
+        test::add_test_count(acquire_count);
         return storage;
     }
     void release(u8*, i64 size) {
         released_size = size;
-        ++release_count;
+        test::add_test_count(release_count);
     }
 };
 
@@ -55,9 +74,9 @@ struct UndersizedArenaBackend {
     core::Expected<void, Error> init() { return {}; }
     u8* acquire(i64, i64* out_size) {
         *out_size = 40;  // Fits the header, but not a larger requested block.
-        return storage[acquire_count++];
+        return acquire_test_block(storage, acquire_count);
     }
-    void release(u8*, i64) { ++release_count; }
+    void release(u8*, i64) { test::add_test_count(release_count); }
 };
 
 struct RecordingArenaBackend {
@@ -68,7 +87,8 @@ struct RecordingArenaBackend {
     core::Expected<void, Error> init() { return {}; }
     u8* acquire(i64 needed, i64* out_size) {
         requested = needed;
-        if (++calls != 1) return nullptr;
+        test::add_test_count(calls);
+        if (calls != 1) return nullptr;
         *out_size = sizeof(storage);
         return storage;
     }
@@ -152,9 +172,9 @@ struct TotalOverflowBackend {
     core::Expected<void, Error> init() { return {}; }
     u8* acquire(i64, i64* out_size) {
         *out_size = kArenaMaxBytes;
-        return storage[calls++];
+        return acquire_test_block(storage, calls);
     }
-    void release(u8*, i64) { ++releases; }
+    void release(u8*, i64) { test::add_test_count(releases); }
 };
 
 TEST(arena, total_overflow_releases_block_without_publication) {
@@ -187,9 +207,9 @@ struct WideTotalBackend {
     u8* acquire(i64, i64* out_size) {
         constexpr i64 kSmallBlockSize = sizeof(storage[1]);
         *out_size = calls == 0 ? kArenaMaxBytes : kSmallBlockSize;
-        return storage[calls++];
+        return acquire_test_block(storage, calls);
     }
-    void release(u8*, i64) { ++releases; }
+    void release(u8*, i64) { test::add_test_count(releases); }
 };
 
 TEST(arena, total_and_used_can_exceed_single_block_limit) {
@@ -324,7 +344,9 @@ TEST(block, capacity_equals_size_minus_header) {
     REQUIRE(a.init(4096).has_value());
     auto* b = a.current;
     u64 hdr = (sizeof(MmapArena::Block) + 15) & ~u64(15);
-    CHECK_EQ(b->capacity(), b->size.to_u64() - hdr);
+    u64 expected = 0;
+    REQUIRE(!sub_overflow(b->size.to_u64(), hdr, &expected));
+    CHECK_EQ(b->capacity(), expected);
     a.destroy();
 }
 
@@ -334,7 +356,9 @@ TEST(block, remaining_decreases_after_alloc) {
     u64 r0 = a.current->remaining();
     a.alloc(100);
     u64 r1 = a.current->remaining();
-    CHECK_EQ(r0 - r1, 104u);  // 100 aligned to 104
+    u64 consumed = 0;
+    REQUIRE(!sub_overflow(r0, r1, &consumed));
+    CHECK_EQ(consumed, 104u);  // 100 aligned to 104
     a.destroy();
 }
 
@@ -361,11 +385,15 @@ TEST(block, three_block_chain) {
     MmapArena::Block* b0 = a.current;
 
     // Force 3 blocks by allocating more than one block can hold each time
-    a.alloc(b0->capacity() + 64);  // overflow → b1
+    i64 request1 = b0->capacity();
+    REQUIRE(try_add_to(&request1, 64));
+    a.alloc(request1);  // overflow → b1
     MmapArena::Block* b1 = a.current;
     CHECK_NE(b1, b0);
 
-    a.alloc(b1->capacity() + 64);  // overflow → b2
+    i64 request2 = b1->capacity();
+    REQUIRE(try_add_to(&request2, 64));
+    a.alloc(request2);  // overflow → b2
     MmapArena::Block* b2 = a.current;
     CHECK_NE(b2, b1);
 
@@ -561,7 +589,7 @@ TEST(arena, many_blocks) {
     REQUIRE(a.init(256).has_value());
     for (int i = 0; i < 100; i++) CHECK(a.alloc(200) != nullptr);
     int blocks = 0;
-    for (MmapArena::Block* b = a.current; b; b = b->prev) blocks++;
+    for (MmapArena::Block* b = a.current; b; b = b->prev) test::add_test_count(blocks);
     CHECK_GT(blocks, 1);
     a.destroy();
 }
@@ -573,7 +601,8 @@ TEST(arena, alloc_exact_block_capacity) {
     u64 aligned_cap = cap & ~u64{7};
     void* p = a.alloc(aligned_cap);
     CHECK(p != nullptr);
-    CHECK_EQ(a.current->remaining(), cap - aligned_cap);
+    REQUIRE(try_subtract_from(&cap, aligned_cap));
+    CHECK_EQ(a.current->remaining(), cap);
     a.destroy();
 }
 
@@ -712,8 +741,10 @@ TEST(arena, alloc_array_int) {
     auto* arr = a.alloc_array<i32>(10);
     CHECK(arr != nullptr);
     for (int i = 0; i < 10; i++) CHECK_EQ(arr[i], 0);
-    for (int i = 0; i < 10; i++) arr[i] = i * 10;
-    for (int i = 0; i < 10; i++) CHECK_EQ(arr[i], i * 10);
+    for (auto i : checked_index_range<10>::constant<10>())
+        arr[i.index()] = i.scaled_by<10>().to<std::remove_reference_t<decltype(*arr)>>();
+    for (auto i : checked_index_range<10>::constant<10>())
+        CHECK_EQ(arr[i.index()], i.scaled_by<10>().value());
     a.destroy();
 }
 
@@ -788,7 +819,8 @@ TEST(arena, space_used_across_blocks) {
     a.alloc(cap);  // fill first block
     a.alloc(64);   // second block
     // First block: cap used. Second block: 64 used.
-    CHECK_EQ(a.space_used(), cap + 64u);
+    REQUIRE(try_add_to(&cap, 64u));
+    CHECK_EQ(a.space_used(), cap);
     a.destroy();
 }
 
@@ -826,12 +858,14 @@ TEST(arena, space_used_reports_invalid_accounting) {
 TEST(arena, space_used_sum_overflow_is_rejected) {
     MmapArena arena;
     MmapArena::Block blocks[129]{};
-    for (u32 i = 0; i < 129; ++i) {
-        REQUIRE(blocks[i].size.try_set(kArenaMaxBytes));
-        REQUIRE(blocks[i].used.try_set(kArenaMaxBytes - MmapArena::Block::kHeaderSize));
-        blocks[i].prev = i == 0 ? nullptr : &blocks[i - 1];
+    MmapArena::Block* previous = nullptr;
+    for (auto& block : blocks) {
+        REQUIRE(block.size.try_set(kArenaMaxBytes));
+        REQUIRE(block.used.try_set(kArenaMaxBytes - MmapArena::Block::kHeaderSize));
+        block.prev = previous;
+        previous = &block;
     }
-    arena.current = &blocks[128];
+    arena.current = previous;
     CHECK_EQ(arena.space_used(), MmapArena::kInvalidSpaceUsed);
 }
 TEST(arena, space_used_zero_after_reset) {
@@ -860,7 +894,9 @@ TEST(arena, stress_mixed_sizes) {
     MmapArena a;
     REQUIRE(a.init(1024).has_value());
     for (int i = 0; i < 1000; i++) {
-        u64 sz = static_cast<u64>((i % 7 + 1) * 8);  // 8,16,24,32,40,48,56
+        const auto sz =
+            (bounded_remainder<7>(test::checked_test_integer<u64>(i)) + range_constant<1>())
+                .scaled_by<8>();  // 8,16,24,32,40,48,56
         CHECK(a.alloc(sz) != nullptr);
     }
     a.destroy();
@@ -885,7 +921,7 @@ TEST(arena, stress_large_allocs_across_blocks) {
     // Each alloc forces a new block
     for (int i = 0; i < 50; i++) CHECK(a.alloc(4000) != nullptr);
     int blocks = 0;
-    for (MmapArena::Block* b = a.current; b; b = b->prev) blocks++;
+    for (MmapArena::Block* b = a.current; b; b = b->prev) test::add_test_count(blocks);
     CHECK_GE(blocks, 50);
     a.destroy();
 }
@@ -925,12 +961,14 @@ TEST(arena, data_integrity_across_blocks) {
     for (u64 i = 0; i < cap; i++) buf1[i] = static_cast<u8>(i & 0xFF);
 
     auto* buf2 = static_cast<u8*>(a.alloc(128));
-    for (int i = 0; i < 128; i++) buf2[i] = static_cast<u8>(i + 100);
+    for (auto i : checked_index_range<128>::constant<128>())
+        buf2[i.index()] = (i + range_constant<100>()).to<u8>();
 
     // Verify first block data still intact
     for (u64 i = 0; i < cap; i++) CHECK_EQ(buf1[i], static_cast<u8>(i & 0xFF));
     // Verify second block
-    for (int i = 0; i < 128; i++) CHECK_EQ(buf2[i], static_cast<u8>(i + 100));
+    for (auto i : checked_index_range<128>::constant<128>())
+        CHECK_EQ(buf2[i.index()], (i + range_constant<100>()).value());
     a.destroy();
 }
 
@@ -1070,7 +1108,8 @@ TEST_F(SliceArenaF, chain_to_second_slice) {
     auto* first_block = self.a.current;
     u64 cap = first_block->capacity();
 
-    void* p1 = self.a.alloc(cap - 8);
+    REQUIRE(try_subtract_from(&cap, 8));
+    void* p1 = self.a.alloc(cap);
     REQUIRE(p1 != nullptr);
     CHECK(self.a.current == first_block);
 
@@ -1162,7 +1201,9 @@ TEST(slice_arena, overflow_pool_grow_failure_keeps_existing_slice_usable) {
     CHECK_EQ(pool.count, SlicePool::kGrowStep);
     CHECK_EQ(pool.available(), 0u);
     CHECK(a.current != nullptr);
-    CHECK_EQ(a.space_allocated(), initial_allocated * SlicePool::kGrowStep);
+    u64 expected_allocated = 0;
+    REQUIRE(!mul_overflow(initial_allocated, SlicePool::kGrowStep, &expected_allocated));
+    CHECK_EQ(a.space_allocated(), expected_allocated);
     a.reset();
     CHECK_EQ(a.current, first);
     CHECK(a.alloc(32) != nullptr);
@@ -1175,19 +1216,19 @@ TEST(slice_arena, reset_returns_slices_to_pool) {
     PoolCtx pc;
     REQUIRE(pc.init());
 
-    u32 free_before = pc.pool.available();
+    const auto free_before = range_int{pc.pool.available()};
 
     SliceArena a;
     REQUIRE(a.init(&pc.pool).has_value());
-    CHECK_EQ(pc.pool.available(), free_before - 1);
+    CHECK_EQ(pc.pool.available(), (free_before - range_constant<1>()).value());
 
     u64 cap = a.current->capacity();
     a.alloc(cap);
     a.alloc(64);
-    CHECK_EQ(pc.pool.available(), free_before - 2);
+    CHECK_EQ(pc.pool.available(), (free_before - range_constant<2>()).value());
 
     a.reset();
-    CHECK_EQ(pc.pool.available(), free_before - 1);
+    CHECK_EQ(pc.pool.available(), (free_before - range_constant<1>()).value());
     CHECK(a.current != nullptr);
     CHECK(a.current->prev == nullptr);
     CHECK_EQ(a.current->used.value(), 0ll);
@@ -1233,7 +1274,8 @@ TEST(slice_arena, pool_exhaustion) {
     void* p = a.alloc(64);
     CHECK(p != nullptr);
 
-    a.alloc(cap - 64);
+    REQUIRE(try_subtract_from(&cap, 64));
+    a.alloc(cap);
     void* p2 = a.alloc(64);  // pool empty → nullptr
     CHECK(p2 == nullptr);
 
@@ -1285,7 +1327,9 @@ TEST(slice_pool, overwrite_loans_preserve_zeroed_normal_borrowers) {
     REQUIRE(pool.init(8, 0, SlicePool::kMaxCachedSlices, 4).has_value());
     CHECK_EQ(pool.bulk_buffer_size(), kLarge);
     CHECK_EQ(pool.bulk_max_count, 4u);
-    CHECK_EQ(pool.study_bulk_cache_limit * pool.bulk_buffer_size(), 16u * 1024u * 1024u);
+    u64 cache_bytes = 0;
+    REQUIRE(!mul_overflow(pool.study_bulk_cache_limit, pool.bulk_buffer_size(), &cache_bytes));
+    CHECK_EQ(cache_bytes, 16u * 1024u * 1024u);
     u8* old = pool.alloc_bulk();
     REQUIRE(old != nullptr);
     __builtin_memset(old, 0xA5, kLarge);
@@ -1338,34 +1382,38 @@ TEST(slice_pool, study_adaptive_bulk_cache_shrinks_only_unborrowed_idle_slots) {
     REQUIRE(pool.init(8, 0, 0, 128).has_value());
     pool.study_adaptive_cache = true;
     u8* loans[128];
-    for (u32 i = 0; i != 128; ++i) {
-        loans[i] = pool.alloc_bulk();
-        REQUIRE(loans[i] != nullptr);
-        __builtin_memset(loans[i], 0x6D, 4096);
+    for (auto& loan : loans) {
+        loan = pool.alloc_bulk();
+        REQUIRE(loan != nullptr);
+        __builtin_memset(loan, 0x6D, 4096);
     }
     CHECK_EQ(pool.study_bulk_borrowed, 128u);
     CHECK(pool.study_bulk_burst);
-    for (u32 i = 0; i != 128; ++i) pool.free_written(loans[i], 4096);
+    for (auto* loan : loans) pool.free_written(loan, 4096);
     CHECK_EQ(pool.bulk_cached_count, 128u);
     u8* held = pool.alloc_bulk();
     REQUIRE(held != nullptr);
     pool.study_trim_bulk_idle_cache();
     CHECK_EQ(pool.bulk_cached_count, 127u);
     pool.free_written(held, 0);
-    for (u32 i = 0; i != 8; ++i) {
+    for (auto i : checked_index_range<8>::constant<8>()) {
         pool.study_trim_bulk_idle_cache();
-        CHECK_EQ(pool.bulk_cached_count, 128u - 8u * (i + 1));
+        const auto remaining = range_constant<128>() - (i + range_constant<1>()).scaled_by<8>();
+        CHECK_EQ(pool.bulk_cached_count, remaining.value());
     }
     CHECK(!pool.study_bulk_burst);
     CHECK_EQ(pool.study_bulk_borrowed, 0u);
-    for (u32 i = 0; i != 128; ++i) {
-        loans[i] = pool.alloc_bulk();
-        REQUIRE(loans[i] != nullptr);
-        for (u32 j = 0; j != 4096; ++j) CHECK_EQ(loans[i][j], 0u);
-        for (u32 j = 0; j != i; ++j) CHECK(loans[i] != loans[j]);
+    for (auto i : checked_index_range<128>::constant<128>()) {
+        auto*& loan = i.at(loans);
+        loan = pool.alloc_bulk();
+        REQUIRE(loan != nullptr);
+        for (auto j : checked_index_range<4096>::constant<4096>()) CHECK_EQ(loan[j.index()], 0u);
+        checked_index_range<128> previous;
+        REQUIRE(checked_index_range<128>::try_make(i.value(), &previous));
+        for (auto j : previous) CHECK(loan != j.at(loans));
     }
-    for (u32 i = 0; i != 128; ++i) pool.free_written(loans[i], 0);
-    for (u32 i = 0; i != 8; ++i) pool.study_trim_bulk_idle_cache();
+    for (auto* loan : loans) pool.free_written(loan, 0);
+    for (size_t i = 0; i < 8; ++i) pool.study_trim_bulk_idle_cache();
     CHECK_EQ(pool.bulk_cached_count, 64u);
     pool.destroy();
 }
@@ -1377,7 +1425,9 @@ TEST(response_body_chain, private_dirty_prefix_preserves_public_zero) {
     ResponseBodyChain chain;
     REQUIRE(chain.reserve_tail(pool, 0));
     const u32 capacity = ResponseBodyChain::payload_capacity(pool, chain.tail);
-    CHECK_EQ(capacity + ResponseBodyChain::header_size(), SlicePool::kBulkSliceSize);
+    u64 total = 0;
+    REQUIRE(!add_overflow(capacity, ResponseBodyChain::header_size(), &total));
+    CHECK_EQ(total, SlicePool::kBulkSliceSize);
     __builtin_memset(chain.write_ptr(pool), 0x6D, capacity);
     REQUIRE(chain.commit(capacity));
     CHECK_EQ(chain.front_size(), capacity);
@@ -1390,7 +1440,7 @@ TEST(response_body_chain, private_dirty_prefix_preserves_public_zero) {
     chain.release();
     u8* ordinary = pool.alloc_bulk();
     REQUIRE(ordinary != nullptr);
-    for (u32 i = 0; i != SlicePool::kBulkSliceSize; ++i) CHECK_EQ(ordinary[i], 0u);
+    for (size_t i = 0; i < SlicePool::kBulkSliceSize; ++i) CHECK_EQ(ordinary[i], 0u);
     pool.free(ordinary);
     pool.destroy();
 }
@@ -1530,11 +1580,13 @@ TEST(response_body_chain, body_cache_reuse_exposes_only_the_new_prefix) {
     CHECK_EQ(next.front_size(), 0u);
     CHECK_EQ(next.tail->dirty_end, old_bytes);
     // Writable, uncommitted bytes may still contain the previous response.
-    CHECK_EQ(next.write_ptr(pool)[old_bytes - 1], 0xa5);
+    size_t last_old_byte = 0;
+    REQUIRE(!sub_overflow(old_bytes, 1, &last_old_byte));
+    CHECK_EQ(next.write_ptr(pool)[last_old_byte], 0xa5);
     __builtin_memset(next.write_ptr(pool), 0x3c, 7);
     REQUIRE(next.commit(7));
-    CHECK_EQ(next.front_size(), 7u);
-    for (u32 i = 0; i < next.front_size(); ++i) CHECK_EQ(next.data()[i], 0x3c);
+    REQUIRE_EQ(next.front_size(), 7u);
+    for (size_t i = 0; i < 7; ++i) CHECK_EQ(next.data()[i], 0x3c);
     __builtin_memset(next.write_ptr(pool), 0x19, 11);
     REQUIRE(next.record_direct_write(next.write_ptr(pool), 11, pool));
     next.release();
@@ -1631,7 +1683,7 @@ TEST(response_body_chain, fragmented_bytes_drain_without_copying_live_nodes) {
     REQUIRE(pool.init(80).has_value());
     ResponseBodyChain chain;
     u8 bytes[SlicePool::kSliceSize];
-    for (u32 i = 0; i < sizeof(bytes); ++i) bytes[i] = static_cast<u8>(i * 17 + i / 251);
+    fill_test_body_pattern<17, 251>(bytes);
     for (u32 i = 0; i < 64; ++i) REQUIRE(chain.append(pool, bytes, sizeof(bytes)));
     CHECK_EQ(chain.size, ResponseBodyChain::kMaxBody);
     CHECK(!chain.append(pool, bytes, 1));
@@ -1640,10 +1692,13 @@ TEST(response_body_chain, fragmented_bytes_drain_without_copying_live_nodes) {
         const u8* address = chain.data();
         const u32 available = chain.front_size();
         const u32 n = available > 137 ? 137 : available;
-        for (u32 i = 0; i < n; ++i) CHECK_EQ(address[i], bytes[(offset + i) % sizeof(bytes)]);
+        for (decltype(chain.front_size()) i = 0; i < n; ++i) {
+            const auto position = test::checked_test_sum<u64>(offset, i);
+            CHECK_EQ(address[i], bounded_remainder<sizeof(bytes)>(position).at(bytes));
+        }
         chain.consume(n);
         if (n < available) CHECK(chain.data() == address + n);
-        offset += n;
+        REQUIRE(try_add_to(&offset, n));
     }
     CHECK_EQ(offset, ResponseBodyChain::kMaxBody);
     CHECK_EQ(pool.in_use(), 0u);
@@ -1995,8 +2050,10 @@ TEST(response_body_chain, rejected_direct_write_preserves_logical_and_physical_e
     REQUIRE(chain.record_direct_write(dst + kCapacity - 2, 1, pool));
     CHECK(!chain.record_direct_write(first_bytes, 1, pool));
     CHECK(!chain.record_direct_write(dst + kCapacity - 1, 2, pool));
-    CHECK_EQ(chain.tail_dirty_end, kCapacity - 1);
-    CHECK_EQ(chain.tail->dirty_end, kCapacity - 1);
+    size_t last_byte = 0;
+    REQUIRE(!sub_overflow(kCapacity, 1, &last_byte));
+    CHECK_EQ(chain.tail_dirty_end, last_byte);
+    CHECK_EQ(chain.tail->dirty_end, last_byte);
     CHECK_EQ(chain.size, kRoom);
     CHECK_EQ(chain.tail->len, 0u);
     chain.release();
@@ -2030,7 +2087,7 @@ TEST(response_body_chain, proven_large_body_moves_into_bulk_nodes) {
     REQUIRE(pool.init(80, 0, SlicePool::kMaxCachedSlices, kTestBulk).has_value());
     ResponseBodyChain chain;
     static u8 body[ResponseBodyChain::kMaxBody];
-    for (u32 i = 0; i < sizeof(body); ++i) body[i] = static_cast<u8>(i * 13 + i / 97);
+    fill_test_body_pattern<13, 97>(body);
     // The first receive fits one slice: it takes an ordinary slice.
     u32 stored = ResponseBodyChain::kPayload;
     REQUIRE(chain.append(pool, body, stored));
@@ -2038,10 +2095,11 @@ TEST(response_body_chain, proven_large_body_moves_into_bulk_nodes) {
     CHECK_EQ(chain.front_size(), ResponseBodyChain::kPayload);
     // Once the body outgrew a slice, new nodes are bulk buffers.
     while (stored < sizeof(body)) {
-        const u32 n = sizeof(body) - stored < SlicePool::kSliceSize ? sizeof(body) - stored
-                                                                    : SlicePool::kSliceSize;
+        size_t remaining = 0;
+        REQUIRE(!sub_overflow(sizeof(body), stored, &remaining));
+        const auto n = remaining < SlicePool::kSliceSize ? remaining : SlicePool::kSliceSize;
         REQUIRE(chain.append(pool, body + stored, n));
-        stored += n;
+        REQUIRE(try_add_to(&stored, n));
     }
     CHECK_EQ(chain.size, ResponseBodyChain::kMaxBody);
     REQUIRE(chain.head->next != nullptr);
@@ -2055,7 +2113,7 @@ TEST(response_body_chain, proven_large_body_moves_into_bulk_nodes) {
         if (front > largest_front) largest_front = front;
         CHECK_EQ(__builtin_memcmp(chain.data(), body + offset, front), 0);
         chain.consume(front);
-        offset += front;
+        REQUIRE(try_add_to(&offset, front));
     }
     CHECK_EQ(offset, ResponseBodyChain::kMaxBody);
     CHECK_GT(largest_front, SlicePool::kSliceSize);  // sends leave in bulk steps
@@ -2071,12 +2129,12 @@ TEST(response_body_chain, tls_threshold_keeps_short_bodies_in_slices) {
     REQUIRE(pool.init(80, 0, SlicePool::kMaxCachedSlices, kTestBulk).has_value());
     ResponseBodyChain chain;
     static u8 body[ResponseBodyChain::kBulkAfterTls + ResponseBodyChain::kPayload];
-    for (u32 i = 0; i < sizeof(body); ++i) body[i] = static_cast<u8>(i * 7 + i / 131);
+    fill_test_body_pattern<7, 131>(body);
     u32 stored = 0;
     while (stored < ResponseBodyChain::kBulkAfterTls) {
         REQUIRE(chain.append(
             pool, body + stored, ResponseBodyChain::kPayload, ResponseBodyChain::kBulkAfterTls));
-        stored += ResponseBodyChain::kPayload;
+        REQUIRE(try_add_to(&stored, ResponseBodyChain::kPayload));
     }
     CHECK_EQ(pool.bulk_available(), kTestBulk);  // still all slices
     REQUIRE(chain.append(
@@ -2088,7 +2146,7 @@ TEST(response_body_chain, tls_threshold_keeps_short_bodies_in_slices) {
         const u32 front = chain.front_size();
         CHECK_EQ(__builtin_memcmp(chain.data(), body + offset, front), 0);
         chain.consume(front);
-        offset += front;
+        REQUIRE(try_add_to(&offset, front));
     }
     CHECK_EQ(offset, sizeof(body));
     CHECK_EQ(pool.bulk_available(), kTestBulk);

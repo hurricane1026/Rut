@@ -1,4 +1,5 @@
 #include "iouring_storage_fixture.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/jit/runtime_helpers.h"
 #include "rut/runtime/callbacks_impl.h"
 #include "rut/runtime/connection.h"
@@ -7,6 +8,7 @@
 #include "rut/runtime/iouring_event_loop.h"
 #include "rut/runtime/timer_wheel.h"
 #include "test.h"
+#include "test_helpers.h"
 
 using namespace rut;
 
@@ -29,20 +31,26 @@ void replay(rut::test::TestCase* _tc, u32 sequence, u32 depth, u32 start) {
     }
     auto tick = [&]() {
         u32 seen[2]{};
-        u32 count = wheel.tick([&](Connection* c) { ++seen[c->id]; });
+        const auto count = wheel.tick([&](Connection* c) {
+            range_int<0, 2> owner;
+            if (!owner.try_set(c->id)) test::test_arithmetic_failure();
+            test::add_test_count(owner.at(seen));
+        });
         u32 expected_count = 0;
         for (u32 i = 0; i < 2; ++i) {
             bool expected = armed[i] && due[i] == now;
             CHECK_EQ(seen[i], expected ? 1u : 0u);
             if (expected) {
                 armed[i] = false;
-                ++expected_count;
+                test::add_test_count(expected_count);
             }
             CHECK_EQ(owners[i].timer_node.empty(), !armed[i]);
         }
         CHECK_EQ(count, expected_count);
-        ++now;
-        CHECK_EQ(wheel.cursor, TimerWheel::Tick{static_cast<u32>(now)});
+        test::add_test_count(now);
+        CHECK_EQ(wheel.cursor,
+                 TimerWheel::Tick{bounded_remainder<(u64{1} << 32)>(now)
+                                      .to<std::underlying_type_t<TimerWheel::Tick>>()});
     };
     // 9 actions: tick; remove either owner; arm/refresh either owner at
     // offsets 0, 1, 63. Repeated remove and re-arm exercise intrusive links.
@@ -66,7 +74,7 @@ void replay(rut::test::TestCase* _tc, u32 sequence, u32 depth, u32 start) {
             else
                 wheel.add(&owners[i], delay);
             armed[i] = true;
-            due[i] = now + delay;
+            due[i] = test::checked_test_sum<u64>(now, delay);
             CHECK_FALSE(owners[i].idle_trim_examined);
         }
     }
@@ -114,22 +122,27 @@ TEST(timer_model, heap_matches_deadline_oracle) {
         heap.clear();
         u64 due[8]{};
         bool present[8]{};
-        for (u32 i = 0; i < 8; ++i) {
-            due[i] = (pattern >> i) & 1u;
-            present[i] = true;
-            REQUIRE(heap.push(due[i], i + 1, i % 3));
+        for (auto i : checked_index_range<8>::constant<8>()) {
+            i.at(due) = (pattern >> i.index()) & 1u;
+            i.at(present) = true;
+            const auto generation = i + range_constant<1>();
+            REQUIRE(heap.push(i.at(due),
+                              generation.to<decltype(epoll_yield::YieldHeap::Entry::handler_gen)>(),
+                              bounded_remainder<3>(i.to_u64())
+                                  .to<decltype(epoll_yield::YieldHeap::Entry::conn_id)>()));
         }
         u32 removed_owner = pattern % 3;
         u32 expected_removed = 0;
         for (u32 i = 0; i < 8; ++i)
             if (i % 3 == removed_owner) {
                 present[i] = false;
-                ++expected_removed;
+                test::add_test_count(expected_removed);
             }
         CHECK_EQ(heap.remove_by_conn(removed_owner), expected_removed);
         while (!heap.empty()) {
             auto entry = heap.top();
-            u32 i = entry.handler_gen - 1;
+            size_t i = 0;
+            REQUIRE(!sub_overflow(entry.handler_gen, 1u, &i));
             REQUIRE(i < 8);
             CHECK(present[i]);
             CHECK_EQ(entry.conn_id, i % 3);
@@ -186,7 +199,11 @@ TEST(timer_model, epoll_disarm_removes_all_entries_and_preserves_peer) {
     loop.timer.add(c, 1);
     REQUIRE(loop.yield_heap.push(100, 1, c->id));
     REQUIRE(loop.yield_heap.push(200, 2, c->id));
-    REQUIRE(loop.yield_heap.push(150, 1, (c->id + 1) % 64));
+    REQUIRE(loop.yield_heap.push(
+        150,
+        1,
+        bounded_remainder<64>((range_int{c->id} + range_constant<1>()).to_u64())
+            .to<decltype(c->id)>()));
     loop.disarm_yield_timer(*c);
     CHECK_FALSE(c->yield_armed);
     CHECK_EQ(c->yield_timer_gen, 9u);
@@ -202,24 +219,27 @@ TEST(timer_model, epoll_disarm_removes_all_entries_and_preserves_peer) {
 TEST(cross_shard, bounded_ring_wraps_and_publishes_batches) {
     ShardSpscRing<i32, 3> ring;
     i32 out[3]{};
-    for (i32 batch = 0; batch < 12; ++batch) {
-        const i32 first = batch * 3;
-        REQUIRE(ring.stage(first));
-        REQUIRE(ring.stage(first + 1));
-        REQUIRE(ring.stage(first + 2));
+    for (auto batch : checked_index_range<12>::constant<12>()) {
+        const auto first = batch.scaled_by<3>();
+        REQUIRE(ring.stage(first.to<std::remove_reference_t<decltype(out[0])>>()));
+        REQUIRE(ring.stage(
+            (first + range_constant<1>()).to<std::remove_reference_t<decltype(out[0])>>()));
+        REQUIRE(ring.stage(
+            (first + range_constant<2>()).to<std::remove_reference_t<decltype(out[0])>>()));
         CHECK_FALSE(ring.stage(-1));
         CHECK_FALSE(ring.has_incoming());
         CHECK_EQ(ring.drain(out, 3), 0);
         REQUIRE(ring.publish());
         CHECK_EQ(ring.drain(out, 1), 1);
-        CHECK_EQ(out[0], first);
-        REQUIRE(ring.stage(first + 3));
+        CHECK_EQ(out[0], first.value());
+        REQUIRE(ring.stage(
+            (first + range_constant<3>()).to<std::remove_reference_t<decltype(out[0])>>()));
         CHECK_EQ(ring.drain(out, 3), 2);
-        CHECK_EQ(out[0], first + 1);
-        CHECK_EQ(out[1], first + 2);
+        CHECK_EQ(out[0], (first + range_constant<1>()).value());
+        CHECK_EQ(out[1], (first + range_constant<2>()).value());
         REQUIRE(ring.publish());
         CHECK_EQ(ring.drain(out, 3), 1);
-        CHECK_EQ(out[0], first + 3);
+        CHECK_EQ(out[0], (first + range_constant<3>()).value());
         CHECK_FALSE(ring.has_incoming());
     }
 }
@@ -231,7 +251,7 @@ TEST(cross_shard, cache_notify_fifo_wake_full_invalid_and_closed) {
     CacheNotifyDispatch dispatch;
     REQUIRE(dispatch.init(3, [](const CacheNotifyMessage& message) {
         if (received_count == 128) return CacheNotifyApplyResult::Discard;
-        received[received_count++] = message.value;
+        append_mock_entry(received, received_count) = message.value;
         return CacheNotifyApplyResult::Applied;
     }));
     ShardWakeChannel channels[3];
@@ -239,7 +259,7 @@ TEST(cross_shard, cache_notify_fifo_wake_full_invalid_and_closed) {
     for (u32 shard = 0; shard < 3; ++shard) {
         channels[shard].context = ShardWakeChannel::encode(&signals[shard]);
         channels[shard].signal = [](ShardWakeContext* count) {
-            ++ShardWakeChannel::target<i64>(count);
+            test::add_test_count(ShardWakeChannel::target<i64>(count));
         };
         dispatch.attach(shard, channels[shard]);
     }
@@ -267,15 +287,17 @@ TEST(cross_shard, cache_notify_fifo_wake_full_invalid_and_closed) {
     CHECK_FALSE(dispatch.has_incoming(1));
     for (i32 turn = 0; turn < staged && dispatch.has_incoming(2); ++turn) dispatch.drain(2);
     CHECK_FALSE(dispatch.has_incoming(2));
-    REQUIRE_EQ(received_count, staged + 2);
-    for (i32 i = 0; i < staged; ++i) CHECK_EQ(received[i + 2], i);
+    REQUIRE_EQ(received_count, test::checked_test_sum(staged, 2));
+    for (auto i = 0; i < staged; ++i) CHECK_EQ(received[test::checked_test_sum<size_t>(i, 2)], i);
 
     REQUIRE(dispatch.send(1, 0, {5, 10, 2, 0}));
     CHECK(dispatch.has_incoming(0));
     CHECK_FALSE(dispatch.has_incoming(1));
     CHECK_FALSE(dispatch.has_incoming(2));
     REQUIRE(dispatch.send(1, 1, {5, 11, 2, 0}));
-    CHECK_EQ(received[received_count - 1], 11);
+    i64 index = 0;
+    REQUIRE(!sub_overflow(received_count, 1, &index));
+    CHECK_EQ(received[index], 11);
     dispatch.drain(0);
     dispatch.close(2);
     CHECK_FALSE(dispatch.send(1, 2, {5, 12, 2, 0}));
@@ -289,10 +311,10 @@ i64 retry_received[4];
 i32 retry_received_count;
 
 CacheNotifyApplyResult retrying_cache_apply(const CacheNotifyMessage& message) {
-    ++retry_apply_calls;
+    test::add_test_count(retry_apply_calls);
     if (retry_head) return CacheNotifyApplyResult::Retry;
     if (message.value == 9) return CacheNotifyApplyResult::Discard;
-    retry_received[retry_received_count++] = message.value;
+    append_mock_entry(retry_received, retry_received_count) = message.value;
     return CacheNotifyApplyResult::Applied;
 }
 
@@ -333,7 +355,7 @@ TEST(cross_shard, cache_notify_max_shards_bounded_flatten_and_budget) {
     received = 0;
     CacheNotifyDispatch dispatch;
     REQUIRE(dispatch.init(64, [](const CacheNotifyMessage&) {
-        ++received;
+        test::add_test_count(received);
         return CacheNotifyApplyResult::Applied;
     }));
     CacheNotifyDispatch rejected;
@@ -408,7 +430,9 @@ TEST(cross_shard, wake_only_once_per_idle_arm) {
     ShardWakeChannel wake;
     i64 signals = 0;
     wake.context = ShardWakeChannel::encode(&signals);
-    wake.signal = [](ShardWakeContext* count) { ++ShardWakeChannel::target<i64>(count); };
+    wake.signal = [](ShardWakeContext* count) {
+        test::add_test_count(ShardWakeChannel::target<i64>(count));
+    };
     wake.notify_published();
     CHECK_EQ(signals, 0);
     CHECK_FALSE(wake.prepare_wait([] { return true; }));
@@ -419,7 +443,10 @@ TEST(cross_shard, wake_only_once_per_idle_arm) {
     wake.finish_wait();
 
     i32 checks = 0;
-    CHECK_FALSE(wake.prepare_wait([&] { return ++checks == 2; }));
+    CHECK_FALSE(wake.prepare_wait([&] {
+        test::add_test_count(checks);
+        return checks == 2;
+    }));
     wake.notify_published();
     CHECK_EQ(signals, 1);
 }
@@ -430,12 +457,13 @@ i64 dynamic_timer_callback_count = 0;
 
 template <i32 Id>
 u64 record_timer_order(void*, jit::HandlerCtx*, const u8*, u32, void*) {
-    cross_shard_execution_order = cross_shard_execution_order * 10 + Id;
+    cross_shard_execution_order =
+        test::checked_test_sum(test::checked_test_product(cross_shard_execution_order, 10), Id);
     return 0;
 }
 
 u64 count_dynamic_timer_callback(void*, jit::HandlerCtx*, const u8*, JitRequestLength, void*) {
-    ++dynamic_timer_callback_count;
+    test::add_test_count(dynamic_timer_callback_count);
     return 0;
 }
 }  // namespace

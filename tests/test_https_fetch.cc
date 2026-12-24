@@ -8,7 +8,7 @@
 #include "rut/runtime/https_fetch.h"
 #include "rut/runtime/net_client.h"
 #include "rut/runtime/rs256_policy.h"
-#include "test.h"
+#include "test_buffer.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -83,11 +83,12 @@ struct TlsOrigin {
                 u32 length = 0;
                 self.request[0] = 0;
                 while (length < sizeof(self.request) - 1) {
-                    const int n = SSL_read(ssl,
-                                           self.request + length,
-                                           static_cast<int>(sizeof(self.request) - 1 - length));
+                    const int n = SSL_read(
+                        ssl,
+                        self.request + length,
+                        test::checked_test_difference<int>(sizeof(self.request) - 1, length));
                     if (n <= 0) break;
-                    length += static_cast<u32>(n);
+                    test::add_test_count(length, n);
                     self.request[length] = 0;
                     if (strstr(self.request, "\r\n\r\n")) break;
                 }
@@ -99,13 +100,17 @@ struct TlsOrigin {
                         usleep(1000);
                 }
                 const u32 index = __atomic_fetch_add(&self.served, 1u, __ATOMIC_ACQ_REL);
-                const Str response = self.responses[index < self.count ? index : self.count - 1];
+                const Str response =
+                    self.responses[index < self.count
+                                       ? index
+                                       : test::checked_test_difference(self.count, 1)];
                 for (u32 offset = 0; offset < response.len.value();) {
-                    const u32 remaining = response.len.value() - offset;
+                    const auto remaining =
+                        test::checked_test_difference<i64>(response.len.value(), offset);
                     const u32 size = remaining < self.fragment ? remaining : self.fragment;
                     const int n = SSL_write(ssl, response.ptr + offset, static_cast<int>(size));
                     if (n <= 0) break;
-                    offset += static_cast<u32>(n);
+                    test::add_test_count(offset, n);
                 }
                 if (self.clean_close) (void)SSL_shutdown(ssl);
             }
@@ -145,10 +150,12 @@ TEST(https_fetch, bounded_json_response_framing_fragmentation_and_limits) {
             parser.reset();
             const u32 length = static_cast<u32>(strlen(response));
             for (u32 offset = 0; offset < length;) {
-                const u32 size = length - offset < fragment ? length - offset : fragment;
+                const auto size = test::checked_test_difference(length, offset) < fragment
+                                      ? test::checked_test_difference(length, offset)
+                                      : fragment;
                 CHECK(parser.append({response + offset, size}) !=
                       BoundedJsonResponse::Result::Error);
-                offset += size;
+                test::add_test_count(offset, size);
             }
             CHECK_EQ(parser.finish(), BoundedJsonResponse::Result::Complete);
             CHECK(parser.body().eq(lit_str("{}")));
@@ -284,7 +291,7 @@ static int print_remote_fixture(bool discovery = false, bool access = false) {
                   sizeof(access_claims),
                   R"({"sub":"alice","iss":"https://localhost","aud":"gateway","iat":%lld,"exp":%lld,"client_id":"orders-web","jti":"access-1","scope":"orders:read"})",
                   static_cast<long long>(now),
-                  static_cast<long long>(now + 600))
+                  test::checked_test_integer<long long>(test::checked_test_sum<i64>(now, 600)))
             : 0;
     if (access && (claims_size <= 0 || claims_size >= static_cast<int>(sizeof(access_claims))))
         return 2;
@@ -339,7 +346,7 @@ static int print_remote_fixture(bool discovery = false, bool access = false) {
             sizeof(altered),
             R"({"sub":"alice","iss":"https://localhost","aud":"gateway","iat":%lld,"exp":%lld,"client_id":"other-client","jti":"access-bad-client","scope":"orders:read"})",
             static_cast<long long>(now),
-            static_cast<long long>(now + 600));
+            test::checked_test_integer<long long>(test::checked_test_sum<i64>(now, 600)));
         if (length <= 0 || length >= static_cast<int>(sizeof(altered))) return 2;
         const Str bad_client =
             first.sign(header, {altered, static_cast<u32>(length)}, bad_client_bytes);
@@ -348,7 +355,7 @@ static int print_remote_fixture(bool discovery = false, bool access = false) {
             sizeof(altered),
             R"({"sub":"alice","iss":"https://localhost","aud":"gateway","iat":%lld,"exp":%lld,"client_id":"orders-web","jti":"access-bad-scope","scope":"orders:write"})",
             static_cast<long long>(now),
-            static_cast<long long>(now + 600));
+            test::checked_test_integer<long long>(test::checked_test_sum<i64>(now, 600)));
         if (length <= 0 || length >= static_cast<int>(sizeof(altered))) return 2;
         const Str bad_scope =
             first.sign(header, {altered, static_cast<u32>(length)}, bad_scope_bytes);
@@ -356,8 +363,8 @@ static int print_remote_fixture(bool discovery = false, bool access = false) {
             altered,
             sizeof(altered),
             R"({"sub":"alice","iss":"https://localhost","aud":"gateway","iat":%lld,"exp":%lld,"client_id":"orders-web","jti":"access-bad-iat","scope":"orders:read"})",
-            static_cast<long long>(now + 301),
-            static_cast<long long>(now + 600));
+            test::checked_test_integer<long long>(test::checked_test_sum<i64>(now, 301)),
+            test::checked_test_integer<long long>(test::checked_test_sum<i64>(now, 600)));
         if (length <= 0 || length >= static_cast<int>(sizeof(altered))) return 2;
         const Str bad_iat = first.sign(header, {altered, static_cast<u32>(length)}, bad_iat_bytes);
         length = snprintf(
@@ -365,7 +372,7 @@ static int print_remote_fixture(bool discovery = false, bool access = false) {
             sizeof(altered),
             R"({"sub":"alice","iss":"https://localhost","aud":"gateway","iat":%lld,"exp":%lld,"client_id":"orders-web","jti":"","scope":"orders:read"})",
             static_cast<long long>(now),
-            static_cast<long long>(now + 600));
+            test::checked_test_integer<long long>(test::checked_test_sum<i64>(now, 600)));
         if (length <= 0 || length >= static_cast<int>(sizeof(altered))) return 2;
         const Str bad_jti = first.sign(header, {altered, static_cast<u32>(length)}, bad_jti_bytes);
         const Str bad_kid = first.sign(Fixture::unapproved_access_header, claims, bad_kid_bytes);
@@ -424,7 +431,7 @@ static Str json_response(Str body, char* output, u32 capacity) {
         body_length);
     u32 header_length = 0;
     if (size <= 0 || !range_int{size}.to(&header_length) || header_length > capacity ||
-        body_length > capacity - header_length)
+        body_length > test::checked_test_difference(capacity, header_length))
         return {};
     memcpy(output + header_length, body.ptr, body_length);
     return {output, (range_int{header_length} + range_int{body_length}).to<i64>()};
@@ -500,9 +507,10 @@ static void remote_rotation(test::TestCase* _tc) {
         u32 completed = 0;
         for (u32 i = 0; i < 3000; ++i) {
             policies.maintain(shard, now);
-            if (__atomic_load_n(&origin.served, __ATOMIC_ACQUIRE) >= expected_requests &&
-                ++completed == 100)
-                return true;
+            if (__atomic_load_n(&origin.served, __ATOMIC_ACQUIRE) >= expected_requests) {
+                test::add_test_count(completed);
+                if (completed == 100) return true;
+            }
             usleep(1000);
         }
         return false;
@@ -590,10 +598,11 @@ static Str replace_once(Str input, Str from, Str to, char* output, u32 capacity)
     if (!from.len.value() || input.len.value() < from.len.value()) return {};
     u32 position = 0;
     bool found = false;
-    for (u32 i = 0; i + from.len.value() <= input.len.value(); ++i) {
+    for (i64 i = 0; test::checked_test_sum<i64>(i, from.len.value()) <= input.len.value();
+         test::add_test_count(i)) {
         bool match = true;
-        for (u32 j = 0; j < from.len.value(); ++j) {
-            if (input.ptr[i + j] != from.ptr[j]) {
+        for (i64 j = 0; j < from.len.value(); test::add_test_count(j)) {
+            if (input.ptr[test::checked_test_sum(i, j)] != from.ptr[j]) {
                 match = false;
                 break;
             }
@@ -605,13 +614,14 @@ static Str replace_once(Str input, Str from, Str to, char* output, u32 capacity)
         }
     }
     if (!found) return {};
-    const u32 size = input.len.value() - from.len.value() + to.len.value();
+    const auto size = test::checked_test_sum(input.len.value() - from.len.value(), to.len.value());
     if (size > capacity) return {};
     __builtin_memcpy(output, input.ptr, position);
     __builtin_memcpy(output + position, to.ptr, to.len.value());
-    __builtin_memcpy(output + position + to.len.value(),
-                     input.ptr + position + from.len.value(),
-                     input.len.value() - position - from.len.value());
+    __builtin_memcpy(
+        output + position + to.len.value(),
+        input.ptr + position + from.len.value(),
+        test::checked_test_difference<size_t>(input.len.value() - position, from.len.value()));
     return {output, size};
 }
 
@@ -685,8 +695,10 @@ static void remote_new_kid_admission(test::TestCase* _tc) {
         u32 completed = 0;
         for (u32 i = 0; i < 3000; ++i) {
             policies.maintain(0, now);
-            if (__atomic_load_n(&origin.served, __ATOMIC_ACQUIRE) >= expected && ++completed == 100)
-                return true;
+            if (__atomic_load_n(&origin.served, __ATOMIC_ACQUIRE) >= expected) {
+                test::add_test_count(completed);
+                if (completed == 100) return true;
+            }
             usleep(1000);
         }
         return false;
@@ -1017,7 +1029,7 @@ TEST(https_fetch, forward_auth_worker_bounds_deadline_cancellation_and_generatio
     REQUIRE(worker.start().has_value());
     const auto now = jwt_monotonic_ms();
     for (u32 i = 0; i < ForwardAuthWorker::kCapacity; ++i) {
-        auto reply = worker.authorize(i + 1,
+        auto reply = worker.authorize(test::checked_test_sum(i, 1),
                                       1,
                                       lit_str("Authorization"),
                                       policy,
@@ -1041,7 +1053,11 @@ TEST(https_fetch, forward_auth_worker_bounds_deadline_cancellation_and_generatio
                  .status,
              -1);
     // Expiry wins over a queued/running/completed authorization decision.
-    CHECK_EQ(worker.authorize(1, 1, {}, policy, {}, {}, {}, now + 3000, 60000).status, -2);
+    CHECK_EQ(worker
+                 .authorize(
+                     1, 1, {}, policy, {}, {}, {}, test::checked_test_sum<size_t>(now, 3000), 60000)
+                 .status,
+             -2);
     for (u32 i = 2; i <= ForwardAuthWorker::kCapacity; ++i) worker.cancel(i);
     ForwardAuthReply reply;
     for (u32 i = 0; i < 3000; ++i) {
@@ -1224,7 +1240,7 @@ TEST(https_fetch, callout_worker_deadline_capacity_cancellation_and_owned_result
                        1,
                        endpoint,
                        {},
-                       now + 3000,
+                       test::checked_test_sum<size_t>(now, 3000),
                        TimeoutMs::constant<HttpCallWorker::kMaxTimeoutMs>())
                  .status,
              -2);
@@ -1421,7 +1437,8 @@ TEST(https_fetch, callout_worker_batch_publishes_and_consumes_both_arms) {
         }
     }
     CHECK_EQ(scalar_reply.status, 0);
-    CHECK_EQ(__atomic_load_n(&origin.served, __ATOMIC_ACQUIRE), scalar_now + 1);
+    CHECK_EQ(__atomic_load_n(&origin.served, __ATOMIC_ACQUIRE),
+             test::checked_test_sum(scalar_now, 1));
     worker.stop();
 }
 
@@ -1445,8 +1462,9 @@ TEST(https_fetch, callout_worker_batch_timeout_uses_original_start_deadline) {
         worker.publish_batch(reservation, endpoints, requests, started, TimeoutMs::constant<1>()));
     HttpCallReply reply;
     u8 winner = 0xff;
-    CHECK(worker.poll_race(reservation, started + 1, &winner, reply) ==
-          HttpCallWorker::BatchPoll::TimedOut);
+    CHECK(
+        worker.poll_race(reservation, test::checked_test_sum<size_t>(started, 1), &winner, reply) ==
+        HttpCallWorker::BatchPoll::TimedOut);
     CHECK_EQ(reply.status, -2);
     bool retired = false;
     for (i64 attempt = 0; attempt < 5000 && !retired; ++attempt) {
@@ -1532,8 +1550,9 @@ TEST(https_fetch, callout_worker_batch_poll_race_orders_timeout) {
     HttpCallReply reply;
     CHECK(worker.poll_race(reservation, started, &winner, reply) ==
           HttpCallWorker::BatchPoll::Pending);
-    CHECK(worker.poll_race(reservation, started + 1, &winner, reply) ==
-          HttpCallWorker::BatchPoll::TimedOut);
+    CHECK(
+        worker.poll_race(reservation, test::checked_test_sum<size_t>(started, 1), &winner, reply) ==
+        HttpCallWorker::BatchPoll::TimedOut);
     CHECK_EQ(winner, 1);
     CHECK_EQ(reply.status, -2);
     bool retired = false;
@@ -1569,12 +1588,19 @@ TEST(https_fetch, callout_worker_batch_poll_all_preserves_queued_sibling_on_arm0
     u8 timed_out_mask = 0;
     HttpCallReply replies[HttpCallWorker::kMaxBatchArms]{};
     i64 retry_ms = 0;
-    CHECK(worker.poll_all(reservation, started + 1, &timed_out_mask, replies, &retry_ms) ==
-          HttpCallWorker::BatchPoll::Pending);
+    CHECK(worker.poll_all(reservation,
+                          test::checked_test_sum<size_t>(started, 1),
+                          &timed_out_mask,
+                          replies,
+                          &retry_ms) == HttpCallWorker::BatchPoll::Pending);
     CHECK_EQ(timed_out_mask, 1);
     auto poll = HttpCallWorker::BatchPoll::Pending;
     for (i64 attempt = 0; attempt < 5000 && poll == HttpCallWorker::BatchPoll::Pending; ++attempt) {
-        poll = worker.poll_all(reservation, started + 2, &timed_out_mask, replies, &retry_ms);
+        poll = worker.poll_all(reservation,
+                               test::checked_test_sum<size_t>(started, 2),
+                               &timed_out_mask,
+                               replies,
+                               &retry_ms);
         if (poll == HttpCallWorker::BatchPoll::Pending) usleep(1000);
     }
     CHECK(poll == HttpCallWorker::BatchPoll::Ready);
@@ -1643,8 +1669,15 @@ TEST(net_client, bounded_sessions_validate_owner_generation_close_and_cancel) {
     for (u32 i = 0; i < NetClientWorker::kCapacity; ++i) {
         NetReply reply;
         for (u32 attempt = 0; attempt < 1000; ++attempt) {
-            reply =
-                worker.call(i + 1, 1, NetOp::Udp, 0, &endpoint, {}, 0, jwt_monotonic_ms(), 3000);
+            reply = worker.call(test::checked_test_sum(i, 1),
+                                1,
+                                NetOp::Udp,
+                                0,
+                                &endpoint,
+                                {},
+                                0,
+                                jwt_monotonic_ms(),
+                                3000);
             if (reply.status != NetReply::kPending) break;
             usleep(1000);
         }
@@ -1669,7 +1702,8 @@ TEST(net_client, bounded_sessions_validate_owner_generation_close_and_cancel) {
             .call(1, 1, NetOp::Send, handles[0], nullptr, lit_str("x"), 0, jwt_monotonic_ms(), 100)
             .status,
         -4);
-    for (u32 i = 1; i < NetClientWorker::kCapacity; ++i) worker.cancel(i + 1, 1);
+    for (i64 i = 1; i < NetClientWorker::kCapacity; ++i)
+        worker.cancel(test::checked_test_sum(i, 1), 1);
     NetReply reply;
     for (u32 attempt = 0; attempt < 1000; ++attempt) {
         reply = worker.call(1, 2, NetOp::Udp, 0, &endpoint, {}, 0, jwt_monotonic_ms(), 3000);
@@ -1720,7 +1754,7 @@ struct PoolOrigin {
         pollfd ready{listener, POLLIN, 0};
         if (count == 64 || poll(&ready, 1, 1000) != 1) return -1;
         const int fd = accept(listener, nullptr, nullptr);
-        if (fd >= 0) peers[count++] = fd;
+        if (fd >= 0) test::append_test_byte(peers, count) = fd;
         return fd;
     }
     bool no_connect() {
@@ -1858,24 +1892,28 @@ TEST(net_client, idle_pool_capacity_does_not_consume_live_lease_slots) {
     endpoint.port = origin.port;
     u32 handles[NetClientWorker::kCapacity]{};
     for (u32 i = 0; i < NetClientWorker::kCapacity; ++i) {
-        auto result = pool_call(worker, NetOp::Tcp, i + 1, 1, 0, &endpoint);
+        auto result = pool_call(worker, NetOp::Tcp, test::checked_test_sum(i, 1), 1, 0, &endpoint);
         REQUIRE(result.status == 0);
         handles[i] = result.scalar;
         REQUIRE(origin.accept_one() >= 0);
     }
     for (u32 i = 0; i < NetClientWorker::kCapacity; ++i)
-        CHECK_EQ(pool_call(worker, NetOp::Release, i + 1, 1, handles[i]).scalar, 1u);
+        CHECK_EQ(
+            pool_call(worker, NetOp::Release, test::checked_test_sum(i, 1), 1, handles[i]).scalar,
+            1u);
     // Change an endpoint-key component: all parked entries remain in their own
     // pool while all sixteen live slots can still be independently leased.
     endpoint.pool_idle_ms = 4000;
     for (u32 i = 0; i < NetClientWorker::kCapacity; ++i) {
-        auto result = pool_call(worker, NetOp::Tcp, i + 1, 2, 0, &endpoint);
+        auto result = pool_call(worker, NetOp::Tcp, test::checked_test_sum(i, 1), 2, 0, &endpoint);
         REQUIRE(result.status == 0);
         handles[i] = result.scalar;
         REQUIRE(origin.accept_one() >= 0);
     }
     for (u32 i = 0; i < NetClientWorker::kCapacity; ++i)
-        CHECK_EQ(pool_call(worker, NetOp::Release, i + 1, 2, handles[i]).scalar, 0u);
+        CHECK_EQ(
+            pool_call(worker, NetOp::Release, test::checked_test_sum(i, 1), 2, handles[i]).scalar,
+            0u);
     worker.stop();
 }
 
@@ -1914,7 +1952,8 @@ struct DnsOrigin {
             answer[sizeof(answer) - 1] = second;
             __builtin_memcpy(packet + length + sizeof(answer), answer, sizeof(answer));
         }
-        const auto kResponseSize = length + packet[7] * static_cast<ssize_t>(sizeof(answer));
+        const auto kResponseSize = test::checked_test_sum<i64>(
+            length, test::checked_test_product<i64>(packet[7], sizeof(answer)));
         return sendto(fd,
                       packet,
                       static_cast<u32>(kResponseSize),
@@ -2199,17 +2238,17 @@ TEST(https_fetch, jwks_dns_discovery_lifecycle_and_recovery) {
     const u64 now = jwt_monotonic_ms();
     REQUIRE(fetch.start(now, 100));
     REQUIRE(dns.reply(kFirst, kSecond));
-    fetch.advance(now + 99);
-    fetch.advance(now + 99);
-    fetch.advance(now + 100);
+    fetch.advance(test::checked_test_sum<size_t>(now, 99));
+    fetch.advance(test::checked_test_sum<size_t>(now, 99));
+    fetch.advance(test::checked_test_sum<size_t>(now, 100));
     CHECK_EQ(fetch.state(), JwksFetch::State::Failed);
     REQUIRE(fetch.start(now, 100));
-    fetch.advance(now - 1);
+    fetch.advance(test::checked_test_difference<size_t>(now, 1));
     CHECK_EQ(fetch.state(), JwksFetch::State::Failed);
     REQUIRE(fetch.start(now, 100));
     fetch.cancel();
     CHECK_EQ(fetch.state(), JwksFetch::State::Cancelled);
-    fetch.advance(now + 1);
+    fetch.advance(test::checked_test_sum<size_t>(now, 1));
     CHECK_EQ(fetch.state(), JwksFetch::State::Cancelled);
 }
 #ifdef __linux__
@@ -2332,19 +2371,19 @@ TEST(https_fetch, jwks_dns_cache_owns_answers_until_cap_and_cancel) {
     REQUIRE(dns.reply(1, 0));
     REQUIRE(complete(kNow));
     fetch.finish_attempt();
-    REQUIRE(fetch.start(kNow + 1999, 3000));
+    REQUIRE(fetch.start(test::checked_test_sum<size_t>(kNow, 1999), 3000));
     CHECK(dns.no_query());
-    REQUIRE(complete(kNow + 1999));
+    REQUIRE(complete(test::checked_test_sum<size_t>(kNow, 1999)));
     fetch.finish_attempt();
-    REQUIRE(fetch.start(kNow + 2000, 3000));
+    REQUIRE(fetch.start(test::checked_test_sum<size_t>(kNow, 2000), 3000));
     REQUIRE(dns.reply(1, 0));
-    REQUIRE(complete(kNow + 2000));
+    REQUIRE(complete(test::checked_test_sum<size_t>(kNow, 2000)));
     fetch.cancel();
-    REQUIRE(fetch.start(kNow + 2001, 3000));
+    REQUIRE(fetch.start(test::checked_test_sum<size_t>(kNow, 2001), 3000));
     REQUIRE(dns.reply(1, 0));
-    REQUIRE(complete(kNow + 2001));
+    REQUIRE(complete(test::checked_test_sum<size_t>(kNow, 2001)));
     fetch.finish_attempt();
-    REQUIRE(fetch.start(kNow + 2000, 3000));
+    REQUIRE(fetch.start(test::checked_test_sum<size_t>(kNow, 2000), 3000));
     REQUIRE(dns.reply(1, 0));
 }
 

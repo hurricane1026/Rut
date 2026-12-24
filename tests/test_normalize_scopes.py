@@ -8,7 +8,9 @@ from test_redis_commands import gateway
 PROGRAM = r'''variant ScopeValue { bytes(Bytes) missing }
 struct ScopeWindow { bytes: Bytes start: i32 }
 func scopePair(_ bytes: Bytes, _ position: i32) -> Bytes {
-    guard let pair = bytes.slice(position, position + 2) else { nil }
+    let end = position + 2
+    guard !end.overflow else { nil }
+    guard let pair = bytes.slice(position, end.value) else { nil }
     guard pair.count == 2 else { nil }
     pair
 }
@@ -16,10 +18,14 @@ func scopePositions(_ bytes: Bytes, _ position: i32) -> bool {
     guard let pair = scopePair(bytes, position) else { false }
     guard let first = pair[0] else { false }
     guard let second = pair[1] else { false }
-    first == bytes[position] && second == bytes[position + 1]
+    let next = position + 1
+    guard !next.overflow else { false }
+    first == bytes[position] && second == bytes[next.value]
 }
 func triple(_ bytes: Bytes, _ position: i32) -> Bytes {
-    guard let one = bytes.slice(position, position + 1) else { nil }
+    let end = position + 1
+    guard !end.overflow else { nil }
+    guard let one = bytes.slice(position, end.value) else { nil }
     guard let two = concatBytes(one, one, 64) else { nil }
     guard let three = concatBytes(one, two, 64) else { nil }
     three
@@ -27,7 +33,9 @@ func triple(_ bytes: Bytes, _ position: i32) -> Bytes {
 func repeated(_ bytes: Bytes, _ position: i32) -> Bytes {
     guard let first = triple(bytes, position) else { nil }
     guard let twice = concatBytes(first, first, 64) else { nil }
-    guard let second = triple(bytes, position + 1) else { nil }
+    let next = position + 1
+    guard !next.overflow else { nil }
+    guard let second = triple(bytes, next.value) else { nil }
     concatBytes(twice, second, 64)
 }
 func scopeValue(_ bytes: Bytes, _ position: i32) -> ScopeValue {
@@ -40,7 +48,11 @@ func scopeBytes(_ value: ScopeValue) -> Bytes {
 func scopeStep(_ bytes: Bytes, _ position: i32) -> (i32, Bytes, bool) {
     guard scopePositions(bytes, position) else { nil }
     guard let value = scopeBytes(scopeValue(bytes, position)) else { nil }
-    (position + 1, value, position + 2 == bytes.count)
+    let next = position + 1
+    let end = position + 2
+    guard !next.overflow else { nil }
+    guard !end.overflow else { nil }
+    (next.value, value, end.value == bytes.count)
 }
 func scopeList(_ bytes: Bytes, _ start: i32) {
     guard let values = collectBytes(bytes, start, 8, scopeStep) else { nil }
@@ -50,7 +62,9 @@ func scopeList(_ bytes: Bytes, _ start: i32) {
 func scoped(_ bytes: Bytes, _ start: i32) -> Bytes {
     guard let values = scopeList(bytes, start) else { nil }
     guard let first = values.get(0) else { nil }
-    guard let last = values.get(values.count - 1) else { nil }
+    let lastIndex = values.count - 1
+    guard !lastIndex.overflow else { nil }
+    guard let last = values.get(lastIndex.value) else { nil }
     concatBytes(first, last, 64)
 }
 func scopeWindow(_ window: ScopeWindow) -> Bytes {

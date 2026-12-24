@@ -1,4 +1,5 @@
 #include "rut/runtime/format_integer.h"
+#include "safecpp/modular_int.h"
 #include "test.h"
 
 #include <stdio.h>
@@ -43,20 +44,22 @@ TEST(format_integer, canonical_decimal_and_signed_limits) {
                            -9223372036854775807LL - 1};
     for (i64 value : kValues) compare(_tc, value);
     const i64 kOffsets[] = {-1, 0, 1};
-    for (i64 power = 10; power <= 1000000000000000000LL; power *= 10) {
+    for (i64 power = 10; power <= 1000000000000000000LL;
+         power = test::checked_test_product<i64>(power, 10)) {
         for (i64 offset : kOffsets) {
-            compare(_tc, power + offset);
-            compare(_tc, -power + offset);
+            compare(_tc, test::checked_test_sum<i64>(power, offset));
+            compare(_tc, test::checked_test_difference<i64>(offset, power));
         }
         if (power == 1000000000000000000LL) break;
     }
-    u64 state = 1048;
+    safecpp::ModularBits<u64> state{1048};
     for (u32 i = 0; i < 100000; ++i) {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
+        state ^= state.shift_left<13>();
+        state ^= state.shift_right<7>();
+        state ^= state.shift_left<17>();
+        const u64 bits = state.bits();
         i64 value;
-        memcpy(&value, &state, sizeof(value));
+        memcpy(&value, &bits, sizeof(value));
         compare(_tc, value);
     }
     for (i64 value = 0; value < 100; ++value) compare(_tc, value);
@@ -164,9 +167,12 @@ TEST(format_integer, member_canaries_and_pair_boundaries) {
 }
 
 TEST(format_integer, scratch_can_end_at_an_unreadable_page) {
-    const auto kPage = static_cast<size_t>(sysconf(_SC_PAGESIZE));
-    auto* memory = static_cast<char*>(
-        mmap(nullptr, kPage * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    const long page_result = sysconf(_SC_PAGESIZE);
+    REQUIRE_GT(page_result, 0);
+    const size_t kPage = test::checked_test_integer<size_t>(page_result);
+    const size_t mapped = test::checked_test_product<size_t>(kPage, 2u);
+    auto* memory = reinterpret_cast<char*>(
+        mmap(nullptr, mapped, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     REQUIRE(memory != MAP_FAILED);
     REQUIRE_EQ(mprotect(memory + kPage, kPage, PROT_NONE), 0);
     auto& scratch = *reinterpret_cast<char (*)[20]>(memory + kPage - 20);
@@ -180,7 +186,7 @@ TEST(format_integer, scratch_can_end_at_an_unreadable_page) {
             snprintf(expected, sizeof(expected), "%lld", static_cast<long long>(value));
         CHECK_EQ(kActual.len.value(), kLength);
         CHECK_EQ(memcmp(kActual.ptr, expected, kActual.len.value()), 0);
-        CHECK_EQ(memory[kPage - 21], 0x5a);
+        CHECK_EQ(memory[test::checked_test_difference<size_t>(kPage, 21u)], 0x5a);
     }
     constexpr __int128_t kHigh = __int128_t{1} << 126;
     constexpr __int128_t kWideMax = kHigh + (kHigh - 1);
@@ -190,9 +196,9 @@ TEST(format_integer, scratch_can_end_at_an_unreadable_page) {
         memset(memory, 0x5a, kPage);
         const Str actual = format_integer_wide(value, wide_scratch);
         CHECK(actual.ptr + actual.len.value() == wide_scratch + sizeof(wide_scratch));
-        CHECK_EQ(memory[kPage - 41], 0x5a);
+        CHECK_EQ(memory[test::checked_test_difference<size_t>(kPage, 41u)], 0x5a);
     }
-    CHECK_EQ(munmap(memory, kPage * 2), 0);
+    CHECK_EQ(munmap(memory, mapped), 0);
 }
 
 int main(int argc, char** argv) {

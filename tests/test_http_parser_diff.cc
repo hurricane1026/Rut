@@ -7,6 +7,7 @@
 
 #include "rut/common/checked_index_range.h"
 #include "rut/common/http_header_validation.h"
+#include "rut/common/modular_int.h"
 #include "rut/common/range_int.h"
 #include "rut/runtime/chunked_parser.h"
 #include "rut/runtime/http_parser.h"
@@ -743,12 +744,12 @@ struct OracleResponse {
 struct Rng {
     u64 state = 0x9e3779b97f4a7c15ULL;
     [[nodiscard]] u64 next() {
-        u64 x = state;
-        x ^= x << 13u;
-        x ^= x >> 7u;
-        x ^= x << 17u;
-        state = x;
-        return x;
+        auto x = ModularBits<u64>{state};
+        x = x ^ x.shift_left<13>();
+        x = x ^ x.shift_right<7>();
+        x = x ^ x.shift_left<17>();
+        state = x.bits();
+        return state;
     }
     [[nodiscard]] i64 range(i64 bound) {
         return bounded_remainder(next(), range_int<1>{}.max(range_int{bound})).value();
@@ -756,9 +757,7 @@ struct Rng {
 };
 
 void mutate_buf(DiffBuf* s, Rng* rng, const i64* evil_bytes, i64 num_evil) {
-    const i64 n_muts = 1 + rng->range(3);
-    range_int<0, 4> mut_range;
-    if (!mut_range.try_set(n_muts)) return;
+    const auto mut_range = range_constant<1>() + bounded_remainder<3>(rng->next());
     range_int<0, 4> m{};
     while (m.value() < mut_range.value() && !s->empty()) {
         DiffLen idx;
@@ -1036,7 +1035,8 @@ TEST(http_parser_diff, chunked_mutational_differential_and_streaming_splits) {
         s.assign_cstr(pick.at(kSeeds));
         mutate_buf(&s, &rng, kEvilBytes, kNumEvil);
         check_chunked_parity(_tc, s, 4096);
-        check_chunked_parity(_tc, s, 1 + rng.range(5));
+        check_chunked_parity(
+            _tc, s, (range_constant<1>() + bounded_remainder<5>(rng.next())).value());
     }
 }
 

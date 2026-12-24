@@ -1,3 +1,5 @@
+#include "../testing/posix.h"
+#include "../testing/test_buffer.h"
 #include "fixture_private_directory_lease.h"
 #include "fixture_public_rut_session_attempt.h"
 #include "fixture_worker_protocol.h"
@@ -470,7 +472,8 @@ bool live_bounded_cleanup(Owners& owners) {
         !check(Clock::now() < cleanup_deadline, "live cleanup honored caller deadline") ||
         !check(lease.state() == attempt::State::EvidenceClosed && settlement &&
                    settlement->child_pid == child_pid && settlement->terminal &&
-                   settlement->reaped && WIFSIGNALED(settlement->wait_status) &&
+                   settlement->reaped &&
+                   rut::test::is_signaled_wait_status(settlement->wait_status) &&
                    WTERMSIG(settlement->wait_status) == SIGKILL,
                "live cleanup exact terminal receipt") ||
         !check(cleanup_state->child_attempted && cleanup_state->child_settled &&
@@ -504,7 +507,7 @@ bool live_cleanup_deadline_retry(Owners& owners) {
     return check(lease.cleanup(Clock::now() + std::chrono::seconds(2), diagnostic),
                  "later independent cleanup deadline succeeds") &&
            check(settlement->terminal && settlement->reaped &&
-                     WIFSIGNALED(settlement->wait_status) &&
+                     rut::test::is_signaled_wait_status(settlement->wait_status) &&
                      WTERMSIG(settlement->wait_status) == SIGKILL &&
                      cleanup->explicit_cleanup_complete &&
                      cleanup->explicit_cleanup_reportable_success && cleanup->handoff_closed &&
@@ -541,7 +544,7 @@ bool live_post_sigkill_deadline_retry(Owners& owners) {
                "post-signal cleanup retry reaps without resignal") ||
         !check(settlement->sigkill_attempts == 1u && settlement->sigkill_sent &&
                    settlement->terminal && settlement->reaped &&
-                   WIFSIGNALED(settlement->wait_status) &&
+                   rut::test::is_signaled_wait_status(settlement->wait_status) &&
                    WTERMSIG(settlement->wait_status) == SIGKILL &&
                    lease.state() == attempt::State::EvidenceClosed &&
                    cleanup->explicit_cleanup_complete &&
@@ -556,7 +559,8 @@ bool live_post_sigkill_deadline_retry(Owners& owners) {
     const attempt::CleanupState completed = *cleanup;
     const auto completed_receipt = *settlement;
     return check(lease.cleanup(Clock::now(), diagnostic), "post-signal completed cleanup replay") &&
-           check(cleanup->explicit_cleanup_calls == completed.explicit_cleanup_calls + 1u &&
+           check(cleanup->explicit_cleanup_calls == rut::test::checked_test_sum<size_t>(
+                                                        completed.explicit_cleanup_calls, 1u) &&
                      cleanup->child_attempted == completed.child_attempted &&
                      cleanup->child_settled == completed.child_settled &&
                      cleanup->handoff_attempted == completed.handoff_attempted &&
@@ -591,7 +595,7 @@ bool natural_timeout_then_cleanup(Owners& owners) {
     return check(lease.cleanup(Clock::now() + std::chrono::seconds(2), diagnostic),
                  "cleanup after natural settlement timeout") &&
            check(settlement && settlement->terminal && settlement->reaped &&
-                     WIFSIGNALED(settlement->wait_status) &&
+                     rut::test::is_signaled_wait_status(settlement->wait_status) &&
                      WTERMSIG(settlement->wait_status) == SIGKILL,
                  "timeout cleanup exact killed receipt");
 }
@@ -651,7 +655,7 @@ struct CloseContext {
 
 int close_then_fail_selected(int descriptor, void* opaque) {
     auto& context = *static_cast<CloseContext*>(opaque);
-    ++context.calls;
+    rut::test::add_test_count(context.calls);
     const int result = close(descriptor);
     if (context.calls == context.fail_on) {
         errno = EINTR;
@@ -734,7 +738,7 @@ bool explicit_cleanup_close_failure(Owners& owners) {
                    diagnostic.error_number == EINTR,
                "explicit cleanup retains first close failure") ||
         !check(settlement && settlement->terminal && settlement->reaped &&
-                   WIFSIGNALED(settlement->wait_status) &&
+                   rut::test::is_signaled_wait_status(settlement->wait_status) &&
                    WTERMSIG(settlement->wait_status) == SIGKILL,
                "close failure follows exact child settlement") ||
         !check(cleanup->child_attempted && cleanup->child_settled && cleanup->handoff_attempted &&

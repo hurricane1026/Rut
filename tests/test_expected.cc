@@ -6,6 +6,8 @@
 using core::Expected;
 using core::make_unexpected;
 using core::Unexpected;
+using rut::test::checked_test_product;
+using rut::test::checked_test_sum;
 
 // ── Error type ──────────────────────────────────────────────────────
 
@@ -20,13 +22,13 @@ static int g_move_count = 0;
 
 struct Tracked {
     int val;
-    Tracked(int v) : val(v) { ++g_ctor_count; }
-    Tracked(const Tracked& o) : val(o.val) { ++g_copy_count; }
+    Tracked(int v) : val(v) { rut::test::add_test_count(g_ctor_count); }
+    Tracked(const Tracked& o) : val(o.val) { rut::test::add_test_count(g_copy_count); }
     Tracked(Tracked&& o) : val(o.val) {
         o.val = -1;
-        ++g_move_count;
+        rut::test::add_test_count(g_move_count);
     }
-    ~Tracked() { ++g_dtor_count; }
+    ~Tracked() { rut::test::add_test_count(g_dtor_count); }
 };
 
 static void reset_counters() {
@@ -46,18 +48,20 @@ struct ErrInfo {
 static Expected<int, Err> parse(const char* s) {
     if (s == nullptr) return Unexpected(Err::BadInput);
     int len = 0;
-    while (s[len]) ++len;
+    if (safecpp::add_overflow(__builtin_strlen(s), 0, &len)) return Unexpected(Err::Overflow);
     return len;
 }
 
 static Expected<int, Err> checked_double(int v) {
-    if (v > 1000) return Unexpected(Err::Overflow);
-    return v * 2;
+    int doubled = 0;
+    if (v > 1000 || safecpp::mul_overflow(v, 2, &doubled)) return Unexpected(Err::Overflow);
+    return doubled;
 }
 
 static Expected<int, Err> checked_add_ten(int v) {
-    if (v > 2000) return Unexpected(Err::Overflow);
-    return v + 10;
+    int result = 0;
+    if (v > 2000 || safecpp::add_overflow(v, 10, &result)) return Unexpected(Err::Overflow);
+    return result;
 }
 
 // ═══════════════════════════════════════════════════════════════════
@@ -198,7 +202,7 @@ TEST(arrow, access_and_mutate) {
 static Expected<int, Err> try_pipeline(const char* s) {
     auto len = TRY(parse(s));
     auto doubled = TRY(checked_double(len));
-    return doubled + 1;
+    return checked_test_sum<int>(doubled, 1);
 }
 
 TEST(try_macro, success) {
@@ -238,13 +242,14 @@ TEST(try_macro, three_steps) {
 static Expected<int, ErrInfo> parse_detailed(const char* s) {
     if (s == nullptr) return Unexpected(ErrInfo{Err::BadInput, 42});
     int len = 0;
-    while (s[len]) ++len;
+    if (safecpp::add_overflow(__builtin_strlen(s), 0, &len))
+        return Unexpected(ErrInfo{Err::Overflow, 0});
     return len;
 }
 
 static Expected<int, ErrInfo> try_detailed(const char* s) {
     auto v = TRY(parse_detailed(s));
-    return v * 3;
+    return checked_test_product<int>(v, 3);
 }
 
 TEST(try_macro, non_trivial_error) {
@@ -262,7 +267,7 @@ static Expected<void, Err> validate(int v) {
 
 static Expected<int, Err> try_with_void(int v) {
     TRY_VOID(validate(v));
-    return v * 2;
+    return checked_test_product<int>(v, 2);
 }
 
 TEST(try_macro, void_success) {
@@ -313,7 +318,7 @@ TEST(and_then, chain) {
 TEST(and_then, lambda) {
     auto r = parse("test").and_then([](int v) -> Expected<int, Err> {
         if (v == 0) return Unexpected(Err::BadInput);
-        return v * v;
+        return checked_test_product<int>(v, v);
     });
     CHECK(r.has_value());
     CHECK_EQ(r.value(), 16);
@@ -322,13 +327,13 @@ TEST(and_then, lambda) {
 // ── 8. Monadic: transform ───────────────────────────────────────────
 
 TEST(transform, success) {
-    auto r = parse("hi").transform([](int v) { return v * 10; });
+    auto r = parse("hi").transform([](int v) { return checked_test_product<int>(v, 10); });
     CHECK(r.has_value());
     CHECK_EQ(r.value(), 20);
 }
 
 TEST(transform, error_propagation) {
-    auto r = parse(nullptr).transform([](int v) { return v * 10; });
+    auto r = parse(nullptr).transform([](int v) { return checked_test_product<int>(v, 10); });
     CHECK(!r.has_value());
     CHECK(r.error() == Err::BadInput);
 }
@@ -340,8 +345,9 @@ TEST(transform, type_change) {
 }
 
 TEST(transform, chain) {
-    auto r =
-        parse("ab").transform([](int v) { return v + 100; }).transform([](int v) { return v * 2; });
+    auto r = parse("ab")
+                 .transform([](int v) { return checked_test_sum<int>(v, 100); })
+                 .transform([](int v) { return checked_test_product<int>(v, 2); });
     CHECK(r.has_value());
     CHECK_EQ(r.value(), 204);  // (2+100)*2
 }
@@ -373,9 +379,9 @@ TEST(or_else, remap_error) {
 
 TEST(mixed, chain_success) {
     auto r = parse("hi")
-                 .and_then(checked_double)                // 2 -> 4
-                 .transform([](int v) { return v + 1; })  // 4 -> 5
-                 .and_then(checked_add_ten);              // 5 -> 15
+                 .and_then(checked_double)                                      // 2 -> 4
+                 .transform([](int v) { return checked_test_sum<int>(v, 1); })  // 4 -> 5
+                 .and_then(checked_add_ten);                                    // 5 -> 15
     CHECK(r.has_value());
     CHECK_EQ(r.value(), 15);
 }
@@ -385,9 +391,9 @@ TEST(mixed, chain_error_midway) {
     for (int i = 0; i < 1023; ++i) big[i] = 'x';
     big[1023] = '\0';
     auto r = parse(big)
-                 .and_then(checked_double)                // 1023 > 1000, error
-                 .transform([](int v) { return v + 1; })  // skipped
-                 .and_then(checked_add_ten);              // skipped
+                 .and_then(checked_double)  // 1023 > 1000, error
+                 .transform([](int v) { return checked_test_sum<int>(v, 1); })  // skipped
+                 .and_then(checked_add_ten);                                    // skipped
     CHECK(!r.has_value());
     CHECK(r.error() == Err::Overflow);
 }
@@ -536,7 +542,7 @@ TEST(const_access, monadic) {
     auto r = v.and_then(checked_double);
     CHECK_EQ(r.value(), 10);
 
-    auto r2 = v.transform([](int x) { return x + 1; });
+    auto r2 = v.transform([](int x) { return checked_test_sum<int>(x, 1); });
     CHECK_EQ(r2.value(), 6);
 
     const Expected<int, Err> e = Unexpected(Err::BadInput);
@@ -560,7 +566,7 @@ TEST(default_ctor, point) {
 // ── 17. TRY on same line (__COUNTER__ uniqueness) ───────────────────
 
 static Expected<int, Err> try_same_line(const char* a, const char* b) {
-    return TRY(parse(a)) + TRY(parse(b));
+    return checked_test_sum<int>(TRY(parse(a)), TRY(parse(b)));
 }
 
 TEST(try_macro, same_line_success) {

@@ -9,9 +9,10 @@
 // indirectly, while dedicated tests below pin the policy at the
 // per-path level.
 
+#include "rut/common/checked_index_range.h"
 #include "rut/runtime/route_canon.h"
 #include "rut/runtime/route_trie.h"
-#include "test.h"
+#include "test_buffer.h"
 
 using namespace rut;
 
@@ -28,9 +29,7 @@ inline u16 canon_match(const RouteTrie& t, Str raw, u8 method) {
 }
 
 constexpr Str S(const char* s) {
-    u32 n = 0;
-    while (s[n]) n++;
-    return Str{s, n};
+    return Str{s, __builtin_strlen(s)};
 }
 
 // Insert a (path, method, idx) tuple; a bool-returning helper so callers can
@@ -457,13 +456,13 @@ TEST(route_trie, deep_path_still_falls_through_to_catchall_or_prefix) {
     constexpr u32 kSegs = RouteTrie::kMaxPathSegments + 1;
     char prefixed[4 + kSegs * 2];
     u32 n = 0;
-    prefixed[n++] = '/';
-    prefixed[n++] = 'a';
-    prefixed[n++] = 'p';
-    prefixed[n++] = 'i';
+    test::append_test_byte(prefixed, n) = '/';
+    test::append_test_byte(prefixed, n) = 'a';
+    test::append_test_byte(prefixed, n) = 'p';
+    test::append_test_byte(prefixed, n) = 'i';
     for (u32 i = 0; i < kSegs; i++) {
-        prefixed[n++] = '/';
-        prefixed[n++] = 'a';
+        test::append_test_byte(prefixed, n) = '/';
+        test::append_test_byte(prefixed, n) = 'a';
     }
     // Starts with /api — the /api terminal must win even though
     // tokenize will overflow before reaching the deepest segment.
@@ -474,8 +473,8 @@ TEST(route_trie, deep_path_still_falls_through_to_catchall_or_prefix) {
     char unprefixed[kSegs * 2];
     n = 0;
     for (u32 i = 0; i < kSegs; i++) {
-        unprefixed[n++] = '/';
-        unprefixed[n++] = 'a';
+        test::append_test_byte(unprefixed, n) = '/';
+        test::append_test_byte(unprefixed, n) = 'a';
     }
     CHECK_EQ(t.match(Str{unprefixed, n}, 0), 42u);
 }
@@ -511,16 +510,17 @@ TEST(route_trie, insert_atomic_on_node_pool_exhaustion_midpath) {
         const u32 p = i / kChildren;
         const u32 c = i % kChildren;
         u32 n = 0;
-        fill_paths[i][n++] = '/';
-        fill_paths[i][n++] = 'p';
-        fill_paths[i][n++] = static_cast<char>('0' + p / 10);
-        fill_paths[i][n++] = static_cast<char>('0' + p % 10);
-        fill_paths[i][n++] = '/';
-        fill_paths[i][n++] = 'c';
-        if (c >= 100) fill_paths[i][n++] = static_cast<char>('0' + c / 100);
-        fill_paths[i][n++] = static_cast<char>('0' + (c / 10) % 10);
-        fill_paths[i][n++] = static_cast<char>('0' + c % 10);
-        REQUIRE(t.insert(Str{fill_paths[i], n}, 0, static_cast<u16>(i)));
+        test::append_test_byte(fill_paths[i], n) = '/';
+        test::append_test_byte(fill_paths[i], n) = 'p';
+        test::append_test_byte(fill_paths[i], n) = test::checked_test_sum<char>('0', p / 10);
+        test::append_test_byte(fill_paths[i], n) = test::checked_test_sum<char>('0', p % 10);
+        test::append_test_byte(fill_paths[i], n) = '/';
+        test::append_test_byte(fill_paths[i], n) = 'c';
+        if (c >= 100)
+            test::append_test_byte(fill_paths[i], n) = test::checked_test_sum<char>('0', c / 100);
+        test::append_test_byte(fill_paths[i], n) = test::checked_test_sum<char>('0', (c / 10) % 10);
+        test::append_test_byte(fill_paths[i], n) = test::checked_test_sum<char>('0', c % 10);
+        REQUIRE(t.insert(Str{fill_paths[i], n}, 0, test::checked_test_integer<u16>(i)));
     }
 
     // Top up with single-segment routes at root ("/tNN") to close
@@ -529,19 +529,19 @@ TEST(route_trie, insert_atomic_on_node_pool_exhaustion_midpath) {
     // total slots, of which kParents are already used.
     static char topup_paths[128][6] = {};
     u32 topup = 0;
-    while (t.node_count() + kDeepSegs <= RouteTrie::kMaxNodes) {
+    while (t.node_count() <= RouteTrie::kMaxNodes - kDeepSegs) {
         topup_paths[topup][0] = '/';
         topup_paths[topup][1] = 't';
-        topup_paths[topup][2] = static_cast<char>('0' + topup / 10);
-        topup_paths[topup][3] = static_cast<char>('0' + topup % 10);
+        topup_paths[topup][2] = test::checked_test_sum<char>('0', topup / 10);
+        topup_paths[topup][3] = test::checked_test_sum<char>('0', topup % 10);
         REQUIRE(t.insert(Str{topup_paths[topup], 4}, 0, 0));
-        topup++;
+        test::add_test_count(topup);
         REQUIRE(topup < 128);  // guard against infinite loop
     }
     const u32 before = t.node_count();
     // With this setup, a kDeepSegs insert needs more nodes than are
     // actually free, so it MUST hit kMaxNodes partway through.
-    CHECK_GT(before + kDeepSegs, RouteTrie::kMaxNodes);
+    CHECK_GT(before, RouteTrie::kMaxNodes - kDeepSegs);
 
     // Attempt the deep insert. With rollback, node_count returns to
     // `before`. Without rollback, the partial pushes leak and
@@ -549,15 +549,16 @@ TEST(route_trie, insert_atomic_on_node_pool_exhaustion_midpath) {
     char deep_path[kDeepSegs * 3];
     u32 dpi = 0;
     for (u32 i = 0; i < kDeepSegs; i++) {
-        deep_path[dpi++] = '/';
-        deep_path[dpi++] = 'z';
-        deep_path[dpi++] = static_cast<char>('a' + i % 26);
+        test::append_test_byte(deep_path, dpi) = '/';
+        test::append_test_byte(deep_path, dpi) = 'z';
+        test::append_test_byte(deep_path, dpi) = test::checked_test_sum<char>('a', i % 26);
     }
     CHECK(!t.insert(Str{deep_path, dpi}, 0, 999));
     CHECK_EQ(t.node_count(), before);
 
     // A failed parameter chain must not publish a partial parameter partition.
-    for (u32 i = 0; i < kDeepSegs; ++i) deep_path[i * 3 + 1] = ':';
+    for (auto i : checked_index_range<kDeepSegs>::constant<kDeepSegs>())
+        (i.scaled_by<3>() + range_constant<1>()).at(deep_path) = ':';
     CHECK(!t.insert(Str{deep_path, dpi}, kRouteMethodGet, 999));
     CHECK_EQ(t.node_count(), before);
     CHECK_EQ(canon_match(t, S("/unknown"), kRouteMethodGet), TrieNode::kInvalidRoute);
@@ -592,10 +593,10 @@ TEST(route_trie, insert_atomic_on_child_cap_overflow) {
     char paths[kN][8] = {};
     for (u32 i = 0; i < kN; i++) {
         paths[i][0] = '/';
-        paths[i][1] = static_cast<char>('0' + (i / 100) % 10);
-        paths[i][2] = static_cast<char>('0' + (i / 10) % 10);
-        paths[i][3] = static_cast<char>('0' + i % 10);
-        REQUIRE(t.insert(Str{paths[i], 4}, 0, static_cast<u16>(i)));
+        paths[i][1] = test::checked_test_sum<char>('0', (i / 100) % 10);
+        paths[i][2] = test::checked_test_sum<char>('0', (i / 10) % 10);
+        paths[i][3] = test::checked_test_sum<char>('0', i % 10);
+        REQUIRE(t.insert(Str{paths[i], 4}, 0, test::checked_test_integer<u16>(i)));
     }
     const u32 saturated_count = t.node_count();
     // Every insert from here on must hit root's child cap. None
@@ -605,7 +606,7 @@ TEST(route_trie, insert_atomic_on_child_cap_overflow) {
     for (u32 i = 0; i < 100; i++) {
         overflow_paths[i][0] = '/';
         overflow_paths[i][1] = 'z';
-        overflow_paths[i][2] = static_cast<char>('a' + (i % 26));
+        overflow_paths[i][2] = test::checked_test_sum<char>('a', (i % 26));
         CHECK(!t.insert(Str{overflow_paths[i], 3}, 0, 0));
     }
     CHECK_EQ(t.node_count(), saturated_count);
@@ -615,12 +616,14 @@ TEST(route_trie, deep_capture_path_and_truncated_output_preserve_bounds) {
     RouteTrie t;
     char route[193]{};
     char request[129]{};
-    for (u32 i = 0; i < 64; ++i) {
-        route[3 * i] = '/';
-        route[3 * i + 1] = ':';
-        route[3 * i + 2] = 'p';
-        request[2 * i] = '/';
-        request[2 * i + 1] = 'x';
+    for (auto i : checked_index_range<64>::constant<64>()) {
+        const auto route_offset = i.scaled_by<3>();
+        const auto request_offset = i.scaled_by<2>();
+        route_offset.at(route) = '/';
+        (route_offset + range_constant<1>()).at(route) = ':';
+        (route_offset + range_constant<2>()).at(route) = 'p';
+        request_offset.at(request) = '/';
+        (request_offset + range_constant<1>()).at(request) = 'x';
     }
     REQUIRE(t.insert({route, 192}, kRouteMethodGet, 17));
     RouteParam params[4]{};
@@ -711,10 +714,11 @@ TEST(route_trie, compact_parameter_count_at_capacity) {
         paths[i][0] = '/';
         paths[i][1] = ':';
         paths[i][2] = 'p';
-        paths[i][3] = static_cast<char>('0' + i / 100);
-        paths[i][4] = static_cast<char>('0' + (i / 10) % 10);
-        paths[i][5] = static_cast<char>('0' + i % 10);
-        bool inserted = t.insert(Str{paths[i], 6}, kRouteMethodGet, static_cast<u16>(i));
+        paths[i][3] = test::checked_test_sum<char>('0', i / 100);
+        paths[i][4] = test::checked_test_sum<char>('0', (i / 10) % 10);
+        paths[i][5] = test::checked_test_sum<char>('0', i % 10);
+        bool inserted =
+            t.insert(Str{paths[i], 6}, kRouteMethodGet, test::checked_test_integer<u16>(i));
         CHECK_EQ(inserted, i < 128);
     }
     RouteParam param{};

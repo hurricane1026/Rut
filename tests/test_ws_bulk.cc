@@ -39,7 +39,7 @@ struct Probe {
 WsFrameAction inspect_payload(
     void* value, WsOpcode opcode, const u8* payload, u64 length, bool from_client) {
     auto& probe = *static_cast<Probe*>(value);
-    ++probe.calls;
+    test::add_test_count(probe.calls);
     probe.valid &= opcode == probe.opcode && from_client == probe.from_client &&
                    length == probe.expected->size() &&
                    memcmp(payload, probe.expected->data(), length) == 0;
@@ -149,7 +149,7 @@ TEST(ws_bulk, complete_payloads_span_io_slices_in_both_directions_without_trunca
                     REQUIRE(kHeader != 0);
                     memcpy(wire.data() + kHeader, payload.data(), size);
                     if (client) ws_unmask(wire.data() + kHeader, size, kKey);
-                    wire.resize(size + kHeader);
+                    wire.resize(test::checked_test_sum(size, kHeader));
                     WsInspector inspector{};
                     inspector.masked = client;
                     inspector.from_client = client;
@@ -160,7 +160,7 @@ TEST(ws_bulk, complete_payloads_span_io_slices_in_both_directions_without_trunca
                     Probe probe{&owner.conn, &payload, kOpcode, client, dynamic};
                     i64 offset = 0, produced = 0;
                     while (offset < wire.size()) {
-                        const u32 kRemaining = static_cast<u32>(wire.size()) - offset;
+                        const auto kRemaining = test::checked_test_difference(wire.size(), offset);
                         const u32 kTake = kRemaining > 8191u ? 8191u : kRemaining;
                         i64 consumed = 0;
                         const auto kStatus = ws_inspect(inspector,
@@ -176,7 +176,7 @@ TEST(ws_bulk, complete_payloads_span_io_slices_in_both_directions_without_trunca
                                                         &produced);
                         REQUIRE(kStatus == WsInspectStatus::Ok);
                         REQUIRE_EQ(consumed, kTake);
-                        offset += consumed;
+                        test::add_test_count(offset, consumed);
                         if (offset != wire.size()) {
                             CHECK_EQ(produced, 0u);
                             CHECK_EQ(probe.calls, 0u);
@@ -191,7 +191,7 @@ TEST(ws_bulk, complete_payloads_span_io_slices_in_both_directions_without_trunca
                     CHECK(header.opcode == kOpcode);
                     CHECK(header.fin);
                     CHECK_EQ(header.payload_len, size);
-                    CHECK_EQ(produced, header.header_len + size);
+                    CHECK_EQ(produced, test::checked_test_sum(header.header_len, size));
                     std::vector<u8> actual(size);
                     memcpy(actual.data(), owner.conn.ws_c2u_out.data() + header.header_len, size);
                     if (client) ws_unmask(actual.data(), size, header.mask_key);

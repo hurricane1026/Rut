@@ -68,11 +68,11 @@ route POST "/network" {
     guard let sent = sending else { return 502 }
     guard let initial = resp2Stream(8192) else { return 500 }
     let cut = parseInt(req.header("X-Cut").or("0")).or(-1)
-    let size = parseInt(req.header("X-Size").or("0")).or(-1)
+    let remaining = parseInt(req.header("X-Remaining").or("0")).or(-1)
     let part1 = connection.readExactly(cut, 1000)
     guard let left = part1 else { return 502 }
     guard let first = resp2Feed(initial, left) else { return 413 }
-    let part2 = connection.readExactly(size - cut, 1000)
+    let part2 = connection.readExactly(remaining, 1000)
     guard let right = part2 else { return 502 }
     let final = resp2Feed(first, right)
     guard let stream = final else { return 413 }
@@ -181,7 +181,7 @@ def main():
                 assert request('feed', wire, {'X-Consumed': str(len(wire))}) == (200, wire), wire
                 for cut in range(len(wire)):
                     command = ('%d %d\n' % (cut,len(wire))).encode()+wire
-                    assert request('network', command, {'X-Cut': str(cut), 'X-Size': str(len(wire))}) == (200,wire), (wire,cut)
+                    assert request('network', command, {'X-Cut': str(cut), 'X-Remaining': str(len(wire) - cut)}) == (200,wire), (wire,cut)
                 for index, (kind, payload, after, children) in enumerate(records):
                     headers = {'X-Cut': str(len(wire)//2), 'X-Count': str(len(records)), 'X-Index': str(index),
                         'X-Kind': str(kind), 'X-Next': str(after), 'X-Children': str(children)}

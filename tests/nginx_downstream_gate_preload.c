@@ -17,7 +17,7 @@
 #include <sys/uio.h>
 
 static struct rut_downstream_publication_gate* gate;
-static __thread int gate_inside;
+static __thread _Bool gate_inside;
 
 // Linux supplies nonnegative process IDs (including zero for a parent
 // outside the current PID namespace).
@@ -33,7 +33,8 @@ static void gate_resolve_symbols(void) {
     if (real_write_fn != 0 && real_writev_fn != 0 && real_send_fn != 0 && real_sendmsg_fn != 0 &&
         real_recv_fn != 0)
         return;
-    gate_inside++;
+    const _Bool previous_guard = gate_inside;
+    gate_inside = 1;
     // dlsym returns the address of a function as void*. Copy its representation
     // into the function pointer without accessing either through an alias.
 #define RESOLVE_GATE_SYMBOL(function, name)                                                     \
@@ -48,7 +49,7 @@ static void gate_resolve_symbols(void) {
     RESOLVE_GATE_SYMBOL(real_sendmsg_fn, "sendmsg");
     RESOLVE_GATE_SYMBOL(real_recv_fn, "recv");
 #undef RESOLVE_GATE_SYMBOL
-    gate_inside--;
+    gate_inside = previous_guard;
 }
 
 static int gate_protocol_valid(void) {
@@ -134,12 +135,16 @@ static size_t gate_copy_iov_prefix(
     size_t copied = 0;
     *total = 0;
     for (size_t i = 0; i < count; i++) {
-        if (UINT64_MAX - *total < iov[i].iov_len) return 0;
-        *total += iov[i].iov_len;
-        const size_t available = capacity - copied;
+        uint64_t next_total;
+        size_t available;
+        if (SAFECPP_ADD_OVERFLOW(*total, iov[i].iov_len, &next_total) ||
+            SAFECPP_SUB_OVERFLOW(capacity, copied, &available))
+            return 0;
         const size_t take = iov[i].iov_len < available ? iov[i].iov_len : available;
-        if (take != 0) memcpy(out + copied, iov[i].iov_base, take);
-        copied += take;
+        const size_t start = copied;
+        if (SAFECPP_ADD_OVERFLOW(start, take, &copied)) return 0;
+        if (take != 0) memcpy(out + start, iov[i].iov_base, take);
+        *total = next_total;
     }
     return copied;
 }
@@ -151,20 +156,27 @@ static int gate_is_502_prefix(const unsigned char* prefix, size_t length) {
 
 static int gate_wait_for_request_two(int fd) {
     const uint32_t expected_length = gate->request_two_length;
-    if (expected_length == 0 || expected_length > RUT_DOWNSTREAM_GATE_REQUEST_CAPACITY) {
+    size_t peek_size;
+    if (expected_length == 0 || expected_length > RUT_DOWNSTREAM_GATE_REQUEST_CAPACITY ||
+        SAFECPP_ADD_OVERFLOW(expected_length, 1u, &peek_size)) {
         rut_downstream_gate_fail(gate, RUT_DOWNSTREAM_GATE_ERROR_PROTOCOL);
         return 0;
     }
-    const int64_t deadline = rut_downstream_gate_now_ms() + 5000;
+    const int64_t start = rut_downstream_gate_now_ms();
+    int64_t deadline;
+    if (start < 0 || SAFECPP_ADD_OVERFLOW(start, 5000, &deadline)) {
+        rut_downstream_gate_fail(gate, RUT_DOWNSTREAM_GATE_ERROR_TIMEOUT);
+        return 0;
+    }
     unsigned char peek[RUT_DOWNSTREAM_GATE_REQUEST_CAPACITY + 1];
     for (;;) {
         const int64_t now = rut_downstream_gate_now_ms();
-        if (now < 0 || now >= deadline) {
+        int64_t remaining;
+        if (now < 0 || now >= deadline || SAFECPP_SUB_OVERFLOW(deadline, now, &remaining)) {
             rut_downstream_gate_fail(gate, RUT_DOWNSTREAM_GATE_ERROR_TIMEOUT);
             return 0;
         }
         struct pollfd poll_fd = {.fd = fd, .events = POLLIN, .revents = 0};
-        const int64_t remaining = deadline - now;
         const int poll_timeout = remaining > INT_MAX ? INT_MAX : remaining;
         const long ready = syscall(SYS_poll, &poll_fd, 1, poll_timeout);
         if (ready < 0) {
@@ -177,7 +189,7 @@ static int gate_wait_for_request_two(int fd) {
             return 0;
         }
         const long received =
-            syscall(SYS_recvfrom, fd, peek, expected_length + 1, MSG_PEEK | MSG_DONTWAIT, 0, 0);
+            syscall(SYS_recvfrom, fd, peek, peek_size, MSG_PEEK | MSG_DONTWAIT, 0, 0);
         if (received < 0) {
             if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
             rut_downstream_gate_fail(gate, RUT_DOWNSTREAM_GATE_ERROR_PEEK);
@@ -262,14 +274,15 @@ static ssize_t gate_coalesced_ingress_recv(int fd, void* data, size_t length, in
     }
 
     const uint32_t expected_length = gate->request_two_length;
+    size_t peek_size;
     if (expected_length == 0 || expected_length > RUT_DOWNSTREAM_GATE_REQUEST_CAPACITY ||
-        length < expected_length || flags != 0) {
+        length < expected_length || flags != 0 ||
+        SAFECPP_ADD_OVERFLOW(expected_length, 1u, &peek_size)) {
         rut_downstream_gate_fail(gate, RUT_DOWNSTREAM_GATE_ERROR_PROTOCOL);
         return real_recv_fn(fd, data, length, flags);
     }
     unsigned char peek[RUT_DOWNSTREAM_GATE_REQUEST_CAPACITY + 1];
-    const long peeked =
-        syscall(SYS_recvfrom, fd, peek, expected_length + 1u, MSG_PEEK | MSG_DONTWAIT, 0, 0);
+    const long peeked = syscall(SYS_recvfrom, fd, peek, peek_size, MSG_PEEK | MSG_DONTWAIT, 0, 0);
     if (peeked < 0) {
         if (errno == EAGAIN || errno == EWOULDBLOCK)
             rut_downstream_gate_fail(gate, RUT_DOWNSTREAM_GATE_ERROR_PEEK);
@@ -339,9 +352,9 @@ ssize_t write(int fd, const void* data, size_t length) {
         errno = ENOSYS;
         return -1;
     }
-    gate_inside++;
+    gate_inside = 1;
     gate_before_publication(fd, RUT_DOWNSTREAM_GATE_OP_WRITE, length, data, length);
-    gate_inside--;
+    gate_inside = 0;
     return real_write_fn(fd, data, length);
 }
 
@@ -361,9 +374,9 @@ ssize_t writev(int fd, const struct iovec* iov, int count) {
     uint64_t total = 0;
     size_t prefix_length = 0;
     if (count > 0) prefix_length = gate_copy_iov_prefix(prefix, sizeof(prefix), iov, count, &total);
-    gate_inside++;
+    gate_inside = 1;
     gate_before_publication(fd, RUT_DOWNSTREAM_GATE_OP_WRITEV, total, prefix, prefix_length);
-    gate_inside--;
+    gate_inside = 0;
     return real_writev_fn(fd, iov, count);
 }
 
@@ -379,9 +392,9 @@ ssize_t send(int fd, const void* data, size_t length, int flags) {
         errno = ENOSYS;
         return -1;
     }
-    gate_inside++;
+    gate_inside = 1;
     gate_before_publication(fd, RUT_DOWNSTREAM_GATE_OP_SEND, length, data, length);
-    gate_inside--;
+    gate_inside = 0;
     return real_send_fn(fd, data, length, flags);
 }
 
@@ -403,9 +416,9 @@ ssize_t sendmsg(int fd, const struct msghdr* message, int flags) {
     if (message != 0 && message->msg_iov != 0)
         prefix_length = gate_copy_iov_prefix(
             prefix, sizeof(prefix), message->msg_iov, message->msg_iovlen, &total);
-    gate_inside++;
+    gate_inside = 1;
     gate_before_publication(fd, RUT_DOWNSTREAM_GATE_OP_SENDMSG, total, prefix, prefix_length);
-    gate_inside--;
+    gate_inside = 0;
     return real_sendmsg_fn(fd, message, flags);
 }
 
@@ -416,8 +429,8 @@ ssize_t recv(int fd, void* data, size_t length, int flags) {
         errno = ENOSYS;
         return -1;
     }
-    gate_inside++;
+    gate_inside = 1;
     const ssize_t result = gate_coalesced_ingress_recv(fd, data, length, flags);
-    gate_inside--;
+    gate_inside = 0;
     return result;
 }

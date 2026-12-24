@@ -46,7 +46,7 @@ void check(const Config& config, TestCase* _tc) {
     const u8 input[] = {'a', 0, 'b'};
     const Str hash = lit_str("59b271ae1bbcb1d31d41929817f4b16fb439eb4f31520b5ad1d5ce98920a7138");
     const Str hmac = lit_str("29c5f0eea2d0a51b661193b3a56191192b2861f543ea0499a7f9725f7e7062fc");
-    for (u32 route = 0; route < 5; ++route) {
+    for (size_t route = 0; route < 5; add_test_count(route)) {
         const auto handler = config.routes[route].ws_frame_handler;
         REQUIRE(handler);
         for (bool client : {false, true}) {
@@ -69,7 +69,7 @@ void check(const Config& config, TestCase* _tc) {
         slice = pool.alloc();
         REQUIRE(slice);
     }
-    for (u32 route = 0; route < 5; ++route) {
+    for (size_t route = 0; route < 5; add_test_count(route)) {
         CHECK(config.routes[route].ws_frame_handler(
                   conn.get(), WsOpcode::Binary, input, 3, false) == WsFrameAction::Close);
         CHECK_FALSE(conn->ws_handler_output.ready);

@@ -74,9 +74,12 @@ std::vector<std::string> output_lines(const std::string& output) {
     size_t start = 0;
     while (start < output.size()) {
         const size_t end = output.find('\n', start);
-        lines.push_back(output.substr(start, end == std::string::npos ? end : end - start));
+        lines.push_back(output.substr(
+            start,
+            end == std::string::npos ? end
+                                     : rut::test::checked_test_difference<size_t>(end, start)));
         if (end == std::string::npos) break;
-        start = end + 1;
+        start = rut::test::checked_test_sum<size_t>(end, 1);
     }
     return lines;
 }

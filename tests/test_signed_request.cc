@@ -1,5 +1,5 @@
 #include "rut/runtime/signed_request.h"
-#include "test.h"
+#include "test_buffer.h"
 
 #include <openssl/crypto.h>
 #include <stdlib.h>
@@ -27,21 +27,22 @@ char g_max_secret[4096];
 char g_max_auth[512];
 
 bool append(char* output, i64 capacity, i64& length, Str value) {
-    if (!value.ptr || length < 0 || length > capacity || value.len.value() > capacity - length)
+    if (!value.ptr || length < 0 || length > capacity ||
+        value.len.value() > test::checked_test_difference<i64>(capacity, length))
         return false;
     __builtin_memcpy(output + length, value.ptr, value.len.value());
-    length += value.len.value();
+    test::add_test_count(length, value.len.value());
     return true;
 }
 
 bool tracking = false;
 u32 allocations = 0;
 void* counted_malloc(size_t n, const char*, int) {
-    if (tracking) ++allocations;
+    if (tracking) test::add_test_count(allocations);
     return malloc(n);
 }
 void* counted_realloc(void* p, size_t n, const char*, int) {
-    if (tracking) ++allocations;
+    if (tracking) test::add_test_count(allocations);
     return realloc(p, n);
 }
 void counted_free(void* p, const char*, int) {
@@ -114,9 +115,11 @@ i64 make_ows_auth(char* output, i64 capacity, i64 desired_length) {
     i64 length = 0;
     bool inserted = false;
     for (i64 i = 0; i < base_length; ++i) {
-        output[length++] = kGetAuth.ptr[i];
+        output[length] = kGetAuth.ptr[i];
+        test::add_test_count(length);
         if (!inserted && kGetAuth.ptr[i] == ',') {
-            for (i64 j = 0; j < extra; ++j) output[length++] = ' ';
+            __builtin_memset(output + length, ' ', test::checked_test_integer<size_t>(extra));
+            test::add_test_count(length, extra);
             inserted = true;
         }
     }

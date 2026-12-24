@@ -1,6 +1,7 @@
 #include "fixture_privileged_ancestry.h"
 
 #include "fixture_worker_protocol.h"
+#include "rut/common/checked_arithmetic.h"
 #include <algorithm>
 #include <cerrno>
 #include <cstdlib>
@@ -63,7 +64,7 @@ bool collect_ancestry(pid_t first_parent,
         return false;
     }
     pid_t current = first_parent;
-    for (size_t index = 0; index != fixture_direct_launch::kMaxLaunchAncestry; ++index) {
+    for (size_t index = 0; index < fixture_direct_launch::kMaxLaunchAncestry; ++index) {
         if (!deadline_ok(deadline)) {
             safe_diagnostic = diagnostic(index, current, "unknown", "deadline", "none", ETIMEDOUT);
             output.close();
@@ -123,7 +124,9 @@ bool parse_retained_anchor_stat(const std::string& text, RetainedAnchorEvidence&
         return false;
     const size_t comm_end = text.rfind(") ");
     if (comm_end == std::string::npos) return false;
-    std::istringstream fields(text.substr(comm_end + 2));
+    size_t fields_offset = 0;
+    if (add_overflow(comm_end, 2u, &fields_offset)) return false;
+    std::istringstream fields(text.substr(fields_offset));
     long ppid = 0, pgid = 0, sid = 0;
     if (!(fields >> evidence.state >> ppid >> pgid >> sid)) return false;
     for (int field = 7; field <= 22; ++field) {
@@ -162,13 +165,13 @@ bool parse_retained_anchor_status(const std::string& text, RetainedAnchorEvidenc
         std::string extra;
         if (values >> extra) return false;
         if (is_uid) {
-            for (size_t i = 0; i != ids.size(); ++i) {
+            for (size_t i = 0; i < ids.size(); ++i) {
                 if (ids[i] > std::numeric_limits<uid_t>::max()) return false;
                 evidence.uid_values[i] = static_cast<uid_t>(ids[i]);
             }
             evidence.uid = evidence.uid_values[0];
         } else {
-            for (size_t i = 0; i != ids.size(); ++i) {
+            for (size_t i = 0; i < ids.size(); ++i) {
                 if (ids[i] > std::numeric_limits<gid_t>::max()) return false;
                 evidence.gid_values[i] = static_cast<gid_t>(ids[i]);
             }

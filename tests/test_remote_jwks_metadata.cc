@@ -1,5 +1,5 @@
 #include "rut/runtime/remote_jwks.h"
-#include "test.h"
+#include "test_buffer.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -431,18 +431,19 @@ struct DnsPacket {
         question_length = length;
     }
     void word(u16 value) {
-        bytes[length++] = static_cast<u8>(value >> 8);
-        bytes[length++] = static_cast<u8>(value);
+        test::append_test_byte(bytes, length) = test::checked_test_integer<u8>(value >> 8u);
+        test::append_test_byte(bytes, length) = test::checked_test_integer<u8>(value & 0xffu);
     }
     void name(const char* host) {
         for (const char* start = host; *start;) {
             const char* end = strchr(start, '.');
             if (!end) end = start + strlen(start);
-            bytes[length++] = static_cast<u8>(end - start);
-            while (start != end) bytes[length++] = static_cast<u8>(*start++);
+            test::append_test_byte(bytes, length) =
+                test::checked_test_byte_distance<u8>(end, start);
+            while (start != end) test::append_test_byte(bytes, length) = byte_value(*start++);
             if (*start == '.') ++start;
         }
-        bytes[length++] = 0;
+        test::append_test_byte(bytes, length) = 0;
     }
     void pointer(u32 target) { word(static_cast<u16>(0xc000 | target)); }
     u32 record(const char* owner, u16 type, u32 ttl = 30) {
@@ -456,15 +457,16 @@ struct DnsPacket {
         word(static_cast<u16>(ttl));
         const u32 size = length;
         word(0);
-        ++answers;
+        test::add_test_count(answers);
         bytes[6] = static_cast<u8>(answers >> 8);
         bytes[7] = static_cast<u8>(answers);
         return size;
     }
     void size(u32 at) {
-        const u32 value = length - at - 2;
+        const auto value =
+            test::checked_test_difference(test::checked_test_difference(length, at), 2);
         bytes[at] = static_cast<u8>(value >> 8);
-        bytes[at + 1] = static_cast<u8>(value);
+        bytes[test::checked_test_sum(at, 1)] = test::checked_test_integer<u8>(value & 0xffu);
     }
     u32 cname(const char* owner, const char* target, u32 ttl = 30) {
         const u32 at = record(owner, 5, ttl), target_at = length;
@@ -474,10 +476,10 @@ struct DnsPacket {
     }
     void a(const char* owner, u8 last = 1, u32 ttl = 30) {
         const u32 at = record(owner, 1, ttl);
-        bytes[length++] = 192;
-        bytes[length++] = 0;
-        bytes[length++] = 2;
-        bytes[length++] = last;
+        test::append_test_byte(bytes, length) = 192;
+        test::append_test_byte(bytes, length) = 0;
+        test::append_test_byte(bytes, length) = 2;
+        test::append_test_byte(bytes, length) = last;
         size(at);
     }
     Str view() const { return {reinterpret_cast<const char*>(bytes), length}; }
@@ -565,10 +567,10 @@ TEST(remote_jwks_metadata, cname_chain_literal_compressed_reordered_and_limits) 
     compressed.word(0);
     compressed.word(30);
     compressed.word(4);
-    compressed.bytes[compressed.length++] = 192;
-    compressed.bytes[compressed.length++] = 0;
-    compressed.bytes[compressed.length++] = 2;
-    compressed.bytes[compressed.length++] = 2;
+    test::append_test_byte(compressed.bytes, compressed.length) = 192;
+    test::append_test_byte(compressed.bytes, compressed.length) = 0;
+    test::append_test_byte(compressed.bytes, compressed.length) = 2;
+    test::append_test_byte(compressed.bytes, compressed.length) = 2;
     compressed.bytes[7] = 2;
     CHECK(header > target);
     CHECK(accepts(compressed, configuration, addresses));
@@ -577,9 +579,9 @@ TEST(remote_jwks_metadata, cname_chain_literal_compressed_reordered_and_limits) 
     // CNAME RDATA may combine a new label with an already decoded suffix.
     DnsPacket suffix;
     const u32 suffix_size = suffix.record(nullptr, 5);
-    suffix.bytes[suffix.length++] = 4;
+    test::append_test_byte(suffix.bytes, suffix.length) = 4;
     for (char value : "keys")
-        if (value) suffix.bytes[suffix.length++] = static_cast<u8>(value);
+        if (value) test::append_test_byte(suffix.bytes, suffix.length) = byte_value(value);
     suffix.pointer(14);  // The question's example label.
     suffix.size(suffix_size);
     suffix.a("keys.example");
@@ -664,7 +666,7 @@ TEST(remote_jwks_metadata, cname_graph_and_address_poisoning_fail_closed) {
     }
     DnsPacket aaaa;
     const u32 at = aaaa.record(nullptr, 28);
-    for (u32 i = 0; i < 16; ++i) aaaa.bytes[aaaa.length++] = 0;
+    for (size_t i = 0; i < 16; ++i) test::append_test_byte(aaaa.bytes, aaaa.length) = 0;
     aaaa.size(at);
     rejected(_tc, aaaa, configuration);
     DnsPacket glue;
@@ -684,14 +686,14 @@ TEST(remote_jwks_metadata, cname_compression_rdata_and_truncation_are_strict) {
         rejected(_tc, cut, configuration);
     }
     DnsPacket trailing = valid;
-    trailing.bytes[trailing.length++] = 0;
+    test::append_test_byte(trailing.bytes, trailing.length) = 0;
     rejected(_tc, trailing, configuration);
     DnsPacket oversized = valid;
     oversized.length = 513;
     rejected(_tc, oversized, configuration);
     DnsPacket malformed;
     const u32 at = malformed.record(nullptr, 5);
-    malformed.bytes[malformed.length++] = 0xc0;
+    test::append_test_byte(malformed.bytes, malformed.length) = 0xc0;
     malformed.size(at);
     rejected(_tc, malformed, configuration);
     const u32 invalid_targets[] = {0u, 13u, 511u};
@@ -720,7 +722,7 @@ TEST(remote_jwks_metadata, cname_compression_rdata_and_truncation_are_strict) {
     DnsPacket extra;
     const u32 size = extra.record(nullptr, 5);
     extra.name("keys.example");
-    extra.bytes[extra.length++] = 0;
+    test::append_test_byte(extra.bytes, extra.length) = 0;
     extra.size(size);
     extra.a("keys.example");
     rejected(_tc, extra, configuration);

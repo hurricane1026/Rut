@@ -157,7 +157,7 @@ TEST(kong_routing_gap,
                                             {replacement, sizeof(replacement)},
                                             ForwardTargetTransformMode::RawPrefix}),
                1u);
-    const u32 kInUse = arena_pool.count - arena_pool.available();
+    const auto kInUse = test::checked_test_difference(arena_pool.count, arena_pool.available());
     char request[SmallLoop::kBufSize];
     const u32 kBody = sizeof(request) - 96;
     const int kHeader =
@@ -166,9 +166,9 @@ TEST(kong_routing_gap,
                  "POST /api/x HTTP/1.1\r\nHost: client\r\nContent-Length: %u\r\n\r\n",
                  kBody);
     REQUIRE_GT(kHeader, 0);
-    REQUIRE_LT(static_cast<u32>(kHeader) + kBody, sizeof(request));
+    REQUIRE_LT(test::checked_test_sum<size_t>(kHeader, kBody), sizeof(request));
     __builtin_memset(request + kHeader, 'b', kBody);
-    const u32 kLength = static_cast<u32>(kHeader) + kBody;
+    const auto kLength = test::checked_test_sum<size_t>(kHeader, kBody);
     for (u32 attempt = 0; attempt < 4; attempt++) {
         auto* conn = setup_target_transform_request(loop, config, request, kLength);
         REQUIRE(conn != nullptr);
@@ -179,7 +179,7 @@ TEST(kong_routing_gap,
         CHECK_FALSE(conn->req_path_overridden);
         CHECK(conn->target_transform_recorded);
         loop.close_conn(*conn);
-        CHECK_EQ(arena_pool.count - arena_pool.available(), kInUse);
+        CHECK_EQ(test::checked_test_difference(arena_pool.count, arena_pool.available()), kInUse);
     }
 }
 
@@ -210,5 +210,5 @@ TEST(kong_routing_gap,
     CHECK_FALSE(conn->retry_req_snapshot_replayable);
     CHECK_FALSE(conn->target_transform_recorded);
     loop.close_conn(*conn);
-    CHECK_EQ(pool.count - pool.available(), 0u);
+    CHECK_EQ(test::checked_test_difference(pool.count, pool.available()), 0u);
 }

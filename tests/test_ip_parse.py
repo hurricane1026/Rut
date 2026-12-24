@@ -29,7 +29,7 @@ route POST "/peer" {
 route POST "/cache" {
     let address = IP.parse(req.body).or(req.remoteAddr)
     let prior = seen.get(address).or(0)
-    seen.set(address, prior + 1)
+    seen.set(address, 1)
     if prior == 0 { return 201 } else { return 202 }
 }
 '''

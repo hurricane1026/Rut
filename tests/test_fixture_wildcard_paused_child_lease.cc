@@ -1,3 +1,5 @@
+#include "../testing/posix.h"
+#include "../testing/test_buffer.h"
 #include "fixture_wildcard_paused_child_lease.h"
 #include <algorithm>
 #include <cassert>
@@ -69,7 +71,7 @@ struct CloseHookState {
 int close_after_real_close(int fd, void* opaque) {
     auto* state = static_cast<CloseHookState*>(opaque);
     const int result = close(fd);
-    if (result == 0 && state != nullptr) ++state->calls;
+    if (result == 0 && state != nullptr) rut::test::add_test_count(state->calls);
     if (result == 0 && state != nullptr &&
         ((state->fail_fd >= 0 && fd == state->fail_fd) ||
          (state->fail_fd < 0 && state->fail_call > 0 && state->calls == state->fail_call)) &&
@@ -83,7 +85,8 @@ int close_after_real_close(int fd, void* opaque) {
 
 volatile sig_atomic_t signal_count = 0;
 void count_signal(int) {
-    signal_count = static_cast<sig_atomic_t>(signal_count + 1);
+    sig_atomic_t next = 0;
+    if (!safecpp::add_overflow(signal_count, 1, &next)) signal_count = next;
 }
 
 void check(bool value, const char* message) {
@@ -393,7 +396,8 @@ void cleanup_does_not_resignal_after_success() {
 
     check(lease.cleanup(deadline(), diagnostic), "no-resignal retry cleanup");
     check(!lease.active() && settlement->sigkill_attempts == 1 && settlement->sigkill_sent &&
-              settlement->terminal && settlement->reaped && WIFSIGNALED(settlement->wait_status) &&
+              settlement->terminal && settlement->reaped &&
+              rut::test::is_signaled_wait_status(settlement->wait_status) &&
               WTERMSIG(settlement->wait_status) == SIGKILL,
           "no-resignal retry evidence");
     check(fd_snapshot() == baseline_fds && child_snapshot() == baseline_children,
@@ -414,9 +418,12 @@ bool write_destructor_evidence(int fd, const DestructorSettlementEvidence& evide
     const auto* bytes = reinterpret_cast<const unsigned char*>(&evidence);
     std::size_t written = 0;
     while (written != sizeof(evidence)) {
-        const ssize_t result = write(fd, bytes + written, sizeof(evidence) - written);
+        const ssize_t result =
+            write(fd,
+                  bytes + written,
+                  rut::test::checked_test_difference<std::size_t>(sizeof(evidence), written));
         if (result > 0) {
-            written += static_cast<std::size_t>(result);
+            if (!safecpp::try_add_to(&written, result) || written > sizeof(evidence)) return false;
             continue;
         }
         if (result < 0 && errno == EINTR) continue;
@@ -456,8 +463,9 @@ void destructor_does_not_resignal_after_success() {
             evidence.sigkill_sent = settlement->sigkill_sent;
             evidence.terminal = settlement->terminal;
             evidence.reaped = settlement->reaped;
-            evidence.status_is_sigkill = WIFSIGNALED(settlement->wait_status) &&
-                                         WTERMSIG(settlement->wait_status) == SIGKILL;
+            evidence.status_is_sigkill =
+                rut::test::is_signaled_wait_status(settlement->wait_status) &&
+                WTERMSIG(settlement->wait_status) == SIGKILL;
         }
         evidence.no_residue = fd_snapshot() == witness_fds && child_snapshot() == witness_children;
         const bool wrote = write_destructor_evidence(evidence_pipe[1], evidence);

@@ -78,6 +78,14 @@ void test_checked_arithmetic_and_conversion() {
     EXPECT(!try_add_to(&total, INT64_MAX) && total == 12);
     EXPECT(try_subtract_from(&total, 2) && total == 10);
 
+    unsigned char result = 0;
+    EXPECT(try_unsigned_divide(1000u, 4u, &result) && result == 250);
+    EXPECT(!try_unsigned_divide(1000u, 0u, &result) && result == 250);
+    EXPECT(!try_unsigned_divide(1000u, 2u, &result) && result == 250);
+    EXPECT(try_unsigned_remainder(1000u, 17u, &result) && result == 14);
+    EXPECT(!try_unsigned_remainder(1000u, 0u, &result) && result == 14);
+    EXPECT(!try_unsigned_remainder(999u, 1000u, &result) && result == 14);
+
     i64 signed_val = 0;
     EXPECT(try_u64_to_i64(u64{42}, &signed_val) && signed_val == 42);
     EXPECT(!try_u64_to_i64(u64{1} << 63u, &signed_val));
@@ -88,7 +96,7 @@ void test_modular_types() {
     ModularBits<u64> x{10};
     ModularBits<u64> y{20};
     EXPECT((x + y).bits() == 30);
-    EXPECT((x - y).bits() == u64{0} - u64{10});
+    EXPECT((x - y).bits() == UINT64_MAX - 9u);
 
     auto seq = wrap_seq<ClockSeqTag>(u64{UINT64_MAX});
     const auto next = seq.next(1);
@@ -107,8 +115,8 @@ void test_checked_index_range() {
     i64 count = 0;
     i64 sum = 0;
     for (auto i : rng) {
-        ++count;
-        sum += i.value();
+        EXPECT(try_add_to(&count, 1));
+        EXPECT(try_add_to(&sum, i.value()));
     }
     EXPECT(count == 5 && sum == 10);
 }

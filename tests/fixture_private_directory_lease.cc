@@ -1,5 +1,7 @@
 #include "fixture_private_directory_lease.h"
 
+#include "rut/common/checked_arithmetic.h"
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <cstdio>
@@ -123,27 +125,32 @@ void PrivateDirectoryLease::transition(State state) {
 bool PrivateDirectoryLease::next_name(bool creation, std::string& name, Diagnostic& diagnostic) {
     const std::string* fixed =
         creation && !hooks_.creation_seed.empty() ? &hooks_.creation_seed : nullptr;
-    if (!creation && quarantine_index_ < hooks_.quarantine_seed_count)
-        fixed = &hooks_.quarantine_seeds[quarantine_index_++];
+    if (!creation && quarantine_index_ < hooks_.quarantine_seed_count) {
+        fixed = &hooks_.quarantine_seeds[quarantine_index_];
+        if (!try_add_to(&quarantine_index_, 1u))
+            return reject(diagnostic, FailurePhase::Random, EOVERFLOW);
+    }
     std::array<char, 33> hex{};
     if (fixed)
         std::memcpy(hex.data(), fixed->data(), 32);
     else {
         std::array<unsigned char, 16> random{};
         std::size_t offset = 0;
-        for (unsigned call = 0; call != kAttempts && offset != random.size(); ++call) {
-            const ssize_t count =
-                getrandom(random.data() + offset, random.size() - offset, GRND_NONBLOCK);
+        for (unsigned call = 0; call < kAttempts && offset != random.size(); ++call) {
+            std::size_t remaining = 0;
+            if (sub_overflow(random.size(), offset, &remaining))
+                return reject(diagnostic, FailurePhase::Random, EOVERFLOW);
+            const ssize_t count = getrandom(random.data() + offset, remaining, GRND_NONBLOCK);
             if (count < 0 && errno == EINTR) continue;
-            if (count <= 0)
+            if (count <= 0 || !try_add_to(&offset, count) || offset > random.size())
                 return reject(diagnostic, FailurePhase::Random, count < 0 ? errno : EIO);
-            offset += static_cast<std::size_t>(count);
         }
         if (offset != random.size()) return reject(diagnostic, FailurePhase::Random, EAGAIN);
         constexpr char digits[] = "0123456789abcdef";
-        for (std::size_t i = 0; i != random.size(); ++i) {
-            hex[i * 2] = digits[random[i] >> 4];
-            hex[i * 2 + 1] = digits[random[i] & 15];
+        char* next = hex.data();
+        for (unsigned char byte : random) {
+            *next++ = digits[byte >> 4u];
+            *next++ = digits[byte & 15u];
         }
     }
     name.assign(creation ? "rut377-private-" : ".rut377-directory-quarantine-");
@@ -157,8 +164,10 @@ bool PrivateDirectoryLease::create_impl(const HooksForTesting* hooks, Diagnostic
     hooks_ = hooks ? *hooks : HooksForTesting{};
     bool seeds_valid = hooks_.quarantine_seed_count <= hooks_.quarantine_seeds.size() &&
                        (hooks_.creation_seed.empty() || seed_ok(hooks_.creation_seed));
-    for (std::size_t i = 0; seeds_valid && i != hooks_.quarantine_seed_count; ++i)
-        seeds_valid = seed_ok(hooks_.quarantine_seeds[i]);
+    if (seeds_valid) {
+        const auto end = hooks_.quarantine_seeds.begin() + hooks_.quarantine_seed_count;
+        seeds_valid = std::all_of(hooks_.quarantine_seeds.begin(), end, seed_ok);
+    }
     if (!seeds_valid) return reject(diagnostic, FailurePhase::Argument, EINVAL);
     current_basename_.reserve(64);
     receipt_->path.reserve(80);
@@ -171,7 +180,7 @@ bool PrivateDirectoryLease::create_impl(const HooksForTesting* hooks, Diagnostic
     if (!read_pair(parent_fd_, AT_FDCWD, kParent, held_parent, named_parent, parent_error) ||
         held_parent.st_dev != named_parent.st_dev || held_parent.st_ino != named_parent.st_ino)
         return reject(diagnostic, FailurePhase::Parent, parent_error == 0 ? ESTALE : parent_error);
-    for (unsigned attempt = 0; attempt != kAttempts; ++attempt) {
+    for (unsigned attempt = 0; attempt < kAttempts; ++attempt) {
         if (!next_name(true, receipt_->original_basename, diagnostic)) return false;
         current_basename_ = receipt_->original_basename;
         receipt_->path = std::string(kParent) + "/" + receipt_->original_basename;
@@ -253,7 +262,7 @@ bool PrivateDirectoryLease::settle(Diagnostic& diagnostic) {
         std::string candidate;
         candidate.reserve(64);
         bool renamed = false;
-        for (unsigned attempt = 0; attempt != kAttempts; ++attempt) {
+        for (unsigned attempt = 0; attempt < kAttempts; ++attempt) {
             if (!next_name(false, candidate, diagnostic)) return false;
             receipt_->last_candidate = candidate;
             if (rename_noreplace(parent_fd_, current_basename_.c_str(), candidate.c_str()) == 0) {

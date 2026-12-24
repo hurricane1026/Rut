@@ -1,6 +1,7 @@
 // Standalone zero-libstdc++ probe for rutlang-ai/simdjson (safecpp fork).
 // Links with -nostdlib++ and NO C++ runtime stubs (no operator new/delete,
 // no std::__throw_*, no __cxa_pure_virtual).
+#include "safecpp/checked_arithmetic.h"
 #include "simdjson.h"
 #ifdef SIMDJSON_THREADS_ENABLED
 #error "allocator probe requires simdjson's non-threaded profile"
@@ -18,17 +19,22 @@ unsigned fail_at = 0;
 }  // namespace
 
 extern "C" void* simdjson_rut_allocate(size_t bytes, size_t alignment) noexcept {
-    if (++calls == fail_at) return nullptr;
-    const size_t mask = alignment - 1;
-    const size_t offset = (used + mask) & ~mask;
-    if (offset > sizeof(storage) || bytes > sizeof(storage) - offset) return nullptr;
-    used = offset + bytes;
-    ++active;
+    if (!safecpp::try_add_to(&calls, 1u) || calls == fail_at) return nullptr;
+    size_t mask = 0, rounded = 0;
+    if (safecpp::sub_overflow(alignment, 1u, &mask) || (alignment & mask) != 0 ||
+        safecpp::add_overflow(used, mask, &rounded))
+        return nullptr;
+    const size_t offset = rounded & ~mask;
+    size_t end = 0;
+    if (safecpp::add_overflow(offset, bytes, &end) || end > sizeof(storage) ||
+        !safecpp::try_add_to(&active, 1u))
+        return nullptr;
+    used = end;
     return storage + offset;
 }
 
 extern "C" void simdjson_rut_deallocate(void* p) noexcept {
-    if (p) --active;
+    if (p && !safecpp::try_subtract_from(&active, 1u)) std::abort();
 }
 
 int main() {
@@ -47,7 +53,8 @@ int main() {
         if (calls != allocation_count) return 4;
     }
     if (active) return 5;
-    for (unsigned failure = 1; failure <= allocation_count; ++failure) {
+    for (unsigned failure = 0; failure < allocation_count;) {
+        if (!safecpp::try_add_to(&failure, 1u)) return 9;
         used = 0;
         calls = 0;
         active = 0;

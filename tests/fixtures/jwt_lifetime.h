@@ -1,5 +1,6 @@
 #pragma once
 
+#include "safecpp/checked_arithmetic.h"
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -12,11 +13,20 @@ namespace rut::test::jwt_lifetime {
 inline constexpr char kSecret[] = "jwt-lifetime-test-secret-abcdefghijklmnopqrstuvwxyz";
 
 inline std::string base64url(const unsigned char* bytes, std::size_t length) {
-    std::string result(4 * ((length + 2) / 3), '\0');
-    const int encoded = EVP_EncodeBlock(
-        reinterpret_cast<unsigned char*>(result.data()), bytes, static_cast<int>(length));
-    if (encoded <= 0) return {};
-    result.resize(static_cast<std::size_t>(encoded));
+    int input_bytes = 0, encoded_bytes = 0;
+    std::size_t rounded = 0, capacity = 0;
+    if (safecpp::add_overflow(length, 0, &input_bytes) ||
+        safecpp::add_overflow(length, 2u, &rounded) ||
+        safecpp::mul_overflow(rounded / 3u, 4u, &encoded_bytes) ||
+        safecpp::add_overflow(encoded_bytes, 1u, &capacity))
+        return {};
+    std::string result(capacity, '\0');
+    const int encoded =
+        EVP_EncodeBlock(reinterpret_cast<unsigned char*>(result.data()), bytes, input_bytes);
+    std::size_t used = 0;
+    if (encoded <= 0 || encoded != encoded_bytes || safecpp::add_overflow(encoded, 0, &used))
+        return {};
+    result.resize(used);
     for (char& c : result) {
         if (c == '+')
             c = '-';

@@ -2855,7 +2855,11 @@ void on_h2_sent(void* lp, Connection& conn, IoEvent ev) {
             return;
         }
         conn.transition_to_sending(&on_h2_sent<Loop>);
-        if (!loop->submit_send(conn, conn.send_buf.data() + kNext, kSendLen - kNext)) {
+        const auto remaining = (range_int{kSendLen}.max(range_constant<0>()) -
+                                range_int{kNext}.max(range_constant<0>()))
+                                   .value();
+        if (remaining > range_constant<UINT32_MAX>().value() ||
+            !loop->submit_send(conn, conn.send_buf.data() + kNext, remaining)) {
             if (Http2Conn* h2 = resolve_h2(loop, conn)) h2_clear_outbound(*h2);
             loop->close_conn(conn);
         }

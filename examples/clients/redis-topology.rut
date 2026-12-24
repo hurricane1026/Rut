@@ -16,24 +16,34 @@ variant RedisTopologyResult {
 func redisCrcByte(_ crc: i32, _ octet: i32) -> i32 {
     let table = b"\x00\x00\x10\x21\x20\x42\x30\x63\x40\x84\x50\xa5\x60\xc6\x70\xe7\x81\x08\x91\x29\xa1\x4a\xb1\x6b\xc1\x8c\xd1\xad\xe1\xce\xf1\xef\x12\x31\x02\x10\x32\x73\x22\x52\x52\xb5\x42\x94\x72\xf7\x62\xd6\x93\x39\x83\x18\xb3\x7b\xa3\x5a\xd3\xbd\xc3\x9c\xf3\xff\xe3\xde\x24\x62\x34\x43\x04\x20\x14\x01\x64\xe6\x74\xc7\x44\xa4\x54\x85\xa5\x6a\xb5\x4b\x85\x28\x95\x09\xe5\xee\xf5\xcf\xc5\xac\xd5\x8d\x36\x53\x26\x72\x16\x11\x06\x30\x76\xd7\x66\xf6\x56\x95\x46\xb4\xb7\x5b\xa7\x7a\x97\x19\x87\x38\xf7\xdf\xe7\xfe\xd7\x9d\xc7\xbc\x48\xc4\x58\xe5\x68\x86\x78\xa7\x08\x40\x18\x61\x28\x02\x38\x23\xc9\xcc\xd9\xed\xe9\x8e\xf9\xaf\x89\x48\x99\x69\xa9\x0a\xb9\x2b\x5a\xf5\x4a\xd4\x7a\xb7\x6a\x96\x1a\x71\x0a\x50\x3a\x33\x2a\x12\xdb\xfd\xcb\xdc\xfb\xbf\xeb\x9e\x9b\x79\x8b\x58\xbb\x3b\xab\x1a\x6c\xa6\x7c\x87\x4c\xe4\x5c\xc5\x2c\x22\x3c\x03\x0c\x60\x1c\x41\xed\xae\xfd\x8f\xcd\xec\xdd\xcd\xad\x2a\xbd\x0b\x8d\x68\x9d\x49\x7e\x97\x6e\xb6\x5e\xd5\x4e\xf4\x3e\x13\x2e\x32\x1e\x51\x0e\x70\xff\x9f\xef\xbe\xdf\xdd\xcf\xfc\xbf\x1b\xaf\x3a\x9f\x59\x8f\x78\x91\x88\x81\xa9\xb1\xca\xa1\xeb\xd1\x0c\xc1\x2d\xf1\x4e\xe1\x6f\x10\x80\x00\xa1\x30\xc2\x20\xe3\x50\x04\x40\x25\x70\x46\x60\x67\x83\xb9\x93\x98\xa3\xfb\xb3\xda\xc3\x3d\xd3\x1c\xe3\x7f\xf3\x5e\x02\xb1\x12\x90\x22\xf3\x32\xd2\x42\x35\x52\x14\x62\x77\x72\x56\xb5\xea\xa5\xcb\x95\xa8\x85\x89\xf5\x6e\xe5\x4f\xd5\x2c\xc5\x0d\x34\xe2\x24\xc3\x14\xa0\x04\x81\x74\x66\x64\x47\x54\x24\x44\x05\xa7\xdb\xb7\xfa\x87\x99\x97\xb8\xe7\x5f\xf7\x7e\xc7\x1d\xd7\x3c\x26\xd3\x36\xf2\x06\x91\x16\xb0\x66\x57\x76\x76\x46\x15\x56\x34\xd9\x4c\xc9\x6d\xf9\x0e\xe9\x2f\x99\xc8\x89\xe9\xb9\x8a\xa9\xab\x58\x44\x48\x65\x78\x06\x68\x27\x18\xc0\x08\xe1\x38\x82\x28\xa3\xcb\x7d\xdb\x5c\xeb\x3f\xfb\x1e\x8b\xf9\x9b\xd8\xab\xbb\xbb\x9a\x4a\x75\x5a\x54\x6a\x37\x7a\x16\x0a\xf1\x1a\xd0\x2a\xb3\x3a\x92\xfd\x2e\xed\x0f\xdd\x6c\xcd\x4d\xbd\xaa\xad\x8b\x9d\xe8\x8d\xc9\x7c\x26\x6c\x07\x5c\x64\x4c\x45\x3c\xa2\x2c\x83\x1c\xe0\x0c\xc1\xef\x1f\xff\x3e\xcf\x5d\xdf\x7c\xaf\x9b\xbf\xba\x8f\xd9\x9f\xf8\x6e\x17\x7e\x36\x4e\x55\x5e\x74\x2e\x93\x3e\xb2\x0e\xd1\x1e\xf0"
     let index = bitwise.xor(bitwise.shiftRight(crc, 8), octet) * 2
-    let entry = table.readU16BE(index).or(0)
+    guard !index.overflow else { crc }
+    let entry = table.readU16BE(index.value).or(0)
     bitwise.and(bitwise.xor(bitwise.shiftLeft(crc, 8), entry), 65535)
 }
 func redisCrcAt(_ key: Bytes, _ offset: i32, _ crc: i32) -> i32 {
     if let octet = key[offset] { redisCrcByte(crc, octet) } else { crc }
 }
+func redisCrcAtDelta(_ key: Bytes, _ offset: i32, _ delta: i32, _ crc: i32) -> i32 {
+    let index = offset + delta
+    guard !index.overflow else { crc }
+    redisCrcAt(key, index.value, crc)
+}
 func redisCrcStep(_ key: Bytes, _ state: RedisCrcState) -> (RedisCrcState, i32, bool) {
+    guard state.offset >= 0 && state.offset < 256 && state.offset < key.count && state.crc >= 0 && state.crc < 65536 else { nil }
     let one = redisCrcAt(key, state.offset, state.crc)
-    let two = redisCrcAt(key, state.offset + 1, one)
-    let three = redisCrcAt(key, state.offset + 2, two)
-    let four = redisCrcAt(key, state.offset + 3, three)
-    guard state.offset > -1 && state.offset < key.count && state.crc > -1 && state.crc < 65536 else { nil }
-    (RedisCrcState(offset: state.offset + 4, crc: four), four, state.offset + 4 >= key.count)
+    let two = redisCrcAtDelta(key, state.offset, 1, one)
+    let three = redisCrcAtDelta(key, state.offset, 2, two)
+    let four = redisCrcAtDelta(key, state.offset, 3, three)
+    let next = state.offset + 4
+    guard !next.overflow else { nil }
+    (RedisCrcState(offset: next.value, crc: four), four, next.value >= key.count)
 }
 func redisClusterTag(_ key: Bytes) -> Bytes {
     if let open = key.find(b"{") {
-        if let end = key.find(b"}", open + 1) {
-            if end > open + 1 { key.slice(open + 1, end) } else { key }
+        let start = open + 1
+        guard !start.overflow else { key }
+        if let end = key.find(b"}", start.value) {
+            if end > start.value { key.slice(start.value, end) } else { key }
         } else { key }
     } else { key }
 }
@@ -53,14 +63,21 @@ func redisTopologyPort(_ digits: Bytes) -> i32 {
     port
 }
 
-func redisRedirectEndpoint(_ detail: Bytes, _ start: i32, _ slot: i32, _ asking: bool) -> RedisRedirect {
+func redisEndpointPort(_ endpoint: Bytes) -> i32 {
+    guard let colon = endpoint.find(b":") else { nil }
+    let start = colon + 1
+    guard !start.overflow else { nil }
+    guard let digits = endpoint.slice(start.value, endpoint.count) else { nil }
+    redisTopologyPort(digits)
+}
+func redisRedirectEndpoint(_ detail: Bytes, _ space: i32, _ slot: i32, _ asking: bool) -> RedisRedirect {
     guard slot > -1 && slot < 16384 else { nil }
-    guard let endpoint = detail.slice(start, detail.count) else { nil }
+    let start = space + 1
+    guard !start.overflow else { nil }
+    guard let endpoint = detail.slice(start.value, detail.count) else { nil }
     guard endpoint.count > 0 && !(endpoint.count > 128) && endpoint.find(b" ") == nil &&
         endpoint.find(b"\r") == nil && endpoint.find(b"\n") == nil && endpoint.find(b"\x00") == nil else { nil }
-    guard let colon = endpoint.find(b":") else { nil }
-    guard let digits = endpoint.slice(colon + 1, endpoint.count) else { nil }
-    guard let port = redisTopologyPort(digits) else { nil }
+    guard let port = redisEndpointPort(endpoint) else { nil }
     RedisRedirect(slot: slot, endpoint: endpoint, asking: asking)
 }
 func redisRedirect(_ detail: Bytes) -> RedisRedirect {
@@ -71,7 +88,7 @@ func redisRedirect(_ detail: Bytes) -> RedisRedirect {
     guard let digits = detail.slice(start, end) else { nil }
     guard digits[0].or(0) > 47 && digits[0].or(0) < 58 else { nil }
     guard let slot = parseInt(digits) else { nil }
-    redisRedirectEndpoint(detail, end + 1, slot, asking)
+    redisRedirectEndpoint(detail, end, slot, asking)
 }
 
 func redisRedirectResolve(_ redirect: RedisRedirect, _ currentAddress: Bytes) -> RedisRedirect {

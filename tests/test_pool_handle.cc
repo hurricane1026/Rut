@@ -3,7 +3,7 @@
 #include "rut/runtime/pool_handle.h"
 #include "rut/runtime/slab_pool.h"
 #include "rut/runtime/timer_wheel.h"
-#include "test.h"
+#include "test_buffer.h"
 
 using namespace rut;
 
@@ -56,7 +56,7 @@ TEST(pool_handle, slab_pool_rejects_stale_handles_and_prevents_aba_free) {
     const PoolHandle<DummyObj> h2 = pool.alloc_handle();
     REQUIRE(h2.valid());
     CHECK_EQ(h2.index, h1.index);
-    CHECK_EQ(h2.gen, h1.gen + 1);
+    CHECK_EQ(h2.gen, test::checked_test_sum<i64>(h1.gen, 1));
     CHECK_NE(h2, h1);
 
     DummyObj* p2 = pool.resolve(h2);
@@ -232,8 +232,8 @@ TEST(pool_handle, timer_wheel_advance_reentrancy_close_and_refresh_peers) {
     u64 visited_mask = 0;
     i64 visit_count = 0;
     wheel.advance([&](Connection* c) {
-        visited_mask |= (u64{1} << c->id);
-        ++visit_count;
+        visited_mask |= (test::test_bit<u64>(c->id));
+        test::add_test_count(visit_count);
         if (c == c2) {
             // Reentrant close of peer c0 sitting in the same bucket, and
             // reentrant refresh of peer c1 into bucket 5, plus re-arm of c2 at 0.
@@ -257,12 +257,12 @@ TEST(pool_handle, timer_wheel_advance_reentrancy_close_and_refresh_peers) {
     // Advance 4 intermediate ticks (buckets 1..4 are empty), then tick bucket 5.
     for (i64 step = 0; step < 4; ++step) {
         i64 empty_count = 0;
-        wheel.advance([&](Connection*) { ++empty_count; });
+        wheel.advance([&](Connection*) { test::add_test_count(empty_count); });
         CHECK_EQ(empty_count, 0);
     }
 
     u64 bucket5_mask = 0;
-    wheel.advance([&](Connection* c) { bucket5_mask |= (u64{1} << c->id); });
+    wheel.advance([&](Connection* c) { bucket5_mask |= (test::test_bit<u64>(c->id)); });
     CHECK_EQ(bucket5_mask, (u64{1} << 1) | (u64{1} << 3));
 
     conns.destroy();

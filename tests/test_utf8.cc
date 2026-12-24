@@ -113,10 +113,11 @@ TEST(utf8, truncation_and_invalid_continuations_after_valid_prefix) {
         for (u64 i = sizeof(kPrefix); i < kOffset; ++i) bytes[i] = 'a';
         auto* scalar = bytes + kOffset;
         __builtin_memcpy(scalar, kScalar, sizeof(kScalar));
-        const u64 kCompleteLength = kOffset + sizeof(kScalar) + 1;
+        const u64 kCompleteLength = test::checked_test_sum<size_t>(
+            test::checked_test_sum<size_t>(kOffset, sizeof(kScalar)), 1);
         REQUIRE(utf8_valid(bytes, kCompleteLength));
         for (u64 i = 1; i < sizeof(kScalar); ++i) {
-            REQUIRE_FALSE(utf8_valid(bytes, kOffset + i));
+            REQUIRE_FALSE(utf8_valid(bytes, test::checked_test_sum<size_t>(kOffset, i)));
             for (const u8 kInvalid : kInvalidContinuations) {
                 scalar[i] = kInvalid;
                 REQUIRE_FALSE(utf8_valid(bytes, kCompleteLength));

@@ -1,4 +1,5 @@
 // Check native integer conversions after Clang resolves aliases and promotions.
+#include "../include/safecpp/checked_arithmetic_c.h"
 #include "clang/AST/Attr.h"
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/ExprCXX.h"
@@ -19,9 +20,11 @@
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Config/llvm-config.h"
+#include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/MD5.h"
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/raw_ostream.h"
+#include <array>
 #include <deque>
 #include <map>
 #include <set>
@@ -30,6 +33,32 @@
 using namespace clang;
 
 namespace {
+bool take_analysis_budget(unsigned* budget) {
+    unsigned next;
+    if (SAFECPP_SUB_OVERFLOW(*budget, 1u, &next)) return false;
+    *budget = next;
+    return true;
+}
+
+template <typename Count>
+void increment_analysis_count(Count& count) {
+    Count next;
+    if (SAFECPP_ADD_OVERFLOW(count, 1u, &next))
+        llvm::report_fatal_error("SafeCpp analysis counter overflow");
+    count = next;
+}
+
+bool argument_index(unsigned position, unsigned offset, size_t count, unsigned* index) {
+    return !SAFECPP_ADD_OVERFLOW(position, offset, index) && *index < count;
+}
+
+unsigned integer_magnitude_bits(unsigned width, bool is_signed) {
+    unsigned bits;
+    if (SAFECPP_SUB_OVERFLOW(width, is_signed ? 1u : 0u, &bits))
+        llvm::report_fatal_error("SafeCpp invalid integer type width");
+    return bits;
+}
+
 const VarDecl* variable(const Expr* expr) {
     const auto* ref = dyn_cast<DeclRefExpr>(expr->IgnoreParenImpCasts());
     return ref ? dyn_cast<VarDecl>(ref->getDecl()) : nullptr;
@@ -406,15 +435,15 @@ private:
             const bool branch = block->succ_size() == 2 &&
                                 (isa_and_nonnull<IfStmt, ForStmt, WhileStmt, DoStmt>(terminator) ||
                                  (logical && logical->isLogicalOp()));
-            unsigned edge = 0;
+            bool first_edge = true;
             for (const auto& successor : block->succs()) {
                 if (const auto* next = successor.getReachableBlock()) {
                     const bool proof =
                         branch &&
-                        proves_bound(context, block->getLastCondition(), cursor, edge == 0);
+                        proves_bound(context, block->getLastCondition(), cursor, first_edge);
                     enqueue(next, bounded || proof);
                 }
-                ++edge;
+                first_edge = false;
             }
         }
         return found;
@@ -568,20 +597,23 @@ class AddressAdditionVisitor : public RecursiveASTVisitor<AddressAdditionVisitor
 
     static bool is_address(const Expr* expr, unsigned depth = 0) {
         if (depth == 12) return false;
+        unsigned next_depth;
+        if (SAFECPP_ADD_OVERFLOW(depth, 1u, &next_depth)) return false;
         expr = expr->IgnoreParenImpCasts();
         if (const auto* cast = dyn_cast<CastExpr>(expr))
             return cast->getCastKind() == CK_PointerToIntegral ||
-                   is_address(cast->getSubExpr(), depth + 1);
+                   is_address(cast->getSubExpr(), next_depth);
         if (const auto* local = variable(expr); local && local->hasInit())
-            return is_address(local->getInit(), depth + 1);
+            return is_address(local->getInit(), next_depth);
         if (const auto* branch = dyn_cast<ConditionalOperator>(expr))
-            return is_address(branch->getTrueExpr(), depth + 1) ||
-                   is_address(branch->getFalseExpr(), depth + 1);
+            return is_address(branch->getTrueExpr(), next_depth) ||
+                   is_address(branch->getFalseExpr(), next_depth);
         if (const auto* op = dyn_cast<BinaryOperator>(expr)) {
             if (op->getOpcode() == BO_Add)
-                return is_address(op->getLHS(), depth + 1) || is_address(op->getRHS(), depth + 1);
+                return is_address(op->getLHS(), next_depth) || is_address(op->getRHS(), next_depth);
             if (op->getOpcode() == BO_Sub)
-                return is_address(op->getLHS(), depth + 1) && !is_address(op->getRHS(), depth + 1);
+                return is_address(op->getLHS(), next_depth) &&
+                       !is_address(op->getRHS(), next_depth);
         }
         return false;
     }
@@ -652,17 +684,15 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
     std::map<const VarDecl*, WriteSummary> guarded_writes;
 
     struct StepControlFlow : RecursiveASTVisitor<StepControlFlow> {
-        unsigned switch_depth = 0;
+        bool inside_switch = false;
         bool outgoing_gotos = false;
         explicit StepControlFlow(bool outgoing_gotos = false) : outgoing_gotos(outgoing_gotos) {}
         bool TraverseSwitchStmt(SwitchStmt* statement) {
-            ++switch_depth;
-            const bool valid = RecursiveASTVisitor<StepControlFlow>::TraverseSwitchStmt(statement);
-            --switch_depth;
-            return valid;
+            llvm::SaveAndRestore<bool> guard(inside_switch, true);
+            return RecursiveASTVisitor<StepControlFlow>::TraverseSwitchStmt(statement);
         }
-        bool VisitCaseStmt(const CaseStmt*) { return switch_depth != 0; }
-        bool VisitDefaultStmt(const DefaultStmt*) { return switch_depth != 0; }
+        bool VisitCaseStmt(const CaseStmt*) { return inside_switch; }
+        bool VisitDefaultStmt(const DefaultStmt*) { return inside_switch; }
         bool VisitLabelStmt(const LabelStmt*) { return false; }
         // With no labels inside a loop, every direct goto leaves its guard.
         // LabelStmt, indirect jumps and asm-goto remain rejected separately.
@@ -686,7 +716,9 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
         struct Scan : RecursiveASTVisitor<Scan> {
             unsigned remaining;
             explicit Scan(unsigned remaining) : remaining(remaining) {}
-            bool VisitStmt(const Stmt*) { return remaining && --remaining; }
+            bool VisitStmt(const Stmt*) {
+                return take_analysis_budget(&remaining) && remaining != 0;
+            }
             bool VisitAsmStmt(const AsmStmt*) { return false; }
         };
         // Large functions stay diagnostic rather than repeatedly scanning
@@ -723,6 +755,8 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
     Range expr_range(const Expr* expr, QualType type, unsigned depth = 0) const {
         const auto limits = type_range(type);
         if (depth == 12) return limits;
+        unsigned next_depth;
+        if (SAFECPP_ADD_OVERFLOW(depth, 1u, &next_depth)) return limits;
         expr = expr->IgnoreParens();
         if (auto value = expr->getIntegerConstantExpr(context)) {
             const Int exact = value->extend(Width);
@@ -732,11 +766,11 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
         const Range boolean{Int(Width, 0), Int(Width, 1)};
         if (expr->isKnownToHaveBooleanValue() && fits(boolean, limits)) return boolean;
         if (const auto* list = dyn_cast<InitListExpr>(expr); list && list->getNumInits() == 1)
-            return expr_range(list->getInit(0), type, depth + 1);
+            return expr_range(list->getInit(0), type, next_depth);
         if (const auto* cast = dyn_cast<CastExpr>(expr)) {
             const auto* input = cast->getSubExpr();
             if (input->getType()->isIntegralOrEnumerationType()) {
-                const auto narrower = expr_range(input, input->getType(), depth + 1);
+                const auto narrower = expr_range(input, input->getType(), next_depth);
                 if (fits(narrower, type_range(expr->getType())) && fits(narrower, limits))
                     return narrower;
             }
@@ -751,7 +785,7 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
                 const auto* initial = local->getInit();
                 if (!initial->isTypeDependent() && !initial->isValueDependent() &&
                     initial->getType()->isIntegerType()) {
-                    const auto captured = expr_range(initial, initial->getType(), depth + 1);
+                    const auto captured = expr_range(initial, initial->getType(), next_depth);
                     if (fits(captured, type_range(expr->getType())) && fits(captured, limits))
                         return captured;
                 }
@@ -777,8 +811,8 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
                 op->getRHS()->getType()->isIntegerType()) {
                 const auto* lhs = op->getLHS();
                 const auto* rhs = op->getRHS();
-                const auto a = expr_range(lhs, lhs->getType(), depth + 1);
-                const auto b = expr_range(rhs, rhs->getType(), depth + 1);
+                const auto a = expr_range(lhs, lhs->getType(), next_depth);
+                const auto b = expr_range(rhs, rhs->getType(), next_depth);
                 Range result = type_range(expr->getType());
                 if (arithmetic(op->getOpcode())) {
                     result = calculate(op->getOpcode(), a, b);
@@ -843,26 +877,28 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
 
     bool uses_range_value(const Expr* index, unsigned depth = 0) const {
         if (depth == 12) return false;
+        unsigned next_depth;
+        if (SAFECPP_ADD_OVERFLOW(depth, 1u, &next_depth)) return false;
         index = index->IgnoreParens();
         if (const auto* cast = dyn_cast<CastExpr>(index)) {
             if (cast->getCastKind() == CK_IntegralCast ||
                 cast->getCastKind() == CK_LValueToRValue || cast->getCastKind() == CK_NoOp)
-                return uses_range_value(cast->getSubExpr(), depth + 1);
+                return uses_range_value(cast->getSubExpr(), next_depth);
         }
         if (const auto* list = dyn_cast<InitListExpr>(index); list && list->getNumInits() == 1)
-            return uses_range_value(list->getInit(0), depth + 1);
+            return uses_range_value(list->getInit(0), next_depth);
         if (const auto* op = dyn_cast<BinaryOperator>(index)) {
-            if (op->getOpcode() == BO_Comma) return uses_range_value(op->getRHS(), depth + 1);
-            return uses_range_value(op->getLHS(), depth + 1) ||
-                   uses_range_value(op->getRHS(), depth + 1);
+            if (op->getOpcode() == BO_Comma) return uses_range_value(op->getRHS(), next_depth);
+            return uses_range_value(op->getLHS(), next_depth) ||
+                   uses_range_value(op->getRHS(), next_depth);
         }
         if (const auto* op = dyn_cast<UnaryOperator>(index))
-            return uses_range_value(op->getSubExpr(), depth + 1);
+            return uses_range_value(op->getSubExpr(), next_depth);
         if (const auto* choice = dyn_cast<ConditionalOperator>(index))
-            return uses_range_value(choice->getTrueExpr(), depth + 1) ||
-                   uses_range_value(choice->getFalseExpr(), depth + 1);
+            return uses_range_value(choice->getTrueExpr(), next_depth) ||
+                   uses_range_value(choice->getFalseExpr(), next_depth);
         if (const auto* source = variable(index);
-            source && source->hasInit() && uses_range_value(source->getInit(), depth + 1)) {
+            source && source->hasInit() && uses_range_value(source->getInit(), next_depth)) {
             if (source->getType().isConstQualified()) return true;
             if (!source->hasLocalStorage() || !source->getType()->isIntegerType() ||
                 source->getType().isVolatileQualified())
@@ -912,6 +948,8 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
     // counter still has the range of its original initializer.
     bool step_bound_range(const Expr* expr, Range* out, unsigned depth = 0) const {
         if (depth == 12 || expr->isTypeDependent()) return false;
+        unsigned next_depth;
+        if (SAFECPP_ADD_OVERFLOW(depth, 1u, &next_depth)) return false;
         expr = expr->IgnoreParens();
         if (range_type_bounds(expr->getType(), out)) return true;
         if (!expr->getType()->isIntegerType()) return false;
@@ -923,7 +961,7 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
         Range source;
         if (const auto* cast = dyn_cast<CastExpr>(expr)) {
             if (cast->getSubExpr()->getType()->isIntegerType() &&
-                step_bound_range(cast->getSubExpr(), &source, depth + 1) && fits(source, limits))
+                step_bound_range(cast->getSubExpr(), &source, next_depth) && fits(source, limits))
                 *out = source;
         } else if (const auto* var = variable(expr); var && !isa<ParmVarDecl>(var) &&
                                                      var->hasInit() &&
@@ -934,7 +972,7 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
                 stable = function && var->getDeclContext() == function && function->hasBody() &&
                          LocalReads(context, var, false).TraverseStmt(function->getBody());
             }
-            if (stable && step_bound_range(var->getInit(), &source, depth + 1) &&
+            if (stable && step_bound_range(var->getInit(), &source, next_depth) &&
                 fits(source, limits))
                 *out = source;
         } else if (const auto* call = dyn_cast<CXXMemberCallExpr>(expr)) {
@@ -954,11 +992,13 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
                                  Range* reachable,
                                  unsigned depth = 0) const {
         if (!condition || depth == 16) return false;
+        unsigned next_depth;
+        if (SAFECPP_ADD_OVERFLOW(depth, 1u, &next_depth)) return false;
         condition = condition->IgnoreParenImpCasts();
         if (const auto* negation = dyn_cast<UnaryOperator>(condition);
             negation && negation->getOpcode() == UO_LNot)
             return condition_counter_range(
-                negation->getSubExpr(), counter, !taken, reachable, depth + 1);
+                negation->getSubExpr(), counter, !taken, reachable, next_depth);
         const Expr* cursor;
         const Expr* bound;
         BinaryOperatorKind code;
@@ -971,9 +1011,9 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
                 // Both constraints hold. Evaluate both even if one is enough
                 // for a one-sided update: +=/-= may require two-sided margin.
                 const bool left =
-                    condition_counter_range(cursor, counter, taken, reachable, depth + 1);
+                    condition_counter_range(cursor, counter, taken, reachable, next_depth);
                 const bool right =
-                    condition_counter_range(bound, counter, taken, reachable, depth + 1);
+                    condition_counter_range(bound, counter, taken, reachable, next_depth);
                 return left || right;
             }
             if (!comparison->isComparisonOp() || code == BO_Cmp) return false;
@@ -1046,19 +1086,21 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
                                       bool taken,
                                       unsigned depth = 0) const {
         if (!condition || depth == 16) return false;
+        unsigned next_depth;
+        if (SAFECPP_ADD_OVERFLOW(depth, 1u, &next_depth)) return false;
         condition = condition->IgnoreParenImpCasts();
         if (const auto* negation = dyn_cast<UnaryOperator>(condition);
             negation && negation->getOpcode() == UO_LNot)
             return condition_bounds_subtraction(
-                negation->getSubExpr(), counter, amount, !taken, depth + 1);
+                negation->getSubExpr(), counter, amount, !taken, next_depth);
         const auto* comparison = dyn_cast<BinaryOperator>(condition);
         if (!comparison) return false;
         auto code = comparison->getOpcode();
         const Expr* lhs = comparison->getLHS();
         const Expr* rhs = comparison->getRHS();
         if ((code == BO_LAnd && taken) || (code == BO_LOr && !taken))
-            return condition_bounds_subtraction(lhs, counter, amount, taken, depth + 1) ||
-                   condition_bounds_subtraction(rhs, counter, amount, taken, depth + 1);
+            return condition_bounds_subtraction(lhs, counter, amount, taken, next_depth) ||
+                   condition_bounds_subtraction(rhs, counter, amount, taken, next_depth);
         if (!comparison->isComparisonOp() || code == BO_Cmp) return false;
         if (variable(lhs) != counter) {
             std::swap(lhs, rhs);
@@ -1263,7 +1305,7 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
                bounded_update(step, variable(step.getSubExpr()), {delta, delta});
     }
 
-    // A conservative, function-local range proof for negation and binary +/-.
+    // A conservative, function-local range proof for negation and exact arithmetic.
     // Union every scalar assignment; refine only immutable values.
     // Unknown aliases, captures, mutation forms and unsupported math widen to
     // the native type. No function names or source locations are trusted.
@@ -1368,12 +1410,13 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
                     Range* range,
                     const Stmt* point,
                     unsigned depth) {
-            if (!condition || depth > 64 || budget == 0) return;
-            --budget;
+            if (!condition || depth > 64 || !take_analysis_budget(&budget)) return;
+            unsigned next_depth;
+            if (SAFECPP_ADD_OVERFLOW(depth, 1u, &next_depth)) return;
             condition = condition->IgnoreParenImpCasts();
             if (const auto* unary = dyn_cast<UnaryOperator>(condition);
                 unary && unary->getOpcode() == UO_LNot) {
-                refine(unary->getSubExpr(), !taken, target, range, point, depth + 1);
+                refine(unary->getSubExpr(), !taken, target, range, point, next_depth);
                 return;
             }
             const Expr* lhs = condition;
@@ -1384,8 +1427,8 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
                 lhs = binary->getLHS();
                 rhs = binary->getRHS();
                 if ((code == BO_LAnd && taken) || (code == BO_LOr && !taken)) {
-                    refine(lhs, taken, target, range, point, depth + 1);
-                    refine(rhs, taken, target, range, point, depth + 1);
+                    refine(lhs, taken, target, range, point, next_depth);
+                    refine(rhs, taken, target, range, point, next_depth);
                     return;
                 }
                 if (!binary->isComparisonOp() || code == BO_Cmp) return;
@@ -1399,7 +1442,7 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
             const auto type = target.second ? target.second->getType() : target.first->getType();
             if (!fits(owner.type_range(type), owner.type_range(lhs->getType()))) return;
             const auto bound =
-                rhs ? infer(rhs, point, depth + 1) : Range{Int(Width, 0), Int(Width, 0)};
+                rhs ? infer(rhs, point, next_depth) : Range{Int(Width, 0), Int(Width, 0)};
             const Int one(Width, 1);
             switch (code) {
                 case BO_LT:
@@ -1470,8 +1513,10 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
         }
 
         void context_bounds(Key target, Range* range, const Stmt* point, unsigned depth) {
+            unsigned next_depth;
+            if (SAFECPP_ADD_OVERFLOW(depth, 1u, &next_depth)) return;
             context_conditions(point, [&](const Expr* condition, bool taken) {
-                refine(condition, taken, target, range, point, depth + 1);
+                refine(condition, taken, target, range, point, next_depth);
             });
         }
 
@@ -1485,20 +1530,21 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
                               Key b,
                               Range* result,
                               unsigned depth = 0) {
-            if (!condition || depth > 64 || budget == 0) return;
-            --budget;
+            if (!condition || depth > 64 || !take_analysis_budget(&budget)) return;
+            unsigned next_depth;
+            if (SAFECPP_ADD_OVERFLOW(depth, 1u, &next_depth)) return;
             condition = condition->IgnoreParenImpCasts();
             if (const auto* unary = dyn_cast<UnaryOperator>(condition);
                 unary && unary->getOpcode() == UO_LNot) {
-                arithmetic_bound(unary->getSubExpr(), !taken, operation, a, b, result, depth + 1);
+                arithmetic_bound(unary->getSubExpr(), !taken, operation, a, b, result, next_depth);
                 return;
             }
             const auto* comparison = dyn_cast<BinaryOperator>(condition);
             if (!comparison) return;
             auto code = comparison->getOpcode();
             if ((code == BO_LAnd && taken) || (code == BO_LOr && !taken)) {
-                arithmetic_bound(comparison->getLHS(), taken, operation, a, b, result, depth + 1);
-                arithmetic_bound(comparison->getRHS(), taken, operation, a, b, result, depth + 1);
+                arithmetic_bound(comparison->getLHS(), taken, operation, a, b, result, next_depth);
+                arithmetic_bound(comparison->getRHS(), taken, operation, a, b, result, next_depth);
                 return;
             }
             if (!comparison->isComparisonOp() || code == BO_Cmp) return;
@@ -1545,16 +1591,20 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
 
         bool binary_safe(const BinaryOperator& operation) {
             const auto code = operation.getOpcode();
-            if (code != BO_Add && code != BO_Sub) return false;
+            if (!arithmetic(code)) return false;
             const auto* lhs = operation.getLHS();
             const auto* rhs = operation.getRHS();
             if (!lhs->getType()->isIntegerType() || !rhs->getType()->isIntegerType()) return false;
-            auto result = calculate(code, infer(lhs, &operation), infer(rhs, &operation));
+            const auto lhs_range = infer(lhs, &operation), rhs_range = infer(rhs, &operation);
+            if (lhs_range.min.sgt(lhs_range.max) || rhs_range.min.sgt(rhs_range.max)) return false;
+            auto result = calculate(code, lhs_range, rhs_range);
+            const auto limits = owner.type_range(operation.getType());
+            if (code == BO_Mul) return fits(result, limits);
+
             const auto a = key(lhs), b = key(rhs);
             if (immutable(a) && immutable(b)) {
                 const auto type_a = a.second ? a.second->getType() : a.first->getType();
                 const auto type_b = b.second ? b.second->getType() : b.first->getType();
-                const auto limits = owner.type_range(operation.getType());
                 if (fits(owner.type_range(type_a), limits) &&
                     fits(owner.type_range(type_b), limits)) {
                     if (code == BO_Sub && a == b) result = {Int(Width, 0), Int(Width, 0)};
@@ -1564,8 +1614,7 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
                     });
                 }
             }
-            return result.min.sle(result.max) &&
-                   fits(result, owner.type_range(operation.getType()));
+            return result.min.sle(result.max) && fits(result, limits);
         }
 
         bool equals_constant(const Expr* expression, Key target, const Int& value, bool equal) {
@@ -1598,6 +1647,8 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
                                 bool* no_exception,
                                 unsigned depth = 0) {
             if (!condition || depth == 32) return;
+            unsigned next_depth;
+            if (SAFECPP_ADD_OVERFLOW(depth, 1u, &next_depth)) return;
             condition = condition->IgnoreParenImpCasts();
             if (const auto* negation = dyn_cast<UnaryOperator>(condition);
                 negation && negation->getOpcode() == UO_LNot) {
@@ -1608,7 +1659,7 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
                                    minimum,
                                    nonzero,
                                    no_exception,
-                                   depth + 1);
+                                   next_depth);
                 return;
             }
             const Int zero(Width, 0), negative_one(Width, -1, true);
@@ -1633,7 +1684,7 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
                                    minimum,
                                    nonzero,
                                    no_exception,
-                                   depth + 1);
+                                   next_depth);
                 division_condition(logical->getRHS(),
                                    taken,
                                    numerator,
@@ -1641,7 +1692,7 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
                                    minimum,
                                    nonzero,
                                    no_exception,
-                                   depth + 1);
+                                   next_depth);
             } else if ((kind == BO_LAnd && !taken) || (kind == BO_LOr && taken)) {
                 const bool equal = !taken;
                 const auto pair = [&](const Expr* first, const Expr* second) {
@@ -1729,9 +1780,11 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
                 return {Int::getSignedMinValue(128).sext(Width), Int::getMaxValue(128).zext(Width)};
             const auto limits = owner.type_range(expression->getType());
             if (expression->isValueDependent()) return limits;
-            if (depth > 64 || budget == 0 || owner.context.getIntWidth(expression->getType()) > 128)
+            if (depth > 64 || owner.context.getIntWidth(expression->getType()) > 128 ||
+                !take_analysis_budget(&budget))
                 return limits;
-            --budget;
+            unsigned next_depth;
+            if (SAFECPP_ADD_OVERFLOW(depth, 1u, &next_depth)) return limits;
             expression = expression->IgnoreParens();
             if (auto value = expression->getIntegerConstantExpr(owner.context)) {
                 const Int exact = value->extend(Width);
@@ -1739,7 +1792,7 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
             }
             if (const auto* cast = dyn_cast<CastExpr>(expression)) {
                 if (!cast->getSubExpr()->getType()->isIntegerType()) return limits;
-                auto source = infer(cast->getSubExpr(), point, depth + 1);
+                auto source = infer(cast->getSubExpr(), point, next_depth);
                 return fits(source, limits) ? source : limits;
             }
             const auto target = key(expression);
@@ -1762,16 +1815,16 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
                     const auto& writes = found->second;
                     if (writes.valid) {
                         const auto* initial = target.first->getInit();
-                        result = infer(initial, initial, depth + 1);
+                        result = infer(initial, initial, next_depth);
                         for (const auto* value : writes.values) {
-                            const auto next = infer(value, value, depth + 1);
+                            const auto next = infer(value, value, next_depth);
                             if (next.min.slt(result.min)) result.min = next.min;
                             if (next.max.sgt(result.max)) result.max = next.max;
                         }
                         if (!fits(result, limits)) result = limits;
                     }
                 }
-                if (immutable(target)) context_bounds(target, &result, point, depth + 1);
+                if (immutable(target)) context_bounds(target, &result, point, next_depth);
                 active.erase(site);
                 // Contradictory constraints represent an unreachable path;
                 // keep the full type instead of allowing it to pollute unions.
@@ -1781,21 +1834,21 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
             }
             if (const auto* unary = dyn_cast<UnaryOperator>(expression);
                 unary && unary->getOpcode() == UO_Minus) {
-                const auto source = infer(unary->getSubExpr(), point, depth + 1);
+                const auto source = infer(unary->getSubExpr(), point, next_depth);
                 const Range result{-source.max, -source.min};
                 return fits(result, limits) ? result : limits;
             }
             if (const auto* choice = dyn_cast<ConditionalOperator>(expression)) {
-                const auto a = infer(choice->getTrueExpr(), choice->getTrueExpr(), depth + 1);
-                const auto b = infer(choice->getFalseExpr(), choice->getFalseExpr(), depth + 1);
+                const auto a = infer(choice->getTrueExpr(), choice->getTrueExpr(), next_depth);
+                const auto b = infer(choice->getFalseExpr(), choice->getFalseExpr(), next_depth);
                 return {a.min.slt(b.min) ? a.min : b.min, a.max.sgt(b.max) ? a.max : b.max};
             }
             if (const auto* binary = dyn_cast<BinaryOperator>(expression)) {
                 if (!binary->getLHS()->getType()->isIntegerType() ||
                     !binary->getRHS()->getType()->isIntegerType())
                     return limits;
-                const auto a = infer(binary->getLHS(), point, depth + 1);
-                const auto b = infer(binary->getRHS(), point, depth + 1);
+                const auto a = infer(binary->getLHS(), point, next_depth);
+                const auto b = infer(binary->getRHS(), point, next_depth);
                 Range result = limits;
                 if (arithmetic(binary->getOpcode()))
                     result = calculate(binary->getOpcode(), a, b);
@@ -1854,7 +1907,7 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
     }
 
     bool bounded_binary(const BinaryOperator& operation) {
-        if (operation.getOpcode() != BO_Add && operation.getOpcode() != BO_Sub) return false;
+        if (!arithmetic(operation.getOpcode())) return false;
         const auto* function = enclosing_function(context, operation);
         if (!guarded_function(function, true)) return false;
         GuardedRanges ranges{*this, function};
@@ -2713,8 +2766,7 @@ public:
     // Only expand a visible helper whose body consists of local declarations
     // and a return; do not infer a returned value from opaque call arguments.
     bool TraverseCallExpr(CallExpr* call) {
-        if (*budget == 0) return true;
-        --*budget;
+        if (!take_analysis_budget(budget)) return true;
         const auto* callee = call->getDirectCallee();
         if (!callee || !callee->hasBody() || helpers.size() >= 8 ||
             !helpers.insert(callee->getCanonicalDecl()).second)
@@ -2765,8 +2817,7 @@ public:
             const auto value = (*args)[0].getAsIntegral();
             if (value == 10 || value == 16) {
                 if (alignment_division(call->getImplicitObjectArgument(), value)) return true;
-                if (*budget == 0) return true;
-                --*budget;
+                if (!take_analysis_budget(budget)) return true;
                 NumericAccumulatorSources object_sources(context, target, site, admissions);
                 object_sources.budget = budget;
                 object_sources.arguments = arguments;
@@ -3098,11 +3149,16 @@ public:
 
     bool VisitCXXOperatorCallExpr(const CXXOperatorCallExpr* call) {
         const auto* method = dyn_cast_or_null<CXXMethodDecl>(call->getDirectCallee());
+        unsigned param_count;
         if (call->getOperator() != OO_Call || !method || !method->getParent()->isLambda() ||
-            call->getNumArgs() != method->getNumParams() + 1)
+            SAFECPP_SUB_OVERFLOW(call->getNumArgs(), 1u, &param_count) ||
+            param_count != method->getNumParams())
             return true;
         for (const auto* param : method->parameters()) {
-            const auto* argument = call->getArg(param->getFunctionScopeIndex() + 1);
+            unsigned index;
+            if (!argument_index(param->getFunctionScopeIndex(), 1u, call->getNumArgs(), &index))
+                continue;
+            const auto* argument = call->getArg(index);
             if (!is_u32(param->getType()) || !is_u32(argument->IgnoreParenImpCasts()->getType()))
                 continue;
             const auto source = scoped(argument);
@@ -3322,7 +3378,7 @@ public:
                 // Preserve conventional typed literals such as u32{0}; only a
                 // single integer or character literal qualifies, never a compound expression.
                 if (narrowing) {
-                    const unsigned available = target_bits - (target_signed ? 1 : 0);
+                    const unsigned available = integer_magnitude_bits(target_bits, target_signed);
                     if (const auto* literal = dyn_cast<IntegerLiteral>(operand)) {
                         if (literal->getValue().getActiveBits() <= available) narrowing = false;
                     } else if (const auto* literal = dyn_cast<CharacterLiteral>(operand)) {
@@ -3337,8 +3393,8 @@ public:
                 narrowing = true;
             } else if (source_int && target_float) {
                 const auto& semantics = context.getFloatTypeSemantics(target_type);
-                const unsigned bits =
-                    context.getIntWidth(source_type) - (source_type->isSignedIntegerType() ? 1 : 0);
+                const unsigned bits = integer_magnitude_bits(context.getIntWidth(source_type),
+                                                             source_type->isSignedIntegerType());
                 narrowing = bits > llvm::APFloat::semanticsPrecision(semantics);
             } else if (source_float && target_float) {
                 const auto& source_semantics = context.getFloatTypeSemantics(source_type);
@@ -3616,7 +3672,11 @@ struct MemberTemplate {
             const auto& pack = args.get(index);
             if (pack.getKind() != TemplateArgument::Pack || *pack_index >= pack.pack_size())
                 return {};
-            index += pack.pack_size() - 1 - *pack_index;
+            unsigned tail;
+            if (SAFECPP_SUB_OVERFLOW(pack.pack_size(), 1u, &tail) ||
+                SAFECPP_SUB_OVERFLOW(tail, *pack_index, &tail) ||
+                SAFECPP_ADD_OVERFLOW(index, tail, &index))
+                return {};
         }
         TypeLoc candidate_loc;
         const QualType candidate = written_arg(index, &candidate_loc);
@@ -4154,7 +4214,7 @@ public:
                 SourceLocation loc,
                 const char* message,
                 CharSourceRange range) {
-        ++count;
+        increment_analysis_count(count);
         auto& diagnostics = context.getDiagnostics();
         const auto id = diagnostics.getCustomDiagID(DiagnosticsEngine::Warning, "%0");
         diagnostics.Report(loc, id) << message << range;
@@ -4184,6 +4244,13 @@ class UafPointerGateVisitor : public RecursiveASTVisitor<UafPointerGateVisitor> 
         int parent = -1;
     };
     using TemplateFrames = llvm::SmallVector<MemberTemplateNode, 8>;
+
+    static int last_template_frame(const TemplateFrames& frames) {
+        int index;
+        if (SAFECPP_SUB_OVERFLOW(frames.size(), 1u, &index))
+            llvm::report_fatal_error("SafeCpp template frame index overflow");
+        return index;
+    }
 
     static bool is_tcb_record_name(llvm::StringRef name) {
         return name == "rut::SliceLease" || name == "rut::SliceSlot" || name == "rut::SlicePool" ||
@@ -4369,7 +4436,7 @@ class UafPointerGateVisitor : public RecursiveASTVisitor<UafPointerGateVisitor> 
                     if (q_record &&
                         q_record->getCanonicalDecl() == spec_owner->getCanonicalDecl()) {
                         frames.push_back({{spec_owner, spec_q.tl, spec_q.tst}, member_idx});
-                        member_idx = static_cast<int>(frames.size()) - 1;
+                        member_idx = last_template_frame(frames);
                     }
                 }
                 type = tt->desugar();
@@ -4622,7 +4689,7 @@ class UafPointerGateVisitor : public RecursiveASTVisitor<UafPointerGateVisitor> 
         if (depth > 16 || record_in_tcb_or_local(&spec) || !is_first_party_definition(spec)) return;
         const auto& source = context.getSourceManager();
         frames.push_back({{&spec, tstl, written_tst}, parent_idx});
-        const int mt_idx = static_cast<int>(frames.size()) - 1;
+        const int mt_idx = last_template_frame(frames);
         for (const auto* declaration : spec.decls()) {
             const auto* field = dyn_cast<FieldDecl>(declaration);
             const auto* storage = dyn_cast<VarDecl>(declaration);
@@ -4812,7 +4879,7 @@ public:
 class UafAllocatorGateVisitor : public RecursiveASTVisitor<UafAllocatorGateVisitor> {
     ASTContext& context;
     std::string checkout;
-    unsigned tcb_depth = 0;
+    bool inside_tcb = false;
     llvm::DenseSet<std::pair<unsigned, unsigned>> reported;
 
     static bool is_allocator_tcb_record(llvm::StringRef name) {
@@ -4888,7 +4955,7 @@ class UafAllocatorGateVisitor : public RecursiveASTVisitor<UafAllocatorGateVisit
     }
 
     void check_method_use(const CXXMethodDecl* method, SourceLocation loc, SourceRange range) {
-        if (tcb_depth > 0 || !method) return;
+        if (inside_tcb || !method) return;
         unsigned kind_id = 0;
         const char* message = classify_forbidden_method(method, kind_id);
         if (!message) return;
@@ -4910,34 +4977,26 @@ public:
 
     bool TraverseCXXRecordDecl(CXXRecordDecl* record) {
         const bool tcb = record && is_allocator_tcb_record(record->getQualifiedNameAsString());
-        if (tcb) ++tcb_depth;
-        const bool ok = RecursiveASTVisitor::TraverseCXXRecordDecl(record);
-        if (tcb) --tcb_depth;
-        return ok;
+        llvm::SaveAndRestore<bool> guard(inside_tcb, inside_tcb || tcb);
+        return RecursiveASTVisitor::TraverseCXXRecordDecl(record);
     }
 
     bool TraverseCXXMethodDecl(CXXMethodDecl* method) {
         const bool tcb = decl_in_allocator_tcb(method);
-        if (tcb) ++tcb_depth;
-        const bool ok = RecursiveASTVisitor::TraverseCXXMethodDecl(method);
-        if (tcb) --tcb_depth;
-        return ok;
+        llvm::SaveAndRestore<bool> guard(inside_tcb, inside_tcb || tcb);
+        return RecursiveASTVisitor::TraverseCXXMethodDecl(method);
     }
 
     bool TraverseCXXConstructorDecl(CXXConstructorDecl* ctor) {
         const bool tcb = decl_in_allocator_tcb(ctor);
-        if (tcb) ++tcb_depth;
-        const bool ok = RecursiveASTVisitor::TraverseCXXConstructorDecl(ctor);
-        if (tcb) --tcb_depth;
-        return ok;
+        llvm::SaveAndRestore<bool> guard(inside_tcb, inside_tcb || tcb);
+        return RecursiveASTVisitor::TraverseCXXConstructorDecl(ctor);
     }
 
     bool TraverseCXXDestructorDecl(CXXDestructorDecl* dtor) {
         const bool tcb = decl_in_allocator_tcb(dtor);
-        if (tcb) ++tcb_depth;
-        const bool ok = RecursiveASTVisitor::TraverseCXXDestructorDecl(dtor);
-        if (tcb) --tcb_depth;
-        return ok;
+        llvm::SaveAndRestore<bool> guard(inside_tcb, inside_tcb || tcb);
+        return RecursiveASTVisitor::TraverseCXXDestructorDecl(dtor);
     }
 
     bool VisitMemberExpr(const MemberExpr* member) {
@@ -5344,8 +5403,10 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
             if (source && is_tracked_owner_type(source->getType())) sources.push_back(source);
         };
         const unsigned offset = call_arg_offset(call, callee);
-        for (unsigned i = 0; i < callee->getNumParams() && i + offset < call->getNumArgs(); ++i) {
-            if (annotated(callee->getParamDecl(i), "safecpp.view")) add(call->getArg(i + offset));
+        for (unsigned i = 0; i < callee->getNumParams(); ++i) {
+            unsigned index;
+            if (!argument_index(i, offset, call->getNumArgs(), &index)) break;
+            if (annotated(callee->getParamDecl(i), "safecpp.view")) add(call->getArg(index));
         }
 
         // An explicit parameter contract takes precedence over legacy getter names.
@@ -5824,8 +5885,8 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
                                                         bool require_address,
                                                         unsigned depth) {
         std::set<OwnerKey> keys = extract_owner_keys(obj, state);
-        std::set<OwnerKey> enclosing =
-            derive_owners_from_expr(obj, state, require_address, depth + 1);
+        increment_analysis_count(depth);
+        std::set<OwnerKey> enclosing = derive_owners_from_expr(obj, state, require_address, depth);
         keys.insert(enclosing.begin(), enclosing.end());
         return keys;
     }
@@ -6581,8 +6642,9 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
                     const FunctionDecl* definition,
                     ForwardedEffect& mapped) {
         for (auto [i, value] : effect.guards) {
-            if (i + offset >= args.size()) continue;
-            if (!mapped.require(forward_guard(args[i + offset], value, definition))) return false;
+            unsigned index;
+            if (!argument_index(i, offset, args.size(), &index)) continue;
+            if (!mapped.require(forward_guard(args[index], value, definition))) return false;
         }
         return true;
     }
@@ -6664,8 +6726,10 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         record_receiver(call);
         const bool closes = uses_implicit_close_target(target);
         bool forwarded = false;
-        for (unsigned i = 0; i < target->getNumParams() && i + offset < call->getNumArgs(); ++i) {
-            const auto* arg = call->getArg(i + offset);
+        for (unsigned i = 0; i < target->getNumParams(); ++i) {
+            unsigned index;
+            if (!argument_index(i, offset, call->getNumArgs(), &index)) break;
+            const auto* arg = call->getArg(index);
             // The input can itself be a consuming call, e.g. sink(lease.transfer()).
             record_receiver(arg);
             if (closes && is_tracked_conn_type(arg->getType())) {
@@ -6677,9 +6741,11 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
                 forwarded = true;
         }
         if (!closes && forwarded) {
-            for (const auto& effect : forwarding_effects(target))
-                if (effect.index + offset < args.size())
-                    record(args[effect.index + offset], &effect);
+            for (const auto& effect : forwarding_effects(target)) {
+                unsigned index;
+                if (argument_index(effect.index, offset, args.size(), &index))
+                    record(args[index], &effect);
+            }
         }
     }
 
@@ -6691,20 +6757,23 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         if (!callee) return;
         for (const auto& effect : forwarding_effects(callee)) {
             ForwardedEffect mapped{};
-            if (effect.index + arg_offset >= args.size() ||
+            unsigned index;
+            if (!argument_index(effect.index, arg_offset, args.size(), &index) ||
                 !map_guards(effect, args, arg_offset, nullptr, mapped))
                 continue;
-            const auto* arg = args[effect.index + arg_offset];
+            const auto* arg = args[index];
             if (is_tracked_conn_type(arg->getType()))
                 invalidate_conns_from_expr(arg, state);
             else if (is_tracked_owner_type(arg->getType()))
                 invalidate_owners_from_expr(arg, state, origin);
         }
         const unsigned num_params = callee->getNumParams();
-        for (unsigned i = 0; i < num_params && (i + arg_offset) < args.size(); ++i) {
+        for (unsigned i = 0; i < num_params; ++i) {
+            unsigned index;
+            if (!argument_index(i, arg_offset, args.size(), &index)) break;
             const auto* param = callee->getParamDecl(i);
             if (!is_consuming_param(param)) continue;
-            const Expr* raw_arg = unwrap_consuming_arg(args[i + arg_offset]);
+            const Expr* raw_arg = unwrap_consuming_arg(args[index]);
             if (raw_arg && is_tracked_owner_type(raw_arg->getType())) {
                 invalidate_owners_from_expr(raw_arg, state, origin);
             } else if (raw_arg && annotated(param, "safecpp.invalidates") &&
@@ -7723,10 +7792,11 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         const auto* method = dyn_cast<CXXMethodDecl>(target);
         const unsigned offset =
             isa<CXXOperatorCallExpr>(call) && method && method->isImplicitObjectMemberFunction();
-        for (unsigned i = offset; i < call->getNumArgs() && i - offset < target->getNumParams();
-             ++i) {
-            if (!retained_async(target->getParamDecl(i - offset))) continue;
-            const auto* arg = call->getArg(i);
+        for (unsigned i = 0; i < target->getNumParams(); ++i) {
+            unsigned index;
+            if (!argument_index(i, offset, call->getNumArgs(), &index)) break;
+            if (!retained_async(target->getParamDecl(i))) continue;
+            const auto* arg = call->getArg(index);
             if (!stack_address(arg)) continue;
             const auto loc = context.getSourceManager().getExpansionLoc(arg->getExprLoc());
             if (!reported.insert({loc.getRawEncoding(), 0}).second) continue;
@@ -7755,7 +7825,8 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
                      method->getParent()->getQualifiedNameAsString() == "safecpp::FixedVec"));
         for (unsigned i = offset; i < call->getNumArgs(); ++i) {
             if (call->getArg(i) != argument) continue;
-            const unsigned param = i - offset;
+            unsigned param;
+            if (SAFECPP_SUB_OVERFLOW(i, offset, &param)) return false;
             return param < callee->getNumParams() && !retained_async(callee->getParamDecl(param)) &&
                    callee->getParamDecl(param)->hasAttr<NoEscapeAttr>();
         }
@@ -7797,9 +7868,12 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
             isa<CXXOperatorCallExpr>(call) && method && method->isImplicitObjectMemberFunction();
         for (unsigned i = offset; i < call->getNumArgs(); ++i) {
             if (call->getArg(i) != argument) continue;
-            if (i - offset >= definition->getNumParams()) return false;
-            const auto* param = definition->getParamDecl(i - offset);
-            if (retained_async(callee->getParamDecl(i - offset)) || retained_async(param))
+            unsigned position;
+            if (SAFECPP_SUB_OVERFLOW(i, offset, &position) ||
+                position >= definition->getNumParams() || position >= callee->getNumParams())
+                return false;
+            const auto* param = definition->getParamDecl(position);
+            if (retained_async(callee->getParamDecl(position)) || retained_async(param))
                 return false;
             if (!param->getType()->isPointerType() && !param->getType()->isReferenceType())
                 return true;
@@ -7840,7 +7914,8 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
     size_t alias_count = 0;
 
     void remember_field(const VarDecl* var, const FieldDecl* field) {
-        if (borrowed_fields[var->getCanonicalDecl()].insert(field).second) ++field_count;
+        if (borrowed_fields[var->getCanonicalDecl()].insert(field).second)
+            increment_analysis_count(field_count);
     }
 
     static const VarDecl* record_base(const Expr* expr, unsigned depth = 0) {
@@ -7887,7 +7962,7 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
         const auto* base = record_base(rhs);
         if (!base || base == pointer) return;
         if (record_aliases[pointer->getCanonicalDecl()].insert(base->getCanonicalDecl()).second)
-            ++alias_count;
+            increment_analysis_count(alias_count);
     }
 
     bool has_borrowed_field(const VarDecl* var, const FieldDecl* field = nullptr) const {
@@ -7910,12 +7985,16 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
     // Loop transfers only add facts. Stabilize the outermost loop before
     // walking its successors, including when a helper body is revisited.
     Stmt* active_loop = nullptr;
-    size_t loop_start = 0;
+    using FactCounts = std::array<size_t, 5>;
+    FactCounts loop_start{};
     bool replaying_loop = false;
 
-    size_t fact_count() const {
-        return stack_pointers.size() + field_count + alias_count + borrowed_elements.size() +
-               borrowed_closures.size();
+    FactCounts fact_counts() const {
+        return {stack_pointers.size(),
+                field_count,
+                alias_count,
+                borrowed_elements.size(),
+                borrowed_closures.size()};
     }
 
     bool checked_borrow(const ValueDecl* decl) const {
@@ -7973,7 +8052,8 @@ class UafCfgGateVisitor : public RecursiveASTVisitor<UafCfgGateVisitor> {
             for (const auto* field : record->fields()) {
                 if (field->isUnnamedBitField()) continue;
                 if (index >= form->getNumInits()) break;
-                const auto* value = form->getInit(index++);
+                const auto* value = form->getInit(index);
+                increment_analysis_count(index);
                 if (field->getType()->isPointerType() && value &&
                     value->IgnoreParenImpCasts() == expr->IgnoreParenImpCasts()) {
                     remember_field(var, field);
@@ -8152,15 +8232,15 @@ public:
     bool dataTraverseStmtPre(Stmt* stmt) {
         if (!active_loop && isa<ForStmt, WhileStmt, DoStmt, CXXForRangeStmt>(stmt)) {
             active_loop = stmt;
-            loop_start = fact_count();
+            loop_start = fact_counts();
         }
         return true;
     }
 
     bool dataTraverseStmtPost(Stmt* stmt) {
         if (stmt != active_loop || replaying_loop) return true;
-        while (loop_start != fact_count()) {
-            loop_start = fact_count();
+        while (loop_start != fact_counts()) {
+            loop_start = fact_counts();
             // The recursive traversal cannot schedule the same loop again.
             replaying_loop = true;
             if (!TraverseStmt(stmt)) return false;

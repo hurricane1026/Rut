@@ -3,8 +3,10 @@
 #include "rut/harness/connection_execution.h"
 #include "rut/harness/replay_driver.h"
 #include "rut/jit/handler_abi.h"
+#include "rut/runtime/parse_integer.h"
 #include "rut/runtime/traffic_replay.h"
 #include "test.h"
+#include "test_buffer.h"
 #include "test_helpers.h"
 
 #include <errno.h>
@@ -19,6 +21,32 @@ using rut::test_fault::ScopedFakeSocket;
 using rut::test_fault::ScopedIoFault;
 using rut::test_fault::ScopedSyscallFault;
 using rut::test_fault::SyscallFaultConfig;
+
+template <typename Offset>
+static int replay_test_descriptor(int base, Offset offset) {
+    auto fd = 0;
+    if (add_overflow(base, offset, &fd)) test::test_arithmetic_failure();
+    return fd;
+}
+
+static bool replay_test_content_length(const u8* bytes, size_t header_length, i64* length) {
+    constexpr char kName[] = "\r\nContent-Length: ";
+    constexpr size_t kNameLength = sizeof(kName) - 1;
+    if (header_length < kNameLength) return false;
+    const auto* begin = reinterpret_cast<const char*>(bytes);
+    const auto* end = begin + header_length;
+    for (const char* cursor = begin; cursor != end - kNameLength + 1; ++cursor) {
+        if (__builtin_memcmp(cursor, kName, kNameLength) != 0) continue;
+        const char* value = cursor + kNameLength;
+        const char* line_end = value;
+        while (line_end != end && *line_end != '\r') ++line_end;
+        if (line_end == end || line_end == value) return false;
+        size_t digits = 0;
+        return !add_overflow(line_end - value, 0, &digits) &&
+               parse_integer32({value, digits}, length) && *length >= 0;
+    }
+    return false;
+}
 
 TEST(traffic_replay, invariant_bit_admits_only_valid_shift_counts) {
     static_assert(harness::invariant_bit(harness::ConnectionInvariant{63}) ==
@@ -87,13 +115,11 @@ struct TempCapture {
 
 static CaptureEntry make_captured_request(const char* req, u16 status) {
     CaptureEntry entry{};
-    u32 len = 0;
-    while (req[len]) len++;
-    if (len > CaptureEntry::kMaxHeaderLen) len = CaptureEntry::kMaxHeaderLen;
-    __builtin_memcpy(entry.raw_headers, req, len);
-    entry.raw_header_len = static_cast<u16>(len);
+    const auto length = strnlen(req, sizeof(entry.raw_headers));
+    __builtin_memcpy(entry.raw_headers, req, length);
+    entry.raw_header_len = test::checked_test_integer<u16>(length);
     entry.resp_status = status;
-    entry.method = static_cast<u8>(LogHttpMethod::Get);
+    entry.method = std::to_underlying(LogHttpMethod::Get);
     entry.timestamp_us = realtime_us();
     return entry;
 }
@@ -475,7 +501,7 @@ TEST(replay_one, multiple_sequential) {
 
     for (i32 i = 0; i < 3; i++) {
         CaptureEntry entry = make_captured_request(reqs[i], 200);
-        ReplayResult result = replay_one(loop, entry, 100 + i);
+        ReplayResult result = replay_one(loop, entry, replay_test_descriptor(100, i));
         CHECK(result.replayed);
         CHECK(result.status_match);
     }
@@ -694,8 +720,7 @@ TEST(harness_replay, file_adapter_preserves_summary_and_common_outcome) {
             next_sequence = -1;
             return false;
         }
-        ++next_sequence;
-        return true;
+        return try_add_to(&next_sequence, 1);
     };
 
     const auto result = harness::drive_replay_file(loop, reader, spec);
@@ -792,8 +817,10 @@ TEST(harness_replay, input_limit_keeps_file_summary_consistent) {
     CHECK_EQ(result.replay.replayed, 1u);
     CHECK_EQ(result.replay.matched, 1u);
     CHECK_EQ(result.replay.failed, 0u);
-    CHECK_EQ(result.replay.replayed + result.replay.skipped + result.replay.failed,
-             result.replay.total);
+    auto handled = result.replay.replayed;
+    REQUIRE(try_add_to(&handled, result.replay.skipped));
+    REQUIRE(try_add_to(&handled, result.replay.failed));
+    CHECK_EQ(handled, result.replay.total);
     reader.close();
 }
 
@@ -841,10 +868,10 @@ TEST(replay_e2e, capture_then_replay) {
     };
     for (int i = 0; i < 3; i++) {
         conn->recv_buf.reset();
-        u32 len = 0;
-        while (reqs[i][len]) len++;
-        conn->recv_buf.write(reinterpret_cast<const u8*>(reqs[i]), len);
-        IoEvent recv_ev = make_ev(conn->id, IoEventType::Recv, static_cast<i32>(len));
+        const auto len = test_cstr_length(reqs[i]);
+        REQUIRE_EQ(conn->recv_buf.write(reinterpret_cast<const u8*>(reqs[i]), len), len);
+        IoEvent recv_ev =
+            make_ev(conn->id, IoEventType::Recv, test::checked_test_integer<IoEvent::Result>(len));
         capture_loop.backend.inject(recv_ev);
         IoEvent events[8];
         u32 n = capture_loop.backend.wait(events, 8);
@@ -1107,7 +1134,7 @@ TEST(route, replay_one_route_action_matrix) {
     for (u32 i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         const auto& tc = cases[i];
         CaptureEntry entry = make_captured_request(tc.request, tc.expected_status);
-        ReplayResult result = replay_one(rl.loop, entry, static_cast<i32>(4200 + i));
+        ReplayResult result = replay_one(rl.loop, entry, replay_test_descriptor(4200, i));
         CHECK_MSG(result.replayed == tc.replayed, tc.name);
         CHECK_MSG(result.skipped == tc.skipped, tc.name);
         CHECK_MSG(result.status_match == tc.status_match, tc.name);
@@ -1206,7 +1233,7 @@ TEST(replay_gap, conn_slot_exhaustion) {
 
     // Fill all 64 connection slots
     for (u32 i = 0; i < SmallLoop::kMaxConns; i++) {
-        loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, static_cast<i32>(100 + i)));
+        loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, replay_test_descriptor(100, i)));
     }
     CHECK_EQ(loop.free_top, 0u);
 
@@ -1241,17 +1268,18 @@ TEST(replay_gap, large_header_truncated_by_smallloop) {
     // Build a valid-ish request with lots of padding headers
     const char prefix[] = "GET / HTTP/1.1\r\nHost: x\r\n";
     u32 pos = 0;
-    for (u32 i = 0; i < sizeof(prefix) - 1; i++)
-        entry.raw_headers[pos++] = static_cast<u8>(prefix[i]);
-    // Pad with headers until ~5000 bytes
-    while (pos < 5000) {
-        const char hdr[] = "X-Pad: aaaaaaaaaaaaaaaaaaaaaaaaa\r\n";
-        for (u32 i = 0; i < sizeof(hdr) - 1 && pos < 5000; i++)
-            entry.raw_headers[pos++] = static_cast<u8>(hdr[i]);
+    test::append_test_bytes(entry.raw_headers, pos, prefix, sizeof(prefix) - 1);
+    constexpr size_t kPaddedLength = 5000;
+    while (pos < kPaddedLength) {
+        constexpr char kHeader[] = "X-Pad: aaaaaaaaaaaaaaaaaaaaaaaaa\r\n";
+        size_t remaining = 0;
+        REQUIRE(!sub_overflow(kPaddedLength, pos, &remaining));
+        const size_t length = remaining < sizeof(kHeader) - 1 ? remaining : sizeof(kHeader) - 1;
+        test::append_test_bytes(entry.raw_headers, pos, kHeader, length);
     }
-    entry.raw_headers[pos++] = '\r';
-    entry.raw_headers[pos++] = '\n';
-    entry.raw_header_len = static_cast<u16>(pos);
+    constexpr char kEnd[] = "\r\n";
+    test::append_test_bytes(entry.raw_headers, pos, kEnd, sizeof(kEnd) - 1);
+    entry.raw_header_len = test::checked_test_integer<u16>(pos);
 
     // The replay buffer truncates this header before its terminator. It must
     // not turn the partial request into a synthetic 200 or execute a route.
@@ -1294,41 +1322,25 @@ TEST(replay_gap, format_static_response_wire_format) {
         const u8* data = conn.send_buf.data();
         u32 len = conn.send_buf.len();
 
-        // Find "Content-Length: " and parse the number
-        u32 cl_val = 0;
-        bool found_cl = false;
-        for (u32 i = 0; i + 16 < len; i++) {
-            if (data[i] == 'C' && data[i + 1] == 'o' && data[i + 8] == 'L') {
-                // "Content-Length: "
-                u32 j = i + 16;
-                while (j < len && data[j] >= '0' && data[j] <= '9') {
-                    cl_val = cl_val * 10 + (data[j] - '0');
-                    j++;
-                }
-                found_cl = true;
-                break;
-            }
-        }
-        CHECK(found_cl);
-        CHECK_EQ(cl_val, tc.body_len);
-
-        // Find body after \r\n\r\n
-        u32 body_start = 0;
-        for (u32 i = 0; i + 3 < len; i++) {
-            if (data[i] == '\r' && data[i + 1] == '\n' && data[i + 2] == '\r' &&
-                data[i + 3] == '\n') {
-                body_start = i + 4;
-                break;
-            }
-        }
+        const auto body_start = find_test_http_header_end(data, len);
         CHECK_GT(body_start, 0u);
-        u32 body_len = len - body_start;
+        i64 content_length = -1;
+        CHECK(replay_test_content_length(data, body_start, &content_length));
+        CHECK_EQ(content_length, tc.body_len);
+        size_t body_len = 0;
+        CHECK(!sub_overflow(len, body_start, &body_len));
         CHECK_EQ(body_len, tc.body_len);
 
-        // Verify status line contains the code
-        CHECK_EQ(data[9], static_cast<u8>('0' + (tc.code / 100) % 10));
-        CHECK_EQ(data[10], static_cast<u8>('0' + (tc.code / 10) % 10));
-        CHECK_EQ(data[11], static_cast<u8>('0' + tc.code % 10));
+        // Verify status line contains the code.
+        CHECK_GE(len, 12u);
+        if (len >= 12u) {
+            const auto hundreds = range_constant<'0'>() + bounded_remainder<10>(tc.code / 100u);
+            const auto tens = range_constant<'0'>() + bounded_remainder<10>(tc.code / 10u);
+            const auto ones = range_constant<'0'>() + bounded_remainder<10>(tc.code);
+            CHECK_EQ(data[9], hundreds.value());
+            CHECK_EQ(data[10], tens.value());
+            CHECK_EQ(data[11], ones.value());
+        }
 
         // Unbind to prevent Buffer destructor trap
         conn.send_buf.bind(nullptr, 0);

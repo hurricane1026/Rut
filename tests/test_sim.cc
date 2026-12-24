@@ -15,6 +15,19 @@ using namespace rut;
 
 using RealShard = Shard<RealLoop>;
 
+static void record_sim_result(SimSummary& summary, const SimResult& result) {
+    test::add_test_count(summary.total);
+    if (!result.success) {
+        test::add_test_count(summary.failed);
+        return;
+    }
+    test::add_test_count(summary.succeeded);
+    test::add_test_count(result.status_match ? summary.matched : summary.mismatched);
+    test::add_test_count(summary.latency_sum, result.latency_us);
+    if (result.latency_us < summary.latency_min) summary.latency_min = result.latency_us;
+    if (result.latency_us > summary.latency_max) summary.latency_max = result.latency_us;
+}
+
 // Helper: set up a real Shard with a RouteConfig, return its listen port.
 struct SimServer {
     RealShard shard;
@@ -84,7 +97,7 @@ TEST(sim, single_request_200) {
     __builtin_memcpy(entry.raw_headers, req, sizeof(req) - 1);
     entry.raw_header_len = sizeof(req) - 1;
     entry.resp_status = 200;
-    entry.method = static_cast<u8>(LogHttpMethod::Get);
+    entry.method = std::to_underlying(LogHttpMethod::Get);
 
     SimResult result = sim_one(srv.port, entry);
     CHECK(result.success);
@@ -168,27 +181,15 @@ TEST(sim, multiple_routes) {
 
     for (auto& tc : cases) {
         CaptureEntry entry{};
-        u32 len = 0;
-        while (tc.req[len]) len++;
+        const auto len = strnlen(tc.req, sizeof(entry.raw_headers));
+        REQUIRE_LT(len, sizeof(entry.raw_headers));
         __builtin_memcpy(entry.raw_headers, tc.req, len);
-        entry.raw_header_len = static_cast<u16>(len);
+        entry.raw_header_len = test::checked_test_integer<u16>(len);
         entry.resp_status = tc.expected;
         entry.method = static_cast<u8>(LogHttpMethod::Get);
 
         SimResult result = sim_one(srv.port, entry);
-        summary.total++;
-        if (result.success) {
-            summary.succeeded++;
-            if (result.status_match)
-                summary.matched++;
-            else
-                summary.mismatched++;
-            summary.latency_sum += result.latency_us;
-            if (result.latency_us < summary.latency_min) summary.latency_min = result.latency_us;
-            if (result.latency_us > summary.latency_max) summary.latency_max = result.latency_us;
-        } else {
-            summary.failed++;
-        }
+        record_sim_result(summary, result);
     }
 
     // Metrics from shard
@@ -230,14 +231,7 @@ TEST(sim, format_result_output) {
     CHECK_GT(len, 0u);
 
     // Should contain "MATCH"
-    bool found_match = false;
-    for (u32 i = 0; i + 4 < len; i++) {
-        if (buf[i] == 'M' && buf[i + 1] == 'A' && buf[i + 2] == 'T') {
-            found_match = true;
-            break;
-        }
-    }
-    CHECK(found_match);
+    CHECK(buf_contains(buf, len, "MATCH", 5));
 
     // MISS case
     SimResult r2{};
@@ -252,14 +246,7 @@ TEST(sim, format_result_output) {
     r2.latency_us = 300;
 
     len = sim_format_result(r2, buf, sizeof(buf));
-    bool found_miss = false;
-    for (u32 i = 0; i + 3 < len; i++) {
-        if (buf[i] == 'M' && buf[i + 1] == 'I' && buf[i + 2] == 'S') {
-            found_miss = true;
-            break;
-        }
-    }
-    CHECK(found_miss);
+    CHECK(buf_contains(buf, len, "MISS", 4));
 }
 
 // === End-to-end: capture → file → simulate ===
@@ -276,12 +263,12 @@ TEST(sim, capture_file_simulate) {
 
     for (u32 i = 0; i < 3; i++) {
         __builtin_memset(&entries[i], 0, sizeof(CaptureEntry));
-        u32 len = 0;
-        while (reqs[i][len]) len++;
+        const auto len = strnlen(reqs[i], sizeof(entries[i].raw_headers));
+        REQUIRE_LT(len, sizeof(entries[i].raw_headers));
         __builtin_memcpy(entries[i].raw_headers, reqs[i], len);
-        entries[i].raw_header_len = static_cast<u16>(len);
+        entries[i].raw_header_len = test::checked_test_integer<u16>(len);
         entries[i].resp_status = expected[i];
-        entries[i].method = static_cast<u8>(LogHttpMethod::Get);
+        entries[i].method = std::to_underlying(LogHttpMethod::Get);
     }
 
     char path[] = "/tmp/rut_sim_e2e_XXXXXX";
@@ -314,19 +301,7 @@ TEST(sim, capture_file_simulate) {
     char result_buf[512];
     while (reader.next(entry) == 0) {
         SimResult result = sim_one(srv.port, entry);
-        summary.total++;
-        if (result.success) {
-            summary.succeeded++;
-            if (result.status_match)
-                summary.matched++;
-            else
-                summary.mismatched++;
-            summary.latency_sum += result.latency_us;
-            if (result.latency_us < summary.latency_min) summary.latency_min = result.latency_us;
-            if (result.latency_us > summary.latency_max) summary.latency_max = result.latency_us;
-        } else {
-            summary.failed++;
-        }
+        record_sim_result(summary, result);
         // Print each result
         u32 rlen = sim_format_result(result, result_buf, sizeof(result_buf));
         write(1, result_buf, rlen);
@@ -398,14 +373,7 @@ TEST(sim_gap, format_fail_verdict) {
     u32 len = sim_format_result(r, buf, sizeof(buf));
     CHECK_GT(len, 0u);
 
-    bool found = false;
-    for (u32 i = 0; i + 3 < len; i++) {
-        if (buf[i] == 'F' && buf[i + 1] == 'A' && buf[i + 2] == 'I' && buf[i + 3] == 'L') {
-            found = true;
-            break;
-        }
-    }
-    CHECK(found);
+    CHECK(buf_contains(buf, len, "FAIL", 4));
 }
 
 // GAP-5: all 10 method names + out-of-range clamp
@@ -429,24 +397,7 @@ TEST(sim_gap, format_all_methods) {
         // Find the expected method name in output
         u32 exp_idx = m < 10 ? m : 9;  // clamp same as code
         const char* exp = expected[exp_idx];
-        u32 elen = 0;
-        while (exp[elen]) elen++;
-
-        bool found = false;
-        for (u32 i = 0; i + elen <= len; i++) {
-            bool match = true;
-            for (u32 j = 0; j < elen; j++) {
-                if (buf[i + j] != exp[j]) {
-                    match = false;
-                    break;
-                }
-            }
-            if (match) {
-                found = true;
-                break;
-            }
-        }
-        CHECK(found);
+        CHECK(buf_contains(buf, len, exp, test_cstr_length(exp)));
     }
 }
 
@@ -487,9 +438,7 @@ TEST(sim_gap, extract_long_path_truncated) {
     SimResult result{};
     sim_extract_request_info(entry, result);
     // Path should be truncated to 63 chars + null
-    u32 plen = 0;
-    while (result.path[plen]) plen++;
-    CHECK_EQ(plen, 63u);
+    CHECK_EQ(strnlen(result.path, sizeof(result.path)), 63u);
     CHECK_EQ(result.path[63], '\0');
     CHECK_EQ(result.path[0], '/');
 }
@@ -527,15 +476,7 @@ TEST(sim_gap, summary_zero_succeeded) {
     CHECK_GT(len, 0u);
 
     // Should contain "Latency avg: 0us"
-    bool found = false;
-    for (u32 i = 0; i + 16 < len; i++) {
-        if (buf[i] == 'a' && buf[i + 1] == 'v' && buf[i + 2] == 'g' && buf[i + 3] == ':' &&
-            buf[i + 4] == ' ' && buf[i + 5] == '0') {
-            found = true;
-            break;
-        }
-    }
-    CHECK(found);
+    CHECK(buf_contains(buf, len, "Latency avg: 0us", 16));
 }
 
 // GAP-11/15: sim_format_summary u64 fields + metrics accuracy
@@ -572,17 +513,8 @@ TEST(sim_gap, summary_fields_and_metrics) {
     char buf[2048];
     u32 len = sim_format_summary(s, buf, sizeof(buf));
 
-    bool found_conn = false, found_req = false;
-    for (u32 i = 0; i + 12 < len; i++) {
-        if (buf[i] == 'C' && buf[i + 1] == 'o' && buf[i + 2] == 'n' && buf[i + 3] == 'n' &&
-            buf[i + 4] == 'e')
-            found_conn = true;
-        if (buf[i] == 'R' && buf[i + 1] == 'e' && buf[i + 2] == 'q' && buf[i + 3] == 'u' &&
-            buf[i + 4] == 'e')
-            found_req = true;
-    }
-    CHECK(found_conn);
-    CHECK(found_req);
+    CHECK(buf_contains(buf, len, "Connections:", 12));
+    CHECK(buf_contains(buf, len, "Requests:", 9));
 
     srv.teardown();
 }
@@ -605,15 +537,7 @@ TEST(sim_gap, format_result_with_upstream) {
     u32 len = sim_format_result(r, buf, sizeof(buf));
 
     // Should contain "upstream: api-v1"
-    bool found = false;
-    for (u32 i = 0; i + 6 < len; i++) {
-        if (buf[i] == 'a' && buf[i + 1] == 'p' && buf[i + 2] == 'i' && buf[i + 3] == '-' &&
-            buf[i + 4] == 'v' && buf[i + 5] == '1') {
-            found = true;
-            break;
-        }
-    }
-    CHECK(found);
+    CHECK(buf_contains(buf, len, "upstream: api-v1", 16));
 }
 
 // GAP-13: format_result with path > 20 chars (no padding)
@@ -634,14 +558,7 @@ TEST(sim_gap, format_result_long_path) {
     CHECK_GT(len, 0u);
 
     // Path should appear without extra padding before status
-    bool found = false;
-    for (u32 i = 0; i + 4 < len; i++) {
-        if (buf[i] == 'a' && buf[i + 1] == 'b' && buf[i + 2] == 'c' && buf[i + 3] == 'd') {
-            found = true;
-            break;
-        }
-    }
-    CHECK(found);
+    CHECK(buf_contains(buf, len, "abcd", 4));
 }
 
 // GAP-14: format functions with tiny buffer (no overflow)

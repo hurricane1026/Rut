@@ -16,6 +16,8 @@ using u16 = std::uint16_t;
 using u32 = std::uint32_t;
 using u64 = std::uint64_t;
 
+using PayloadLength = u32;  // RUT_32BIT: PROTOCOL Encoded worker frame payload length.
+
 constexpr u32 kMagic = 0x31523335u;
 constexpr u16 kVersion = 1;
 constexpr u16 kReady = 1;

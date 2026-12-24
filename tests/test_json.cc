@@ -2,7 +2,7 @@
 #include "rut/common/checked_index_range.h"
 #include "rut/runtime/json.h"
 #include "rut/runtime/mapped_array.h"
-#include "test.h"
+#include "test_buffer.h"
 
 #if defined(__linux__)
 #include <sys/mman.h>
@@ -206,20 +206,20 @@ TEST(json, resource_limits_fail_closed) {
     json::Document d;
     char nested[2 * (json::kMaxDepth + 2) + 1];
     u32 p = 0;
-    for (u32 i = 0; i < json::kMaxDepth + 2; ++i) nested[p++] = '[';
-    nested[p++] = '0';
-    for (u32 i = 0; i < json::kMaxDepth + 2; ++i) nested[p++] = ']';
+    for (size_t i = 0; i < json::kMaxDepth + 2; ++i) test::append_test_byte(nested, p) = '[';
+    test::append_test_byte(nested, p) = '0';
+    for (size_t i = 0; i < json::kMaxDepth + 2; ++i) test::append_test_byte(nested, p) = ']';
     CHECK(!d.parse({nested, p}));
     char many[json::kMaxBytes + 1];
     for (u32 i = 0; i < sizeof(many); ++i) many[i] = ' ';
     CHECK(!d.parse({many, sizeof(many)}));
     p = 0;
-    many[p++] = '[';
+    test::append_test_byte(many, p) = '[';
     for (u32 i = 0; i < json::kMaxNodes; ++i) {
-        if (i) many[p++] = ',';
-        many[p++] = '0';
+        if (i) test::append_test_byte(many, p) = ',';
+        test::append_test_byte(many, p) = '0';
     }
-    many[p++] = ']';
+    test::append_test_byte(many, p) = ']';
     CHECK(!d.parse({many, p}));
     json::Writer w{many};
     for (u32 i = 0; i < json::kMaxBytes; ++i) w.put('x');
@@ -248,7 +248,9 @@ TEST(json, integer_encoding_covers_signed_limits) {
             json::apply(document, json::Op::Integer, {}, {}, {}, c.value, writer, view, scalar));
         CHECK((Str{buffer, writer.len}.eq(c.text)));
 
-        json::Writer short_writer{buffer, text_len - 1};
+        i64 short_capacity = 0;
+        REQUIRE(!sub_overflow(text_len, 1, &short_capacity));
+        json::Writer short_writer{buffer, short_capacity};
         CHECK_FALSE(json::apply(
             document, json::Op::Integer, {}, {}, {}, c.value, short_writer, view, scalar));
         CHECK_EQ(short_writer.len, 0u);
@@ -434,24 +436,25 @@ TEST(json, exact_byte_node_and_depth_budgets) {
 
     // The root array consumes one node; each scalar consumes one more.
     u32 len = 0;
-    input[len++] = '[';
+    test::append_test_byte(input, len) = '[';
     for (u32 i = 0; i < json::kMaxNodes - 1; ++i) {
-        if (i) input[len++] = ',';
-        input[len++] = '0';
+        if (i) test::append_test_byte(input, len) = ',';
+        test::append_test_byte(input, len) = '0';
     }
-    input[len++] = ']';
+    test::append_test_byte(input, len) = ']';
     REQUIRE(document.parse({input, len}));
     CHECK_EQ(document.count, json::kMaxNodes);
-    input[len - 1] = ',';
-    input[len++] = '0';
-    input[len++] = ']';
+    REQUIRE(try_subtract_from(&len, 1));
+    test::append_test_byte(input, len) = ',';
+    test::append_test_byte(input, len) = '0';
+    test::append_test_byte(input, len) = ']';
     CHECK(!document.parse({input, len}));
 
     for (u32 depth = json::kMaxDepth; depth <= json::kMaxDepth + 1; ++depth) {
         len = 0;
-        for (u32 i = 0; i < depth; ++i) input[len++] = '[';
-        input[len++] = '0';
-        for (u32 i = 0; i < depth; ++i) input[len++] = ']';
+        for (size_t i = 0; i < depth; ++i) test::append_test_byte(input, len) = '[';
+        test::append_test_byte(input, len) = '0';
+        for (size_t i = 0; i < depth; ++i) test::append_test_byte(input, len) = ']';
         CHECK_EQ(document.parse({input, len}), depth == json::kMaxDepth);
     }
     REQUIRE(document.parse(lit_str("null")));
@@ -481,16 +484,16 @@ TEST(json, configurable_limits_exceed_default_8kb_and_fail_closed_at_new_cap) {
     // 16 KB JSON string: exceeds default 8192B but succeeds under configured 32768B.
     char large[16384];
     large[0] = '"';
-    for (i64 i = 1; i < sizeof(large) - 1; ++i) large[i] = 'x';
+    __builtin_memset(large + 1, 'x', sizeof(large) - 2);
     large[sizeof(large) - 1] = '"';
     REQUIRE(document.parse({large, sizeof(large)}));
 
     // Depth 80 (> default 64, <= configured 96) succeeds.
     char deep[256]{};
     i64 dlen = 0;
-    for (i64 i = 0; i < 80; ++i) deep[dlen++] = '[';
-    deep[dlen++] = '1';
-    for (i64 i = 0; i < 80; ++i) deep[dlen++] = ']';
+    for (i64 i = 0; i < 80; ++i) test::append_test_byte(deep, dlen) = '[';
+    test::append_test_byte(deep, dlen) = '1';
+    for (i64 i = 0; i < 80; ++i) test::append_test_byte(deep, dlen) = ']';
     REQUIRE(document.parse({deep, dlen}));
 
     // Exceeding configured max_bytes fails closed.

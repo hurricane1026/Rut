@@ -1,7 +1,7 @@
 #include "concurrency_reference.h"
 #include "rut/common/range_int.h"
 #include "rut/compiler/concurrency_verifier.h"
-#include "test.h"
+#include "test_buffer.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -50,7 +50,7 @@ void replay(rut::test::TestCase* _tc, const Model& model, const Result& result) 
         CHECK_EQ(state.bits, begin.bits);
         for (u32 a = 0; a < model.actor_count; ++a)
             CHECK_EQ(state.locations[a], begin.locations[a]);
-        CHECK(result.trace_count > result.cycle_start + 1);
+        CHECK(result.trace_count > test::checked_test_sum(result.cycle_start, 1));
     }
 }
 
@@ -213,7 +213,7 @@ TEST(ConcurrencyVerifier, IndependentActorOrdersMergeWithoutLosingStates) {
     model.action_count = kMaxActors;
     for (u8 actor = 0; actor < kMaxActors; ++actor) {
         model.actors[actor] = {2, 0, 1};
-        actions[actor] = step(actor, 0, 1, 0, u64{1} << actor);
+        actions[actor] = step(actor, 0, 1, 0, test::test_bit<u64>(actor));
     }
     const auto result = check(model, {256, 1024});
     CHECK(result.ok);
@@ -228,7 +228,7 @@ TEST(ConcurrencyVerifier, LongCounterexampleTruncationDoesNotTurnFailureIntoSucc
     model.actors[0] = {152, 0, 151};
     model.actions = actions;
     model.action_count = 150;
-    for (u16 i = 0; i < 149; ++i) actions[i] = step(0, i, static_cast<u16>(i + 1));
+    for (u16 i = 0; i < 149; ++i) actions[i] = step(0, i, test::checked_test_sum<u16>(i, 1));
     actions[149] = step(0, 149, 149);
     const auto result = check(model, {152, 152});
     CHECK_EQ(result.issue, Issue::Livelock);
@@ -304,9 +304,11 @@ TEST(ConcurrencyVerifier, CancelTargetAndAcknowledgementCanArriveInEitherOrder) 
         REQUIRE(build_wait_protocol_model(3, protocol));
         for (u32 op = 0; op < protocol.operation_count; ++op) {
             if (target_first)
-                protocol.actions[protocol.cancel_ack_actions[op]].guard_clear |= u64{1} << op;
+                protocol.actions[protocol.cancel_ack_actions[op]].guard_clear |=
+                    test::test_bit<u64>(op);
             else
-                protocol.actions[protocol.drain_actions[op]].guard_clear |= u64{1} << (20 + op);
+                protocol.actions[protocol.drain_actions[op]].guard_clear |=
+                    test::test_bit<u64>(test::checked_test_sum(20u, op));
         }
         CHECK(check(protocol.model).ok);
     }
@@ -692,7 +694,8 @@ TEST(ConcurrencyVerifier, WaitBuilderKeepsDerivedBoundsAndOperationIds) {
                      (operations + range_constant<6>()).to<decltype(Actor::location_count)>());
             CHECK_EQ(protocol.model.actors[0].terminal,
                      (operations + range_constant<5>()).to<decltype(Actor::terminal)>());
-            CHECK_EQ(protocol.reclaim_action + 1, protocol.model.action_count);
+            CHECK_EQ(test::checked_test_sum(protocol.reclaim_action, 1),
+                     protocol.model.action_count);
             for (range_int<0, 4> operation;;) {
                 if (operation < operations.value()) {
                     CHECK(protocol.win_actions[operation.index()] < protocol.model.action_count);

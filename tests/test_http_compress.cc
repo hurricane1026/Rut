@@ -45,6 +45,13 @@ struct TestPool {
     return ext.to_u64();
 }
 
+[[nodiscard]] size_t wire_body_bytes(size_t wire_length, size_t header_length) {
+    size_t remaining = 0;
+    if (sub_overflow(wire_length, header_length, &remaining) || !try_subtract_from(&remaining, 4u))
+        test::test_arithmetic_failure();
+    return remaining;
+}
+
 [[nodiscard]] std::vector<u8> make_http_json_payload(size_t size) {
     static constexpr char kSample[] =
         "{\"status\":\"ok\",\"gateway\":\"rut\",\"items\":["
@@ -79,7 +86,11 @@ struct TestPool {
             inflateEnd(&strm);
             return false;
         }
-        const size_t got = sizeof(chunk) - strm.avail_out;
+        size_t got = 0;
+        if (sub_overflow(sizeof(chunk), strm.avail_out, &got)) {
+            inflateEnd(&strm);
+            return false;
+        }
         out.insert(out.end(), chunk, chunk + got);
     }
     return inflateEnd(&strm) == Z_OK;
@@ -89,10 +100,12 @@ struct TestPool {
                                      size_t len,
                                      size_t expected_size,
                                      std::vector<u8>& out) {
-    out.assign(expected_size + 64, 0);
+    size_t capacity = 0;
+    if (add_overflow(expected_size, 64u, &capacity)) return false;
+    out.assign(capacity, 0);
     size_t decoded_size = out.size();
     const auto rc = BrotliDecoderDecompress(len, data, &decoded_size, out.data());
-    if (rc != BROTLI_DECODER_RESULT_SUCCESS) return false;
+    if (rc != BROTLI_DECODER_RESULT_SUCCESS || decoded_size > out.size()) return false;
     out.resize(decoded_size);
     return true;
 }
@@ -101,9 +114,11 @@ struct TestPool {
                                    size_t len,
                                    size_t expected_size,
                                    std::vector<u8>& out) {
-    out.assign(expected_size + 64, 0);
+    size_t capacity = 0;
+    if (add_overflow(expected_size, 64u, &capacity)) return false;
+    out.assign(capacity, 0);
     const size_t decoded = ZSTD_decompress(out.data(), out.size(), data, len);
-    if (ZSTD_isError(decoded)) return false;
+    if (ZSTD_isError(decoded) || decoded > out.size()) return false;
     out.resize(decoded);
     return true;
 }
@@ -115,40 +130,51 @@ struct TestPool {
                                                    i64 in_chunk_size,
                                                    i64 out_chunk_size,
                                                    std::vector<u8>& compressed) {
+    TestExtent input_extent;
+    TestExtent output_extent;
+    if (in_chunk_size <= 0 || out_chunk_size <= 0 || !input_extent.try_set(input.size()) ||
+        !output_extent.try_set(out_chunk_size))
+        return false;
     HttpStreamCompressor comp;
     if (!comp.init(pool, enc, policy)) return false;
     compressed.clear();
-    std::vector<u8> out_buf(to_size_extent(out_chunk_size));
+    std::vector<u8> out_buf(output_extent.to_u64());
 
     i64 in_pos = 0;
-    const i64 total_in = to_i64_extent(input.size());
+    const i64 total_in = input_extent.value();
     while (in_pos < total_in) {
-        const i64 take = (total_in - in_pos > in_chunk_size) ? in_chunk_size : (total_in - in_pos);
+        i64 remaining = 0;
+        if (sub_overflow(total_in, in_pos, &remaining)) return false;
+        const i64 take = remaining > in_chunk_size ? in_chunk_size : remaining;
         i64 sub_pos = 0;
         while (sub_pos < take) {
             i64 consumed = 0;
             i64 written = 0;
+            i64 available = 0;
+            if (sub_overflow(take, sub_pos, &available)) return false;
             const auto st = comp.compress_chunk(input.data() + in_pos + sub_pos,
-                                                take - sub_pos,
+                                                available,
                                                 out_buf.data(),
                                                 out_chunk_size,
                                                 &consumed,
                                                 &written);
-            if (st == HttpCompressStatus::Error) return false;
+            if (st == HttpCompressStatus::Error || consumed < 0 || consumed > available ||
+                written < 0 || written > out_chunk_size || !try_add_to(&sub_pos, consumed))
+                return false;
             if (written > 0) {
                 compressed.insert(compressed.end(), out_buf.data(), out_buf.data() + written);
             }
-            sub_pos += consumed;
             if (consumed == 0 && written == 0) return false;
         }
-        in_pos += take;
+        if (!try_add_to(&in_pos, take)) return false;
     }
 
     bool done = false;
     while (!done) {
         i64 written = 0;
         const auto st = comp.finish(out_buf.data(), out_chunk_size, &written, &done);
-        if (st == HttpCompressStatus::Error) return false;
+        if (st == HttpCompressStatus::Error || written < 0 || written > out_chunk_size)
+            return false;
         if (written > 0) {
             compressed.insert(compressed.end(), out_buf.data(), out_buf.data() + written);
         }
@@ -614,7 +640,7 @@ TEST(http_compress, h1_response_hook_compresses_and_rewrites_headers) {
     REQUIRE(find_bytes(wire, hdr_len, "ETag: W/\"v1\"\r\n", 14) != nullptr);
 
     const u8* comp_body = reinterpret_cast<const u8*>(sep + 4);
-    const size_t comp_len = wire_len - hdr_len - 4;
+    const size_t comp_len = wire_body_bytes(wire_len, hdr_len);
     REQUIRE(comp_len > 0 && comp_len < payload.size() / 4);
     std::vector<u8> restored;
     REQUIRE(decompress_zstd(comp_body, comp_len, payload.size(), restored));
@@ -652,7 +678,7 @@ TEST(http_compress, h1_identity_fallback_emits_vary_without_duplication) {
     const size_t hdr_len = to_size_extent(sep - wire);
     REQUIRE(find_bytes(wire, hdr_len, "Content-Encoding:", 17) == nullptr);
     REQUIRE(find_bytes(wire, hdr_len, "Vary: Accept-Encoding\r\n", 23) != nullptr);
-    REQUIRE(wire_len - hdr_len - 4 == payload.size());
+    REQUIRE(wire_body_bytes(wire_len, hdr_len) == payload.size());
 
     // When Vary already covers Accept-Encoding, do not duplicate it.
     conn.send_buf.reset();
@@ -710,7 +736,7 @@ TEST(http_compress, h1_multiple_cache_control_headers_honor_no_transform) {
     REQUIRE(sep != nullptr);
     const size_t hdr_len = to_size_extent(sep - wire);
     REQUIRE(find_bytes(wire, hdr_len, "Content-Encoding:", 17) == nullptr);
-    REQUIRE(wire_len - hdr_len - 4 == payload.size());
+    REQUIRE(wire_body_bytes(wire_len, hdr_len) == payload.size());
 }
 
 TEST(http_compress, h1_oversized_strong_etag_falls_back_to_uncompressed) {
@@ -749,7 +775,7 @@ TEST(http_compress, h1_oversized_strong_etag_falls_back_to_uncompressed) {
     REQUIRE(find_bytes(wire, hdr_len, "Content-Encoding:", 17) == nullptr);
     REQUIRE(find_bytes(wire, hdr_len, "Vary: Accept-Encoding\r\n", 23) != nullptr);
     REQUIRE(find_bytes(wire, hdr_len, long_etag.data(), long_etag.size()) != nullptr);
-    REQUIRE(wire_len - hdr_len - 4 == payload.size());
+    REQUIRE(wire_body_bytes(wire_len, hdr_len) == payload.size());
     REQUIRE(memcmp(sep + 4, payload.data(), payload.size()) == 0);
 }
 
@@ -807,7 +833,7 @@ TEST(http_compress, h1_identity_exclusion_returns_406_and_forces_compression) {
         const size_t hdr_len = to_size_extent(sep - wire);
         REQUIRE(find_bytes(wire, hdr_len, "HTTP/1.1 406 Not Acceptable\r\n", 29) != nullptr);
         REQUIRE(find_bytes(wire, hdr_len, "Vary: Accept-Encoding\r\n", 23) != nullptr);
-        REQUIRE(wire_len - hdr_len - 4 == 0);
+        REQUIRE(wire_body_bytes(wire_len, hdr_len) == 0);
         REQUIRE(conn.resp_status == 406);
     }
 
@@ -854,7 +880,7 @@ TEST(http_compress, h1_identity_exclusion_returns_406_and_forces_compression) {
         REQUIRE(sep != nullptr);
         const size_t hdr_len = to_size_extent(sep - wire);
         REQUIRE(find_bytes(wire, hdr_len, "HTTP/1.1 406 Not Acceptable\r\n", 29) != nullptr);
-        REQUIRE(wire_len - hdr_len - 4 == 0);
+        REQUIRE(wire_body_bytes(wire_len, hdr_len) == 0);
     }
 }
 
@@ -893,7 +919,7 @@ TEST(http_compress, h1_head_emits_negotiated_headers_and_compressed_content_leng
     const size_t get_len = to_size_extent(conn.send_buf.len());
     const char* get_sep = find_bytes(get_wire, get_len, "\r\n\r\n", 4);
     REQUIRE(get_sep != nullptr);
-    const size_t get_comp_len = get_len - to_size_extent(get_sep - get_wire) - 4;
+    const size_t get_comp_len = wire_body_bytes(get_len, to_size_extent(get_sep - get_wire));
     REQUIRE(get_comp_len > 0 && get_comp_len < payload.size() / 4);
 
     // Now format HEAD (headers_only = true, fallback_headers_only = true).
@@ -921,7 +947,7 @@ TEST(http_compress, h1_head_emits_negotiated_headers_and_compressed_content_leng
     REQUIRE(find_bytes(head_wire, head_hdr_len, "Vary: Accept-Encoding\r\n", 23) != nullptr);
     REQUIRE(find_bytes(head_wire, head_hdr_len, "ETag: W/\"v1\"\r\n", 14) != nullptr);
     // HEAD must send zero body bytes on the wire.
-    REQUIRE(head_len - head_hdr_len - 4 == 0);
+    REQUIRE(wire_body_bytes(head_len, head_hdr_len) == 0);
 }
 
 int main(int argc, char** argv) {
