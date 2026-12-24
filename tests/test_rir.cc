@@ -193,7 +193,7 @@ TEST(RirVerifier, InternalHttpRaceRequiresExactAggregateResumeShape) {
         CHECK_EQ(result.issue.code, code);
     };
     const auto saved_race = race_inst;
-    race_inst.operands[0] = {test::checked_test_sum<u32>(fn->value_count, 1u)};
+    race_inst.operands[0] = {test::checked_test_sum(fn->value_count, 1u)};
     expect_internal(VerifyIssueCode::UnsupportedYieldTerminator);
     race_inst = saved_race;
     const Type* saved_operand_type = fn->values[p0.id].type;
@@ -276,8 +276,8 @@ TEST(RirLiveness, CompactWordBoundaries) {
         fn.value_count = candidate_count;
         fn.value_cap = candidate_count;
         REQUIRE(fn.blocks && fn.values);
-        const auto entry_capacity = test::checked_test_sum<u32>(candidate_count, 1u);
-        const auto call_capacity = test::checked_test_sum<u32>(candidate_count, 2u);
+        const auto entry_capacity = test::checked_test_sum(candidate_count, 1u);
+        const auto call_capacity = test::checked_test_sum(candidate_count, 2u);
         fn.blocks[0] = {BlockId{0}, lit("entry"), nullptr, entry_capacity, entry_capacity};
         fn.blocks[1] = {BlockId{1}, lit("call"), nullptr, call_capacity, call_capacity};
         fn.blocks[0].insts = ctx.arena.alloc_array<Instruction>(entry_capacity);
@@ -2316,7 +2316,7 @@ TEST(RirBuilder, ValueOverflow) {
 
         for (u32 i = 0; i < 32; i++) {
             auto vid = V(b.emit_const_i32(
-                test::checked_test_sum<i32>(test::checked_test_product<i32>(blk_idx, 32), i)));
+                test::checked_test_sum(test::checked_test_product<i32>(blk_idx, 32), i)));
             CHECK(vid != kNoValue);
         }
     }

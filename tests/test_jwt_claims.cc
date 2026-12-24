@@ -431,8 +431,8 @@ TEST(oauth_client, scoped_form_encoding_rejects_injection_and_bounds) {
     CHECK_EQ(encoded.len, 36u + 3u * 1024u);
     for (u32 i = 36; i < encoded.len; test::add_test_count(i, 3)) {
         CHECK_EQ(decoded[i], '%');
-        CHECK_EQ(decoded[test::checked_test_sum<u32>(i, 1)], '2');
-        CHECK_EQ(decoded[test::checked_test_sum<u32>(i, 2)], '6');
+        CHECK_EQ(decoded[test::checked_test_sum(i, 1)], '2');
+        CHECK_EQ(decoded[test::checked_test_sum(i, 2)], '6');
     }
     json::Writer oversized{output_bytes};
     CHECK(!oauth_client_credentials_request({scopes, 1025}, lit_str("Basic YTpi"), oversized));
@@ -860,12 +860,11 @@ TEST(jwt_claims, all_scopes_matches_independent_three_permission_set_oracle) {
             first = true;
             // Reverse ordering relative to the grant list.
             for (u32 bit = 3; bit > 0; --bit) {
-                if (!(required &
-                      (test::test_bit<u32>(test::checked_test_difference<u32>(bit, 1u)))))
+                if (!(required & (test::test_bit<u32>(test::checked_test_difference(bit, 1u)))))
                     continue;
                 if (!first) policy.put(' ');
                 first = false;
-                policy.text(kTokens[test::checked_test_difference<u32>(bit, 1)]);
+                policy.text(kTokens[test::checked_test_difference(bit, 1)]);
             }
             CHECK_EQ(jwt_has_all_scopes(scratch, {claims, output.len}, {scopes, policy.len}),
                      (granted & required) == required);

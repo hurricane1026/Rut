@@ -745,7 +745,7 @@ TEST(Corpus, ValidRequests) {
         CHECK_EQ(static_cast<u8>(req.method), static_cast<u8>(v.method));
 
         // Check path
-        const u32 path_len = test::checked_test_integer<u32>(__builtin_strlen(v.path));
+        const auto path_len = test::checked_test_integer<u32>(__builtin_strlen(v.path));
         if (!req.path.eq(Str{v.path, path_len})) {
             rut::test::out("  FAIL vector: ");
             rut::test::out(v.name);
@@ -3269,7 +3269,7 @@ TEST(IncrSplit, SplitInCRLFCRLF) {
     constexpr u32 len = sizeof(raw) - 1;
 
     // Split right before final \r\n (at the \r of \r\n\r\n)
-    for (u32 split = len - 4; split < len; ++split) {
+    for (auto split = len - 4; split < len; ++split) {
         parser.reset();
         auto s1 = parser.parse(reinterpret_cast<const u8*>(raw), split, &req);
         CHECK_EQ(static_cast<u8>(s1), static_cast<u8>(ParseStatus::Incomplete));
@@ -3666,7 +3666,7 @@ static ParseStatus parse_response_raw(const u8* raw,
 }
 
 static bool find_resp_header(const ParsedResponse& resp, const char* name, Str* out_value) {
-    const u32 name_len = test::checked_test_integer<u32>(__builtin_strlen(name));
+    const auto name_len = test::checked_test_integer<u32>(__builtin_strlen(name));
     for (u32 i = 0; i < resp.header_count; i++) {
         if (resp.headers[i].name.len.value() == name_len) {
             bool match = true;
@@ -4150,8 +4150,8 @@ TEST(PathCanon, canonical_view_matches_expected) {
         }
         CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Complete));
 
-        const u32 path_len = test::checked_test_integer<u32>(__builtin_strlen(c.path_exp));
-        const u32 canon_len = test::checked_test_integer<u32>(__builtin_strlen(c.canon_exp));
+        const auto path_len = test::checked_test_integer<u32>(__builtin_strlen(c.path_exp));
+        const auto canon_len = test::checked_test_integer<u32>(__builtin_strlen(c.canon_exp));
 
         if (!req.path.eq(Str{c.path_exp, path_len})) {
             rut::test::out("  FAIL canon case: ");
@@ -4383,13 +4383,13 @@ TEST(http_parser, request_body_override_bounds_intermediate_header_expansion) {
     header_end = request_header_end(buffer);
     REQUIRE(replace_h1_body_in_place(reinterpret_cast<u8*>(buffer),
                                      &total,
-                                     test::checked_test_sum<u32>(raw_len, 1u),
+                                     test::checked_test_sum(raw_len, 1u),
                                      &header_end,
                                      3,
                                      lit_str("")));
     CHECK(strstr(buffer, "Content-Length: 0\r\n") != nullptr);
-    CHECK_EQ(total, test::checked_test_difference<u32>(raw_len, 2u));
-    CHECK_EQ(buffer[test::checked_test_sum<u32>(raw_len, 1u)], char{0x5a});
+    CHECK_EQ(total, test::checked_test_difference(raw_len, 2u));
+    CHECK_EQ(buffer[test::checked_test_sum(raw_len, 1u)], char{0x5a});
 }
 
 TEST(http_parser, request_body_override_preserves_64k_body_limit) {

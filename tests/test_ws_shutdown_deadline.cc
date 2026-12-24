@@ -661,8 +661,8 @@ TEST(websocket, async_deadline_retains_output_until_target_and_cancel_retire) {
                 CHECK_EQ(conn->ws_upstream_codec.get() != nullptr, with_codecs);
                 u8* const kOutput = conn->ws_c2u_out.data();
                 REQUIRE(kOutput != nullptr);
-                const u32 kLength = test::checked_test_sum<u32>(limit, kWsMaxHeaderSize);
-                const u32 last = test::checked_test_difference<u32>(kLength, 1u);
+                const auto kLength = test::checked_test_sum(limit, kWsMaxHeaderSize);
+                const auto last = test::checked_test_difference(kLength, 1u);
                 kOutput[0] = 0x5a;
                 kOutput[last] = 0xa5;
                 CHECK_EQ(loop->pool.is_bulk(kOutput), limit > kWsTerminateMessageCapacity);
@@ -685,7 +685,7 @@ TEST(websocket, async_deadline_retains_output_until_target_and_cancel_retire) {
                 CHECK(conn->ws_upstream_codec.get() == nullptr);
                 CHECK_EQ(loop->pool.bulk_available(),
                          limit > kWsTerminateMessageCapacity
-                             ? test::checked_test_difference<u32>(kBulkBefore, 2u)
+                             ? test::checked_test_difference(kBulkBefore, 2u)
                              : kBulkBefore);
                 auto target = make_ev(kConnId, IoEventType::Send, 0);
                 REQUIRE(range_int{kLength}.to(&target.result));
@@ -1066,9 +1066,8 @@ TEST(websocket, iouring_deadline_reuses_precise_throttle_owner_until_cancel_reti
     const u32 kConnId = conn->id;
     loop->dispatch(make_ev(0, IoEventType::Timeout, kWsShutdownDrainTimeoutSeconds + 1));
     CHECK_EQ(conn->fd, -1);
-    CHECK_EQ(
-        conn->pending_ops,
-        test::checked_test_sum<u32>(kOwnerCount, 1u));  // Original timer plus close-path cancel.
+    CHECK_EQ(conn->pending_ops,
+             test::checked_test_sum(kOwnerCount, 1u));  // Original timer plus close-path cancel.
     const u64 kRetireByNs = test::checked_test_sum<u64>(monotonic_ns(), 1'000'000'000ull);
     IoEvent events[8]{};
     u32 retired_handlers = 0;

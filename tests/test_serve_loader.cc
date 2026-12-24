@@ -2081,8 +2081,7 @@ TEST(serve_loader,
             if (inst.op != rir::Opcode::RetForwardBundle) continue;
             test::add_test_count(forward_count);
             REQUIRE_GT(instruction, 0u);
-            const auto& transform =
-                rir_block.insts[test::checked_test_difference<u32>(instruction, 1u)];
+            const auto& transform = rir_block.insts[test::checked_test_difference(instruction, 1u)];
             REQUIRE(transform.op == rir::Opcode::ReqSetTargetTransform);
             REQUIRE_GT(transform.imm.i32_val, 0);
             REQUIRE_LE(static_cast<u32>(transform.imm.i32_val),
@@ -2390,8 +2389,7 @@ TEST(serve_loader, nginx_exact_loopback_fixed_replacement_output_is_owned_and_re
             request_policy_id = static_cast<u16>(request_id);
             bundle_id = static_cast<u16>(actual_bundle_id);
             REQUIRE_GT(instruction, 0u);
-            const auto& transform =
-                rir_block.insts[test::checked_test_difference<u32>(instruction, 1u)];
+            const auto& transform = rir_block.insts[test::checked_test_difference(instruction, 1u)];
             REQUIRE(transform.op == rir::Opcode::ReqSetTargetTransform);
             REQUIRE_GT(transform.imm.i32_val, 0);
             REQUIRE_LE(static_cast<u32>(transform.imm.i32_val),
@@ -2543,7 +2541,7 @@ TEST(serve_loader, issue372_root_empty_query_transform_is_owned_and_reload_clear
             test::add_test_count(forwards);
             REQUIRE_GT(instruction, 0u);
             const auto& set_transform =
-                rir_block.insts[test::checked_test_difference<u32>(instruction, 1u)];
+                rir_block.insts[test::checked_test_difference(instruction, 1u)];
             REQUIRE(set_transform.op == rir::Opcode::ReqSetTargetTransform);
             REQUIRE_GT(set_transform.imm.i32_val, 0);
             transform_id = static_cast<u16>(set_transform.imm.i32_val);
@@ -2688,7 +2686,7 @@ TEST(serve_loader, issue373_hide_headers_are_owned_and_same_owner_reload_clears_
                     const auto& inst = rir_block.insts[instruction];
                     if (inst.op != rir::Opcode::RetForwardBundle) continue;
                     REQUIRE_LT(mapping->forwards, 2u);
-                    const u32 forward_index = mapping->forwards;
+                    const auto forward_index = mapping->forwards;
                     test::add_test_count(mapping->forwards);
                     REQUIRE_EQ(inst.operand_count, 3u);
                     for (u32 scan_block = 0u; scan_block < rir_function.block_count; scan_block++) {
@@ -5378,8 +5376,8 @@ route GET "/ws" { return websocket(ws) { message in
         const auto& route = program.config.routes[0];
         CHECK(route.ws_forward_text.source_path.eq({"/a~1b/\0", 7}));
         for (WsOpcode op : {WsOpcode::Text, WsOpcode::Binary}) {
-            const u32 len = test::checked_test_integer<u32>(strlen(payloads[i]));
-            const u32 frame_len = test::checked_test_sum<u32>(len, 2u);
+            const auto len = test::checked_test_integer<u32>(strlen(payloads[i]));
+            const auto frame_len = test::checked_test_sum(len, 2u);
             u8 input[128]{}, output[128]{}, message[128]{};
             input[0] = 0x80 | static_cast<u8>(op);
             REQUIRE_LE(frame_len, sizeof(input));
@@ -5482,7 +5480,7 @@ route GET "/ws" { return websocket(backend) { message in
                 frames[5] = 'p';
                 frames[6] = 0x80;
                 const u8 last_fragment = test::checked_test_difference<u8>(size, 1u);
-                const u32 frame_len = test::checked_test_sum<u32>(size, 7u);
+                const auto frame_len = test::checked_test_sum(size, 7u);
                 REQUIRE_LE(frame_len, sizeof(frames));
                 frames[7] = last_fragment;
                 memcpy(frames + 8, payload + 1, last_fragment);
@@ -5584,7 +5582,7 @@ route GET "/ws" { return websocket(backend) { message in
     {
         WsInspector inspector;
         const char* fragmented = R"({"type":"subscribe"})";
-        const u32 size = test_cstr_length(fragmented);
+        const auto size = test_cstr_length(fragmented);
         const u32 split = size / 2;
         u32 remaining = 0;
         REQUIRE(!sub_overflow(size, split, &remaining));
@@ -5949,7 +5947,7 @@ route GET "/ws" { return websocket(backend) { message in
     {
         WsInspector inspector;
         const char* fragmented = R"({"count":42})";
-        const u32 size = test_cstr_length(fragmented);
+        const auto size = test_cstr_length(fragmented);
         const u32 split = size / 2;
         u32 remaining = 0;
         REQUIRE(!sub_overflow(size, split, &remaining));
@@ -9048,7 +9046,7 @@ TEST(serve_loader, verified_request_framing_selection_publishes_only_through_pub
         REQUIRE(conn->upstream_connect_armed);
         REQUIRE_EQ(conn->response_read_deadline_state, ResponseReadDeadlineState::Validated);
         const u32 body_len = body == nullptr ? 0u : static_cast<u32>(sizeof(kBody));
-        REQUIRE_EQ(conn->recv_buf.len(), test::checked_test_sum<u32>(expected_head_len, body_len));
+        REQUIRE_EQ(conn->recv_buf.len(), test::checked_test_sum(expected_head_len, body_len));
         CHECK_EQ(__builtin_memcmp(conn->recv_buf.data(), expected_head, expected_head_len), 0);
         if (body != nullptr)
             CHECK_EQ(__builtin_memcmp(conn->recv_buf.data() + expected_head_len, body, body_len),
@@ -9059,13 +9057,13 @@ TEST(serve_loader, verified_request_framing_selection_publishes_only_through_pub
         loop->dispatch(make_connect_event(*conn, 0, episode, 0));
         REQUIRE(conn->upstream_send_armed);
         const auto& send = loop->backend.upstream_send_state[conn->id];
-        REQUIRE_EQ(send.remaining, test::checked_test_sum<u32>(expected_head_len, body_len));
+        REQUIRE_EQ(send.remaining, test::checked_test_sum(expected_head_len, body_len));
         CHECK_EQ(__builtin_memcmp(send.src.data(), conn->recv_buf.data(), send.remaining), 0);
         loop->backend.upstream_send_state[conn->id].offset = send.remaining;
         loop->backend.upstream_send_state[conn->id].remaining = 0;
         restore_ring();
         loop->dispatch(make_upstream_send_event(
-            *conn, test::checked_test_sum<u32>(expected_head_len, body_len), episode, 0));
+            *conn, test::checked_test_sum(expected_head_len, body_len), episode, 0));
         REQUIRE(conn->upstream_recv_armed);
         REQUIRE_EQ(conn->response_read_deadline_state, ResponseReadDeadlineState::Armed);
 
@@ -9096,7 +9094,7 @@ TEST(serve_loader, verified_request_framing_selection_publishes_only_through_pub
             loop->dispatch(cancel);
         }
         REQUIRE_EQ(loop->conns[conn_id].pending_ops, 0u);
-        REQUIRE_EQ(loop->free_top, test::checked_test_sum<u32>(free_top_before, 1u));
+        REQUIRE_EQ(loop->free_top, test::checked_test_sum(free_top_before, 1u));
         close(downstream[1]);
     };
 
@@ -9252,7 +9250,7 @@ TEST(serve_loader, verified_get_framing_selection_owns_complete_buffering_after_
             loop->dispatch_batch(timer_events, 2);
         }
         REQUIRE_EQ(loop->conns[conn_id].pending_ops, 0u);
-        REQUIRE_EQ(loop->free_top, test::checked_test_sum<u32>(free_top_before, 1u));
+        REQUIRE_EQ(loop->free_top, test::checked_test_sum(free_top_before, 1u));
         close(downstream[1]);
     };
     run_runtime_case(
@@ -9473,7 +9471,7 @@ TEST(serve_loader, public_fixed_upload_head_jit_reaches_normal_dispatch) {
                 CHECK(errno == EAGAIN || errno == EWOULDBLOCK);
                 REQUIRE_EQ(conn->recv_buf.write(kBody + initial_body_len, 7u), 7u);
                 REQUIRE_EQ(loop->backend.pending,
-                           test::checked_test_sum<u32>(backend_pending_before, 1u));
+                           test::checked_test_sum(backend_pending_before, 1u));
                 restore_ring();
                 loop->dispatch(make_recv_target_event(*conn, 7));
             }
@@ -9501,8 +9499,7 @@ TEST(serve_loader, public_fixed_upload_head_jit_reaches_normal_dispatch) {
                        static_cast<u16>(test.request_policy_id));
 
             const u32 episode = conn->upstream_episode;
-            REQUIRE_EQ(loop->backend.pending,
-                       test::checked_test_sum<u32>(backend_pending_before, 1u));
+            REQUIRE_EQ(loop->backend.pending, test::checked_test_sum(backend_pending_before, 1u));
             restore_ring();
             loop->dispatch(make_connect_event(*conn, 0, episode, 0));
             REQUIRE(conn->upstream_send_armed);
@@ -9515,8 +9512,7 @@ TEST(serve_loader, public_fixed_upload_head_jit_reaches_normal_dispatch) {
             CHECK_EQ(__builtin_memcmp(send.src.data(), conn->recv_buf.data(), send.remaining), 0);
             loop->backend.upstream_send_state[conn->id].offset = send.remaining;
             loop->backend.upstream_send_state[conn->id].remaining = 0;
-            REQUIRE_EQ(loop->backend.pending,
-                       test::checked_test_sum<u32>(backend_pending_before, 1u));
+            REQUIRE_EQ(loop->backend.pending, test::checked_test_sum(backend_pending_before, 1u));
             restore_ring();
             loop->dispatch(
                 make_upstream_send_event(*conn, proof.expected_upload_length, episode, 0));
@@ -9526,9 +9522,9 @@ TEST(serve_loader, public_fixed_upload_head_jit_reaches_normal_dispatch) {
             REQUIRE_EQ(conn->response_read_deadline_state, ResponseReadDeadlineState::Armed);
             REQUIRE_EQ(conn->response_read_deadline_upload.upload_episode, episode);
             REQUIRE_EQ(conn->pending_ops, 1u);
-            REQUIRE_EQ(loop->backend.pending,
-                       test::checked_test_sum<u32>(backend_pending_before,
-                                                   precise_fixed_upload ? 2u : 1u));
+            REQUIRE_EQ(
+                loop->backend.pending,
+                test::checked_test_sum(backend_pending_before, precise_fixed_upload ? 2u : 1u));
             if (precise_fixed_upload) {
                 REQUIRE_EQ(conn->response_read_timer_phase, ResponseReadTimerPhase::Armed);
                 REQUIRE(conn->response_read_timer_target_owned);
@@ -9578,7 +9574,7 @@ TEST(serve_loader, public_fixed_upload_head_jit_reaches_normal_dispatch) {
             }
             REQUIRE(loop->conns[conn_id].response_read_timer_owner_is_neutral());
             REQUIRE_EQ(loop->pending_free_count, 0u);
-            REQUIRE_EQ(loop->free_top, test::checked_test_sum<u32>(free_top_before, 1u));
+            REQUIRE_EQ(loop->free_top, test::checked_test_sum(free_top_before, 1u));
             close(downstream[1]);
         }
 #endif

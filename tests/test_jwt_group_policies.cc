@@ -51,7 +51,7 @@ struct Text {
     }
     bool append(const char* s) { return append({s, static_cast<u32>(strlen(s))}); }
     bool append(char c) {
-        if (test::checked_test_sum<u32>(len, 1) >= sizeof(value)) {
+        if (test::checked_test_sum(len, 1) >= sizeof(value)) {
             valid = false;
             return false;
         }
@@ -90,9 +90,9 @@ struct Text {
         return x;
     }
     u32 find_last_of(char c) const {
-        for (u32 i = len; i; test::subtract_test_count(i))
-            if (value[test::checked_test_difference<u32>(i, 1)] == c)
-                return test::checked_test_difference<u32>(i, 1);
+        for (auto i = len; i; test::subtract_test_count(i))
+            if (value[test::checked_test_difference(i, 1)] == c)
+                return test::checked_test_difference(i, 1);
         return len;
     }
 };
@@ -104,8 +104,8 @@ Text num(u32 n) {
 Text base64url(const unsigned char* p, u32 n) {
     Text out;
     if (n > static_cast<u32>(INT_MAX) - 2) return Text::invalid();
-    const u32 kRequired = test::checked_test_product<u32>(4, ((n + 2) / 3));
-    if (test::checked_test_sum<u32>(kRequired, 1) > sizeof(out.value)) return Text::invalid();
+    const auto kRequired = test::checked_test_product<u32>(4, ((n + 2) / 3));
+    if (test::checked_test_sum(kRequired, 1) > sizeof(out.value)) return Text::invalid();
     const int kEncoded =
         EVP_EncodeBlock(reinterpret_cast<unsigned char*>(out.value), p, static_cast<int>(n));
     if (kEncoded <= 0 || static_cast<u32>(kEncoded) != kRequired) return Text::invalid();
@@ -117,7 +117,7 @@ Text base64url(const unsigned char* p, u32 n) {
         else if (out.value[i] == '/')
             out.value[i] = '_';
     }
-    while (out.len && out.value[test::checked_test_difference<u32>(out.len, 1)] == '=') {
+    while (out.len && out.value[test::checked_test_difference(out.len, 1)] == '=') {
         test::subtract_test_count(out.len);
         out.value[out.len] = 0;
     }
@@ -286,8 +286,8 @@ void matrix(test::TestCase* _tc, Invoke invoke) {
         check_headers(i, kHeaders + kHeaders, 401);
         Text forged = kToken;
         const u32 kDot = forged.find_last_of('.');
-        forged.value[test::checked_test_sum<u32>(kDot, 1)] =
-            kToken.value[test::checked_test_sum<u32>(kDot, 1)] == 'A' ? 'B' : 'A';
+        forged.value[test::checked_test_sum(kDot, 1)] =
+            kToken.value[test::checked_test_sum(kDot, 1)] == 'A' ? 'B' : 'A';
         check_headers(i, "Authorization: Bearer " + forged + "\r\n", 401);
     }
     const Text kAuditorToken = token(claims(",\"groups\":[\"auditors\"]"));
@@ -338,7 +338,7 @@ void matrix(test::TestCase* _tc, Invoke invoke) {
     const Text kReader = token(claims(",\"groups\":[\"readers\"]"));
     REQUIRE(kReader.good());
     Text forged_reader = kReader;
-    const u32 kSignature = test::checked_test_sum<u32>(forged_reader.find_last_of('.'), 1);
+    const auto kSignature = test::checked_test_sum(forged_reader.find_last_of('.'), 1);
     forged_reader.value[kSignature] = kReader.value[kSignature] == 'A' ? 'B' : 'A';
     for (u32 route = 8; route < 12; test::add_test_count(route)) {
         check_headers(route, "", 401);
@@ -364,8 +364,7 @@ struct TempSource {
     bool append(const char* data, u32 length) {
         u32 offset = 0;
         while (offset < length) {
-            const auto kN =
-                write(fd, data + offset, test::checked_test_difference<u32>(length, offset));
+            const auto kN = write(fd, data + offset, test::checked_test_difference(length, offset));
             if (kN <= 0) return false;
             test::add_test_count(offset, test::checked_test_integer<u32>(kN));
         }

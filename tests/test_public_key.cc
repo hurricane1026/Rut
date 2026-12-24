@@ -83,7 +83,7 @@ TEST(public_key, noncanonical_ber_is_not_an_alternate_key_configuration) {
     ber[1] = 0x83;
     ber[2] = 0;
     for (u32 i = 2; i < sizeof(kRfcRsaSpki); ++i)
-        ber[test::checked_test_sum<u32>(i, 1)] = kRfcRsaSpki[i];
+        ber[test::checked_test_sum(i, 1)] = kRfcRsaSpki[i];
     CHECK(!key.load(der(ber)));
     CHECK(!key.valid());
     REQUIRE(key.load(der(kRfcRsaSpki)));
@@ -571,7 +571,7 @@ TEST(public_key, each_execution_thread_activates_its_own_verifier_set) {
         test::add_test_count(threads.count);
     }
     while (threads.count != 0) {
-        REQUIRE(pthread_join(threads.threads[test::checked_test_difference<u32>(threads.count, 1)],
+        REQUIRE(pthread_join(threads.threads[test::checked_test_difference(threads.count, 1)],
                              nullptr) == 0);
         test::subtract_test_count(threads.count);
     }

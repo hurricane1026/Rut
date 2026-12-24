@@ -228,7 +228,7 @@ TEST(hpack_diff, fuzz_both_directions) {
         for (u32 i = 0; i < nh; i++) {
             const u32 nl = 1 + (rnd() % 16);
             const u32 vl = 1 + (rnd() % 48);
-            u32 end = sp;
+            auto end = sp;
             if (!try_add_to(&end, nl) || !try_add_to(&end, vl) || !try_add_to(&end, 2u) ||
                 end > sizeof(src)) {
                 fit = false;

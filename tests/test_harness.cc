@@ -236,8 +236,7 @@ struct TempSource {
         while (source[len]) test::add_test_count(len);
         u32 pos = 0;
         while (pos < len) {
-            const ssize_t n =
-                ::write(fd, source + pos, test::checked_test_difference<u32>(len, pos));
+            const ssize_t n = ::write(fd, source + pos, test::checked_test_difference(len, pos));
             if (n <= 0) {
                 ::close(fd);
                 return false;

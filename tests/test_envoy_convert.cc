@@ -55,7 +55,7 @@ FrontendResult<envoy::RutSource>* lower_result_slot() {
     static FrontendResult<envoy::RutSource> slots[kLowerResultSlots];
     static u32 next = 0;
     FrontendResult<envoy::RutSource>* slot = &slots[next];
-    next = (test::checked_test_sum<u32>(next, 1u)) % kLowerResultSlots;
+    next = (test::checked_test_sum(next, 1u)) % kLowerResultSlots;
     return slot;
 }
 

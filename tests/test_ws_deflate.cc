@@ -33,13 +33,13 @@ constexpr u8 kHelloAgain[] = {0xf2, 0x00, 0x11, 0x00, 0x00};
 
 std::vector<u8> frame(
     WsOpcode opcode, bool fin, bool masked, bool compressed, const u8* payload, u32 length) {
-    std::vector<u8> wire(test::checked_test_sum<u32>(length, kWsMaxHeaderSize));
+    std::vector<u8> wire(test::checked_test_sum(length, kWsMaxHeaderSize));
     const u8 key[] = {1, 2, 3, 4};
     const u32 header = ws_write_header(wire.data(), opcode, fin, masked, key, length, compressed);
     if (!header) return {};
     if (length) memcpy(wire.data() + header, payload, length);
     if (masked) ws_unmask(wire.data() + header, length, key);
-    wire.resize(test::checked_test_sum<u32>(header, length));
+    wire.resize(test::checked_test_sum(header, length));
     return wire;
 }
 struct MessageProbe {
@@ -122,9 +122,9 @@ TEST(ws_deflate, rfc_vectors_decode_with_split_input_and_frame_relative_masking)
                 auto wire = bytes;
                 if (masked) ws_unmask(wire.data(), wire.size(), key);
                 for (u32 offset = 0; offset < wire.size();) {
-                    const u32 take =
+                    const auto take =
                         test::checked_test_difference<size_t>(wire.size(), offset) < stride
-                            ? test::checked_test_difference<u32>(
+                            ? test::checked_test_difference(
                                   test::checked_test_integer<u32>(wire.size()), offset)
                             : stride;
                     REQUIRE_EQ(ws_inflate_chunk(*owner.codec(),
@@ -370,7 +370,7 @@ TEST(ws_deflate,
                               masked,
                               false,
                               body.data() + half,
-                              test::checked_test_difference<u32>(
+                              test::checked_test_difference(
                                   test::checked_test_integer<u32>(body.size()), half));
                     wire.insert(wire.end(), ping.begin(), ping.end());
                     wire.insert(wire.end(), tail.begin(), tail.end());
@@ -388,10 +388,10 @@ TEST(ws_deflate,
                     std::vector<u8> pending, forwarded;
                     u32 offset = 0;
                     while (offset < wire.size() || !pending.empty()) {
-                        const u32 take =
+                        const auto take =
                             test::checked_test_difference<size_t>(wire.size(), offset) > 257
                                 ? 257u
-                                : test::checked_test_difference<u32>(
+                                : test::checked_test_difference(
                                       test::checked_test_integer<u32>(wire.size()), offset);
                         pending.insert(
                             pending.end(), wire.data() + offset, wire.data() + offset + take);
@@ -430,12 +430,12 @@ TEST(ws_deflate,
                                ParseStatus::Complete);
                     CHECK_EQ(header.opcode, WsOpcode::Ping);
                     CHECK_FALSE(header.compressed);
-                    const u32 control_size = test::checked_test_sum<u32>(
+                    const auto control_size = test::checked_test_sum(
                         header.header_len, test::checked_test_integer<u32>(header.payload_len));
                     REQUIRE_EQ(
                         ws_parse_header(
                             forwarded.data() + control_size,
-                            test::checked_test_difference<u32>(
+                            test::checked_test_difference(
                                 test::checked_test_integer<u32>(forwarded.size()), control_size),
                             masked,
                             &header,

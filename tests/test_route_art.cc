@@ -485,7 +485,7 @@ TEST(route_art, atomic_insert_on_pool_exhaustion) {
         for (u32 j = 0; j < 256 && t.n4_count() < ArtTrie::kMaxN4 - 1; j++) {
             // Skip bytes that would collide with previously inserted tails.
             if (j == 0 || j == '/') continue;
-            const u32 idx = added;
+            const auto idx = added;
             test::add_test_count(added);
             if (idx >= ArtTrie::kMaxN4) break;
             p2_buf[idx][0] = '/';

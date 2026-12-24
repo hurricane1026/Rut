@@ -48,7 +48,7 @@ struct Pipe {
 AccessLogEntry entry_with_size(u32 size) {
     AccessLogEntry entry{};
     entry.req_size = size;
-    entry.resp_size = test::checked_test_sum<u32>(size, 1000u);
+    entry.resp_size = test::checked_test_sum(size, 1000u);
     return entry;
 }
 

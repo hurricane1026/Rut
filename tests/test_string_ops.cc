@@ -70,9 +70,9 @@ TEST(string_ops, all_bytes_case_conversion_and_owned_lifetime) {
     memset(input, 0, sizeof(input));
     for (u32 i = 0; i < 256; ++i) {
         CHECK_EQ(byte_value(upper.ptr[i]),
-                 test::checked_test_sum<u32>(i, i >= 'a' && i <= 'z' ? -32 : 0));
+                 test::checked_test_sum(i, i >= 'a' && i <= 'z' ? -32 : 0));
         CHECK_EQ(byte_value(lower.ptr[i]),
-                 test::checked_test_sum<u32>(i, i >= 'A' && i <= 'Z' ? 32 : 0));
+                 test::checked_test_sum(i, i >= 'A' && i <= 'Z' ? 32 : 0));
     }
     Str empty;
     REQUIRE(transform_string(&arena, {}, {}, {}, 0, &empty));

@@ -435,7 +435,7 @@ TEST(ws_frame, negotiated_compression_never_permits_reserved_bits_or_compressed_
         WsFrameHeader header{};
         CHECK(ws_parse_header(wire, 2, false, &header, true) == ParseStatus::Error);
     }
-    for (const u32 bit : {0x10u, 0x20u}) {
+    for (const auto bit : {0x10u, 0x20u}) {
         const u8 wire[] = {static_cast<u8>(0x81 | bit), 0};
         WsFrameHeader header{};
         CHECK(ws_parse_header(wire, sizeof(wire), false, &header, true) == ParseStatus::Error);

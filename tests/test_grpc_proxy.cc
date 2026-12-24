@@ -142,7 +142,7 @@ struct WebSocketWireProgram {
         if (kFile < 0) return false;
         u32 written = 0;
         while (written < length) {
-            const u32 remaining = test::checked_test_difference<u32>(length, written);
+            const auto remaining = test::checked_test_difference(length, written);
             const ssize_t kAmount = write(kFile, source + written, remaining);
             if (kAmount < 0 && errno == EINTR) continue;
             if (kAmount <= 0 || kAmount > remaining || !try_add_to(&written, kAmount)) break;
@@ -454,7 +454,7 @@ struct EchoServer {
                 if (ssl) SSL_shutdown(ssl);
                 shutdown(peer.fd, SHUT_WR);
             }
-            u32 held = test::checked_test_difference<u32>(used, parser.header_end);
+            auto held = test::checked_test_difference(used, parser.header_end);
             memmove(bytes, bytes + parser.header_end, held);
             while (!server->stop.load() && mode != 3 && mode < 9) {
                 if (!held) {
@@ -918,7 +918,7 @@ struct Client {
         u32 end = 0;
         if (add_overflow(rpc->sent, n, &end) || (rpc->wire_message && end > sizeof(wire)))
             return NGHTTP2_ERR_CALLBACK_FAILURE;
-        u32 position = rpc->sent;
+        auto position = rpc->sent;
         for (u32 i = 0; i < n; i++) {
             out[i] = rpc->wire_message ? wire[position] : byte_at(position);
             test::add_test_count(position);
@@ -943,7 +943,7 @@ struct Client {
         if (!rpc || add_overflow(rpc->received, len, &end) ||
             (rpc->wire_message && end > sizeof(wire)))
             return NGHTTP2_ERR_CALLBACK_FAILURE;
-        u32 position = rpc->received;
+        auto position = rpc->received;
         for (size_t i = 0; i < len; i++) {
             if (data[i] != (rpc->wire_message ? wire[position] : byte_at(position)))
                 return NGHTTP2_ERR_CALLBACK_FAILURE;
@@ -1210,7 +1210,7 @@ void websocket_h2_case(rut::test::TestCase* _tc,
     REQUIRE(cfg->add_jit_handler("/deny", 'C', &websocket_denied, false));
     REQUIRE(cfg->add_ws_terminate("/inspect", 'C', 0, &websocket_forward_message, 1024));
     REQUIRE(cfg->add_ws_terminate("/required", 'C', 0, &websocket_forward_message, 1024));
-    cfg->routes[test::checked_test_difference<u32>(cfg->route_count, 1u)].ws_subprotocol =
+    cfg->routes[test::checked_test_difference(cfg->route_count, 1u)].ws_subprotocol =
         lit_str("chat");
     REQUIRE(cfg->add_static("/health", 'G', 204));
     shard->route_config = PinnedConfigSlot::borrowed(cfg.get());
@@ -1331,7 +1331,7 @@ void websocket_h2_case(rut::test::TestCase* _tc,
                     CHECK_EQ(client.websocket_request(6, 11, "/inspect"), 13);
                     CHECK(client.until(6, false));
                     CHECK_EQ(client.rpcs[6].http_status, 200u);
-                    CHECK_EQ(server->requests.load(), test::checked_test_sum<u32>(requests, 1u));
+                    CHECK_EQ(server->requests.load(), test::checked_test_sum(requests, 1u));
                     CHECK_EQ(nghttp2_submit_rst_stream(client.session, 0, 13, NGHTTP2_CANCEL), 0);
                     CHECK(flush_session(client.session, client.fd, client.ssl));
                     // Server half-closes first; the client can still finish its
@@ -1378,7 +1378,7 @@ void websocket_h2_case(rut::test::TestCase* _tc,
                     CHECK_EQ(server->requests.load(), before_missing_offer);
                     if (http1) {
                         for (u32 mode = 9; mode <= 11; ++mode) {
-                            const u32 index = test::checked_test_sum<u32>(mode, 3u);
+                            const auto index = test::checked_test_sum(mode, 3u);
                             server->reply_mode = mode;
                             CHECK_EQ(client.websocket_request(index, 3),
                                      test::checked_test_integer<i32>(client_stream_id(index)));
@@ -1402,8 +1402,7 @@ void websocket_h2_case(rut::test::TestCase* _tc,
                                      33);
                             CHECK(client.until(16, true));
                             CHECK_EQ(client.rpcs[16].http_status, 200u);
-                            CHECK_EQ(server->accepts.load(),
-                                     test::checked_test_sum<u32>(accepted, 1u));
+                            CHECK_EQ(server->accepts.load(), test::checked_test_sum(accepted, 1u));
                         }
                     }
 #if RUT_GRPC_JIT || RUT_GRPC_NATIVE
@@ -2142,11 +2141,11 @@ void streaming_case(rut::test::TestCase* _tc,
                 CHECK(a.until(11, true));
                 const u64 reset_deadline = test::checked_test_sum<u64>(monotonic_us(), 500000);
                 while (server->resets.load() <
-                           test::checked_test_sum<u32>(resets_before_early_response, 1u) &&
+                           test::checked_test_sum(resets_before_early_response, 1u) &&
                        monotonic_us() < reset_deadline)
                     CHECK(a.step());
                 CHECK_EQ(server->resets.load(),
-                         test::checked_test_sum<u32>(resets_before_early_response, 1u));
+                         test::checked_test_sum(resets_before_early_response, 1u));
                 server->reply_mode = 3;
                 CHECK_EQ(a.request(12, 0, true), 25);
                 CHECK(a.until(12, true));
@@ -2688,7 +2687,7 @@ TEST(http2_websocket, reset_releases_stream_slot_and_all_buffered_credit) {
     down.reset();
     loop.bind_h2(down, h2.get());
     for (u32 round = 0; round < Http2Conn::kMaxStreams * 3; ++round) {
-        const u32 sid = client_stream_id(round);
+        const auto sid = client_stream_id(round);
         auto* stream = h2->open_stream(sid);
         REQUIRE(stream != nullptr);
         stream->manual_window = true;
@@ -2710,7 +2709,7 @@ TEST(http2_websocket, reset_releases_stream_slot_and_all_buffered_credit) {
         CHECK(stream->state == Http2StreamState::Closed);
         CHECK_EQ(h2->grpc.active, 0u);
         CHECK_EQ(h2->conn_recv_credit,
-                 test::checked_test_product<u32>(test::checked_test_sum<u32>(round, 1u), 23u));
+                 test::checked_test_product(test::checked_test_sum(round, 1u), 23u));
         CHECK_EQ(h2->nstreams, 1u);
     }
 }
@@ -4196,12 +4195,12 @@ TEST(grpc_proxy, upstream_send_failure_records_handshake_health_once) {
         grpc_on_upstream_sent<GrpcDriveFixture>(
             &loop, conn, {conn.id, -EPIPE, 0, 0, IoEventType::Send, 0});
         CHECK(loop.closed);
-        CHECK_EQ(health->fails, test::checked_test_sum<u32>(i, 1u));
+        CHECK_EQ(health->fails, test::checked_test_sum(i, 1u));
         CHECK(backend_ejected(0, 0, monotonic_us()) ==
-              (test::checked_test_sum<u32>(i, 1u) >= kBackendFailThreshold));
+              (test::checked_test_sum(i, 1u) >= kBackendFailThreshold));
         grpc_on_upstream_sent<GrpcDriveFixture>(
             &loop, conn, {conn.id, -EPIPE, 0, 0, IoEventType::Send, 0});
-        CHECK_EQ(health->fails, test::checked_test_sum<u32>(i, 1u));
+        CHECK_EQ(health->fails, test::checked_test_sum(i, 1u));
     }
     CHECK_EQ(health->fails, kBackendFailThreshold);
     CHECK(backend_ejected(0, 0, monotonic_us()));
@@ -4387,7 +4386,7 @@ TEST(grpc_proxy, response_header_staging_failure_detaches_exchange) {
         for (const auto j : checked_index_range<14>::constant<14>())
             (offset + j).at(x.response_mutation_storage) =
                 test::checked_test_sum<u8>('a', (i + j).value() % 26u);
-        u32 state = (i + range_constant<1>()).to<u32>();
+        auto state = (i + range_constant<1>()).to<u32>();
         for (const auto j : checked_index_range<1010>::constant<1010>()) {
             const u64 next = test::checked_test_sum<u64>(
                 test::checked_test_product<u64>(state, 1664525u), 1013904223u);
@@ -4820,7 +4819,7 @@ TEST(grpc_proxy, accepted_unfinished_rpc_eof_ejects_fresh_sessions) {
         grpc_on_upstream_data<GrpcDriveFixture>(
             &loop, conn, {conn.id, 0, 0, 0, IoEventType::Recv, 0});
         CHECK(loop.closed);
-        CHECK_EQ(health->fails, test::checked_test_sum<u32>(attempt, 1u));
+        CHECK_EQ(health->fails, test::checked_test_sum(attempt, 1u));
     }
     CHECK_EQ(health->fails, kBackendFailThreshold);
     CHECK(backend_ejected(0, 0, monotonic_us()));
@@ -5096,7 +5095,7 @@ TEST(grpc_proxy, io_uring_tls_h2_bulk_input_is_bounded_and_released) {
     REQUIRE_GT(before, 0u);
     REQUIRE(loop.grow_h2_tls_input(*conn));
     CHECK(loop.pool.is_bulk(conn->tls_in_slice.data()));
-    CHECK_EQ(loop.pool.bulk_available(), test::checked_test_difference<u32>(before, 1u));
+    CHECK_EQ(loop.pool.bulk_available(), test::checked_test_difference(before, 1u));
     CHECK_EQ(conn->tls_in_buf.len(), 64u);
     for (u32 i = 0; i < 64; i++) CHECK_EQ(conn->tls_in_buf.data()[i], static_cast<u8>(i ^ 0x5a));
     loop.free_tls_in_buf(*conn);
@@ -6072,8 +6071,7 @@ TEST(load_balance, consistent_hash_grpc_rpc_affinity_ignores_active_counts_and_r
         CHECK_EQ(resolved_up->upstream_backend_idx, selected);
     }
     CHECK_EQ(cfg->backend_selection[0].active[0][selected], 4u);
-    CHECK_EQ(cfg->backend_selection[0].active[0][test::checked_test_difference<u32>(1u, selected)],
-             0u);
+    CHECK_EQ(cfg->backend_selection[0].active[0][test::checked_test_difference(1u, selected)], 0u);
     auto* first = grpc_find(loop.pool, *down_h2, 1);
     REQUIRE(first != nullptr);
     grpc_release_slot(&loop, *first);
@@ -6086,8 +6084,7 @@ TEST(load_balance, consistent_hash_grpc_rpc_affinity_ignores_active_counts_and_r
     CHECK_FALSE(grpc_start_impl(&loop, *down, 9, cfg.get(), 0, hs, 5, req, false));
     CHECK(grpc_find(loop.pool, *down_h2, 9) == nullptr);
     CHECK_EQ(cfg->backend_selection[0].active[0][selected], 3u);
-    CHECK_EQ(cfg->backend_selection[0].active[0][test::checked_test_difference<u32>(1u, selected)],
-             0u);
+    CHECK_EQ(cfg->backend_selection[0].active[0][test::checked_test_difference(1u, selected)], 0u);
     loop.force_close_all();
     CHECK_EQ(cfg->backend_selection[0].active[0][0], 0u);
     CHECK_EQ(cfg->backend_selection[0].active[0][1], 0u);

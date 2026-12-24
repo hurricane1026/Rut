@@ -266,7 +266,7 @@ TEST(json_network, large_http2_dynamic_body_survives_flow_control) {
         const u32 frame_len = (static_cast<u32>(response[0]) << 16) |
                               (static_cast<u32>(response[1]) << 8) | response[2];
         REQUIRE_EQ(written, kFrameHeaderSize + frame_len);
-        REQUIRE(test::checked_test_sum<u32>(received_len, frame_len) <= kBodySize);
+        REQUIRE(test::checked_test_sum(received_len, frame_len) <= kBodySize);
         __builtin_memcpy(received.data() + received_len, response + kFrameHeaderSize, frame_len);
         test::add_test_count(received_len, frame_len);
         if (h2->outbound_final_staged) {
@@ -1342,7 +1342,7 @@ route POST "/validate" {
         if (wire[3] == static_cast<u8>(Http2FrameType::Data)) {
             const u32 frame_len =
                 (static_cast<u32>(wire[0]) << 16) | (static_cast<u32>(wire[1]) << 8) | wire[2];
-            REQUIRE(test::checked_test_sum<u32>(h2_token_len, frame_len) <= expected_h2_token_len);
+            REQUIRE(test::checked_test_sum(h2_token_len, frame_len) <= expected_h2_token_len);
             __builtin_memcpy(h2_token.data() + h2_token_len, wire + kFrameHeaderSize, frame_len);
             test::add_test_count(h2_token_len, frame_len);
         }
@@ -2226,13 +2226,13 @@ static u16 signed_request_h2_status(const u8* data, u32 len, u32 stream_id) {
     u32 pos = 0;
     hpack::DynamicTable dyn;
     dyn.init(kDefaultHeaderTableSize);
-    while (test::checked_test_sum<u32>(pos, kFrameHeaderSize) <= len) {
+    while (test::checked_test_sum(pos, kFrameHeaderSize) <= len) {
         Http2FrameHeader frame{};
-        if (parse_frame_header(data + pos, test::checked_test_difference<u32>(len, pos), &frame) !=
+        if (parse_frame_header(data + pos, test::checked_test_difference(len, pos), &frame) !=
             ParseStatus::Complete)
             return 0;
         const i64 total = kFrameHeaderSize + frame.length.value();
-        if (total > test::checked_test_difference<u32>(len, pos)) return 0;
+        if (total > test::checked_test_difference(len, pos)) return 0;
         if (frame.type == static_cast<u8>(Http2FrameType::Headers) &&
             frame.stream_id == stream_id) {
             hpack::Header headers[16];
@@ -2523,7 +2523,7 @@ route "/empty-config" {
         u8 data_frame[256]{};
         write_frame_header(data_frame, data_header);
         __builtin_memcpy(data_frame + kFrameHeaderSize, prefix.data(), prefix.size());
-        const u32 data_len = test::checked_test_sum<u32>(kFrameHeaderSize, prefix.size());
+        const auto data_len = test::checked_test_sum(kFrameHeaderSize, prefix.size());
         REQUIRE_EQ(h2_conn->recv_buf.write(data_frame, data_len), data_len);
         on_h2_data<SmallLoop>(&h2_loop, *h2_conn, make_ev(h2_conn_id, IoEventType::Recv, data_len));
         CHECK_EQ(h2.pending_stream, 1u);
@@ -2537,7 +2537,7 @@ route "/empty-config" {
         data_header.flags = http2_flag::kEndStream;
         write_frame_header(data_frame, data_header);
         __builtin_memcpy(data_frame + kFrameHeaderSize, suffix.data(), suffix.size());
-        const u32 final_len = test::checked_test_sum<u32>(kFrameHeaderSize, suffix.size());
+        const auto final_len = test::checked_test_sum(kFrameHeaderSize, suffix.size());
         REQUIRE_EQ(h2_conn->recv_buf.write(data_frame, final_len), final_len);
         {
             test_fault::ScopedSyscallFault clock(
@@ -2754,7 +2754,7 @@ route "/partial" {
     u8 data_frame[256]{};
     write_frame_header(data_frame, data_header);
     __builtin_memcpy(data_frame + kFrameHeaderSize, prefix.data(), prefix.size());
-    const u32 prefix_len = test::checked_test_sum<u32>(kFrameHeaderSize, prefix.size());
+    const auto prefix_len = test::checked_test_sum(kFrameHeaderSize, prefix.size());
     REQUIRE_EQ(h2_conn->recv_buf.write(data_frame, prefix_len), prefix_len);
     on_h2_data<SmallLoop>(&h2_loop, *h2_conn, make_ev(h2_conn_id, IoEventType::Recv, prefix_len));
     CHECK_EQ(h2.pending_stream, 1u);
@@ -2764,7 +2764,7 @@ route "/partial" {
     data_header.flags = http2_flag::kEndStream;
     write_frame_header(data_frame, data_header);
     __builtin_memcpy(data_frame + kFrameHeaderSize, suffix.data(), suffix.size());
-    const u32 suffix_len = test::checked_test_sum<u32>(kFrameHeaderSize, suffix.size());
+    const auto suffix_len = test::checked_test_sum(kFrameHeaderSize, suffix.size());
     REQUIRE_EQ(h2_conn->recv_buf.write(data_frame, suffix_len), suffix_len);
     {
         test_fault::ScopedSyscallFault clock(

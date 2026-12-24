@@ -65,17 +65,16 @@ TEST(string_split, matches_a_nonoverlapping_reference_on_repetitive_inputs) {
         u32 start = 0;
         u32 offset = 0;
         while (offset <= kLength &&
-               kSeparatorLength <= test::checked_test_difference<u32>(kLength, offset)) {
+               kSeparatorLength <= test::checked_test_difference(kLength, offset)) {
             if (memcmp(text + offset, separator, kSeparatorLength) != 0) {
                 test::add_test_count(offset);
                 continue;
             }
-            REQUIRE(
-                expected.push({text + start, test::checked_test_difference<u32>(offset, start)}));
+            REQUIRE(expected.push({text + start, test::checked_test_difference(offset, start)}));
             test::add_test_count(offset, kSeparatorLength);
             start = offset;
         }
-        REQUIRE(expected.push({text + start, test::checked_test_difference<u32>(kLength, start)}));
+        REQUIRE(expected.push({text + start, test::checked_test_difference(kLength, start)}));
         arena.reset();
         auto* values = split_string(&arena, {text, kLength}, {separator, kSeparatorLength});
         if (expected.len > 64) {

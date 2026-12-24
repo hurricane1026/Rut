@@ -2431,7 +2431,7 @@ TEST(frontend, rir_verifier_e2e_reports_invalid_yield_next_state) {
     const u64 packed = static_cast<u64>(yield->imm.i64_val);
     const u64 payload = packed & 0xffffffffu;
     const u64 kind = (packed >> 48) & 0xffu;
-    const u32 next = test::checked_test_sum<u32>(fn.yield_count, 1u);
+    const u32 next = test::checked_test_sum(fn.yield_count, 1u);
     const u64 state = test::checked_test_product<u64>(next, u64{1} << 32);
     yield->imm.i64_val = test::checked_test_integer<i64>((kind << 48) | state | payload);
 
@@ -23911,7 +23911,7 @@ TEST(frontend, build_mir_materializes_http_race_wait_arms_in_source_order) {
     winner.lhs = &route.exprs[wait_result_index];
     REQUIRE(route.exprs.push(winner));
     route.control.kind = HirControlKind::Match;
-    route.control.match_expr = route.exprs[test::checked_test_difference<u32>(route.exprs.len, 1)];
+    route.control.match_expr = route.exprs[test::checked_test_difference(route.exprs.len, 1)];
     HirMatchArm arm0{};
     arm0.pattern.kind = HirExprKind::IntLit;
     arm0.pattern.type = HirTypeKind::I32;
@@ -24028,10 +24028,10 @@ TEST(frontend, build_mir_materializes_http_race_wait_arms_in_source_order) {
         bad_rir.destroy();
     };
     expect_lower_bad([&](HirRoute& r) {
-        r.exprs[test::checked_test_difference<u32>(r.exprs.len, 2)].wait_index = 5;
+        r.exprs[test::checked_test_difference(r.exprs.len, 2)].wait_index = 5;
     });
     expect_lower_bad([&](HirRoute& r) {
-        r.exprs[test::checked_test_difference<u32>(r.exprs.len, 1)].type = HirTypeKind::Str;
+        r.exprs[test::checked_test_difference(r.exprs.len, 1)].type = HirTypeKind::Str;
         r.control.match_expr.type = HirTypeKind::Str;
     });
     expect_bad([&](HirRoute& r) { r.waits[0].arms[0].policy_expr_index = r.exprs.len; });
@@ -35676,7 +35676,7 @@ TEST(frontend, mir_unrolls_for_loop_with_route_level_guard) {
              static_cast<u8>(MirValueKind::BoolConst));
     const i32 expected[] = {1, 2, 3};
     for (u32 i = 0; i < 3; i++) {
-        const auto& cond = mir->functions[0].blocks[test::checked_test_sum<u32>(i, 1)].term.cond;
+        const auto& cond = mir->functions[0].blocks[test::checked_test_sum(i, 1)].term.cond;
         CHECK_EQ(static_cast<u8>(cond.kind), static_cast<u8>(MirValueKind::Gt));
         REQUIRE(cond.lhs != nullptr);
         CHECK_EQ(static_cast<u8>(cond.lhs->kind), static_cast<u8>(MirValueKind::IntConst));
@@ -35703,7 +35703,7 @@ TEST(frontend, mir_unrolls_plain_for_loop_with_route_level_guard) {
              static_cast<u8>(MirValueKind::BoolConst));
     const i32 expected[] = {1, 2, 3};
     for (u32 i = 0; i < 3; i++) {
-        const auto& cond = mir->functions[0].blocks[test::checked_test_sum<u32>(i, 1)].term.cond;
+        const auto& cond = mir->functions[0].blocks[test::checked_test_sum(i, 1)].term.cond;
         CHECK_EQ(static_cast<u8>(cond.kind), static_cast<u8>(MirValueKind::Gt));
         REQUIRE(cond.lhs != nullptr);
         CHECK_EQ(static_cast<u8>(cond.lhs->kind), static_cast<u8>(MirValueKind::IntConst));
@@ -36314,7 +36314,7 @@ TEST(frontend, mir_unrolls_plain_for_loop_body_guard_let) {
     const i32 expected[] = {1, 2, 3};
     for (u32 i = 0; i < 3; i++) {
         const auto& bind_cond =
-            mir->functions[0].blocks[test::checked_test_product<u32>(i, 2u)].term.cond;
+            mir->functions[0].blocks[test::checked_test_product(i, 2u)].term.cond;
         CHECK_EQ(static_cast<u8>(bind_cond.kind), static_cast<u8>(MirValueKind::BoolConst));
         CHECK(bind_cond.bool_value);
 
@@ -36429,7 +36429,7 @@ TEST(frontend, mir_unrolls_for_loop_body_guard_let) {
     const i32 expected[] = {1, 2, 3};
     for (u32 i = 0; i < 3; i++) {
         const auto& bind_cond =
-            mir->functions[0].blocks[test::checked_test_product<u32>(i, 2u)].term.cond;
+            mir->functions[0].blocks[test::checked_test_product(i, 2u)].term.cond;
         CHECK_EQ(static_cast<u8>(bind_cond.kind), static_cast<u8>(MirValueKind::BoolConst));
         CHECK(bind_cond.bool_value);
 
@@ -41978,7 +41978,7 @@ route GET "/" { return forward(b, load_balance: .roundRobin, response_policy: {
         REQUIRE(parse_file_heap(lexed.value()));
         const auto& tokens = lexed->tokens;
         for (u32 j = 1; j < tokens.len; ++j) {
-            const u32 i = test::checked_test_difference<u32>(j, 1u);
+            const u32 i = test::checked_test_difference(j, 1u);
             if (tokens[i].type != TokenType::Dot) continue;
             const auto& member = tokens[j];
             const std::string name(member.text.ptr, member.text.len.value());
@@ -41993,7 +41993,7 @@ route GET "/" { return forward(b, load_balance: .roundRobin, response_policy: {
                  }) {
                 std::string invalid = source;
                 invalid.replace(tokens[i].start,
-                                test::checked_test_difference<u32>(member.end, tokens[i].start),
+                                test::checked_test_difference(member.end, tokens[i].start),
                                 replacement);
                 auto invalid_lexed = lex({invalid.data(), static_cast<u32>(invalid.size())});
                 REQUIRE(invalid_lexed);
@@ -43681,7 +43681,7 @@ route GET "/stream" {
     auto ast = parse_file_heap(lexed.value());
     REQUIRE(ast);
     for (u32 i = 0; i < 2; i++) {
-        const auto* stmt = ast->items[test::checked_test_sum<u32>(i, 1)].route.statements[0];
+        const auto* stmt = ast->items[test::checked_test_sum(i, 1)].route.statements[0];
         REQUIRE(stmt != nullptr);
         CHECK(stmt->has_forward_response_buffering);
         CHECK_EQ(stmt->forward_response_buffering,
@@ -44072,7 +44072,7 @@ route GET "/triple" {
     REQUIRE(ast);
     const u8 expected[] = {1, 1, 2, 2, 3};
     for (u32 i = 0; i < 5; i++) {
-        const auto* stmt = ast->items[test::checked_test_sum<u32>(i, 1)].route.statements[0];
+        const auto* stmt = ast->items[test::checked_test_sum(i, 1)].route.statements[0];
         REQUIRE(stmt != nullptr);
         CHECK(stmt->has_forward_response_read_timeout);
         CHECK_EQ(stmt->forward_response_read_timeout_seconds, expected[i]);
@@ -47785,11 +47785,11 @@ TEST(frontend, deferred_forward_preflight_admits_only_exact_path_redirect_select
         CHECK_EQ(verified.issue.code, rir::VerifyIssueCode::InvalidForwardPreflight);
     };
     const u32 saved_block_cap = fn.block_cap;
-    fn.block_cap = test::checked_test_difference<u32>(fn.block_count, 1u);
+    fn.block_cap = test::checked_test_difference(fn.block_count, 1u);
     expect_invalid_preflight();
     fn.block_cap = saved_block_cap;
     const u32 saved_value_cap = fn.value_cap;
-    fn.value_cap = test::checked_test_difference<u32>(fn.value_count, 1u);
+    fn.value_cap = test::checked_test_difference(fn.value_count, 1u);
     expect_invalid_preflight();
     fn.value_cap = saved_value_cap;
 
@@ -51549,7 +51549,7 @@ route POST "/" {
                 detached.local_index = arm.scoped_binds[0].ref_index;
                 if (!route.exprs.push(detached)) return false;
                 route.control.match_arms[0].guards[1].cond.lhs =
-                    &route.exprs[test::checked_test_difference<u32>(route.exprs.len, 1)];
+                    &route.exprs[test::checked_test_difference(route.exprs.len, 1)];
             } break;
             case 8:
                 arm.guards[1].success_bind_ref_index = 0xffffffffu;
@@ -51586,7 +51586,7 @@ route POST "/" {
                 HirExpr detached = *route.exprs[arm.bind_expr_index].lhs;
                 if (!route.exprs.push(detached)) return false;
                 route.exprs[arm.bind_expr_index].lhs =
-                    &route.exprs[test::checked_test_difference<u32>(route.exprs.len, 1)];
+                    &route.exprs[test::checked_test_difference(route.exprs.len, 1)];
                 break;
             }
             case 16: {
@@ -51594,13 +51594,12 @@ route POST "/" {
                 HirExpr fake_cond = *guard.cond.lhs;
                 fake_cond.local_index = arm.scoped_binds[0].ref_index;
                 if (!route.exprs.push(fake_cond)) return false;
-                guard.cond.lhs =
-                    &route.exprs[test::checked_test_difference<u32>(route.exprs.len, 1)];
+                guard.cond.lhs = &route.exprs[test::checked_test_difference(route.exprs.len, 1)];
                 HirExpr fake_value = *route.exprs[guard.success_bind_expr_index].lhs;
                 fake_value.local_index = arm.scoped_binds[0].ref_index;
                 if (!route.exprs.push(fake_value)) return false;
                 route.exprs[guard.success_bind_expr_index].lhs =
-                    &route.exprs[test::checked_test_difference<u32>(route.exprs.len, 1)];
+                    &route.exprs[test::checked_test_difference(route.exprs.len, 1)];
                 break;
             }
             default:

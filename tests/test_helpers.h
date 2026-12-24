@@ -327,7 +327,7 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
 
     Connection* alloc_conn_impl() {
         if (free_top == 0) return nullptr;
-        u32 id = remove_mock_entry(free_stack, free_top);
+        auto id = remove_mock_entry(free_stack, free_top);
         if (!conn_generations.acquire(id))
             RUT_TRAP("SmallLoop::alloc_conn_impl failed to acquire generation");
         conns[id].reset();
@@ -878,7 +878,7 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
 
     Connection* alloc_conn_impl() {
         if (free_top == 0) return nullptr;
-        u32 id = remove_mock_entry(free_stack, free_top);
+        auto id = remove_mock_entry(free_stack, free_top);
         if (!conn_generations.acquire(id))
             RUT_TRAP("SmallLoop::alloc_conn_impl failed to acquire generation");
         conns[id].reset();
@@ -1254,7 +1254,7 @@ struct FailRecvAsyncSmallLoop : EventLoopCRTP<FailRecvAsyncSmallLoop> {
 
     Connection* alloc_conn_impl() {
         if (free_top == 0) return nullptr;
-        u32 id = remove_mock_entry(free_stack, free_top);
+        auto id = remove_mock_entry(free_stack, free_top);
         if (!conn_generations.acquire(id))
             RUT_TRAP("SmallLoop::alloc_conn_impl failed to acquire generation");
         conns[id].reset();
@@ -1535,11 +1535,11 @@ inline i32 recv_timeout(i32 fd, char* buf, u32 len, i32 ms) {
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
         const ssize_t n = recv(fd, buf, len, 0);
         if (n >= 0) {
-            i32 received = 0;
+            auto received = 0;
             return add_overflow(n, 0, &received) ? -EOVERFLOW : received;
         }
         if (errno != EINTR) {
-            i32 error = 0;
+            auto error = 0;
             return sub_overflow(0, errno, &error) ? -EOVERFLOW : error;
         }
         if (test_mono_ms() >= deadline) {

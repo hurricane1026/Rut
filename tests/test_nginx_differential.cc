@@ -4116,7 +4116,7 @@ struct HeldLoopbackPorts {
             sockaddr_in address{};
             address.sin_family = AF_INET;
             address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-            const u32 slot = rut::test::checked_test_sum<u32>(start, attempt) % kPortCount;
+            const auto slot = rut::test::checked_test_sum(start, attempt) % kPortCount;
             const u16 candidate = rut::test::checked_test_sum<u16>(kFirstPort, slot);
             address.sin_port = htons(candidate);
             socklen_t length = sizeof(address);
@@ -5594,7 +5594,7 @@ struct Recorder {
                                self->response_fragment_permit.load(std::memory_order_acquire) <=
                                    part) {
                             if (self->probe_before_gated_fragment && part > 0u) {
-                                const u32 ordinal = rut::test::checked_test_sum<u32>(part, 1u);
+                                const auto ordinal = rut::test::checked_test_sum(part, 1u);
                                 const u32 requested = self->gated_fragment_probe_request.load(
                                     std::memory_order_acquire);
                                 if (requested == ordinal &&
@@ -5626,7 +5626,7 @@ struct Recorder {
                         if (!response_sent) break;
                         bool peer_open = true;
                         if (self->probe_before_gated_fragment && part > 0u) {
-                            const u32 ordinal = rut::test::checked_test_sum<u32>(part, 1u);
+                            const auto ordinal = rut::test::checked_test_sum(part, 1u);
                             peer_open =
                                 self->gated_fragment_probe_request.load(
                                     std::memory_order_acquire) == ordinal &&
@@ -5650,8 +5650,8 @@ struct Recorder {
                                 .count());
                         self->response_fragment_sent_ns[part].store(sent_ns,
                                                                     std::memory_order_relaxed);
-                        self->response_fragments_sent.store(
-                            rut::test::checked_test_sum<u32>(part, 1u), std::memory_order_release);
+                        self->response_fragments_sent.store(rut::test::checked_test_sum(part, 1u),
+                                                            std::memory_order_release);
                     }
                 } else if (self->permit_gated_complete_response) {
                     response_sent = true;
@@ -5674,8 +5674,8 @@ struct Recorder {
                                 .count());
                         self->response_fragment_sent_ns[part].store(sent_ns,
                                                                     std::memory_order_relaxed);
-                        self->response_fragments_sent.store(
-                            rut::test::checked_test_sum<u32>(part, 1), std::memory_order_release);
+                        self->response_fragments_sent.store(rut::test::checked_test_sum(part, 1),
+                                                            std::memory_order_release);
                     }
                 } else {
                     self->response_send_all_calls.fetch_add(1, std::memory_order_relaxed);
@@ -8063,7 +8063,7 @@ struct KeepAlivePinnedRecorder {
                     timeval timeout{0, 500000};
                     (void)setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
                     (void)setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
-                    const u32 id = next_connection_id;
+                    const auto id = next_connection_id;
                     rut::test::add_test_count(next_connection_id);
                     active.push_back({client, id, {}, 0, false, ActiveWaitKind::None, {}});
                     self->accepted.fetch_add(1, std::memory_order_release);
@@ -9396,9 +9396,9 @@ static bool capture_nginx_default_buffering_complete(
                         : "nginx exposed a nonfinal default-buffered response: " + detail;
             return false;
         }
-        recorder.response_fragment_permit.store(rut::test::checked_test_sum<u32>(part, 2),
+        recorder.response_fragment_permit.store(rut::test::checked_test_sum(part, 2),
                                                 std::memory_order_release);
-        if (!wait_for_fragment(rut::test::checked_test_sum<u32>(part, 2), 500)) {
+        if (!wait_for_fragment(rut::test::checked_test_sum(part, 2), 500)) {
             error = "origin did not publish the next permitted response fragment";
             return false;
         }
@@ -9410,13 +9410,12 @@ static bool capture_nginx_default_buffering_complete(
             recorder.response_fragment_sent_ns[part].load(std::memory_order_acquire);
         if (fragment_ns[part] == 0 ||
             (part != 0 &&
-             (fragment_ns[part] <= fragment_ns[rut::test::checked_test_difference<u32>(part, 1)] ||
+             (fragment_ns[part] <= fragment_ns[rut::test::checked_test_difference(part, 1)] ||
               rut::test::checked_test_difference<size_t>(
-                  fragment_ns[part],
-                  fragment_ns[rut::test::checked_test_difference<u32>(part, 1)]) < 350'000'000ull ||
+                  fragment_ns[part], fragment_ns[rut::test::checked_test_difference(part, 1)]) <
+                  350'000'000ull ||
               rut::test::checked_test_difference<size_t>(
-                  fragment_ns[part],
-                  fragment_ns[rut::test::checked_test_difference<u32>(part, 1)]) >
+                  fragment_ns[part], fragment_ns[rut::test::checked_test_difference(part, 1)]) >
                   650'000'000ull))) {
             error = "permit-gated origin fragment timing left the required progress window";
             return false;
@@ -15504,7 +15503,7 @@ static bool capture_generated_bounded_no_content_path_order(
     for (size_t i = 2u; i < 5u; i++) {
         if (!request(i, kSuccessResponseNormalized)) return false;
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-        const u32 expected = rut::test::checked_test_difference<u32>(i, 1u);
+        const auto expected = rut::test::checked_test_difference<u32>(i, 1u);
         while (std::chrono::steady_clock::now() < deadline) {
             const u32 accepts = fallback.accepted.load(std::memory_order_acquire);
             const u32 requests_seen = fallback.requests.load(std::memory_order_acquire);
@@ -17417,7 +17416,7 @@ static bool capture_pinned_max_boundary_side(u16 frontend_port,
         !wait_live(forward, "fallback") || !observe(forward, 0u, "pre-fallback zero window"))
         return false;
     for (size_t i = 3u; i < vector_count; i++) {
-        const u32 expected = rut::test::checked_test_difference<u32>(i, 2u);
+        const auto expected = rut::test::checked_test_difference<u32>(i, 2u);
         if (!request(i, kSuccessResponseNormalized) || !wait_count(forward, expected) ||
             !observe(forward, expected, "ordered fallback count")) {
             error = "#330 fallback count/order/retry evidence failed";
@@ -18103,7 +18102,7 @@ static bool capture_pinned_bodyful_normalized_exact_side(
         !wait_live(forward, "fallback") || !observe(forward, 0u, "pre-fallback zero window"))
         return false;
     for (size_t i = 4u; i < targets.size(); i++) {
-        const u32 expected = rut::test::checked_test_difference<u32>(i, 3u);
+        const auto expected = rut::test::checked_test_difference<u32>(i, 3u);
         if (!request(i, kBodyfulNormalizedFallbackResponseNormalized)) return false;
         if (!wait_count(forward, expected) ||
             !observe(forward, expected, "ordered fallback count")) {
@@ -18880,7 +18879,7 @@ static bool capture_generated_trailing_slash_no_content_order(
     for (size_t i = 3u; i < 5u; i++) {
         if (!request(i, kSuccessResponseNormalized)) return false;
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-        const u32 expected = rut::test::checked_test_difference<u32>(i, 2u);
+        const auto expected = rut::test::checked_test_difference<u32>(i, 2u);
         while (std::chrono::steady_clock::now() < deadline) {
             const u32 accepts = fallback.accepted.load(std::memory_order_acquire);
             const u32 requests_seen = fallback.requests.load(std::memory_order_acquire);
@@ -19837,7 +19836,7 @@ static bool capture_generated_max_boundary_side(u16 frontend_port,
     }
     for (size_t i = 3u; i < vector_count; i++) {
         if (!request(i, kSuccessResponseNormalized)) return false;
-        const u32 expected = rut::test::checked_test_difference<u32>(i, 2u);
+        const auto expected = rut::test::checked_test_difference<u32>(i, 2u);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (std::chrono::steady_clock::now() < deadline) {
             const u32 accepts = fallback.accepted.load(std::memory_order_acquire);
@@ -19956,7 +19955,7 @@ static bool validate_max_boundary_four_way(const MaxBoundaryNoContentObservation
                 observations[side], ports[paired_port_index(side, 1u)], error))
             return false;
         rut::test::add_test_count(total_wires, observations[side].wires.size());
-        for (u32 count : observations[side].access_records)
+        for (auto count : observations[side].access_records)
             rut::test::add_test_count(total_access, count);
         resources.insert(resources.end(),
                          {observations[side].temp_path,
@@ -21501,7 +21500,7 @@ static bool capture_generated_bodyful_normalized_exact_side(
         return false;
     }
     for (size_t i = 4u; i < targets.size(); i++) {
-        const u32 expected = rut::test::checked_test_difference<u32>(i, 3u);
+        const auto expected = rut::test::checked_test_difference<u32>(i, 3u);
         if (!request(i, kBodyfulNormalizedFallbackResponseNormalized)) {
             const std::string downstream_error = error;
             if (i != 4u || !observation.wires[i].empty() ||
@@ -21672,7 +21671,7 @@ static bool validate_bodyful_normalized_four_way(
                 observations[side], ports[paired_port_index(side, 1u)], error))
             return false;
         rut::test::add_test_count(total_wires, observations[side].wires.size());
-        for (u32 count : observations[side].access_records)
+        for (auto count : observations[side].access_records)
             rut::test::add_test_count(total_access, count);
         resources.insert(resources.end(),
                          {observations[side].temp_path,
@@ -21998,17 +21997,17 @@ static bool capture_generated_exact_local_body_space_order(
         proxy.address[0] != 127 || proxy.address[1] != 0 || proxy.address[2] != 0 ||
         proxy.address[3] != 1 || proxy.port != backend_port || !exact.present ||
         !exact.path.eq(rut::lit_str("/static")) || exact.path.ptr != exact_path ||
-        rut::test::checked_test_difference<u32>(exact.path_span.end, exact.path_span.start) !=
+        rut::test::checked_test_difference(exact.path_span.end, exact.path_span.start) !=
             exact.path.len.value() ||
         exact.span.start >= exact.path_span.start || exact.span.end <= response.span.end ||
         response.status != 200 || !response.body.eq(rut::lit_str("hello world")) ||
         response.body.ptr != body ||
-        rut::test::checked_test_difference<u32>(response.body_span.end, response.body_span.start) !=
+        rut::test::checked_test_difference(response.body_span.end, response.body_span.start) !=
             response.body.len.value() ||
         response.span.start >= response.body_span.start ||
         response.span.end <= response.body_span.end || response.body_span.start == 0 ||
         response.body_span.end >= fragment.size() ||
-        fragment[rut::test::checked_test_difference<u32>(response.body_span.start, 1u)] != '"' ||
+        fragment[rut::test::checked_test_difference(response.body_span.start, 1u)] != '"' ||
         fragment[response.body_span.end] != '"' || server.exact_absolute_redirect.present) {
         error = "#321 nginx text did not retain the exact borrowed body/path/span/provenance model";
         return false;
@@ -22394,23 +22393,23 @@ static bool capture_generated_exact_local_body_multiple_space_order(
         server.span.end != rut::test::checked_test_difference<size_t>(fragment.size(), 1u) ||
         server.listen.port != frontend_port || !root.path.eq(rut::lit_str("/")) ||
         root.path.ptr != root_path ||
-        rut::test::checked_test_difference<u32>(root.path_span.end, root.path_span.start) !=
+        rut::test::checked_test_difference(root.path_span.end, root.path_span.start) !=
             root.path.len.value() ||
         proxy.has_uri || proxy.address[0] != 127 || proxy.address[1] != 0 ||
         proxy.address[2] != 0 || proxy.address[3] != 1 || proxy.port != backend_port ||
         !exact.present || !exact.path.eq(rut::lit_str("/static")) || exact.path.ptr != exact_path ||
-        rut::test::checked_test_difference<u32>(exact.path_span.end, exact.path_span.start) !=
+        rut::test::checked_test_difference(exact.path_span.end, exact.path_span.start) !=
             exact.path.len.value() ||
         exact.span.start >= exact.path_span.start || exact.span.end <= response.span.end ||
         response.status != 200 || response.body.len.value() != spec.content_length ||
         memcmp(response.body.ptr, spec.body, spec.content_length) != 0 ||
         response.body.ptr != body ||
-        rut::test::checked_test_difference<u32>(response.body_span.end, response.body_span.start) !=
+        rut::test::checked_test_difference(response.body_span.end, response.body_span.start) !=
             response.body.len.value() ||
         response.span.start >= response.body_span.start ||
         response.span.end <= response.body_span.end || response.body_span.start == 0 ||
         response.body_span.end >= fragment.size() ||
-        fragment[rut::test::checked_test_difference<u32>(response.body_span.start, 1u)] != '"' ||
+        fragment[rut::test::checked_test_difference(response.body_span.start, 1u)] != '"' ||
         fragment[response.body_span.end] != '"' || server.exact_absolute_redirect.present) {
         error = "#322 nginx text did not retain the exact borrowed body/path/span/source model";
         return false;
@@ -22852,12 +22851,12 @@ static bool capture_generated_bounded_exact_local_path_order(
         proxy.address[3] != 1 || proxy.port != backend_port || !exact.present ||
         !exact.path.eq(rut::lit_str("/healthz")) ||
         exact.path.ptr != fragment.data() + exact.path_span.start ||
-        rut::test::checked_test_difference<u32>(exact.path_span.end, exact.path_span.start) !=
+        rut::test::checked_test_difference(exact.path_span.end, exact.path_span.start) !=
             exact.path.len.value() ||
         exact.response.status != 200 || !exact.response.body.eq(rut::lit_str("successor-static")) ||
         exact.response.body.ptr != fragment.data() + exact.response.body_span.start ||
-        rut::test::checked_test_difference<u32>(exact.response.body_span.end,
-                                                exact.response.body_span.start) !=
+        rut::test::checked_test_difference(exact.response.body_span.end,
+                                           exact.response.body_span.start) !=
             exact.response.body.len.value() ||
         server.exact_absolute_redirect.present) {
         error = "#318 shared fragment did not reach the genuine bounded /healthz semantic model";
@@ -23600,7 +23599,7 @@ static bool run_converter_api_non_root_proxy_uri_differential(
         server.location.path.ptr != fragment.data() + server.location.path_span.start ||
         !proxy.has_uri || !proxy.uri.eq(rut::lit_str("/v1/")) ||
         proxy.uri.ptr != fragment.data() + proxy.uri_span.start ||
-        rut::test::checked_test_difference<u32>(proxy.uri_span.end, proxy.uri_span.start) !=
+        rut::test::checked_test_difference(proxy.uri_span.end, proxy.uri_span.start) !=
             proxy.uri.len.value() ||
         proxy.uri_span.line != 4u || proxy.uri_span.start < proxy.span.start ||
         proxy.uri_span.end >= proxy.span.end || proxy.port != backend_port ||
@@ -23695,14 +23694,14 @@ static bool run_converter_service_root_proxy_uri_differential(
     const auto& proxy = location.proxy_pass;
     if (server.listen.port != frontend_port || !location.path.eq(rut::lit_str("/service/")) ||
         location.path.ptr != fragment.data() + location.path_span.start ||
-        rut::test::checked_test_difference<u32>(location.path_span.end, location.path_span.start) !=
+        rut::test::checked_test_difference(location.path_span.end, location.path_span.start) !=
             location.path.len.value() ||
         location.path_span.line != 3u || location.path_span.col != 12u ||
         location.span.start >= location.path_span.start ||
         location.path_span.end >= proxy.span.start || !proxy.has_uri ||
         !proxy.uri.eq(rut::lit_str("/")) ||
         proxy.uri.ptr != fragment.data() + proxy.uri_span.start ||
-        rut::test::checked_test_difference<u32>(proxy.uri_span.end, proxy.uri_span.start) !=
+        rut::test::checked_test_difference(proxy.uri_span.end, proxy.uri_span.start) !=
             proxy.uri.len.value() ||
         proxy.uri_span.line != 4u || proxy.uri_span.start < proxy.span.start ||
         proxy.uri_span.end >= proxy.span.end || proxy.port != backend_port ||
@@ -34903,7 +34902,7 @@ route exact "/static" { return local_response({
                     !observe_live_count(upstream, process, side, "local zero-upstream window", 0))
                     return false;
             } else {
-                const u32 expected = rut::test::checked_test_difference<u32>(index, 4);
+                const auto expected = rut::test::checked_test_difference<u32>(index, 4);
                 if (!wait_for_request_count(upstream, process, side, expected)) return false;
             }
         }
@@ -35876,12 +35875,12 @@ static bool capture_generated_normalized_exact_trailing_slash_order(
         proxy.address[3] != 1 || proxy.port != backend_port || !exact.present ||
         !exact.path.eq(rut::lit_str("/health/check/")) ||
         exact.path.ptr != fragment.data() + exact.path_span.start ||
-        rut::test::checked_test_difference<u32>(exact.path_span.end, exact.path_span.start) !=
+        rut::test::checked_test_difference(exact.path_span.end, exact.path_span.start) !=
             exact.path.len.value() ||
         exact.response.status != 200 || !exact.response.body.eq(rut::lit_str("successor-static")) ||
         exact.response.body.ptr != fragment.data() + exact.response.body_span.start ||
-        rut::test::checked_test_difference<u32>(exact.response.body_span.end,
-                                                exact.response.body_span.start) !=
+        rut::test::checked_test_difference(exact.response.body_span.end,
+                                           exact.response.body_span.start) !=
             exact.response.body.len.value() ||
         server.exact_absolute_redirect.present) {
         error = "#320 nginx text did not reach the genuine normalized exact semantic model";
@@ -38267,7 +38266,7 @@ static bool capture_static_query_proxy_oracle_side(
                     " did not match its exact Date-normalized forward/redirect wire";
             return false;
         }
-        const u32 expected_forwards = rut::test::checked_test_integer<u32>(
+        const auto expected_forwards = rut::test::checked_test_integer<u32>(
             std::min(rut::test::checked_test_sum<size_t>(i, 1u), profile.forward_count));
         if (!wait_count(expected_forwards) ||
             !observe_count(
@@ -38512,9 +38511,9 @@ static bool validate_static_query_proxy_generated_source(
         "            strip_prefix: \"/api/\",\n"
         "            replace_prefix: \"" +
         std::string(profile.configured_uri) + "\"\n";
-    const u32 route_declarations = rut::test::checked_test_sum<u32>(source.starts_with("route "),
-                                                                    count_text(source, "\nroute "));
-    const u32 pre_route_declarations = rut::test::checked_test_sum<u32>(
+    const auto route_declarations = rut::test::checked_test_sum<u32>(
+        source.starts_with("route "), count_text(source, "\nroute "));
+    const auto pre_route_declarations = rut::test::checked_test_sum<u32>(
         source.starts_with("pre_route "), count_text(source, "\npre_route "));
     if ((profile.expected_generated_source_size != 0u &&
          (source.size() != profile.expected_generated_source_size ||
@@ -38767,9 +38766,9 @@ static bool capture_generated_static_query_proxy_side(
                     if (inst.op != rut::rir::Opcode::RetForwardBundle) continue;
                     rut::test::add_test_count(forward_returns);
                     if (instruction > 0u &&
-                        rir_block.insts[rut::test::checked_test_difference<u32>(instruction, 1u)]
-                                .op == rut::rir::Opcode::ReqSetTargetTransform &&
-                        rir_block.insts[rut::test::checked_test_difference<u32>(instruction, 1u)]
+                        rir_block.insts[rut::test::checked_test_difference(instruction, 1u)].op ==
+                            rut::rir::Opcode::ReqSetTargetTransform &&
+                        rir_block.insts[rut::test::checked_test_difference(instruction, 1u)]
                                 .imm.i32_val == 1)
                         transform_precedes_forward = true;
                 }
@@ -38994,7 +38993,7 @@ static bool capture_generated_static_query_proxy_side(
                     " did not match its exact Date-normalized forward/redirect wire";
             return false;
         }
-        const u32 expected_forwards = rut::test::checked_test_integer<u32>(
+        const auto expected_forwards = rut::test::checked_test_integer<u32>(
             std::min(rut::test::checked_test_sum<size_t>(i, 1u), profile.forward_count));
         if (!wait_count(expected_forwards) ||
             !observe_count(
@@ -39362,7 +39361,7 @@ static bool run_static_query_proxy_differential_self_checks(std::string& error) 
                         pre_route_source,
                         "real-pre-route-hook"))
         return false;
-    const u32 canonical_pre_routes = rut::test::checked_test_sum<u32>(
+    const auto canonical_pre_routes = rut::test::checked_test_sum<u32>(
         sources[0].starts_with("pre_route "), count_text(sources[0], "\npre_route "));
     if (canonical_pre_routes != 1u ||
         count_text(sources[0], kStaticQueryCanonicalTraceHook) != 1u ||
@@ -44005,7 +44004,7 @@ static bool run_exact_loopback_fixed_redirect_oracle_self_checks(std::string& er
          0u,
          " response_size=" + std::to_string(profile->response_size) + " ",
          " response_size=" +
-             std::to_string(rut::test::checked_test_sum<u32>(profile->response_size, 1u)) + " "},
+             std::to_string(rut::test::checked_test_sum(profile->response_size, 1u)) + " "},
         {"redirect-host",
          1u,
          "host=\"alternate-redirect-source.example\"",
@@ -44363,7 +44362,7 @@ static bool capture_pinned_exact_loopback_fixed_redirect_side(
     }
     observation.redirect_upstream_quiet = true;
     for (size_t i = 3u; i < 5u; i++) {
-        const u32 expected_episodes = rut::test::checked_test_difference<u32>(i, 2u);
+        const auto expected_episodes = rut::test::checked_test_difference<u32>(i, 2u);
         if (!send_vector(i) || !wait_episode_count(expected_episodes) ||
             !observe_count(expected_episodes, std::chrono::milliseconds(250)) ||
             !wait_access_count(static_cast<u32>(fixture_position(i)))) {
@@ -45416,7 +45415,7 @@ static bool capture_generated_exact_loopback_fixed_redirect_side(
     }
     observation.redirect_upstream_quiet = true;
     for (size_t i = 3u; i < 5u; i++) {
-        const u32 expected_episodes = rut::test::checked_test_difference<u32>(i, 2u);
+        const auto expected_episodes = rut::test::checked_test_difference<u32>(i, 2u);
         if (!send_vector(i) || !wait_episode_count(expected_episodes) ||
             !observe_count(expected_episodes, std::chrono::milliseconds(250)) ||
             !wait_access_count(static_cast<u32>(fixture_position(i)))) {
@@ -45699,7 +45698,7 @@ static bool run_exact_loopback_fixed_redirect_four_way_self_checks(std::string& 
             "redirect-response",
             0u,
             " " + response_size + " 127.0.0.1 ",
-            " " + std::to_string(rut::test::checked_test_sum<u32>(profile->response_size, 1u)) +
+            " " + std::to_string(rut::test::checked_test_sum(profile->response_size, 1u)) +
                 " 127.0.0.1 ") ||
         !access_rejects("redirect-client", 0u, " 127.0.0.1 s=0", " 127.0.0.2 s=0") ||
         !access_rejects("redirect-outcome", 0u, " s=0", " s=1") ||
@@ -48054,9 +48053,9 @@ static u32 exact_loopback_prefix_expected_source_size(
         }
         return result;
     };
-    return rut::test::checked_test_sum<u32>(
-        rut::test::checked_test_sum<u32>(
-            rut::test::checked_test_difference<u32>(profile.canonical_8080_9000_size, 8u),
+    return rut::test::checked_test_sum(
+        rut::test::checked_test_sum(
+            rut::test::checked_test_difference(profile.canonical_8080_9000_size, 8u),
             digits(frontend_port)),
         digits(backend_port));
 }
@@ -48780,8 +48779,7 @@ static bool capture_generated_exact_loopback_prefix_root_side(
                             return false;
                         }
                         const auto& transform =
-                            rir_block
-                                .insts[rut::test::checked_test_difference<u32>(instruction, 1u)];
+                            rir_block.insts[rut::test::checked_test_difference(instruction, 1u)];
                         if (transform.op != rut::rir::Opcode::ReqSetTargetTransform ||
                             transform.imm.i32_val <= 0) {
                             error = std::string(profile.issue) +
@@ -50298,10 +50296,10 @@ static bool run_wildcard_max_no_uri_prefix_self_checks(std::string& error) {
     const auto maximum_lowered = rut::nginx::lower_to_rut(maximum_parsed.value());
     if (!maximum_lowered || maximum_lowered.value().len != 3386u ||
         rut::nginx::RutSource::kCapacity != 12887u ||
-        rut::test::checked_test_difference<u32>(rut::nginx::RutSource::kCapacity,
-                                                maximum_lowered.value().len) != 9501u ||
-        rut::test::checked_test_difference<u32>(rut::nginx::RutSource::kCapacity - 1u,
-                                                maximum_lowered.value().len) != 9500u ||
+        rut::test::checked_test_difference(rut::nginx::RutSource::kCapacity,
+                                           maximum_lowered.value().len) != 9501u ||
+        rut::test::checked_test_difference(rut::nginx::RutSource::kCapacity - 1u,
+                                           maximum_lowered.value().len) != 9500u ||
         maximum_lowered.value().data[maximum_lowered.value().len] != '\0' ||
         !validate_max_proxy_prefix_generated_source(
             std::string(maximum_lowered.value().data, maximum_lowered.value().len),
@@ -50743,7 +50741,7 @@ static bool capture_generated_exact_loopback_action_side(
         const u32 root_line = exact_first ? 4u : 3u;
         const uintptr_t source_base = reinterpret_cast<uintptr_t>(borrowed_fragment.data());
         const auto line_of = [&](size_t offset) {
-            return rut::test::checked_test_sum<u32>(
+            return rut::test::checked_test_sum(
                 1u,
                 std::count(borrowed_fragment.begin(), borrowed_fragment.begin() + offset, '\n'));
         };
@@ -59363,8 +59361,8 @@ static bool validate_proxy_hide_header_generated_source(const std::string& sourc
     const std::string four_headers =
         "hide_headers: [\"Date\", \"Server\", \"X-Pad\", \"X-Compat-Hidden\"]";
     const std::string three_headers = "hide_headers: [\"Date\", \"Server\", \"X-Pad\"]";
-    const u32 routes = rut::test::checked_test_sum<u32>(source.starts_with("route "),
-                                                        count_text(source, "\nroute "));
+    const auto routes = rut::test::checked_test_sum<u32>(source.starts_with("route "),
+                                                         count_text(source, "\nroute "));
     const u32 forwards =
         count_text(source, "return forward(nginx_upstream, load_balance: .roundRobin");
     if (source.empty() || source.size() != 5341u || source.find('\0') != std::string::npos ||
@@ -59447,7 +59445,7 @@ static bool validate_proxy_hide_header_generated_model(const std::string& fragme
         hidden.name_span.start < hidden.span.start || hidden.name_span.end >= hidden.span.end ||
         hidden.span.end > fragment.size() ||
         fragment.compare(hidden.span.start, 17u, "proxy_hide_header") != 0 ||
-        fragment[rut::test::checked_test_difference<u32>(hidden.span.end, 1u)] != ';' || !lowered) {
+        fragment[rut::test::checked_test_difference(hidden.span.end, 1u)] != ';' || !lowered) {
         error =
             "#373 parsed model lost exact listener/root/no-URI/hidden provenance or admitted an "
             "action/timeout";
@@ -65367,7 +65365,7 @@ static void configure_positive_get_default_origin(Recorder& origin) {
     origin.permit_gated_complete_response = true;
     for (u32 part = 0u; part < 4u; part++) {
         origin.response_fragment_bytes[part] =
-            kPositiveGetDefaultOriginResponse + rut::test::checked_test_product<u32>(part, 33u);
+            kPositiveGetDefaultOriginResponse + rut::test::checked_test_product(part, 33u);
         origin.response_fragment_lengths[part] = 33u;
     }
 }
@@ -65683,20 +65681,20 @@ static bool run_converter_default_buffering_positive_get_differential(
             }
             if (std::chrono::steady_clock::now() >= response_gate_deadline) break;
         }
-        origins[0].response_fragment_permit.store(rut::test::checked_test_sum<u32>(part, 1u),
+        origins[0].response_fragment_permit.store(rut::test::checked_test_sum(part, 1u),
                                                   std::memory_order_release);
-        origins[1].response_fragment_permit.store(rut::test::checked_test_sum<u32>(part, 1u),
+        origins[1].response_fragment_permit.store(rut::test::checked_test_sum(part, 1u),
                                                   std::memory_order_release);
         // Once the fourth application write completes, either frontend may
         // legitimately publish its fully buffered response before its peer.
         // The preceding 400 ms gate already proved that both downstreams were
         // quiet while only the first three fragments were available.
-        if (!wait_both_fragments(rut::test::checked_test_sum<u32>(part, 1u),
+        if (!wait_both_fragments(rut::test::checked_test_sum(part, 1u),
                                  500,
-                                 rut::test::checked_test_sum<u32>(part, 1u) < 4u)) {
+                                 rut::test::checked_test_sum(part, 1u) < 4u)) {
             if (error.empty())
                 error = "#271 origins did not reach response fragment " +
-                        std::to_string(rut::test::checked_test_sum<u32>(part, 1u));
+                        std::to_string(rut::test::checked_test_sum(part, 1u));
             return false;
         }
     }
@@ -65709,8 +65707,8 @@ static bool run_converter_default_buffering_positive_get_differential(
         }
         for (u32 part = 1u; part < 4u; part++) {
             const u64 before =
-                origin.response_fragment_sent_ns[rut::test::checked_test_difference<u32>(part, 1u)]
-                    .load(std::memory_order_acquire);
+                origin.response_fragment_sent_ns[rut::test::checked_test_difference(part, 1u)].load(
+                    std::memory_order_acquire);
             const u64 after =
                 origin.response_fragment_sent_ns[part].load(std::memory_order_acquire);
             if (after <= before || after - before < 350'000'000ull ||
@@ -71492,7 +71490,7 @@ static bool run_pinned_nginx_default_buffering_206_range_three_publication_compl
     u64 write_ns[4]{};
     write_ns[1] = first_write_ns;
     const auto release_followup = [&](u32 ordinal) {
-        const u32 prior = rut::test::checked_test_difference<u32>(ordinal, 1u);
+        const auto prior = rut::test::checked_test_difference(ordinal, 1u);
         const u64 prior_write_ns = write_ns[prior];
         const u64 target_ns = rut::test::checked_test_sum<u64>(prior_write_ns, 600'000'000ull);
         const u64 deadline_ns = rut::test::checked_test_sum<u64>(prior_write_ns, 750'000'000ull);
@@ -71615,8 +71613,8 @@ static bool run_pinned_nginx_default_buffering_206_range_three_publication_compl
         }
         const u32 count = origin.response_fragments_sent.load(std::memory_order_acquire);
         write_ns[ordinal] =
-            origin.response_fragment_sent_ns[rut::test::checked_test_difference<u32>(ordinal, 1u)]
-                .load(std::memory_order_relaxed);
+            origin.response_fragment_sent_ns[rut::test::checked_test_difference(ordinal, 1u)].load(
+                std::memory_order_relaxed);
         if (count != ordinal || write_ns[ordinal] <= prior_write_ns ||
             rut::test::checked_test_difference<size_t>(write_ns[ordinal], prior_write_ns) <
                 550'000'000ull ||
@@ -77536,7 +77534,7 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
     for (size_t side = 0u; side < 2u; side++) write_ns[side][1] = first_write_ns[side];
 
     const auto release_followup = [&](u32 ordinal) {
-        const u32 prior = rut::test::checked_test_difference<u32>(ordinal, 1u);
+        const auto prior = rut::test::checked_test_difference(ordinal, 1u);
         bool quiet_complete[2] = {false, false};
         while (!quiet_complete[0] || !quiet_complete[1]) {
             for (size_t side = 0u; side < 2u; side++) {
@@ -77706,8 +77704,7 @@ static bool run_converter_default_buffering_206_range_three_publication_completi
             const auto& origin = origins[side];
             const u32 count = origin.response_fragments_sent.load(std::memory_order_acquire);
             write_ns[side][ordinal] =
-                origin
-                    .response_fragment_sent_ns[rut::test::checked_test_difference<u32>(ordinal, 1u)]
+                origin.response_fragment_sent_ns[rut::test::checked_test_difference(ordinal, 1u)]
                     .load(std::memory_order_relaxed);
             if (count != ordinal || write_ns[side][ordinal] <= write_ns[side][prior] ||
                 rut::test::checked_test_difference<size_t>(
@@ -79369,7 +79366,7 @@ static bool run_pinned_nginx_custom_hide_timeout_probe(
     u64 eof_ns = 0u;
     const auto response_deadline =
         std::chrono::steady_clock::now() +
-        std::chrono::seconds(rut::test::checked_test_sum<u32>(timeout_seconds, 2u));
+        std::chrono::seconds(rut::test::checked_test_sum(timeout_seconds, 2u));
     while (std::chrono::steady_clock::now() < response_deadline) {
         pollfd state{client, POLLIN | POLLHUP | POLLERR, 0};
         const int ready = poll(&state, 1, 10);

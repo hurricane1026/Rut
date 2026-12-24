@@ -463,10 +463,10 @@ struct DnsPacket {
         return size;
     }
     void size(u32 at) {
-        const u32 value =
-            test::checked_test_difference<u32>(test::checked_test_difference<u32>(length, at), 2);
+        const auto value =
+            test::checked_test_difference(test::checked_test_difference(length, at), 2);
         bytes[at] = static_cast<u8>(value >> 8);
-        bytes[test::checked_test_sum<u32>(at, 1)] = test::checked_test_integer<u8>(value & 0xffu);
+        bytes[test::checked_test_sum(at, 1)] = test::checked_test_integer<u8>(value & 0xffu);
     }
     u32 cname(const char* owner, const char* target, u32 ttl = 30) {
         const u32 at = record(owner, 5, ttl), target_at = length;

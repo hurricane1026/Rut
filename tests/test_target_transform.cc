@@ -155,7 +155,7 @@ TEST(target_transform, duplicate_add_is_stable_and_does_not_consume_storage) {
     CHECK_EQ(cfg.target_transform_bytes_used, bytes);
     REQUIRE_EQ(cfg.add_target_transform(transform({other_strip, 7}, {other_replace, 4})), 2u);
     CHECK_EQ(cfg.target_transform_count, 2u);
-    CHECK_EQ(cfg.target_transform_bytes_used, test::checked_test_sum<u32>(bytes, 11u));
+    CHECK_EQ(cfg.target_transform_bytes_used, test::checked_test_sum(bytes, 11u));
 }
 
 TEST(target_transform, query_bearing_populate_owns_and_duplicate_add_reuses_storage) {

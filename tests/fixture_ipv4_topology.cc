@@ -2369,7 +2369,7 @@ static bool valid_network_plan(const NetworkPlan& plan, IPv4Range* parsed = null
     if (!parse_cidr_range(plan.subnet, true, subnet) || subnet.prefix != 28 ||
         !private_rfc1918(subnet) || !parse_ipv4(plan.gateway, gateway) ||
         !format_ipv4(gateway, canonical_gateway) || canonical_gateway != plan.gateway ||
-        gateway != rut::test::checked_test_sum<u32>(subnet.low, 1u) || gateway >= subnet.high)
+        gateway != rut::test::checked_test_sum(subnet.low, 1u) || gateway >= subnet.high)
         return false;
     if (parsed != nullptr) *parsed = subnet;
     return true;
@@ -2641,7 +2641,7 @@ static bool choose_address(const std::string& subnet,
     if (!parse_cidr(subnet, low, high) || !valid_gateway(subnet, gateway) ||
         !parse_ipv4(gateway, gateway_value))
         return false;
-    for (u32 candidate = rut::test::checked_test_sum<u32>(low, 1u); candidate < high;
+    for (auto candidate = rut::test::checked_test_sum(low, 1u); candidate < high;
          rut::test::add_test_count(candidate)) {
         if (candidate == gateway_value || ((candidate >> 24) & 0xffu) == 127u ||
             ((candidate >> 24) & 0xffu) == 0u || candidate == low || candidate == high)
@@ -3273,8 +3273,7 @@ static bool pure_holder_retirement_self_checks(std::string& error) {
             timeout, PureHolderRetirementFault::RemovalRecoveryUncertain, error);
         if (result.settled || result.operation_ok || !timeout.holder_exists ||
             timeout.holder_remove_count != 1u ||
-            timeout.observation_count !=
-                rut::test::checked_test_sum<u32>(observations_before, 1u)) {
+            timeout.observation_count != rut::test::checked_test_sum(observations_before, 1u)) {
             error = "pure holder retirement uncertain recovery did not fail closed";
             return false;
         }

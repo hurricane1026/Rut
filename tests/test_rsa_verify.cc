@@ -159,9 +159,9 @@ TEST(rsa_verify, key_widths_binary_empty_limits_and_strict_encoding) {
             const u32 positions[] = {0,
                                      1,
                                      2,
-                                     test::checked_test_difference<u32>(signature_len, 52),
-                                     test::checked_test_difference<u32>(signature_len, 33),
-                                     test::checked_test_difference<u32>(signature_len, 1)};
+                                     test::checked_test_difference(signature_len, 52),
+                                     test::checked_test_difference(signature_len, 33),
+                                     test::checked_test_difference(signature_len, 1)};
             for (u32 index : positions) {
                 // A leading 1 can exceed a non-byte-aligned modulus; that
                 // representative is already covered by the explicit s == n test.

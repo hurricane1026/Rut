@@ -855,7 +855,7 @@ TEST(hash, consistent_hash_distribution_remapping_and_eligibility) {
         const sockaddr_in reverse[] = {addresses[1], addresses[0]};
         const u16 reversed[] = {3, 1};
         CHECK_EQ(select_consistent_hash(spec, reverse, reversed, 2, 3),
-                 test::checked_test_difference<u32>(1u, old));
+                 test::checked_test_difference(1u, old));
         CHECK_EQ(select_consistent_hash(spec, addresses, weights, 8, 128), 7u);
     }
     CHECK(hits[0] > 24000 && hits[0] < 26000);

@@ -824,7 +824,7 @@ TEST(capture_control, existing_connection_resolves_slice_on_enable) {
 // Helper: send a request on an existing connection, bypassing inject_and_dispatch
 // (which overwrites recv_buf with mock bytes). Returns send_buf length for send completion.
 static u32 send_request(SmallLoop& loop, Connection& conn, const char* req_str) {
-    const u32 req_len = test_cstr_length(req_str);
+    const auto req_len = test_cstr_length(req_str);
 
     conn.recv_buf.reset();
     conn.recv_buf.write(reinterpret_cast<const u8*>(req_str), req_len);

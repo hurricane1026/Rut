@@ -2097,7 +2097,7 @@ TEST(response_body_chain, proven_large_body_moves_into_bulk_nodes) {
     while (stored < sizeof(body)) {
         u32 remaining = 0;
         REQUIRE(!sub_overflow(sizeof(body), stored, &remaining));
-        const u32 n = remaining < SlicePool::kSliceSize ? remaining : SlicePool::kSliceSize;
+        const auto n = remaining < SlicePool::kSliceSize ? remaining : SlicePool::kSliceSize;
         REQUIRE(chain.append(pool, body + stored, n));
         REQUIRE(try_add_to(&stored, n));
     }

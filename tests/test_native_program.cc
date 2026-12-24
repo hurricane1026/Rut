@@ -545,7 +545,7 @@ TEST(native_program, password_header_suspends_after_compiler_exit_and_source_rem
         CHECK_EQ(result.next_state, 0u);
         REQUIRE(result.yield_payload_u32() > 0 && result.yield_payload_u32() <= 10);
         REQUIRE(monotonic_us() < deadline);
-        usleep(test::checked_test_product<u32>(result.yield_payload_u32(), 1000));
+        usleep(test::checked_test_product(result.yield_payload_u32(), 1000));
     }
     CHECK(suspended);
     CHECK_EQ(conn.req_header_override_count, 1u);
@@ -860,7 +860,7 @@ TEST(native_program, large_body_file_is_owned_by_server) {
     auto& b = owner.p->config.response_bodies[0];
     CHECK_EQ(b.len, 1048576u);
     CHECK_EQ(b.data[0], 'x');
-    CHECK_EQ(b.data[test::checked_test_difference<u32>(b.len, 1)], 'x');
+    CHECK_EQ(b.data[test::checked_test_difference(b.len, 1)], 'x');
 #ifdef __linux__
     REQUIRE(b.file_ref);
     int fd = b.file_fd();
@@ -1404,7 +1404,7 @@ route GET "/nested-string" { return websocket(backend) { message in
         i64 used = 0, produced = 0;
         REQUIRE(ws_inspect(inspector,
                            input,
-                           test::checked_test_sum<u32>(payload_len, 2),
+                           test::checked_test_sum(payload_len, 2),
                            output,
                            sizeof(output),
                            message,
@@ -1415,7 +1415,7 @@ route GET "/nested-string" { return websocket(backend) { message in
                            &produced,
                            route.ws_forward_texts,
                            route.ws_forward_text_count) == WsInspectStatus::Ok);
-        CHECK_EQ(used, test::checked_test_sum<u32>(payload_len, 2));
+        CHECK_EQ(used, test::checked_test_sum(payload_len, 2));
         CHECK_EQ(output[0], 0x81u);
         CHECK_EQ(output[1], strlen(expected));
         CHECK(memcmp(output + 2, expected, strlen(expected)) == 0);
@@ -3256,7 +3256,7 @@ TEST(native_program, forward_load_balance_survives_relocation_without_live_gauge
         const auto result =
             jit::HandlerResult::unpack(cfg.routes[i].fn(&conn, &ctx, nullptr, 0, nullptr));
         CHECK_EQ(result.action, jit::HandlerAction::Forward);
-        CHECK_EQ(conn.forward_load_balance.site, test::checked_test_sum<u32>(i, 1));
+        CHECK_EQ(conn.forward_load_balance.site, test::checked_test_sum(i, 1));
         CHECK_EQ(conn.forward_load_balance.policy,
                  i == 0 ? LoadBalancePolicy::RoundRobin : LoadBalancePolicy::LeastRequests);
         CHECK_EQ(cfg.backend_selection[0].active[0][0], 0u);
@@ -4412,7 +4412,7 @@ TEST(native_program, string_split_executes_owned_dynamic_fields_at_both_optimiza
                 const u64 minimum = sizeof(CollectedValues) + item.count * sizeof(Str);
                 CHECK(arena.space_used() >= minimum);
                 CHECK(arena.space_used() <= minimum + item.input.len.value() +
-                                                test::checked_test_product<u32>(7u, item.count));
+                                                test::checked_test_product(7u, item.count));
             } else {
                 CHECK_EQ(arena.space_used(), 0u);
             }

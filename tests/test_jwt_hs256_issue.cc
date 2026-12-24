@@ -57,7 +57,7 @@ bool decode_base64url(Str input, char* output, u32 capacity, u32& length) {
             test::add_test_count(length);
         }
     }
-    const u32 mask = test::checked_test_difference<u32>(test::test_bit<u32>(bits), 1u);
+    const auto mask = test::checked_test_difference(test::test_bit<u32>(bits), 1u);
     return (accumulator.bits() & mask) == 0;
 }
 
@@ -74,7 +74,7 @@ bool authenticate(Str token, Str key, char* payload, u32 capacity, u32& payload_
             return false;
     }
     if (first == token.len.value() || second == token.len.value() || first == 0 ||
-        second <= test::checked_test_sum<u32>(first, 1))
+        second <= test::checked_test_sum(first, 1))
         return false;
     char header[128];
     u32 header_len = 0;
@@ -105,7 +105,7 @@ bool authenticate(Str token, Str key, char* payload, u32 capacity, u32& payload_
         return false;
     return decode_base64url(
         {token.ptr + first + 1,
-         test::checked_test_difference<u32>(test::checked_test_difference<u32>(second, first), 1)},
+         test::checked_test_difference(test::checked_test_difference(second, first), 1)},
         payload,
         capacity,
         payload_len);
@@ -156,8 +156,8 @@ TEST(jwt_hs256_issue, fixed_profile_round_trips_signature_and_lifetime_claims) {
 
     char changed[kMaxJwtHs256TokenBytes];
     for (u32 i = 0; i < token_len; ++i) changed[i] = token[i];
-    changed[test::checked_test_difference<u32>(token_len, 1)] =
-        changed[test::checked_test_difference<u32>(token_len, 1)] == 'A' ? 'B' : 'A';
+    changed[test::checked_test_difference(token_len, 1)] =
+        changed[test::checked_test_difference(token_len, 1)] == 'A' ? 'B' : 'A';
     CHECK(!authenticate(
         {changed, token_len}, {key, sizeof(key)}, payload, sizeof(payload), payload_len));
     key[0] = 'x';
@@ -220,7 +220,7 @@ TEST(jwt_hs256_issue, rejects_weak_keys_bad_text_bad_time_and_small_output) {
                            1000,
                            1,
                            token,
-                           test::checked_test_difference<u32>(exact_length, 1),
+                           test::checked_test_difference(exact_length, 1),
                            length));
     CHECK_EQ(length, 0u);
     for (u32 i = 0; i < exact_length; ++i) CHECK_EQ(token[i], 'z');
@@ -321,8 +321,8 @@ TEST(jwt_hs256_issue, issues_jti_with_bounded_validation_and_verified_signature)
         claims, {payload, payload_len}, lit_str("issuer"), lit_str("orders"), 1700000000, 60, 60));
     char tampered[kMaxJwtHs256TokenBytes];
     for (u32 i = 0; i < length; ++i) tampered[i] = token[i];
-    tampered[test::checked_test_difference<u32>(length, 1)] =
-        tampered[test::checked_test_difference<u32>(length, 1)] == 'A' ? 'B' : 'A';
+    tampered[test::checked_test_difference(length, 1)] =
+        tampered[test::checked_test_difference(length, 1)] == 'A' ? 'B' : 'A';
     CHECK(!authenticate(
         {tampered, length}, {key, sizeof(key)}, payload, sizeof(payload), payload_len));
 
@@ -366,8 +366,8 @@ TEST(jwt_hs256_issue, issues_jti_with_bounded_validation_and_verified_signature)
     REQUIRE(fixed_text.len.to(&fixed_payload));
     char boundary[kMaxJwtHs256PayloadBytes];
     for (char& byte : boundary) byte = 'x';
-    const u32 exact_id_length =
-        test::checked_test_difference<u32>(kMaxJwtHs256PayloadBytes, fixed_payload);
+    const auto exact_id_length =
+        test::checked_test_difference(kMaxJwtHs256PayloadBytes, fixed_payload);
     CHECK(jwt_hs256_issue_with_id({key, sizeof(key)},
                                   lit_str("s"),
                                   lit_str("i"),
@@ -393,7 +393,7 @@ TEST(jwt_hs256_issue, issues_jti_with_bounded_validation_and_verified_signature)
                                    lit_str("s"),
                                    lit_str("i"),
                                    lit_str("a"),
-                                   {boundary, test::checked_test_sum<u32>(exact_id_length, 1)},
+                                   {boundary, test::checked_test_sum(exact_id_length, 1)},
                                    1000,
                                    1,
                                    token,
@@ -430,7 +430,7 @@ TEST(jwt_hs256_issue, issues_jti_with_bounded_validation_and_verified_signature)
                                    1000,
                                    1,
                                    token,
-                                   test::checked_test_difference<u32>(exact, 1),
+                                   test::checked_test_difference(exact, 1),
                                    length));
     CHECK_EQ(length, 0u);
     char aliased[32] = "identifier";
@@ -491,8 +491,8 @@ TEST(jwt_hs256_issue, issues_jti_and_one_scope_with_verified_signature_without_a
                 "\"iat\":1700000000,\"exp\":1700000900}"))));
     char tampered[kMaxJwtHs256TokenBytes];
     __builtin_memcpy(tampered, token, length);
-    tampered[test::checked_test_difference<u32>(length, 1)] =
-        tampered[test::checked_test_difference<u32>(length, 1)] == 'A' ? 'B' : 'A';
+    tampered[test::checked_test_difference(length, 1)] =
+        tampered[test::checked_test_difference(length, 1)] == 'A' ? 'B' : 'A';
     CHECK(!authenticate(
         {tampered, length}, {key, sizeof(key)}, payload, sizeof(payload), payload_len));
     json::Document claims;
@@ -512,8 +512,8 @@ TEST(jwt_hs256_issue, issues_jti_and_one_scope_with_verified_signature_without_a
     u32 high = sizeof(large_subject);
     u32 largest_valid = 0;
     while (low <= high) {
-        const u32 mid =
-            test::checked_test_sum<u32>(low, (test::checked_test_difference<u32>(high, low)) / 2);
+        const auto mid =
+            test::checked_test_sum(low, (test::checked_test_difference(high, low)) / 2);
         u32 trial_len = 0;
         if (jwt_hs256_issue_with_id_and_scope({key, sizeof(key)},
                                               {large_subject, mid},
@@ -527,10 +527,10 @@ TEST(jwt_hs256_issue, issues_jti_and_one_scope_with_verified_signature_without_a
                                               sizeof(token),
                                               trial_len)) {
             largest_valid = mid;
-            low = test::checked_test_sum<u32>(mid, 1);
+            low = test::checked_test_sum(mid, 1);
         } else {
             if (mid == 0) break;
-            high = test::checked_test_difference<u32>(mid, 1);
+            high = test::checked_test_difference(mid, 1);
         }
     }
     CHECK_GT(largest_valid, 0u);
@@ -612,7 +612,7 @@ TEST(jwt_hs256_issue, issues_jti_and_one_scope_with_verified_signature_without_a
                                              1700000000,
                                              900,
                                              token,
-                                             test::checked_test_difference<u32>(token_size, 1),
+                                             test::checked_test_difference(token_size, 1),
                                              length));
     CHECK_EQ(length, 0u);
     u32 scope_overlap[4] = {};
@@ -692,13 +692,13 @@ TEST(jwt_hs256_issue, scope_list_preserves_bytes_and_matches_independent_signatu
     CHECK(!jwt_has_scope(document, {payload, payload_len}, scope));
 
     // A whole-list limit does not relax the existing combined payload bound.
-    const u32 overhead = test::checked_test_difference<u32>(payload_len, scope.len.value());
+    const auto overhead = test::checked_test_difference(payload_len, scope.len.value());
     char large_scopes[json::kMaxBytes + 1];
     for (u32 i = 0; i < sizeof(large_scopes); ++i) large_scopes[i] = i % 2 == 0 ? 'a' : ' ';
-    const u32 exact_scope_bytes =
-        test::checked_test_difference<u32>(kMaxJwtHs256PayloadBytes, overhead);
+    const auto exact_scope_bytes =
+        test::checked_test_difference(kMaxJwtHs256PayloadBytes, overhead);
     // End on a nonempty token without changing the requested boundary length.
-    large_scopes[test::checked_test_difference<u32>(exact_scope_bytes, 1)] = 'a';
+    large_scopes[test::checked_test_difference(exact_scope_bytes, 1)] = 'a';
     REQUIRE(jwt_hs256_issue_with_id_and_scope({key, sizeof(key)},
                                               lit_str("alice"),
                                               lit_str("issuer"),
@@ -721,7 +721,7 @@ TEST(jwt_hs256_issue, scope_list_preserves_bytes_and_matches_independent_signatu
         lit_str("issuer"),
         lit_str("orders"),
         lit_str("request-18"),
-        {large_scopes, test::checked_test_sum<u32>(exact_scope_bytes, 1)},
+        {large_scopes, test::checked_test_sum(exact_scope_bytes, 1)},
         1700000000,
         900,
         token,

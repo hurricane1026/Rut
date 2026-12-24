@@ -226,7 +226,7 @@ const char* setup(Resources& resources,
         resources.fds[3] = bpf_call(BPF_MAP_CREATE, attr);
         if (resources.fds[3] < 0) return "budget_map_create";
         for (auto index : checked_index_range<2>::constant<2>()) {
-            const uint32_t key = index.to<uint32_t>();
+            const auto key = index.to<uint32_t>();
             const uint32_t kValue = 1048576;
             attr = {};
             attr.map_fd = resources.fds[3];
@@ -505,7 +505,7 @@ int main(int argc, char** argv) {
             if (!strcmp(mode, "required") && !kIneligible) return 1;
             if (resources.fds[0] >= 0) {
                 for (auto index : checked_index_range<2>::constant<2>()) {
-                    const uint32_t key = index.to<uint32_t>();
+                    const auto key = index.to<uint32_t>();
                     if (!resources.inserted[key]) continue;
                     union bpf_attr remove{};
                     remove.map_fd = resources.fds[0];

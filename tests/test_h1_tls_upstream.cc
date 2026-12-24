@@ -80,7 +80,7 @@ struct Origin {
             if (ssl && SSL_set_fd(ssl, client) == 1 && SSL_accept(ssl) == 1) {
                 u32 used = 0;
                 while (used < sizeof(s.request) - 1) {
-                    const i32 n =
+                    const auto n =
                         SSL_read(ssl,
                                  s.request + used,
                                  test::checked_test_difference<int>(sizeof(s.request) - 1, used));
@@ -105,10 +105,10 @@ struct Origin {
                     if (const char* length = strstr(s.request, "Content-Length: ")) {
                         u32 expected = 0;
                         for (length += 16; *length >= '0' && *length <= '9'; ++length)
-                            expected = test::checked_test_sum<u32>(
-                                test::checked_test_product<u32>(expected, 10),
+                            expected = test::checked_test_sum(
+                                test::checked_test_product(expected, 10),
                                 test::checked_test_difference<u32>(*length, '0'));
-                        u32 received = test::checked_test_difference<u32>(
+                        auto received = test::checked_test_difference(
                             used, test::checked_test_byte_distance<u32>(end + 4, s.request));
                         char input[4096];
                         while (received < expected) {
@@ -132,9 +132,9 @@ struct Origin {
                             memset(body, 'x', sizeof(body));
                             for (u32 offset = 0; offset < s.body_size;) {
                                 const u32 n =
-                                    test::checked_test_difference<u32>(s.body_size, offset) <
+                                    test::checked_test_difference(s.body_size, offset) <
                                             sizeof(body)
-                                        ? test::checked_test_difference<u32>(s.body_size, offset)
+                                        ? test::checked_test_difference(s.body_size, offset)
                                         : sizeof(body);
                                 const i32 written = SSL_write(ssl, body, static_cast<int>(n));
                                 if (written <= 0) break;
@@ -347,8 +347,8 @@ void exercise(rut::test::TestCase* _tc,
         char body[4096];
         memset(body, 'b', sizeof(body));
         for (u32 sent = 0; sent < upload;) {
-            const u32 n = test::checked_test_difference<u32>(upload, sent) < sizeof(body)
-                              ? test::checked_test_difference<u32>(upload, sent)
+            const u32 n = test::checked_test_difference(upload, sent) < sizeof(body)
+                              ? test::checked_test_difference(upload, sent)
                               : sizeof(body);
             const auto written = ssl ? SSL_write(ssl, body, static_cast<int>(n))
                                      : send(client, body, n, MSG_NOSIGNAL);
@@ -373,13 +373,13 @@ void exercise(rut::test::TestCase* _tc,
             const auto n =
                 ssl ? SSL_read(ssl, block, sizeof(block)) : recv(client, block, sizeof(block), 0);
             if (n <= 0) break;
-            const u32 room = test::checked_test_difference<u32>(
+            const auto room = test::checked_test_difference<u32>(
                 sizeof(prefix) - 1, (total < sizeof(prefix) - 1 ? total : sizeof(prefix) - 1));
             const u32 take = static_cast<u32>(n) < room ? static_cast<u32>(n) : room;
             if (take) memcpy(prefix + total, block, take);
             if (const char* start = strstr(prefix, "\r\n\r\n")) {
-                const u32 offset = test::checked_test_byte_distance<u32>(start + 4, prefix);
-                for (u32 i = total < offset ? test::checked_test_difference<u32>(offset, total) : 0;
+                const auto offset = test::checked_test_byte_distance<u32>(start + 4, prefix);
+                for (auto i = total < offset ? test::checked_test_difference(offset, total) : 0;
                      i < test::checked_test_integer<u32>(n);
                      ++i)
                     if (block[i] != 'x') body_valid = false;
@@ -388,7 +388,7 @@ void exercise(rut::test::TestCase* _tc,
             if (hold_after_response) {
                 const char* response_body = strstr(prefix, "\r\n\r\n");
                 if (response_body &&
-                    total >= test::checked_test_sum<u32>(
+                    total >= test::checked_test_sum(
                                  test::checked_test_byte_distance<u32>(response_body + 4, prefix),
                                  origin.body_size))
                     break;
@@ -408,16 +408,16 @@ void exercise(rut::test::TestCase* _tc,
             const char* body = strstr(prefix, "\r\n\r\n");
             CHECK(body);
             if (body) {
-                if (test::checked_test_difference<u32>(
+                if (test::checked_test_difference(
                         total, test::checked_test_integer<u32>(body + 4 - prefix)) !=
                     origin.body_size)
                     fprintf(stderr,
                             "body bytes: %u expected %u prefix %.90s\n",
-                            test::checked_test_difference<u32>(
+                            test::checked_test_difference(
                                 total, test::checked_test_integer<u32>(body + 4 - prefix)),
                             origin.body_size,
                             prefix);
-                CHECK_EQ(test::checked_test_difference<u32>(
+                CHECK_EQ(test::checked_test_difference(
                              total, test::checked_test_integer<u32>(body + 4 - prefix)),
                          origin.body_size);
             }

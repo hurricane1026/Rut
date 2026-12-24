@@ -82,8 +82,8 @@ struct Peer {
             if (n > 12 && n <= kMaxRequestSize) {
                 __atomic_add_fetch(&p.queries, 1u, __ATOMIC_RELAXED);
                 if (!p.silence) {
-                    const u32 question = test::checked_test_integer<u32>(n);
-                    u32 length = response(packet, question, 1, p.ttl);
+                    const auto question = test::checked_test_integer<u32>(n);
+                    auto length = response(packet, question, 1, p.ttl);
                     if (p.alias && packet[12] == 5 && !memcmp(packet + 13, "cache", 5)) {
                         length = question;
                         test::append_test_bytes(packet, length, kAliasRecord, sizeof(kAliasRecord));
@@ -92,8 +92,8 @@ struct Peer {
                         // A TCP connection to the limited broadcast address is
                         // rejected immediately on every supported platform.
                         constexpr u8 kBroadcast[] = {255, 255, 255, 255};
-                        const u32 address =
-                            test::checked_test_difference<u32>(length, sizeof(kBroadcast));
+                        const auto address =
+                            test::checked_test_difference(length, sizeof(kBroadcast));
                         memcpy(packet + address, kBroadcast, sizeof(kBroadcast));
                         u8 duplicate[sizeof(kAddressRecord)];
                         memcpy(duplicate, packet + question, sizeof(duplicate));
@@ -426,7 +426,7 @@ TEST(dns, distinct_address_overflow_is_reported_without_counting_duplicates) {
     CHECK(result.overflow);
     put(packet + 6, 9);
     test::subtract_test_count(end, sizeof(record));
-    packet[test::checked_test_difference<u32>(end, 1u)] = 1;
+    packet[test::checked_test_difference(end, 1u)] = 1;
     CHECK(dns_answer(packet, end, "cache.example", 7, result) == DnsAnswer::Addresses);
     CHECK_EQ(result.count, 8u);
     CHECK_FALSE(result.overflow);

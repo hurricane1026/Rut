@@ -1357,7 +1357,7 @@ TEST(jit, codegen_rejects_yielding_cycle_and_returns_counterexample) {
     const u32 resume_block =
         fn.has_explicit_resume_blocks ? fn.resume_blocks[1] : fn.resume_terminal_block;
     auto& resume = fn.blocks[resume_block];
-    auto& terminal = resume.insts[test::checked_test_difference<u32>(resume.inst_count, 1)];
+    auto& terminal = resume.insts[test::checked_test_difference(resume.inst_count, 1)];
     const Instruction original = terminal;
     terminal = {};
     terminal.op = Opcode::Jmp;
@@ -1750,7 +1750,7 @@ TEST(jit, websocket_message_inputs_reuse_general_expression_codegen) {
                     : field == WsMessageFieldId::Kind
                         ? test::checked_test_difference<u32>(opcode, 1u)
                     : field == WsMessageFieldId::Direction
-                        ? test::checked_test_difference<u32>(1u, client)
+                        ? test::checked_test_difference(1u, client)
                     : field == WsMessageFieldId::FromClient            ? client
                     : field == WsMessageFieldId::IsText                ? opcode == 1u
                     : field == WsMessageFieldId::IsBinary              ? opcode == 2u
@@ -1767,7 +1767,7 @@ TEST(jit, websocket_message_inputs_reuse_general_expression_codegen) {
                         : 1u;
                 auto result = HandlerResult::unpack(handler(
                     connection.get(), nullptr, bytes, sizeof(bytes), nullptr, opcode, client));
-                CHECK_EQ(result.status_code, test::checked_test_sum<u32>(200u, expected));
+                CHECK_EQ(result.status_code, test::checked_test_sum(200u, expected));
             }
         }
         engine.shutdown();
@@ -25632,8 +25632,8 @@ TEST(jit, websocket_explicit_control_graphs_use_the_condition_node_budget) {
         nodes[i].accessor = i == 0 ? 2 : 35;
         nodes[i].cmp = 2;
         nodes[i].bound = 1;
-        nodes[i].pass_target = test::checked_test_sum<u32>(i, 1) < WsLenGuardSpec::kMaxConditions
-                                   ? test::checked_test_sum<u32>(i, 1)
+        nodes[i].pass_target = test::checked_test_sum(i, 1) < WsLenGuardSpec::kMaxConditions
+                                   ? test::checked_test_sum(i, 1)
                                    : ws_control_return(0);
         nodes[i].fail_target = ws_control_return(1);
     }
@@ -28262,9 +28262,8 @@ route POST "/decode" {
     char request[json::kMaxBytes + 128];
     const int header_len = snprintf(
         request, sizeof(request), "POST /decode HTTP/1.1\r\nContent-Length: %u\r\n\r\n", body_len);
-    REQUIRE(header_len > 0 &&
-            test::checked_test_sum<u32>(test::checked_test_integer<u32>(header_len), body_len) <
-                sizeof(request));
+    REQUIRE(header_len > 0 && test::checked_test_sum(test::checked_test_integer<u32>(header_len),
+                                                     body_len) < sizeof(request));
     __builtin_memcpy(request + header_len, body, body_len);
 
     SlicePool pool;
@@ -28276,7 +28275,7 @@ route POST "/decode" {
         handler(connection.get(),
                 nullptr,
                 reinterpret_cast<const u8*>(request),
-                test::checked_test_sum<u32>(test::checked_test_integer<u32>(header_len), body_len),
+                test::checked_test_sum(test::checked_test_integer<u32>(header_len), body_len),
                 nullptr));
     CHECK_EQ(result.status_code, 200u);
     CHECK(connection->json_arena.space_used() < 128 * 1024u);
@@ -29011,10 +29010,10 @@ TEST(jit, large_inlined_auth_policy_grows_expression_pools) {
     // A balanced tree exercises thousands of nodes without making source nesting
     // depth or the number of locals/guards the limiting factor.
     auto choices = [](auto&& self, u32 begin, u32 end) -> std::string {
-        if (test::checked_test_difference<u32>(end, begin) == 1)
+        if (test::checked_test_difference(end, begin) == 1)
             return "value == \"consumer-" + std::to_string(begin) + "\"";
-        const u32 middle = test::checked_test_sum<u32>(
-            begin, (test::checked_test_difference<u32>(end, begin)) / 2);
+        const auto middle =
+            test::checked_test_sum(begin, (test::checked_test_difference(end, begin)) / 2);
         return "(" + self(self, begin, middle) + " || " + self(self, middle, end) + ")";
     };
     const std::string source =
@@ -29068,10 +29067,10 @@ TEST(jit, codegen_grows_block_map_beyond_stack_scratch) {
     for (auto& block : blocks) block = V(b.create_block(fn, lit("step")));
     for (u32 i = 0; i < 96; ++i) {
         b.set_insert_point(fn, blocks[i]);
-        if (test::checked_test_sum<u32>(i, 1) == 96) {
+        if (test::checked_test_sum(i, 1) == 96) {
             VOK(b.emit_ret_status(204));
         } else {
-            VOK(b.emit_jmp(blocks[test::checked_test_sum<u32>(i, 1)]));
+            VOK(b.emit_jmp(blocks[test::checked_test_sum(i, 1)]));
         }
     }
     auto cg = codegen(tc.mod);
@@ -31695,8 +31694,8 @@ TEST(jit, rotating_jwt_secrets_preserve_claims_and_pin_algorithms) {
     std::string source = "import \"middleware/auth.rut\"\n";
     for (u32 algorithm = 0; algorithm < 3; ++algorithm) {
         for (u32 config = 0; config < kConfigurations; ++config) {
-            const u32 route = test::checked_test_sum<u32>(
-                test::checked_test_product<u32>(algorithm, kConfigurations), config);
+            const auto route = test::checked_test_sum(
+                test::checked_test_product(algorithm, kConfigurations), config);
             source += "route GET \"/" + std::to_string(route) + "\" {\n";
             source += "let claims = auth.rotatingJwtDocumentHs" +
                       std::string(kTokens[algorithm].algorithm + 2) +
@@ -31782,8 +31781,8 @@ TEST(jit, rotating_jwt_secrets_preserve_claims_and_pin_algorithms) {
     for (u32 algorithm = 0; algorithm < 3; ++algorithm) {
         const auto& fixture = kTokens[algorithm];
         for (u32 config = 0; config < kConfigurations; ++config) {
-            const u32 route = test::checked_test_sum<u32>(
-                test::checked_test_product<u32>(algorithm, kConfigurations), config);
+            const auto route = test::checked_test_sum(
+                test::checked_test_product(algorithm, kConfigurations), config);
             const u16 current_status = config == 3 ? 503 : (config == 2 || config >= 5 ? 401 : 204);
             const u16 previous_status =
                 config == 3 ? 503 : (config == 1 || config == 4 || config == 7 ? 401 : 204);
@@ -31795,7 +31794,7 @@ TEST(jit, rotating_jwt_secrets_preserve_claims_and_pin_algorithms) {
                   bearer(fixture.current) + "authorization: Bearer " + fixture.previous + "\r\n",
                   config == 3 ? 503 : 401);
         }
-        const u32 route = test::checked_test_product<u32>(algorithm, kConfigurations);
+        const auto route = test::checked_test_product(algorithm, kConfigurations);
         const char* invalid[] = {fixture.unknown,
                                  fixture.expired,
                                  fixture.previousExpired,
@@ -31812,12 +31811,10 @@ TEST(jit, rotating_jwt_secrets_preserve_claims_and_pin_algorithms) {
         check(route, bearer(fixture.missingScope), 403);
         check(route, bearer(fixture.current), 401, 1);
         check(route, bearer(fixture.previous), 401, 2);
-        check(test::checked_test_sum<u32>(
-                  test::checked_test_product<u32>(algorithm, kConfigurations), 6),
+        check(test::checked_test_sum(test::checked_test_product(algorithm, kConfigurations), 6),
               bearer(fixture.shortKey),
               401);
-        check(test::checked_test_sum<u32>(
-                  test::checked_test_product<u32>(algorithm, kConfigurations), 7),
+        check(test::checked_test_sum(test::checked_test_product(algorithm, kConfigurations), 7),
               bearer(fixture.shortKey),
               401);
         check(route, "Authorization: Basic YWxpY2U6cHc=\r\n", 401);
@@ -32033,7 +32030,7 @@ TEST(jit, custom_header_keys_rotate_and_never_downgrade_presented_credentials) {
         }
         check(8, version, "X-API-Key: a:b /+==\r\n", "", 204);
         for (u32 i = 0; i < kOptionalConfigs + 2; ++i) {
-            const u32 route = test::checked_test_sum<u32>(kRotations, i);
+            const auto route = test::checked_test_sum(kRotations, i);
             const bool invalid_config = i > 0 && i < kOptionalConfigs;
             const u16 success = invalid_config ? 503 : 204;
             const u16 denied = invalid_config ? 503 : 401;
@@ -32057,11 +32054,8 @@ TEST(jit, custom_header_keys_rotate_and_never_downgrade_presented_credentials) {
                 route, version, "X-API-Key: current-key\r\nx-api-key: current-key\r\n", "", denied);
         }
         for (u32 i = 0; i < kInconsistent; ++i)
-            check(test::checked_test_sum<u32>(kRotations + kOptionalConfigs + 2, i),
-                  version,
-                  "",
-                  "",
-                  401);
+            check(
+                test::checked_test_sum(kRotations + kOptionalConfigs + 2, i), version, "", "", 401);
     }
     engine.shutdown();
     rir.destroy();
@@ -33858,7 +33852,7 @@ route GET "/forged" {
     kFingerprintInst->result = rir::kNoValue;
     check_invalid();
     *kFingerprintInst = kSavedInst;
-    kFingerprintInst->result.id = test::checked_test_sum<u32>(kFingerprintFn->value_count, 1);
+    kFingerprintInst->result.id = test::checked_test_sum(kFingerprintFn->value_count, 1);
     check_invalid();
     *kFingerprintInst = kSavedInst;
     const rir::Type* kSavedType = kFingerprintFn->values[kSavedInst.result.id].type;
@@ -33874,7 +33868,7 @@ route GET "/forged" {
     kPinValidatorInst->result = rir::kNoValue;
     check_invalid();
     *kPinValidatorInst = kSavedValidatorInst;
-    kPinValidatorInst->result.id = test::checked_test_sum<u32>(kPinValidatorFn->value_count, 1);
+    kPinValidatorInst->result.id = test::checked_test_sum(kPinValidatorFn->value_count, 1);
     check_invalid();
     *kPinValidatorInst = kSavedValidatorInst;
     const rir::Type* kSavedValidatorType =
@@ -34245,7 +34239,7 @@ TEST(jit, password_header_prefix_suspends_before_effects_and_resumes_once) {
             CHECK(result.next_state == 0);
             CHECK(result.yield_payload_u32() > 0 && result.yield_payload_u32() <= 10);
             if (monotonic_us() > deadline) return u16{599};
-            usleep(test::checked_test_product<u32>(result.yield_payload_u32(), 1000));
+            usleep(test::checked_test_product(result.yield_payload_u32(), 1000));
         }
     };
     CHECK(run("X-Password: password\r\n") == 200);
@@ -34395,7 +34389,7 @@ TEST(jit, websocket_lexical_values_evaluate_once_at_the_reached_declaration) {
         route->is_ws_callback = true;
         auto store = [&](const HirExpr& value) -> HirExpr* {
             if (!route->exprs.push(value)) return nullptr;
-            return &route->exprs[test::checked_test_difference<u32>(route->exprs.len, 1)];
+            return &route->exprs[test::checked_test_difference(route->exprs.len, 1)];
         };
         HirExpr uuid{};
         uuid.kind = HirExprKind::Uuid;
@@ -38226,7 +38220,7 @@ TEST(jit, request_query_all_executes_dynamic_matrix_at_both_optimization_levels)
             CHECK(arena.space_used() >= minimum);
             CHECK(arena.space_used() <= test::checked_test_sum<size_t>(
                                             test::checked_test_sum<size_t>(minimum, request.size()),
-                                            test::checked_test_product<u32>(7u, item.count)));
+                                            test::checked_test_product(7u, item.count)));
         }
         const auto request = lit("GET /?tag=x HTTP/1.1\r\nHost: local\r\n\r\n");
         const auto failed = HandlerResult::unpack(handler(nullptr,
@@ -38397,7 +38391,7 @@ TEST(jit, string_split_executes_owned_dynamic_fields_at_both_optimization_levels
                 const u64 minimum = sizeof(CollectedValues) + item.count * sizeof(Str);
                 CHECK(arena.space_used() >= minimum);
                 CHECK(arena.space_used() <= minimum + item.input.len.value() +
-                                                test::checked_test_product<u32>(7u, item.count));
+                                                test::checked_test_product(7u, item.count));
             } else {
                 CHECK_EQ(arena.space_used(), 0u);
             }

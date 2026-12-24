@@ -31,7 +31,7 @@ void replay(rut::test::TestCase* _tc, u32 sequence, u32 depth, u32 start) {
     }
     auto tick = [&]() {
         u32 seen[2]{};
-        const u32 count = wheel.tick([&](Connection* c) {
+        const auto count = wheel.tick([&](Connection* c) {
             range_int<0, 2> owner;
             if (!owner.try_set(c->id)) test::test_arithmetic_failure();
             test::add_test_count(owner.at(seen));
@@ -279,8 +279,8 @@ TEST(cross_shard, cache_notify_fifo_wake_full_invalid_and_closed) {
     CHECK_FALSE(dispatch.has_incoming(1));
     for (i32 turn = 0; turn < staged && dispatch.has_incoming(2); ++turn) dispatch.drain(2);
     CHECK_FALSE(dispatch.has_incoming(2));
-    REQUIRE_EQ(received_count, test::checked_test_sum<i32>(staged, 2));
-    for (i32 i = 0; i < staged; ++i) CHECK_EQ(received[test::checked_test_sum<u32>(i, 2)], i);
+    REQUIRE_EQ(received_count, test::checked_test_sum(staged, 2));
+    for (auto i = 0; i < staged; ++i) CHECK_EQ(received[test::checked_test_sum<u32>(i, 2)], i);
 
     REQUIRE(dispatch.send(1, 0, {5, 10, 2, 0}));
     CHECK(dispatch.has_incoming(0));
@@ -449,8 +449,8 @@ i64 dynamic_timer_callback_count = 0;
 
 template <i32 Id>
 u64 record_timer_order(void*, jit::HandlerCtx*, const u8*, u32, void*) {
-    cross_shard_execution_order = test::checked_test_sum<i32>(
-        test::checked_test_product<i32>(cross_shard_execution_order, 10), Id);
+    cross_shard_execution_order =
+        test::checked_test_sum(test::checked_test_product(cross_shard_execution_order, 10), Id);
     return 0;
 }
 

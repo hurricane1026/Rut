@@ -50,7 +50,7 @@ void replay(rut::test::TestCase* _tc, const Model& model, const Result& result) 
         CHECK_EQ(state.bits, begin.bits);
         for (u32 a = 0; a < model.actor_count; ++a)
             CHECK_EQ(state.locations[a], begin.locations[a]);
-        CHECK(result.trace_count > test::checked_test_sum<u32>(result.cycle_start, 1));
+        CHECK(result.trace_count > test::checked_test_sum(result.cycle_start, 1));
     }
 }
 
@@ -308,7 +308,7 @@ TEST(ConcurrencyVerifier, CancelTargetAndAcknowledgementCanArriveInEitherOrder) 
                     test::test_bit<u64>(op);
             else
                 protocol.actions[protocol.drain_actions[op]].guard_clear |=
-                    test::test_bit<u64>(test::checked_test_sum<u32>(20u, op));
+                    test::test_bit<u64>(test::checked_test_sum(20u, op));
         }
         CHECK(check(protocol.model).ok);
     }
@@ -694,7 +694,7 @@ TEST(ConcurrencyVerifier, WaitBuilderKeepsDerivedBoundsAndOperationIds) {
                      (operations + range_constant<6>()).to<decltype(Actor::location_count)>());
             CHECK_EQ(protocol.model.actors[0].terminal,
                      (operations + range_constant<5>()).to<decltype(Actor::terminal)>());
-            CHECK_EQ(test::checked_test_sum<u32>(protocol.reclaim_action, 1),
+            CHECK_EQ(test::checked_test_sum(protocol.reclaim_action, 1),
                      protocol.model.action_count);
             for (range_int<0, 4> operation;;) {
                 if (operation < operations.value()) {

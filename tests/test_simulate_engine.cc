@@ -111,7 +111,7 @@ static bool read_all_fd(i32 fd, char* buf, u32 cap, u32* out_len) {
     u32 pos = 0;
     char discard[256];
     for (;;) {
-        const u32 room = remaining_test_text_capacity(cap, pos);
+        const auto room = remaining_test_text_capacity(cap, pos);
         char* dst = room == 0 ? discard : buf + pos;
         const ssize_t n = read(fd, dst, room == 0 ? sizeof(discard) : room);
         if (n < 0) {
@@ -130,7 +130,7 @@ static bool read_ready_fd(i32 fd, char* buf, u32 cap, u32* pos, bool* done) {
     if (*done) return true;
 
     char discard[256];
-    const u32 room = remaining_test_text_capacity(cap, *pos);
+    const auto room = remaining_test_text_capacity(cap, *pos);
     char* dst = room == 0 ? discard : buf + *pos;
     const ssize_t n = read(fd, dst, room == 0 ? sizeof(discard) : room);
     if (n < 0) {

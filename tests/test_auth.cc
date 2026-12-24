@@ -75,7 +75,7 @@ TEST(auth, credential_capacity_boundaries) {
     const char prefix[] = "Basic ";
     for (u32 i = 0; i < 6; ++i) header[i] = prefix[i];
     for (u32 i = 0; i < kEncodedLen; test::add_test_count(i))
-        header[test::checked_test_sum<u32>(i, 6)] = test::checked_test_integer<char>(encoded[i]);
+        header[test::checked_test_sum(i, 6)] = test::checked_test_integer<char>(encoded[i]);
     CHECK(basic_matches({header, test::checked_test_sum<u32>(kEncodedLen, 6)},
                         {credentials, kMaxBasicCredentialBytes}));
     CHECK(!basic_matches({header, test::checked_test_sum<u32>(kEncodedLen, 6)},

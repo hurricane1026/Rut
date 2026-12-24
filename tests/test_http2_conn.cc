@@ -173,10 +173,10 @@ TEST(http2_websocket, large_messages_release_input_before_output_and_copy_dynami
     REQUIRE(ws_h2_open(*f.x));
     const u8 mask[] = {1, 2, 3, 4};
     const u32 header = ws_write_header(f.x->upload, WsOpcode::Binary, true, true, mask, 90000);
-    REQUIRE_LE(test::checked_test_sum<u32>(header, 60000u), sizeof(f.x->upload));
+    REQUIRE_LE(test::checked_test_sum(header, 60000u), sizeof(f.x->upload));
     __builtin_memset(f.x->upload + header, 'x', 60000);
     ws_unmask(f.x->upload + header, 60000, mask);
-    f.x->upload_len = test::checked_test_sum<u32>(header, 60000);
+    f.x->upload_len = test::checked_test_sum(header, 60000);
     REQUIRE(ws_h2_process(*f.x, true));
     CHECK_EQ(f.x->upload_len, 0u);
     CHECK_EQ(ws_h2_seen.messages, 0u);
@@ -217,10 +217,10 @@ TEST(http2_websocket, inspected_flow_credit_survives_messages_larger_than_a_stre
     f.x->downstream_stream = 1;
     const u8 mask[] = {1, 2, 3, 4};
     const u32 header = ws_write_header(f.x->upload, WsOpcode::Binary, true, true, mask, 90000);
-    REQUIRE_LE(test::checked_test_sum<u32>(header, 60000u), sizeof(f.x->upload));
+    REQUIRE_LE(test::checked_test_sum(header, 60000u), sizeof(f.x->upload));
     __builtin_memset(f.x->upload + header, 'x', 60000);
     ws_unmask(f.x->upload + header, 60000, mask);
-    f.x->upload_len = stream->recv_unconsumed = test::checked_test_sum<u32>(header, 60000);
+    f.x->upload_len = stream->recv_unconsumed = test::checked_test_sum(header, 60000);
     REQUIRE(ws_h2_process(*f.x, true, h2.get()));
     CHECK_EQ(stream->recv_unconsumed, 0u);
     static_assert(60000 % sizeof(mask) == 0);
@@ -229,8 +229,8 @@ TEST(http2_websocket, inspected_flow_credit_survives_messages_larger_than_a_stre
     f.x->upload_len = stream->recv_unconsumed = 30000;
     REQUIRE(ws_h2_process(*f.x, true, h2.get()));
     CHECK_EQ(stream->recv_unconsumed, 0u);
-    CHECK_EQ(stream->recv_credit, test::checked_test_sum<u32>(header, 90000));
-    CHECK_EQ(h2->conn_recv_credit, test::checked_test_sum<u32>(header, 90000));
+    CHECK_EQ(stream->recv_credit, test::checked_test_sum(header, 90000));
+    CHECK_EQ(h2->conn_recv_credit, test::checked_test_sum(header, 90000));
     i64 length = 0;
     const u8* output = ws_h2_output(*f.x, true, &length);
     WsFrameHeader frame{};
@@ -239,7 +239,7 @@ TEST(http2_websocket, inspected_flow_credit_survives_messages_larger_than_a_stre
     REQUIRE(ws_parse_header(output, physical_length.to<u32>(), true, &frame) ==
             ParseStatus::Complete);
     CHECK_EQ(frame.payload_len, 90000u);
-    CHECK_EQ(length, test::checked_test_sum<u32>(frame.header_len, 90000));
+    CHECK_EQ(length, test::checked_test_sum(frame.header_len, 90000));
     const i64 total = length;
     while (length) {
         const i64 amount = length < 4000 ? length : 4000;
@@ -477,7 +477,7 @@ TEST(http2_websocket, compressed_input_is_decoded_before_callback_and_reencoded_
     const u32 header = ws_write_header(f.x->upload, WsOpcode::Text, true, true, mask, bytes, true);
     __builtin_memcpy(f.x->upload + header, compressed, bytes);
     ws_unmask(f.x->upload + header, bytes, mask);
-    f.x->upload_len = test::checked_test_sum<u32>(header, bytes);
+    f.x->upload_len = test::checked_test_sum(header, bytes);
     REQUIRE(ws_h2_process(*f.x, true));
     CHECK_EQ(ws_h2_seen.messages, 1u);
     i64 length = 0;
@@ -497,7 +497,7 @@ TEST(http2_websocket, compressed_input_is_decoded_before_callback_and_reencoded_
     const u32 response_header =
         ws_write_header(f.x->download, WsOpcode::Text, true, false, nullptr, 100);
     __builtin_memset(f.x->download + response_header, 'a', 100);
-    f.x->download_len = test::checked_test_sum<u32>(response_header, 100);
+    f.x->download_len = test::checked_test_sum(response_header, 100);
     REQUIRE(ws_h2_process(*f.x, false));
     output = ws_h2_output(*f.x, false, &length);
     REQUIRE(physical_length.try_set(length));
@@ -515,12 +515,12 @@ TEST(http2_websocket, eof_rejects_incomplete_headers_payloads_and_fragmented_mes
         REQUIRE(ws_h2_open(*f.x));
         const u8 mask[] = {1, 2, 3, 4};
         const u32 header = ws_write_header(f.x->upload, WsOpcode::Binary, mode != 2, true, mask, 5);
-        REQUIRE_LE(test::checked_test_sum<u32>(header, 5u), sizeof(f.x->upload));
+        REQUIRE_LE(test::checked_test_sum(header, 5u), sizeof(f.x->upload));
         __builtin_memset(f.x->upload + header, 'a', 5);
         ws_unmask(f.x->upload + header, 5, mask);
         f.x->upload_len = mode == 0   ? 1
-                          : mode == 1 ? test::checked_test_sum<u32>(header, 2)
-                                      : test::checked_test_sum<u32>(header, 5);
+                          : mode == 1 ? test::checked_test_sum(header, 2)
+                                      : test::checked_test_sum(header, 5);
         REQUIRE(ws_h2_process(*f.x, true));
         CHECK_EQ(ws_h2_seen.messages, 0u);
         ws_h2_eof(*f.x, true);
@@ -829,14 +829,14 @@ bool has_frame(const u8* out, u32 len, Http2FrameType type, u8 flags_mask, u8 fl
 }
 
 bool name_is(const Capture& cap, u32 i, const char* s) {
-    const u32 n = test::checked_test_integer<u32>(__builtin_strlen(s));
+    const auto n = test::checked_test_integer<u32>(__builtin_strlen(s));
     if (cap.nlen[i] != n) return false;
     for (u32 j = 0; j < n; j++)
         if (cap.names[i][j] != s[j]) return false;
     return true;
 }
 bool val_is(const Capture& cap, u32 i, const char* s) {
-    const u32 n = test::checked_test_integer<u32>(__builtin_strlen(s));
+    const auto n = test::checked_test_integer<u32>(__builtin_strlen(s));
     if (cap.vlen[i] != n) return false;
     for (u32 j = 0; j < n; j++)
         if (cap.vals[i][j] != s[j]) return false;
@@ -1454,7 +1454,7 @@ TEST(http2_conn, partial_frame_left_unconsumed) {
     u8 out[256];
     i64 ow = 0;
     Http2Result r =
-        c.process(in, test::checked_test_difference<u32>(inlen, 3u), out, sizeof(out), &ow, &cap);
+        c.process(in, test::checked_test_difference(inlen, 3u), out, sizeof(out), &ow, &cap);
     CHECK_EQ(r.consumed, kClientPrefaceLen);  // preface only; frame is partial
     CHECK_EQ(cap.headers_calls, 0u);
     CHECK_FALSE(r.close);
@@ -1539,8 +1539,8 @@ TEST(http2_conn, response_writers_roundtrip) {
 
 namespace {
 bool req_has_header(const ParsedRequest& r, const char* name, const char* value) {
-    const u32 nl = test::checked_test_integer<u32>(__builtin_strlen(name));
-    const u32 vl = test::checked_test_integer<u32>(__builtin_strlen(value));
+    const auto nl = test::checked_test_integer<u32>(__builtin_strlen(name));
+    const auto vl = test::checked_test_integer<u32>(__builtin_strlen(value));
     for (u32 i = 0; i < r.header_count; i++) {
         if (r.headers[i].name.eq(Str{name, nl}) && r.headers[i].value.eq(Str{value, vl}))
             return true;
@@ -2438,7 +2438,7 @@ TEST(http2_conn, fragmented_request_trailers_close_after_local_response) {
         http2_write_headers(request_frame, sizeof(request_frame), 1, request, 2, false);
     const i64 trailer_len =
         http2_write_headers(trailer_frame, sizeof(trailer_frame), 1, trailers, 1, true);
-    const u32 trailer_payload = test::checked_test_difference<u32>(trailer_len, kFrameHeaderSize);
+    const auto trailer_payload = test::checked_test_difference<u32>(trailer_len, kFrameHeaderSize);
     u8 wire[640];
     u32 wire_len = with_preface(wire, request_frame, request_len);
     u8 out[256];
@@ -2466,7 +2466,7 @@ TEST(http2_conn, fragmented_request_trailers_close_after_local_response) {
                             http2_flag::kEndHeaders,
                             1,
                             trailer_frame + kFrameHeaderSize + first,
-                            test::checked_test_difference<u32>(trailer_payload, first));
+                            test::checked_test_difference(trailer_payload, first));
     ow = 0;
     CHECK_FALSE(c.process(in, inlen, out, sizeof(out), &ow, &cap).close);
     CHECK(stream->state == Http2StreamState::Closed);
@@ -2506,7 +2506,7 @@ TEST(http2_client, response_end_stream_keeps_open_request_half_closed_remote) {
     fragmented.peer_settings_seen = true;
     fragmented.on_headers = nullptr;
     REQUIRE(fragmented.open_stream(1) != nullptr);
-    const u32 payload_len = test::checked_test_difference<u32>(frame_len, kFrameHeaderSize);
+    const auto payload_len = test::checked_test_difference<u32>(frame_len, kFrameHeaderSize);
     const u32 first = payload_len / 2;
     u8 fragments[256];
     u32 fragments_len = put_frame(fragments,
@@ -2522,7 +2522,7 @@ TEST(http2_client, response_end_stream_keeps_open_request_half_closed_remote) {
                             http2_flag::kEndHeaders,
                             1,
                             frame + kFrameHeaderSize + first,
-                            test::checked_test_difference<u32>(payload_len, first));
+                            test::checked_test_difference(payload_len, first));
     written = 0;
     CHECK_FALSE(fragmented.process(fragments, fragments_len, out, sizeof(out), &written).close);
     auto* fragmented_stream = fragmented.find_stream(1);
@@ -3575,7 +3575,7 @@ TEST(h2_serving, finalizes_body_without_injecting_content_length) {
         h2.pending_synth[len] = static_cast<u8>(req[len]);
         test::add_test_count(len);
     }
-    h2.pending_body_start = test::checked_test_difference<u32>(len, 3u);
+    h2.pending_body_start = test::checked_test_difference(len, 3u);
     h2.pending_synth_len = len;
     h2.pending_body_len = 3;
     REQUIRE(h2_finalize_synth_body(h2));
@@ -3595,7 +3595,7 @@ TEST(h2_serving, body_content_length_mismatch_fails) {
         h2.pending_synth[len] = static_cast<u8>(req[len]);
         test::add_test_count(len);
     }
-    h2.pending_body_start = test::checked_test_difference<u32>(len, 3u);
+    h2.pending_body_start = test::checked_test_difference(len, 3u);
     h2.pending_synth_len = len;
     h2.pending_body_len = 3;
     h2.pending_content_length = 4;
@@ -3614,7 +3614,7 @@ TEST(h2_serving, inject_content_length_exposes_data_only_body) {
         buf[len] = static_cast<u8>(req[len]);
         test::add_test_count(len);
     }
-    const u32 kBodyStart = test::checked_test_difference<u32>(len, 5u);  // just past "\r\n\r\n"
+    const auto kBodyStart = test::checked_test_difference<u32>(len, 5u);  // just past "\r\n\r\n"
     REQUIRE(h2_inject_content_length(buf, &len, kBodyStart, 5, sizeof(buf)));
 
     ParsedRequest parsed;
@@ -5108,16 +5108,15 @@ TEST(h2_serving, partial_frame_promotion_handles_nonzero_sub_frame_tail_capacity
     conn.recv_buf.commit(conn.recv_buf.write_avail());
     enter_h2(&loop, conn, {conn.id, 1, 0, 0, IoEventType::Recv, 0});
     CHECK(!loop.closed);
-    const u32 partial =
-        test::checked_test_difference<u32>(SlicePool::kSliceSize - kClientPrefaceLen, settings_len);
+    const auto partial =
+        test::checked_test_difference(SlicePool::kSliceSize - kClientPrefaceLen, settings_len);
     CHECK_EQ(conn.recv_buf.len(), partial);
     CHECK(loop.pool.is_bulk(conn.recv_slice.data()));
     CHECK_GE(conn.recv_buf.write_avail(), kDefaultMaxFrameSize);
     CHECK_EQ(conn.recv_buf.data()[3], 0xff);
     for (u32 i = kFrameHeaderSize; i < partial; i++) CHECK_EQ(conn.recv_buf.data()[i], 0x5a);
-    const u32 already_buffered = test::checked_test_difference<u32>(SlicePool::kSliceSize, filled);
-    const u32 remaining =
-        test::checked_test_difference<u32>(kDefaultMaxFrameSize, already_buffered);
+    const auto already_buffered = test::checked_test_difference(SlicePool::kSliceSize, filled);
+    const auto remaining = test::checked_test_difference(kDefaultMaxFrameSize, already_buffered);
     __builtin_memset(conn.recv_buf.write_ptr(), 0x5a, remaining);
     conn.recv_buf.commit(remaining);
     on_h2_data<FakeH2Loop>(&loop, conn, {conn.id, 1, 0, 0, IoEventType::Recv, 0});

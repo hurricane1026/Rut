@@ -146,8 +146,8 @@ TEST(io_uring_ring_sizes, powers_of_two_with_cq_at_least_sq) {
         16383, 16384, 16385, 32767, 32768, 32769, 65535, 65536, 1000000, kMaxConnectionCapacity};
     for (const u32 cap : caps) {
         const IoUringRingSizes s = io_uring_ring_sizes(cap);
-        CHECK_EQ(s.sq_entries & (test::checked_test_difference<u32>(s.sq_entries, 1)), 0u);
-        CHECK_EQ(s.cq_entries & (test::checked_test_difference<u32>(s.cq_entries, 1)), 0u);
+        CHECK_EQ(s.sq_entries & (test::checked_test_difference(s.sq_entries, 1)), 0u);
+        CHECK_EQ(s.cq_entries & (test::checked_test_difference(s.cq_entries, 1)), 0u);
         CHECK_GE(s.cq_entries, s.sq_entries);
         CHECK_LE(s.cq_entries, kMaxIoUringCqEntries);
         // Never below twice the capacity until the kernel limit binds.

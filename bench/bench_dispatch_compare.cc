@@ -191,7 +191,7 @@ struct LinearTable {
     }
 
     u16 match(const char* p, u32 plen) const {
-        const u32 route_count = count;
+        const auto route_count = count;
         for (u32 i = 0; i < route_count; i++) {
             if (lens[i] != plen || std::memcmp(routes[i], p, plen) != 0) continue;
             u16 index = 0;
@@ -285,7 +285,7 @@ int main() {
         u32 last = 0;
         if (sub_overflow(n, 1u, &last)) return 1;
         for (auto sk : checked_index_range<4>::constant<4>()) {
-            const u32 idx = sk == 1 ? n / 2 : (sk == 2 ? last : 0);
+            const auto idx = sk == 1 ? n / 2 : (sk == 2 ? last : 0);
             // Linear: feeds raw probe (with leading '/').
             auto m_lin = [&]() -> u16 {
                 if (sk == 3) {

@@ -343,7 +343,7 @@ bool add_routes(TrimRig& r) {
 // ---------------------------------------------------------------------------
 
 TEST(slice_pool_discard, returns_pages_of_a_bound_slice_and_keeps_it_bound) {
-    const u32 expected_pages = slice_page_count();
+    const auto expected_pages = slice_page_count();
     if (expected_pages == 0) SKIP("host pages exceed SlicePool slices");
     SlicePool pool;
     REQUIRE(pool.init(512).has_value());
@@ -361,7 +361,7 @@ TEST(slice_pool_discard, returns_pages_of_a_bound_slice_and_keeps_it_bound) {
     // The slice stays fully usable and frees normally.
     s[7] = 1;
     pool.free(s);
-    CHECK_EQ(pool.available(), test::checked_test_sum<u32>(avail, 1u));
+    CHECK_EQ(pool.available(), test::checked_test_sum(avail, 1u));
     u8* again = pool.alloc();
     CHECK(again == s);
     CHECK_EQ(again[7], 0u);  // the free path's zero-fill invariant still holds
@@ -696,7 +696,7 @@ TEST(iouring_idle_trim, burst_larger_than_budget_is_trimmed_exactly_once_over_la
     r.loop->idle_trim_budget_ns = ~0ull >> 1;  // only the count caps apply
     Connection* sample = nullptr;
     for (u32 i = 0; i < kLive; i++) {
-        Connection* c = stage_idle(r, test::checked_test_sum<i32>(100000, i));
+        Connection* c = stage_idle(r, test::checked_test_sum(100000, i));
         REQUIRE(c != nullptr);
         if (i == 0) sample = c;
     }
@@ -704,7 +704,7 @@ TEST(iouring_idle_trim, burst_larger_than_budget_is_trimmed_exactly_once_over_la
     // back the range (including any huge-page-backed pages), not only byte zero.
     range_int<1, SlicePool::kSliceSize + 1> resident_pages_checked;
     REQUIRE(resident_pages_checked.try_set(expected_resident_pages));
-    const u32 page_size = SlicePool::kSliceSize / resident_pages_checked.to<u32>();
+    const auto page_size = SlicePool::kSliceSize / resident_pages_checked.to<u32>();
     touch_slice_pages(sample->recv_slice.data(), page_size);
     touch_slice_pages(sample->send_slice.data(), page_size);
     const auto recv_resident_pages =
@@ -766,7 +766,7 @@ TEST(iouring_idle_trim,
     if (!r.init(kLive + 8, false)) SKIP("io_uring or process_madvise unavailable");
     r.loop->idle_trim_budget_ns = 1;
     for (u32 i = 0; i < kLive; i++)
-        REQUIRE(stage_idle(r, test::checked_test_sum<i32>(100000, i)) != nullptr);
+        REQUIRE(stage_idle(r, test::checked_test_sum(100000, i)) != nullptr);
     for (u32 t = 1; t <= 55; t++) {
         const TickDelta d = tick_delta(r);
         CHECK_EQ(d.examined,
@@ -787,8 +787,7 @@ TEST(iouring_idle_trim, capacity_does_not_change_when_or_what_the_sweep_touches)
     for (u32 v = 0; v < 2; v++) {
         TrimRig r;
         if (!r.init(caps[v], false)) SKIP("io_uring or process_madvise unavailable");
-        for (u32 i = 0; i < kLive; i++)
-            REQUIRE(stage_idle(r, test::checked_test_sum<i32>(100000, i)));
+        for (u32 i = 0; i < kLive; i++) REQUIRE(stage_idle(r, test::checked_test_sum(100000, i)));
         // Bytes of never-allocated slots must be neither read (counted) nor written.
         const u32 kWatch = 32;
         // alloc_conn hands out ids in ascending order, so the slots past the
@@ -881,8 +880,8 @@ TEST(iouring_idle_trim, clipped_window_scans_oldest_first_across_cursor_wrap) {
         owners[i].fd = -1;
         owners[i].timer_node.init();
         // Expiries at now + [0,4]: already due, three eligible, too young.
-        const u32 rewind = test::checked_test_difference<u32>(loop.keepalive_timeout, i);
-        loop.timer.cursor = TimerWheel::Tick{test::checked_test_difference<u32>(kNow, rewind)};
+        const auto rewind = test::checked_test_difference(loop.keepalive_timeout, i);
+        loop.timer.cursor = TimerWheel::Tick{test::checked_test_difference(kNow, rewind)};
         loop.timer.add(&owners[i], loop.keepalive_timeout);
     }
     loop.timer.cursor = TimerWheel::Tick{kNow};
@@ -1336,7 +1335,7 @@ TEST(iouring_idle_trim,
     if (!r.init(kLive + 8, false)) SKIP("io_uring or process_madvise unavailable");
     r.loop->idle_trim_budget_ns = 1;  // one node per tick
     for (u32 i = 0; i < kLive; i++)
-        REQUIRE(stage_idle(r, test::checked_test_sum<i32>(100000, i)) != nullptr);
+        REQUIRE(stage_idle(r, test::checked_test_sum(100000, i)) != nullptr);
     for (u32 t = 0; t < 30; t++) r.tick();
     const u64 before = r.loop->idle_trim_examined;
     CHECK_EQ(before, 30u - kMinIdleTicks + 1);  // ticks 5..30, one node each
@@ -1366,7 +1365,7 @@ TEST(iouring_idle_trim, batched_tick_advises_everything_in_one_call_up_to_the_ch
         Connection* first = nullptr;
         Connection* lastc = nullptr;
         for (u32 i = 0; i < kConns; i++) {
-            lastc = stage_idle(r, test::checked_test_sum<i32>(100000, i));
+            lastc = stage_idle(r, test::checked_test_sum(100000, i));
             REQUIRE(lastc != nullptr);
             if (first == nullptr) first = lastc;
         }
@@ -1387,7 +1386,7 @@ TEST(iouring_idle_trim, batched_tick_advises_everything_in_one_call_up_to_the_ch
         Connection* c0 = nullptr;
         Connection* clast = nullptr;
         for (u32 i = 0; i < kConns; i++) {
-            Connection* c = stage_idle_with_upstream(r, test::checked_test_sum<i32>(100000, i));
+            Connection* c = stage_idle_with_upstream(r, test::checked_test_sum(100000, i));
             REQUIRE(c != nullptr);
             if (c0 == nullptr) c0 = c;
             clast = c;
@@ -1420,7 +1419,7 @@ TEST(iouring_idle_trim, short_batch_return_falls_back_to_per_slice_for_the_remai
         Connection* first = nullptr;
         Connection* lastc = nullptr;
         for (u32 i = 0; i < kConns; i++) {
-            lastc = stage_idle(r, test::checked_test_sum<i32>(100000, i));
+            lastc = stage_idle(r, test::checked_test_sum(100000, i));
             REQUIRE(lastc != nullptr);
             if (first == nullptr) first = lastc;
         }
@@ -1451,7 +1450,7 @@ TEST(iouring_idle_trim, short_return_inside_the_second_chunk_advises_the_tail_pe
     Connection* c0 = nullptr;
     Connection* clast = nullptr;
     for (u32 i = 0; i < kConns; i++) {
-        clast = stage_idle_with_upstream(r, test::checked_test_sum<i32>(100000, i));
+        clast = stage_idle_with_upstream(r, test::checked_test_sum(100000, i));
         REQUIRE(clast != nullptr);
         if (c0 == nullptr) c0 = clast;
     }
@@ -1478,7 +1477,7 @@ TEST(iouring_idle_trim, hard_batch_failure_finishes_the_tick_then_turns_the_feat
     auto& loop = *r.loop;
     Connection* c[kConns];
     for (u32 i = 0; i < kConns; i++) {
-        c[i] = stage_idle(r, test::checked_test_sum<i32>(100000, i));
+        c[i] = stage_idle(r, test::checked_test_sum(100000, i));
         REQUIRE(c[i] != nullptr);
     }
     g_batch_allowed = 0;  // process_madvise fails hard (EPERM)
@@ -1524,7 +1523,7 @@ TEST(iouring_idle_trim, connection_counts_only_if_a_slice_was_really_advised) {
     if (!r.init(kConns + 8, false)) SKIP("io_uring or process_madvise unavailable");
     Connection* c[kConns];
     for (u32 i = 0; i < kConns; i++) {
-        c[i] = stage_idle(r, test::checked_test_sum<i32>(100000, i));
+        c[i] = stage_idle(r, test::checked_test_sum(100000, i));
         REQUIRE(c[i] != nullptr);
     }
     // The batch fails softly; connection 1 loses both slices to a failing per-slice
@@ -1631,16 +1630,15 @@ struct TestUpstream {
         while (!__atomic_load_n(&u->stop, __ATOMIC_ACQUIRE)) {
             pollfd pfds[9];
             pfds[0] = {u->lfd, POLLIN, 0};
-            for (u32 i = 0; i < n; i++)
-                pfds[test::checked_test_sum<u32>(1u, i)] = {conns[i], POLLIN, 0};
+            for (u32 i = 0; i < n; i++) pfds[test::checked_test_sum(1u, i)] = {conns[i], POLLIN, 0};
             const u32 polled = n;
             if (poll(pfds, test::checked_test_sum<nfds_t>(1u, polled), 50) <= 0) continue;
             // Service the connections that were polled (their revents are valid),
             // newest index first so dropping one does not shift an unserviced one.
-            for (u32 i = polled; i != 0;) {
+            for (auto i = polled; i != 0;) {
                 if (!try_subtract_from(&i, 1u)) test::test_arithmetic_failure();
                 bool drop = false;
-                if ((pfds[test::checked_test_sum<u32>(1u, i)].revents & (POLLIN | POLLHUP)) != 0) {
+                if ((pfds[test::checked_test_sum(1u, i)].revents & (POLLIN | POLLHUP)) != 0) {
                     char buf[4096];
                     const ssize_t got = recv(conns[i], buf, sizeof(buf), MSG_DONTWAIT);
                     if (got <= 0) {
@@ -1660,7 +1658,7 @@ struct TestUpstream {
                 if (drop) {
                     ::close(conns[i]);
                     if (!try_subtract_from(&n, 1u)) test::test_arithmetic_failure();
-                    const u32 last = n;
+                    const auto last = n;
                     conns[i] = conns[last];
                     u->request_buffers[i].swap(u->request_buffers[last]);
                     u->request_buffers[last].clear();

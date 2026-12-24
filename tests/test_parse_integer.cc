@@ -140,7 +140,7 @@ TEST(parse_integer, packed_digits_match_cutoff_oracle) {
         return random.bits();
     };
     for (u32 trial = 0; trial < 40000; ++trial) {
-        const u32 length = test::checked_test_integer<u32>(next() % sizeof(text));
+        const auto length = test::checked_test_integer<u32>(next() % sizeof(text));
         for (u32 i = 0; i < length; ++i) {
             const u64 bits = next();
             if (trial % 3) {

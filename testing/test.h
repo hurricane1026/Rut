@@ -137,25 +137,37 @@ template <typename Integer, typename Value>
     return result;
 }
 
-template <typename Integer, typename Left, typename Right>
-[[nodiscard]] constexpr Integer checked_test_sum(Left a, Right b) {
-    Integer result{};
-    if (safecpp::add_overflow(a, b, &result)) test_arithmetic_failure();
-    return result;
+template <typename Integer = void, typename Left, typename Right>
+[[nodiscard]] constexpr auto checked_test_sum(Left a, Right b) {
+    if constexpr (__is_same(Integer, void)) {
+        return checked_test_sum<Left>(a, b);
+    } else {
+        Integer result{};
+        if (safecpp::add_overflow(a, b, &result)) test_arithmetic_failure();
+        return result;
+    }
 }
 
-template <typename Integer, typename Left, typename Right>
-[[nodiscard]] constexpr Integer checked_test_product(Left a, Right b) {
-    Integer result{};
-    if (safecpp::mul_overflow(a, b, &result)) test_arithmetic_failure();
-    return result;
+template <typename Integer = void, typename Left, typename Right>
+[[nodiscard]] constexpr auto checked_test_product(Left a, Right b) {
+    if constexpr (__is_same(Integer, void)) {
+        return checked_test_product<Left>(a, b);
+    } else {
+        Integer result{};
+        if (safecpp::mul_overflow(a, b, &result)) test_arithmetic_failure();
+        return result;
+    }
 }
 
-template <typename Integer, typename Left, typename Right>
-[[nodiscard]] constexpr Integer checked_test_difference(Left a, Right b) {
-    Integer result{};
-    if (safecpp::sub_overflow(a, b, &result)) test_arithmetic_failure();
-    return result;
+template <typename Integer = void, typename Left, typename Right>
+[[nodiscard]] constexpr auto checked_test_difference(Left a, Right b) {
+    if constexpr (__is_same(Integer, void)) {
+        return checked_test_difference<Left>(a, b);
+    } else {
+        Integer result{};
+        if (safecpp::sub_overflow(a, b, &result)) test_arithmetic_failure();
+        return result;
+    }
 }
 
 template <typename Counter, typename Increment = int>
@@ -516,14 +528,15 @@ inline Filter merge_filter(const Filter& a, const Filter& b) {
 // Hash the exact bytes of "suite.name" using 32-bit FNV-1a.  Each char is
 // treated as an unsigned byte and multiplication wraps modulo 2^32.
 
-inline uint32_t test_name_hash(const char* suite, const char* name) {
-    safecpp::ModularBits<uint32_t> hash{UINT32_C(2166136261)};
-    constexpr safecpp::ModularBits<uint32_t> kPrime{UINT32_C(16777619)};
+using ShardHash = uint32_t;  // RUT_32BIT: PROTOCOL FNV-1a digests must match CI shard selection.
+inline ShardHash test_name_hash(const char* suite, const char* name) {
+    safecpp::ModularBits<ShardHash> hash{UINT32_C(2166136261)};
+    constexpr safecpp::ModularBits<ShardHash> kPrime{UINT32_C(16777619)};
     const char* parts[] = {suite, ".", name};
     for (const char* part : parts) {
         for (const char* cursor = part; *cursor; ++cursor) {
             const unsigned char value = *cursor;
-            hash = (hash ^ safecpp::ModularBits<uint32_t>{value}) * kPrime;
+            hash = (hash ^ safecpp::ModularBits<ShardHash>{value}) * kPrime;
         }
     }
     return hash.bits();
@@ -539,7 +552,7 @@ struct Shard {
 
     bool matches(const TestCase* tc) const {
         if (!enabled()) return true;
-        uint32_t partition = 0;
+        decltype(count) partition = 0;
         return safecpp::try_unsigned_remainder(
                    test_name_hash(tc->suite, tc->name), count, &partition) &&
                partition == index;

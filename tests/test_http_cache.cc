@@ -471,7 +471,7 @@ TEST(http_cache, buffered_length_checks_exact_limit_before_publication) {
     REQUIRE(std::snprintf(wire,
                           sizeof(wire),
                           "HTTP/1.1 200 OK\r\nContent-Length: %05u\r\n\r\n",
-                          test::checked_test_sum<u32>(body_len, 1)) == header_len);
+                          test::checked_test_sum(body_len, 1)) == header_len);
     total = 99;
     CHECK(!HttpCachePolicy::response_can_buffer(
         reinterpret_cast<const u8*>(wire), header_len, &total));

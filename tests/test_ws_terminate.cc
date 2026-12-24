@@ -622,12 +622,12 @@ u32 append_ws_frame(u8 (&buf)[Capacity],
                     const u8* payload,
                     u32 len) {
     u8 header[kWsMaxHeaderSize];
-    const u32 header_size = ws_write_header(header, op, fin, masked, kKeyIn, len);
+    const auto header_size = ws_write_header(header, op, fin, masked, kKeyIn, len);
     u32 total = 0;
     if (header_size > sizeof(header) || add_overflow(header_size, len, &total))
         test::test_arithmetic_failure();
     test::append_test_bytes(buf, used, header, header_size);
-    const u32 payload_offset = used;
+    const auto payload_offset = used;
     test::append_test_bytes(buf, used, payload, len);
     if (masked && len != 0) ws_unmask(buf + payload_offset, len, kKeyIn);
     return total;
@@ -831,7 +831,7 @@ TEST(ws_terminate, json_number_text_fragment_with_ping_preserves_both_roles) {
         CHECK_EQ(ping.payload_len, 1u);
         CHECK_EQ(decoded[0], static_cast<u8>('p'));
         WsFrameHeader text{};
-        const u32 text_len = parse_one(out, produced, masked, &text, decoded, ping_len);
+        const auto text_len = parse_one(out, produced, masked, &text, decoded, ping_len);
         REQUIRE(text_len != 0);
         CHECK_EQ(add_ws_fixture_bytes(ping_len, text_len), produced);
         CHECK(text.opcode == WsOpcode::Text);
@@ -951,17 +951,17 @@ TEST(ws_terminate, json_stringify_rewrites_and_defers_fragmented_message_after_p
         u8 message[json::kMaxBytes], decoded[SlicePool::kSliceSize];
         u32 input_len =
             build(in, WsOpcode::Binary, false, masked, reinterpret_cast<const u8*>(payload), split);
-        const u32 ping_len = build_at(
+        const auto ping_len = build_at(
             in, input_len, WsOpcode::Ping, true, masked, ping_payload, sizeof(ping_payload));
         test::add_test_count(input_len, ping_len);
         const u32 continuation_offset = input_len;
-        const u32 continuation_len = build_at(in,
-                                              continuation_offset,
-                                              WsOpcode::Continuation,
-                                              true,
-                                              masked,
-                                              reinterpret_cast<const u8*>(payload + split),
-                                              payload_len - split);
+        const auto continuation_len = build_at(in,
+                                               continuation_offset,
+                                               WsOpcode::Continuation,
+                                               true,
+                                               masked,
+                                               reinterpret_cast<const u8*>(payload + split),
+                                               payload_len - split);
         test::add_test_count(input_len, continuation_len);
 
         i64 used = 0, produced = 0;
@@ -1329,7 +1329,7 @@ TEST(ws_terminate, fixed_replacement_retries_after_output_drain) {
             u8 in[64], out[40], msg[64], decoded[64];
             const u8 payload = 'x';
             const u32 one = build(in, WsOpcode::Text, true, masked, &payload, 1);
-            const u32 two = build_at(in, one, WsOpcode::Text, true, masked, &payload, 1);
+            const auto two = build_at(in, one, WsOpcode::Text, true, masked, &payload, 1);
             i64 used = 0, produced = 0;
             REQUIRE(ws_inspect(st,
                                in,
@@ -1453,7 +1453,7 @@ TEST(ws_terminate, borrowed_binary_reassembles_partial_frames_and_relays_control
         u8 in[64], out[64], msg[64], decoded[64];
         const u8 first[] = {'A'}, ping[] = {'P'}, last[] = {0, 0xc3, 0xa9};
         const u32 fragment = build(in, WsOpcode::Text, false, masked, first, sizeof(first));
-        const u32 control =
+        const auto control =
             build_at(in, fragment, WsOpcode::Ping, true, masked, ping, sizeof(ping));
         i64 used = 0, produced = 0;
         REQUIRE(ws_inspect(st,
@@ -1513,7 +1513,7 @@ TEST(ws_terminate, borrowed_binary_waits_for_output_drain_without_repeating_hand
         const u8 bytes[] = {0xff, 0, 1, 2, 3, 4, 5, 6};
         u8 in[64], out[16], msg[32], decoded[32];
         const u32 one = build(in, WsOpcode::Binary, true, masked, bytes, sizeof(bytes));
-        const u32 two = build_at(in, one, WsOpcode::Binary, true, masked, bytes, sizeof(bytes));
+        const auto two = build_at(in, one, WsOpcode::Binary, true, masked, bytes, sizeof(bytes));
         i64 used = 0, produced = 0;
         REQUIRE(ws_inspect(st,
                            in,
@@ -2764,7 +2764,7 @@ TEST(ws_terminate, closing_reader_handles_fragmented_data_controls_and_split_clo
             while (source < length && !closed) {
                 u32 remaining = 0;
                 REQUIRE(!sub_overflow(length, source, &remaining));
-                const u32 take = remaining < chunk_size ? remaining : chunk_size;
+                const auto take = remaining < chunk_size ? remaining : chunk_size;
                 test::append_test_bytes(buffered, used, wire + source, take);
                 REQUIRE(try_add_to(&source, take));
                 for (;;) {
@@ -3264,7 +3264,7 @@ TEST(ws_terminate, branch_text_waits_for_prior_output_drain) {
     const u8 a[] = {'a'}, b[] = {'b'};
     u8 in[32], out[82], msg[32];
     const u32 first = build(in, WsOpcode::Text, true, false, a, 1);
-    u32 n = first;
+    auto n = first;
     append_ws_frame(in, n, WsOpcode::Text, true, false, b, 1);
     i64 used = 0, produced = 0;
     REQUIRE(ws_inspect(st,
@@ -3423,7 +3423,7 @@ TEST(ws_terminate, affix_growth_waits_before_consuming_next_message) {
     const u8 data[] = {'x'};
     u8 in[32], out[80], msg[32];
     const u32 first = build(in, WsOpcode::Text, true, false, data, 1);
-    u32 n = first;
+    auto n = first;
     append_ws_frame(in, n, WsOpcode::Text, true, false, data, 1);
     i64 used = 0, produced = 0;
     REQUIRE(

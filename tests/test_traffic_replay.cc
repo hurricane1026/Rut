@@ -24,7 +24,7 @@ using rut::test_fault::SyscallFaultConfig;
 
 template <typename Offset>
 static i32 replay_test_descriptor(i32 base, Offset offset) {
-    i32 fd = 0;
+    auto fd = 0;
     if (add_overflow(base, offset, &fd)) test::test_arithmetic_failure();
     return fd;
 }
@@ -1322,7 +1322,7 @@ TEST(replay_gap, format_static_response_wire_format) {
         const u8* data = conn.send_buf.data();
         u32 len = conn.send_buf.len();
 
-        const u32 body_start = find_test_http_header_end(data, len);
+        const auto body_start = find_test_http_header_end(data, len);
         CHECK_GT(body_start, 0u);
         i64 content_length = -1;
         CHECK(replay_test_content_length(data, body_start, &content_length));

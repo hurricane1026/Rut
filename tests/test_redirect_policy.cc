@@ -440,7 +440,7 @@ TEST(redirect_policy, exact_field_count_and_aggregate_boundaries_are_bounded) {
     for (u32 i = 0; i < kMaxRedirectPolicies; i++) {
         auto count_spec = policy({count_body, 0});
         count_spec.status_code = test::checked_test_sum<u16>(300, i);
-        REQUIRE_EQ(count_cfg.add_redirect_policy(count_spec), test::checked_test_sum<u32>(i, 1));
+        REQUIRE_EQ(count_cfg.add_redirect_policy(count_spec), test::checked_test_sum(i, 1));
     }
     CHECK_EQ(count_cfg.redirect_policy_count, kMaxRedirectPolicies);
     CHECK(count_cfg.redirect_policy_id_is_valid(kMaxRedirectPolicies));

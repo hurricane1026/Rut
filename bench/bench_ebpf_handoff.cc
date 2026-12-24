@@ -154,7 +154,7 @@ void* write_response(void* argument) {
     for (u32 offset = writer.prequeue; offset < writer.size;) {
         u32 left = 0;
         if (sub_overflow(writer.size, offset, &left)) return nullptr;
-        const u32 kCount = left < writer.chunk_bytes ? left : writer.chunk_bytes;
+        const auto kCount = left < writer.chunk_bytes ? left : writer.chunk_bytes;
         if (kCount == 0 || kCount > 65536u) return nullptr;
         for (u32 i = 0; i < kCount; ++i) {
             block[i] = payload(offset);
@@ -194,7 +194,7 @@ void* read_response(void* argument) {
     for (u32 offset = 0; offset < reader.size;) {
         u32 left = 0;
         if (sub_overflow(reader.size, offset, &left)) return nullptr;
-        const u32 kCount = left < reader.chunk_bytes ? left : reader.chunk_bytes;
+        const auto kCount = left < reader.chunk_bytes ? left : reader.chunk_bytes;
         if (kCount == 0 || kCount > sizeof(block)) return nullptr;
         const ssize_t kReceived = recv(reader.fd, block, kCount, 0);
         if (kReceived < 0 && errno == EINTR) continue;

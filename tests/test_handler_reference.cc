@@ -98,7 +98,7 @@ struct Fixture {
             const u32 resume =
                 fn.has_explicit_resume_blocks ? fn.resume_blocks[1] : fn.resume_terminal_block;
             auto& block = fn.blocks[resume];
-            auto& terminator = block.insts[test::checked_test_difference<u32>(block.inst_count, 1)];
+            auto& terminator = block.insts[test::checked_test_difference(block.inst_count, 1)];
             terminator = {};
             terminator.op = Opcode::Jmp;
             terminator.imm.block_targets[0] = BlockId{root};

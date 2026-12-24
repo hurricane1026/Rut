@@ -891,7 +891,7 @@ TEST(iouring_splice, stale_episode_and_cancel_target_orders_preserve_owner) {
         owner.read_cancel_owned = true;
         c->upstream_episode = owner.upstream_episode;
         c->pending_ops = 2;
-        const u32 pending_slot = loop.pending_free_count;
+        const auto pending_slot = loop.pending_free_count;
         REQUIRE_LT(pending_slot, loop.connection_capacity);
         loop.pending_free[pending_slot] = checked_connection_slot(c->id, loop.connection_capacity);
         test::add_test_count(loop.pending_free_count);

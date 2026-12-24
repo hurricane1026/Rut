@@ -225,7 +225,7 @@ i32 scripted_ssl_read(SSL* /*ssl*/, void* buf, i32 len) {
     }
 
     if (rc > 0 && len >= rc) {
-        for (i32 i = 0; i < rc; i++)
+        for (auto i = 0; i < rc; i++)
             reinterpret_cast<char*>(buf)[i] = test::checked_test_sum<char>('A', i);
     }
     g_scripted_tls->last_error = err;
@@ -617,7 +617,7 @@ static constexpr char kTestKeyPath[] = RUT_TESTDATA_DIR "/localhost_key.pem";
 static bool ssl_write_all(SSL* ssl, const char* data, u32 len) {
     u32 sent = 0;
     while (sent < len) {
-        i32 n = SSL_write(ssl, data + sent, test::checked_test_difference<i32>(len, sent));
+        auto n = SSL_write(ssl, data + sent, test::checked_test_difference<i32>(len, sent));
         if (n <= 0) return false;
         test::add_test_count(sent, n);
     }
@@ -637,9 +637,8 @@ static bool test_certificate_sha256_hex(char out[65]) {
     if (!kOk) return false;
     static constexpr char kHex[] = "0123456789abcdef";
     for (u32 i = 0; i < 32; ++i) {
-        out[test::checked_test_product<u32>(i, 2)] = kHex[digest[i] >> 4];
-        out[test::checked_test_sum<u32>(test::checked_test_product<u32>(i, 2), 1)] =
-            kHex[digest[i] & 0x0f];
+        out[test::checked_test_product(i, 2)] = kHex[digest[i] >> 4];
+        out[test::checked_test_sum(test::checked_test_product(i, 2), 1)] = kHex[digest[i] & 0x0f];
     }
     out[64] = '\0';
     return true;
@@ -999,7 +998,7 @@ TEST(metrics_endpoint, serves_prometheus_exposition) {
     char buf[8192];
     u32 total = 0;
     while (total < sizeof(buf)) {
-        i32 n = recv_timeout_into(c, buf, total, 2000);
+        auto n = recv_timeout_into(c, buf, total, 2000);
         if (n <= 0) break;
         test::add_test_count(total, n);
         if (buf_contains(buf, total, "rut_request_duration_seconds_count", 34)) break;
@@ -5927,7 +5926,7 @@ TEST(epoll_pending_capacity, immediate_completion_preserves_lifo_and_prior_entri
     }
 
     for (u32 i = 0; i < EpollBackend::kPendingCap - 1; i++) {
-        backend.pending_completions[i] = {test::checked_test_sum<u32>(100u, i),
+        backend.pending_completions[i] = {test::checked_test_sum(100u, i),
                                           test::checked_test_integer<int>(i),
                                           7,
                                           1,
@@ -5947,7 +5946,7 @@ TEST(epoll_pending_capacity, immediate_completion_preserves_lifo_and_prior_entri
     CHECK_EQ(backend.pending_completions[63].aux, 0);
     CHECK_EQ(backend.pending_completions[63].upstream_episode, 0u);
     for (u32 i = 0; i < EpollBackend::kPendingCap - 1; i++) {
-        CHECK_EQ(backend.pending_completions[i].conn_id, test::checked_test_sum<u32>(100u, i));
+        CHECK_EQ(backend.pending_completions[i].conn_id, test::checked_test_sum(100u, i));
         CHECK_EQ(backend.pending_completions[i].result, static_cast<i32>(i));
         CHECK_EQ(backend.pending_completions[i].aux, kPauseCancelAux);
     }
@@ -5991,8 +5990,8 @@ TEST(epoll_wait_boundary, pending_is_lifo_bounded_and_kernel_ready_wins_after_qu
 
     // Eight synthetic completions are consumed one at a time, newest first.
     for (u32 i = 0; i < 9; i++)
-        backend.pending_completions[i] = {test::checked_test_sum<u32>(100u, i),
-                                          test::checked_test_sum<i32>(100, i),
+        backend.pending_completions[i] = {test::checked_test_sum(100u, i),
+                                          test::checked_test_sum(100, i),
                                           0,
                                           0,
                                           IoEventType::Recv,
@@ -6002,9 +6001,9 @@ TEST(epoll_wait_boundary, pending_is_lifo_bounded_and_kernel_ready_wins_after_qu
     backend.pending_count = 9;
     for (u32 i = 0; i < EpollBackend::kPendingBurstQuota; i++) {
         REQUIRE_EQ(backend.wait(&event, 1, nullptr, 0), 1u);
-        CHECK_EQ(event.conn_id, test::checked_test_difference<u32>(108u, i));
-        CHECK_EQ(event.result, test::checked_test_difference<i32>(108, i));
-        CHECK_EQ(backend.pending_count, test::checked_test_difference<u32>(8u, i));
+        CHECK_EQ(event.conn_id, test::checked_test_difference(108u, i));
+        CHECK_EQ(event.result, test::checked_test_difference(108, i));
+        CHECK_EQ(backend.pending_count, test::checked_test_difference(8u, i));
     }
     CHECK_EQ(backend.pending_streak, EpollBackend::kPendingBurstQuota);
 
@@ -6179,7 +6178,7 @@ TEST(epoll_pending_capacity, full_ring_defers_nonempty_sends_but_rejects_other_p
     }
 
     for (u32 i = 0; i < EpollBackend::kPendingCap; i++) {
-        backend.pending_completions[i] = {test::checked_test_sum<u32>(200u, i),
+        backend.pending_completions[i] = {test::checked_test_sum(200u, i),
                                           test::checked_test_integer<int>(i),
                                           9,
                                           1,
@@ -6243,7 +6242,7 @@ TEST(epoll_pending_capacity, full_ring_deferred_plain_and_upstream_sends_complet
     REQUIRE_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, upstream), 0);
     REQUIRE(backend.begin_upstream_episode(8, 1));
     for (u32 i = 0; i < EpollBackend::kPendingCap; ++i)
-        backend.pending_completions[i] = {test::checked_test_sum<u32>(200u, i),
+        backend.pending_completions[i] = {test::checked_test_sum(200u, i),
                                           test::checked_test_integer<int>(i),
                                           0,
                                           0,
@@ -6313,7 +6312,7 @@ TEST(epoll_pending_capacity, full_ring_deferred_tls_send_retries_after_want_read
     conn.tls_handshake_complete = true;
     conn.tls = reinterpret_cast<SSL*>(0x1);
     for (u32 i = 0; i < EpollBackend::kPendingCap; ++i)
-        backend.pending_completions[i] = {test::checked_test_sum<u32>(200u, i),
+        backend.pending_completions[i] = {test::checked_test_sum(200u, i),
                                           test::checked_test_integer<int>(i),
                                           0,
                                           0,
@@ -6365,7 +6364,7 @@ TEST(epoll_pending_capacity, full_ring_send_registration_failure_rolls_back_stat
     REQUIRE(backend.init(0, -1).has_value());
     REQUIRE(backend.begin_upstream_episode(8, 1));
     for (u32 i = 0; i < EpollBackend::kPendingCap; ++i)
-        backend.pending_completions[i] = {test::checked_test_sum<u32>(200u, i),
+        backend.pending_completions[i] = {test::checked_test_sum(200u, i),
                                           test::checked_test_integer<int>(i),
                                           0,
                                           0,
@@ -6395,7 +6394,7 @@ TEST(epoll_pending_capacity, full_ring_deferred_send_cancellation_clears_owned_b
     i32 sockets[2] = {-1, -1};
     REQUIRE_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, sockets), 0);
     for (u32 i = 0; i < EpollBackend::kPendingCap; ++i)
-        backend.pending_completions[i] = {test::checked_test_sum<u32>(200u, i),
+        backend.pending_completions[i] = {test::checked_test_sum(200u, i),
                                           test::checked_test_integer<int>(i),
                                           0,
                                           0,
@@ -6820,14 +6819,13 @@ TEST(uring, precise_response_read_timer_cancel_emits_target_and_tagged_cancel_on
 
     // A fully drained owner may acquire the next generation without aliasing G.
     REQUIRE(backend.add_response_read_timer(tc.conn.id, tc.conn, 40, 89, 97));
-    CHECK_EQ(tc.conn.response_read_timer_owner_generation,
-             test::checked_test_sum<u32>(generation, 1u));
+    CHECK_EQ(tc.conn.response_read_timer_owner_generation, test::checked_test_sum(generation, 1u));
     IoEvent reuse_events[4]{};
     const u32 reuse_count = backend.wait(reuse_events, 4, &tc.conn, 1);
     REQUIRE_EQ(reuse_count, 1u);
     CHECK_EQ(reuse_events[0].type, IoEventType::ResponseReadTimer);
     CHECK_EQ(reuse_events[0].result, -ETIME);
-    CHECK_EQ(reuse_events[0].non_upstream_generation, test::checked_test_sum<u32>(generation, 1u));
+    CHECK_EQ(reuse_events[0].non_upstream_generation, test::checked_test_sum(generation, 1u));
     REQUIRE(
         tc.conn.consume_response_read_timer_completion(reuse_events[0].non_upstream_generation));
     CHECK(tc.conn.response_read_timer_owner_is_neutral());
@@ -6909,14 +6907,14 @@ TEST(uring, malformed_response_read_timer_flags_fail_before_buffer_handling) {
         cqe.user_data = encode_non_upstream_user_data({0, IoEventType::ResponseReadTimer, 1});
         cqe.res = 4;
         cqe.flags = flags;
-        __atomic_store_n(backend.cq_tail, test::checked_test_sum<u32>(tail, 1u), __ATOMIC_RELEASE);
+        __atomic_store_n(backend.cq_tail, test::checked_test_sum(tail, 1u), __ATOMIC_RELEASE);
 
         IoEvent event{};
         CHECK_EQ(backend.wait(&event, 1, &tc.conn, 1), 0u);
         CHECK_EQ(backend.failure_code(), EPROTO);
         CHECK_EQ(__atomic_load_n(backend.cq_head, __ATOMIC_ACQUIRE), head_before);
         CHECK_EQ(__atomic_load_n(backend.cq_tail, __ATOMIC_ACQUIRE),
-                 test::checked_test_sum<u32>(tail, 1u));
+                 test::checked_test_sum(tail, 1u));
         CHECK_EQ(__atomic_load_n(&backend.buf_ring->tail, __ATOMIC_ACQUIRE), buffer_tail_before);
         CHECK_EQ(sq_head, 0u);
         CHECK_EQ(sq_tail, 0u);
@@ -7214,7 +7212,7 @@ TEST(uring, persistent_enomem_is_reported_and_cannot_be_skipped) {
 // Queue real recvs until the SQ has no free slot. Each add only flushes when it finds
 // the ring full, so this stops at the first full ring with every entry still pending.
 static void fill_sq_with_recvs(IoUringBackend& backend, i32 fd) {
-    const u32 max_recvs = test::checked_test_product<u32>(4u, backend.sq_ring_entries);
+    const auto max_recvs = test::checked_test_product(4u, backend.sq_ring_entries);
     for (u32 queued = 0; queued < max_recvs && backend.sq_has_room(); test::add_test_count(queued))
         (void)backend.add_recv(fd, 1);
 }
@@ -7243,8 +7241,7 @@ TEST(uring, ring_sizes_follow_connection_capacity) {
         INIT_URING_OR_SKIP(backend, -1, capacity);
         CHECK_EQ(backend.sq_ring_entries, expected.sq_entries);
         CHECK_EQ(backend.cq_ring_entries, expected.cq_entries);
-        CHECK_EQ(*backend.cq_ring_mask,
-                 test::checked_test_difference<u32>(expected.cq_entries, 1u));
+        CHECK_EQ(*backend.cq_ring_mask, test::checked_test_difference(expected.cq_entries, 1u));
         backend.shutdown();
     }
     CHECK_EQ(io_uring_ring_sizes(kDefaultConnectionCapacity).cq_entries, 32768u);
@@ -7259,7 +7256,7 @@ TEST(uring, full_sq_recv_submission_flushes_and_retries) {
     INIT_URING_OR_SKIP(backend, -1, 4);
     i32 fds[2];
     REQUIRE_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, fds), 0);
-    const u32 n = test::checked_test_sum<u32>(backend.sq_ring_entries, 64);
+    const auto n = test::checked_test_sum(backend.sq_ring_entries, 64);
     u32 ok = 0;
     for (u32 i = 0; i < n; ++i)
         if (backend.add_recv(fds[0], i % 4)) test::add_test_count(ok);
@@ -7286,7 +7283,7 @@ TEST(uring, full_sq_accept_submission_flushes_and_retries) {
             return;
         }
     }
-    const u32 n = test::checked_test_sum<u32>(backend.sq_ring_entries, 64);
+    const auto n = test::checked_test_sum(backend.sq_ring_entries, 64);
     u32 ok = 0;
     for (u32 i = 0; i < n; ++i)
         if (backend.add_accept()) test::add_test_count(ok);
@@ -7945,7 +7942,7 @@ TEST(uring, lazy_slots_watermark_tracks_peak_and_survives_churn) {
         REQUIRE(held[i] != nullptr);
         CHECK_EQ(held[i]->id, i);  // fresh slots come out in ascending order
         CHECK_EQ(held[i]->fd, -1);
-        CHECK_EQ(loop->slots_initialized, test::checked_test_sum<u32>(i, 1));
+        CHECK_EQ(loop->slots_initialized, test::checked_test_sum(i, 1));
     }
     CHECK_EQ(loop->conns.constructed(), 5u);
     CHECK_EQ(loop->active_count(), 5u);
@@ -8068,7 +8065,7 @@ TEST(uring, lazy_slots_response_read_batch_ignores_unallocated_slots) {
     const u32 suffix_before = resident_conn_pages_past(*loop, 1);
     REQUIRE(suffix_before != ~0u);
 
-    const u32 kFar = test::checked_test_difference<u32>(loop->connection_capacity, 1u);
+    const auto kFar = test::checked_test_difference(loop->connection_capacity, 1u);
     IoEvent batch[4];
     batch[0] = make_ev(kFar, IoEventType::UpstreamRecv, 16);  // episode 0 == zero slot's
     batch[1] = make_ev(kFar, IoEventType::Recv, 0);           // downstream terminal
@@ -9688,8 +9685,7 @@ struct TlsIouringHarness : SmallLoop {
         return state.src == conn.tls_out_inflight_src.data() &&
                state.fd == conn.tls_out_inflight_fd && state.type == IoEventType::Send &&
                state.generation == conn.tls_out_inflight_generation &&
-               test::checked_test_sum<u32>(state.offset, state.remaining) ==
-                   conn.tls_out_inflight_len;
+               test::checked_test_sum(state.offset, state.remaining) == conn.tls_out_inflight_len;
     }
 
     void complete_tls_logical_send(Connection& conn,
@@ -10178,22 +10174,23 @@ TEST(tls_iouring, encrypted_body_prefix_is_classified_after_tls_body_progress) {
                 CHECK_FALSE(conn.req_body_overflow_rejected);
                 CHECK_EQ(conn.req_body_remaining, 0u);
                 CHECK(conn.upstream_send_armed);
-                CHECK_EQ(loop.SmallLoop::backend
-                             .ops[test::checked_test_difference<u32>(
-                                 loop.SmallLoop::backend.op_count, 1)]
-                             .type,
-                         MockOp::Send);
-                CHECK_EQ(loop.SmallLoop::backend
-                             .ops[test::checked_test_difference<u32>(
-                                 loop.SmallLoop::backend.op_count, 1)]
-                             .send_len,
-                         4u);
-                CHECK(memcmp(loop.SmallLoop::backend
-                                 .ops[test::checked_test_difference<u32>(
-                                     loop.SmallLoop::backend.op_count, 1)]
-                                 .send_buf,
-                             "DATA",
-                             4) == 0);
+                CHECK_EQ(
+                    loop.SmallLoop::backend
+                        .ops[test::checked_test_difference(loop.SmallLoop::backend.op_count, 1)]
+                        .type,
+                    MockOp::Send);
+                CHECK_EQ(
+                    loop.SmallLoop::backend
+                        .ops[test::checked_test_difference(loop.SmallLoop::backend.op_count, 1)]
+                        .send_len,
+                    4u);
+                CHECK(
+                    memcmp(
+                        loop.SmallLoop::backend
+                            .ops[test::checked_test_difference(loop.SmallLoop::backend.op_count, 1)]
+                            .send_buf,
+                        "DATA",
+                        4) == 0);
                 CHECK(conn.recv_paused_for_send);
                 CHECK(loop.recv_paused);
             }
@@ -10861,8 +10858,8 @@ TEST(tls_iouring, abandoned_positive_want_read_discards_real_tls_plaintext) {
     CHECK_EQ(conn.recv_buf.len(), 0u);
     CHECK_FALSE(g_tls_iouring_logical_send_called);
     CHECK_EQ(conn.tls_pending_on_recv, &tls_resume_pending_send_recv<TlsIouringHarness>);
-    const u32 suffix_len =
-        test::checked_test_difference<u32>(test::checked_test_integer<u32>(cipher_len), kPrefixLen);
+    const auto suffix_len =
+        test::checked_test_difference(test::checked_test_integer<u32>(cipher_len), kPrefixLen);
     REQUIRE_LE(suffix_len, conn.tls_in_buf.write_avail());
     REQUIRE_EQ(conn.tls_in_buf.write(peer_ciphertext + kPrefixLen, suffix_len), suffix_len);
     tls_recv<TlsIouringHarness>(
@@ -11110,7 +11107,7 @@ void run_buffered_recv_before_raw_send_completion(rut::test::TestCase* test_case
         // proves the drain path preserved a driver before the fixture injects
         // the suffix; the TLS engine then joins it with the saved prefix.
         CHECK_EQ(loop.SmallLoop::backend.count_ops(MockOp::Recv), 2u);
-        const u32 remainder_len = test::checked_test_difference<u32>(
+        const auto remainder_len = test::checked_test_difference(
             test::checked_test_integer<u32>(input_cipher_len), first_input_len);
         REQUIRE_GT(remainder_len, 0u);
         REQUIRE_LE(remainder_len, conn.tls_in_buf.write_avail());
@@ -11451,7 +11448,7 @@ TEST(tls_engine, decrypt_multi_record_one_feed) {
     u32 got_len = 0;
     for (int i = 0; i < 4000 && got_len < sizeof(got); i++) {
         TlsOp st = TlsOp::Ok;
-        const i32 n = tls_engine_read(
+        const auto n = tls_engine_read(
             eng, got + got_len, test::checked_test_difference<i64>(sizeof(got), got_len), &st);
         if (n > 0) {
             test::add_test_count(got_len, n);
@@ -11492,7 +11489,7 @@ TEST(tls_engine, decrypt_partial_record_byte_feed) {
     for (int i = 0; i < cipher_len; i++) {
         tls_engine_set_input(eng, cipher + i, 1);  // one ciphertext byte
         TlsOp st = TlsOp::Ok;
-        const i32 n = tls_engine_read(
+        const auto n = tls_engine_read(
             eng, got + got_len, test::checked_test_difference<i64>(sizeof(got), got_len), &st);
         if (n > 0) {
             test::add_test_count(got_len, n);
@@ -11631,8 +11628,8 @@ u16 h2_response_status(const u8* buf, u32 len) {
 // Does the HEADERS frame for `stream_id` carry header (name, value)?
 bool h2_response_has_header(
     const u8* buf, u32 len, u32 stream_id, const char* name, const char* value) {
-    const u32 nl = test_cstr_length(name);
-    const u32 vl = test_cstr_length(value);
+    const auto nl = test_cstr_length(name);
+    const auto vl = test_cstr_length(value);
     test::Http2TestFrames frames(buf, len);
     hpack::DynamicTable dyn;
     dyn.init(4096);
@@ -11870,7 +11867,7 @@ TEST(shard, serves_http2_cleartext) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 5 && total < sizeof(resp); attempt++) {
-        i32 got = recv_timeout_into(c, resp, total, 2000);
+        auto got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_response_status(resp, total) != 0) break;
@@ -12155,7 +12152,7 @@ TEST(shard, serves_http2_cleartext_iouring) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 6 && total < sizeof(resp); attempt++) {
-        i32 got = recv_timeout_into(c, resp, total, 2000);
+        auto got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_response_status(resp, total) != 0) break;
@@ -12304,7 +12301,7 @@ TEST(shard, serves_http2_routed) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 6 && total < sizeof(resp); attempt++) {
-        i32 got = recv_timeout_into(c, resp, total, 2000);
+        auto got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 5) != 0) break;
@@ -12359,7 +12356,7 @@ TEST(shard, serves_http2_firewall_denies) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 6 && total < sizeof(resp); attempt++) {
-        i32 got = recv_timeout_into(c, resp, total, 2000);
+        auto got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -12397,7 +12394,7 @@ TEST(shard, serves_http2_concurrent_streams) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 6 && total < sizeof(resp); attempt++) {
-        i32 got = recv_timeout_into(c, resp, total, 2000);
+        auto got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 5) != 0) break;
@@ -12434,7 +12431,7 @@ TEST(shard, serves_http2_sequential_requests) {
     u8 resp[4096];
     u32 total = 0;
     for (int a = 0; a < 6 && total < sizeof(resp); a++) {
-        i32 got = recv_timeout_into(c, resp, total, 2000);
+        auto got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -12448,7 +12445,7 @@ TEST(shard, serves_http2_sequential_requests) {
     u8 resp2[4096];
     u32 total2 = 0;
     for (int a = 0; a < 6 && total2 < sizeof(resp2); a++) {
-        i32 got = recv_timeout_into(c, resp2, total2, 2000);
+        auto got = recv_timeout_into(c, resp2, total2, 2000);
         if (got <= 0) break;
         test::add_test_count(total2, got);
         if (h2_status_for_stream(resp2, total2, 3) != 0) break;
@@ -12487,15 +12484,15 @@ TEST(shard, serves_http2_many_sequential_streams_reuse_slots) {
     // Comfortably past Http2Conn::kMaxStreams (64), one stream at a time.
     const u32 kRequests = 80;
     for (u32 r = 0; r < kRequests; r++) {
-        const u32 sid = test::checked_test_sum<u32>(
-            1, test::checked_test_product<u32>(r, 2));  // client-initiated odd stream ids
+        const auto sid = test::checked_test_sum<u32>(
+            1, test::checked_test_product(r, 2));  // client-initiated odd stream ids
         u8 out[256];
         u32 n = h2_client_get(out, sizeof(out), sid, "/", 1);
         REQUIRE(write_all_fd(c, out, n));
         u8 resp[4096];
         u32 total = 0;
         for (int a = 0; a < 6 && total < sizeof(resp); a++) {
-            i32 got = recv_timeout_into(c, resp, total, 2000);
+            auto got = recv_timeout_into(c, resp, total, 2000);
             if (got <= 0) break;
             test::add_test_count(total, got);
             if (h2_status_for_stream(resp, total, sid) != 0) break;
@@ -12535,7 +12532,7 @@ TEST(shard, rejects_malformed_http2_request) {
     u8 resp[4096];
     u32 total = 0;
     for (int a = 0; a < 6 && total < sizeof(resp); a++) {
-        i32 got = recv_timeout_into(c, resp, total, 2000);
+        auto got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -12586,7 +12583,7 @@ TEST(shard, serves_http2_over_tls_alpn) {
     u8 resp[4096];
     u32 total = 0;
     for (int a = 0; a < 6 && total < sizeof(resp); a++) {
-        i32 got =
+        auto got =
             SSL_read(ssl, resp + total, test::checked_test_difference<int>(sizeof(resp), total));
         if (got <= 0) break;
         test::add_test_count(total, got);
@@ -12645,7 +12642,7 @@ TEST(shard, serves_http2_over_tls_alpn_iouring) {
     u8 resp[4096];
     u32 total = 0;
     for (int a = 0; a < 6 && total < sizeof(resp); a++) {
-        i32 got =
+        auto got =
             SSL_read(ssl, resp + total, test::checked_test_difference<int>(sizeof(resp), total));
         if (got <= 0) break;
         test::add_test_count(total, got);
@@ -12697,11 +12694,11 @@ struct PatternBodyUpstream {
             u8 chunk[8192];
             u32 sent = 0;
             while (sent < s->body_len && s->running.load(std::memory_order_acquire)) {
-                u32 n = test::checked_test_difference<u32>(s->body_len, sent);
+                auto n = test::checked_test_difference(s->body_len, sent);
                 if (n > sizeof(chunk)) n = sizeof(chunk);
                 for (u32 i = 0; i < n; i++)
-                    chunk[i] = test::checked_test_integer<u8>(
-                        (test::checked_test_sum<u32>(sent, i)) & 0xff);
+                    chunk[i] =
+                        test::checked_test_integer<u8>((test::checked_test_sum(sent, i)) & 0xff);
                 if (!send_all(client, reinterpret_cast<char*>(chunk), n)) break;
                 test::add_test_count(sent, n);
             }
@@ -13225,9 +13222,9 @@ static void run_tls_iouring_exact_local_response_body(u32 body_size, rut::test::
         REQUIRE(ssl_write_all(
             resources.client_ssl,
             wire + 12,
-            test::checked_test_difference<u32>(test::checked_test_integer<u32>(strlen(wire)), 12)));
+            test::checked_test_difference(test::checked_test_integer<u32>(strlen(wire)), 12)));
         const u32 expected_body = request == 1 ? 0u : body_size;
-        std::vector<char> received(test::checked_test_sum<u32>(body_size, 512u), '\0');
+        std::vector<char> received(test::checked_test_sum(body_size, 512u), '\0');
         u32 total = 0;
         char* end = nullptr;
         while (total < test::checked_test_difference<size_t>(received.size(), 1u)) {
@@ -13245,7 +13242,7 @@ static void run_tls_iouring_exact_local_response_body(u32 body_size, rut::test::
             test::add_test_count(total, count);
             end = strstr(received.data(), "\r\n\r\n");
             if (end != nullptr &&
-                total >= test::checked_test_sum<u32>(
+                total >= test::checked_test_sum(
                              test::checked_test_byte_distance<u32>(end + 4, received.data()),
                              expected_body))
                 break;
@@ -13255,8 +13252,8 @@ static void run_tls_iouring_exact_local_response_body(u32 body_size, rut::test::
         CHECK(strstr(received.data(), content_length.c_str()) != nullptr);
         CHECK_EQ(
             total,
-            test::checked_test_sum<u32>(
-                test::checked_test_byte_distance<u32>(end + 4, received.data()), expected_body));
+            test::checked_test_sum(test::checked_test_byte_distance<u32>(end + 4, received.data()),
+                                   expected_body));
         CHECK_EQ(memcmp(end + 4, body.data(), expected_body), 0);
     }
     char extra;
@@ -13398,23 +13395,22 @@ TEST(proxy_tls_iouring, large_body_streams_through_watermark) {
     u32 body_off = 0;
     u32 body_seen = 0;
     while (body_seen < kBody && total < sizeof(in)) {
-        const i32 n = SSL_read(resources.client_ssl,
-                               in + total,
-                               test::checked_test_difference<int>(sizeof(in), total));
+        const auto n = SSL_read(resources.client_ssl,
+                                in + total,
+                                test::checked_test_difference<int>(sizeof(in), total));
         if (n <= 0) break;
         test::add_test_count(total, n);
         if (!hdr_done) {
             body_off = find_test_http_header_end(in, total);
             hdr_done = body_off != 0;
         }
-        if (hdr_done) body_seen = test::checked_test_difference<u32>(total, body_off);
+        if (hdr_done) body_seen = test::checked_test_difference(total, body_off);
     }
     CHECK(hdr_done);
     CHECK_EQ(body_seen, kBody);  // full body delivered through the watermark
     bool ok_pattern = hdr_done && body_seen == kBody;
     for (u32 i = 0; ok_pattern && i < kBody; ++i) {
-        if (in[test::checked_test_sum<u32>(body_off, i)] !=
-            test::checked_test_integer<u8>(i & 0xff)) {
+        if (in[test::checked_test_sum(body_off, i)] != test::checked_test_integer<u8>(i & 0xff)) {
             ok_pattern = false;
             break;
         }
@@ -13469,11 +13465,11 @@ struct ReuseUpstream {
             u8 chunk[8192];
             u32 sent = 0;
             while (ok && sent < s->body_len) {
-                u32 n = test::checked_test_difference<u32>(s->body_len, sent);
+                auto n = test::checked_test_difference(s->body_len, sent);
                 if (n > sizeof(chunk)) n = sizeof(chunk);
                 for (u32 i = 0; i < n; i++)
-                    chunk[i] = test::checked_test_integer<u8>(
-                        (test::checked_test_sum<u32>(sent, i)) & 0xff);
+                    chunk[i] =
+                        test::checked_test_integer<u8>((test::checked_test_sum(sent, i)) & 0xff);
                 ok = send_all(client, reinterpret_cast<char*>(chunk), n);
                 test::add_test_count(sent, n);
             }
@@ -13744,7 +13740,7 @@ static u32 run_keepalive_reuse(
             u32 total = 0, body_off = 0, body_seen = 0;
             bool hdr_done = false;
             while (body_seen < kBody && total < sizeof(in)) {
-                const i32 n = SSL_read(
+                const auto n = SSL_read(
                     ssl, in + total, test::checked_test_difference<i32>(sizeof(in), total));
                 if (n <= 0) break;  // a collision-cancelled recv surfaces here as a hang/EOF
                 test::add_test_count(total, n);
@@ -13752,13 +13748,12 @@ static u32 run_keepalive_reuse(
                     body_off = find_test_http_header_end(in, total);
                     hdr_done = body_off != 0;
                 }
-                if (hdr_done) body_seen = test::checked_test_difference<u32>(total, body_off);
+                if (hdr_done) body_seen = test::checked_test_difference(total, body_off);
             }
             if (!hdr_done || body_seen < kBody) break;
             bool pattern_ok = true;
             for (u32 i = 0; i < kBody; i++) {
-                if (in[test::checked_test_sum<u32>(body_off, i)] !=
-                    bounded_remainder<256>(i).to<u8>()) {
+                if (in[test::checked_test_sum(body_off, i)] != bounded_remainder<256>(i).to<u8>()) {
                     pattern_ok = false;
                     break;
                 }
@@ -13926,7 +13921,7 @@ TEST(proxy_tls_iouring, keepalive_latency_bench) {
     }
     for (u32 r = 0; r < kN; test::add_test_count(r)) {
         if (failure.failed) break;
-        const u32 request_number = test::checked_test_sum<u32>(r, 1u);
+        const auto request_number = test::checked_test_sum(r, 1u);
         const u64 ta = keepalive_bench_now_ns();
         const u64 request_deadline_ns = std::min(
             test::checked_test_sum<u64>(ta, kKeepaliveBenchRequestDeadlineNs), overall_deadline_ns);
@@ -13947,7 +13942,7 @@ TEST(proxy_tls_iouring, keepalive_latency_bench) {
             }
             ERR_clear_error();
             errno = 0;
-            const i32 n =
+            const auto n =
                 SSL_write(ssl,
                           kReq + request_sent,
                           test::checked_test_difference<i32>(sizeof(kReq) - 1u, request_sent));
@@ -14034,7 +14029,7 @@ TEST(proxy_tls_iouring, keepalive_latency_bench) {
             }
             ERR_clear_error();
             errno = 0;
-            const i32 n =
+            const auto n =
                 SSL_read(ssl, in + total, test::checked_test_difference<i32>(sizeof(in), total));
             const u64 read_completed_ns = n > 0 ? keepalive_bench_now_ns() : 0;
             const int saved_errno = errno;
@@ -14077,7 +14072,7 @@ TEST(proxy_tls_iouring, keepalive_latency_bench) {
                 body_off = find_test_http_header_end(in, total);
                 hdr_done = body_off != 0;
             }
-            if (hdr_done) body_seen = test::checked_test_difference<u32>(total, body_off);
+            if (hdr_done) body_seen = test::checked_test_difference(total, body_off);
             if (read_completed_ns >= request_deadline_ns) {
                 record_failure(request_number,
                                ta,
@@ -14183,7 +14178,7 @@ TEST(proxy_tls_iouring, keepalive_latency_bench) {
     if (completed > 0) {
         std::sort(lat_ns, lat_ns + completed);
         const u32 kP50Idx = completed / 2;
-        const u32 kP99Idx = test::checked_test_product<u32>(completed, 99) / 100;
+        const auto kP99Idx = test::checked_test_product(completed, 99) / 100;
         const double rps = static_cast<double>(completed) * 1e9 / static_cast<double>(total_ns);
         const double p50_us = static_cast<double>(lat_ns[kP50Idx]) / 1e3;
         const double p99_us = static_cast<double>(lat_ns[kP99Idx]) / 1e3;
@@ -14433,7 +14428,7 @@ static void requires_verified_client_certificate_with_h2_alpn_body(rut::test::Te
            response_len < sizeof(response_bytes)) {
         REQUIRE(monotonic_us() < concurrent_deadline_us);
         errno = 0;
-        const i32 got =
+        const auto got =
             SSL_read(ssl,
                      response_bytes + response_len,
                      test::checked_test_difference<int>(sizeof(response_bytes), response_len));
@@ -14455,7 +14450,7 @@ static void requires_verified_client_certificate_with_h2_alpn_body(rut::test::Te
            response_len < sizeof(response_bytes)) {
         REQUIRE(monotonic_us() < retry_deadline_us);
         errno = 0;
-        const i32 got =
+        const auto got =
             SSL_read(ssl,
                      response_bytes + response_len,
                      test::checked_test_difference<int>(sizeof(response_bytes), response_len));
@@ -14473,7 +14468,7 @@ static void requires_verified_client_certificate_with_h2_alpn_body(rut::test::Te
            response_len < sizeof(response_bytes)) {
         REQUIRE(monotonic_us() < test::checked_test_sum<size_t>(retry_deadline_us, 5000000));
         errno = 0;
-        const i32 got =
+        const auto got =
             SSL_read(ssl,
                      response_bytes + response_len,
                      test::checked_test_difference<int>(sizeof(response_bytes), response_len));
@@ -14592,7 +14587,7 @@ TEST(shard, plain_tls_http2_concurrent_dynamic_routes_baseline) {
            response_len < sizeof(response)) {
         REQUIRE(monotonic_us() < deadline_us);
         errno = 0;
-        const i32 got =
+        const auto got =
             SSL_read(ssl,
                      response + response_len,
                      test::checked_test_difference<int>(sizeof(response), response_len));
@@ -14616,7 +14611,7 @@ TEST(shard, plain_tls_http2_concurrent_dynamic_routes_baseline) {
            response_len < sizeof(response)) {
         REQUIRE(monotonic_us() < retry_deadline_us);
         errno = 0;
-        const i32 got =
+        const auto got =
             SSL_read(ssl,
                      response + response_len,
                      test::checked_test_difference<int>(sizeof(response), response_len));
@@ -14635,7 +14630,7 @@ TEST(shard, plain_tls_http2_concurrent_dynamic_routes_baseline) {
            response_len < sizeof(response)) {
         REQUIRE(monotonic_us() < test::checked_test_sum<size_t>(retry_deadline_us, 5000000));
         errno = 0;
-        const i32 got =
+        const auto got =
             SSL_read(ssl,
                      response + response_len,
                      test::checked_test_difference<int>(sizeof(response), response_len));
@@ -15301,7 +15296,7 @@ TEST(route, static_404_real_socket) {
     CHECK_GT(n, 0);
     // Should contain "404"
     bool found_404 = false;
-    for (i32 i = 0; i < test::checked_test_difference<int>(n, 2); i++) {
+    for (auto i = 0; i < test::checked_test_difference<int>(n, 2); i++) {
         if (buf[i] == '4' && buf[test::checked_test_sum<int>(i, 1)] == '0' &&
             buf[test::checked_test_sum<int>(i, 2)] == '4') {
             found_404 = true;
@@ -15354,7 +15349,7 @@ TEST(route, multiple_status_codes_real_socket) {
         i32 n = recv_timeout(c, buf, sizeof(buf), 500);
         CHECK_GT(n, 0);
         bool found = false;
-        for (i32 i = 0; i < test::checked_test_difference<int>(n, 2); i++) {
+        for (auto i = 0; i < test::checked_test_difference<int>(n, 2); i++) {
             if (buf[i] == tc.expect[0] && buf[test::checked_test_sum<int>(i, 1)] == tc.expect[1] &&
                 buf[test::checked_test_sum<int>(i, 2)] == tc.expect[2]) {
                 found = true;
@@ -15402,7 +15397,7 @@ TEST(route, post_put_patch_method_filter_real_socket) {
         i32 n = recv_timeout(c, buf, sizeof(buf), 500);
         CHECK_GT(n, 0);
         bool found = false;
-        for (i32 i = 0; i < test::checked_test_difference<int>(n, 2); i++) {
+        for (auto i = 0; i < test::checked_test_difference<int>(n, 2); i++) {
             if (buf[i] == tc.expect[0] && buf[test::checked_test_sum<int>(i, 1)] == tc.expect[1] &&
                 buf[test::checked_test_sum<int>(i, 2)] == tc.expect[2]) {
                 found = true;
@@ -16386,8 +16381,7 @@ TEST(shard, serves_http2_async_wait_head_then_get) {
     REQUIRE_GT(rir.module.response_body_count, 0u);
     for (u32 i = 0; i < rir.module.response_body_count; i++) {
         const auto& body = rir.module.response_bodies[i];
-        REQUIRE_EQ(cfg.add_response_body(body.ptr, body.len.value()),
-                   test::checked_test_sum<u32>(i, 1));
+        REQUIRE_EQ(cfg.add_response_body(body.ptr, body.len.value()), test::checked_test_sum(i, 1));
     }
     REQUIRE(cfg.add_jit_handler("/sleep", 'H', head_handler_fn));
     REQUIRE(cfg.add_jit_handler("/sleep", 'G', get_handler_fn));
@@ -16442,7 +16436,7 @@ TEST(shard, serves_http2_async_wait_head_then_get) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 8 && total < sizeof(resp); attempt++) {
-        i32 got = recv_timeout_into(c, resp, total, 2000);
+        auto got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -16456,7 +16450,7 @@ TEST(shard, serves_http2_async_wait_head_then_get) {
     n = h2_client_get(out, sizeof(out), 3, "/sleep", 6);
     REQUIRE(write_all_fd(c, out, n));
     for (int attempt = 0; attempt < 8 && total < sizeof(resp); attempt++) {
-        i32 got = recv_timeout_into(c, resp, total, 2000);
+        auto got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         u8 body[16];
@@ -16538,7 +16532,7 @@ TEST(shard, serves_http2_async_wait_sequential) {
         u8 resp[4096];
         u32 total = 0;
         for (int attempt = 0; attempt < 8 && total < sizeof(resp); attempt++) {
-            i32 got = recv_timeout_into(c, resp, total, 2000);
+            auto got = recv_timeout_into(c, resp, total, 2000);
             if (got <= 0) break;
             test::add_test_count(total, got);
             if (h2_status_for_stream(resp, total, stream_id) != 0) break;
@@ -16619,7 +16613,7 @@ TEST(shard, serves_http2_async_wait_coalesced) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 12 && total < sizeof(resp); attempt++) {
-        i32 got = recv_timeout_into(c, resp, total, 2000);
+        auto got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 3) != 0) break;
@@ -17160,7 +17154,7 @@ struct H2TargetTransformJit {
     }
 
     static Str literal(const char* text) {
-        const u32 len = test::checked_test_integer<u32>(__builtin_strlen(text));
+        const auto len = test::checked_test_integer<u32>(__builtin_strlen(text));
         return {text, len};
     }
 
@@ -17467,7 +17461,7 @@ TEST(shard, serves_http2_jit_handler_head_and_get_multiplexed) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 8 && total < sizeof(resp); attempt++) {
-        i32 got = recv_timeout_into(c, resp, total, 2000);
+        auto got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         u8 body[256];
@@ -17755,11 +17749,11 @@ struct KeepAliveCountingUpstream {
             char buf[4096];
             u32 have = 0;
             while (s->running.load(std::memory_order_acquire)) {
-                i32 n = recv_timeout_into(c, buf, have, 1000);
+                auto n = recv_timeout_into(c, buf, have, 1000);
                 if (n <= 0) break;  // peer closed / idle timeout → end this connection
                 test::add_test_count(have, n);
                 u32 scan = 0;
-                u32 remaining = have;
+                auto remaining = have;
                 while (remaining != 0) {
                     const auto end = find_test_http_header_end(buf + scan, remaining);
                     if (end == 0) break;
@@ -17942,7 +17936,7 @@ void settle_stopped_iouring_shard(ShardT& shard, SettlementTrace* trace = nullpt
                     captured.generation_episode_or_aux =
                         settlement_event_generation_or_episode(events[i]);
                     captured.reconstructed_token = settlement_event_reconstructed_token(events[i]);
-                    trace->event_next = (test::checked_test_sum<u32>(trace->event_next, 1u)) %
+                    trace->event_next = (test::checked_test_sum(trace->event_next, 1u)) %
                                         SettlementTrace::kMaxEvents;
                     if (trace->event_count < SettlementTrace::kMaxEvents)
                         test::add_test_count(trace->event_count);
@@ -18088,14 +18082,13 @@ void emit_settlement_trace_if_nonzero(FILE* output,
                     o.upstream_send_episode);
         }
     }
-    const u32 first =
-        (test::checked_test_difference<u32>(
-            test::checked_test_sum<u32>(trace.event_next, SettlementTrace::kMaxEvents),
-            trace.event_count)) %
-        SettlementTrace::kMaxEvents;
+    const auto first = (test::checked_test_difference(
+                           test::checked_test_sum(trace.event_next, SettlementTrace::kMaxEvents),
+                           trace.event_count)) %
+                       SettlementTrace::kMaxEvents;
     for (u32 i = 0; i < trace.event_count; i++) {
         const auto& e =
-            trace.events[(test::checked_test_sum<u32>(first, i)) % SettlementTrace::kMaxEvents];
+            trace.events[(test::checked_test_sum(first, i)) % SettlementTrace::kMaxEvents];
         fprintf(output,
                 "[settlement-trace] cqe id=%u type=%u result=%d aux=%u more=%u "
                 "generation_episode_or_aux=%u reconstructed_token=0x%llx has_buf=%u buf_id=%u\n",
@@ -18209,7 +18202,7 @@ TEST(route, settlement_trace_tokens_preserve_aux_and_scan_initialized_prefix) {
         IoEvent event{};
         event.conn_id = test.type == IoEventType::Accept || test.type == IoEventType::Timeout
                             ? 0u
-                            : test::checked_test_sum<u32>(7u, i);
+                            : test::checked_test_sum(7u, i);
         event.type = test.type;
         event.aux = test.aux;
         event.result = test.result;
@@ -18286,7 +18279,7 @@ TEST(proxy_http2_rejection, static_proxy_preserves_head_and_http10) {
     i32 n = recv_timeout(c, response, sizeof(response), 2000);
     REQUIRE_GT(n, 0);
     CHECK(buf_contains(response, n, "HTTP/1.0 503", 12));
-    const u32 header_end = find_test_http_header_end(response, n);
+    const auto header_end = find_test_http_header_end(response, n);
     REQUIRE_GT(header_end, 0u);
     CHECK_EQ(n, header_end);
     close(c);
@@ -18377,10 +18370,10 @@ TEST(proxy_reuse, configurable_idle_capacity_controls_reuse) {
             while (n < sizeof(buf) && header_end == 0) {
                 REQUIRE_EQ(recv_timeout(c, buf + n, 1, 2000), 1);
                 ++n;
-                if (n >= 4 && buf[test::checked_test_difference<u32>(n, 4)] == '\r' &&
-                    buf[test::checked_test_difference<u32>(n, 3)] == '\n' &&
-                    buf[test::checked_test_difference<u32>(n, 2)] == '\r' &&
-                    buf[test::checked_test_difference<u32>(n, 1)] == '\n')
+                if (n >= 4 && buf[test::checked_test_difference(n, 4)] == '\r' &&
+                    buf[test::checked_test_difference(n, 3)] == '\n' &&
+                    buf[test::checked_test_difference(n, 2)] == '\r' &&
+                    buf[test::checked_test_difference(n, 1)] == '\n')
                     header_end = n;
             }
             REQUIRE_GT(header_end, 0u);
@@ -18730,11 +18723,10 @@ struct DelayedCloseUpstream {
         u8 chunk[8192];
         u32 sent = 0;
         while (ok && sent < s->body_len) {
-            u32 n = test::checked_test_difference<u32>(s->body_len, sent);
+            auto n = test::checked_test_difference(s->body_len, sent);
             if (n > sizeof(chunk)) n = sizeof(chunk);
             for (u32 i = 0; i < n; i++)
-                chunk[i] =
-                    test::checked_test_integer<u8>((test::checked_test_sum<u32>(sent, i)) & 0xff);
+                chunk[i] = test::checked_test_integer<u8>((test::checked_test_sum(sent, i)) & 0xff);
             ok = send_all(client, reinterpret_cast<char*>(chunk), n);
             test::add_test_count(sent, n);
         }
@@ -18755,8 +18747,8 @@ struct DelayedCloseUpstream {
             char req[2048];
             u32 got = 0;
             u32 need = 0;
-            while (test::checked_test_sum<u32>(got, 1u) < sizeof(req)) {
-                const i32 n =
+            while (test::checked_test_sum(got, 1u) < sizeof(req)) {
+                const auto n =
                     recv_timeout(client,
                                  req + got,
                                  test::checked_test_difference<u32>(sizeof(req) - 1u, got),
@@ -18766,15 +18758,13 @@ struct DelayedCloseUpstream {
                 req[got] = '\0';
                 if (need == 0) {
                     for (u32 i = 3; i < got; i++) {
-                        if (req[test::checked_test_difference<u32>(i, 3)] == '\r' &&
-                            req[test::checked_test_difference<u32>(i, 2)] == '\n' &&
-                            req[test::checked_test_difference<u32>(i, 1)] == '\r' &&
-                            req[i] == '\n') {
+                        if (req[test::checked_test_difference(i, 3)] == '\r' &&
+                            req[test::checked_test_difference(i, 2)] == '\n' &&
+                            req[test::checked_test_difference(i, 1)] == '\r' && req[i] == '\n') {
                             u32 cl = 0;
                             const char* p = strstr(req, "Content-Length: ");
                             if (p != nullptr && p < req + i) cl = static_cast<u32>(atoi(p + 16));
-                            need =
-                                test::checked_test_sum<u32>(test::checked_test_sum<u32>(i, 1), cl);
+                            need = test::checked_test_sum(test::checked_test_sum(i, 1), cl);
                             break;
                         }
                     }
@@ -18882,7 +18872,7 @@ static u32 run_delayed_close_upstream_reuse(
             u32 total = 0, body_off = 0;
             bool hdr_done = false;
             while (total < sizeof(in) &&
-                   (!hdr_done || test::checked_test_difference<u32>(total, body_off) < kBody)) {
+                   (!hdr_done || test::checked_test_difference(total, body_off) < kBody)) {
                 const i32 n =
                     tls ? SSL_read(ssl,
                                    in + total,
@@ -18898,11 +18888,11 @@ static u32 run_delayed_close_upstream_reuse(
                     hdr_done = body_off != 0;
                 }
             }
-            if (!hdr_done || test::checked_test_difference<u32>(total, body_off) != kBody) break;
+            if (!hdr_done || test::checked_test_difference(total, body_off) != kBody) break;
             if (!buf_contains(reinterpret_cast<char*>(in), body_off, "200 OK", 6)) break;
             bool pattern_ok = true;
             for (u32 i = 0; i < kBody && pattern_ok; i++)
-                pattern_ok = in[test::checked_test_sum<u32>(body_off, i)] ==
+                pattern_ok = in[test::checked_test_sum(body_off, i)] ==
                              test::checked_test_integer<u8>(i & 0xff);
             if (!pattern_ok) break;
             test::add_test_count(completed);
@@ -19267,7 +19257,7 @@ TEST(proxy_reuse, deferred_idle_return_state_released_iouring) {
         CHECK_FALSE(c.close_after_idle_return);
         CHECK_EQ(shard.upstream->idle_count.load(std::memory_order_acquire), 1u);
         CHECK_EQ(shard.loop->free_top,
-                 test::checked_test_sum<u32>(free_before, 1u));  // freed exactly once
+                 test::checked_test_sum(free_before, 1u));  // freed exactly once
         CHECK_EQ(shard.upstream->take_idle(8, 0), sv[0]);
         close(sv[0]);
         close(sv[1]);
@@ -19295,7 +19285,7 @@ TEST(proxy_reuse, deferred_idle_return_state_released_iouring) {
         CHECK(c.idle_return_config.config_ptr() == nullptr);
         CHECK_FALSE(c.close_after_idle_return);
         CHECK_EQ(shard.upstream->idle_count.load(std::memory_order_acquire), 1u);
-        CHECK_EQ(shard.loop->free_top, test::checked_test_sum<u32>(free_before, 1u));
+        CHECK_EQ(shard.loop->free_top, test::checked_test_sum(free_before, 1u));
         CHECK_EQ(shard.upstream->take_idle(9, 0), sv[0]);
         close(sv[0]);
         close(sv[1]);
@@ -19430,7 +19420,7 @@ TEST(proxy_reuse, parked_boundary_closed_before_idle_return_drains_iouring) {
     CHECK_FALSE(c.close_after_idle_return);
     CHECK_FALSE(c.http1_boundary_ready);
     CHECK_FALSE(shard.loop->http1_boundary_ready_pending);
-    CHECK_EQ(shard.loop->free_top, test::checked_test_sum<u32>(free_before, 1u));
+    CHECK_EQ(shard.loop->free_top, test::checked_test_sum(free_before, 1u));
     CHECK_EQ(shard.upstream->idle_count.load(std::memory_order_acquire), 1u);
     CHECK_EQ(shard.upstream->take_idle(3, 0), sv[0]);
     close(sv[0]);
@@ -19478,7 +19468,7 @@ TEST(proxy_reuse, parked_boundary_resolved_during_shard_drain_closes_iouring) {
     CHECK_EQ(c.fd, -1);
     CHECK_FALSE(c.http1_boundary_deferred);
     CHECK_FALSE(c.http1_boundary_ready);
-    CHECK_EQ(shard.loop->free_top, test::checked_test_sum<u32>(free_before, 1u));
+    CHECK_EQ(shard.loop->free_top, test::checked_test_sum(free_before, 1u));
     // Draining: the drained fd is closed, not pooled.
     CHECK_EQ(shard.upstream->idle_count.load(std::memory_order_acquire), 0u);
     close(sv[1]);
@@ -19524,7 +19514,7 @@ TEST(proxy_reuse, idle_return_cancel_failure_keeps_boundary_parked_until_termina
     const u32 head = __atomic_load_n(shard.loop->backend.sq_head, __ATOMIC_ACQUIRE);
     shard.loop->backend.ring_fd = -1;
     __atomic_store_n(shard.loop->backend.sq_tail,
-                     test::checked_test_sum<u32>(head, shard.loop->backend.sq_ring_entries),
+                     test::checked_test_sum(head, shard.loop->backend.sq_ring_entries),
                      __ATOMIC_RELEASE);
     {
         const RouteConfig* cur_cfg = pinned_config_ptr(shard.loop->config_ptr);
@@ -19587,7 +19577,7 @@ TEST(proxy_reuse, idle_return_cancel_failure_keeps_boundary_parked_until_termina
     const u32 closed_head = __atomic_load_n(shard.loop->backend.sq_head, __ATOMIC_ACQUIRE);
     shard.loop->backend.ring_fd = -1;
     __atomic_store_n(shard.loop->backend.sq_tail,
-                     test::checked_test_sum<u32>(closed_head, shard.loop->backend.sq_ring_entries),
+                     test::checked_test_sum(closed_head, shard.loop->backend.sq_ring_entries),
                      __ATOMIC_RELEASE);
     {
         const RouteConfig* cur_cfg = pinned_config_ptr(shard.loop->config_ptr);
@@ -19613,7 +19603,7 @@ TEST(proxy_reuse, idle_return_cancel_failure_keeps_boundary_parked_until_termina
     shard.loop->dispatch(closed_old_recv);
     CHECK_EQ(closed.id, closed_id);  // the terminal was dispatched to the reallocated slot
     CHECK_FALSE(shard.loop->http1_boundary_ready_pending);
-    CHECK_EQ(shard.loop->free_top, test::checked_test_sum<u32>(free_before_close, 1u));
+    CHECK_EQ(shard.loop->free_top, test::checked_test_sum(free_before_close, 1u));
     close(cli[1]);
     close(upstream[1]);
     shard.shutdown();
@@ -19639,12 +19629,12 @@ struct BodyAwareKeepAliveUpstream {
 
     // One complete request: headers, then a Content-Length or chunked body.
     static bool request_complete(const char* buf, u32 have, u32* consumed) {
-        const u32 hdr_end = find_test_http_header_end(buf, have);
+        const auto hdr_end = find_test_http_header_end(buf, have);
         if (hdr_end == 0) return false;
         u32 body_len = 0;
         bool chunked = false;
-        for (u32 i = 0; test::checked_test_sum<u32>(i, 18) < hdr_end; test::add_test_count(i)) {
-            if (i > 0 && buf[test::checked_test_difference<u32>(i, 1)] != '\n') continue;
+        for (u32 i = 0; test::checked_test_sum(i, 18) < hdr_end; test::add_test_count(i)) {
+            if (i > 0 && buf[test::checked_test_difference(i, 1)] != '\n') continue;
             if (strncasecmp(buf + i, "Content-Length:", 15) == 0)
                 body_len = static_cast<u32>(atoi(buf + i + 15));
             if (strncasecmp(buf + i, "Transfer-Encoding:", 18) == 0) chunked = true;
@@ -19652,17 +19642,16 @@ struct BodyAwareKeepAliveUpstream {
         if (chunked) {
             // Test bodies are a single "5\r\nhello\r\n0\r\n\r\n" chunk train.
             static const char kEnd[] = "0\r\n\r\n";
-            for (u32 i = hdr_end; test::checked_test_sum<u32>(i, 5) <= have;
-                 test::add_test_count(i)) {
+            for (auto i = hdr_end; test::checked_test_sum(i, 5) <= have; test::add_test_count(i)) {
                 if (memcmp(buf + i, kEnd, 5) == 0) {
-                    *consumed = test::checked_test_sum<u32>(i, 5);
+                    *consumed = test::checked_test_sum(i, 5);
                     return true;
                 }
             }
             return false;
         }
-        if (have < test::checked_test_sum<u32>(hdr_end, body_len)) return false;
-        *consumed = test::checked_test_sum<u32>(hdr_end, body_len);
+        if (have < test::checked_test_sum(hdr_end, body_len)) return false;
+        *consumed = test::checked_test_sum(hdr_end, body_len);
         return true;
     }
 
@@ -19705,7 +19694,7 @@ struct BodyAwareKeepAliveUpstream {
                     continue;
                 }
                 Peer& p = peers[map[k]];
-                const i32 got = test::checked_test_integer<int>(
+                const auto got = test::checked_test_integer<int>(
                     recv(p.fd,
                          p.buf + p.have,
                          test::checked_test_difference<size_t>(sizeof(p.buf), p.have),
@@ -19733,9 +19722,8 @@ struct BodyAwareKeepAliveUpstream {
                     } else {
                         (void)send_all(p.fd, kResp, sizeof(kResp) - 1);
                     }
-                    memmove(p.buf,
-                            p.buf + consumed,
-                            test::checked_test_difference<u32>(p.have, consumed));
+                    memmove(
+                        p.buf, p.buf + consumed, test::checked_test_difference(p.have, consumed));
                     test::subtract_test_count(p.have, consumed);
                 }
             }
@@ -20002,7 +19990,7 @@ static void expect_two_requests_answered_after_deferred_return(rut::test::TestCa
         u32 have = 0;
         // Complete response = header block + the 2-byte "hi" body.
         while (have < 4 || !buf_contains(buf, have, "\r\n\r\nhi", 6)) {
-            const i32 n = recv_timeout_into(rig.client, buf, have, 3000);
+            const auto n = recv_timeout_into(rig.client, buf, have, 3000);
             // n == 0 is the bug: the gateway closed the connection with no response.
             REQUIRE_GT(n, 0);
             test::add_test_count(have, n);
@@ -20032,7 +20020,7 @@ TEST(proxy_reuse, deferred_return_post_body_then_guarded_redirect_iouring) {
     char buf[1024];
     u32 have = 0;
     while (have < 4 || !buf_contains(buf, have, "\r\n\r\nhi", 6)) {
-        const i32 n = recv_timeout_into(rig.client, buf, have, 3000);
+        const auto n = recv_timeout_into(rig.client, buf, have, 3000);
         REQUIRE_GT(n, 0);
         test::add_test_count(have, n);
     }
@@ -20044,7 +20032,7 @@ TEST(proxy_reuse, deferred_return_post_body_then_guarded_redirect_iouring) {
     have = 0;
     // The redirect response is closed by the gateway: read to its body or to EOF.
     while (!buf_contains(buf, have, "fixed", 5)) {
-        const i32 n = recv_timeout_into(rig.client, buf, have, 3000);
+        const auto n = recv_timeout_into(rig.client, buf, have, 3000);
         // n == 0 with nothing read is the bug: closed without any response.
         REQUIRE_GT(n, 0);
         test::add_test_count(have, n);
@@ -20160,15 +20148,15 @@ static void expect_pipelined_answers(rut::test::TestCase* _tc,
         // Request 2 follows request 1 with no pause, in its own write.
         const size_t header_end = wire.find("\r\n\r\n");
         REQUIRE_NE(header_end, std::string::npos);
-        const u32 first_end = test::checked_test_sum<u32>(header_end, 4u);
-        const u32 first_total = wire.find("hello") == std::string::npos
-                                    ? first_end
-                                    : test::checked_test_sum<u32>(first_end, 5);
+        const auto first_end = test::checked_test_sum<u32>(header_end, 4u);
+        const auto first_total = wire.find("hello") == std::string::npos
+                                     ? first_end
+                                     : test::checked_test_sum(first_end, 5);
         REQUIRE(send_all(rig.client, wire.data(), first_total));
         REQUIRE(send_all(rig.client,
                          wire.data() + first_total,
-                         test::checked_test_difference<u32>(
-                             test::checked_test_integer<u32>(wire.size()), first_total)));
+                         test::checked_test_difference(test::checked_test_integer<u32>(wire.size()),
+                                                       first_total)));
     } else {
         REQUIRE(send_all(rig.client, wire.data(), static_cast<u32>(wire.size())));
     }
@@ -20185,7 +20173,7 @@ static void expect_pipelined_answers(rut::test::TestCase* _tc,
     }
     CHECK(rest.empty());
     CHECK_EQ(rig.backend.request_count.load(std::memory_order_acquire), forwarded);
-    if (statuses[test::checked_test_difference<u32>(count, 1)] == 301) {
+    if (statuses[test::checked_test_difference(count, 1)] == 301) {
         char extra[16];
         CHECK_EQ(recv_timeout(rig.client, extra, sizeof(extra), 3000), 0);  // closed after 301
     }
@@ -20287,7 +20275,7 @@ TEST(proxy_reuse, client_close_with_pipelined_request_after_deferred_return_free
         const i32 fd = connect_to(rig.port);
         REQUIRE_GE(fd, 0);
         REQUIRE(send_all(fd, kWire, sizeof(kWire) - 1));
-        if (i % 3 != 0) usleep(test::checked_test_product<u32>(i, 7));
+        if (i % 3 != 0) usleep(test::checked_test_product(i, 7));
         close(fd);
     }
     // Allow normal close processing to run for the original bounded interval. active_count()
@@ -20315,7 +20303,7 @@ TEST(proxy_reuse, shard_stop_with_pipelined_request_after_deferred_return_is_cle
         if (!rig.ready) return;
         static const char kWire[] = PIPELINED_POST PIPELINED_POST DEFERRED_RETURN_DIRECT_REQ;
         REQUIRE(send_all(rig.client, kWire, sizeof(kWire) - 1));
-        usleep(test::checked_test_product<u32>(round, 150));
+        usleep(test::checked_test_product(round, 150));
         rig.stop_shard();
         i32 parked[16];
         const u32 parked_count = rig.collect_parked_fds(parked, 16);
@@ -20418,7 +20406,7 @@ static void expect_tls_pipelined_answers(rut::test::TestCase* _tc,
                 REQUIRE(ssl_write_all(client.ssl, wire.data(), split_at));
                 REQUIRE(ssl_write_all(client.ssl,
                                       wire.data() + split_at,
-                                      test::checked_test_difference<u32>(total, split_at)));
+                                      test::checked_test_difference(total, split_at)));
             }
             FramedResponse got[4];
             std::string rest;
@@ -20533,7 +20521,7 @@ TEST(shard, serves_http2_proxy) {
     u8 body[64];
     u32 blen = 0;
     for (int attempt = 0; attempt < 10 && total < sizeof(resp); attempt++) {
-        i32 got = recv_timeout_into(c, resp, total, 2000);
+        auto got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         blen = h2_body_for_stream(resp, total, 1, body, sizeof(body));
@@ -20599,7 +20587,7 @@ TEST(shard, serves_http2_jit_forward_with_response_mutations) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 10 && total < sizeof(resp); attempt++) {
-        i32 got = recv_timeout_into(c, resp, total, 2000);
+        auto got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -20656,7 +20644,7 @@ TEST(shard, serves_http2_jit_forward_stabilizes_route_param_mutation) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 10 && total < sizeof(resp); attempt++) {
-        i32 got = recv_timeout_into(c, resp, total, 2000);
+        auto got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -20718,7 +20706,7 @@ TEST(shard, serves_http2_jit_forward_after_timer_resume) {
     u8 body[16];
     u32 body_len = 0;
     for (int attempt = 0; attempt < 12 && total < sizeof(resp); attempt++) {
-        i32 got = recv_timeout_into(c, resp, total, 2000);
+        auto got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         body_len = h2_body_for_stream(resp, total, 1, body, sizeof(body));
@@ -20778,7 +20766,7 @@ TEST(shard, serves_http2_proxy_truncated_upstream) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 10 && total < sizeof(resp); attempt++) {
-        i32 got = recv_timeout_into(c, resp, total, 2000);
+        auto got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -20837,7 +20825,7 @@ TEST(shard, serves_http2_proxy_rejects_request_body) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 10 && total < sizeof(resp); attempt++) {
-        i32 got = recv_timeout_into(c, resp, total, 2000);
+        auto got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -20888,7 +20876,7 @@ TEST(shard, serves_http2_jit_forward_rejects_request_body) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 10 && total < sizeof(resp); attempt++) {
-        i32 got = recv_timeout_into(c, resp, total, 2000);
+        auto got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -20944,7 +20932,7 @@ TEST(shard, serves_http2_jit_forward_accepts_deferred_empty_data) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 10 && total < sizeof(resp); attempt++) {
-        i32 got = recv_timeout_into(c, resp, total, 2000);
+        auto got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -20989,7 +20977,7 @@ TEST(shard, serves_http2_jit_forward_rejects_non_forwardable_headers) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 10 && total < sizeof(resp); attempt++) {
-        i32 got = recv_timeout_into(c, resp, total, 2000);
+        auto got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -21045,7 +21033,7 @@ TEST(shard, serves_http2_proxy_skips_1xx) {
     u8 body[64];
     u32 blen = 0;
     for (int attempt = 0; attempt < 10 && total < sizeof(resp); attempt++) {
-        i32 got = recv_timeout_into(c, resp, total, 2000);
+        auto got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         blen = h2_body_for_stream(resp, total, 1, body, sizeof(body));
@@ -21095,7 +21083,7 @@ TEST(shard, serves_http2_proxy_upstream_101) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 10 && total < sizeof(resp); attempt++) {
-        i32 got = recv_timeout_into(c, resp, total, 2000);
+        auto got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -21142,7 +21130,7 @@ TEST(shard, serves_http2_proxy_no_body_status) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 10 && total < sizeof(resp); attempt++) {
-        i32 got = recv_timeout_into(c, resp, total, 2000);
+        auto got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -21301,8 +21289,7 @@ static u32 proxy_get_api(u16 port, char* buf, u32 cap) {
     }
     u32 total = 0;
     while (total < cap) {
-        i32 n =
-            recv_timeout(client, buf + total, test::checked_test_difference<u32>(cap, total), 2000);
+        auto n = recv_timeout(client, buf + total, test::checked_test_difference(cap, total), 2000);
         if (n <= 0) break;
         test::add_test_count(total, n);
         if (buf_contains(buf, total, "\r\n\r\n", 4)) break;
@@ -21446,7 +21433,7 @@ TEST(proxy_e2e, upstream_timeout_returns_504) {
     u32 total = 0;
     // Timer wheel is 1s-resolution, so 504 lands ~1-2s out — read generously.
     while (total < sizeof(buf)) {
-        i32 n = recv_timeout_into(client, buf, total, 5000);
+        auto n = recv_timeout_into(client, buf, total, 5000);
         if (n <= 0) break;
         test::add_test_count(total, n);
         if (buf_contains(buf, total, "\r\n\r\n", 4)) break;
@@ -21486,7 +21473,7 @@ TEST(proxy_e2e, serves_http2_proxy_upstream_timeout) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 12 && total < sizeof(resp); attempt++) {
-        i32 got = recv_timeout_into(c, resp, total, 5000);
+        auto got = recv_timeout_into(c, resp, total, 5000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -21523,7 +21510,7 @@ TEST(proxy_e2e, serves_http2_proxy_upstream_timeout_with_response_mutations) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 12 && total < sizeof(resp); attempt++) {
-        i32 got = recv_timeout_into(c, resp, total, 5000);
+        auto got = recv_timeout_into(c, resp, total, 5000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -21561,7 +21548,7 @@ static u32 recv_http_headers(i32 fd, char* buf, u32 cap) {
         // Generous timeout: on a loaded/shared CI runner the test thread, the backend echo
         // thread, and the gateway LoopThread contend on few cores, so a proxied 101 can take
         // well over a second to round-trip. 2s flaked under load; 10s is safe headroom.
-        i32 n =
+        auto n =
             recv_timeout(fd, buf + total, test::checked_test_difference<i32>(cap, total), 10000);
         if (n <= 0) break;
         test::add_test_count(total, n);
@@ -21797,10 +21784,10 @@ struct WsFrameEchoServer {
             char req[2048];
             u32 rlen = 0;
             while (rlen < sizeof(req)) {
-                i32 rn = recv_timeout(client,
-                                      req + rlen,
-                                      test::checked_test_difference<int>(sizeof(req), rlen),
-                                      2000);
+                auto rn = recv_timeout(client,
+                                       req + rlen,
+                                       test::checked_test_difference<int>(sizeof(req), rlen),
+                                       2000);
                 if (rn <= 0) break;
                 test::add_test_count(rlen, rn);
                 if (rlen >= 4 && buf_contains(req, rlen, "\r\n\r\n", 4)) break;
@@ -21823,16 +21810,16 @@ struct WsFrameEchoServer {
                 for (;;) {
                     rut::WsFrameHeader h;
                     if (rut::ws_parse_header(
-                            acc + off, test::checked_test_difference<u32>(have, off), true, &h) !=
+                            acc + off, test::checked_test_difference(have, off), true, &h) !=
                         rut::ParseStatus::Complete)
                         break;
                     const rut::u64 ftotal = test::checked_test_sum<size_t>(
                         h.header_len, test::checked_test_integer<size_t>(h.payload_len));
-                    if (test::checked_test_difference<u32>(have, off) < ftotal) break;
+                    if (test::checked_test_difference(have, off) < ftotal) break;
                     rut::u8 pl[8192];
                     for (rut::i64 i = 0; i < h.payload_len; i++)
                         pl[i] = acc[test::checked_test_sum<i64>(
-                            test::checked_test_sum<u32>(off, h.header_len), i)];
+                            test::checked_test_sum(off, h.header_len), i)];
                     rut::ws_unmask(pl, h.payload_len, h.mask_key);
                     if (h.opcode == rut::WsOpcode::Close &&
                         static_cast<u64>(h.payload_len) <= sizeof(s->close_payload)) {
@@ -21848,15 +21835,15 @@ struct WsFrameEchoServer {
                     for (rut::i64 i = 0; i < h.payload_len; i++)
                         out[test::checked_test_sum<i64>(hl, i)] = pl[i];
                     if (s->echo_delay_us != 0) usleep(s->echo_delay_us);
-                    send_all(client,
-                             reinterpret_cast<char*>(out),
-                             test::checked_test_sum<u32>(
-                                 hl, test::checked_test_integer<u32>(h.payload_len)));
+                    send_all(
+                        client,
+                        reinterpret_cast<char*>(out),
+                        test::checked_test_sum(hl, test::checked_test_integer<u32>(h.payload_len)));
                     test::add_test_count(off, ftotal);
                 }
                 if (off > 0)
-                    for (rut::u32 i = 0; i < test::checked_test_difference<u32>(have, off); i++)
-                        acc[i] = acc[test::checked_test_sum<u32>(off, i)];
+                    for (rut::u32 i = 0; i < test::checked_test_difference(have, off); i++)
+                        acc[i] = acc[test::checked_test_sum(off, i)];
                 test::subtract_test_count(have, off);
             }
             close(client);
@@ -22226,11 +22213,11 @@ TEST(websocket_e2e, terminate_drop_pong_survives_every_segmentation) {
         u32 hl = ws_write_header(stream, WsOpcode::Text, true, true, kKey, 4);
         memcpy(stream + hl, "DROP", 4);
         ws_unmask(stream + hl, 4, kKey);
-        total = test::checked_test_sum<u32>(hl, 4);
+        total = test::checked_test_sum(hl, 4);
         hl = ws_write_header(stream + total, WsOpcode::Text, true, true, kKey, 4);
         memcpy(stream + total + hl, "PONG", 4);
         ws_unmask(stream + total + hl, 4, kKey);
-        test::add_test_count(total, test::checked_test_sum<u32>(hl, 4));
+        test::add_test_count(total, test::checked_test_sum(hl, 4));
     }
 
     // No REQUIRE inside the loop: a bare return would leak the running
@@ -22263,7 +22250,7 @@ TEST(websocket_e2e, terminate_drop_pong_survives_every_segmentation) {
         errno = 0;
         if (!send_all(c,
                       reinterpret_cast<char*>(stream + split),
-                      test::checked_test_difference<u32>(total, split))) {
+                      test::checked_test_difference(total, split))) {
             setup_failed = true;
             sev.step = "send-seg2";
             sev.err = errno;
@@ -22282,7 +22269,7 @@ TEST(websocket_e2e, terminate_drop_pong_survives_every_segmentation) {
                 got = h.payload_len == 4 && memcmp(racc + h.header_len, "PONG", 4) == 0;
                 break;
             }
-            const i32 m = recv_timeout_into(c, racc, rhave, 5000);
+            const auto m = recv_timeout_into(c, racc, rhave, 5000);
             if (m <= 0) break;
             test::add_test_count(rhave, m);
         }
@@ -22340,7 +22327,7 @@ TEST(websocket_e2e, terminate_survives_segmentation_while_echo_in_flight) {
         u32 hl = ws_write_header(stream + total, WsOpcode::Text, true, true, kKey, 4);
         memcpy(stream + total + hl, msg, 4);
         ws_unmask(stream + total + hl, 4, kKey);
-        test::add_test_count(total, test::checked_test_sum<u32>(hl, 4));
+        test::add_test_count(total, test::checked_test_sum(hl, 4));
     }
 
     // Same failure discipline as the split sweep above: no REQUIRE while the
@@ -22369,7 +22356,7 @@ TEST(websocket_e2e, terminate_survives_segmentation_while_echo_in_flight) {
         errno = 0;
         if (!send_all(c,
                       reinterpret_cast<char*>(stream + split),
-                      test::checked_test_difference<u32>(total, split))) {
+                      test::checked_test_difference(total, split))) {
             setup_failed = true;
             sev.step = "send-seg2";
             sev.err = errno;
@@ -22388,15 +22375,15 @@ TEST(websocket_e2e, terminate_survives_segmentation_while_echo_in_flight) {
                 ws_test_frame_complete(h, rhave)) {
                 const char* want = got_frames == 0 ? "PING" : "PONG";
                 ok = ok && h.payload_len == 4 && memcmp(racc + h.header_len, want, 4) == 0;
-                const u32 ftotal = test::checked_test_sum<u32>(
+                const auto ftotal = test::checked_test_sum(
                     h.header_len, test::checked_test_integer<u32>(h.payload_len));
-                for (u32 i = ftotal; i < rhave; i++)
-                    racc[test::checked_test_difference<u32>(i, ftotal)] = racc[i];
+                for (auto i = ftotal; i < rhave; i++)
+                    racc[test::checked_test_difference(i, ftotal)] = racc[i];
                 test::subtract_test_count(rhave, ftotal);
                 got_frames++;
                 continue;
             }
-            const i32 m = recv_timeout_into(c, racc, rhave, 5000);
+            const auto m = recv_timeout_into(c, racc, rhave, 5000);
             if (m <= 0) break;
             test::add_test_count(rhave, m);
         }
@@ -22465,9 +22452,9 @@ TEST(websocket_e2e, terminate_drop_then_forward_coalesced_in_one_segment) {
     const u8 kKey[4] = {0x12, 0x34, 0x56, 0x78};
     auto frame_text = [&](u8* fr, const char* s, u32 slen) -> u32 {
         u32 hl = ws_write_header(fr, WsOpcode::Text, true, true, kKey, slen);
-        for (u32 i = 0; i < slen; i++) fr[test::checked_test_sum<u32>(hl, i)] = byte_value(s[i]);
+        for (u32 i = 0; i < slen; i++) fr[test::checked_test_sum(hl, i)] = byte_value(s[i]);
         ws_unmask(fr + hl, slen, kKey);
-        return test::checked_test_sum<u32>(hl, slen);
+        return test::checked_test_sum(hl, slen);
     };
     // DROP and PONG in one TCP segment: one recv batch on the server side.
     u8 two[512];
@@ -22485,14 +22472,14 @@ TEST(websocket_e2e, terminate_drop_then_forward_coalesced_in_one_segment) {
                 for (i64 i = 0; i < h.payload_len; i++)
                     out[i] = racc[test::checked_test_sum<i64>(h.header_len, i)];
                 *outlen = static_cast<u32>(h.payload_len);
-                const u32 total = test::checked_test_sum<u32>(
+                const auto total = test::checked_test_sum(
                     h.header_len, test::checked_test_integer<u32>(h.payload_len));
-                for (u32 i = total; i < rhave; i++)
-                    racc[test::checked_test_difference<u32>(i, total)] = racc[i];
+                for (auto i = total; i < rhave; i++)
+                    racc[test::checked_test_difference(i, total)] = racc[i];
                 test::subtract_test_count(rhave, total);
                 return true;
             }
-            const i32 m = recv_timeout_into(c, racc, rhave, 5000);
+            const auto m = recv_timeout_into(c, racc, rhave, 5000);
             if (m <= 0) return false;
             test::add_test_count(rhave, m);
         }
@@ -22551,9 +22538,9 @@ TEST(websocket_e2e, terminate_inspects_forwards_and_drops) {
     auto send_text = [&](const char* s, u32 slen) {
         u8 fr[256];
         u32 hl = ws_write_header(fr, WsOpcode::Text, true, true, kKey, slen);
-        for (u32 i = 0; i < slen; i++) fr[test::checked_test_sum<u32>(hl, i)] = byte_value(s[i]);
+        for (u32 i = 0; i < slen; i++) fr[test::checked_test_sum(hl, i)] = byte_value(s[i]);
         ws_unmask(fr + hl, slen, kKey);  // mask the payload
-        REQUIRE(send_all(c, reinterpret_cast<char*>(fr), test::checked_test_sum<u32>(hl, slen)));
+        REQUIRE(send_all(c, reinterpret_cast<char*>(fr), test::checked_test_sum(hl, slen)));
     };
     // Accumulate across recvs until a WHOLE frame (header + payload) is present — a single
     // recv() can split or coalesce frames, and ws_parse_header reports Complete on the
@@ -22568,14 +22555,14 @@ TEST(websocket_e2e, terminate_inspects_forwards_and_drops) {
                 for (i64 i = 0; i < h.payload_len; i++)
                     out[i] = racc[test::checked_test_sum<i64>(h.header_len, i)];
                 *outlen = static_cast<u32>(h.payload_len);
-                const u32 total = test::checked_test_sum<u32>(
+                const auto total = test::checked_test_sum(
                     h.header_len, test::checked_test_integer<u32>(h.payload_len));
-                for (u32 i = total; i < rhave; i++)
-                    racc[test::checked_test_difference<u32>(i, total)] = racc[i];  // keep leftover
+                for (auto i = total; i < rhave; i++)
+                    racc[test::checked_test_difference(i, total)] = racc[i];  // keep leftover
                 test::subtract_test_count(rhave, total);
                 return true;
             }
-            const i32 m = recv_timeout_into(
+            const auto m = recv_timeout_into(
                 c, racc, rhave, 10000);  // generous for loaded CI (see recv_http_headers)
             if (m <= 0) return false;
             test::add_test_count(rhave, m);
@@ -22717,8 +22704,7 @@ static void check_ws_close_reason_round_trip(rut::test::TestCase* _tc, bool bran
         const u32 hlen = ws_write_header(input, WsOpcode::Text, true, true, key, 1);
         input[hlen] = 'x';
         ws_unmask(input + hlen, 1, key);
-        REQUIRE(
-            send_all(client, reinterpret_cast<char*>(input), test::checked_test_sum<u32>(hlen, 1)));
+        REQUIRE(send_all(client, reinterpret_cast<char*>(input), test::checked_test_sum(hlen, 1)));
         u8 output[256];
         u32 have = 0;
         WsFrameHeader h;
@@ -22727,14 +22713,14 @@ static void check_ws_close_reason_round_trip(rut::test::TestCase* _tc, bool bran
                 ws_test_frame_complete(h, have))
                 break;
             REQUIRE(have < sizeof(output));
-            const i32 n = recv_timeout_into(client, output, have, 5000);
+            const auto n = recv_timeout_into(client, output, have, 5000);
             REQUIRE(n > 0);
             test::add_test_count(have, n);
         }
         CHECK(h.opcode == WsOpcode::Close);
         REQUIRE_EQ(h.payload_len, 125u);
         CHECK_EQ(output[h.header_len], expected_code >> 8);
-        CHECK_EQ(output[test::checked_test_sum<u32>(h.header_len, 1)], expected_code & 0xffu);
+        CHECK_EQ(output[test::checked_test_sum(h.header_len, 1)], expected_code & 0xffu);
         CHECK(memcmp(output + h.header_len + 2, reason, sizeof(reason)) == 0);
         for (u32 i = 0; i < 500 && backend.close_length.load(std::memory_order_acquire) == 0;
              test::add_test_count(i))
@@ -22861,9 +22847,9 @@ static void check_fixed_ws_rewrite_round_trip(rut::test::TestCase* _tc,
         for (u32 i = 0; i < 4; i++) {
             const WsOpcode op = i == 1 ? WsOpcode::Continuation : WsOpcode::Text;
             const u32 header = ws_write_header(input + total, op, i != 0, true, key, 1);
-            input[test::checked_test_sum<u32>(total, header)] = 'x';
+            input[test::checked_test_sum(total, header)] = 'x';
             ws_unmask(input + total + header, 1, key);
-            test::add_test_count(total, test::checked_test_sum<u32>(header, 1));
+            test::add_test_count(total, test::checked_test_sum(header, 1));
         }
         REQUIRE(send_all(client, reinterpret_cast<const char*>(input), total));
         u8 received[8192];
@@ -22874,7 +22860,7 @@ static void check_fixed_ws_rewrite_round_trip(rut::test::TestCase* _tc,
                 if (ws_parse_header(received, have, false, &h) == ParseStatus::Complete &&
                     ws_test_frame_complete(h, have))
                     break;
-                const i32 n = recv_timeout_into(client, received, have, 5000);
+                const auto n = recv_timeout_into(client, received, have, 5000);
                 if (n <= 0) {
                     const int error = errno;
                     shard.stop();
@@ -22922,10 +22908,9 @@ static void check_fixed_ws_rewrite_round_trip(rut::test::TestCase* _tc,
                 CHECK_EQ(added[original_size], static_cast<u8>('!'));
                 CHECK_EQ(added[original_size + 1], 0u);
             }
-            const u32 consumed = test::checked_test_sum<u32>(
+            const auto consumed = test::checked_test_sum(
                 h.header_len, test::checked_test_integer<u32>(h.payload_len));
-            memmove(
-                received, received + consumed, test::checked_test_difference<u32>(have, consumed));
+            memmove(received, received + consumed, test::checked_test_difference(have, consumed));
             test::subtract_test_count(have, consumed);
         }
     }
@@ -22997,17 +22982,17 @@ TEST(websocket_e2e, terminate_forwards_fragmented) {
     u32 hl = ws_write_header(fr, WsOpcode::Text, false, true, kKey, 3);
     memcpy(fr + hl, "HEL", 3);
     ws_unmask(fr + hl, 3, kKey);
-    REQUIRE(send_all(c, reinterpret_cast<char*>(fr), test::checked_test_sum<u32>(hl, 3)));
+    REQUIRE(send_all(c, reinterpret_cast<char*>(fr), test::checked_test_sum(hl, 3)));
     usleep(50000);
     hl = ws_write_header(fr, WsOpcode::Continuation, true, true, kKey, 2);
     memcpy(fr + hl, "LO", 2);
     ws_unmask(fr + hl, 2, kKey);
-    REQUIRE(send_all(c, reinterpret_cast<char*>(fr), test::checked_test_sum<u32>(hl, 2)));
+    REQUIRE(send_all(c, reinterpret_cast<char*>(fr), test::checked_test_sum(hl, 2)));
     u8 received[64];
     u32 have = 0;
     WsFrameHeader h{};
     for (int i = 0; i < 10; ++i) {
-        i32 nread = recv_timeout_into(c, received, have, 10000);
+        auto nread = recv_timeout_into(c, received, have, 10000);
         REQUIRE(nread > 0);
         test::add_test_count(have, nread);
         if (ws_parse_header(received, have, false, &h) == ParseStatus::Complete &&
@@ -23065,9 +23050,9 @@ TEST(websocket_e2e, terminate_iouring) {
     auto send_text = [&](const char* s, u32 slen) {
         u8 fr[256];
         u32 hl = ws_write_header(fr, WsOpcode::Text, true, true, kKey, slen);
-        for (u32 i = 0; i < slen; i++) fr[test::checked_test_sum<u32>(hl, i)] = byte_value(s[i]);
+        for (u32 i = 0; i < slen; i++) fr[test::checked_test_sum(hl, i)] = byte_value(s[i]);
         ws_unmask(fr + hl, slen, kKey);
-        REQUIRE(send_all(c, reinterpret_cast<char*>(fr), test::checked_test_sum<u32>(hl, slen)));
+        REQUIRE(send_all(c, reinterpret_cast<char*>(fr), test::checked_test_sum(hl, slen)));
     };
     // Accumulate across recvs until a WHOLE frame (header + payload) is present — a single
     // recv() can split or coalesce frames, and ws_parse_header reports Complete on the
@@ -23082,14 +23067,14 @@ TEST(websocket_e2e, terminate_iouring) {
                 for (i64 i = 0; i < h.payload_len; i++)
                     out[i] = racc[test::checked_test_sum<i64>(h.header_len, i)];
                 *outlen = static_cast<u32>(h.payload_len);
-                const u32 total = test::checked_test_sum<u32>(
+                const auto total = test::checked_test_sum(
                     h.header_len, test::checked_test_integer<u32>(h.payload_len));
-                for (u32 i = total; i < rhave; i++)
-                    racc[test::checked_test_difference<u32>(i, total)] = racc[i];  // keep leftover
+                for (auto i = total; i < rhave; i++)
+                    racc[test::checked_test_difference(i, total)] = racc[i];  // keep leftover
                 test::subtract_test_count(rhave, total);
                 return true;
             }
-            const i32 m = recv_timeout_into(
+            const auto m = recv_timeout_into(
                 c, racc, rhave, 10000);  // generous for loaded CI (see recv_http_headers)
             if (m <= 0) return false;
             test::add_test_count(rhave, m);
@@ -23113,12 +23098,12 @@ TEST(websocket_e2e, terminate_iouring) {
     u32 hl = ws_write_header(fragment, WsOpcode::Text, false, true, kKey, 3);
     memcpy(fragment + hl, "SPL", 3);
     ws_unmask(fragment + hl, 3, kKey);
-    REQUIRE(send_all(c, reinterpret_cast<char*>(fragment), test::checked_test_sum<u32>(hl, 3)));
+    REQUIRE(send_all(c, reinterpret_cast<char*>(fragment), test::checked_test_sum(hl, 3)));
     usleep(50000);
     hl = ws_write_header(fragment, WsOpcode::Continuation, true, true, kKey, 2);
     memcpy(fragment + hl, "IT", 2);
     ws_unmask(fragment + hl, 2, kKey);
-    REQUIRE(send_all(c, reinterpret_cast<char*>(fragment), test::checked_test_sum<u32>(hl, 2)));
+    REQUIRE(send_all(c, reinterpret_cast<char*>(fragment), test::checked_test_sum(hl, 2)));
     CHECK(recv_text(pl, &pn));
     CHECK(pn == 5 && memcmp(pl, "SPLIT", 5) == 0);
 
@@ -23233,7 +23218,7 @@ TEST(shard, serves_http2_jit_handler_with_headers) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 6 && total < sizeof(resp); attempt++) {
-        i32 got = recv_timeout_into(c, resp, total, 2000);
+        auto got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -23255,11 +23240,11 @@ static u64 h2_echo_body_handler(
     void* /*conn*/, rut::jit::HandlerCtx* /*ctx*/, const u8* req, u32 len, void* /*arena*/) {
     u32 body_off = len;
     body_off = find_test_http_header_end(req, len);
-    const u32 blen = test::checked_test_difference<u32>(len, body_off);
+    const auto blen = test::checked_test_difference(len, body_off);
     const bool ok = blen == 4 && req[body_off] == 'p' &&
-                    req[test::checked_test_sum<u32>(body_off, 1)] == 'i' &&
-                    req[test::checked_test_sum<u32>(body_off, 2)] == 'n' &&
-                    req[test::checked_test_sum<u32>(body_off, 3)] == 'g';
+                    req[test::checked_test_sum(body_off, 1)] == 'i' &&
+                    req[test::checked_test_sum(body_off, 2)] == 'n' &&
+                    req[test::checked_test_sum(body_off, 3)] == 'g';
     rut::jit::HandlerResult r{rut::jit::HandlerAction::ReturnStatus,
                               static_cast<u16>(ok ? 200 : 400),
                               /*upstream_id=*/0,
@@ -23272,11 +23257,11 @@ static u64 h2_echo_body_with_response_handler(
     void* /*conn*/, rut::jit::HandlerCtx* /*ctx*/, const u8* req, u32 len, void* /*arena*/) {
     u32 body_off = len;
     body_off = find_test_http_header_end(req, len);
-    const u32 blen = test::checked_test_difference<u32>(len, body_off);
+    const auto blen = test::checked_test_difference(len, body_off);
     const bool ok = blen == 4 && req[body_off] == 'p' &&
-                    req[test::checked_test_sum<u32>(body_off, 1)] == 'i' &&
-                    req[test::checked_test_sum<u32>(body_off, 2)] == 'n' &&
-                    req[test::checked_test_sum<u32>(body_off, 3)] == 'g';
+                    req[test::checked_test_sum(body_off, 1)] == 'i' &&
+                    req[test::checked_test_sum(body_off, 2)] == 'n' &&
+                    req[test::checked_test_sum(body_off, 3)] == 'g';
     rut::jit::HandlerResult r{rut::jit::HandlerAction::ReturnStatus,
                               static_cast<u16>(ok ? 200 : 400),
                               /*response_body_idx=*/static_cast<u16>(ok ? 1 : 0),
@@ -23292,36 +23277,31 @@ static u64 h2_no_cl_body_handler(
     void* /*conn*/, rut::jit::HandlerCtx* /*ctx*/, const u8* req, u32 len, void* /*arena*/) {
     u32 body_off = len;
     bool saw_content_length = false;
-    for (u32 i = 0; test::checked_test_sum<u32>(i, 3) < len; test::add_test_count(i)) {
-        if (test::checked_test_sum<u32>(i, 15) <= len && req[i] == 'c' &&
-            req[test::checked_test_sum<u32>(i, 1)] == 'o' &&
-            req[test::checked_test_sum<u32>(i, 2)] == 'n' &&
-            req[test::checked_test_sum<u32>(i, 3)] == 't' &&
-            req[test::checked_test_sum<u32>(i, 4)] == 'e' &&
-            req[test::checked_test_sum<u32>(i, 5)] == 'n' &&
-            req[test::checked_test_sum<u32>(i, 6)] == 't' &&
-            req[test::checked_test_sum<u32>(i, 7)] == '-' &&
-            req[test::checked_test_sum<u32>(i, 8)] == 'l' &&
-            req[test::checked_test_sum<u32>(i, 9)] == 'e' &&
-            req[test::checked_test_sum<u32>(i, 10)] == 'n' &&
-            req[test::checked_test_sum<u32>(i, 11)] == 'g' &&
-            req[test::checked_test_sum<u32>(i, 12)] == 't' &&
-            req[test::checked_test_sum<u32>(i, 13)] == 'h' &&
-            req[test::checked_test_sum<u32>(i, 14)] == ':') {
+    for (u32 i = 0; test::checked_test_sum(i, 3) < len; test::add_test_count(i)) {
+        if (test::checked_test_sum(i, 15) <= len && req[i] == 'c' &&
+            req[test::checked_test_sum(i, 1)] == 'o' && req[test::checked_test_sum(i, 2)] == 'n' &&
+            req[test::checked_test_sum(i, 3)] == 't' && req[test::checked_test_sum(i, 4)] == 'e' &&
+            req[test::checked_test_sum(i, 5)] == 'n' && req[test::checked_test_sum(i, 6)] == 't' &&
+            req[test::checked_test_sum(i, 7)] == '-' && req[test::checked_test_sum(i, 8)] == 'l' &&
+            req[test::checked_test_sum(i, 9)] == 'e' && req[test::checked_test_sum(i, 10)] == 'n' &&
+            req[test::checked_test_sum(i, 11)] == 'g' &&
+            req[test::checked_test_sum(i, 12)] == 't' &&
+            req[test::checked_test_sum(i, 13)] == 'h' &&
+            req[test::checked_test_sum(i, 14)] == ':') {
             saw_content_length = true;
         }
-        if (req[i] == '\r' && req[test::checked_test_sum<u32>(i, 1)] == '\n' &&
-            req[test::checked_test_sum<u32>(i, 2)] == '\r' &&
-            req[test::checked_test_sum<u32>(i, 3)] == '\n') {
-            body_off = test::checked_test_sum<u32>(i, 4);
+        if (req[i] == '\r' && req[test::checked_test_sum(i, 1)] == '\n' &&
+            req[test::checked_test_sum(i, 2)] == '\r' &&
+            req[test::checked_test_sum(i, 3)] == '\n') {
+            body_off = test::checked_test_sum(i, 4);
             break;
         }
     }
-    const u32 blen = test::checked_test_difference<u32>(len, body_off);
+    const auto blen = test::checked_test_difference(len, body_off);
     const bool ok = saw_content_length && blen == 4 && req[body_off] == 'p' &&
-                    req[test::checked_test_sum<u32>(body_off, 1)] == 'i' &&
-                    req[test::checked_test_sum<u32>(body_off, 2)] == 'n' &&
-                    req[test::checked_test_sum<u32>(body_off, 3)] == 'g';
+                    req[test::checked_test_sum(body_off, 1)] == 'i' &&
+                    req[test::checked_test_sum(body_off, 2)] == 'n' &&
+                    req[test::checked_test_sum(body_off, 3)] == 'g';
     rut::jit::HandlerResult r{rut::jit::HandlerAction::ReturnStatus,
                               static_cast<u16>(ok ? 200 : 400),
                               /*upstream_id=*/0,
@@ -23399,7 +23379,7 @@ TEST(shard, serves_http2_request_body) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 6 && total < sizeof(resp); attempt++) {
-        i32 got = recv_timeout_into(c, resp, total, 2000);
+        auto got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -23470,7 +23450,7 @@ TEST(shard, serves_http2_head_with_deferred_request_body) {
     u8 response[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 8 && total < sizeof(response); attempt++) {
-        const i32 got = recv_timeout_into(c, response, total, 2000);
+        const auto got = recv_timeout_into(c, response, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(response, total, 1) == 200) break;
@@ -23502,7 +23482,7 @@ TEST(shard, serves_http2_head_with_deferred_request_body) {
         request, request_len, http2_write_data, 3, reinterpret_cast<const u8*>("ping"), 4, true);
     REQUIRE(write_all_fd(c, request, request_len));
     for (int attempt = 0; attempt < 8 && total < sizeof(response); attempt++) {
-        const i32 got = recv_timeout_into(c, response, total, 2000);
+        const auto got = recv_timeout_into(c, response, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         u8 body[16];
@@ -23572,7 +23552,7 @@ TEST(shard, serves_http2_body_defer_blocks_concurrent_async) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 8 && total < sizeof(resp); attempt++) {
-        i32 got = recv_timeout_into(c, resp, total, 2000);
+        auto got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0 && h2_status_for_stream(resp, total, 3) != 0)
@@ -23629,7 +23609,7 @@ TEST(shard, serves_http2_request_body_with_synthesized_content_length) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 6 && total < sizeof(resp); attempt++) {
-        i32 got = recv_timeout_into(c, resp, total, 2000);
+        auto got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -23681,7 +23661,7 @@ TEST(shard, serves_http2_body_agnostic_jit_before_body_end) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 6 && total < sizeof(resp); attempt++) {
-        i32 got = recv_timeout_into(c, resp, total, 2000);
+        auto got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -23748,7 +23728,7 @@ TEST(shard, serves_http2_request_body_too_large) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 8 && total < sizeof(resp); attempt++) {
-        i32 got = recv_timeout_into(c, resp, total, 2000);
+        auto got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -23811,7 +23791,7 @@ TEST(shard, serves_http2_large_body_for_jit_that_ignores_body) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 8 && total < sizeof(resp); attempt++) {
-        i32 got = recv_timeout_into(c, resp, total, 2000);
+        auto got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -23865,7 +23845,7 @@ TEST(shard, rejects_http2_content_length_mismatch_on_body_agnostic_jit_route) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 6 && total < sizeof(resp); attempt++) {
-        i32 got = recv_timeout_into(c, resp, total, 2000);
+        auto got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -23919,7 +23899,7 @@ TEST(shard, rejects_http2_content_length_mismatch_on_static_route) {
     u8 resp[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 6 && total < sizeof(resp); attempt++) {
-        i32 got = recv_timeout_into(c, resp, total, 2000);
+        auto got = recv_timeout_into(c, resp, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(resp, total, 1) != 0) break;
@@ -24018,8 +23998,7 @@ TEST(route, add_response_header_set_rejects_count_over_per_set_cap) {
             }
             for (u32 k = 0; k < d; k++)
                 test::append_test_byte(key_bufs[i], pos) =
-                    digits[test::checked_test_difference<u32>(
-                        test::checked_test_difference<u32>(d, 1), k)];
+                    digits[test::checked_test_difference(test::checked_test_difference(d, 1), k)];
         }
         keys[i] = key_bufs[i];
         key_lens[i] = pos;
@@ -24177,8 +24156,7 @@ TEST(route, add_response_header_set_rejects_when_kv_array_full) {
             u32 pos = 0;
             test::append_test_byte(key_bufs[i], pos) = 'K';
             // Simple encoding: avoid duplicates by mixing set & index.
-            u32 code =
-                test::checked_test_sum<u32>(test::checked_test_product<u32>(s, 32), i);  // 0..479
+            auto code = test::checked_test_sum(test::checked_test_product(s, 32), i);  // 0..479
             char digits[4];
             u32 d = 0;
             if (code == 0) {
@@ -24192,8 +24170,7 @@ TEST(route, add_response_header_set_rejects_when_kv_array_full) {
             }
             for (u32 k = 0; k < d; k++)
                 test::append_test_byte(key_bufs[i], pos) =
-                    digits[test::checked_test_difference<u32>(
-                        test::checked_test_difference<u32>(d, 1), k)];
+                    digits[test::checked_test_difference(test::checked_test_difference(d, 1), k)];
             keys[i] = key_bufs[i];
             key_lens[i] = pos;
             vals[i] = "v";
@@ -24418,7 +24395,7 @@ TEST(route, dsl_response_205_large_body_real_socket) {
     auto recv_through_headers = [&](u32& out_len) {
         out_len = 0;
         while (out_len < sizeof(buf)) {
-            const i32 r = recv_timeout(
+            const auto r = recv_timeout(
                 c, buf + out_len, test::checked_test_difference<int>(sizeof(buf), out_len), 1000);
             if (r <= 0) break;
             test::add_test_count(out_len, r);
@@ -24520,7 +24497,7 @@ TEST(route, dsl_response_byte_body_real_socket) {
     u32 n = 0;
     bool eof = false;
     while (n < sizeof(buf)) {
-        const i32 r =
+        const auto r =
             recv_timeout(c, buf + n, test::checked_test_difference<int>(sizeof(buf), n), 1000);
         if (r == 0) {
             eof = true;
@@ -24536,14 +24513,14 @@ TEST(route, dsl_response_byte_body_real_socket) {
     u32 body_offset = 0;
     for (u32 i = 3; i < n; ++i) {
         if (memcmp(buf + i - 3, "\r\n\r\n", 4) == 0) {
-            body_offset = test::checked_test_sum<u32>(i, 1);
+            body_offset = test::checked_test_sum(i, 1);
             break;
         }
     }
     CHECK_GT(body_offset, 0u);
     if (body_offset != 0) {
-        CHECK_EQ(test::checked_test_difference<u32>(n, body_offset), sizeof(kBody) - 1);
-        if (test::checked_test_difference<u32>(n, body_offset) == sizeof(kBody) - 1)
+        CHECK_EQ(test::checked_test_difference(n, body_offset), sizeof(kBody) - 1);
+        if (test::checked_test_difference(n, body_offset) == sizeof(kBody) - 1)
             CHECK_EQ(memcmp(buf + body_offset, kBody, sizeof(kBody) - 1), 0);
     }
 
@@ -24971,7 +24948,7 @@ TEST(route, dsl_return_forward_enters_proxy_state) {
     char buf[1024];
     i32 total = 0;
     while (total < static_cast<i32>(sizeof(buf))) {
-        i32 n = recv_timeout_into(c, buf, total, 500);
+        auto n = recv_timeout_into(c, buf, total, 500);
         if (n <= 0) break;
         test::add_test_count(total, n);
         if (buf_contains(buf, static_cast<u32>(total), "\r\n", 2)) break;
@@ -25053,7 +25030,7 @@ TEST(route, dsl_return_websocket_enters_proxy_state) {
     char buf[1024];
     i32 total = 0;
     while (total < static_cast<i32>(sizeof(buf))) {
-        i32 n = recv_timeout_into(c, buf, total, 500);
+        auto n = recv_timeout_into(c, buf, total, 500);
         if (n <= 0) break;
         test::add_test_count(total, n);
         if (buf_contains(buf, static_cast<u32>(total), "\r\n", 2)) break;
@@ -27012,9 +26989,9 @@ struct EchoPathServer {
                 u32 i = 0;
                 const auto len = static_cast<u32>(n);
                 while (i < len && req[i] != ' ') i++;
-                u32 ps = test::checked_test_sum<u32>(i, 1), pe = ps;
+                auto ps = test::checked_test_sum(i, 1), pe = ps;
                 while (pe < len && req[pe] != ' ') pe++;
-                const u32 plen = pe > ps ? test::checked_test_difference<u32>(pe, ps) : 0;
+                const auto plen = pe > ps ? test::checked_test_difference(pe, ps) : 0;
                 char resp[2176];
                 int rn = snprintf(resp,
                                   sizeof(resp),
@@ -27118,7 +27095,7 @@ TEST(route, forward_set_path_rewrites_upstream_request) {
 static u32 read_until_token(i32 fd, char* buf, u32 cap, const char* tok, u32 toklen) {
     u32 total = 0;
     for (int a = 0; a < 6 && total < cap; a++) {
-        i32 n = recv_timeout(fd, buf + total, test::checked_test_difference<u32>(cap, total), 1000);
+        auto n = recv_timeout(fd, buf + total, test::checked_test_difference(cap, total), 1000);
         if (n <= 0) break;
         test::add_test_count(total, n);
         if (buf_contains(buf, total, tok, toklen)) break;
@@ -27252,10 +27229,10 @@ TEST(route, target_transform_effect_does_not_leak_across_keepalive) {
         REQUIRE(block != nullptr);
         REQUIRE(block->inst_count > 0);
         REQUIRE(block->inst_count < block->inst_cap);
-        const u32 terminator = test::checked_test_difference<u32>(block->inst_count, 1);
+        const auto terminator = test::checked_test_difference(block->inst_count, 1);
         REQUIRE(block->insts[terminator].is_terminator());
-        for (u32 j = block->inst_count; j > terminator; j--)
-            block->insts[j] = block->insts[test::checked_test_difference<u32>(j, 1)];
+        for (auto j = block->inst_count; j > terminator; j--)
+            block->insts[j] = block->insts[test::checked_test_difference(j, 1)];
         block->insts[terminator] = {};
         block->insts[terminator].op = rir::Opcode::ReqSetTargetTransform;
         block->insts[terminator].imm.i32_val = 1;
@@ -27334,23 +27311,22 @@ struct PostEchoServer {
             u32 total = 0;
             u32 want = 0;  // header_end + content_length, once known
             while (total < sizeof(req)) {
-                i32 n = recv_timeout_into(client, req, total, 1000);
+                auto n = recv_timeout_into(client, req, total, 1000);
                 if (n <= 0) break;
                 test::add_test_count(total, n);
                 if (want == 0) {
-                    for (u32 k = 0; test::checked_test_sum<u32>(k, 3) < total;
-                         test::add_test_count(k)) {
-                        if (req[k] == '\r' && req[test::checked_test_sum<u32>(k, 1)] == '\n' &&
-                            req[test::checked_test_sum<u32>(k, 2)] == '\r' &&
-                            req[test::checked_test_sum<u32>(k, 3)] == '\n') {
-                            const u32 hdr_end = test::checked_test_sum<u32>(k, 4);
+                    for (u32 k = 0; test::checked_test_sum(k, 3) < total; test::add_test_count(k)) {
+                        if (req[k] == '\r' && req[test::checked_test_sum(k, 1)] == '\n' &&
+                            req[test::checked_test_sum(k, 2)] == '\r' &&
+                            req[test::checked_test_sum(k, 3)] == '\n') {
+                            const auto hdr_end = test::checked_test_sum(k, 4);
                             u32 cl = 0;
                             const char* nk = "content-length:";
-                            for (u32 a = 0; test::checked_test_sum<u32>(a, 15) < hdr_end;
+                            for (u32 a = 0; test::checked_test_sum(a, 15) < hdr_end;
                                  test::add_test_count(a)) {
                                 bool m = true;
                                 for (u32 b = 0; b < 15; b++) {
-                                    char c = req[test::checked_test_sum<u32>(a, b)];
+                                    char c = req[test::checked_test_sum(a, b)];
                                     if (c >= 'A' && c <= 'Z')
                                         c = test::checked_test_sum<char>(c, 32);
                                     if (c != nk[b]) {
@@ -27359,18 +27335,18 @@ struct PostEchoServer {
                                     }
                                 }
                                 if (!m) continue;
-                                u32 p = test::checked_test_sum<u32>(a, 15);
+                                auto p = test::checked_test_sum(a, 15);
                                 while (p < hdr_end && req[p] == ' ') test::add_test_count(p);
                                 while (p < hdr_end && req[p] >= '0' && req[p] <= '9') {
-                                    const u32 digit =
+                                    const auto digit =
                                         test::checked_test_difference<u32>(req[p], '0');
-                                    cl = test::checked_test_sum<u32>(
-                                        test::checked_test_product<u32>(cl, 10u), digit);
+                                    cl = test::checked_test_sum(test::checked_test_product(cl, 10u),
+                                                                digit);
                                     test::add_test_count(p);
                                 }
                                 break;
                             }
-                            want = test::checked_test_sum<u32>(hdr_end, cl);
+                            want = test::checked_test_sum(hdr_end, cl);
                             break;
                         }
                     }
@@ -27379,32 +27355,30 @@ struct PostEchoServer {
             }
             u32 i = 0;
             while (i < total && req[i] != ' ') i++;
-            const u32 ps = test::checked_test_sum<u32>(i, 1);
+            const auto ps = test::checked_test_sum(i, 1);
             u32 pe = ps;
             while (pe < total && req[pe] != ' ') pe++;
             u32 body_off = 0;
-            for (u32 k = 0; test::checked_test_sum<u32>(k, 3) < total; test::add_test_count(k)) {
-                if (req[k] == '\r' && req[test::checked_test_sum<u32>(k, 1)] == '\n' &&
-                    req[test::checked_test_sum<u32>(k, 2)] == '\r' &&
-                    req[test::checked_test_sum<u32>(k, 3)] == '\n') {
-                    body_off = test::checked_test_sum<u32>(k, 4);
+            for (u32 k = 0; test::checked_test_sum(k, 3) < total; test::add_test_count(k)) {
+                if (req[k] == '\r' && req[test::checked_test_sum(k, 1)] == '\n' &&
+                    req[test::checked_test_sum(k, 2)] == '\r' &&
+                    req[test::checked_test_sum(k, 3)] == '\n') {
+                    body_off = test::checked_test_sum(k, 4);
                     break;
                 }
             }
-            const u32 plen = pe > ps ? test::checked_test_difference<u32>(pe, ps) : 0;
-            const u32 blen = (body_off && total > body_off)
-                                 ? test::checked_test_difference<u32>(total, body_off)
-                                 : 0;
+            const auto plen = pe > ps ? test::checked_test_difference(pe, ps) : 0;
+            const auto blen =
+                (body_off && total > body_off) ? test::checked_test_difference(total, body_off) : 0;
             char resp[4352];
-            int rn =
-                snprintf(resp,
-                         sizeof(resp),
-                         "HTTP/1.1 200 OK\r\nContent-Length: %u\r\n\r\n%.*s|%.*s",
-                         test::checked_test_sum<u32>(test::checked_test_sum<u32>(plen, 1), blen),
-                         test::checked_test_integer<int>(plen),
-                         req + ps,
-                         test::checked_test_integer<int>(blen),
-                         req + body_off);
+            int rn = snprintf(resp,
+                              sizeof(resp),
+                              "HTTP/1.1 200 OK\r\nContent-Length: %u\r\n\r\n%.*s|%.*s",
+                              test::checked_test_sum(test::checked_test_sum(plen, 1), blen),
+                              test::checked_test_integer<int>(plen),
+                              req + ps,
+                              test::checked_test_integer<int>(blen),
+                              req + body_off);
             if (rn > 0) (void)send_all(client, resp, static_cast<u32>(rn));
             close(client);
         }
@@ -27495,7 +27469,7 @@ TEST(route, forward_set_path_streaming_post_body) {
         char buf[1024];
         u32 total = 0;
         while (total < sizeof(buf)) {
-            i32 n = recv_timeout_into(c, buf, total, 2000);
+            auto n = recv_timeout_into(c, buf, total, 2000);
             if (n <= 0) break;
             test::add_test_count(total, n);
             if (buf_contains(buf, total, "\r\n\r\n", 4)) break;
@@ -27527,8 +27501,8 @@ u8 req_body_byte(u32 i) {
 bool header_at(const u8* hdr, u32 at, u32 end, const char* name) {
     u32 k = 0;
     for (; name[k] != '\0'; test::add_test_count(k)) {
-        if (test::checked_test_sum<u32>(at, k) >= end ||
-            (hdr[test::checked_test_sum<u32>(at, k)] | 0x20) != byte_value(name[k]))
+        if (test::checked_test_sum(at, k) >= end ||
+            (hdr[test::checked_test_sum(at, k)] | 0x20) != byte_value(name[k]))
             return false;
     }
     return true;
@@ -27561,8 +27535,7 @@ struct ChunkDecoder {
                 else if (b >= 'a' && b <= 'f')
                     d = test::checked_test_difference<u32>(b, 'a' - 10);
                 if (d < 16) {
-                    size =
-                        test::checked_test_sum<u32>(test::checked_test_product<u32>(size, 16), d);
+                    size = test::checked_test_sum(test::checked_test_product(size, 16), d);
                     have_digit = true;
                 } else if (b == '\r' && have_digit) {
                     st = SizeLf;
@@ -27622,24 +27595,23 @@ struct DrainingOrigin {
         u32 p = 0;
         while (p < hdr_end && buf[p] != ' ') test::add_test_count(p);
         test::add_test_count(p);
-        u32 q = p;
+        auto q = p;
         while (q < hdr_end && buf[q] != ' ') q++;
-        for (u32 k = 0; test::checked_test_sum<u32>(p, k) < q &&
-                        test::checked_test_sum<u32>(k, 1) < sizeof(rec.path);
+        for (u32 k = 0;
+             test::checked_test_sum(p, k) < q && test::checked_test_sum(k, 1) < sizeof(rec.path);
              test::add_test_count(k))
-            rec.path[k] = __builtin_bit_cast(char, buf[test::checked_test_sum<u32>(p, k)]);
-        for (u32 k = 0; test::checked_test_sum<u32>(k, 2) < hdr_end; test::add_test_count(k)) {
+            rec.path[k] = __builtin_bit_cast(char, buf[test::checked_test_sum(p, k)]);
+        for (u32 k = 0; test::checked_test_sum(k, 2) < hdr_end; test::add_test_count(k)) {
             if (buf[k] != '\n') continue;
-            if (header_at(buf, test::checked_test_sum<u32>(k, 1), hdr_end, "content-length:")) {
+            if (header_at(buf, test::checked_test_sum(k, 1), hdr_end, "content-length:")) {
                 u32 v = 0;
-                for (u32 j = test::checked_test_sum<u32>(k, 16); j < hdr_end && buf[j] != '\r'; j++)
+                for (auto j = test::checked_test_sum(k, 16); j < hdr_end && buf[j] != '\r'; j++)
                     if (buf[j] >= '0' && buf[j] <= '9')
-                        v = test::checked_test_sum<u32>(
-                            test::checked_test_product<u32>(v, 10),
-                            test::checked_test_difference<u32>(buf[j], '0'));
+                        v = test::checked_test_sum(test::checked_test_product(v, 10),
+                                                   test::checked_test_difference<u32>(buf[j], '0'));
                 cl = v;
             } else if (header_at(
-                           buf, test::checked_test_sum<u32>(k, 1), hdr_end, "transfer-encoding:")) {
+                           buf, test::checked_test_sum(k, 1), hdr_end, "transfer-encoding:")) {
                 rec.chunked = true;
             }
         }
@@ -27661,7 +27633,7 @@ struct DrainingOrigin {
             u32 len = 0;
             u32 hdr_end = 0;
             while (hdr_end == 0 && len < sizeof(buf)) {
-                const i32 n = recv_timeout_into(client, buf, len, 15000);
+                const auto n = recv_timeout_into(client, buf, len, 15000);
                 if (n <= 0) break;
                 test::add_test_count(len, n);
                 hdr_end = find_test_http_header_end(buf, len);
@@ -27760,9 +27732,9 @@ struct WireRequest {
     u32 body_in_prefix(u32 off) const {
         if (off <= hdr_len) return 0;
         if (!chunked)
-            return test::checked_test_difference<u32>(off, hdr_len) > body_len
+            return test::checked_test_difference(off, hdr_len) > body_len
                        ? body_len
-                       : test::checked_test_difference<u32>(off, hdr_len);
+                       : test::checked_test_difference(off, hdr_len);
         // Fixed-size chunks: hex size line + payload + CRLF (the last may be shorter).
         u32 body = 0;
         u32 pos = hdr_len;
@@ -27770,12 +27742,11 @@ struct WireRequest {
         while (left > 0 && pos < off) {
             const u32 pay = left > kChunkPayload ? kChunkPayload : left;
             u32 hex = 1;
-            for (u32 v = pay; v >= 16; v >>= 4) test::add_test_count(hex);
-            const u32 data_start =
-                test::checked_test_sum<u32>(test::checked_test_sum<u32>(pos, hex), 2);
+            for (auto v = pay; v >= 16; v >>= 4) test::add_test_count(hex);
+            const auto data_start = test::checked_test_sum(test::checked_test_sum(pos, hex), 2);
             if (off > data_start)
                 test::add_test_count(body, (off - data_start) > pay ? pay : (off - data_start));
-            pos = test::checked_test_sum<u32>(test::checked_test_sum<u32>(data_start, pay), 2);
+            pos = test::checked_test_sum(test::checked_test_sum(data_start, pay), 2);
             test::subtract_test_count(left, pay);
         }
         return body;
@@ -27784,7 +27755,7 @@ struct WireRequest {
 
 u32 put_str(u8* out, u32 at, const char* s) {
     const size_t length = __builtin_strlen(s);
-    const u32 end = test::checked_test_sum<u32>(at, length);
+    const auto end = test::checked_test_sum(at, length);
     __builtin_memcpy(out + at, s, length);
     return end;
 }
@@ -27825,15 +27796,14 @@ WireRequest build_post(u8* out, const char* path, u32 body_len, bool chunked) {
     r.hdr_len = at;
     u32 i = 0;
     while (i < body_len) {
-        u32 pay = test::checked_test_difference<u32>(body_len, i);
+        auto pay = test::checked_test_difference(body_len, i);
         if (chunked) {
             if (pay > WireRequest::kChunkPayload) pay = WireRequest::kChunkPayload;
             at = put_num<16>(out, at, pay);
             at = put_str(out, at, "\r\n");
         }
         for (u32 k = 0; k < pay; k++)
-            out[test::checked_test_sum<u32>(at, k)] =
-                req_body_byte(test::checked_test_sum<u32>(i, k));
+            out[test::checked_test_sum(at, k)] = req_body_byte(test::checked_test_sum(i, k));
         test::add_test_count(at, pay);
         test::add_test_count(i, pay);
         if (chunked) at = put_str(out, at, "\r\n");
@@ -27860,10 +27830,10 @@ Reply read_reply(i32 fd, i32 ms) {
     while (r.total < sizeof(buf)) {
         const i64 left = test::checked_test_difference<i64>(deadline, test_mono_ms());
         if (left <= 0) break;
-        const i32 n = recv_timeout(fd,
-                                   buf + r.total,
-                                   test::checked_test_difference<u32>(sizeof(buf), r.total),
-                                   test::checked_test_integer<int>(left));
+        const auto n = recv_timeout(fd,
+                                    buf + r.total,
+                                    test::checked_test_difference<u32>(sizeof(buf), r.total),
+                                    test::checked_test_integer<int>(left));
         if (n <= 0) break;
         test::add_test_count(r.total, n);
         if (body_off == 0) {
@@ -27873,24 +27843,22 @@ Reply read_reply(i32 fd, i32 ms) {
                     r.status = test::checked_test_sum<u32>(
                         (buf[9] - '0') * 100 + (buf[10] - '0') * 10, (buf[11] - '0'));
                 r.conn_close = buf_contains(buf, body_off, "Connection: close", 17);
-                for (u32 k = 0; test::checked_test_sum<u32>(k, 2) < body_off;
-                     test::add_test_count(k)) {
+                for (u32 k = 0; test::checked_test_sum(k, 2) < body_off; test::add_test_count(k)) {
                     if (buf[k] == '\n' && header_at(reinterpret_cast<const u8*>(buf),
-                                                    test::checked_test_sum<u32>(k, 1),
+                                                    test::checked_test_sum(k, 1),
                                                     body_off,
                                                     "content-length:")) {
-                        for (u32 j = test::checked_test_sum<u32>(k, 16);
-                             j < body_off && buf[j] != '\r';
+                        for (auto j = test::checked_test_sum(k, 16); j < body_off && buf[j] != '\r';
                              j++)
                             if (buf[j] >= '0' && buf[j] <= '9')
-                                cl = test::checked_test_sum<u32>(
-                                    test::checked_test_product<u32>(cl, 10),
+                                cl = test::checked_test_sum(
+                                    test::checked_test_product(cl, 10),
                                     test::checked_test_difference<u32>(buf[j], '0'));
                     }
                 }
             }
         }
-        if (body_off != 0 && r.total >= test::checked_test_sum<u32>(body_off, cl)) break;
+        if (body_off != 0 && r.total >= test::checked_test_sum(body_off, cl)) break;
     }
     return r;
 }
@@ -27902,7 +27870,7 @@ bool send_synced(
     i32 fd, const WireRequest& w, u32 piece, const DrainingOrigin& origin, u32 request_index) {
     u32 sent = 0;
     while (sent < w.len) {
-        u32 n = test::checked_test_difference<u32>(w.len, sent);
+        auto n = test::checked_test_difference(w.len, sent);
         if (n > piece) n = piece;
         if (!send_all(fd, reinterpret_cast<const char*>(w.data) + sent, n)) return false;
         test::add_test_count(sent, n);
@@ -28074,7 +28042,7 @@ TEST(proxy_iouring_request_body, single_write_arrives_intact) {
         const Reply r = read_reply(fd, 10000);
         close(fd);
         CHECK_EQ(r.status, 200u);
-        REQUIRE(origin.wait_seen(test::checked_test_sum<u32>(n_done, 1), 10000));
+        REQUIRE(origin.wait_seen(test::checked_test_sum(n_done, 1), 10000));
         const SeenRequest& s = origin.seen[n_done];
         CHECK_EQ(s.body_len, c.body);
         CHECK(s.complete);
@@ -28101,8 +28069,7 @@ TEST(proxy_iouring_request_body, single_write_ceiling_is_the_recv_buf_slice) {
     u32 fit[2];
     for (u32 chunked = 0; chunked < 2; chunked++) {
         fit[chunked] = 16000;
-        while (build_post(
-                   g_wire_a, "/post", test::checked_test_sum<u32>(fit[chunked], 1), chunked != 0)
+        while (build_post(g_wire_a, "/post", test::checked_test_sum(fit[chunked], 1), chunked != 0)
                    .len <= kSlice)
             test::add_test_count(fit[chunked]);
     }
@@ -28115,7 +28082,7 @@ TEST(proxy_iouring_request_body, single_write_ceiling_is_the_recv_buf_slice) {
         for (u32 chunked = 0; chunked < 2; chunked++) {
             const WireRequest at = build_post(g_wire_a, "/post", fit[chunked], chunked != 0);
             REQUIRE(at.len <= kSlice);
-            REQUIRE(test::checked_test_sum<u32>(at.len, 8) >
+            REQUIRE(test::checked_test_sum(at.len, 8) >
                     kSlice);  // within a few bytes of the limit, not far below
             i32 fd = connect_to(proxy.port);
             REQUIRE(fd >= 0);
@@ -28123,7 +28090,7 @@ TEST(proxy_iouring_request_body, single_write_ceiling_is_the_recv_buf_slice) {
             const Reply r = read_reply(fd, 10000);
             close(fd);
             CHECK_EQ(r.status, 200u);
-            REQUIRE(origin.wait_seen(test::checked_test_sum<u32>(n_done, 1), 10000));
+            REQUIRE(origin.wait_seen(test::checked_test_sum(n_done, 1), 10000));
             CHECK_EQ(origin.seen[n_done].body_len, fit[chunked]);
             CHECK(origin.seen[n_done].complete);
             CHECK(origin.seen[n_done].pattern_ok);
@@ -28134,7 +28101,7 @@ TEST(proxy_iouring_request_body, single_write_ceiling_is_the_recv_buf_slice) {
     for (u32 round = 0; round < 3; round++) {
         for (u32 chunked = 0; chunked < 2; chunked++) {
             const WireRequest over = build_post(
-                g_wire_a, "/post", test::checked_test_sum<u32>(fit[chunked], 1), chunked != 0);
+                g_wire_a, "/post", test::checked_test_sum(fit[chunked], 1), chunked != 0);
             REQUIRE(over.len > kSlice);
             i32 fd = connect_to(proxy.port);
             REQUIRE(fd >= 0);
@@ -28192,7 +28159,7 @@ TEST(proxy_iouring_request_body, synced_pieces_stream_large_bodies) {
         const Reply r = read_reply(fd, 20000);
         close(fd);
         CHECK_EQ(r.status, 200u);
-        REQUIRE(origin.wait_seen(test::checked_test_sum<u32>(n_done, 1), 10000));
+        REQUIRE(origin.wait_seen(test::checked_test_sum(n_done, 1), 10000));
         const SeenRequest& s = origin.seen[n_done];
         CHECK_EQ(s.body_len, c.body);
         CHECK(s.complete);
@@ -28235,7 +28202,7 @@ TEST(proxy_iouring_request_body, tls_upload) {
         if (c.synced) {
             constexpr u32 kPiece = 6000;
             for (u32 sent = 0; sent < w.len;) {
-                u32 n = test::checked_test_difference<u32>(w.len, sent);
+                auto n = test::checked_test_difference(w.len, sent);
                 if (n > kPiece) n = kPiece;
                 REQUIRE(
                     ssl_write_retry_eintr(ssl, reinterpret_cast<const char*>(w.data) + sent, n));
@@ -28262,7 +28229,7 @@ TEST(proxy_iouring_request_body, tls_upload) {
         // measured), so a 120 KB burst is refused and everything else streams through.
         CHECK_EQ(status, c.body == 120000 ? 413u : 200u);
         if (status == 200u) {
-            REQUIRE(origin.wait_seen(test::checked_test_sum<u32>(round, 1), 10000));
+            REQUIRE(origin.wait_seen(test::checked_test_sum(round, 1), 10000));
             CHECK_EQ(origin.seen[round].body_len, c.body);
             CHECK(origin.seen[round].complete);
             CHECK(origin.seen[round].pattern_ok);
@@ -28282,7 +28249,7 @@ TEST(proxy_iouring_request_body, paced_sender_with_pauses) {
     i32 fd = connect_to(proxy.port);
     REQUIRE(fd >= 0);
     for (u32 sent = 0; sent < w.len;) {
-        u32 n = test::checked_test_difference<u32>(w.len, sent);
+        auto n = test::checked_test_difference(w.len, sent);
         if (n > 8192) n = 8192;
         REQUIRE(send_all(fd, reinterpret_cast<const char*>(w.data) + sent, n));
         test::add_test_count(sent, n);
@@ -28347,13 +28314,13 @@ TEST(proxy_iouring_request_body, pipelined_successor_after_body) {
         const Reply r2 = read_reply(fd, 10000);
         CHECK_EQ(r2.status, 200u);
         close(fd);
-        REQUIRE(origin.wait_seen(test::checked_test_sum<u32>(before, 2), 10000));
+        REQUIRE(origin.wait_seen(test::checked_test_sum(before, 2), 10000));
         CHECK_EQ(origin.seen[before].body_len, w.body_len);
         CHECK(origin.seen[before].pattern_ok);
         CHECK(origin.seen[before].complete);
-        CHECK_EQ(origin.seen[test::checked_test_sum<u32>(before, 1)].body_len,
+        CHECK_EQ(origin.seen[test::checked_test_sum(before, 1)].body_len,
                  3u);  // "abc": its own request
-        CHECK_EQ(origin.seen[test::checked_test_sum<u32>(before, 1)].path[1], 'n');  // /next
+        CHECK_EQ(origin.seen[test::checked_test_sum(before, 1)].path[1], 'n');  // /next
     }
 }
 
@@ -28530,7 +28497,7 @@ void run_mutation_route_bodies(MutationBodyOutcome& out) {
         }
         const Reply r = sent ? read_reply(fd, 20000) : Reply{};
         if (fd >= 0) close(fd);
-        if (!sent || !origin.wait_seen(test::checked_test_sum<u32>(out.count, 1), 10000)) {
+        if (!sent || !origin.wait_seen(test::checked_test_sum(out.count, 1), 10000)) {
             out.io_failed = true;
             return;
         }
@@ -28592,10 +28559,10 @@ struct EarlyReplyOrigin {
             u32 len = 0;
             bool have_head = false;
             while (!have_head && len < sizeof(buf)) {
-                const i32 n = recv_timeout(client,
-                                           reinterpret_cast<char*>(buf) + len,
-                                           test::checked_test_difference<u32>(sizeof(buf), len),
-                                           5000);
+                const auto n = recv_timeout(client,
+                                            reinterpret_cast<char*>(buf) + len,
+                                            test::checked_test_difference<u32>(sizeof(buf), len),
+                                            5000);
                 if (n <= 0) break;
                 test::add_test_count(len, n);
                 have_head = buf_contains(reinterpret_cast<char*>(buf), len, "\r\n\r\n", 4);
@@ -28756,10 +28723,10 @@ struct EchoHeaderServer {
                     // line [ls, le), maybe ending with '\r'
                     u32 colon = ls;
                     while (colon < le && req[colon] != ':') colon++;
-                    if (colon < le && test::checked_test_difference<u32>(colon, ls) == hlen) {
+                    if (colon < le && test::checked_test_difference(colon, ls) == hlen) {
                         bool match = true;
                         for (u32 j = 0; j < hlen; j++) {
-                            char c = req[test::checked_test_sum<u32>(ls, j)];
+                            char c = req[test::checked_test_sum(ls, j)];
                             if (c >= 'A' && c <= 'Z')
                                 c = test::checked_test_sum<char>(c - 'A', 'a');
                             if (c != s->echo_header[j]) {
@@ -28768,14 +28735,13 @@ struct EchoHeaderServer {
                             }
                         }
                         if (match) {
-                            u32 vs = test::checked_test_sum<u32>(colon, 1);
+                            auto vs = test::checked_test_sum(colon, 1);
                             while (vs < le && (req[vs] == ' ' || req[vs] == '\t')) vs++;
                             u32 ve = le;
-                            while (ve > vs &&
-                                   (req[test::checked_test_difference<u32>(ve, 1)] == '\r' ||
-                                    req[test::checked_test_difference<u32>(ve, 1)] == ' '))
+                            while (ve > vs && (req[test::checked_test_difference(ve, 1)] == '\r' ||
+                                               req[test::checked_test_difference(ve, 1)] == ' '))
                                 ve--;
-                            vlen = ve > vs ? test::checked_test_difference<u32>(ve, vs) : 0;
+                            vlen = ve > vs ? test::checked_test_difference(ve, vs) : 0;
                             if (vlen >= sizeof(value)) vlen = sizeof(value) - 1;
                             memcpy(value, req + vs, vlen);
                             found = true;
@@ -28944,24 +28910,22 @@ struct RecordingUpstream {
             u32 total = 0;
             u32 want = 0;
             while (total < sizeof(buf)) {
-                i32 n = recv_timeout_into(client, buf, total, 1000);
+                auto n = recv_timeout_into(client, buf, total, 1000);
                 if (n <= 0) break;
                 test::add_test_count(total, n);
                 if (want == 0 && buf_contains(buf, total, "\r\n\r\n", 4)) {
-                    for (u32 k = 0; test::checked_test_sum<u32>(k, 3) < total;
-                         test::add_test_count(k)) {
-                        if (buf[k] == '\r' && buf[test::checked_test_sum<u32>(k, 1)] == '\n' &&
-                            buf[test::checked_test_sum<u32>(k, 2)] == '\r' &&
-                            buf[test::checked_test_sum<u32>(k, 3)] == '\n') {
-                            s->request_header_len = test::checked_test_sum<u32>(k, 4);
+                    for (u32 k = 0; test::checked_test_sum(k, 3) < total; test::add_test_count(k)) {
+                        if (buf[k] == '\r' && buf[test::checked_test_sum(k, 1)] == '\n' &&
+                            buf[test::checked_test_sum(k, 2)] == '\r' &&
+                            buf[test::checked_test_sum(k, 3)] == '\n') {
+                            s->request_header_len = test::checked_test_sum(k, 4);
                             want = s->request_header_len;
-                            for (u32 a = 0;
-                                 test::checked_test_sum<u32>(a, 15) < s->request_header_len;
+                            for (u32 a = 0; test::checked_test_sum(a, 15) < s->request_header_len;
                                  test::add_test_count(a)) {
                                 bool match = true;
                                 static constexpr char kCl[] = "content-length:";
                                 for (u32 b = 0; b < 15; b++) {
-                                    char c = buf[test::checked_test_sum<u32>(a, b)];
+                                    char c = buf[test::checked_test_sum(a, b)];
                                     if (c >= 'A' && c <= 'Z')
                                         c = test::checked_test_sum<char>(c, 32);
                                     if (c != kCl[b]) {
@@ -28970,17 +28934,17 @@ struct RecordingUpstream {
                                     }
                                 }
                                 if (!match) continue;
-                                u32 p = test::checked_test_sum<u32>(a, 15);
+                                auto p = test::checked_test_sum(a, 15);
                                 while (p < s->request_header_len &&
                                        (buf[p] == ' ' || buf[p] == '\t'))
                                     test::add_test_count(p);
                                 u32 cl = 0;
                                 while (p < s->request_header_len && buf[p] >= '0' &&
                                        buf[p] <= '9') {
-                                    const u32 digit =
+                                    const auto digit =
                                         test::checked_test_difference<u32>(buf[p], '0');
-                                    cl = test::checked_test_sum<u32>(
-                                        test::checked_test_product<u32>(cl, 10u), digit);
+                                    cl = test::checked_test_sum(test::checked_test_product(cl, 10u),
+                                                                digit);
                                     test::add_test_count(p);
                                 }
                                 test::add_test_count(want, cl);
@@ -28995,10 +28959,9 @@ struct RecordingUpstream {
             if (total > sizeof(s->request)) total = sizeof(s->request);
             memcpy(s->request, buf, total);
             s->request_len = total;
-            s->request_body_len =
-                s->request_header_len > 0 && total >= s->request_header_len
-                    ? test::checked_test_difference<u32>(total, s->request_header_len)
-                    : 0;
+            s->request_body_len = s->request_header_len > 0 && total >= s->request_header_len
+                                      ? test::checked_test_difference(total, s->request_header_len)
+                                      : 0;
             const u32 history_slot = s->request_count.load(std::memory_order_relaxed);
             if (history_slot < kMaxRecordedRequests) {
                 memcpy(s->request_history[history_slot], buf, total);
@@ -29039,7 +29002,7 @@ struct RecordingUpstream {
                 const u64 timestamp = test_timespec_nanoseconds(now);
                 s->first_response_fragment_sent_ns[fragment].store(timestamp,
                                                                    std::memory_order_relaxed);
-                s->first_response_fragment_count.store(test::checked_test_sum<u32>(fragment, 1u),
+                s->first_response_fragment_count.store(test::checked_test_sum(fragment, 1u),
                                                        std::memory_order_release);
             };
             bool response_sent = stall_first_response;
@@ -29052,7 +29015,7 @@ struct RecordingUpstream {
                 const bool second_sent =
                     send_all(client,
                              out + s->response_split_offset,
-                             test::checked_test_difference<u32>(out_len, s->response_split_offset));
+                             test::checked_test_difference(out_len, s->response_split_offset));
                 record_response_application_write(second_sent);
                 response_sent = first_sent && second_sent;
             } else if (s->response_chunk_size == 0) {
@@ -29073,9 +29036,9 @@ struct RecordingUpstream {
                             break;
                         }
                     }
-                    const u32 len =
-                        (test::checked_test_difference<u32>(out_len, off) < s->response_chunk_size)
-                            ? test::checked_test_difference<u32>(out_len, off)
+                    const auto len =
+                        (test::checked_test_difference(out_len, off) < s->response_chunk_size)
+                            ? test::checked_test_difference(out_len, off)
                             : s->response_chunk_size;
                     const bool fragment_sent = send_all(client, out + off, len);
                     record_response_application_write(fragment_sent);
@@ -29213,13 +29176,12 @@ struct RecordingUpstream {
                             second_header_len = find_test_http_header_end(s->request, second_len);
                             if (second_header_len != 0) {
                                 second_want = second_header_len;
-                                for (u32 k = 0;
-                                     test::checked_test_sum<u32>(k, 15) < second_header_len;
+                                for (u32 k = 0; test::checked_test_sum(k, 15) < second_header_len;
                                      test::add_test_count(k)) {
                                     static constexpr char kCl[] = "content-length:";
                                     bool match = true;
                                     for (u32 j = 0; j < 15; j++) {
-                                        char c = s->request[test::checked_test_sum<u32>(k, j)];
+                                        char c = s->request[test::checked_test_sum(k, j)];
                                         if (c >= 'A' && c <= 'Z')
                                             c = test::checked_test_sum<char>(c, 32);
                                         if (c != kCl[j]) {
@@ -29228,17 +29190,17 @@ struct RecordingUpstream {
                                         }
                                     }
                                     if (!match) continue;
-                                    u32 p = test::checked_test_sum<u32>(k, 15);
+                                    auto p = test::checked_test_sum(k, 15);
                                     while (p < second_header_len &&
                                            (s->request[p] == ' ' || s->request[p] == '\t'))
                                         test::add_test_count(p);
                                     u32 body_len = 0;
                                     while (p < second_header_len && s->request[p] >= '0' &&
                                            s->request[p] <= '9') {
-                                        const u32 digit =
+                                        const auto digit =
                                             test::checked_test_difference<u32>(s->request[p], '0');
-                                        body_len = test::checked_test_sum<u32>(
-                                            test::checked_test_product<u32>(body_len, 10u), digit);
+                                        body_len = test::checked_test_sum(
+                                            test::checked_test_product(body_len, 10u), digit);
                                         test::add_test_count(p);
                                     }
                                     test::add_test_count(second_want, body_len);
@@ -29247,7 +29209,7 @@ struct RecordingUpstream {
                             }
                             if (second_header_len != 0 && second_len >= second_want) break;
                             if (second_len == sizeof(s->request)) break;
-                            const i32 more = recv_timeout(
+                            const auto more = recv_timeout(
                                 client,
                                 s->request + second_len,
                                 test::checked_test_difference<u32>(sizeof(s->request), second_len),
@@ -29563,7 +29525,7 @@ struct PublicFixedUploadHeadResponseReadDeadlineSourceResources
         if (!lexed) return false;
         lex_token_count = lexed->tokens.len;
         if (lex_token_count == 0 ||
-            lexed->tokens[test::checked_test_difference<u32>(lex_token_count, 1u)].type !=
+            lexed->tokens[test::checked_test_difference(lex_token_count, 1u)].type !=
                 rut::TokenType::Eof)
             return false;
         auto ast = rut::parse_file(lexed.value());
@@ -29831,19 +29793,19 @@ struct ConcurrentKeepAliveUpstream {
         char buf[4096];
         u32 have = 0;
         while (w->owner->running.load(std::memory_order_acquire)) {
-            const i32 n = recv_timeout(
+            const auto n = recv_timeout(
                 w->fd, buf + have, test::checked_test_difference<u32>(sizeof(buf), have), 5000);
             if (n <= 0) break;
             test::add_test_count(have, n);
             u32 scan = 0;
-            for (u32 i = 0; test::checked_test_sum<u32>(i, 4) <= have; test::add_test_count(i)) {
+            for (u32 i = 0; test::checked_test_sum(i, 4) <= have; test::add_test_count(i)) {
                 if (memcmp(buf + i, "\r\n\r\n", 4) == 0) {
                     (void)send_all(w->fd, kResp, sizeof(kResp) - 1);
-                    scan = test::checked_test_sum<u32>(i, 4);
+                    scan = test::checked_test_sum(i, 4);
                 }
             }
             if (scan > 0) {
-                memmove(buf, buf + scan, test::checked_test_difference<u32>(have, scan));
+                memmove(buf, buf + scan, test::checked_test_difference(have, scan));
                 test::subtract_test_count(have, scan);
             }
         }
@@ -29976,15 +29938,14 @@ static bool get_two_byte_body_200(i32 fd, const char* path) {
     u32 length = 0;
     u32 header_end = 0;
     for (u32 attempt = 0; attempt < 16 && length < sizeof(response); attempt++) {
-        const i32 got = recv_timeout_into(fd, response, length, 3000);
+        const auto got = recv_timeout_into(fd, response, length, 3000);
         if (got <= 0) return false;
         test::add_test_count(length, got);
-        for (u32 i = 0; header_end == 0 && test::checked_test_sum<u32>(i, 3) < length;
+        for (u32 i = 0; header_end == 0 && test::checked_test_sum(i, 3) < length;
              test::add_test_count(i))
-            if (memcmp(response + i, "\r\n\r\n", 4) == 0)
-                header_end = test::checked_test_sum<u32>(i, 4);
-        if (header_end != 0 && length >= test::checked_test_sum<u32>(header_end, 2))
-            return length == test::checked_test_sum<u32>(header_end, 2) &&
+            if (memcmp(response + i, "\r\n\r\n", 4) == 0) header_end = test::checked_test_sum(i, 4);
+        if (header_end != 0 && length >= test::checked_test_sum(header_end, 2))
+            return length == test::checked_test_sum(header_end, 2) &&
                    memcmp(response, "HTTP/1.1 200 ", 13) == 0 &&
                    memcmp(response + header_end, "hi", 2) == 0;
     }
@@ -30748,7 +30709,7 @@ static bool read_public_close_response(
     length = 0;
     u32 header_end = 0;
     for (u32 attempt = 0; attempt < 32 && length < capacity; attempt++) {
-        const i32 got = recv_timeout(
+        const auto got = recv_timeout(
             fd, out + length, test::checked_test_difference<i32>(capacity, length), 3000);
         if (got <= 0) return false;
         test::add_test_count(length, got);
@@ -30756,12 +30717,12 @@ static bool read_public_close_response(
             header_end = find_test_http_header_end(out, length);
         }
         if (header_end != 0) {
-            const u32 expected = test::checked_test_sum<u32>(header_end, expected_body_len);
+            const auto expected = test::checked_test_sum(header_end, expected_body_len);
             if (length > expected) return false;
             if (length == expected) break;
         }
     }
-    if (header_end == 0 || length != test::checked_test_sum<u32>(header_end, expected_body_len))
+    if (header_end == 0 || length != test::checked_test_sum(header_end, expected_body_len))
         return false;
     char eof_buf[64];
     return recv_timeout(fd, eof_buf, sizeof(eof_buf), 3000) == 0;
@@ -30777,8 +30738,8 @@ static bool read_public_head_response(i32 fd,
     length = 0;
     u32 header_end = 0;
     for (u32 attempt = 0; attempt < 32 && length < capacity; attempt++) {
-        const i32 got = recv_timeout(
-            fd, out + length, test::checked_test_difference<u32>(capacity, length), timeout_ms);
+        const auto got = recv_timeout(
+            fd, out + length, test::checked_test_difference(capacity, length), timeout_ms);
         if (got <= 0) return false;
         if (length == 0 && first_byte_ns != nullptr) {
             struct timespec first_byte{};
@@ -30802,19 +30763,19 @@ static bool normalize_public_date(char* data, u32 length) {
     u32 count = 0;
     u32 date_start = 0;
     for (u32 i = 0; i < length;) {
-        if (test::checked_test_difference<u32>(length, i) < 6) break;
+        if (test::checked_test_difference(length, i) < 6) break;
         if (memcmp(data + i, "Date: ", 6) != 0) {
             test::add_test_count(i);
             continue;
         }
         test::add_test_count(count);
         if (count != 1) return false;
-        if (i < 2 || test::checked_test_difference<u32>(length, i) < 37 ||
-            data[test::checked_test_difference<u32>(i, 2)] != '\r' ||
-            data[test::checked_test_sum<u32>(i, 35)] != '\r' ||
-            data[test::checked_test_sum<u32>(i, 36)] != '\n')
+        if (i < 2 || test::checked_test_difference(length, i) < 37 ||
+            data[test::checked_test_difference(i, 2)] != '\r' ||
+            data[test::checked_test_sum(i, 35)] != '\r' ||
+            data[test::checked_test_sum(i, 36)] != '\n')
             return false;
-        date_start = test::checked_test_sum<u32>(i, 6);
+        date_start = test::checked_test_sum(i, 6);
         test::add_test_count(i, 35);
     }
     if (count != 1) return false;
@@ -30830,10 +30791,9 @@ static bool normalize_public_date(char* data, u32 length) {
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
     const auto is_digit = [](char c) { return c >= '0' && c <= '9'; };
     const auto two_digits = [&](u32 offset) {
-        return is_digit(date[offset]) && is_digit(date[test::checked_test_sum<u32>(offset, 1)])
-                   ? test::checked_test_sum<u32>(
-                         (date[offset] - '0') * 10,
-                         (date[test::checked_test_sum<u32>(offset, 1)] - '0'))
+        return is_digit(date[offset]) && is_digit(date[test::checked_test_sum(offset, 1)])
+                   ? test::checked_test_sum<u32>((date[offset] - '0') * 10,
+                                                 (date[test::checked_test_sum(offset, 1)] - '0'))
                    : 100u;
     };
     if (!token_is_one_of(date, kWeekdays, sizeof(kWeekdays) / sizeof(kWeekdays[0])) ||
@@ -30852,7 +30812,7 @@ static bool normalize_public_date(char* data, u32 length) {
 
     // Mutation is deliberately last: invalid input remains observable, and a
     // successful normalization masks only the already-validated 29-byte value.
-    for (u32 i = 0; i < 29; i++) data[test::checked_test_sum<u32>(date_start, i)] = 'X';
+    for (u32 i = 0; i < 29; i++) data[test::checked_test_sum(date_start, i)] = 'X';
     return true;
 }
 
@@ -30865,19 +30825,19 @@ static bool normalize_lowercase_date(char* data, u32 length) {
     u32 count = 0;
     u32 date_start = 0;
     for (u32 i = 0; i < length;) {
-        if (test::checked_test_difference<u32>(length, i) < 6) break;
+        if (test::checked_test_difference(length, i) < 6) break;
         if (memcmp(data + i, "date: ", 6) != 0) {
             test::add_test_count(i);
             continue;
         }
         test::add_test_count(count);
         if (count != 1) return false;
-        if (i < 2 || test::checked_test_difference<u32>(length, i) < 37 ||
-            data[test::checked_test_difference<u32>(i, 2)] != '\r' ||
-            data[test::checked_test_sum<u32>(i, 35)] != '\r' ||
-            data[test::checked_test_sum<u32>(i, 36)] != '\n')
+        if (i < 2 || test::checked_test_difference(length, i) < 37 ||
+            data[test::checked_test_difference(i, 2)] != '\r' ||
+            data[test::checked_test_sum(i, 35)] != '\r' ||
+            data[test::checked_test_sum(i, 36)] != '\n')
             return false;
-        date_start = test::checked_test_sum<u32>(i, 6);
+        date_start = test::checked_test_sum(i, 6);
         test::add_test_count(i, 35);
     }
     if (count != 1) return false;
@@ -30893,10 +30853,9 @@ static bool normalize_lowercase_date(char* data, u32 length) {
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
     const auto is_digit = [](char c) { return c >= '0' && c <= '9'; };
     const auto two_digits = [&](u32 offset) {
-        return is_digit(date[offset]) && is_digit(date[test::checked_test_sum<u32>(offset, 1)])
-                   ? test::checked_test_sum<u32>(
-                         (date[offset] - '0') * 10,
-                         (date[test::checked_test_sum<u32>(offset, 1)] - '0'))
+        return is_digit(date[offset]) && is_digit(date[test::checked_test_sum(offset, 1)])
+                   ? test::checked_test_sum<u32>((date[offset] - '0') * 10,
+                                                 (date[test::checked_test_sum(offset, 1)] - '0'))
                    : 100u;
     };
     if (!token_is_one_of(date, kWeekdays, sizeof(kWeekdays) / sizeof(kWeekdays[0])) ||
@@ -30913,7 +30872,7 @@ static bool normalize_lowercase_date(char* data, u32 length) {
     for (u32 i = 12; i < 16; i++)
         if (!is_digit(date[i])) return false;
 
-    for (u32 i = 0; i < 29; i++) data[test::checked_test_sum<u32>(date_start, i)] = 'X';
+    for (u32 i = 0; i < 29; i++) data[test::checked_test_sum(date_start, i)] = 'X';
     return true;
 }
 #endif
@@ -31032,7 +30991,7 @@ route POST "/" { return forward(backend, load_balance: .roundRobin) }
     u32 response_len = 0;
     bool saw_eof = false;
     while (response_len < sizeof(response)) {
-        const i32 count = recv_timeout_into(client_fd, response, response_len, 3000);
+        const auto count = recv_timeout_into(client_fd, response, response_len, 3000);
         if (count == 0) {
             saw_eof = true;
             break;
@@ -31783,11 +31742,10 @@ route GET "/compiled-sentinel" { return 204 }
             const i64 remaining_ms =
                 test::checked_test_difference<i64>(absolute_deadline_ms, test_mono_ms());
             if (remaining_ms <= 0) return ReadOutcome::Timeout;
-            const i32 got =
-                recv_timeout(fd,
-                             out + *observed_len,
-                             test::checked_test_difference<u32>(expected_len, *observed_len),
-                             test::checked_test_integer<i32>(remaining_ms));
+            const i32 got = recv_timeout(fd,
+                                         out + *observed_len,
+                                         test::checked_test_difference(expected_len, *observed_len),
+                                         test::checked_test_integer<i32>(remaining_ms));
             if (got > 0) {
                 test::add_test_count(*observed_len, got);
                 continue;
@@ -31805,7 +31763,7 @@ route GET "/compiled-sentinel" { return 204 }
             const i64 remaining_ms =
                 test::checked_test_difference<i64>(absolute_deadline_ms, test_mono_ms());
             if (remaining_ms <= 0) break;
-            const i32 got =
+            const auto got =
                 recv_timeout(fd, tail, sizeof(tail), test::checked_test_integer<i32>(remaining_ms));
             if (got == -EINTR) continue;
             return got == 0;
@@ -32218,7 +32176,7 @@ route exact GET "/static" { return local_response({
         REQUIRE(normalize_public_date(response, response_len));
         REQUIRE_EQ(response_len, sizeof(kExpectedFallback) - 1u);
         CHECK_EQ(memcmp(response, kExpectedFallback, response_len), 0);
-        const u32 expected_count = test::checked_test_sum<u32>(index, 1u);
+        const auto expected_count = test::checked_test_sum(index, 1u);
         for (u32 wait = 0;
              wait < 400 && backend.request_count.load(std::memory_order_acquire) < expected_count;
              wait++)
@@ -34039,7 +33997,7 @@ TEST(shard, serves_http2_jit_target_transform_initial_fails_closed) {
     u8 response[4096];
     u32 response_len = 0;
     for (int attempt = 0; attempt < 10 && response_len < sizeof(response); attempt++) {
-        const i32 got = recv_timeout_into(guard.client_fd, response, response_len, 2000);
+        const auto got = recv_timeout_into(guard.client_fd, response, response_len, 2000);
         if (got <= 0) break;
         test::add_test_count(response_len, got);
         if (h2_status_for_stream(response, response_len, 1) != 0) break;
@@ -34104,7 +34062,7 @@ TEST(shard, serves_http2_jit_target_transform_after_timer_resume_fails_closed) {
     u8 response[4096];
     u32 response_len = 0;
     for (int attempt = 0; attempt < 12 && response_len < sizeof(response); attempt++) {
-        const i32 got = recv_timeout_into(guard.client_fd, response, response_len, 2000);
+        const auto got = recv_timeout_into(guard.client_fd, response, response_len, 2000);
         if (got <= 0) break;
         test::add_test_count(response_len, got);
         if (h2_status_for_stream(response, response_len, 1) != 0) break;
@@ -34133,7 +34091,7 @@ TEST(shard, serves_http2_jit_target_transform_after_timer_resume_fails_closed) {
     u32 second_response_len = 0;
     for (int attempt = 0; attempt < 10 && second_response_len < sizeof(second_response);
          attempt++) {
-        const i32 got =
+        const auto got =
             recv_timeout_into(guard.client_fd, second_response, second_response_len, 2000);
         if (got <= 0) break;
         test::add_test_count(second_response_len, got);
@@ -34190,7 +34148,7 @@ TEST(route, target_transform_jit_rebuilds_request_policy_h1_wire) {
         if (response_len > 0)
             CHECK(buf_contains(response, static_cast<u32>(response_len), "HTTP/1.1 200", 12));
 
-        const u32 expected_count = test::checked_test_sum<u32>(i, 1);
+        const auto expected_count = test::checked_test_sum(i, 1);
         for (u32 waited = 0;
              waited < 400 && backend.request_count.load(std::memory_order_acquire) < expected_count;
              waited++)
@@ -34328,7 +34286,7 @@ TEST(route, target_transform_public_source_reaches_h1_backend_wire) {
         REQUIRE_GT(response_len, 0);
         REQUIRE(buf_contains(response, static_cast<u32>(response_len), "HTTP/1.1 200", 12));
 
-        const u32 expected_count = test::checked_test_sum<u32>(i, 1);
+        const auto expected_count = test::checked_test_sum(i, 1);
         for (u32 waited = 0;
              waited < 400 && backend.request_count.load(std::memory_order_acquire) < expected_count;
              waited++)
@@ -34555,11 +34513,11 @@ static bool static_query_transform_validator_self_checks() {
         valid.request_header_lengths[i] = static_cast<u32>(len);
         valid.response_write_counts[i] = 1u;
         valid.request_recorded_ns[i] =
-            test::checked_test_sum<u32>(10u, test::checked_test_product<u32>(i, 10u));
+            test::checked_test_sum(10u, test::checked_test_product(i, 10u));
         valid.response_write_ns[i] =
-            test::checked_test_sum<u32>(11u, test::checked_test_product<u32>(i, 10u));
+            test::checked_test_sum(11u, test::checked_test_product(i, 10u));
         valid.response_close_ns[i] =
-            test::checked_test_sum<u32>(12u, test::checked_test_product<u32>(i, 10u));
+            test::checked_test_sum(12u, test::checked_test_product(i, 10u));
         valid.access[i].target_state = AccessLogTargetState::Complete;
         valid.access[i].target_length = static_cast<u16>(strlen(client_targets[i]));
         memcpy(valid.access[i].path, client_targets[i], valid.access[i].target_length);
@@ -34875,7 +34833,7 @@ route GET "/fixed" {
         REQUIRE_EQ(close(client.fd), 0);
         client.fd = -1;
 
-        const u32 expected_count = test::checked_test_sum<u32>(i, 1u);
+        const auto expected_count = test::checked_test_sum(i, 1u);
         for (u32 waited = 0; waited < 1000 &&
                              backend.request_count.load(std::memory_order_acquire) < expected_count;
              waited++)
@@ -36103,8 +36061,8 @@ TEST(route, forward_response_policy_upstream_order_wire) {
     auto recv_exact = [](i32 fd, char* buf, u32 want) {
         u32 total = 0;
         while (total < want) {
-            const i32 got = recv_timeout(
-                fd, buf + total, test::checked_test_difference<u32>(want, total), 2000);
+            const auto got =
+                recv_timeout(fd, buf + total, test::checked_test_difference(want, total), 2000);
             if (got <= 0) return false;
             test::add_test_count(total, got);
         }
@@ -36358,8 +36316,8 @@ TEST(route, envoy_milestone_s_local_replies_match_oracle) {
     auto recv_all_until_idle = [](i32 fd, char* buf, u32 cap) {
         u32 total = 0;
         while (total < cap) {
-            const i32 got =
-                recv_timeout(fd, buf + total, test::checked_test_difference<u32>(cap, total), 200);
+            const auto got =
+                recv_timeout(fd, buf + total, test::checked_test_difference(cap, total), 200);
             if (got <= 0) break;
             test::add_test_count(total, got);
         }
@@ -36495,8 +36453,8 @@ TEST(route, request_policy_buffers_fixed_content_length_body) {
     set_socket_timeouts(client, 2);
     REQUIRE(send_all(client,
                      coalesced,
-                     test::checked_test_sum<u32>(test::checked_test_integer<u32>(coalesced_head),
-                                                 sizeof(coalesced_body))));
+                     test::checked_test_sum(test::checked_test_integer<u32>(coalesced_head),
+                                            sizeof(coalesced_body))));
     CHECK(read_response(client));
     close(client);
     wait_requests(1);
@@ -36562,7 +36520,7 @@ TEST(route, request_policy_buffers_fixed_content_length_body) {
     wait_requests(5);
     REQUIRE_EQ(backend.accepted_count.load(std::memory_order_acquire), 5u);
     REQUIRE_EQ(backend.request_count.load(std::memory_order_acquire), 5u);
-    CHECK_EQ(test::checked_test_sum<u32>(backend.request_history_header_len[3], 3u),
+    CHECK_EQ(test::checked_test_sum(backend.request_history_header_len[3], 3u),
              backend.request_history_len[3]);
     CHECK(memcmp(backend.request_history[3] + backend.request_history_header_len[3], "abc", 3) ==
           0);
@@ -36661,16 +36619,15 @@ TEST(route, request_policy_fixed_body_exact_buffer_boundary) {
     for (u32 i = 0; i < 8; i++) {
         const u32 original = actual_header_len(body_len, false);
         const u32 rebuilt = actual_header_len(body_len, true);
-        const u32 next =
-            test::checked_test_difference<u32>(SlicePool::kSliceSize, std::max(original, rebuilt));
+        const auto next =
+            test::checked_test_difference(SlicePool::kSliceSize, std::max(original, rebuilt));
         if (next == body_len) break;
         body_len = next;
     }
     const u32 original_header_len = actual_header_len(body_len, false);
     const u32 rebuilt_header_len = actual_header_len(body_len, true);
-    REQUIRE_EQ(
-        test::checked_test_sum<u32>(body_len, std::max(original_header_len, rebuilt_header_len)),
-        SlicePool::kSliceSize);
+    REQUIRE_EQ(test::checked_test_sum(body_len, std::max(original_header_len, rebuilt_header_len)),
+               SlicePool::kSliceSize);
 
     char request_header[256];
     const int request_header_len = snprintf(request_header,
@@ -36681,7 +36638,7 @@ TEST(route, request_policy_fixed_body_exact_buffer_boundary) {
     range_int<1, sizeof(request_header)> checked_request_header;
     REQUIRE(checked_request_header.try_set(request_header_len));
     const auto request_len =
-        test::checked_test_sum<u32>(checked_request_header.to<decltype(body_len)>(), body_len);
+        test::checked_test_sum(checked_request_header.to<decltype(body_len)>(), body_len);
     rut::MappedArray<u8> request;
     REQUIRE(request.init(request_len));
     memcpy(request.data(), request_header, checked_request_header.to_u64());
@@ -36707,9 +36664,8 @@ TEST(route, request_policy_fixed_body_exact_buffer_boundary) {
     CHECK_EQ(backend.request_body_len, body_len);
     CHECK_EQ(backend.request_header_len, rebuilt_header_len);
     for (u32 i = 0; i < body_len; i++)
-        CHECK_EQ(
-            byte_value(backend.request[test::checked_test_sum<u32>(backend.request_header_len, i)]),
-            test::test_pattern_byte(i, 29u, 7u));
+        CHECK_EQ(byte_value(backend.request[test::checked_test_sum(backend.request_header_len, i)]),
+                 test::test_pattern_byte(i, 29u, 7u));
 
     // The adjacent value must fail policy validation before an upstream accept.
     // This specifically covers the one-byte boundary, not merely a distant
@@ -36717,7 +36673,7 @@ TEST(route, request_policy_fixed_body_exact_buffer_boundary) {
     const u32 accepted_before = backend.accepted_count.load(std::memory_order_acquire);
     const u32 requests_before = backend.request_count.load(std::memory_order_acquire);
     char over_header[256];
-    const u32 over_body_len = test::checked_test_sum<u32>(body_len, 1);
+    const auto over_body_len = test::checked_test_sum(body_len, 1);
     const int over_header_len = snprintf(over_header,
                                          sizeof(over_header),
                                          "POST /api HTTP/1.1\r\nHost: x\r\n"
@@ -36726,7 +36682,7 @@ TEST(route, request_policy_fixed_body_exact_buffer_boundary) {
     range_int<1, sizeof(over_header)> checked_over_header;
     REQUIRE(checked_over_header.try_set(over_header_len));
     const auto over_len =
-        test::checked_test_sum<u32>(checked_over_header.to<decltype(body_len)>(), over_body_len);
+        test::checked_test_sum(checked_over_header.to<decltype(body_len)>(), over_body_len);
     rut::MappedArray<u8> over_request;
     REQUIRE(over_request.init(over_len));
     memcpy(over_request.data(), over_header, checked_over_header.to_u64());
@@ -36796,7 +36752,7 @@ TEST(shard, serves_http2_jit_request_policy_fails_closed) {
     u8 response[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 8 && total < sizeof(response); attempt++) {
-        i32 got = recv_timeout_into(guard.client_fd, response, total, 2000);
+        auto got = recv_timeout_into(guard.client_fd, response, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(response, total, 1) != 0) break;
@@ -36963,8 +36919,8 @@ TEST(route, failure_policy_connect_error_serializes_binary_body_and_releases_slo
         u32 total = 0;
         u32 body_start = 0;
         while (total < cap) {
-            const i32 n = recv_timeout(
-                client, out + total, test::checked_test_difference<u32>(cap, total), 2000);
+            const auto n =
+                recv_timeout(client, out + total, test::checked_test_difference(cap, total), 2000);
             if (n <= 0) return n;
             test::add_test_count(total, n);
             if (body_start == 0) {
@@ -36987,7 +36943,7 @@ TEST(route, failure_policy_connect_error_serializes_binary_body_and_releases_slo
     CHECK(buf_contains(response, response_size, "Content-Type: text/plain\r\n", 26));
     CHECK(buf_contains(response, response_size, "Content-Length: 4\r\n", 19));
     CHECK(buf_contains(response, response_size, "Connection: keep-alive\r\n", 24));
-    const u32 body_start = find_test_http_header_end(response, response_size);
+    const auto body_start = find_test_http_header_end(response, response_size);
     REQUIRE_GT(body_start, 0u);
     u32 received_body_length = 0;
     REQUIRE(!sub_overflow(response_size, body_start, &received_body_length));
@@ -37047,7 +37003,7 @@ TEST(route, failure_policy_connect_error_envoy_503_records_matching_resp_status)
     char response[512];
     u32 total = 0;
     while (total < sizeof(response)) {
-        const i32 n = recv_timeout_into(client, response, total, 2000);
+        const auto n = recv_timeout_into(client, response, total, 2000);
         if (n <= 0) break;
         test::add_test_count(total, n);
     }
@@ -37094,16 +37050,16 @@ TEST(route, failure_policy_close_intent_emits_close_and_eof) {
     u32 response_len = 0;
     u32 body_start = 0;
     while (response_len < sizeof(response)) {
-        const i32 got = recv_timeout_into(client, response, response_len, 2000);
+        const auto got = recv_timeout_into(client, response, response_len, 2000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         if (body_start == 0) {
             body_start = find_test_http_header_end(response, response_len);
         }
-        if (body_start != 0 && response_len >= test::checked_test_sum<u32>(body_start, 1)) break;
+        if (body_start != 0 && response_len >= test::checked_test_sum(body_start, 1)) break;
     }
     REQUIRE_NE(body_start, 0u);
-    CHECK_EQ(response_len, test::checked_test_sum<u32>(body_start, 1));
+    CHECK_EQ(response_len, test::checked_test_sum(body_start, 1));
     CHECK(buf_contains(response, response_len, "HTTP/1.1 502 Bad Gateway\r\n", 26));
     CHECK(buf_contains(response, response_len, "Server: rut\r\n", 13));
     CHECK(buf_contains(response, response_len, "Content-Type: text/plain\r\n", 26));
@@ -37200,7 +37156,7 @@ TEST(route, failure_policy_suppress_body_connect_error_serializes_head_bundle) {
             u32 response_len = 0;
             u32 header_end = 0;
             for (u32 read = 0; read < 16 && response_len < sizeof(response_wire); read++) {
-                const i32 got = recv_timeout_into(client, response_wire, response_len, 3000);
+                const auto got = recv_timeout_into(client, response_wire, response_len, 3000);
                 if (got <= 0) {
                     fprintf(stderr, "paired-head: recv got %d attempt=%u\n", got, attempt);
                     close(client);
@@ -37343,7 +37299,7 @@ TEST(route, response_policy_suppress_body_serializes_explicit_close_head) {
         response_len = static_cast<u32>(first);
         for (u32 attempt = 0; attempt < 16 && response_len < sizeof(response); attempt++) {
             if (buf_contains(response, response_len, "\r\n\r\n", 4)) break;
-            const i32 got = recv_timeout_into(client, response, response_len, 2000);
+            const auto got = recv_timeout_into(client, response, response_len, 2000);
             if (got <= 0) {
                 close(client);
                 return false;
@@ -37353,7 +37309,7 @@ TEST(route, response_policy_suppress_body_serializes_explicit_close_head) {
         const bool has_header_end = buf_contains(response, response_len, "\r\n\r\n", 4);
         bool eof = false;
         if (has_header_end) {
-            const i32 tail = recv_timeout_into(client, response, response_len, 2000);
+            const auto tail = recv_timeout_into(client, response, response_len, 2000);
             eof = tail == 0;
             if (tail > 0) test::add_test_count(response_len, test::checked_test_integer<u32>(tail));
         }
@@ -37489,7 +37445,7 @@ TEST(route, response_and_failure_bundle_suppress_head_serializes_live_success) {
         u32 response_len = 0;
         u32 header_end = 0;
         for (u32 read = 0; read < 16 && response_len < sizeof(response); read++) {
-            const i32 got = recv_timeout_into(client.fd, response, response_len, 3000);
+            const auto got = recv_timeout_into(client.fd, response, response_len, 3000);
             REQUIRE_GT(got, 0);
             test::add_test_count(response_len, got);
             if (buf_contains(response, response_len, "\r\n\r\n", 4)) {
@@ -37508,7 +37464,7 @@ TEST(route, response_and_failure_bundle_suppress_head_serializes_live_success) {
         CHECK_EQ(memcmp(normalized, kExpectedResponse, sizeof(kExpectedResponse) - 1), 0);
         CHECK_EQ(recv_timeout(client.fd, response, sizeof(response), 3000), 0);
 
-        const u32 expected_requests = test::checked_test_sum<u32>(attempt, 1);
+        const auto expected_requests = test::checked_test_sum(attempt, 1);
         for (u32 waited = 0; waited < 600 && backend.request_count.load(std::memory_order_acquire) <
                                                  expected_requests;
              waited++)
@@ -37570,7 +37526,7 @@ TEST(route, response_policy_suppress_body_rejects_coalesced_excess) {
     char response[512]{};
     u32 response_len = 0;
     for (u32 attempt = 0; attempt < 8 && response_len < sizeof(response); attempt++) {
-        const i32 got = recv_timeout_into(client.fd, response, response_len, 2000);
+        const auto got = recv_timeout_into(client.fd, response, response_len, 2000);
         if (got <= 0) break;
         test::add_test_count(response_len, got);
     }
@@ -37627,10 +37583,10 @@ TEST(route, response_policy_serializes_strict_h1_final_response) {
     // header terminator plus the declared two-byte body before comparing the
     // pinned wire vector; this also exercises ordinary TCP segmentation.
     for (u32 attempt = 0; attempt < 16 && n < sizeof(response); attempt++) {
-        const i32 got = recv_timeout_into(client, response, n, 2000);
+        const auto got = recv_timeout_into(client, response, n, 2000);
         if (got <= 0) break;
         test::add_test_count(n, got);
-        const u32 body_start = find_test_http_header_end(response, n);
+        const auto body_start = find_test_http_header_end(response, n);
         u32 body_length = 0;
         if (body_start != 0 && !sub_overflow(n, body_start, &body_length) && body_length >= 2)
             break;
@@ -37700,18 +37656,18 @@ TEST(route, response_and_failure_bundle_serializes_live_success_response) {
     u32 n = 0;
     u32 body_start = 0;
     while (n < sizeof(response)) {
-        const i32 got = recv_timeout_into(client, response, n, 2000);
+        const auto got = recv_timeout_into(client, response, n, 2000);
         REQUIRE_GT(got, 0);
         test::add_test_count(n, got);
         if (body_start == 0) {
             body_start = find_test_http_header_end(response, n);
         }
-        if (body_start != 0 && n >= test::checked_test_sum<u32>(body_start, 2)) break;
+        if (body_start != 0 && n >= test::checked_test_sum(body_start, 2)) break;
     }
     close(client);
     REQUIRE_GT(n, 0u);
     REQUIRE_NE(body_start, 0u);
-    CHECK_EQ(n, test::checked_test_sum<u32>(body_start, 2));
+    CHECK_EQ(n, test::checked_test_sum(body_start, 2));
 
     char normalized[2048]{};
     REQUIRE_LT(n, static_cast<u32>(sizeof(normalized)));
@@ -37777,7 +37733,7 @@ TEST(route, response_policy_consumes_one_upstream_connection_header) {
         char response[2048]{};
         u32 n = 0;
         for (u32 attempt = 0; attempt < 8 && n < sizeof(response); attempt++) {
-            const i32 got = recv_timeout_into(client, response, n, 2000);
+            const auto got = recv_timeout_into(client, response, n, 2000);
             if (got <= 0) break;
             test::add_test_count(n, got);
             if (buf_contains(response, n, "\r\n\r\n", 4)) break;
@@ -37825,8 +37781,8 @@ TEST(route, response_policy_request_connection_preserves_client_intent) {
     auto read_response = [](i32 fd, char* out, u32 capacity) -> u32 {
         u32 total = 0;
         while (total < capacity) {
-            const i32 got = recv_timeout(
-                fd, out + total, test::checked_test_difference<u32>(capacity, total), 2000);
+            const auto got =
+                recv_timeout(fd, out + total, test::checked_test_difference(capacity, total), 2000);
             if (got <= 0) break;
             test::add_test_count(total, got);
             if (buf_contains(out, total, "\r\n\r\nok", 6)) break;
@@ -38000,7 +37956,7 @@ TEST(route, response_policy_admits_buffered_request_policy_body) {
         char response[2048]{};
         u32 n = 0;
         for (u32 attempt = 0; attempt < 16 && n < sizeof(response); attempt++) {
-            const i32 got = recv_timeout_into(fd, response, n, 2000);
+            const auto got = recv_timeout_into(fd, response, n, 2000);
             if (got <= 0) break;
             test::add_test_count(n, got);
             if (buf_contains(response, n, "\r\n\r\nok", 6)) break;
@@ -38139,7 +38095,7 @@ TEST(route, response_policy_never_pools_and_short_body_closes) {
             char response[2048]{};
             u32 total = 0;
             for (u32 read = 0; read < 16 && total < sizeof(response); read++) {
-                const i32 got = recv_timeout_into(fd, response, total, 2000);
+                const auto got = recv_timeout_into(fd, response, total, 2000);
                 if (got <= 0) return false;
                 test::add_test_count(total, got);
                 if (buf_contains(response, total, "\r\n\r\nok", 6)) break;
@@ -38186,7 +38142,7 @@ TEST(route, response_policy_never_pools_and_short_body_closes) {
             u32 total = 0;
             bool saw_eof = false;
             for (u32 read = 0; read < 16 && total < sizeof(response); read++) {
-                const i32 got = recv_timeout_into(client.fd, response, total, 2000);
+                const auto got = recv_timeout_into(client.fd, response, total, 2000);
                 if (got == 0) {
                     saw_eof = true;
                     break;
@@ -38203,7 +38159,7 @@ TEST(route, response_policy_never_pools_and_short_body_closes) {
                  spin++)
                 usleep(10000);
             CHECK_EQ(backend.accepted_count.load(std::memory_order_acquire),
-                     test::checked_test_sum<u32>(attempt, 1));
+                     test::checked_test_sum(attempt, 1));
         }
     }
 }
@@ -38295,7 +38251,7 @@ TEST(shard, serves_http2_jit_response_policy_fails_closed) {
     u8 response[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 8 && total < sizeof(response); attempt++) {
-        i32 got = recv_timeout_into(guard.client_fd, response, total, 2000);
+        auto got = recv_timeout_into(guard.client_fd, response, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(response, total, 1) != 0) break;
@@ -38350,7 +38306,7 @@ TEST(shard, serves_http2_timer_resume_response_policy_fails_closed) {
     u8 response[4096];
     u32 total = 0;
     for (u32 attempt = 0; attempt < 12 && total < sizeof(response); attempt++) {
-        const i32 got = recv_timeout_into(guard.client_fd, response, total, 2000);
+        const auto got = recv_timeout_into(guard.client_fd, response, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(response, total, 1) != 0) break;
@@ -38414,7 +38370,7 @@ TEST(shard, serves_http2_response_policy_with_committed_mutation_fails_closed) {
     u8 response[4096];
     u32 total = 0;
     for (int attempt = 0; attempt < 8 && total < sizeof(response); attempt++) {
-        i32 got = recv_timeout_into(guard.client_fd, response, total, 2000);
+        auto got = recv_timeout_into(guard.client_fd, response, total, 2000);
         if (got <= 0) break;
         test::add_test_count(total, got);
         if (h2_status_for_stream(response, total, 1) != 0) break;
@@ -38747,7 +38703,7 @@ TEST(route, populate_route_config_binds_upstream_from_dsl) {
     char buf[1024];
     i32 total = 0;
     while (total < static_cast<i32>(sizeof(buf))) {
-        i32 n = recv_timeout_into(c, buf, total, 500);
+        auto n = recv_timeout_into(c, buf, total, 500);
         if (n <= 0) break;
         test::add_test_count(total, n);
         if (buf_contains(buf, static_cast<u32>(total), "\r\n", 2)) break;
@@ -38998,10 +38954,10 @@ TEST(io, serves_h2c_prior_knowledge) {
     u32 rlen = 0;
     u32 status = 0;
     for (int tries = 0; tries < 10 && rlen < sizeof(rbuf); tries++) {
-        i32 n = recv_timeout(c,
-                             reinterpret_cast<char*>(rbuf) + rlen,
-                             test::checked_test_difference<int>(sizeof(rbuf), rlen),
-                             1000);
+        auto n = recv_timeout(c,
+                              reinterpret_cast<char*>(rbuf) + rlen,
+                              test::checked_test_difference<int>(sizeof(rbuf), rlen),
+                              1000);
         if (n <= 0) break;
         test::add_test_count(rlen, n);
         status = h2_extract_status(rbuf, rlen);
@@ -39043,8 +38999,8 @@ TEST(route, inline_redirect_source_reaches_production_h1_and_forward_sibling) {
     auto read_to_eof = [](i32 fd, char* out, u32 capacity, u32& length) {
         length = 0;
         for (u32 attempt = 0; attempt < 16 && length < capacity; attempt++) {
-            const i32 got = recv_timeout(
-                fd, out + length, test::checked_test_difference<u32>(capacity, length), 1000);
+            const auto got = recv_timeout(
+                fd, out + length, test::checked_test_difference(capacity, length), 1000);
             if (got < 0) return false;
             if (got == 0) return true;
             test::add_test_count(length, got);
@@ -39056,19 +39012,17 @@ TEST(route, inline_redirect_source_reaches_production_h1_and_forward_sibling) {
         constexpr u32 kPrefixLen = sizeof(kPrefix) - 1;
         constexpr u32 kDateLen = 29;
         u32 found = 0;
-        for (u32 i = 0;
-             test::checked_test_sum<u32>(
-                 test::checked_test_sum<u32>(test::checked_test_sum<u32>(i, kPrefixLen), kDateLen),
-                 2) <= length;
+        for (u32 i = 0; test::checked_test_sum(
+                            test::checked_test_sum(test::checked_test_sum(i, kPrefixLen), kDateLen),
+                            2) <= length;
              test::add_test_count(i)) {
             if (memcmp(data + i, kPrefix, kPrefixLen) != 0) continue;
             test::add_test_count(found);
-            const u32 start = test::checked_test_sum<u32>(i, kPrefixLen);
-            if (data[test::checked_test_sum<u32>(start, kDateLen)] != '\r' ||
-                data[test::checked_test_sum<u32>(test::checked_test_sum<u32>(start, kDateLen),
-                                                 1)] != '\n')
+            const auto start = test::checked_test_sum(i, kPrefixLen);
+            if (data[test::checked_test_sum(start, kDateLen)] != '\r' ||
+                data[test::checked_test_sum(test::checked_test_sum(start, kDateLen), 1)] != '\n')
                 return false;
-            for (u32 j = 0; j < kDateLen; j++) data[test::checked_test_sum<u32>(start, j)] = 'X';
+            for (u32 j = 0; j < kDateLen; j++) data[test::checked_test_sum(start, j)] = 'X';
         }
         return found == 1;
     };
@@ -39173,9 +39127,9 @@ route "/api" {
                     CHECK_EQ(request_id, 1);
                     CHECK_EQ(bundle_id, 1);
                     REQUIRE(ii > 0);
-                    CHECK_EQ(block.insts[test::checked_test_difference<u32>(ii, 1)].op,
+                    CHECK_EQ(block.insts[test::checked_test_difference(ii, 1)].op,
                              rir::Opcode::ReqSetTargetTransform);
-                    CHECK_EQ(block.insts[test::checked_test_difference<u32>(ii, 1)].imm.i32_val, 1);
+                    CHECK_EQ(block.insts[test::checked_test_difference(ii, 1)].imm.i32_val, 1);
                 }
             }
         }
@@ -39251,8 +39205,8 @@ route "/api" {
     REQUIRE(run_redirect("/api?x=1", explicit_host.c_str(), "?x=1"));
 
     auto run_forward = [&](const char* target) {
-        const u32 expected_count =
-            test::checked_test_sum<u32>(backend.request_count.load(std::memory_order_acquire), 1);
+        const auto expected_count =
+            test::checked_test_sum(backend.request_count.load(std::memory_order_acquire), 1);
         ClientFdGuard client{connect_to(actual_port)};
         if (client.fd < 0) return false;
         set_socket_timeouts(client.fd, 2);
@@ -40606,14 +40560,13 @@ route GET "/" {
             usleep(1000);
         REQUIRE_EQ(success_epoch.first_response_fragment_count.load(std::memory_order_acquire),
                    fragment);
-        REQUIRE_NE(
-            success_epoch
-                .first_response_fragment_sent_ns[test::checked_test_difference<u32>(fragment, 1u)]
-                .load(std::memory_order_acquire),
-            0u);
+        REQUIRE_NE(success_epoch
+                       .first_response_fragment_sent_ns[test::checked_test_difference(fragment, 1u)]
+                       .load(std::memory_order_acquire),
+                   0u);
         REQUIRE_EQ(recv_timeout(success_client.fd, quiet, sizeof(quiet), 100), -EAGAIN);
-        success_epoch.allowed_first_response_fragments.store(
-            test::checked_test_sum<u32>(fragment, 1u), std::memory_order_release);
+        success_epoch.allowed_first_response_fragments.store(test::checked_test_sum(fragment, 1u),
+                                                             std::memory_order_release);
     }
     for (u32 waited = 0; waited < 1200 && success_epoch.first_response_fragment_count.load(
                                               std::memory_order_acquire) < kExpectedFragments;
@@ -40631,7 +40584,7 @@ route GET "/" {
     u64 first_downstream_byte_ns = 0;
     const u32 expected_success_len = sizeof(kExpectedSuccess) - 1u;
     while (success_response_len < expected_success_len) {
-        const i32 got =
+        const auto got =
             recv_timeout_into(success_client.fd, success_response, success_response_len, 3000);
         REQUIRE_GT(got, 0);
         if (first_downstream_byte_ns == 0) first_downstream_byte_ns = monotonic_ns();
@@ -41636,7 +41589,7 @@ TEST(route, public_ordinary_source_get_positive_cl_fragmented_response_deadline_
     u32 response_len = 0;
     const u32 expected_len = sizeof(kExpected) - 1u;
     for (u32 attempt = 0; attempt < 32 && response_len < expected_len; attempt++) {
-        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
+        const auto got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_len);
@@ -41848,12 +41801,11 @@ TEST(
             usleep(1000);
         REQUIRE_EQ(backend.first_response_fragment_count.load(std::memory_order_acquire), fragment);
         REQUIRE_NE(
-            backend
-                .first_response_fragment_sent_ns[test::checked_test_difference<u32>(fragment, 1u)]
+            backend.first_response_fragment_sent_ns[test::checked_test_difference(fragment, 1u)]
                 .load(std::memory_order_acquire),
             0u);
         REQUIRE_EQ(recv_timeout(client.fd, quiet, sizeof(quiet), 100), -EAGAIN);
-        backend.allowed_first_response_fragments.store(test::checked_test_sum<u32>(fragment, 1u),
+        backend.allowed_first_response_fragments.store(test::checked_test_sum(fragment, 1u),
                                                        std::memory_order_release);
     }
 
@@ -41861,7 +41813,7 @@ TEST(
     u32 response_len = 0;
     const u32 expected_one_len = sizeof(kExpectedOne) - 1u;
     while (response_len < expected_one_len) {
-        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
+        const auto got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_one_len);
@@ -41922,7 +41874,7 @@ TEST(
     response_len = 0;
     const u32 expected_two_len = sizeof(kExpectedTwo) - 1u;
     while (response_len < expected_two_len) {
-        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
+        const auto got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_two_len);
@@ -41983,7 +41935,7 @@ TEST(route, public_ordinary_source_bounded_buffering_fragmented_success_reuses_d
     const u32 admitted_body = kBoundedResponseBufferBytes - origin_header_len;
     REQUIRE_LT(origin_header_len, kBoundedResponseBufferBytes);
     REQUIRE_GT(kBodyLen, admitted_body);
-    const u32 expected_fragments = test::checked_test_integer<u32>(
+    const auto expected_fragments = test::checked_test_integer<u32>(
         (test::checked_test_difference<size_t>(
             test::checked_test_sum<size_t>(origin.size(), kFragmentSize), 1u)) /
         kFragmentSize);
@@ -42069,10 +42021,10 @@ TEST(route, public_ordinary_source_bounded_buffering_fragmented_success_reuses_d
     const u32 prefix_len = sizeof(kExpectedHeader) - 1u + admitted_body;
     u32 response_len = 0;
     while (response_len < prefix_len) {
-        const i32 got = recv_timeout(client.fd,
-                                     response + response_len,
-                                     test::checked_test_difference<u32>(prefix_len, response_len),
-                                     5000);
+        const auto got = recv_timeout(client.fd,
+                                      response + response_len,
+                                      test::checked_test_difference(prefix_len, response_len),
+                                      5000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
     }
@@ -42093,10 +42045,10 @@ TEST(route, public_ordinary_source_bounded_buffering_fragmented_success_reuses_d
                expected_fragments);
     const u32 complete_len = sizeof(kExpectedHeader) - 1u + kBodyLen;
     while (response_len < complete_len) {
-        const i32 got = recv_timeout(client.fd,
-                                     response + response_len,
-                                     test::checked_test_difference<u32>(complete_len, response_len),
-                                     5000);
+        const auto got = recv_timeout(client.fd,
+                                      response + response_len,
+                                      test::checked_test_difference(complete_len, response_len),
+                                      5000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
     }
@@ -42109,7 +42061,7 @@ TEST(route, public_ordinary_source_bounded_buffering_fragmented_success_reuses_d
     char second[sizeof(kExpectedTwo) + 16u]{};
     u32 second_len = 0;
     while (second_len < sizeof(kExpectedTwo) - 1u) {
-        const i32 got =
+        const auto got =
             recv_timeout(client.fd,
                          second + second_len,
                          test::checked_test_difference<u32>(sizeof(kExpectedTwo) - 1u, second_len),
@@ -42237,7 +42189,7 @@ TEST(route, public_ordinary_source_bounded_buffering_timeout_and_short_eof_after
         u32 response_len = 0;
         bool downstream_eof = false;
         for (u32 attempt = 0; attempt < 32 && response_len < sizeof(response); attempt++) {
-            const i32 got = recv_timeout_into(client.fd, response, response_len, 7000);
+            const auto got = recv_timeout_into(client.fd, response, response_len, 7000);
             REQUIRE_GE(got, 0);
             if (got == 0) {
                 downstream_eof = true;
@@ -42408,12 +42360,11 @@ TEST(
             usleep(1000);
         REQUIRE_EQ(backend.first_response_fragment_count.load(std::memory_order_acquire), fragment);
         REQUIRE_NE(
-            backend
-                .first_response_fragment_sent_ns[test::checked_test_difference<u32>(fragment, 1u)]
+            backend.first_response_fragment_sent_ns[test::checked_test_difference(fragment, 1u)]
                 .load(std::memory_order_acquire),
             0u);
         REQUIRE_EQ(recv_timeout(client.fd, quiet, sizeof(quiet), 100), -EAGAIN);
-        backend.allowed_first_response_fragments.store(test::checked_test_sum<u32>(fragment, 1u),
+        backend.allowed_first_response_fragments.store(test::checked_test_sum(fragment, 1u),
                                                        std::memory_order_release);
     }
 
@@ -42421,7 +42372,7 @@ TEST(
     u32 response_len = 0;
     const u32 expected_one_len = sizeof(kExpectedOne) - 1u;
     while (response_len < expected_one_len) {
-        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
+        const auto got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_one_len);
@@ -42491,7 +42442,7 @@ TEST(
     response_len = 0;
     const u32 expected_two_len = sizeof(kExpectedTwo) - 1u;
     while (response_len < expected_two_len) {
-        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
+        const auto got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_two_len);
@@ -42667,12 +42618,12 @@ static void run_ordinary_source_local_response_request_persistence(rut::test::Te
             const i64 remaining_ms =
                 test::checked_test_difference<i64>(absolute_deadline_ms, test_mono_ms());
             if (remaining_ms <= 0) return ReadOutcome::Timeout;
-            const i32 timeout_ms =
+            const auto timeout_ms =
                 remaining_ms > 5000 ? 5000 : test::checked_test_integer<i32>(remaining_ms);
-            const i32 got =
+            const auto got =
                 recv_timeout(fd,
                              out + *observed_len,
-                             test::checked_test_difference<u32>(expected_len, *observed_len),
+                             test::checked_test_difference(expected_len, *observed_len),
                              timeout_ms);
             if (got > 0) {
                 test::add_test_count(*observed_len, got);
@@ -43031,7 +42982,7 @@ TEST(
     u32 response_len = 0;
     const u32 expected_one_len = sizeof(kExpectedOne) - 1u;
     while (response_len < expected_one_len) {
-        const i32 got = recv_timeout_into(client.fd, response, response_len, 4000);
+        const auto got = recv_timeout_into(client.fd, response, response_len, 4000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_one_len);
@@ -43076,7 +43027,7 @@ TEST(
     response_len = 0;
     const u32 expected_two_len = sizeof(kExpectedTwo) - 1u;
     while (response_len < expected_two_len) {
-        const i32 got = recv_timeout_into(client.fd, response, response_len, 4000);
+        const auto got = recv_timeout_into(client.fd, response, response_len, 4000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_two_len);
@@ -43351,7 +43302,7 @@ TEST(
     u32 response_len = 0;
     const u32 expected_keep_alive_len = sizeof(kExpectedKeepAlive) - 1u;
     while (response_len < expected_keep_alive_len) {
-        const i32 got = recv_timeout_into(client.fd, response, response_len, 4000);
+        const auto got = recv_timeout_into(client.fd, response, response_len, 4000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_keep_alive_len);
@@ -43373,7 +43324,7 @@ TEST(
     response_len = 0;
     const u32 expected_close_len = sizeof(kExpectedClose) - 1u;
     while (response_len < expected_close_len) {
-        const i32 got = recv_timeout_into(client.fd, response, response_len, 4000);
+        const auto got = recv_timeout_into(client.fd, response, response_len, 4000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_close_len);
@@ -43649,7 +43600,7 @@ TEST(route, ordinary_source_validated_failure_late_successor_iouring) {
                         for (IoUringPosition tail{self->request_one_sq_cursor};
                              tail.value != sq_tail_after_batch;
                              ++tail) {
-                            const u32 array_slot = tail.slot(mask);
+                            const auto array_slot = tail.slot(mask);
                             const u32 sqe_index = loop->backend.sq_array[array_slot];
                             if (sqe_index >= loop->backend.sq_ring_entries) {
                                 self->request_one_continuity_valid = false;
@@ -43804,7 +43755,7 @@ TEST(route, ordinary_source_validated_failure_late_successor_iouring) {
     REQUIRE_EQ(runner.sq_tail_after_dispatch,
                IoUringPosition{runner.sq_tail_before_dispatch}.advanced_by(1u).value);
     REQUIRE_EQ(runner.sq_pending_after_dispatch,
-               test::checked_test_sum<u32>(runner.sq_pending_before_dispatch, 1u));
+               test::checked_test_sum(runner.sq_pending_before_dispatch, 1u));
     REQUIRE_LT(runner.staged_sqe_index, backend.sq_ring_entries);
     REQUIRE_EQ(runner.staged_sqe.opcode, IORING_OP_SEND);
     REQUIRE_EQ(runner.staged_sqe.fd, shard.loop->conns[runner.conn_id].fd);
@@ -43838,10 +43789,8 @@ TEST(route, ordinary_source_validated_failure_late_successor_iouring) {
     REQUIRE_NE(backend.buf_base, nullptr);
     REQUIRE_GT(backend.cq_ring_entries, 0u);
     REQUIRE_EQ(
-        backend.cq_ring_entries & (test::checked_test_difference<u32>(backend.cq_ring_entries, 1u)),
-        0u);
-    REQUIRE_EQ(*backend.cq_ring_mask,
-               test::checked_test_difference<u32>(backend.cq_ring_entries, 1u));
+        backend.cq_ring_entries & (test::checked_test_difference(backend.cq_ring_entries, 1u)), 0u);
+    REQUIRE_EQ(*backend.cq_ring_mask, test::checked_test_difference(backend.cq_ring_entries, 1u));
     const u32 raw_head = __atomic_load_n(backend.cq_head, __ATOMIC_ACQUIRE);
     u32 raw_cursor = raw_head;
     u32 raw_request_len = 0;
@@ -43858,7 +43807,7 @@ TEST(route, ordinary_source_validated_failure_late_successor_iouring) {
     const i64 raw_deadline_ms = test::checked_test_sum<i64>(test_mono_ms(), 5000);
     while (raw_request_len < sizeof(kRequestTwo) - 1u && test_mono_ms() < raw_deadline_ms) {
         const u32 raw_tail = __atomic_load_n(backend.cq_tail, __ATOMIC_ACQUIRE);
-        REQUIRE_LE(test::checked_test_difference<u32>(raw_tail, raw_head), backend.cq_ring_entries);
+        REQUIRE_LE(test::checked_test_difference(raw_tail, raw_head), backend.cq_ring_entries);
         while (raw_cursor != raw_tail) {
             const io_uring_cqe& cqe = backend.cq_entries[raw_cursor & *backend.cq_ring_mask];
             if (cqe.user_data == expected_recv_user_data) {
@@ -43928,7 +43877,7 @@ TEST(route, ordinary_source_validated_failure_late_successor_iouring) {
         const i64 remaining_ms =
             test::checked_test_difference<i64>(wire_deadline_ms, test_mono_ms());
         if (remaining_ms <= 0) break;
-        const i32 got = recv_timeout_into(
+        const auto got = recv_timeout_into(
             client.fd, wire, wire_len, test::checked_test_integer<i32>(remaining_ms));
         REQUIRE_GT(got, 0);
         test::add_test_count(wire_len, got);
@@ -44310,7 +44259,7 @@ TEST(route, ordinary_source_validated_failure_late_strict_successor_iouring) {
                         for (IoUringPosition tail{self->request_one_sq_cursor};
                              tail.value != sq_tail_after_batch;
                              ++tail) {
-                            const u32 array_slot = tail.slot(mask);
+                            const auto array_slot = tail.slot(mask);
                             const u32 sqe_index = loop->backend.sq_array[array_slot];
                             if (sqe_index >= loop->backend.sq_ring_entries) {
                                 self->request_one_continuity_valid = false;
@@ -44480,7 +44429,7 @@ TEST(route, ordinary_source_validated_failure_late_strict_successor_iouring) {
     REQUIRE_EQ(runner.sq_tail_after_dispatch,
                IoUringPosition{runner.sq_tail_before_dispatch}.advanced_by(1u).value);
     REQUIRE_EQ(runner.sq_pending_after_dispatch,
-               test::checked_test_sum<u32>(runner.sq_pending_before_dispatch, 1u));
+               test::checked_test_sum(runner.sq_pending_before_dispatch, 1u));
     REQUIRE_LT(runner.staged_sqe_index, backend.sq_ring_entries);
     REQUIRE_EQ(runner.staged_sqe.opcode, IORING_OP_SEND);
     REQUIRE_EQ(runner.staged_sqe.fd, shard.loop->conns[runner.conn_id].fd);
@@ -44514,10 +44463,8 @@ TEST(route, ordinary_source_validated_failure_late_strict_successor_iouring) {
     REQUIRE_NE(backend.buf_base, nullptr);
     REQUIRE_GT(backend.cq_ring_entries, 0u);
     REQUIRE_EQ(
-        backend.cq_ring_entries & (test::checked_test_difference<u32>(backend.cq_ring_entries, 1u)),
-        0u);
-    REQUIRE_EQ(*backend.cq_ring_mask,
-               test::checked_test_difference<u32>(backend.cq_ring_entries, 1u));
+        backend.cq_ring_entries & (test::checked_test_difference(backend.cq_ring_entries, 1u)), 0u);
+    REQUIRE_EQ(*backend.cq_ring_mask, test::checked_test_difference(backend.cq_ring_entries, 1u));
     const u32 raw_head = __atomic_load_n(backend.cq_head, __ATOMIC_ACQUIRE);
     u32 raw_cursor = raw_head;
     u32 raw_request_len = 0;
@@ -44534,7 +44481,7 @@ TEST(route, ordinary_source_validated_failure_late_strict_successor_iouring) {
     const i64 raw_deadline_ms = test::checked_test_sum<i64>(test_mono_ms(), 5000);
     while (raw_request_len < sizeof(kRequestTwo) - 1u && test_mono_ms() < raw_deadline_ms) {
         const u32 raw_tail = __atomic_load_n(backend.cq_tail, __ATOMIC_ACQUIRE);
-        REQUIRE_LE(test::checked_test_difference<u32>(raw_tail, raw_head), backend.cq_ring_entries);
+        REQUIRE_LE(test::checked_test_difference(raw_tail, raw_head), backend.cq_ring_entries);
         while (raw_cursor != raw_tail) {
             const io_uring_cqe& cqe = backend.cq_entries[raw_cursor & *backend.cq_ring_mask];
             if (cqe.user_data == expected_recv_user_data) {
@@ -44604,7 +44551,7 @@ TEST(route, ordinary_source_validated_failure_late_strict_successor_iouring) {
         const i64 remaining_ms =
             test::checked_test_difference<i64>(wire_deadline_ms, test_mono_ms());
         if (remaining_ms <= 0) break;
-        const i32 got = recv_timeout_into(
+        const auto got = recv_timeout_into(
             client.fd, wire, wire_len, test::checked_test_integer<i32>(remaining_ms));
         REQUIRE_GT(got, 0);
         test::add_test_count(wire_len, got);
@@ -45069,7 +45016,7 @@ TEST(route, ordinary_source_coalesced_strict_get_successor_iouring) {
         const i64 remaining_ms =
             test::checked_test_difference<i64>(wire_deadline_ms, test_mono_ms());
         if (remaining_ms <= 0) break;
-        const i32 got = recv_timeout_into(
+        const auto got = recv_timeout_into(
             client.fd, wire, wire_len, test::checked_test_integer<i32>(remaining_ms));
         REQUIRE_GT(got, 0);
         test::add_test_count(wire_len, got);
@@ -45493,7 +45440,7 @@ TEST(route, ordinary_source_coalesced_exact_strict_get_successor_iouring) {
                                         loop->backend.sq_ring_mask != nullptr;
                         if (sq_valid) {
                             const u32 mask = *loop->backend.sq_ring_mask;
-                            for (u32 cursor = sq_head; cursor != sq_tail;
+                            for (auto cursor = sq_head; cursor != sq_tail;
                                  test::add_test_count(cursor)) {
                                 const u32 sqe_index = loop->backend.sq_array[cursor & mask];
                                 if (sqe_index >= loop->backend.sq_ring_entries) {
@@ -45648,7 +45595,7 @@ TEST(route, ordinary_source_coalesced_exact_strict_get_successor_iouring) {
     REQUIRE(valid_upstream_episode(runner.exact_stage_upstream_episode));
     REQUIRE_GT(runner.exact_stage_upstream_episode, runner.exact_stage_upstream_retiring_episode);
     REQUIRE_EQ(runner.exact_stage_upstream_episode,
-               test::checked_test_sum<u32>(runner.exact_stage_upstream_retiring_episode, 1u));
+               test::checked_test_sum(runner.exact_stage_upstream_retiring_episode, 1u));
     REQUIRE_GE(runner.exact_stage_pending_ops, 1u);
     REQUIRE_EQ(runner.exact_stage_wire_len, sizeof(kExpectedTwo) - 1u);
     REQUIRE(normalize_public_date(runner.exact_stage_wire, runner.exact_stage_wire_len));
@@ -45663,7 +45610,7 @@ TEST(route, ordinary_source_coalesced_exact_strict_get_successor_iouring) {
         const i64 remaining_ms =
             test::checked_test_difference<i64>(wire_deadline_ms, test_mono_ms());
         if (remaining_ms <= 0) break;
-        const i32 got = recv_timeout_into(
+        const auto got = recv_timeout_into(
             client.fd, wire, wire_len, test::checked_test_integer<i32>(remaining_ms));
         REQUIRE_GT(got, 0);
         test::add_test_count(wire_len, got);
@@ -45913,12 +45860,11 @@ TEST(
             usleep(1000);
         REQUIRE_EQ(backend.first_response_fragment_count.load(std::memory_order_acquire), fragment);
         REQUIRE_NE(
-            backend
-                .first_response_fragment_sent_ns[test::checked_test_difference<u32>(fragment, 1u)]
+            backend.first_response_fragment_sent_ns[test::checked_test_difference(fragment, 1u)]
                 .load(std::memory_order_acquire),
             0u);
         REQUIRE_EQ(recv_timeout(client.fd, quiet, sizeof(quiet), 100), -EAGAIN);
-        backend.allowed_first_response_fragments.store(test::checked_test_sum<u32>(fragment, 1u),
+        backend.allowed_first_response_fragments.store(test::checked_test_sum(fragment, 1u),
                                                        std::memory_order_release);
     }
 
@@ -45938,7 +45884,7 @@ TEST(
     u64 first_downstream_byte_ns = 0;
     const u32 expected_len = sizeof(kExpected) - 1u;
     while (response_len < expected_len) {
-        const i32 got = recv_timeout_into(client.fd, response, response_len, 500);
+        const auto got = recv_timeout_into(client.fd, response, response_len, 500);
         REQUIRE_GT(got, 0);
         if (first_downstream_byte_ns == 0) first_downstream_byte_ns = monotonic_ns();
         test::add_test_count(response_len, got);
@@ -46202,7 +46148,7 @@ route GET "/buffered" {
     u32 response_len = 0u;
     const u32 expected_len = sizeof(kExpected) - 1u;
     while (response_len < expected_len) {
-        const i32 got = recv_timeout_into(client.fd, response, response_len, 500);
+        const auto got = recv_timeout_into(client.fd, response, response_len, 500);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_len);
@@ -46425,7 +46371,7 @@ TEST(
     u64 first_downstream_byte_ns = 0;
     u64 downstream_eof_ns = 0;
     for (u32 attempt = 0; attempt < 32 && response_len < sizeof(response); attempt++) {
-        const i32 got = recv_timeout_into(client.fd, response, response_len, 3000);
+        const auto got = recv_timeout_into(client.fd, response, response_len, 3000);
         REQUIRE_GE(got, 0);
         if (got == 0) {
             downstream_eof_ns = monotonic_ns();
@@ -46694,7 +46640,7 @@ TEST(
     u64 first_downstream_byte_ns = 0;
     u64 downstream_eof_ns = 0;
     for (u32 attempt = 0; attempt < 32 && response_len < sizeof(response); attempt++) {
-        const i32 got = recv_timeout_into(client.fd, response, response_len, 500);
+        const auto got = recv_timeout_into(client.fd, response, response_len, 500);
         REQUIRE_GE(got, 0);
         if (got == 0) {
             downstream_eof_ns = monotonic_ns();
@@ -46910,12 +46856,11 @@ TEST(
             usleep(1000);
         REQUIRE_EQ(backend.first_response_fragment_count.load(std::memory_order_acquire), fragment);
         REQUIRE_NE(
-            backend
-                .first_response_fragment_sent_ns[test::checked_test_difference<u32>(fragment, 1u)]
+            backend.first_response_fragment_sent_ns[test::checked_test_difference(fragment, 1u)]
                 .load(std::memory_order_acquire),
             0u);
         REQUIRE_EQ(recv_timeout(client.fd, quiet, sizeof(quiet), 100), -EAGAIN);
-        backend.allowed_first_response_fragments.store(test::checked_test_sum<u32>(fragment, 1u),
+        backend.allowed_first_response_fragments.store(test::checked_test_sum(fragment, 1u),
                                                        std::memory_order_release);
     }
 
@@ -46923,7 +46868,7 @@ TEST(
     u32 response_len = 0;
     const u32 expected_one_len = sizeof(kExpectedOne) - 1u;
     while (response_len < expected_one_len) {
-        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
+        const auto got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_one_len);
@@ -46993,7 +46938,7 @@ TEST(
     response_len = 0;
     const u32 expected_two_len = sizeof(kExpectedTwo) - 1u;
     while (response_len < expected_two_len) {
-        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
+        const auto got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_two_len);
@@ -47223,8 +47168,8 @@ TEST(
                static_cast<u32>(expected_request_one_head_len));
     REQUIRE_EQ(
         backend.request_history_len[0],
-        test::checked_test_sum<u32>(test::checked_test_integer<u32>(expected_request_one_head_len),
-                                    test::checked_test_integer<u32>(sizeof(kRequestBodyOne))));
+        test::checked_test_sum(test::checked_test_integer<u32>(expected_request_one_head_len),
+                               test::checked_test_integer<u32>(sizeof(kRequestBodyOne))));
     CHECK_EQ(
         memcmp(
             backend.request_history[0], expected_request_one_head, expected_request_one_head_len),
@@ -47253,16 +47198,15 @@ TEST(
             usleep(1000);
         REQUIRE_EQ(backend.first_response_fragment_count.load(std::memory_order_acquire), fragment);
         REQUIRE_NE(
-            backend
-                .first_response_fragment_sent_ns[test::checked_test_difference<u32>(fragment, 1u)]
+            backend.first_response_fragment_sent_ns[test::checked_test_difference(fragment, 1u)]
                 .load(std::memory_order_acquire),
             0u);
         REQUIRE_EQ(recv_timeout(client.fd, quiet, sizeof(quiet), 100), -EAGAIN);
-        if (test::checked_test_sum<u32>(fragment, 1u) == kExpectedFragments) {
+        if (test::checked_test_sum(fragment, 1u) == kExpectedFragments) {
             final_fragment_permit_ns = monotonic_ns();
             REQUIRE_NE(final_fragment_permit_ns, 0u);
         }
-        backend.allowed_first_response_fragments.store(test::checked_test_sum<u32>(fragment, 1u),
+        backend.allowed_first_response_fragments.store(test::checked_test_sum(fragment, 1u),
                                                        std::memory_order_release);
     }
 
@@ -47270,7 +47214,7 @@ TEST(
     u32 response_len = 0;
     const u32 expected_one_len = sizeof(kExpectedOne) - 1u;
     while (response_len < expected_one_len) {
-        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
+        const auto got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_one_len);
@@ -47341,7 +47285,7 @@ TEST(
     response_len = 0;
     const u32 expected_two_len = sizeof(kExpectedTwo) - 1u;
     while (response_len < expected_two_len) {
-        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
+        const auto got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_two_len);
@@ -47375,8 +47319,8 @@ TEST(
                static_cast<u32>(expected_request_two_head_len));
     REQUIRE_EQ(
         backend.request_history_len[1],
-        test::checked_test_sum<u32>(test::checked_test_integer<u32>(expected_request_two_head_len),
-                                    test::checked_test_integer<u32>(sizeof(kRequestBodyTwo))));
+        test::checked_test_sum(test::checked_test_integer<u32>(expected_request_two_head_len),
+                               test::checked_test_integer<u32>(sizeof(kRequestBodyTwo))));
     CHECK_EQ(
         memcmp(
             backend.request_history[1], expected_request_two_head, expected_request_two_head_len),
@@ -47598,8 +47542,8 @@ TEST(
                static_cast<u32>(expected_request_one_head_len));
     REQUIRE_EQ(
         backend.request_history_len[0],
-        test::checked_test_sum<u32>(test::checked_test_integer<u32>(expected_request_one_head_len),
-                                    test::checked_test_integer<u32>(sizeof(kRequestBodyOne))));
+        test::checked_test_sum(test::checked_test_integer<u32>(expected_request_one_head_len),
+                               test::checked_test_integer<u32>(sizeof(kRequestBodyOne))));
     CHECK_EQ(
         memcmp(
             backend.request_history[0], expected_request_one_head, expected_request_one_head_len),
@@ -47644,12 +47588,11 @@ TEST(
             usleep(1000);
         REQUIRE_EQ(backend.first_response_fragment_count.load(std::memory_order_acquire), fragment);
         REQUIRE_NE(
-            backend
-                .first_response_fragment_sent_ns[test::checked_test_difference<u32>(fragment, 1u)]
+            backend.first_response_fragment_sent_ns[test::checked_test_difference(fragment, 1u)]
                 .load(std::memory_order_acquire),
             0u);
         REQUIRE_EQ(recv_timeout(client.fd, quiet, sizeof(quiet), 100), -EAGAIN);
-        const u32 permitted = test::checked_test_sum<u32>(fragment, 1u);
+        const auto permitted = test::checked_test_sum(fragment, 1u);
         if (permitted == kExpectedFragments) final_fragment_permitted_ns = monotonic_ns();
         backend.allowed_first_response_fragments.store(permitted, std::memory_order_release);
     }
@@ -47658,7 +47601,7 @@ TEST(
     u32 response_len = 0;
     const u32 expected_one_len = sizeof(kExpectedOne) - 1u;
     while (response_len < expected_one_len) {
-        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
+        const auto got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_one_len);
@@ -47728,7 +47671,7 @@ TEST(
     response_len = 0;
     const u32 expected_two_len = sizeof(kExpectedTwo) - 1u;
     while (response_len < expected_two_len) {
-        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
+        const auto got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_two_len);
@@ -47761,8 +47704,8 @@ TEST(
                static_cast<u32>(expected_request_two_head_len));
     REQUIRE_EQ(
         backend.request_history_len[1],
-        test::checked_test_sum<u32>(test::checked_test_integer<u32>(expected_request_two_head_len),
-                                    test::checked_test_integer<u32>(sizeof(kRequestBodyTwo))));
+        test::checked_test_sum(test::checked_test_integer<u32>(expected_request_two_head_len),
+                               test::checked_test_integer<u32>(sizeof(kRequestBodyTwo))));
     CHECK_EQ(
         memcmp(
             backend.request_history[1], expected_request_two_head, expected_request_two_head_len),
@@ -47985,8 +47928,8 @@ TEST(
                static_cast<u32>(expected_request_one_head_len));
     REQUIRE_EQ(
         backend.request_history_len[0],
-        test::checked_test_sum<u32>(test::checked_test_integer<u32>(expected_request_one_head_len),
-                                    test::checked_test_integer<u32>(sizeof(kRequestBodyOne))));
+        test::checked_test_sum(test::checked_test_integer<u32>(expected_request_one_head_len),
+                               test::checked_test_integer<u32>(sizeof(kRequestBodyOne))));
     CHECK_EQ(
         memcmp(
             backend.request_history[0], expected_request_one_head, expected_request_one_head_len),
@@ -48030,12 +47973,11 @@ TEST(
             usleep(1000);
         REQUIRE_EQ(backend.first_response_fragment_count.load(std::memory_order_acquire), fragment);
         REQUIRE_NE(
-            backend
-                .first_response_fragment_sent_ns[test::checked_test_difference<u32>(fragment, 1u)]
+            backend.first_response_fragment_sent_ns[test::checked_test_difference(fragment, 1u)]
                 .load(std::memory_order_acquire),
             0u);
         REQUIRE_EQ(recv_timeout(client.fd, quiet, sizeof(quiet), 100), -EAGAIN);
-        backend.allowed_first_response_fragments.store(test::checked_test_sum<u32>(fragment, 1u),
+        backend.allowed_first_response_fragments.store(test::checked_test_sum(fragment, 1u),
                                                        std::memory_order_release);
     }
 
@@ -48043,7 +47985,7 @@ TEST(
     u32 response_len = 0;
     const u32 expected_one_len = sizeof(kExpectedOne) - 1u;
     while (response_len < expected_one_len) {
-        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
+        const auto got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_one_len);
@@ -48112,7 +48054,7 @@ TEST(
     response_len = 0;
     const u32 expected_two_len = sizeof(kExpectedTwo) - 1u;
     while (response_len < expected_two_len) {
-        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
+        const auto got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_two_len);
@@ -48146,8 +48088,8 @@ TEST(
                static_cast<u32>(expected_request_two_head_len));
     REQUIRE_EQ(
         backend.request_history_len[1],
-        test::checked_test_sum<u32>(test::checked_test_integer<u32>(expected_request_two_head_len),
-                                    test::checked_test_integer<u32>(sizeof(kRequestBodyTwo))));
+        test::checked_test_sum(test::checked_test_integer<u32>(expected_request_two_head_len),
+                               test::checked_test_integer<u32>(sizeof(kRequestBodyTwo))));
     CHECK_EQ(
         memcmp(
             backend.request_history[1], expected_request_two_head, expected_request_two_head_len),
@@ -48370,8 +48312,8 @@ TEST(
                static_cast<u32>(expected_request_one_head_len));
     REQUIRE_EQ(
         backend.request_history_len[0],
-        test::checked_test_sum<u32>(test::checked_test_integer<u32>(expected_request_one_head_len),
-                                    test::checked_test_integer<u32>(sizeof(kRequestBodyOne))));
+        test::checked_test_sum(test::checked_test_integer<u32>(expected_request_one_head_len),
+                               test::checked_test_integer<u32>(sizeof(kRequestBodyOne))));
     CHECK_EQ(
         memcmp(
             backend.request_history[0], expected_request_one_head, expected_request_one_head_len),
@@ -48415,12 +48357,11 @@ TEST(
             usleep(1000);
         REQUIRE_EQ(backend.first_response_fragment_count.load(std::memory_order_acquire), fragment);
         REQUIRE_NE(
-            backend
-                .first_response_fragment_sent_ns[test::checked_test_difference<u32>(fragment, 1u)]
+            backend.first_response_fragment_sent_ns[test::checked_test_difference(fragment, 1u)]
                 .load(std::memory_order_acquire),
             0u);
         REQUIRE_EQ(recv_timeout(client.fd, quiet, sizeof(quiet), 100), -EAGAIN);
-        backend.allowed_first_response_fragments.store(test::checked_test_sum<u32>(fragment, 1u),
+        backend.allowed_first_response_fragments.store(test::checked_test_sum(fragment, 1u),
                                                        std::memory_order_release);
     }
 
@@ -48428,7 +48369,7 @@ TEST(
     u32 response_len = 0;
     const u32 expected_one_len = sizeof(kExpectedOne) - 1u;
     while (response_len < expected_one_len) {
-        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
+        const auto got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_one_len);
@@ -48497,7 +48438,7 @@ TEST(
     response_len = 0;
     const u32 expected_two_len = sizeof(kExpectedTwo) - 1u;
     while (response_len < expected_two_len) {
-        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
+        const auto got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_two_len);
@@ -48531,8 +48472,8 @@ TEST(
                static_cast<u32>(expected_request_two_head_len));
     REQUIRE_EQ(
         backend.request_history_len[1],
-        test::checked_test_sum<u32>(test::checked_test_integer<u32>(expected_request_two_head_len),
-                                    test::checked_test_integer<u32>(sizeof(kRequestBodyTwo))));
+        test::checked_test_sum(test::checked_test_integer<u32>(expected_request_two_head_len),
+                               test::checked_test_integer<u32>(sizeof(kRequestBodyTwo))));
     CHECK_EQ(
         memcmp(
             backend.request_history[1], expected_request_two_head, expected_request_two_head_len),
@@ -48809,8 +48750,7 @@ TEST(
         REQUIRE_EQ(backend.response_application_write_count[0].load(std::memory_order_acquire),
                    fragment);
         REQUIRE_NE(
-            backend
-                .first_response_fragment_sent_ns[test::checked_test_difference<u32>(fragment, 1u)]
+            backend.first_response_fragment_sent_ns[test::checked_test_difference(fragment, 1u)]
                 .load(std::memory_order_acquire),
             0u);
         REQUIRE_EQ(recv_timeout(client.fd, quiet, sizeof(quiet), 100), -EAGAIN);
@@ -48818,7 +48758,7 @@ TEST(
         REQUIRE_FALSE(backend.listener_failed.load(std::memory_order_acquire));
         REQUIRE(shard.loop->is_running());
         REQUIRE_EQ(shard.backend_failure_code(), 0);
-        backend.allowed_first_response_fragments.store(test::checked_test_sum<u32>(fragment, 1u),
+        backend.allowed_first_response_fragments.store(test::checked_test_sum(fragment, 1u),
                                                        std::memory_order_release);
     }
     for (u32 waited = 0; waited < 1200 && backend.first_response_fragment_count.load(
@@ -48851,7 +48791,7 @@ TEST(
     u64 first_downstream_byte_ns = 0;
     const u32 expected_one_len = sizeof(kExpectedOne) - 1u;
     while (response_len < expected_one_len) {
-        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
+        const auto got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GT(got, 0);
         if (first_downstream_byte_ns == 0) first_downstream_byte_ns = monotonic_ns();
         test::add_test_count(response_len, got);
@@ -48897,7 +48837,7 @@ TEST(
     response_len = 0;
     const u32 expected_two_len = sizeof(kExpectedTwo) - 1u;
     while (response_len < expected_two_len) {
-        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
+        const auto got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         REQUIRE_LE(response_len, expected_two_len);
@@ -49166,10 +49106,9 @@ TEST(
     REQUIRE_GT(expected_request_head_len, 0);
     REQUIRE_LT(expected_request_head_len, static_cast<int>(sizeof(expected_request_head)));
     REQUIRE_EQ(backend.request_history_header_len[0], static_cast<u32>(expected_request_head_len));
-    REQUIRE_EQ(
-        backend.request_history_len[0],
-        test::checked_test_sum<u32>(test::checked_test_integer<u32>(expected_request_head_len),
-                                    test::checked_test_integer<u32>(sizeof(kRequestBody))));
+    REQUIRE_EQ(backend.request_history_len[0],
+               test::checked_test_sum(test::checked_test_integer<u32>(expected_request_head_len),
+                                      test::checked_test_integer<u32>(sizeof(kRequestBody))));
     CHECK_EQ(memcmp(backend.request_history[0], expected_request_head, expected_request_head_len),
              0);
     CHECK_EQ(memcmp(backend.request_history[0] + expected_request_head_len,
@@ -49195,15 +49134,14 @@ TEST(
              waited++)
             usleep(1000);
         REQUIRE_EQ(backend.first_response_fragment_count.load(std::memory_order_acquire), fragment);
-        fragment_times[test::checked_test_difference<u32>(fragment, 1u)] =
-            backend
-                .first_response_fragment_sent_ns[test::checked_test_difference<u32>(fragment, 1u)]
+        fragment_times[test::checked_test_difference(fragment, 1u)] =
+            backend.first_response_fragment_sent_ns[test::checked_test_difference(fragment, 1u)]
                 .load(std::memory_order_acquire);
-        REQUIRE_NE(fragment_times[test::checked_test_difference<u32>(fragment, 1u)], 0u);
+        REQUIRE_NE(fragment_times[test::checked_test_difference(fragment, 1u)], 0u);
         REQUIRE_EQ(recv_timeout(client.fd, quiet, sizeof(quiet), 100), -EAGAIN);
         if (fragment < kExpectedFragments)
-            backend.allowed_first_response_fragments.store(
-                test::checked_test_sum<u32>(fragment, 1u), std::memory_order_release);
+            backend.allowed_first_response_fragments.store(test::checked_test_sum(fragment, 1u),
+                                                           std::memory_order_release);
     }
     REQUIRE_GT(fragment_times[1], fragment_times[0]);
     const double progress_gap = fragment_elapsed_seconds(fragment_times[1], fragment_times[0]);
@@ -49215,7 +49153,7 @@ TEST(
     u64 first_downstream_byte_ns = 0;
     bool saw_eof = false;
     for (u32 attempt = 0; attempt < 32 && response_len < sizeof(response); attempt++) {
-        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
+        const auto got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GE(got, 0);
         if (got == 0) {
             saw_eof = true;
@@ -49425,10 +49363,9 @@ TEST(
     REQUIRE_GT(expected_request_head_len, 0);
     REQUIRE_LT(expected_request_head_len, static_cast<int>(sizeof(expected_request_head)));
     REQUIRE_EQ(backend.request_history_header_len[0], static_cast<u32>(expected_request_head_len));
-    REQUIRE_EQ(
-        backend.request_history_len[0],
-        test::checked_test_sum<u32>(test::checked_test_integer<u32>(expected_request_head_len),
-                                    test::checked_test_integer<u32>(sizeof(kRequestBody))));
+    REQUIRE_EQ(backend.request_history_len[0],
+               test::checked_test_sum(test::checked_test_integer<u32>(expected_request_head_len),
+                                      test::checked_test_integer<u32>(sizeof(kRequestBody))));
     CHECK_EQ(memcmp(backend.request_history[0], expected_request_head, expected_request_head_len),
              0);
     CHECK_EQ(memcmp(backend.request_history[0] + expected_request_head_len,
@@ -49473,7 +49410,7 @@ TEST(
     u64 first_downstream_byte_ns = 0;
     bool saw_eof = false;
     for (u32 attempt = 0; attempt < 32 && response_len < sizeof(response); attempt++) {
-        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
+        const auto got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GE(got, 0);
         if (got == 0) {
             saw_eof = true;
@@ -49739,8 +49676,7 @@ TEST(
         REQUIRE_EQ(backend.response_application_write_count[0].load(std::memory_order_acquire),
                    fragment);
         REQUIRE_NE(
-            backend
-                .first_response_fragment_sent_ns[test::checked_test_difference<u32>(fragment, 1u)]
+            backend.first_response_fragment_sent_ns[test::checked_test_difference(fragment, 1u)]
                 .load(std::memory_order_acquire),
             0u);
         REQUIRE_EQ(recv_timeout(client.fd, quiet, sizeof(quiet), 100), -EAGAIN);
@@ -49749,7 +49685,7 @@ TEST(
         REQUIRE_FALSE(backend.listener_failed.load(std::memory_order_acquire));
         REQUIRE(shard.loop->is_running());
         REQUIRE_EQ(shard.backend_failure_code(), 0);
-        backend.allowed_first_response_fragments.store(test::checked_test_sum<u32>(fragment, 1u),
+        backend.allowed_first_response_fragments.store(test::checked_test_sum(fragment, 1u),
                                                        std::memory_order_release);
     }
     for (u32 waited = 0; waited < 1200 && backend.first_response_fragment_count.load(
@@ -49784,7 +49720,7 @@ TEST(
     u64 first_downstream_byte_ns = 0;
     const u32 expected_len = sizeof(kExpected) - 1u;
     while (response_len < expected_len) {
-        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
+        const auto got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GT(got, 0);
         if (first_downstream_byte_ns == 0) first_downstream_byte_ns = monotonic_ns();
         test::add_test_count(response_len, got);
@@ -50118,8 +50054,7 @@ TEST(
         REQUIRE_EQ(backend.response_application_write_count[0].load(std::memory_order_acquire),
                    fragment);
         REQUIRE_NE(
-            backend
-                .first_response_fragment_sent_ns[test::checked_test_difference<u32>(fragment, 1u)]
+            backend.first_response_fragment_sent_ns[test::checked_test_difference(fragment, 1u)]
                 .load(std::memory_order_acquire),
             0u);
         REQUIRE_EQ(recv_timeout(client.fd, quiet, sizeof(quiet), 100), -EAGAIN);
@@ -50128,7 +50063,7 @@ TEST(
         REQUIRE_FALSE(backend.listener_failed.load(std::memory_order_acquire));
         REQUIRE(shard.loop->is_running());
         REQUIRE_EQ(shard.backend_failure_code(), 0);
-        backend.allowed_first_response_fragments.store(test::checked_test_sum<u32>(fragment, 1u),
+        backend.allowed_first_response_fragments.store(test::checked_test_sum(fragment, 1u),
                                                        std::memory_order_release);
     }
     for (u32 waited = 0; waited < 1200 && backend.first_response_fragment_count.load(
@@ -50161,7 +50096,7 @@ TEST(
     u64 first_downstream_byte_ns = 0;
     const u32 expected_len = sizeof(kExpected) - 1u;
     while (response_len < expected_len) {
-        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
+        const auto got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GT(got, 0);
         if (first_downstream_byte_ns == 0) first_downstream_byte_ns = monotonic_ns();
         test::add_test_count(response_len, got);
@@ -50398,15 +50333,14 @@ TEST(
              waited++)
             usleep(1000);
         REQUIRE_EQ(backend.first_response_fragment_count.load(std::memory_order_acquire), fragment);
-        fragment_times[test::checked_test_difference<u32>(fragment, 1u)] =
-            backend
-                .first_response_fragment_sent_ns[test::checked_test_difference<u32>(fragment, 1u)]
+        fragment_times[test::checked_test_difference(fragment, 1u)] =
+            backend.first_response_fragment_sent_ns[test::checked_test_difference(fragment, 1u)]
                 .load(std::memory_order_acquire);
-        REQUIRE_NE(fragment_times[test::checked_test_difference<u32>(fragment, 1u)], 0u);
+        REQUIRE_NE(fragment_times[test::checked_test_difference(fragment, 1u)], 0u);
         REQUIRE_EQ(recv_timeout(client.fd, quiet, sizeof(quiet), 100), -EAGAIN);
         if (fragment < kExpectedFragments)
-            backend.allowed_first_response_fragments.store(
-                test::checked_test_sum<u32>(fragment, 1u), std::memory_order_release);
+            backend.allowed_first_response_fragments.store(test::checked_test_sum(fragment, 1u),
+                                                           std::memory_order_release);
     }
     REQUIRE_GT(fragment_times[1], fragment_times[0]);
     const double progress_gap = fragment_elapsed_seconds(fragment_times[1], fragment_times[0]);
@@ -50418,7 +50352,7 @@ TEST(
     u64 first_downstream_byte_ns = 0;
     bool saw_eof = false;
     for (u32 attempt = 0; attempt < 32 && response_len < sizeof(response); attempt++) {
-        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
+        const auto got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GE(got, 0);
         if (got == 0) {
             saw_eof = true;
@@ -50641,7 +50575,7 @@ TEST(
     u64 first_downstream_byte_ns = 0;
     bool saw_eof = false;
     for (u32 attempt = 0; attempt < 32 && response_len < sizeof(response); attempt++) {
-        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
+        const auto got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GE(got, 0);
         if (got == 0) {
             saw_eof = true;
@@ -50855,7 +50789,7 @@ TEST(
     u64 first_downstream_byte_ns = 0;
     bool saw_eof = false;
     for (u32 attempt = 0; attempt < 32 && response_len < sizeof(response); attempt++) {
-        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
+        const auto got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GE(got, 0);
         if (got == 0) {
             saw_eof = true;
@@ -51083,7 +51017,7 @@ TEST(
     u64 first_downstream_byte_ns = 0;
     bool saw_eof = false;
     for (u32 attempt = 0; attempt < 32 && response_len < sizeof(response); attempt++) {
-        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
+        const auto got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GE(got, 0);
         if (got == 0) {
             saw_eof = true;
@@ -51296,7 +51230,7 @@ TEST(
     u32 response_len = 0;
     bool saw_eof = false;
     for (u32 attempt = 0; attempt < 64 && response_len < response.size(); attempt++) {
-        const i32 got =
+        const auto got =
             recv_timeout(client.fd,
                          response.data() + response_len,
                          test::checked_test_difference<u32>(response.size(), response_len),
@@ -51430,7 +51364,7 @@ TEST(
     bool saw_eof = false;
     const u64 wait_started_ns = monotonic_ns();
     for (u32 attempt = 0; attempt < 32 && response_len < response.size(); attempt++) {
-        const i32 got =
+        const auto got =
             recv_timeout(client.fd,
                          response.data() + response_len,
                          test::checked_test_difference<u32>(response.size(), response_len),
@@ -51476,7 +51410,7 @@ TEST(
 
     std::vector<char> body(kDeclaredBody);
     for (u32 i = 0; i < kDeclaredBody; i++)
-        body[i] = test::checked_test_sum<char>('a', test::checked_test_product<u32>(i, 7u) % 26u);
+        body[i] = test::checked_test_sum<char>('a', test::checked_test_product(i, 7u) % 26u);
     const std::string origin_header =
         "HTTP/1.1 200 OK\r\n"
         "Server: origin\r\n"
@@ -51551,7 +51485,7 @@ TEST(
     std::vector<char> response(test::checked_test_sum<size_t>(expected_wire.size(), 512u), '\0');
     u32 response_len = 0;
     for (u32 attempt = 0; attempt < 256 && response_len < expected_wire.size(); attempt++) {
-        const i32 got =
+        const auto got =
             recv_timeout(client.fd,
                          response.data() + response_len,
                          test::checked_test_difference<u32>(response.size(), response_len),
@@ -51743,7 +51677,7 @@ TEST(
     u64 first_downstream_byte_ns = 0;
     bool saw_eof = false;
     for (u32 attempt = 0; attempt < 32 && response_len < sizeof(response); attempt++) {
-        const i32 got = recv_timeout_into(client.fd, response, response_len, 6000);
+        const auto got = recv_timeout_into(client.fd, response, response_len, 6000);
         REQUIRE_GE(got, 0);
         if (got == 0) {
             saw_eof = true;
@@ -52166,7 +52100,7 @@ TEST(route, public_ordinary_source_distinct_response_read_deadlines_iouring) {
             {expected_paths[i], static_cast<u32>(strlen(expected_paths[i]))}));
         CHECK_EQ(function.http_method, kRouteMethodHead);
         CHECK_EQ(function.forward_preflight_mode, ForwardPreflightMode::EagerDirect);
-        CHECK_EQ(function.preflight_forward_policy_bundle_id, test::checked_test_sum<u32>(i, 1u));
+        CHECK_EQ(function.preflight_forward_policy_bundle_id, test::checked_test_sum(i, 1u));
         REQUIRE_EQ(function.block_count, 1u);
         const auto* terminator = function.blocks[0].terminator();
         REQUIRE(terminator != nullptr);
@@ -52196,7 +52130,7 @@ TEST(route, public_ordinary_source_distinct_response_read_deadlines_iouring) {
         CHECK_EQ(route.method, kRouteMethodHead);
         CHECK_EQ(route.action, RouteAction::JitHandler);
         CHECK_EQ(route.forward_preflight_mode, ForwardPreflightMode::EagerDirect);
-        CHECK_EQ(route.preflight_forward_policy_bundle_id, test::checked_test_sum<u32>(i, 1u));
+        CHECK_EQ(route.preflight_forward_policy_bundle_id, test::checked_test_sum(i, 1u));
     }
     REQUIRE(rir::verify_module(resources.rir.module).ok);
     REQUIRE_EQ(resources.cfg.upstreams[0].addr_count, 1u);
@@ -52501,11 +52435,10 @@ TEST(route, public_ordinary_source_get_cl0_response_deadline_reuses_downstream_i
             output_len = 0;
             u32 header_end = 0;
             for (u32 attempt = 0; attempt < 32 && output_len < capacity; attempt++) {
-                const i32 got =
-                    recv_timeout(fd,
-                                 output + output_len,
-                                 test::checked_test_difference<u32>(capacity, output_len),
-                                 timeout_ms);
+                const auto got = recv_timeout(fd,
+                                              output + output_len,
+                                              test::checked_test_difference(capacity, output_len),
+                                              timeout_ms);
                 if (got <= 0) return false;
                 test::add_test_count(output_len, got);
                 if (header_end == 0) {
@@ -52804,7 +52737,7 @@ static bool get_reply_starts_with(i32 fd,
     char reply[512];
     u32 length = 0;
     for (u32 attempt = 0; attempt < 16 && length < expected_len; attempt++) {
-        const i32 got = recv_timeout_into(fd, reply, length, 3000);
+        const auto got = recv_timeout_into(fd, reply, length, 3000);
         if (got <= 0) return false;
         test::add_test_count(length, got);
     }
@@ -52823,10 +52756,10 @@ static bool get_complete_reply_starts_with(i32 fd, const char* path, const char*
     u32 length = 0;
     u32 total = 0;  // header + body bytes once the header is complete
     for (u32 attempt = 0; attempt < 32; attempt++) {
-        const i32 got = recv_timeout(fd,
-                                     reply + length,
-                                     test::checked_test_difference<u32>(sizeof(reply) - 1, length),
-                                     3000);
+        const auto got = recv_timeout(fd,
+                                      reply + length,
+                                      test::checked_test_difference<u32>(sizeof(reply) - 1, length),
+                                      3000);
         if (got <= 0) return false;
         test::add_test_count(length, got);
         reply[length] = '\0';
@@ -52835,9 +52768,8 @@ static bool get_complete_reply_starts_with(i32 fd, const char* path, const char*
             if (end == nullptr) continue;
             const char* cl = strstr(reply, "Content-Length: ");
             const u32 body = cl != nullptr && cl < end ? static_cast<u32>(atoi(cl + 16)) : 0;
-            total = test::checked_test_sum<u32>(
-                test::checked_test_sum<u32>(test::checked_test_byte_distance<u32>(end, reply), 4),
-                body);
+            total = test::checked_test_sum(
+                test::checked_test_sum(test::checked_test_byte_distance<u32>(end, reply), 4), body);
         }
         if (length >= total) break;
     }
@@ -53027,11 +52959,10 @@ TEST(route, public_ordinary_source_post_cl0_response_deadline_reuses_downstream_
             output_len = 0;
             u32 header_end = 0;
             for (u32 attempt = 0; attempt < 32 && output_len < capacity; attempt++) {
-                const i32 got =
-                    recv_timeout(fd,
-                                 output + output_len,
-                                 test::checked_test_difference<u32>(capacity, output_len),
-                                 timeout_ms);
+                const auto got = recv_timeout(fd,
+                                              output + output_len,
+                                              test::checked_test_difference(capacity, output_len),
+                                              timeout_ms);
                 if (got <= 0) return false;
                 test::add_test_count(output_len, got);
                 if (header_end == 0) {
@@ -53315,8 +53246,8 @@ TEST(route, public_ordinary_source_fixed_cl_post_deadline_starts_after_upload_io
     REQUIRE_LT(static_cast<u32>(expected_header_len), sizeof(expected_header));
     REQUIRE_EQ(backend.request_history_header_len[0], static_cast<u32>(expected_header_len));
     REQUIRE_EQ(backend.request_history_len[0],
-               test::checked_test_sum<u32>(test::checked_test_integer<u32>(expected_header_len),
-                                           test::checked_test_integer<u32>(sizeof(kBody))));
+               test::checked_test_sum(test::checked_test_integer<u32>(expected_header_len),
+                                      test::checked_test_integer<u32>(sizeof(kBody))));
     CHECK_EQ(__builtin_memcmp(backend.request_history[0], expected_header, expected_header_len), 0);
     CHECK_EQ(
         __builtin_memcmp(backend.request_history[0] + expected_header_len, kBody, sizeof(kBody)),
@@ -53328,11 +53259,10 @@ TEST(route, public_ordinary_source_fixed_cl_post_deadline_starts_after_upload_io
             output_len = 0;
             u32 header_end = 0;
             for (u32 attempt = 0; attempt < 32 && output_len < capacity; attempt++) {
-                const i32 got =
-                    recv_timeout(fd,
-                                 output + output_len,
-                                 test::checked_test_difference<u32>(capacity, output_len),
-                                 timeout_ms);
+                const auto got = recv_timeout(fd,
+                                              output + output_len,
+                                              test::checked_test_difference(capacity, output_len),
+                                              timeout_ms);
                 if (got <= 0) return false;
                 test::add_test_count(output_len, got);
                 if (header_end == 0) {
@@ -53562,8 +53492,8 @@ TEST(route, public_ordinary_source_fixed_cl_post_fragmented_response_deadline_re
     REQUIRE_LT(static_cast<u32>(expected_header_len), sizeof(expected_header));
     REQUIRE_EQ(backend.request_history_header_len[0], static_cast<u32>(expected_header_len));
     REQUIRE_EQ(backend.request_history_len[0],
-               test::checked_test_sum<u32>(test::checked_test_integer<u32>(expected_header_len),
-                                           test::checked_test_integer<u32>(sizeof(kBody))));
+               test::checked_test_sum(test::checked_test_integer<u32>(expected_header_len),
+                                      test::checked_test_integer<u32>(sizeof(kBody))));
     CHECK_EQ(__builtin_memcmp(backend.request_history[0], expected_header, expected_header_len), 0);
     CHECK_EQ(
         __builtin_memcmp(backend.request_history[0] + expected_header_len, kBody, sizeof(kBody)),
@@ -53720,8 +53650,8 @@ TEST(route, public_ordinary_source_fixed_cl_post_progress_then_response_deadline
     REQUIRE_LT(static_cast<u32>(expected_header_len), sizeof(expected_header));
     REQUIRE_EQ(backend.request_history_header_len[0], static_cast<u32>(expected_header_len));
     REQUIRE_EQ(backend.request_history_len[0],
-               test::checked_test_sum<u32>(test::checked_test_integer<u32>(expected_header_len),
-                                           test::checked_test_integer<u32>(sizeof(kBody))));
+               test::checked_test_sum(test::checked_test_integer<u32>(expected_header_len),
+                                      test::checked_test_integer<u32>(sizeof(kBody))));
     CHECK_EQ(__builtin_memcmp(backend.request_history[0], expected_header, expected_header_len), 0);
     CHECK_EQ(
         __builtin_memcmp(backend.request_history[0] + expected_header_len, kBody, sizeof(kBody)),
@@ -53732,16 +53662,16 @@ TEST(route, public_ordinary_source_fixed_cl_post_progress_then_response_deadline
     u32 response_len = 0;
     u32 header_end = 0;
     for (u32 attempt = 0; attempt < 32 && response_len < sizeof(response); attempt++) {
-        const i32 got = recv_timeout_into(client.fd, response, response_len, 8000);
+        const auto got = recv_timeout_into(client.fd, response, response_len, 8000);
         REQUIRE_GT(got, 0);
         test::add_test_count(response_len, got);
         if (header_end == 0) {
             header_end = find_test_http_header_end(response, response_len);
         }
-        if (header_end != 0 && response_len >= test::checked_test_sum<u32>(header_end, 20u)) break;
+        if (header_end != 0 && response_len >= test::checked_test_sum(header_end, 20u)) break;
     }
     REQUIRE_NE(header_end, 0u);
-    REQUIRE_EQ(response_len, test::checked_test_sum<u32>(header_end, 20u));
+    REQUIRE_EQ(response_len, test::checked_test_sum(header_end, 20u));
     struct timespec client_completed{};
     REQUIRE_EQ(clock_gettime(CLOCK_MONOTONIC, &client_completed), 0);
     const u64 client_completed_ns = test::checked_test_sum<unsigned long long>(
@@ -53921,10 +53851,10 @@ TEST(
         first_byte_ns = 0;
         u32 header_end = 0;
         for (u32 attempt = 0; attempt < 32 && output_len < capacity; attempt++) {
-            const i32 got = recv_timeout(fd,
-                                         output + output_len,
-                                         test::checked_test_difference<u32>(capacity, output_len),
-                                         timeout_ms);
+            const auto got = recv_timeout(fd,
+                                          output + output_len,
+                                          test::checked_test_difference(capacity, output_len),
+                                          timeout_ms);
             if (got <= 0) return false;
             if (first_byte_ns == 0) first_byte_ns = monotonic_ns();
             test::add_test_count(output_len, got);
@@ -54312,8 +54242,8 @@ TEST(
     REQUIRE_GT(expected_header_len, 0);
     REQUIRE_LT(static_cast<u32>(expected_header_len) + sizeof(kBody), sizeof(expected_request));
     __builtin_memcpy(expected_request + expected_header_len, kBody, sizeof(kBody));
-    const u32 expected_request_len = test::checked_test_sum<u32>(
-        test::checked_test_integer<u32>(expected_header_len), sizeof(kBody));
+    const auto expected_request_len =
+        test::checked_test_sum(test::checked_test_integer<u32>(expected_header_len), sizeof(kBody));
     REQUIRE_EQ(backend.request_history_len[0], expected_request_len);
     REQUIRE_EQ(backend.request_history_header_len[0], static_cast<u32>(expected_header_len));
     CHECK_EQ(__builtin_memcmp(backend.request_history[0], expected_request, expected_request_len),
@@ -54431,8 +54361,8 @@ TEST(
     REQUIRE_GT(expected_header_len, 0);
     REQUIRE_LT(static_cast<u32>(expected_header_len) + sizeof(kBody), sizeof(expected_request));
     __builtin_memcpy(expected_request + expected_header_len, kBody, sizeof(kBody));
-    const u32 expected_request2_len = test::checked_test_sum<u32>(
-        test::checked_test_integer<u32>(expected_header_len), sizeof(kBody));
+    const auto expected_request2_len =
+        test::checked_test_sum(test::checked_test_integer<u32>(expected_header_len), sizeof(kBody));
     REQUIRE_EQ(backend.request_history_len[1], expected_request2_len);
     REQUIRE_EQ(backend.request_history_header_len[1], static_cast<u32>(expected_header_len));
     CHECK_EQ(__builtin_memcmp(backend.request_history[1], expected_request, expected_request2_len),
@@ -54692,8 +54622,8 @@ TEST(
     REQUIRE_GT(expected_header_len, 0);
     REQUIRE_LT(static_cast<u32>(expected_header_len) + sizeof(kBody), sizeof(expected_request));
     __builtin_memcpy(expected_request + expected_header_len, kBody, sizeof(kBody));
-    const u32 expected_request_len = test::checked_test_sum<u32>(
-        test::checked_test_integer<u32>(expected_header_len), sizeof(kBody));
+    const auto expected_request_len =
+        test::checked_test_sum(test::checked_test_integer<u32>(expected_header_len), sizeof(kBody));
     REQUIRE_EQ(backend.request_history_len[0], expected_request_len);
     REQUIRE_EQ(backend.request_history_header_len[0], static_cast<u32>(expected_header_len));
     CHECK_EQ(__builtin_memcmp(backend.request_history[0], expected_request, expected_request_len),
@@ -54912,8 +54842,8 @@ TEST(
     REQUIRE_GT(expected_header_len, 0);
     REQUIRE_LT(static_cast<u32>(expected_header_len) + sizeof(kBody), sizeof(expected_request));
     __builtin_memcpy(expected_request + expected_header_len, kBody, sizeof(kBody));
-    const u32 expected_request2_len = test::checked_test_sum<u32>(
-        test::checked_test_integer<u32>(expected_header_len), sizeof(kBody));
+    const auto expected_request2_len =
+        test::checked_test_sum(test::checked_test_integer<u32>(expected_header_len), sizeof(kBody));
     REQUIRE_EQ(backend.request_history_len[1], expected_request2_len);
     REQUIRE_EQ(backend.request_history_header_len[1], static_cast<u32>(expected_header_len));
     CHECK_EQ(__builtin_memcmp(backend.request_history[1], expected_request, expected_request2_len),
@@ -55153,8 +55083,8 @@ TEST(
     REQUIRE_GT(expected_header_len, 0);
     REQUIRE_LT(static_cast<u32>(expected_header_len) + sizeof(kBody), sizeof(expected_request));
     __builtin_memcpy(expected_request + expected_header_len, kBody, sizeof(kBody));
-    const u32 expected_request_len = test::checked_test_sum<u32>(
-        test::checked_test_integer<u32>(expected_header_len), sizeof(kBody));
+    const auto expected_request_len =
+        test::checked_test_sum(test::checked_test_integer<u32>(expected_header_len), sizeof(kBody));
     REQUIRE_EQ(backend.request_history_len[0], expected_request_len);
     REQUIRE_EQ(backend.request_history_header_len[0], static_cast<u32>(expected_header_len));
     CHECK_EQ(__builtin_memcmp(backend.request_history[0], expected_request, expected_request_len),
@@ -55235,8 +55165,8 @@ TEST(
     REQUIRE_GT(expected_header_len, 0);
     REQUIRE_LT(static_cast<u32>(expected_header_len) + sizeof(kBody), sizeof(expected_request));
     __builtin_memcpy(expected_request + expected_header_len, kBody, sizeof(kBody));
-    const u32 expected_request2_len = test::checked_test_sum<u32>(
-        test::checked_test_integer<u32>(expected_header_len), sizeof(kBody));
+    const auto expected_request2_len =
+        test::checked_test_sum(test::checked_test_integer<u32>(expected_header_len), sizeof(kBody));
     REQUIRE_EQ(backend.request_history_len[1], expected_request2_len);
     REQUIRE_EQ(backend.request_history_header_len[1], static_cast<u32>(expected_header_len));
     CHECK_EQ(__builtin_memcmp(backend.request_history[1], expected_request, expected_request2_len),

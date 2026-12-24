@@ -805,9 +805,8 @@ u16 listening_port(const std::string& output) {
     while (cursor < output.size() && output[cursor] >= '0' && output[cursor] <= '9') {
         test::add_test_count(digits);
         if (digits > 5u) return 0u;
-        value =
-            test::checked_test_sum<u32>(test::checked_test_product<u32>(value, 10u),
-                                        test::checked_test_difference<u32>(output[cursor], '0'));
+        value = test::checked_test_sum(test::checked_test_product(value, 10u),
+                                       test::checked_test_difference<u32>(output[cursor], '0'));
         cursor++;
     }
     if (digits == 0u || value == 0u || value > 65535u) return 0u;

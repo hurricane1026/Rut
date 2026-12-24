@@ -12,7 +12,7 @@ namespace {
 bool prom_contains(const char* hay, u32 hlen, const char* needle) {
     const u32 nlen = static_cast<u32>(strlen(needle));
     if (nlen > hlen) return false;
-    for (u32 i = 0; test::checked_test_sum<u32>(i, nlen) <= hlen; test::add_test_count(i))
+    for (u32 i = 0; test::checked_test_sum(i, nlen) <= hlen; test::add_test_count(i))
         if (memcmp(hay + i, needle, nlen) == 0) return true;
     return false;
 }

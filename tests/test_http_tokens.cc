@@ -160,7 +160,7 @@ TEST(http_tokens, origin_lists_validate_all_entries_and_credentials) {
     const u32 too_long_prefix_len = 9;
     __builtin_memcpy(too_long_ipv6, "https://[", too_long_prefix_len);
     for (u32 i = 0; i < 46; ++i)
-        too_long_ipv6[test::checked_test_sum<u32>(too_long_prefix_len, i)] = 'a';
+        too_long_ipv6[test::checked_test_sum(too_long_prefix_len, i)] = 'a';
     too_long_ipv6[too_long_prefix_len + 46] = ']';
     CHECK(!http_origin_list_allows({too_long_ipv6, too_long_prefix_len + 47}, {}, false));
     char padded[4096];

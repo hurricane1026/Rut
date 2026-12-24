@@ -103,9 +103,9 @@ struct TlsOrigin {
                 const Str response =
                     self.responses[index < self.count
                                        ? index
-                                       : test::checked_test_difference<u32>(self.count, 1)];
+                                       : test::checked_test_difference(self.count, 1)];
                 for (u32 offset = 0; offset < response.len.value();) {
-                    const u32 remaining =
+                    const auto remaining =
                         test::checked_test_difference<u32>(response.len.value(), offset);
                     const u32 size = remaining < self.fragment ? remaining : self.fragment;
                     const int n = SSL_write(ssl, response.ptr + offset, static_cast<int>(size));
@@ -150,9 +150,9 @@ TEST(https_fetch, bounded_json_response_framing_fragmentation_and_limits) {
             parser.reset();
             const u32 length = static_cast<u32>(strlen(response));
             for (u32 offset = 0; offset < length;) {
-                const u32 size = test::checked_test_difference<u32>(length, offset) < fragment
-                                     ? test::checked_test_difference<u32>(length, offset)
-                                     : fragment;
+                const auto size = test::checked_test_difference(length, offset) < fragment
+                                      ? test::checked_test_difference(length, offset)
+                                      : fragment;
                 CHECK(parser.append({response + offset, size}) !=
                       BoundedJsonResponse::Result::Error);
                 test::add_test_count(offset, size);
@@ -431,7 +431,7 @@ static Str json_response(Str body, char* output, u32 capacity) {
         body_length);
     u32 header_length = 0;
     if (size <= 0 || !range_int{size}.to(&header_length) || header_length > capacity ||
-        body_length > test::checked_test_difference<u32>(capacity, header_length))
+        body_length > test::checked_test_difference(capacity, header_length))
         return {};
     memcpy(output + header_length, body.ptr, body_length);
     return {output, (range_int{header_length} + range_int{body_length}).to<i64>()};
@@ -602,7 +602,7 @@ static Str replace_once(Str input, Str from, Str to, char* output, u32 capacity)
          test::add_test_count(i)) {
         bool match = true;
         for (u32 j = 0; j < from.len.value(); test::add_test_count(j)) {
-            if (input.ptr[test::checked_test_sum<u32>(i, j)] != from.ptr[j]) {
+            if (input.ptr[test::checked_test_sum(i, j)] != from.ptr[j]) {
                 match = false;
                 break;
             }
@@ -614,7 +614,7 @@ static Str replace_once(Str input, Str from, Str to, char* output, u32 capacity)
         }
     }
     if (!found) return {};
-    const u32 size =
+    const auto size =
         test::checked_test_sum<u32>(input.len.value() - from.len.value(), to.len.value());
     if (size > capacity) return {};
     __builtin_memcpy(output, input.ptr, position);
@@ -1030,7 +1030,7 @@ TEST(https_fetch, forward_auth_worker_bounds_deadline_cancellation_and_generatio
     REQUIRE(worker.start().has_value());
     const auto now = jwt_monotonic_ms();
     for (u32 i = 0; i < ForwardAuthWorker::kCapacity; ++i) {
-        auto reply = worker.authorize(test::checked_test_sum<u32>(i, 1),
+        auto reply = worker.authorize(test::checked_test_sum(i, 1),
                                       1,
                                       lit_str("Authorization"),
                                       policy,
@@ -1439,7 +1439,7 @@ TEST(https_fetch, callout_worker_batch_publishes_and_consumes_both_arms) {
     }
     CHECK_EQ(scalar_reply.status, 0);
     CHECK_EQ(__atomic_load_n(&origin.served, __ATOMIC_ACQUIRE),
-             test::checked_test_sum<u32>(scalar_now, 1));
+             test::checked_test_sum(scalar_now, 1));
     worker.stop();
 }
 
@@ -1670,7 +1670,7 @@ TEST(net_client, bounded_sessions_validate_owner_generation_close_and_cancel) {
     for (u32 i = 0; i < NetClientWorker::kCapacity; ++i) {
         NetReply reply;
         for (u32 attempt = 0; attempt < 1000; ++attempt) {
-            reply = worker.call(test::checked_test_sum<u32>(i, 1),
+            reply = worker.call(test::checked_test_sum(i, 1),
                                 1,
                                 NetOp::Udp,
                                 0,
@@ -1704,7 +1704,7 @@ TEST(net_client, bounded_sessions_validate_owner_generation_close_and_cancel) {
             .status,
         -4);
     for (u32 i = 1; i < NetClientWorker::kCapacity; ++i)
-        worker.cancel(test::checked_test_sum<u32>(i, 1), 1);
+        worker.cancel(test::checked_test_sum(i, 1), 1);
     NetReply reply;
     for (u32 attempt = 0; attempt < 1000; ++attempt) {
         reply = worker.call(1, 2, NetOp::Udp, 0, &endpoint, {}, 0, jwt_monotonic_ms(), 3000);
@@ -1893,30 +1893,28 @@ TEST(net_client, idle_pool_capacity_does_not_consume_live_lease_slots) {
     endpoint.port = origin.port;
     u32 handles[NetClientWorker::kCapacity]{};
     for (u32 i = 0; i < NetClientWorker::kCapacity; ++i) {
-        auto result =
-            pool_call(worker, NetOp::Tcp, test::checked_test_sum<u32>(i, 1), 1, 0, &endpoint);
+        auto result = pool_call(worker, NetOp::Tcp, test::checked_test_sum(i, 1), 1, 0, &endpoint);
         REQUIRE(result.status == 0);
         handles[i] = result.scalar;
         REQUIRE(origin.accept_one() >= 0);
     }
     for (u32 i = 0; i < NetClientWorker::kCapacity; ++i)
-        CHECK_EQ(pool_call(worker, NetOp::Release, test::checked_test_sum<u32>(i, 1), 1, handles[i])
-                     .scalar,
-                 1u);
+        CHECK_EQ(
+            pool_call(worker, NetOp::Release, test::checked_test_sum(i, 1), 1, handles[i]).scalar,
+            1u);
     // Change an endpoint-key component: all parked entries remain in their own
     // pool while all sixteen live slots can still be independently leased.
     endpoint.pool_idle_ms = 4000;
     for (u32 i = 0; i < NetClientWorker::kCapacity; ++i) {
-        auto result =
-            pool_call(worker, NetOp::Tcp, test::checked_test_sum<u32>(i, 1), 2, 0, &endpoint);
+        auto result = pool_call(worker, NetOp::Tcp, test::checked_test_sum(i, 1), 2, 0, &endpoint);
         REQUIRE(result.status == 0);
         handles[i] = result.scalar;
         REQUIRE(origin.accept_one() >= 0);
     }
     for (u32 i = 0; i < NetClientWorker::kCapacity; ++i)
-        CHECK_EQ(pool_call(worker, NetOp::Release, test::checked_test_sum<u32>(i, 1), 2, handles[i])
-                     .scalar,
-                 0u);
+        CHECK_EQ(
+            pool_call(worker, NetOp::Release, test::checked_test_sum(i, 1), 2, handles[i]).scalar,
+            0u);
     worker.stop();
 }
 

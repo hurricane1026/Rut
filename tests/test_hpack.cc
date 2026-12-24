@@ -674,8 +674,7 @@ TEST(hpack_fuzz, encode_decode_roundtrip) {
         for (u32 i = 0; i < nh; i++) {
             const u32 nl = 1 + (next_rng() % 20);
             const u32 vl = next_rng() % 60;
-            if (test::checked_test_sum<u32>(test::checked_test_sum<u32>(sp, nl), vl) >
-                sizeof(src)) {
+            if (test::checked_test_sum(test::checked_test_sum(sp, nl), vl) > sizeof(src)) {
                 fit = false;
                 break;
             }

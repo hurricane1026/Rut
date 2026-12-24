@@ -142,7 +142,7 @@ static u32 count_lines(const char* buf, u32 len) {
 static u32 read_all(i32 fd, char* buf, u32 buf_size) {
     u32 total = 0;
     while (total < buf_size) {
-        ssize_t n = read(fd, buf + total, test::checked_test_difference<u32>(buf_size, total));
+        ssize_t n = read(fd, buf + total, test::checked_test_difference(buf_size, total));
         if (n <= 0) break;
         test::add_test_count(total, test::checked_test_integer<u32>(n));
     }
@@ -421,7 +421,7 @@ TEST(ring, push_pop_multiple) {
     ring.init();
     for (u32 i = 0; i < 10; i++)
         ring.push(make_entry(
-            test::checked_test_sum<u16>(200, i), test::checked_test_product<u32>(i, 100), 0, "/"));
+            test::checked_test_sum<u16>(200, i), test::checked_test_product(i, 100), 0, "/"));
     CHECK_EQ(ring.available(), 10u);
     for (u32 i = 0; i < 10; i++) {
         AccessLogEntry out{};
@@ -713,7 +713,7 @@ TEST(format_downstream_request_bytes_line, exact_boundaries_and_transactional_ca
         char too_small[kAccessLogDownstreamRequestBytesLineCapacity];
         memset(too_small, 0x7C, sizeof(too_small));
         CHECK_EQ(format_access_log_downstream_request_bytes_line(
-                     entry, too_small, test::checked_test_difference<u32>(size, 1u)),
+                     entry, too_small, test::checked_test_difference(size, 1u)),
                  0u);
         for (char byte : too_small) CHECK_EQ(static_cast<unsigned char>(byte), 0x7Cu);
 
@@ -1017,7 +1017,7 @@ TEST(batch, many_entries_text) {
     u32 count = 200;
     for (u32 i = 0; i < count; i++)
         ring.push(make_entry(test::checked_test_integer<u16>(200 + (i % 5)),
-                             test::checked_test_product<u32>(i, 10),
+                             test::checked_test_product(i, 10),
                              0,
                              "/batch"));
 
@@ -1111,7 +1111,7 @@ TEST(zstd, compressed_output_is_smaller) {
     AccessLogRing ring;
     ring.init();
     for (u32 i = 0; i < 100; i++)
-        ring.push(make_entry(200, test::checked_test_product<u32>(i, 10), 0, "/api/users"));
+        ring.push(make_entry(200, test::checked_test_product(i, 10), 0, "/api/users"));
 
     // Plain text size.
     i32 fds_plain[2];
@@ -1128,7 +1128,7 @@ TEST(zstd, compressed_output_is_smaller) {
     // Refill ring for compressed test.
     ring.init();
     for (u32 i = 0; i < 100; i++)
-        ring.push(make_entry(200, test::checked_test_product<u32>(i, 10), 0, "/api/users"));
+        ring.push(make_entry(200, test::checked_test_product(i, 10), 0, "/api/users"));
 
     // Compressed size.
     i32 fds_zstd[2];
@@ -1376,7 +1376,7 @@ TEST(zstd, stop_completes_frame_under_backpressure) {
     // Push enough entries to generate meaningful compressed output.
     for (u32 i = 0; i < 100; i++)
         ring.push(make_entry(test::checked_test_integer<u16>(200 + (i % 5)),
-                             test::checked_test_product<u32>(i, 10),
+                             test::checked_test_product(i, 10),
                              0,
                              "/api/backpressure"));
 

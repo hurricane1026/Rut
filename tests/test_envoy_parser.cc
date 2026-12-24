@@ -163,8 +163,7 @@ TEST(envoy_json, parses_milestone_document_with_spans_and_lookup) {
     CHECK_EQ(doc.at(name).span.line, 4u);
     CHECK_EQ(doc.at(name).span.col, 9u);
     // The value span includes both quotes.
-    CHECK_EQ(test::checked_test_difference<u32>(doc.at(name).span.end, doc.at(name).span.start),
-             9u);
+    CHECK_EQ(test::checked_test_difference(doc.at(name).span.end, doc.at(name).span.start), 9u);
 
     const u32 address = doc.member(listener, lit_str("address"));
     const u32 socket = doc.member(address, lit_str("socket_address"));
@@ -576,9 +575,9 @@ TEST(envoy_parser, rejects_nondefault_socket_protocol_and_lb_policy) {
                 const auto code = malformed && i != 6 ? FrontendError::UnexpectedToken
                                                       : FrontendError::UnsupportedSyntax;
                 const Span span = expect_reject(text, code, socket ? "protocol" : "lb_policy");
-                CHECK_EQ(text.substr(span.start,
-                                     test::checked_test_difference<u32>(span.end, span.start)),
-                         values[i]);
+                CHECK_EQ(
+                    text.substr(span.start, test::checked_test_difference(span.end, span.start)),
+                    values[i]);
             }
         }
     }
@@ -602,7 +601,7 @@ TEST(envoy_parser, rejects_both_spellings_of_one_field) {
         expect_reject(text, FrontendError::UnexpectedToken, "both snake_case and camelCase");
     CHECK_EQ(span.line, 25u);
     CHECK_EQ(line_at(text, span.line).find("\"connectTimeout\""),
-             test::checked_test_integer<size_t>(test::checked_test_difference<u32>(span.col, 1u)));
+             test::checked_test_integer<size_t>(test::checked_test_difference(span.col, 1u)));
 }
 
 TEST(envoy_parser, rejects_unknown_fields_at_their_key) {

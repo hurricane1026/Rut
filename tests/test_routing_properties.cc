@@ -67,7 +67,7 @@ TEST(routing_properties, normalized_values_are_owned_and_fail_closed) {
     CHECK_EQ(has, 0);
     CHECK(value == nullptr);
     connection.reset();
-    CHECK_EQ(test::checked_test_difference<u32>(pool.count, pool.available()), 0u);
+    CHECK_EQ(test::checked_test_difference(pool.count, pool.available()), 0u);
     pool.destroy();
 }
 
@@ -209,7 +209,7 @@ TEST(routing_properties, regex_captures_are_bounded_and_preserve_participation) 
     CHECK_EQ(length, i64{0});
     CHECK(value != nullptr);
     connection.reset();
-    CHECK_EQ(test::checked_test_difference<u32>(pool.count, pool.available()), 0u);
+    CHECK_EQ(test::checked_test_difference(pool.count, pool.available()), 0u);
     pool.destroy();
 }
 
@@ -260,7 +260,7 @@ TEST(routing_properties, capture_ambiguous_nonmatch_and_missing_allocator_are_di
     CHECK(value == nullptr);
     CHECK_EQ(length, i64{0});
     connection.reset();
-    CHECK_EQ(test::checked_test_difference<u32>(pool.count, pool.available()), 0u);
+    CHECK_EQ(test::checked_test_difference(pool.count, pool.available()), 0u);
     // No request allocator is a resource error, never a normal absent capture.
     connection.json_arena.backend.pool = nullptr;
     CHECK_EQ(rut_helper_regex_capture(&connection, "a", 1, program, 1, &value, &length), 2);

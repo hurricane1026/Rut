@@ -143,8 +143,8 @@ std::vector<u32> parse_lines(const std::string& bytes) {
     for (char byte : bytes) {
         if (byte >= '0' && byte <= '9') {
             have_digit = true;
-            value = test::checked_test_sum<u32>(test::checked_test_product<u32>(value, 10u),
-                                                test::checked_test_difference<u32>(byte, '0'));
+            value = test::checked_test_sum(test::checked_test_product(value, 10u),
+                                           test::checked_test_difference<u32>(byte, '0'));
             continue;
         }
         if (byte != '\n' || !have_digit) return {};

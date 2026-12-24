@@ -423,12 +423,12 @@ struct PasswordH2Client {
                 continue;
             }
             u32 available = 0;
-            i32 timeout_ms = 0;
+            auto timeout_ms = 0;
             const i64 now = test_mono_ms();
             if (sub_overflow(sizeof(input), used, &available) || available == 0 || now < 0 ||
                 sub_overflow(deadline, now, &timeout_ms) || timeout_ms <= 0)
                 return false;
-            const i32 got =
+            const auto got =
                 recv_timeout(fd, reinterpret_cast<char*>(input + used), available, timeout_ms);
             if (got <= 0 || std::cmp_greater(got, available) || !try_add_to(&used, got))
                 return false;
@@ -457,8 +457,8 @@ void exercise_password_h2(rut::test::TestCase* _tc, PasswordServer<Loop>& server
     u8 reset[kFrameHeaderSize + 4u];
     const auto reset_size = write_rst_stream(reset, 9, Http2Error::Cancel);
     test::append_test_bytes(batch, count, reset, reset_size.to_u64());
-    const u32 remaining = test::checked_test_difference<u32>(sizeof(batch), count);
-    const u32 second =
+    const auto remaining = test::checked_test_difference<u32>(sizeof(batch), count);
+    const auto second =
         PasswordH2Client::request(batch + count, remaining, 11, lit_str("/ok"), lit_str("wrong"));
     REQUIRE(second != 0);
     test::add_test_count(count, second);

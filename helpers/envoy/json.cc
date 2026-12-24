@@ -152,7 +152,7 @@ private:
         while (!at_end()) {
             const char c = peek();
             if (pending_high_surrogate) {
-                u32 next = pos_;
+                auto next = pos_;
                 if (c != '\\' || !try_add_to(&next, 1u) || next >= source_.len ||
                     source_.ptr[next] != 'u')
                     return frontend_error(FrontendError::UnexpectedChar,
@@ -276,7 +276,7 @@ private:
     }
 
     bool match_word(const char* word, u32 n) {
-        u32 end = pos_;
+        auto end = pos_;
         if (!try_add_to(&end, n) || end > source_.len) return false;
         if (__builtin_memcmp(source_.ptr + pos_, word, n) != 0) return false;
         for (u32 i = 0; i < n; i++) advance();
@@ -296,7 +296,7 @@ private:
         const u32 col = col_;
         const char c = peek();
         if (c == '{' || c == '[') {
-            u32 child_depth = depth;
+            auto child_depth = depth;
             if (!try_add_to(&child_depth, 1u)) RUT_TRAP("JSON nesting counter exceeds its storage");
             return c == '{' ? parse_object(child_depth) : parse_array(child_depth);
         }

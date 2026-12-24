@@ -55,7 +55,7 @@ static u32 encode(Str input, char* out) {
     }
     if (bits) {
         range_int<1, 6> padding;
-        if (!padding.try_set(test::checked_test_difference<u32>(6u, bits)))
+        if (!padding.try_set(test::checked_test_difference(6u, bits)))
             test::test_arithmetic_failure();
         append_symbol(accumulator.shift_left(padding).bits());
     }
