@@ -481,3 +481,45 @@ TEST(http_cache, buffered_length_checks_exact_limit_before_publication) {
         reinterpret_cast<const u8*>(negative), sizeof(negative) - 1, &total));
     CHECK_EQ(total, 99u);
 }
+
+TEST(http_cache, configurable_store_capacity_and_high_tokens) {
+    MappedArray<MemoryHttpCacheStore> stores;
+    REQUIRE(stores.init(1));
+    auto& store = stores[0];
+    CHECK(!store.init(3));
+    CHECK(!store.init(5));
+    CHECK(!store.init(2048));
+    REQUIRE(store.init(1024));
+    CHECK(!store.init(64));
+    HttpCacheStorage::KeyView key{"key", 3, 255, 1, 2};
+    auto token = store.reserve(key, 10, 1);
+    CHECK(token.slot >= 1020);
+    HttpCacheStorage::Fill fill;
+    REQUIRE(store.inspect(token, fill));
+    store.cancel(token);
+    CHECK(!store.inspect(token, fill));
+    token = store.reserve(key, 10, 1);
+    store.invalidate_host(1, 2);
+    CHECK(!store.inspect(token, fill));
+    HttpCacheStorage::Token invalid{1, 1024};
+    CHECK(!store.inspect(invalid, fill));
+}
+
+TEST(http_cache, four_way_conflict_evicts_oldest) {
+    MappedArray<MemoryHttpCacheStore> stores;
+    REQUIRE(stores.init(1));
+    auto& store = stores[0];
+    REQUIRE(store.init(4));
+    const u8 payload[] = {1};
+    const HttpCacheStorage::Record record{View::borrowed(payload, 1), 1, 2, 0};
+    const char* keys[] = {"0", "1", "2", "3", "4"};
+    for (auto i = range_int<0, 6>::constant<0>(); i < 5; ++i) {
+        HttpCacheStorage::KeyView key{keys[i.index()], 1, i.to_u64(), 1, 2};
+        REQUIRE(store.publish(store.reserve(key, 10, 1), record));
+    }
+    HttpCacheStorage::Record found;
+    for (auto i = range_int<0, 6>::constant<0>(); i < 5; ++i) {
+        HttpCacheStorage::KeyView key{keys[i.index()], 1, i.to_u64(), 1, 2};
+        CHECK(store.find(key, found) == (i != 0));
+    }
+}

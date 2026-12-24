@@ -546,8 +546,15 @@ bool HttpCachePolicy::prepare_record(
     record = {View::borrowed(response, response_length.value()), now_us, expires_us, info.age_us};
     return true;
 }
+namespace {
+thread_local HttpCache* bound_http_cache = nullptr;
+}
+void bind_local_http_cache(HttpCache* cache) {
+    bound_http_cache = cache;
+}
 HttpCache& local_http_cache() {
-    static thread_local HttpCache cache;
+    if (bound_http_cache) return *bound_http_cache;
+    [[clang::no_destroy]] static thread_local HttpCache cache;
     return cache;
 }
 u64 http_cache_config_identity() {

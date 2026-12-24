@@ -10,17 +10,19 @@ bool MemoryHttpCacheStore::matches(const Entry& entry, KeyView key) {
 }
 bool MemoryHttpCacheStore::find(KeyView key, Record& record) const {
     if (!key.bytes || key.len > kMaxKey) return false;
-    const auto start = bounded_remainder<kCapacity / kWays>(key.hash).scaled_by<kWays>();
+    const auto start = bounded_remainder<kMaxCapacity / kWays>(
+                           key.hash & ((capacity_ - range_constant<1>()).to_u64() >> 2))
+                           .scaled_by<kWays>();
     constexpr auto kBucketWidth = range_int<kWays, __int128_t{kWays} + 1>::constant<kWays>();
     const u32 kStart = start.to<u32>();
     const u32 kEnd = (start + kBucketWidth).to<u32>();
     for (u32 i = kStart; i < kEnd; ++i) {
-        const auto& entry = entries_[i];
-        if (entry.ready && matches(entry, key)) {
-            record = {View::borrowed(entry.response, entry.response_len),
-                      entry.stored_us,
-                      entry.expires_us,
-                      entry.initial_age_us};
+        const auto& item = entry(i);
+        if (item.ready && matches(item, key)) {
+            record = {View::borrowed(item.response, item.response_len),
+                      item.stored_us,
+                      item.expires_us,
+                      item.initial_age_us};
             return true;
         }
     }
@@ -33,21 +35,23 @@ bool MemoryHttpCacheStore::find(KeyView key, Record& record) const {
         return {};
     u64 next_generation = 0;
     if (add_overflow(generation_, u64{1}, &next_generation)) return {};
-    const auto start = bounded_remainder<kCapacity / kWays>(key.hash).scaled_by<kWays>();
+    const auto start = bounded_remainder<kMaxCapacity / kWays>(
+                           key.hash & ((capacity_ - range_constant<1>()).to_u64() >> 2))
+                           .scaled_by<kWays>();
     constexpr auto kBucketWidth = range_int<kWays, __int128_t{kWays} + 1>::constant<kWays>();
     const u32 kStart = start.to<u32>();
     const u32 kEnd = (start + kBucketWidth).to<u32>();
     u32 victim = kStart;
     for (u32 i = kStart; i < kEnd; ++i) {
-        const auto& entry = entries_[i];
-        if (entry.ready && matches(entry, key)) {
+        const auto& item = entry(i);
+        if (item.ready && matches(item, key)) {
             victim = i;
             break;
         }
-        if ((!entry.ready && !entry.pending) || entry.generation < entries_[victim].generation)
+        if ((!item.ready && !item.pending) || item.generation < entry(victim).generation)
             victim = i;
     }
-    auto& entry = entries_[victim];
+    auto& entry = this->entry(victim);
     entry.ready = entry.ready && matches(entry, key);
     entry.pending = true;
     generation_ = next_generation;
@@ -61,8 +65,8 @@ bool MemoryHttpCacheStore::find(KeyView key, Record& record) const {
     return {entry.generation, victim};
 }
 bool MemoryHttpCacheStore::inspect(Token token, Fill& fill) const {
-    if (!token.generation || token.slot >= kCapacity) return false;
-    const auto& entry = entries_[token.slot];
+    if (!token.generation || range_int{token.slot}.value() >= capacity_.value()) return false;
+    const auto& entry = this->entry(token.slot);
     if (entry.generation != token.generation || !entry.pending) return false;
     fill = entry.fill;
     return true;
@@ -73,7 +77,7 @@ bool MemoryHttpCacheStore::publish(Token token, const Record& record) {
     if (!inspect(token, fill) || !record.response.valid() ||
         !response_len.try_set(record.response.len()))
         return false;
-    auto& entry = entries_[token.slot];
+    auto& entry = this->entry(token.slot);
     __builtin_memcpy(entry.response, record.response.data(), response_len.to_u64());
     entry.response_len = response_len.to<decltype(entry.response_len)>();
     entry.stored_us = record.stored_us;
@@ -85,21 +89,24 @@ bool MemoryHttpCacheStore::publish(Token token, const Record& record) {
 }
 void MemoryHttpCacheStore::cancel(Token token) {
     Fill fill;
-    if (inspect(token, fill)) entries_[token.slot].pending = false;
+    if (inspect(token, fill)) entry(token.slot).pending = false;
 }
 void MemoryHttpCacheStore::discard(Token token) {
     Fill fill;
     if (inspect(token, fill)) {
-        entries_[token.slot].pending = false;
-        entries_[token.slot].ready = false;
+        entry(token.slot).pending = false;
+        entry(token.slot).ready = false;
     }
 }
 void MemoryHttpCacheStore::invalidate_host(u64 config, u64 host) {
-    for (auto& entry : entries_)
-        if (entry.config == config && entry.host == host) {
-            entry.ready = false;
-            entry.pending = false;
+    for (auto i = range_int<0, kMaxCapacity + 1>::constant<0>(); i.value() < capacity_.value();
+         ++i) {
+        auto& item = entry(i.to<decltype(Token::slot)>());
+        if (item.config == config && item.host == host) {
+            item.ready = false;
+            item.pending = false;
         }
+    }
 }
 
 }  // namespace rut

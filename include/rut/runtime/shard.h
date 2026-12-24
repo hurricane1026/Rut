@@ -68,6 +68,7 @@ struct Shard {
 
     // Per-request scratch arena (reset after each request cycle)
     MmapArena scratch;
+    MappedArray<HttpCache> http_cache;
 
     // Upstream connection pool (per-shard, mmap'd due to size)
     UpstreamPool* upstream = nullptr;
@@ -108,18 +109,37 @@ struct Shard {
 
     // Initialize shard: mmap EventLoop, init backend + arena.
     // listen_fd must already be created with SO_REUSEPORT.
-    core::Expected<void, Error> init(u32 shard_id,
-                                     i32 lfd,
-                                     u32 pool_prealloc = 0,
-                                     u32 capacity = kDefaultConnectionCapacity,
-                                     u32 upstream_pool_capacity = UpstreamPool::kMaxConns) {
+    [[nodiscard]] core::Expected<void, Error> init(
+        decltype(id) shard_id,
+        decltype(listen_fd) lfd,
+        decltype(kDefaultConnectionCapacity) pool_prealloc = 0,
+        decltype(kDefaultConnectionCapacity) capacity = kDefaultConnectionCapacity,
+        decltype(UpstreamPool::kMaxConns) upstream_pool_capacity = UpstreamPool::kMaxConns,
+        i64 http_cache_capacity = MemoryHttpCacheStore::kCapacity) {
         last_init_failure_detail = IoUringInitFailureDetail::None;
+        if (http_cache.initialized())
+            return core::make_unexpected(Error::make(EBUSY, Error::Source::Mmap));
         if (!validate_connection_capacity(capacity))
             return core::make_unexpected(Error::make(EINVAL, Error::Source::Mmap));
         if constexpr (!(requires { loop->init(shard_id, listen_fd, pool_prealloc, capacity); })) {
             if (capacity != kDefaultConnectionCapacity)
                 return core::make_unexpected(Error::make(EINVAL, Error::Source::Mmap));
         }
+        if (!MemoryHttpCacheStore::valid_capacity(http_cache_capacity))
+            return core::make_unexpected(Error::make(EINVAL, Error::Source::Mmap));
+        auto cache_result = http_cache.init(1);
+        if (!cache_result) return cache_result;
+        if (!http_cache[0].init(http_cache_capacity)) {
+            http_cache.destroy();
+            return core::make_unexpected(Error::make(ENOMEM, Error::Source::Mmap));
+        }
+        struct CacheRollback {
+            MappedArray<HttpCache>& cache;
+            bool committed = false;
+            ~CacheRollback() {
+                if (!committed) cache.destroy();
+            }
+        } rollback{http_cache};
         id = shard_id;
         listen_fd = lfd;
 
@@ -200,6 +220,7 @@ struct Shard {
         loop->epoch = &epoch;
         loop->jit_code_ptr = &jit_code;
 
+        rollback.committed = true;
         return {};
     }
 
@@ -638,6 +659,7 @@ struct Shard {
             loop = nullptr;
         }
         scratch.destroy();
+        http_cache.destroy();
         if (owns_listen_fd && listen_fd >= 0) {
             close(listen_fd);
             listen_fd = -1;
@@ -665,9 +687,11 @@ private:
             (void)sched_setaffinity(0, sizeof(cpuset), &cpuset);
         }
 #endif
+        bind_local_http_cache(&self->http_cache[0]);
         self->control.adopt_consumers();
         self->loop->run();
         set_shard_consumers(nullptr);
+        bind_local_http_cache(nullptr);
         return nullptr;
     }
 

@@ -51,6 +51,7 @@ class HttpResponseCache : public HttpCachePolicy {
     Store storage_{};
 
 public:
+    [[nodiscard]] bool init(i64 capacity) { return storage_.init(capacity); }
     [[nodiscard]] Result begin(const Key& key,
                                i64 ttl,
                                u64 now_us,
@@ -97,6 +98,7 @@ public:
 
 using HttpCache = HttpResponseCache<MemoryHttpCacheStore>;
 HttpCache& local_http_cache();
+void bind_local_http_cache(HttpCache* cache);
 u64 http_cache_config_identity();
 [[nodiscard]] u64 http_cache_wall_us();
 
