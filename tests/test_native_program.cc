@@ -98,6 +98,133 @@ TEST(native_program, lru_metadata_and_activation_ownership) {
     CHECK_FALSE(second->validate_lru_instances());
 }
 
+TEST(native_program, lru_helpers_copy_expire_and_isolate_shards_and_reload) {
+    auto config = rut::make_mapped<RouteConfig>();
+    auto next = rut::make_mapped<RouteConfig>();
+    auto conn = rut::make_mapped<ConnectionBase>();
+    REQUIRE(config && next && conn);
+    REQUIRE(config->add_lru_instance("cache", 5, 1, 10, 8, 8));
+    REQUIRE(next->add_lru_instance("cache", 5, 1, 10, 8, 8));
+    conn->request_config.set_borrowed(config.get());
+    int owner = 0, next_owner = 0;
+    lru_registry_publish_config(*config, &owner);
+    SlicePool pool;
+    REQUIRE(pool.init(4, 0, 0, 2));
+    SliceArena arena;
+    REQUIRE(arena.init(&pool));
+    u64 clock = 10;
+    const u64* previous_clock = rut_helper_time_set_virtual_clock(&clock);
+    const u32 previous_shard = rut_helper_cache_select_local_shard(0);
+    auto set = [&](const char* key, i64 key_len, const char* value, i64 value_len) {
+        return rut_helper_lru_set(
+            conn.get(), 0, "cache", 5, 1, 10, 8, 8, key, key_len, value, value_len);
+    };
+    u8 has = 0;
+    const char* out = nullptr;
+    i64 length = 0;
+    auto get = [&](const char* key, i64 key_len, void* destination) {
+        rut_helper_lru_get(
+            conn.get(), destination, 0, "cache", 5, 1, 10, 8, 8, key, key_len, &has, &out, &length);
+    };
+    const char binary[] = {'x', '\0', 'y'};
+    REQUIRE(set("a", 1, binary, 3));
+    get("a", 1, &arena);
+    REQUIRE(has);
+    REQUIRE_EQ(length, 3);
+    const char* saved = out;
+    lru_registry_publish_config(*config, &owner);
+    get("a", 1, &arena);
+    CHECK(has);
+    REQUIRE(set("b", 1, "z", 1));
+    CHECK_EQ(memcmp(saved, binary, 3), 0);
+    get("a", 1, &arena);
+    CHECK_FALSE(has);
+    REQUIRE(set(binary, 3, "z", 1));
+    get(binary, 3, &arena);
+    CHECK(has);
+    CHECK_EQ(length, 1);
+    CHECK(rut_helper_lru_remove(conn.get(), 0, "cache", 5, 1, 10, 8, 8, binary, 3));
+    get(binary, 3, &arena);
+    CHECK_FALSE(has);
+    REQUIRE(set("", 0, "", 0));
+    get("", 0, nullptr);
+    CHECK(has);
+    CHECK(out != nullptr);
+    CHECK_EQ(length, 0);
+    rut_helper_cache_select_local_shard(1);
+    get("", 0, &arena);
+    CHECK_FALSE(has);
+    REQUIRE(set("a", 1, "v", 1));
+    clock = 20;
+    get("a", 1, &arena);
+    CHECK_FALSE(has);
+    clock = 21;
+    REQUIRE(set("a", 1, "v", 1));
+    lru_registry_publish_config(*next, &next_owner);
+    get("a", 1, &arena);
+    CHECK_FALSE(has);
+    conn->request_config.set_borrowed(next.get());
+    get("a", 1, &arena);
+    CHECK_FALSE(has);
+    CHECK_FALSE(lru_registry_unpublish_if_owner(&owner));
+    CHECK(lru_registry_unpublish_if_owner(&next_owner));
+    rut_helper_cache_select_local_shard(previous_shard);
+    rut_helper_time_set_virtual_clock(previous_clock);
+    rut_helper_cache_reset_local_state();
+    arena.destroy();
+    pool.destroy();
+}
+
+TEST(native_program, lru_get_allocation_failure_does_not_promote) {
+    auto config = rut::make_mapped<RouteConfig>();
+    auto conn = rut::make_mapped<ConnectionBase>();
+    REQUIRE(config && conn);
+    REQUIRE(config->add_lru_instance("cache", 5, 2, 100, 8, 8));
+    conn->request_config.set_borrowed(config.get());
+    int owner = 0;
+    lru_registry_publish_config(*config, &owner);
+    SlicePool exhausted_pool;
+    REQUIRE(exhausted_pool.init(1, 0, 0, 0));
+    SliceArena exhausted;
+    REQUIRE(exhausted.init(&exhausted_pool));
+    while (exhausted.alloc(512) != nullptr) {
+    }
+    while (exhausted.alloc(1) != nullptr) {
+    }
+    SlicePool pool;
+    REQUIRE(pool.init(4, 0, 0, 1));
+    SliceArena arena;
+    REQUIRE(arena.init(&pool));
+    u64 clock = 10;
+    const u64* previous_clock = rut_helper_time_set_virtual_clock(&clock);
+    auto set = [&](const char* key) {
+        return rut_helper_lru_set(conn.get(), 0, "cache", 5, 2, 100, 8, 8, key, 1, "v", 1);
+    };
+    u8 has = 0;
+    const char* out = nullptr;
+    i64 length = 0;
+    auto get = [&](const char* key, SliceArena* destination) {
+        rut_helper_lru_get(
+            conn.get(), destination, 0, "cache", 5, 2, 100, 8, 8, key, 1, &has, &out, &length);
+    };
+    REQUIRE(set("a"));
+    REQUIRE(set("b"));
+    get("a", &exhausted);
+    CHECK_FALSE(has);
+    REQUIRE(set("c"));
+    get("a", &arena);
+    CHECK_FALSE(has);
+    get("b", &arena);
+    CHECK(has);
+    CHECK(lru_registry_unpublish_if_owner(&owner));
+    rut_helper_time_set_virtual_clock(previous_clock);
+    rut_helper_cache_reset_local_state();
+    exhausted.destroy();
+    exhausted_pool.destroy();
+    arena.destroy();
+    pool.destroy();
+}
+
 TEST(native_program, lru_layout_uses_version_48) {
     CHECK_EQ(native::kVersion, 48u);
     CHECK_EQ(__builtin_offsetof(native::Header, route_count), 28u);

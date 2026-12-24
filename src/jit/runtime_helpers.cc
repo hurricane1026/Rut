@@ -43,6 +43,7 @@
 #include "rut/runtime/jwt_claims.h"
 #include "rut/runtime/jwt_hs256.h"
 #include "rut/runtime/jwt_sign_config.h"
+#include "rut/runtime/lru_registry.h"
 #include "rut/runtime/mapped_array.h"
 #include "rut/runtime/net_client.h"
 #include "rut/runtime/oauth_introspection.h"
@@ -2100,6 +2101,8 @@ struct CacheLocalState {
         u32 birth_generations[CacheRegistry::kMaxInstances] = {};
         u32 generation = 0;
         bool alloc_failed_logged[CacheRegistry::kMaxInstances] = {};
+        LruTable lru_tables[RouteConfig::kMaxLruInstances];
+        u64 lru_generations[RouteConfig::kMaxLruInstances] = {};
         HashTable hash_tables[HashRegistry::kMaxInstances];
         u64 hash_identities[HashRegistry::kMaxInstances] = {};
         u8 hash_key_kinds[HashRegistry::kMaxInstances] = {};
@@ -2126,6 +2129,8 @@ struct CacheLocalState {
                 alloc_failed_logged[i] = false;
             }
             generation = 0;
+            for (auto& table : lru_tables) table.destroy();
+            for (auto& generation : lru_generations) generation = 0;
             for (auto& ht : hash_tables) ht.destroy();
             using HashCount = range_int<0, HashRegistry::kMaxInstances + 1>;
             using HashSlot = range_int<0, HashRegistry::kMaxInstances>;
@@ -2261,6 +2266,39 @@ rut::CacheLocalState::ShardTables* shard_cache_tables() {
         t_active_cache_state != nullptr ? t_active_cache_state : default_cache_state();
     if (state == nullptr) return nullptr;
     return &state->shards[t_active_cache_shard];
+}
+
+[[nodiscard]] rut::LruTable* lru_table_for(
+    void* conn, i64 instance, const char* name, i64 name_len, const rut::LruSpec& spec) {
+    if (!conn || !valid_helper_span(name, name_len)) return nullptr;
+    const auto* config = static_cast<ConnectionBase*>(conn)->request_config.config_ptr();
+    u64 generation = 0;
+    if (!config || !lru_registry_lookup(*config, instance, name, name_len, spec, &generation))
+        return nullptr;
+    range_int<0, RouteConfig::kMaxLruInstances> slot;
+    if (!slot.try_set(instance)) return nullptr;
+    auto* state = shard_cache_tables();
+    if (!state) return nullptr;
+    auto& known = slot.at(state->lru_generations);
+    auto& table = slot.at(state->lru_tables);
+    if (known > generation) return nullptr;
+    if (known != generation) {
+        table.destroy();
+        known = 0;
+        const u64 seed = hash_registry().seed.load(std::memory_order_relaxed);
+        if (!table.init(spec.capacity, spec.max_key_bytes, spec.max_value_bytes, spec.ttl_us, seed))
+            return nullptr;
+        known = generation;
+    }
+    return &table;
+}
+
+[[nodiscard]] bool lru_now(i64* out) {
+    const u64 now = t_virtual_time_us ? *t_virtual_time_us : rut::monotonic_us();
+    range_int<0> bounded;
+    if (!bounded.try_set(now)) return false;
+    *out = bounded.value();
+    return true;
 }
 
 struct CacheRegistrySnapshot {
@@ -2876,6 +2914,91 @@ void rut_helper_cache_get_bound(u32 instance, u64 identity, u32 key_ip, u8* out_
 void rut_helper_cache_set_bound(u32 instance, u64 identity, u32 key_ip, i64 value) {
     rut::CacheTable* table = identity != 0 ? cache_table_for(instance, identity) : nullptr;
     if (table) table->set(key_ip, value);
+}
+
+void rut_helper_lru_get(void* conn,
+                        void* arena_ptr,
+                        i64 instance,
+                        const char* name,
+                        i64 name_len,
+                        i64 capacity,
+                        i64 ttl_us,
+                        i64 max_key_bytes,
+                        i64 max_value_bytes,
+                        const char* key,
+                        i64 key_len,
+                        u8* out_has,
+                        const char** out_ptr,
+                        i64* out_len) {
+    if (out_has) *out_has = 0;
+    if (out_ptr) *out_ptr = nullptr;
+    if (out_len) *out_len = 0;
+    if (!out_has || !out_ptr || !out_len || !valid_helper_span(key, key_len)) return;
+    const LruSpec spec{capacity, ttl_us, max_key_bytes, max_value_bytes};
+    LruTable* table = lru_table_for(conn, instance, name, name_len, spec);
+    i64 now = 0;
+    if (!table || !lru_now(&now)) return;
+    const i64 size = table->value_size(key, key_len, now);
+    if (size < 0) return;
+    if (size == 0) {
+        i64 copied = 0;
+        if (!table->get(key, key_len, now, nullptr, 0, &copied)) return;
+        *out_has = 1;
+        *out_ptr = "";
+        return;
+    }
+    auto* arena = static_cast<SliceArena*>(arena_ptr);
+    if (!arena && conn) arena = &static_cast<ConnectionBase*>(conn)->json_arena;
+    if (!arena || !arena->backend.pool) return;
+    range_int<1, LruTable::kMaxValueBytes + 1> bytes;
+    range_int<0, 262145> used;
+    if (!bytes.try_set(size) || !used.try_set(arena->space_used()) ||
+        align_up<8>(bytes).to_u64() > (range_constant<262144>() - used).to_u64())
+        return;
+    if (!arena->current && !arena->init(arena->backend.pool)) return;
+    auto* copy = static_cast<char*>(arena->alloc_bulk(bytes.to<u32>()));
+    if (!copy) return;
+    i64 copied = 0;
+    if (!table->get(key, key_len, now, copy, size, &copied)) return;
+    *out_has = 1;
+    *out_ptr = copy;
+    *out_len = copied;
+}
+
+u8 rut_helper_lru_set(void* conn,
+                      i64 instance,
+                      const char* name,
+                      i64 name_len,
+                      i64 capacity,
+                      i64 ttl_us,
+                      i64 max_key_bytes,
+                      i64 max_value_bytes,
+                      const char* key,
+                      i64 key_len,
+                      const char* value,
+                      i64 value_len) {
+    if (!valid_helper_span(key, key_len) || !valid_helper_span(value, value_len)) return 0;
+    const LruSpec spec{capacity, ttl_us, max_key_bytes, max_value_bytes};
+    LruTable* table = lru_table_for(conn, instance, name, name_len, spec);
+    i64 now = 0;
+    return table && lru_now(&now) && table->set(key, key_len, value, value_len, now) ? 1 : 0;
+}
+
+u8 rut_helper_lru_remove(void* conn,
+                         i64 instance,
+                         const char* name,
+                         i64 name_len,
+                         i64 capacity,
+                         i64 ttl_us,
+                         i64 max_key_bytes,
+                         i64 max_value_bytes,
+                         const char* key,
+                         i64 key_len) {
+    if (!valid_helper_span(key, key_len)) return 0;
+    const LruSpec spec{capacity, ttl_us, max_key_bytes, max_value_bytes};
+    LruTable* table = lru_table_for(conn, instance, name, name_len, spec);
+    i64 now = 0;
+    return table && lru_now(&now) && table->remove(key, key_len, now) ? 1 : 0;
 }
 
 void rut_helper_hash_get_int_bound(i64 instance, u64 identity, i64 key, u8* out_has, i64* out_val) {

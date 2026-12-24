@@ -69,6 +69,9 @@
     X(rut_helper_parse_prime)                         \
     X(rut_helper_parse_unprime)                       \
     X(rut_helper_hash)                                \
+    X(rut_helper_lru_get)                             \
+    X(rut_helper_lru_set)                             \
+    X(rut_helper_lru_remove)                          \
     X(rut_helper_hash_available)                      \
     X(rut_helper_hash_publish)                        \
     X(rut_helper_jwt_issue_hs256)                     \
