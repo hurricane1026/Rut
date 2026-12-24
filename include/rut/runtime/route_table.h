@@ -688,6 +688,25 @@ struct RouteConfig {
     NativeMetadataSize set_instance_count = 0;
 
     [[nodiscard]] bool add_set_instance(const char* name, i64 name_len, u8 kind, i64 capacity);
+    static constexpr i64 kMaxLruInstances = 8;
+    struct LruInstanceEntry {
+        char name[32]{};
+        NativeMetadataSize name_len = 0;
+        NativeMetadataSize capacity = 0;
+        i64 ttl_us = 0;
+        NativeMetadataSize max_key_bytes = 0;
+        NativeMetadataSize max_value_bytes = 0;
+    };
+    LruInstanceEntry lru_instances[kMaxLruInstances]{};
+    NativeMetadataSize lru_instance_count = 0;
+
+    [[nodiscard]] bool add_lru_instance(const char* name,
+                                        i64 name_len,
+                                        i64 capacity,
+                                        i64 ttl_us,
+                                        i64 max_key_bytes,
+                                        i64 max_value_bytes);
+    [[nodiscard]] bool validate_lru_instances() const;
 
     // Firewall rules support source IPv4 exact, CIDR, inclusive range, and
     // source-port checks. IP values are packed host-order u32:

@@ -43,6 +43,7 @@
 #include "rut/runtime/collected_values.h"
 #include "rut/runtime/connection_base.h"
 #include "rut/runtime/ebpf_plan.h"
+#include "rut/runtime/lru_registry.h"
 #include "rut/runtime/mapped_array.h"
 #include "rut/runtime/password_gateway.h"
 #include "rut/runtime/slice_pool.h"
@@ -59,14 +60,53 @@
 #include <unistd.h>
 
 using namespace rut;
-TEST(native_program, combined_timer_and_rate_layout_uses_version_47) {
-    CHECK_EQ(native::kVersion, 47u);
+TEST(native_program, lru_metadata_and_activation_ownership) {
+    auto first = rut::make_mapped<RouteConfig>();
+    auto second = rut::make_mapped<RouteConfig>();
+    REQUIRE(first && second);
+    CHECK_FALSE(first->add_lru_instance("", 0, 1, 1, 1, 1));
+    CHECK_FALSE(first->add_lru_instance("a", 1, 1, 0, 1, 1));
+    CHECK_FALSE(first->add_lru_instance("a", 1, 1, 1, 0, 1));
+    CHECK_FALSE(first->add_lru_instance("a", 1, 1, 1, 1, 16385));
+    REQUIRE(first->add_lru_instance("a", 1, 2, 10, 4, 8));
+    CHECK_FALSE(first->add_lru_instance("a", 1, 2, 10, 4, 8));
+    CHECK_FALSE(first->add_lru_instance("b", 1, 2097152, 10, 4096, 16384));
+    REQUIRE(second->add_lru_instance("a", 1, 2, 10, 4, 8));
+    const LruSpec spec{2, 10, 4, 8};
+    int owner1 = 0, owner2 = 0;
+    lru_registry_publish_config(*first, &owner1);
+    u64 first_generation = 0, second_generation = 0;
+    REQUIRE(lru_registry_lookup(*first, 0, "a", 1, spec, &first_generation));
+    CHECK_FALSE(lru_registry_lookup(*second, 0, "a", 1, spec, &second_generation));
+    lru_registry_publish_config(*second, &owner2);
+    CHECK_FALSE(lru_registry_unpublish_if_owner(&owner1));
+    CHECK_FALSE(lru_registry_lookup(*first, 0, "a", 1, spec, &first_generation));
+    REQUIRE(lru_registry_lookup(*second, 0, "a", 1, spec, &second_generation));
+    CHECK_NE(first_generation, second_generation);
+    CHECK_FALSE(lru_registry_lookup(*second, 0, "b", 1, spec, &second_generation));
+    CHECK(lru_registry_unpublish_if_owner(&owner2));
+    second->lru_instances[0].name[1] = 'x';
+    CHECK_FALSE(second->validate_lru_instances());
+    second->lru_instances[0].name[1] = 0;
+    second->lru_instances[0].ttl_us = 0;
+    CHECK_FALSE(second->validate_lru_instances());
+    second->lru_instances[0].ttl_us = 10;
+    second->lru_instances[1] = second->lru_instances[0];
+    second->lru_instance_count = 2;
+    CHECK_FALSE(second->validate_lru_instances());
+    second->lru_instance_count = 9;
+    CHECK_FALSE(second->validate_lru_instances());
+}
+
+TEST(native_program, lru_layout_uses_version_48) {
+    CHECK_EQ(native::kVersion, 48u);
     CHECK_EQ(__builtin_offsetof(native::Header, route_count), 28u);
     CHECK_EQ(sizeof(native::Header::route_count), 4u);
     CHECK_NE(43u, native::kVersion);
     CHECK_NE(44u, native::kVersion);
     CHECK_NE(45u, native::kVersion);
     CHECK_NE(46u, native::kVersion);
+    CHECK_NE(47u, native::kVersion);
 }
 
 // native_program.cc rejects stream.version != native::kVersion before loading.

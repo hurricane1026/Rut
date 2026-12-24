@@ -16,6 +16,7 @@
 #include "rut/runtime/cache_table.h"
 #include "rut/runtime/compile_to_config.h"
 #include "rut/runtime/json.h"
+#include "rut/runtime/lru_registry.h"
 #include "rut/runtime/response_body_files.h"
 #if RUT_ENABLE_WEBSOCKET
 #include "rut/runtime/slice_pool.h"  // SlicePool::kSliceSize (terminate cap)
@@ -40,6 +41,7 @@ namespace {
 }  // namespace
 
 void LoadedProgram::destroy() {
+    [[maybe_unused]] const bool lru_unpublished = lru_registry_unpublish_if_owner(this);
     cache_registry_unpublish_if_owner(this);
     [[maybe_unused]] const bool hash_unpublished = hash_registry_unpublish_if_owner(this);
     [[maybe_unused]] const bool gauge_unpublished = gauge_registry_unpublish_if_owner(this);
@@ -730,6 +732,7 @@ void activate_rut_program(const LoadedProgram& program) {
     hash_registry_publish_config(program.config, &program);
     gauge_registry_publish_config(program.config, &program);
     cidr_set_registry_publish_config(program.config, &program);
+    lru_registry_publish_config(program.config, &program);
 }
 
 namespace {

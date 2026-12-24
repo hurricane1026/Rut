@@ -12,6 +12,7 @@
 #include "rut/runtime/ebpf_plan.h"
 #include "rut/runtime/gauge_table.h"
 #include "rut/runtime/hash_table.h"
+#include "rut/runtime/lru_registry.h"
 #include "rut/runtime/response_body_files.h"
 #include "rut/runtime/slice_pool.h"
 #include "rut/runtime/timer_wheel.h"
@@ -247,6 +248,7 @@ bool compiler_path(char* path, u32 cap) {
 }  // namespace
 
 void NativeProgram::destroy() {
+    [[maybe_unused]] const bool lru_unpublished = lru_registry_unpublish_if_owner(this);
     cache_registry_unpublish_if_owner(this);
     [[maybe_unused]] const bool hash_unpublished = hash_registry_unpublish_if_owner(this);
     [[maybe_unused]] const bool gauge_unpublished = gauge_registry_unpublish_if_owner(this);
@@ -661,6 +663,7 @@ bool load_native_program(const char* source,
         c.redirect_policy_count > c.kMaxRedirectPolicies ||
         c.strict_local_response_policy_count > c.kMaxStrictLocalResponsePolicies)
         return fail("invalid native configuration counts");
+    if (!c.validate_lru_instances()) return fail("invalid native LRU instances");
     for (u32 i = 0; i < c.timer_count; ++i)
         if (c.timers[i].interval_ms == 0 && c.timers[i].one_shot)
             return fail("invalid native one-shot timer interval");
@@ -977,5 +980,6 @@ void activate_native_program(const NativeProgram& p) {
         slot.at(skinds) = cidr_set_kind_from_u8(e.kind);
     }
     cidr_set_registry_publish(scaps, sids, skinds, set_count.value(), &p);
+    lru_registry_publish_config(p.config, &p);
 }
 }  // namespace rut
