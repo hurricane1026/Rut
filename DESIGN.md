@@ -2027,7 +2027,7 @@ LRU eviction. Both `capacity:` and a positive duration literal `ttl:` are
 required; the TTL is bounded to 4294967295 milliseconds after unit conversion.
 `maxKeyBytes:` and `maxValueBytes:` are optional; they default to
 256 and 4096 and must be in 1–4096 and 1–16384 respectively. Capacity is at
-most 2M entries, subject to a combined 256 MiB index and node budget per shard.
+most 2M entries, subject to a combined 256 MiB index and node budget per instance per shard.
 
 ```swift
 let recent = LRU<str, str>(capacity: 128, ttl: 5m)
