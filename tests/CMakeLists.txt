@@ -4834,6 +4834,12 @@ if(RUT_ENABLE_JIT)
                         --admin $<TARGET_FILE:rut-consumers> --backend ${auth_free_backend} --opt 0)
                 set_tests_properties(test_consumer_registry_${auth_free_backend}_O0 PROPERTIES
                     LABELS "integration;auth" TIMEOUT 120 SKIP_RETURN_CODE 77)
+                add_test(NAME test_consumer_registry_proxy_${auth_free_backend}
+                    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_consumer_registry_proxy.py
+                        --server $<TARGET_FILE:rut> --source ${PROJECT_SOURCE_DIR}/examples/consumer-registry-proxy.rut
+                        --backend ${auth_free_backend})
+                set_tests_properties(test_consumer_registry_proxy_${auth_free_backend} PROPERTIES
+                    LABELS "integration;auth" TIMEOUT 120 SKIP_RETURN_CODE 77)
                 add_test(NAME test_consumer_rbac_${auth_free_backend}
                     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_consumer_rbac.py
                         --server $<TARGET_FILE:rut> --source ${PROJECT_SOURCE_DIR}/examples/consumer-rbac-auth.rut
