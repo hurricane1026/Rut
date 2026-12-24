@@ -834,7 +834,8 @@ let flags     = Bitmap(size: 256)                                        // ⏳ 
 ```
 
 `LRU<str, str>` requires positive `capacity` and a positive duration literal
-`ttl`. Optional `maxKeyBytes` and `maxValueBytes` default to 256 and 4096;
+`ttl` (at most 4294967295 milliseconds after unit conversion). Optional
+`maxKeyBytes` and `maxValueBytes` default to 256 and 4096;
 their ranges are 1–4096 and 1–16384. Capacity is at most 2M entries and the
 combined index and node storage must fit within 256 MiB per instance and shard.
 Keys and values may contain NUL bytes or be empty. Successful reads copy the
