@@ -32,9 +32,9 @@ def wait_ready(port: int, proc: subprocess.Popen, timeout: float = 10.0) -> None
     raise RuntimeError(f"rut did not open port {port} within {timeout}s")
 
 
-def request(port: int, path: str) -> int:
+def request(port: int, path: str, method: str = "GET") -> int:
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-    conn.request("GET", path)
+    conn.request(method, path)
     resp = conn.getresponse()
     resp.read()
     status = resp.status
@@ -114,8 +114,20 @@ upstream slow {{
 }}
 
 let inflight = Gauge(capacity: 4)
+let denied = Set<CIDR>(capacity: 4)
+
+route POST "/deny-loopback" {{
+    guard denied.add("127.0.0.0/8") else {{ return 500 }}
+    return 204
+}}
+
+route DELETE "/deny-loopback" {{
+    guard denied.remove("127.0.0.0/8") else {{ return 404 }}
+    return 204
+}}
 
 route GET "/work" {{
+    guard !denied.contains(req.remoteAddr) else {{ return 403 }}
     guard inflight.acquire(0, 1) else {{ return 503 }}
     return forward(slow, load_balance: .roundRobin)
 }}
@@ -174,11 +186,23 @@ route GET "/cap" {{
                 assert request(port, "/check") == 202
                 assert request(port, "/work") == 503
 
+                # Access policy is evaluated before admission, even with a full Gauge.
+                assert request(port, "/deny-loopback", "POST") == 204
+                assert request(port, "/work") == 403
+                assert request(port, "/check") == 202
+                assert request(port, "/deny-loopback", "DELETE") == 204
+                assert request(port, "/work") == 503
+
                 # Release #1 -> completes with 200 and auto-releases lease -> /check == 200.
                 upstream.release.set()
                 t1.join(timeout=5.0)
                 assert res1 == [200]
                 assert request(port, "/check") == 200
+
+                assert request(port, "/deny-loopback", "POST") == 204
+                assert request(port, "/work") == 403
+                assert request(port, "/check") == 200
+                assert request(port, "/deny-loopback", "DELETE") == 204
 
                 # 2. Client disconnect mid-flight must also release the lease cleanly.
                 upstream.arrived.clear()
