@@ -52,7 +52,7 @@ static const HelperEntry kHelpers[] = {
 
 // ── JitEngine ──────────────────────────────────────────────────────
 
-bool JitEngine::init(bool unoptimized_codegen) {
+[[nodiscard]] bool JitEngine::init(bool unoptimized_codegen) {
     if (lljit) return false;
     // Initialize native target (required before creating LLJIT).
     if (LLVMInitializeNativeTarget()) return false;

@@ -52560,6 +52560,49 @@ route POST "/" {
     rir.destroy();
 }
 
+TEST(frontend, bounded_collections_lower_aggregate_steps_once) {
+    const char* source = R"rut(
+struct Cursor { offset: i32 }
+func step(_ bytes: Bytes, _ cursor: Cursor) -> (Cursor, i32, bool) {
+    guard let value = bytes[cursor.offset] else { nil }
+    let next = cursor.offset + 1
+    guard !next.overflow else { nil }
+    (Cursor(offset: next.value), value, next.value == bytes.count)
+}
+route POST "/" {
+    guard let values = collectBytes(req.bodyBytes, Cursor(offset: 0), 64, step) else { return 400 }
+    guard values.count == 64 else { return 422 }
+    return 204
+}
+)rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    ast.reset();
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    const auto& fn = rir.module.functions[0];
+    i64 allocation_count = 0;
+    i64 push_count = 0;
+    for (i64 block = 0; block < range_int{fn.block_count}.value(); ++block) {
+        const auto& body = fn.blocks[block];
+        for (i64 inst = 0; inst < range_int{body.inst_count}.value(); ++inst) {
+            if (body.insts[inst].op == rir::Opcode::ArrayNew)
+                test::add_test_count(allocation_count);
+            if (body.insts[inst].op == rir::Opcode::ArrayPush) test::add_test_count(push_count);
+        }
+    }
+    CHECK_GT(allocation_count, 0);
+    CHECK_EQ(push_count, allocation_count);
+    rir.destroy();
+}
+
 TEST(frontend, bounded_collections_accept_inferred_default_int_items) {
     const char* source = R"rut(
 func step(_ bytes: Bytes, _ position: i32) {
