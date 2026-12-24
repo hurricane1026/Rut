@@ -5049,6 +5049,13 @@ public:
     // plaintext owner without a response policy. Pipeline progress is consumed
     // by pipeline_advance/recover; it does not change the recv primitive.
     [[nodiscard]] bool use_one_shot_upstream_recv(const Connection& c) const {
+        // A completed H2-to-H1 response must not leave a multishot recv
+        // holding the upstream socket across the next stream's episode.
+        if (c.protocol == ConnProtocol::Http2 && c.fd >= 0 && c.upstream_fd >= 0 &&
+            c.on_upstream_recv == &h2_on_upstream_response<Self> &&
+            valid_upstream_episode(c.upstream_episode) && !c.upstream_episode_quarantined &&
+            !c.h2_proxy_recv_draining)
+            return true;
 #if RUT_ENABLE_WEBSOCKET
         // A server may coalesce its first full-sized frame with the 101. Bound
         // the initial response read too: no tunnel callback can drain data

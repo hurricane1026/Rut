@@ -1466,6 +1466,7 @@ template void on_jit_wait_send_sent<IoUringEventLoop>(void*, Connection&, IoEven
 template void on_upstream_connected<IoUringEventLoop>(void*, Connection&, IoEvent);
 template void on_upstream_request_sent<IoUringEventLoop>(void*, Connection&, IoEvent);
 template void on_upstream_response<IoUringEventLoop>(void*, Connection&, IoEvent);
+template void h2_on_upstream_response<IoUringEventLoop>(void*, Connection&, IoEvent);
 template void on_proxy_response_sent<IoUringEventLoop>(void*, Connection&, IoEvent);
 template void continue_http1_request_boundary<IoUringEventLoop>(IoUringEventLoop*, Connection&);
 template void on_response_header_sent<IoUringEventLoop>(void*, Connection&, IoEvent);
