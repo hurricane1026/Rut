@@ -143,6 +143,8 @@
 | K084 | 请求/响应缓冲、背压与流式传输 | 部分支持 | 透明 `forward` 与 `response_buffering: .bounded` | 缺通用的 `buffered: true` 与流式分块背压钩子（`P2`） | S2.3 / S4.1 |
 | K085 | 上游连接复用与 Keep-Alive | 已支持 | `UpstreamPool`（H1）与 H2 多路复用会话 | H1 上游 TLS 连接池（`P5`） | S3.2 |
 
+K080 的[固定公开状态 Redis 示例](redis-availability-cache.md)仅缓存单一 `open`/`closed` 状态，缺失时访问固定 TLS 源并以 `NX EX 2` 写入，不适用于授权。通用 `@cache` Redis 后端仍待实现。
+
 ## 8. 可观测性与排障（K086–K095）
 
 | 编号 | TODO 条目 | 当前状态 | 已有代码 / 文档证据 | 缺口与所需原语 | 目标 Batch |

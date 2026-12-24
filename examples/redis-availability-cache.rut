@@ -1,0 +1,130 @@
+// Example only: fixed public availability, never an authorization decision.
+// REDIS_ENDPOINT and AVAILABILITY_ORIGIN are fixed compile/load-time policies.
+// Use a dedicated Redis instance for this deployment and representation.
+import "clients/redis-client.rut"
+
+variant Availability {
+    open
+    closed
+    missing
+    failure
+}
+
+// The fixed profile reads at most four RESP fragments and never retries.
+func availabilityGetResult(_ result: RedisGetResult) -> Availability {
+    match result {
+        .value(value) => if value == b"open" { Availability.open } else {
+            if value == b"closed" { Availability.closed } else { Availability.failure }
+        }
+        .missing => Availability.missing
+        _ => Availability.failure
+    }
+}
+func availabilityRead() -> Availability {
+    let opening = tcp(env("REDIS_ENDPOINT"), 1000)
+    guard let connection = opening else { Availability.failure }
+    let result = redisGetExecute(connection, b"rut:example:availability:v1")
+    let closed = connection.close()
+    availabilityGetResult(result)
+}
+
+func availabilityWrite(_ value: Bytes) -> bool {
+    let opening = tcp(env("REDIS_ENDPOINT"), 1000)
+    guard let connection = opening else { false }
+    let result = redisSetWithOptions(connection, b"rut:example:availability:v1", value,
+        RedisSetCondition.absent, RedisSetExpiry.seconds(2))
+    if redisSetOptionsMustClose(result) { false } else {
+        let closed = connection.close()
+        match result { .ok => true _ => false }
+    }
+}
+
+func availabilityBody(_ reply: Json) -> Availability {
+    guard let bodyField = json.get(reply, "/body") else { Availability.failure }
+    let body = json.string(bodyField).or("")
+    if body == "open" { Availability.open } else {
+        if body == "closed" { Availability.closed } else { Availability.failure }
+    }
+}
+
+func availabilityFromReply(_ reply: Json) -> Availability {
+    guard let status = json.get(reply, "/status") else { Availability.failure }
+    guard json.int(status).or(0) == 200 else { Availability.failure }
+    guard json.get(reply, "/headers/vary") == nil &&
+        json.get(reply, "/headers/set-cookie") == nil &&
+        json.get(reply, "/headers/set-cookie2") == nil &&
+        json.get(reply, "/headers/content-range") == nil &&
+        json.get(reply, "/headers/content-encoding") == nil &&
+        json.get(reply, "/headers/age") == nil &&
+        json.get(reply, "/headers/cache-control/1") == nil else { Availability.failure }
+    guard let field = json.get(reply, "/headers/cache-control/0") else { Availability.failure }
+    guard json.string(field).or("") == "public, max-age=2" else { Availability.failure }
+    availabilityBody(reply)
+}
+
+func availabilityOrigin() -> Availability {
+    guard let request = json.value({method: "GET"}) else { Availability.failure }
+    let call = httpCall(env("AVAILABILITY_ORIGIN"), request, 1000)
+    guard let reply = call else { Availability.failure }
+    availabilityFromReply(reply)
+}
+
+func availabilityBytes(_ value: Availability) -> Bytes {
+    match value {
+        .open => b"open"
+        .closed => b"closed"
+        _ => nil
+    }
+}
+func availabilityPublish(_ value: Availability) -> Availability {
+    guard let bytes = availabilityBytes(value) else { Availability.failure }
+    let stored = availabilityWrite(bytes)
+    guard stored else { Availability.failure }
+    value
+}
+
+func availabilityCode(_ value: Availability) -> i32 {
+    match value {
+        .open => 1
+        .closed => 2
+        .missing => 3
+        _ => 0
+    }
+}
+func availabilityNoStore(_ req: i32, _ resp: Response) -> i32 {
+    resp.set("Cache-Control", "no-store")
+    0
+}
+chain availability_headers { after availabilityNoStore(req, resp) }
+
+func availabilityResolve(_ cached: Availability) -> Availability {
+    guard availabilityCode(cached) == 3 else { cached }
+    let origin = availabilityOrigin()
+    availabilityPublish(origin)
+}
+
+route GET "/availability" use chain availability_headers {
+    guard req.path == "/availability" &&
+        req.headerCount("Authorization") == 0 && req.headerCount("Proxy-Authorization") == 0 &&
+        req.headerCount("Cookie") == 0 && req.headerCount("Cookie2") == 0 &&
+        req.headerCount("X-API-Key") == 0 && req.headerCount("X-Auth-Token") == 0 &&
+        req.headerCount("X-Access-Token") == 0 && req.headerCount("Range") == 0 &&
+        req.headerCount("If-None-Match") == 0 && req.headerCount("If-Modified-Since") == 0 &&
+        req.headerCount("If-Match") == 0 && req.headerCount("If-Unmodified-Since") == 0 &&
+        req.headerCount("If-Range") == 0 &&
+        (req.headerCount("Accept") == 0 ||
+         (req.headerCount("Accept") == 1 && req.uniqueHeader("Accept").or("") == "*/*")) &&
+        req.headerCount("Accept-Language") == 0 && req.headerCount("Accept-Charset") == 0 &&
+        req.headerCount("Prefer") == 0 && req.headerCount("Content-Type") == 0 &&
+        (req.headerCount("Accept-Encoding") == 0 ||
+         (req.headerCount("Accept-Encoding") == 1 && req.uniqueHeader("Accept-Encoding").or("") == "identity")) &&
+        req.headerCount("Cache-Control") == 0 && req.headerCount("Pragma") == 0 &&
+        req.headerCount("Origin") == 0 && req.headerCount("Content-Length") == 0 &&
+        req.headerCount("Transfer-Encoding") == 0 else { return 503 }
+    let cached = availabilityRead()
+    let result = availabilityResolve(cached)
+    let code = availabilityCode(result)
+    guard code != 0 else { return 503 }
+    if code == 1 { return response(200, body: "open") }
+    else { return response(200, body: "closed") }
+}
