@@ -1986,6 +1986,27 @@ struct Builder {
         return vid;
     }
 
+    [[nodiscard]] Result<ValueId> emit_lru(
+        Opcode op, i64 instance, ValueId key, ValueId value, SourceLoc loc = {}) {
+        if ((op != Opcode::LruGet && op != Opcode::LruSet && op != Opcode::LruRemove) ||
+            !valid_val(key) || !val_has_type(key, TypeKind::Str) ||
+            (op == Opcode::LruSet && (!valid_val(value) || !val_has_type(value, TypeKind::Str))))
+            return err(RirError::InvalidState);
+        range_int<0, __int128_t{INT32_MAX} + 1> checked_instance;
+        if (!checked_instance.try_set(instance)) return err(RirError::InvalidState);
+        auto* ty = TRY(make_type(op == Opcode::LruGet ? TypeKind::Str : TypeKind::Bool));
+        if (op == Opcode::LruGet) ty = TRY(make_type(TypeKind::Optional, ty));
+        auto [inst, vid] = TRY(emit(op, ty, loc));
+        inst->operands[0] = key;
+        inst->operand_count = 1;
+        if (op == Opcode::LruSet) {
+            inst->operands[1] = value;
+            inst->operand_count = 2;
+        }
+        inst->imm.i32_val = checked_instance.to<Instruction::Immediate::RirImmediateI32>();
+        return vid;
+    }
+
     [[nodiscard]] Result<ValueId> emit_hash_get(i64 instance, ValueId key, SourceLoc loc = {}) {
         if (!valid_val(key) ||
             (!val_has_type(key, TypeKind::IP) && !val_has_type(key, TypeKind::I64) &&

@@ -402,6 +402,9 @@ enum class Opcode : u8 {
     CacheNotify,  // cache.set on the specified shard
 
     // ── Hash state (per-shard strict non-evicting table; eBPF BPF_MAP_TYPE_HASH model) ──
+    LruGet,
+    LruSet,
+    LruRemove,
     HashGet,     // %r = hash.get %key, inst=N        → Optional(i64)
     HashSet,     // %r = hash.set %key, %val, inst=N  → bool
     HashDelete,  // %r = hash.delete %key, inst=N     → bool
@@ -825,6 +828,16 @@ struct Module {
         i64 capacity = 0;
         i64 max_key_bytes = 0;
     };
+    static constexpr i64 kMaxLruInstances = 8;
+    struct LruInstance {
+        Str name{};
+        i64 capacity = 0;
+        i64 ttl_us = 0;
+        i64 max_key_bytes = 0;
+        i64 max_value_bytes = 0;
+    };
+    LruInstance lru_instances[kMaxLruInstances]{};
+    i64 lru_instance_count = 0;
     HashInstance hash_instances[kMaxHashInstances];
     i64 hash_instance_count = 0;
 

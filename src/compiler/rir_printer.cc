@@ -508,6 +508,15 @@ void print_opcode(PrintBuf& buf, Opcode op) {
         case Opcode::CacheSet:
             buf.put_cstr("cache.set");
             break;
+        case Opcode::LruGet:
+            buf.put_cstr("lru.get");
+            break;
+        case Opcode::LruSet:
+            buf.put_cstr("lru.set");
+            break;
+        case Opcode::LruRemove:
+            buf.put_cstr("lru.remove");
+            break;
         case Opcode::HashGet:
             buf.put_cstr("hash.get");
             break;
@@ -1284,6 +1293,9 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
         case Opcode::CacheGet:
         case Opcode::CacheSet:
         case Opcode::CacheNotify:
+        case Opcode::LruGet:
+        case Opcode::LruSet:
+        case Opcode::LruRemove:
         case Opcode::HashGet:
         case Opcode::HashSet:
         case Opcode::HashDelete:

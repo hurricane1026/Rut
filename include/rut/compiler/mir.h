@@ -177,6 +177,9 @@ enum class MirValueKind : u8 {
     WaitField,
     CacheGet,
     CacheSet,
+    LruGet,
+    LruSet,
+    LruRemove,
     HashGet,
     HashSet,
     HashDelete,
@@ -826,6 +829,15 @@ struct MirSetInstance {
     i64 capacity = 0;
 };
 
+struct MirLruInstance {
+    Span span{};
+    Str name{};
+    i64 capacity = 0;
+    i64 ttl_us = 0;
+    i64 max_key_bytes = 0;
+    i64 max_value_bytes = 0;
+};
+
 struct MirModule {
     static constexpr u32 kMaxUpstreams = 32;
     static constexpr u32 kMaxCaches = 8;
@@ -855,6 +867,8 @@ struct MirModule {
     FixedVec<MirGaugeInstance, kMaxGauges> gauges;
     static constexpr i64 kMaxSets = 8;
     FixedVec<MirSetInstance, kMaxSets> sets;
+    static constexpr i64 kMaxLrus = 8;
+    FixedVec<MirLruInstance, kMaxLrus> lrus;
     FixedVec<MirStruct, kMaxStructs> structs;
     FixedVec<MirVariant, kMaxVariants> variants;
     FixedVec<MirFunction, kMaxFunctions> functions;
@@ -872,6 +886,7 @@ struct MirModule {
           hashes(other.hashes),
           gauges(other.gauges),
           sets(other.sets),
+          lrus(other.lrus),
           structs(other.structs),
           variants(other.variants),
           functions(other.functions),
@@ -897,6 +912,7 @@ struct MirModule {
         hashes = other.hashes;
         gauges = other.gauges;
         sets = other.sets;
+        lrus = other.lrus;
         structs = other.structs;
         variants = other.variants;
         functions = other.functions;
@@ -914,6 +930,7 @@ struct MirModule {
           hashes(other.hashes),
           gauges(other.gauges),
           sets(other.sets),
+          lrus(other.lrus),
           structs(other.structs),
           variants(other.variants),
           functions(other.functions),
@@ -939,6 +956,7 @@ struct MirModule {
         hashes = other.hashes;
         gauges = other.gauges;
         sets = other.sets;
+        lrus = other.lrus;
         structs = other.structs;
         variants = other.variants;
         functions = other.functions;

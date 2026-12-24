@@ -1509,6 +1509,28 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v.lhs = &fn->values.back();
         return v;
     }
+    if (expr.kind == HirExprKind::LruGet || expr.kind == HirExprKind::LruSet ||
+        expr.kind == HirExprKind::LruRemove) {
+        auto key = mir_value(*expr.lhs, module, fn, ctx);
+        if (!key) return core::make_unexpected(key.error());
+        if (!fn->values.push(key.value()))
+            return frontend_error(FrontendError::OutOfMemory, expr.span);
+        v.lhs = &fn->values.back();
+        if (expr.kind == HirExprKind::LruSet) {
+            auto value = mir_value(*expr.rhs, module, fn, ctx);
+            if (!value) return core::make_unexpected(value.error());
+            if (!fn->values.push(value.value()))
+                return frontend_error(FrontendError::OutOfMemory, expr.span);
+            v.rhs = &fn->values.back();
+        }
+        v.kind = expr.kind == HirExprKind::LruGet   ? MirValueKind::LruGet
+                 : expr.kind == HirExprKind::LruSet ? MirValueKind::LruSet
+                                                    : MirValueKind::LruRemove;
+        v.type = expr.kind == HirExprKind::LruGet ? MirTypeKind::Str : MirTypeKind::Bool;
+        v.may_nil = expr.kind == HirExprKind::LruGet;
+        v.cache_index = expr.cache_index;
+        return v;
+    }
     if (expr.kind == HirExprKind::HashGet || expr.kind == HirExprKind::HashDelete) {
         auto key = mir_value(*expr.lhs, module, fn, ctx);
         if (!key) return core::make_unexpected(key.error());
@@ -2054,6 +2076,12 @@ struct BlockPlan {
         si.capacity = src.capacity;
         if (!mir->sets.push(si)) return frontend_error(FrontendError::TooManyItems, {});
     }
+    for (range_int<0, HirModule::kMaxLrus + 1> i; i < range_int{module.lrus.len}.value(); ++i) {
+        const auto& src = module.lrus[i.index()];
+        MirLruInstance instance{
+            src.span, src.name, src.capacity, src.ttl_us, src.max_key_bytes, src.max_value_bytes};
+        if (!mir->lrus.push(instance)) return frontend_error(FrontendError::TooManyItems, {});
+    }
     for (u32 i = 0; i < module.upstreams.len; i++) {
         MirUpstream up{};
         up.span = module.upstreams[i].span;
@@ -2342,6 +2370,8 @@ struct BlockPlan {
             if (source_route.locals[li].name.len.value() == 0 &&
                 !source_route.locals[li].is_runtime_synthetic &&
                 source_route.locals[li].init.kind != HirExprKind::CacheSet &&
+                source_route.locals[li].init.kind != HirExprKind::LruSet &&
+                source_route.locals[li].init.kind != HirExprKind::LruRemove &&
                 source_route.locals[li].init.kind != HirExprKind::HashSet &&
                 source_route.locals[li].init.kind != HirExprKind::HashDelete &&
                 source_route.locals[li].init.kind != HirExprKind::GaugeAcquire &&
