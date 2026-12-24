@@ -7094,9 +7094,7 @@ TEST(http2_outbound_security, client_1xx_flood_capped_and_counts_as_non_producti
         constexpr auto kSixteen = checked_index_range<Http2Conn::kMaxInterimResponses>::constant<
             Http2Conn::kMaxInterimResponses>();
         for ([[maybe_unused]] const auto i : kSixteen) {
-            const i64 w = http2_write_headers(in + n, sizeof(in) - n, 1, &h100, 1, false);
-            REQUIRE_GT(w, 0);
-            n += w;
+            test::append_test_frame(in, n, http2_write_headers, 1, &h100, 1, false);
         }
         CHECK_FALSE(c.process(in, n, out, sizeof(out), &written).close);
         CHECK_EQ(c.non_productive_frames, Http2Conn::kMaxInterimResponses);
@@ -7125,9 +7123,7 @@ TEST(http2_outbound_security, client_1xx_flood_capped_and_counts_as_non_producti
             checked_index_range<Http2Conn::kMaxInterimResponses +
                                 1>::constant<Http2Conn::kMaxInterimResponses + 1>();
         for ([[maybe_unused]] const auto i : kSeventeen) {
-            const i64 w = http2_write_headers(in + n, sizeof(in) - n, 1, &h100, 1, false);
-            REQUIRE_GT(w, 0);
-            n += w;
+            test::append_test_frame(in, n, http2_write_headers, 1, &h100, 1, false);
         }
         const Http2Result r = c.process(in, n, out, sizeof(out), &written);
         CHECK(r.close);
