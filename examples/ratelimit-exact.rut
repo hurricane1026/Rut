@@ -1,0 +1,33 @@
+// Two accepted requests per client IPv4 address per fixed monotonic minute,
+// independently on each shard. A boundary can admit two bursts back to back.
+// Use only with a bounded client population. Rollover resets a client's count
+// on its next accepted request but never frees its slot or evicts another IP.
+// A full table rejects unseen clients with 503, even in later windows.
+let hits = Hash<IP, i64>(capacity: 4096)
+
+func acceptedCount(_ packed: i64, _ win: i64) -> i64 {
+    if bitwise.shiftRight(packed, 32) == win {
+        bitwise.and(packed, 4294967295)
+    } else {
+        0
+    }
+}
+
+route GET "/search" {
+    let now = time.nowMicros()
+    guard now >= 0 else { return 503 }
+    let window = now / 60000000
+    guard !window.overflow else { return 503 }
+    // Keep the sign bit clear for the signed right shift. The low 32 bits
+    // hold only accepted counts (1 or 2).
+    let win = window.value
+    guard win <= 2147483647 else { return 503 }
+    let packed = hits.get(req.remoteAddr).or(0)
+    let count = acceptedCount(packed, win)
+    guard count < 2 else { return 429 }
+    let next = count + 1
+    guard !next.overflow else { return 503 }
+    let updated = bitwise.or(bitwise.shiftLeft(win, 32), next.value)
+    guard hits.set(req.remoteAddr, updated) else { return 503 }
+    return 200
+}
