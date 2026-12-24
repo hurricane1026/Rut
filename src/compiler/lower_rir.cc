@@ -6415,7 +6415,11 @@ template <typename Predicate>
         const auto& src = mir.lrus[i.index()];
         char* name = alloc_string_bytes(*out.module.arena, src.name);
         if (!name) return frontend_error(FrontendError::OutOfMemory, src.span);
-        __builtin_memcpy(name, src.name.ptr, src.name.len.to_u64());
+        range_int<0, kI64ExclusiveEnd> name_len;
+        if (!name_len.try_set(src.name.len.value()))
+            return frontend_error(FrontendError::TooManyItems, src.span);
+        for (range_int<0, kI64ExclusiveEnd> k; k < name_len.value(); ++k)
+            name[k.index()] = src.name.ptr[k.index()];
         auto& dst = out.module.lru_instances[i.index()];
         dst.name = {name, src.name.len.value()};
         dst.capacity = src.capacity;
