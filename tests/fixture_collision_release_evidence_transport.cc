@@ -196,7 +196,7 @@ Integer get(const unsigned char* source) {
     return fixture_little_endian(encoded);
 }
 
-void make_header(const worker::Frame& frame, worker::u32 length, Header& header) {
+void make_header(const worker::Frame& frame, worker::PayloadLength length, Header& header) {
     put(header.data(), worker::kMagic);
     put(header.data() + 4u, worker::kVersion);
     put(header.data() + 6u, frame.type);
@@ -230,7 +230,7 @@ bool receive_frame(int fd,
                     diagnostic))
         return false;
 
-    if (get<worker::u32>(header.data()) != worker::kMagic)
+    if (get<FixtureWireWord>(header.data()) != worker::kMagic)
         return fail(diagnostic, DiagnosticCode::BadMagic, Stage::ReadHeader, 0, total);
     if (get<worker::u16>(header.data() + 4u) != worker::kVersion)
         return fail(diagnostic, DiagnosticCode::BadVersion, Stage::ReadHeader, 0, total);
@@ -239,7 +239,7 @@ bool receive_frame(int fd,
     if (std::memcmp(header.data() + 12u, expected_token.bytes.data(), worker::kTokenBytes) != 0)
         return fail(diagnostic, DiagnosticCode::BadToken, Stage::ReadHeader, 0, total);
 
-    const worker::u32 length = get<worker::u32>(header.data() + 8u);
+    const worker::PayloadLength length = get<worker::PayloadLength>(header.data() + 8u);
     if (length < kEnvelopeBytes)
         return fail(diagnostic, DiagnosticCode::PayloadTooSmall, Stage::ReadHeader, 0, total);
     if (length > maximum_payload || length > worker::kMaxPayload)
@@ -284,7 +284,7 @@ bool send_frame(int fd,
     if (frame.payload.size() > maximum_payload || frame.payload.size() > worker::kMaxPayload)
         return fail(diagnostic, DiagnosticCode::PayloadTooLarge, Stage::None, 0, 0u);
 
-    worker::u32 length = 0;
+    worker::PayloadLength length = 0;
     if (add_overflow(frame.payload.size(), 0u, &length))
         return fail(diagnostic, DiagnosticCode::PayloadTooLarge, Stage::None, 0, 0u);
     Header header{};

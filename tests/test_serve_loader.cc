@@ -67,9 +67,9 @@ const Entry& fixture_policy_at(const Entry (&policies)[Count], Id id) {
     return (bounded - range_constant<1>()).at(policies);
 }
 
-bool fixture_owns_nonempty_str(Str value, const char* pool, u32 used) {
+bool fixture_owns_nonempty_str(Str value, const char* pool, size_t used) {
     uintptr_t offset = 0;
-    u32 remaining = 0;
+    size_t remaining = 0;
     return value.ptr != nullptr && value.len.value() > 0 &&
            !sub_overflow(reinterpret_cast<uintptr_t>(value.ptr),
                          reinterpret_cast<uintptr_t>(pool),
@@ -760,7 +760,8 @@ TEST(serve_loader, over_token_bound_fails_lex_without_partial_publication) {
     CHECK_EQ(err.diag.span.start, static_cast<u32>(source.size()));
     CHECK_EQ(err.diag.span.end, static_cast<u32>(source.size()));
     CHECK_EQ(err.diag.span.line, 1u);
-    CHECK_EQ(err.diag.span.col, test::checked_test_sum<decltype(err.diag.span.col)>(source.size(), 1u));
+    CHECK_EQ(err.diag.span.col,
+             test::checked_test_sum<decltype(err.diag.span.col)>(source.size(), 1u));
     CHECK_FALSE(program.jit_inited);
     CHECK_EQ(program.rir.module.func_count, 0u);
     CHECK_EQ(program.config.route_count, 0u);
@@ -5376,7 +5377,7 @@ route GET "/ws" { return websocket(ws) { message in
         const auto& route = program.config.routes[0];
         CHECK(route.ws_forward_text.source_path.eq({"/a~1b/\0", 7}));
         for (WsOpcode op : {WsOpcode::Text, WsOpcode::Binary}) {
-            const auto len = test::checked_test_integer<u32>(strlen(payloads[i]));
+            const auto len = strlen(payloads[i]);
             const auto frame_len = test::checked_test_sum(len, 2u);
             u8 input[128]{}, output[128]{}, message[128]{};
             input[0] = 0x80 | static_cast<u8>(op);
@@ -5584,7 +5585,7 @@ route GET "/ws" { return websocket(backend) { message in
         const char* fragmented = R"({"type":"subscribe"})";
         const auto size = test_cstr_length(fragmented);
         const u32 split = size / 2;
-        u32 remaining = 0;
+        size_t remaining = 0;
         REQUIRE(!sub_overflow(size, split, &remaining));
         u8 frames[128];
         u32 at = 0;
@@ -5949,7 +5950,7 @@ route GET "/ws" { return websocket(backend) { message in
         const char* fragmented = R"({"count":42})";
         const auto size = test_cstr_length(fragmented);
         const u32 split = size / 2;
-        u32 remaining = 0;
+        size_t remaining = 0;
         REQUIRE(!sub_overflow(size, split, &remaining));
         u8 frames[128];
         u32 at = 0;
@@ -9026,7 +9027,7 @@ TEST(serve_loader, verified_request_framing_selection_publishes_only_through_pub
         if (body != nullptr && initial_body_len < sizeof(kBody)) {
             REQUIRE(conn->request_policy_body_pending);
             REQUIRE_EQ(conn->req_body_remaining,
-                       test::checked_test_difference<u32>(sizeof(kBody), initial_body_len));
+                       test::checked_test_difference(sizeof(kBody), initial_body_len));
             REQUIRE(conn->recv_armed);
             REQUIRE_EQ(conn->pending_ops, 1u);
             REQUIRE_EQ(conn->upstream_fd, -1);
@@ -9035,11 +9036,11 @@ TEST(serve_loader, verified_request_framing_selection_publishes_only_through_pub
             REQUIRE_EQ(conn->send_buf.len(), 0u);
             REQUIRE_EQ(conn->recv_buf.write(
                            body + initial_body_len,
-                           test::checked_test_difference<u32>(sizeof(kBody), initial_body_len)),
-                       test::checked_test_difference<u32>(sizeof(kBody), initial_body_len));
+                           test::checked_test_difference(sizeof(kBody), initial_body_len)),
+                       test::checked_test_difference(sizeof(kBody), initial_body_len));
             restore_ring();
             loop->dispatch(make_recv_target_event(
-                *conn, test::checked_test_difference<u32>(sizeof(kBody), initial_body_len)));
+                *conn, test::checked_test_difference(sizeof(kBody), initial_body_len)));
         }
 
         REQUIRE_FALSE(conn->request_policy_body_pending);

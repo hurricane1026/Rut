@@ -10,23 +10,11 @@
 
 // Search for a substring in a Buffer's data.
 static bool buf_contains(const SliceBuffer& buf, const char* needle) {
-    const char* data = reinterpret_cast<const char*>(buf.data());
-    rut::u32 len = buf.len();
-    rut::u32 nlen = 0;
-    while (needle[nlen]) rut::test::add_test_count(nlen);
-    if (nlen == 0 || nlen > len) return false;
-    for (rut::u32 i = 0; rut::test::checked_test_sum<rut::u32>(i, nlen) <= len;
-         rut::test::add_test_count(i)) {
-        bool match = true;
-        for (rut::u32 j = 0; j < nlen; j++) {
-            if (data[rut::test::checked_test_sum<rut::u32>(i, j)] != needle[j]) {
-                match = false;
-                break;
-            }
-        }
-        if (match) return true;
-    }
-    return false;
+    if (!needle || !*needle) return false;
+    return ::buf_contains(reinterpret_cast<const char*>(buf.data()),
+                          buf.len(),
+                          needle,
+                          rut::test::checked_test_integer<rut::i64>(__builtin_strlen(needle)));
 }
 
 // Write an HTTP response string into conn's upstream_recv_buf and dispatch

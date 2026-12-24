@@ -1,5 +1,6 @@
 #include "../testing/test_buffer.h"
 #include "fixture_identity_bundle.h"
+#include "fixture_wire.h"
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -354,7 +355,7 @@ static std::vector<unsigned char> dropped_header() {
         wire.insert(wire.end(), bytes, bytes + sizeof(bytes));
     };
     const auto put16 = [&](u16 value) { put(value); };
-    const auto put32 = [&](u32 value) { put(value); };
+    const auto put32 = [&](rut::test::FixtureWireWord value) { put(value); };
     put32(kDroppedMagic);
     put16(kDroppedVersion);
     put16(static_cast<u16>(Role::Dropped));

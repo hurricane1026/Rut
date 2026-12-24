@@ -113,7 +113,7 @@ bool read_exact(int fd, unsigned char* data, size_t size, int timeout_ms) {
 }
 
 std::vector<unsigned char> frame_bytes(const Frame& frame) {
-    u32 payload_size = 0;
+    PayloadLength payload_size = 0;
     size_t total = 0;
     if (add_overflow(frame.payload.size(), 0, &payload_size) ||
         add_overflow(kHeaderBytes, payload_size, &total))

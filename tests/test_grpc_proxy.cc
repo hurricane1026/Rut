@@ -300,7 +300,7 @@ bool flush_session(nghttp2_session* session, int fd, SSL* ssl = nullptr) {
     ssize_t n;
     while ((n = nghttp2_session_mem_send(session, &data)) > 0) {
         if (!ssl) {
-            u32 length = 0;
+            size_t length = 0;
             if (add_overflow(n, 0, &length) || !write_all_fd(fd, data, length)) return false;
         } else {
             ssize_t offset = 0;
@@ -380,7 +380,7 @@ struct EchoServer {
             return true;
         };
         u8 bytes[16384];
-        const auto read_bytes = [&](u32& length) {
+        const auto read_bytes = [&](size_t& length) {
             int remaining = 0;
             if (sub_overflow(sizeof(bytes), length, &remaining) || remaining <= 0) return false;
             const size_t capacity = test::checked_test_integer<size_t>(remaining);
@@ -388,7 +388,7 @@ struct EchoServer {
                                          : recv(peer.fd, bytes + length, capacity, 0);
             return received > 0 && received <= remaining && try_add_to(&length, received);
         };
-        u32 used = 0;
+        size_t used = 0;
         HttpParser parser{};
         ParsedRequest request{};
         bool ready = false;
@@ -515,7 +515,7 @@ struct EchoServer {
             const auto parsed = ws_parse_header(s->data, s->len, true, &header);
             if (parsed == ParseStatus::Incomplete) return NGHTTP2_ERR_DEFERRED;
             if (parsed != ParseStatus::Complete) return NGHTTP2_ERR_CALLBACK_FAILURE;
-            u32 amount = 0;
+            size_t amount = 0;
             if (add_overflow(header.header_len, header.payload_len, &amount))
                 return NGHTTP2_ERR_CALLBACK_FAILURE;
             if (s->len < amount) return NGHTTP2_ERR_DEFERRED;
@@ -540,7 +540,7 @@ struct EchoServer {
             static constexpr u8 response[] = {0x82, 5, 'h', 'e', 'l', 'l', 'o'};
             if (s->len < sizeof(request)) return NGHTTP2_ERR_DEFERRED;
             WsFrameHeader frame{};
-            u32 amount = 0;
+            size_t amount = 0;
             if (ws_parse_header(s->data, s->len, true, &frame) != ParseStatus::Complete ||
                 frame.opcode != WsOpcode::Binary || frame.payload_len != 5 ||
                 add_overflow(frame.header_len, frame.payload_len, &amount) || s->len != amount ||
@@ -696,7 +696,7 @@ struct EchoServer {
         if (s && s->discard)
             return nghttp2_session_consume(session, id, len) == 0 ? 0
                                                                   : NGHTTP2_ERR_CALLBACK_FAILURE;
-        u32 end = 0;
+        size_t end = 0;
         if (!s || add_overflow(s->len, len, &end) || end > sizeof(s->data)) {
             fprintf(stderr,
                     "echo buffer exhausted: stream=%d buffered=%u incoming=%zu\n",
@@ -881,7 +881,7 @@ struct Client {
     nghttp2_session* session = nullptr;
     bool goaway = false;
     int fd = -1;
-    static u8 byte_at(u32 i) {
+    static u8 byte_at(decltype(Rpc::size) i) {
         const auto scaled = range_int{i} * range_constant<17>();
         return bounded_remainder<256>(test::checked_test_sum<u64>(scaled.to_u64(), i / 256u))
             .to<u8>();
@@ -892,11 +892,11 @@ struct Client {
         range_int<0, sizeof(rpcs) / sizeof(rpcs[0])> index;
         return index.try_set(stream.divided_by<2>().value()) ? &index.at(rpcs) : nullptr;
     }
-    static bool parse_status(const uint8_t* digits, size_t length, u32& result) {
-        u32 parsed = 0;
+    static bool parse_status(const uint8_t* digits, size_t length, decltype(Rpc::status)& result) {
+        decltype(Rpc::status) parsed = 0;
         if (length == 0) return false;
         for (size_t i = 0; i < length; ++i) {
-            u32 digit = 0;
+            u8 digit = 0;
             if (sub_overflow(digits[i], '0', &digit) || digit > 9 ||
                 mul_overflow(parsed, 10u, &parsed) || !try_add_to(&parsed, digit))
                 return false;
@@ -912,16 +912,16 @@ struct Client {
                         nghttp2_data_source* source,
                         void*) {
         auto* rpc = static_cast<Rpc*>(source->ptr);
-        u32 n = 0;
+        size_t n = 0;
         if (sub_overflow(rpc->size, rpc->sent, &n)) return NGHTTP2_ERR_CALLBACK_FAILURE;
         if (n > cap && add_overflow(cap, 0, &n)) return NGHTTP2_ERR_CALLBACK_FAILURE;
         if (!n && !rpc->end) return NGHTTP2_ERR_DEFERRED;
         static constexpr u8 wire[] = {0x82, 0x85, 1, 2, 3, 4, 0x69, 0x67, 0x6f, 0x68, 0x6e};
-        u32 end = 0;
+        decltype(rpc->sent) end = 0;
         if (add_overflow(rpc->sent, n, &end) || (rpc->wire_message && end > sizeof(wire)))
             return NGHTTP2_ERR_CALLBACK_FAILURE;
         auto position = rpc->sent;
-        for (u32 i = 0; i < n; i++) {
+        for (size_t i = 0; i < n; i++) {
             out[i] = rpc->wire_message ? wire[position] : byte_at(position);
             test::add_test_count(position);
         }
@@ -941,7 +941,7 @@ struct Client {
         nghttp2_session*, uint8_t, int32_t sid, const uint8_t* data, size_t len, void* ctx) {
         auto* rpc = reinterpret_cast<Client*>(ctx)->stream_rpc(sid);
         static constexpr u8 wire[] = {0x82, 5, 'h', 'e', 'l', 'l', 'o'};
-        u32 end = 0;
+        decltype(rpc->received) end = 0;
         if (!rpc || add_overflow(rpc->received, len, &end) ||
             (rpc->wire_message && end > sizeof(wire)))
             return NGHTTP2_ERR_CALLBACK_FAILURE;
@@ -1382,8 +1382,10 @@ void websocket_h2_case(rut::test::TestCase* _tc,
                         for (u32 mode = 9; mode <= 11; ++mode) {
                             const auto index = test::checked_test_sum(mode, 3u);
                             server->reply_mode = mode;
-                            CHECK_EQ(client.websocket_request(index, 3),
-                                     test::checked_test_integer<decltype(nghttp2_frame_hd::stream_id)>(client_stream_id(index)));
+                            CHECK_EQ(
+                                client.websocket_request(index, 3),
+                                test::checked_test_integer<decltype(nghttp2_frame_hd::stream_id)>(
+                                    client_stream_id(index)));
                             CHECK(client.until(index, true));
                             CHECK_EQ(client.rpcs[index].http_status, 403u);
                             CHECK_EQ(client.rpcs[index].received, 3u);
@@ -1416,7 +1418,8 @@ void websocket_h2_case(rut::test::TestCase* _tc,
                         const u32 kObserver = http1 ? (tls ? 17u : 16u) : 12u;
                         CHECK_EQ(nghttp2_submit_request(
                                      client.session, nullptr, kClosed, 4, nullptr, nullptr),
-                                 test::checked_test_integer<decltype(nghttp2_frame_hd::stream_id)>(client_stream_id(kObserver)));
+                                 test::checked_test_integer<decltype(nghttp2_frame_hd::stream_id)>(
+                                     client_stream_id(kObserver)));
                         CHECK(client.until(kObserver, true));
                         CHECK_EQ(client.rpcs[kObserver].http_status, 204u);
                     }
@@ -1647,7 +1650,7 @@ struct H1WebSocketClient {
         }
     }
     bool body(const u8* expected, u32 length) {
-        u32 end = 0;
+        decltype(offset) end = 0;
         if (add_overflow(offset, length, &end) || end > sizeof(bytes)) return false;
         while (used < end)
             if (!read_more()) return false;
@@ -4380,7 +4383,7 @@ TEST(grpc_proxy, response_header_staging_failure_detaches_exchange) {
     headers[0] = {{":status", 7}, {"200", 3}};
     headers[1] = {{"content-type", 12}, {"application/grpc", 16}};
     static constexpr char alphabet[] = "!#$%&'()*+,-./:;<=>?@[]^_`{|}~";
-    constexpr u32 kMutationCount = 16;
+    constexpr size_t kMutationCount = 16;
     x.response_mutation_count = kMutationCount;
     for (const auto i : checked_index_range<kMutationCount>::constant<kMutationCount>()) {
         const auto offset = i * range_constant<1024>();
@@ -4388,11 +4391,11 @@ TEST(grpc_proxy, response_header_staging_failure_detaches_exchange) {
         for (const auto j : checked_index_range<14>::constant<14>())
             (offset + j).at(x.response_mutation_storage) =
                 test::checked_test_sum<u8>('a', (i + j).value() % 26u);
-        auto state = (i + range_constant<1>()).to<u32>();
+        auto state = (i + range_constant<1>()).to_u64();
         for (const auto j : checked_index_range<1010>::constant<1010>()) {
             const u64 next = test::checked_test_sum<u64>(
                 test::checked_test_product<u64>(state, 1664525u), 1013904223u);
-            state = bounded_remainder<(u64{1} << 32u)>(next).to<u32>();
+            state = bounded_remainder<(u64{1} << 32u)>(next).to_u64();
             (value_offset + j).at(x.response_mutation_storage) =
                 alphabet[state % (sizeof(alphabet) - 1)];
         }

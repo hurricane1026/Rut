@@ -1907,9 +1907,9 @@ static bool stop_child(Child& child) {
         // SIGKILL was needed for cleanup; this is always a test failure.
         return false;
     }
-    const bool clean =
-        child.status_valid && ((WIFEXITED(child.status) && WEXITSTATUS(child.status) == 0) ||
-                               (child_was_signaled(child.status) && WTERMSIG(child.status) == SIGTERM));
+    const bool clean = child.status_valid &&
+                       ((WIFEXITED(child.status) && WEXITSTATUS(child.status) == 0) ||
+                        (child_was_signaled(child.status) && WTERMSIG(child.status) == SIGTERM));
     child.pid = -1;
     return clean;
 }
@@ -1924,7 +1924,8 @@ static bool settle_expected_failure_child(Child& child) {
     }
     if (stop_child(child)) return true;
     if (!child.reaped || !child.status_valid) return false;
-    return (WIFEXITED(child.status) && WEXITSTATUS(child.status) != 0) || child_was_signaled(child.status);
+    return (WIFEXITED(child.status) && WEXITSTATUS(child.status) != 0) ||
+           child_was_signaled(child.status);
 }
 
 static bool command_ok(const std::vector<std::string>& args,
@@ -2582,7 +2583,8 @@ static bool run_docker_info_preflight_self_check(std::string& error,
             (expected == DockerInfoOutcome::TimedOut &&
              (!result.kill_attempted || result.kill_failed || result.reap_failed ||
               result.ownership_unresolved || !result.child.reaped || !result.child.status_valid ||
-              !child_was_signaled(result.child.status) || WTERMSIG(result.child.status) != SIGKILL))) {
+              !child_was_signaled(result.child.status) ||
+              WTERMSIG(result.child.status) != SIGKILL))) {
             error = "unexpected docker-info outcome";
             return false;
         }
@@ -2606,8 +2608,8 @@ static bool run_docker_info_preflight_self_check(std::string& error,
     if (proc_race.outcome != DockerInfoOutcome::TimedOut || !proc_race.kill_attempted ||
         proc_race.kill_failed || proc_race.reap_failed || proc_race.ownership_unresolved ||
         !proc_race.child.reaped || !proc_race.child.status_valid ||
-        !child_was_signaled(proc_race.child.status) || WTERMSIG(proc_race.child.status) != SIGKILL ||
-        !proc_race.status_pipe_closed ||
+        !child_was_signaled(proc_race.child.status) ||
+        WTERMSIG(proc_race.child.status) != SIGKILL || !proc_race.status_pipe_closed ||
         !bounded_contains(proc_race.proc_snapshot.errors,
                           proc_race.proc_snapshot.errors_size,
                           missing_status_error)) {
@@ -2802,10 +2804,12 @@ static bool run_docker_info_preflight_self_check(std::string& error,
                                       &high_fd_closed) ||
         (can_create_inherited_high_fd && !high_fd_closed) || fd_limited_opened <= 0 ||
         !proc_fd_snapshot_matches_complete_entries(fd_limited_proc) ||
-        fd_limited_proc.fd_scan_entries != rut::test::checked_test_sum<size_t>(fd_limited_opened, 6) ||
+        fd_limited_proc.fd_scan_entries !=
+            rut::test::checked_test_sum<size_t>(fd_limited_opened, 6) ||
         fd_limited_proc.fd_scan_entries > kDockerProcSnapshotDirEntryLimit ||
         fd_limited_proc.fd_output_truncated !=
-            (rut::test::checked_test_sum<size_t>(fd_limited_opened, 4) > kDockerProcSnapshotFdLimit) ||
+            (rut::test::checked_test_sum<size_t>(fd_limited_opened, 4) >
+             kDockerProcSnapshotFdLimit) ||
         (fd_limited_proc.fd_output_truncated && !fd_limited_proc.truncated)) {
         error = "complete proc fd output/lowest-fd/high-inherited-fd control failed";
         cleanup();
@@ -2925,7 +2929,8 @@ static bool run_docker_info_preflight_self_check(std::string& error,
     int low_limit_opened = 0;
     if (!snapshot_fd_limit_self_check(low_limit_proc, 96, low_limit_opened, 8) ||
         low_limit_opened <= 0 || !proc_fd_snapshot_matches_complete_entries(low_limit_proc) ||
-        low_limit_proc.fd_scan_entries != rut::test::checked_test_sum<size_t>(low_limit_opened, 6) ||
+        low_limit_proc.fd_scan_entries !=
+            rut::test::checked_test_sum<size_t>(low_limit_opened, 6) ||
         low_limit_proc.fd_scan_entries >= kDockerProcSnapshotDirEntryLimit) {
         error = "low-RLIMIT proc fd control did not complete with a bounded sorted result";
         cleanup();
@@ -2946,11 +2951,12 @@ static bool run_docker_info_preflight_self_check(std::string& error,
             return false;
         }
     }
-    const size_t last_low_fd = low_limit_proc.fd_count == 0
-                                   ? 0
-                                   : rut::test::checked_test_difference<size_t>(low_limit_proc.fd_count, 1u);
-    if (low_limit_proc.fd_count == 0 ||
-        low_limit_proc.fd_numbers[last_low_fd] != rut::test::checked_test_integer<int>(last_low_fd)) {
+    const size_t last_low_fd =
+        low_limit_proc.fd_count == 0
+            ? 0
+            : rut::test::checked_test_difference<size_t>(low_limit_proc.fd_count, 1u);
+    if (low_limit_proc.fd_count == 0 || low_limit_proc.fd_numbers[last_low_fd] !=
+                                            rut::test::checked_test_integer<int>(last_low_fd)) {
         error = "low-RLIMIT proc fd result did not contain every low descriptor";
         cleanup();
         return false;
@@ -25719,8 +25725,7 @@ static bool prove_wildcard_max_no_uri_public_ownership(const std::string& source
             !program.config.policy_bundle_id_is_valid(bundle_id))
             return false;
         const auto& redirect =
-            program.config
-                .redirect_policies[rut::test::checked_test_difference(redirect_id, 1u)];
+            program.config.redirect_policies[rut::test::checked_test_difference(redirect_id, 1u)];
         if (!program.config.redirect_policy_strings_are_owned(redirect) ||
             !redirect.target_path.eq(
                 {max_proxy_prefix().data(), static_cast<u32>(max_proxy_prefix().size())}) ||
@@ -25735,12 +25740,11 @@ static bool prove_wildcard_max_no_uri_public_ownership(const std::string& source
             bundle.timeout_failure_policy_id != 0u || bundle.response_read_timeout_seconds != 0u ||
             bundle.response_buffering != rut::ForwardResponseBufferingMode::None)
             return false;
-        const auto& response =
-            program.config.response_policies[rut::test::checked_test_difference(
-                bundle.response_policy_id, 1u)];
+        const auto& response = program.config.response_policies[rut::test::checked_test_difference(
+            bundle.response_policy_id, 1u)];
         const auto& failure =
-            program.config.failure_policies[rut::test::checked_test_difference(
-                bundle.failure_policy_id, 1u)];
+            program.config
+                .failure_policies[rut::test::checked_test_difference(bundle.failure_policy_id, 1u)];
         return response.server.eq(rut::lit_str("nginx/1.29.7")) &&
                owned_by(response.server,
                         program.config.response_policy_bytes,
@@ -32509,33 +32513,32 @@ static bool capture_converter_exact_absolute_redirect_order(
         error = std::string(side) + " recorder readiness timed out";
         return false;
     };
-    const auto observe_count =
-        [&](Recorder& recorder,
-            Child& process,
-            const char* side,
-            size_t expected,
-            const char* phase) {
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
-            while (std::chrono::steady_clock::now() < deadline) {
-                if (poll_child(process)) {
-                    error = std::string(side) + " frontend exited during " + phase + " (" +
-                            child_status_description(process) + ")";
-                    return false;
-                }
-                if (!recorder_live(recorder)) {
-                    error = std::string(side) + " recorder stopped or failed during " + phase;
-                    return false;
-                }
-                if (recorder.accepted.load(std::memory_order_acquire) != expected ||
-                    recorder.requests.load(std::memory_order_acquire) != expected ||
-                    recorder.response_send_all_calls.load(std::memory_order_acquire) != expected) {
-                    error = std::string(side) + " unexpected upstream count during " + phase;
-                    return false;
-                }
-                usleep(5000);
+    const auto observe_count = [&](Recorder& recorder,
+                                   Child& process,
+                                   const char* side,
+                                   size_t expected,
+                                   const char* phase) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+        while (std::chrono::steady_clock::now() < deadline) {
+            if (poll_child(process)) {
+                error = std::string(side) + " frontend exited during " + phase + " (" +
+                        child_status_description(process) + ")";
+                return false;
             }
-            return true;
-        };
+            if (!recorder_live(recorder)) {
+                error = std::string(side) + " recorder stopped or failed during " + phase;
+                return false;
+            }
+            if (recorder.accepted.load(std::memory_order_acquire) != expected ||
+                recorder.requests.load(std::memory_order_acquire) != expected ||
+                recorder.response_send_all_calls.load(std::memory_order_acquire) != expected) {
+                error = std::string(side) + " unexpected upstream count during " + phase;
+                return false;
+            }
+            usleep(5000);
+        }
+        return true;
+    };
     const auto wait_request_count =
         [&](Recorder& recorder, Child& process, const char* side, size_t expected) {
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
@@ -39926,39 +39929,39 @@ static bool run_root_empty_query_proxy_differential_self_checks(std::string& err
         std::copy(std::begin(values), std::end(values), std::begin(unchanged));
         return rejects_four_way(unchanged, changed, name);
     };
-    const auto mutate_source =
-        [&](const std::string& from, const std::string& to, const char* name, bool preserve_size) {
-            std::string candidate = sources[0];
-            const size_t offset = candidate.find(from);
-            if (from.empty() || from == to || offset == std::string::npos ||
-                has_later_fixture_match(candidate, from, offset)) {
-                error = std::string("#372 source mutation precondition failed: ") + name;
+    const auto mutate_source = [&](const std::string& from,
+                                   const std::string& to,
+                                   const char* name,
+                                   bool preserve_size) {
+        std::string candidate = sources[0];
+        const size_t offset = candidate.find(from);
+        if (from.empty() || from == to || offset == std::string::npos ||
+            has_later_fixture_match(candidate, from, offset)) {
+            error = std::string("#372 source mutation precondition failed: ") + name;
+            return false;
+        }
+        candidate.replace(offset, from.size(), to);
+        if (preserve_size) {
+            const std::string padding = "        }, failure_policy: {";
+            const size_t padding_offset = candidate.find(padding);
+            if (padding_offset == std::string::npos) {
+                error = "#372 source mutation padding fixture was missing";
                 return false;
             }
-            candidate.replace(offset, from.size(), to);
-            if (preserve_size) {
-                const std::string padding = "        }, failure_policy: {";
-                const size_t padding_offset = candidate.find(padding);
-                if (padding_offset == std::string::npos) {
-                    error = "#372 source mutation padding fixture was missing";
-                    return false;
-                }
-                if (to.size() > from.size())
-                    candidate.erase(
-                        padding_offset,
-                        rut::test::checked_test_difference<size_t>(to.size(), from.size()));
-                else
-                    candidate.insert(
-                        padding_offset,
-                        rut::test::checked_test_difference<size_t>(from.size(), to.size()),
-                        ' ');
-                if (candidate.size() != sources[0].size()) {
-                    error = "#372 source mutation did not preserve canonical length";
-                    return false;
-                }
+            if (to.size() > from.size())
+                candidate.erase(padding_offset,
+                                rut::test::checked_test_difference<size_t>(to.size(), from.size()));
+            else
+                candidate.insert(padding_offset,
+                                 rut::test::checked_test_difference<size_t>(from.size(), to.size()),
+                                 ' ');
+            if (candidate.size() != sources[0].size()) {
+                error = "#372 source mutation did not preserve canonical length";
+                return false;
             }
-            return rejects_source(candidate, name);
-        };
+        }
+        return rejects_source(candidate, name);
+    };
     if (!mutate_source("listen 127.0.0.1:8004\n", "listen :8004\n", "wildcard-listener", false) ||
         !mutate_source("listen 127.0.0.1:8004\n",
                        "listen 127.0.0.1:804\n",
@@ -48856,8 +48859,7 @@ static bool capture_generated_exact_loopback_prefix_root_side(
                 program.config.failure_policy_count != 1u)
                 return false;
             const auto& bundle =
-                program.config
-                    .policy_bundles[rut::test::checked_test_difference(bundle_id, 1u)];
+                program.config.policy_bundles[rut::test::checked_test_difference(bundle_id, 1u)];
             if (!program.config.response_policy_id_is_valid(bundle.response_policy_id) ||
                 !program.config.failure_policy_id_is_valid(bundle.failure_policy_id) ||
                 bundle.timeout_failure_policy_id != 0u ||
@@ -56859,11 +56861,10 @@ static bool validate_custom_hide_timeout_loaded_program(
                        custom_name))
             return false;
         const auto& failure =
-            program->config.failure_policies[rut::test::checked_test_difference(
-                bundle.failure_policy_id, 1u)];
-        const auto& timeout =
-            program->config.failure_policies[rut::test::checked_test_difference(
-                bundle.timeout_failure_policy_id, 1u)];
+            program->config
+                .failure_policies[rut::test::checked_test_difference(bundle.failure_policy_id, 1u)];
+        const auto& timeout = program->config.failure_policies[rut::test::checked_test_difference(
+            bundle.timeout_failure_policy_id, 1u)];
         const auto failure_head =
             expected_head == static_cast<u16>(rut::ResponsePolicyHeadMode::SuppressBody)
                 ? rut::FailurePolicyHeadMode::SuppressBody
@@ -56988,8 +56989,7 @@ static bool validate_custom_hide_timeout_loaded_program(
                            static_cast<u16>(rut::ResponsePolicyHeadMode::SuppressBody),
                            rut::ForwardResponseBufferingMode::None) ||
                 program->config
-                        .policy_bundles[rut::test::checked_test_difference(restored.next_state,
-                                                                                1u)]
+                        .policy_bundles[rut::test::checked_test_difference(restored.next_state, 1u)]
                         .response_policy_id != selected_response_policy_id) {
                 error = std::string("#630 selected HEAD restoration failed: ") + label;
                 return false;
@@ -57052,8 +57052,7 @@ static bool validate_custom_hide_timeout_loaded_program(
             return false;
         }
         const auto original_timeout =
-            program->config
-                .policy_bundles[rut::test::checked_test_difference(get_bundle_id, 1u)]
+            program->config.policy_bundles[rut::test::checked_test_difference(get_bundle_id, 1u)]
                 .response_read_timeout_seconds;
         program->config.policy_bundles[rut::test::checked_test_difference(get_bundle_id, 1u)]
             .response_read_timeout_seconds = 1u;
@@ -57265,15 +57264,15 @@ static bool validate_custom_hide_timeout_loaded_program(
         !program->config.failure_policy_id_is_valid(saved_failure) ||
         !program->config.timeout_failure_policy_id_is_valid(saved_timeout_failure) ||
         !policy_ok(program->config,
-                   program->config.response_policies[rut::test::checked_test_difference(
-                       saved_response, 1u)],
+                   program->config
+                       .response_policies[rut::test::checked_test_difference(saved_response, 1u)],
                    rut::ResponsePolicyHeadMode::Reject,
                    custom_name) ||
-        !failure_ok(program->config.failure_policies[rut::test::checked_test_difference(
-                        saved_failure, 1u)],
-                    502u,
-                    rut::FailurePolicyHeadMode::Reject,
-                    "Bad Gateway") ||
+        !failure_ok(
+            program->config.failure_policies[rut::test::checked_test_difference(saved_failure, 1u)],
+            502u,
+            rut::FailurePolicyHeadMode::Reject,
+            "Bad Gateway") ||
         !failure_ok(program->config.failure_policies[rut::test::checked_test_difference(
                         saved_timeout_failure, 1u)],
                     504u,
@@ -57493,8 +57492,8 @@ static bool run_converter_request_length_rut_side(
                     result.next_state > loaded.value->config.policy_bundle_count)
                     return false;
                 const auto& bundle =
-                    loaded.value->config.policy_bundles[rut::test::checked_test_difference(
-                        result.next_state, 1u)];
+                    loaded.value->config
+                        .policy_bundles[rut::test::checked_test_difference(result.next_state, 1u)];
                 return bundle.response_policy_id == expected_response_policy_id &&
                        bundle.response_policy_id <= loaded.value->config.response_policy_count &&
                        exact_policy(loaded.value->config
@@ -57890,9 +57889,10 @@ static bool run_converter_request_length_rut_side(
             legacy.erase(legacy.begin() + rut::test::checked_test_integer<ptrdiff_t>(suffix_offset),
                          legacy.begin() + rut::test::checked_test_sum<ptrdiff_t>(
                                               suffix_offset, expected_suffix.size()));
-            legacy.insert(legacy.begin() + rut::test::checked_test_integer<ptrdiff_t>(suffix_offset),
-                          legacy_suffix.begin(),
-                          legacy_suffix.end());
+            legacy.insert(
+                legacy.begin() + rut::test::checked_test_integer<ptrdiff_t>(suffix_offset),
+                legacy_suffix.begin(),
+                legacy_suffix.end());
             std::vector<char> htab_corruption = expected_wire;
             htab_corruption[rut::test::checked_test_sum<size_t>(suffix_offset,
                                                                 strlen("X-Test: "))] = ' ';
@@ -61932,9 +61932,8 @@ static bool validate_explicit_timeout_head_generated_source(const std::string& s
         error = "#270 generated verified RIR did not bind ID2 true/ID1 false to one bundle";
         return false;
     }
-    const auto& rir_bundle =
-        rir.value.module.policy_bundles[rut::test::checked_test_difference(
-            rir_head->preflight_forward_policy_bundle_id, 1u)];
+    const auto& rir_bundle = rir.value.module.policy_bundles[rut::test::checked_test_difference(
+        rir_head->preflight_forward_policy_bundle_id, 1u)];
     if (rir_bundle.response_read_timeout_seconds != 1u ||
         rir_bundle.response_buffering != rut::ForwardResponseBufferingMode::None ||
         rir_bundle.response_policy_id == 0u || rir_bundle.failure_policy_id == 0u ||
@@ -62146,9 +62145,8 @@ static bool validate_explicit_timeout_get_generated_provenance(const std::string
         error = "#271 inactivity verified RIR lost exact GET ID1 forward operands";
         return false;
     }
-    const auto& rir_bundle =
-        rir.value.module.policy_bundles[rut::test::checked_test_difference(
-            rir_get->preflight_forward_policy_bundle_id, 1u)];
+    const auto& rir_bundle = rir.value.module.policy_bundles[rut::test::checked_test_difference(
+        rir_get->preflight_forward_policy_bundle_id, 1u)];
     if (rir_bundle.response_read_timeout_seconds != 1u ||
         rir_bundle.response_buffering != rut::ForwardResponseBufferingMode::CompleteContentLength ||
         rir_bundle.response_policy_id == 0u || rir_bundle.failure_policy_id == 0u ||
@@ -63028,7 +63026,8 @@ static bool run_explicit_timeout_head_phase_differential(const char* rut_path, s
             std::cerr << ", fragment-delay="
                       << elapsed_seconds(nginx.last_origin_fragment_ns, nginx.request_complete_ns)
                       << ", fragment-to-first-byte="
-                      << elapsed_seconds(nginx.first_downstream_byte_ns, nginx.last_origin_fragment_ns);
+                      << elapsed_seconds(nginx.first_downstream_byte_ns,
+                                         nginx.last_origin_fragment_ns);
         std::cerr << ")\n";
         if (!capture_timeout_head_phase_side(rut_path, false, kPhases[index], index, rut, error)) {
             error = std::string("generated RUT ") + timeout_head_phase_name(kPhases[index]) + ": " +
@@ -63071,19 +63070,20 @@ static bool run_explicit_timeout_head_phase_differential(const char* rut_path, s
                       << " delta=" << static_cast<double>(delta) / 1e9 << "\n";
             if (kPhases[index] == TimeoutHeadPhase::DelayedPartialHeaderHold) {
                 std::cerr << "PASS: #268 delayed partial-header origin-to-first-byte seconds="
-                          << elapsed_seconds(nginx.first_downstream_byte_ns, nginx.last_origin_fragment_ns)
+                          << elapsed_seconds(nginx.first_downstream_byte_ns,
+                                             nginx.last_origin_fragment_ns)
                           << "/"
-                          << elapsed_seconds(rut.first_downstream_byte_ns, rut.last_origin_fragment_ns)
+                          << elapsed_seconds(rut.first_downstream_byte_ns,
+                                             rut.last_origin_fragment_ns)
                           << " (pinned nginx retained the initial header-read deadline)\n";
             }
         } else {
-            std::cerr
-                << "PASS: #268 complete_head_success nginx/RUT request-to-first-byte "
-                   "seconds="
-                << elapsed_seconds(nginx.first_downstream_byte_ns, nginx.request_complete_ns)
-                << "/"
-                << elapsed_seconds(rut.first_downstream_byte_ns, rut.request_complete_ns)
-                << " (both before the 750ms timeout floor)\n";
+            std::cerr << "PASS: #268 complete_head_success nginx/RUT request-to-first-byte "
+                         "seconds="
+                      << elapsed_seconds(nginx.first_downstream_byte_ns, nginx.request_complete_ns)
+                      << "/"
+                      << elapsed_seconds(rut.first_downstream_byte_ns, rut.request_complete_ns)
+                      << " (both before the 750ms timeout floor)\n";
         }
     }
     return true;
@@ -65355,13 +65355,10 @@ static bool run_fixed_upload_head_incomplete_fragments_timeout_differential(
               << static_cast<double>(elapsed_ns[1]) / 1e9
               << " delta=" << static_cast<double>(timeout_delta) / 1e9;
     if (two_fragments) {
-        std::cerr << " F1="
-                  << elapsed_seconds(fragment_sent_ns[0], request_complete_ns[0]) << "/"
+        std::cerr << " F1=" << elapsed_seconds(fragment_sent_ns[0], request_complete_ns[0]) << "/"
                   << elapsed_seconds(fragment_sent_ns[1], request_complete_ns[1])
-                  << " F2="
-                  << elapsed_seconds(second_fragment_sent_ns[0], request_complete_ns[0])
-                  << "/"
-                  << elapsed_seconds(second_fragment_sent_ns[1], request_complete_ns[1]);
+                  << " F2=" << elapsed_seconds(second_fragment_sent_ns[0], request_complete_ns[0])
+                  << "/" << elapsed_seconds(second_fragment_sent_ns[1], request_complete_ns[1]);
     }
     std::cerr << "\n";
     return true;
@@ -66330,10 +66327,9 @@ static bool run_converter_default_buffering_incomplete_clean_eof_differential(
               << elapsed_seconds(origin_released_ns[0], origin_sent_ns[0]) << "/"
               << elapsed_seconds(first_downstream_ns[0], origin_released_ns[0]) << "/"
               << elapsed_seconds(downstream_eof_ns[0], origin_released_ns[0])
-              << " RUT=" << elapsed_seconds(origin_released_ns[1], origin_sent_ns[1])
-              << "/" << elapsed_seconds(first_downstream_ns[1], origin_released_ns[1])
-              << "/" << elapsed_seconds(downstream_eof_ns[1], origin_released_ns[1])
-              << "\n";
+              << " RUT=" << elapsed_seconds(origin_released_ns[1], origin_sent_ns[1]) << "/"
+              << elapsed_seconds(first_downstream_ns[1], origin_released_ns[1]) << "/"
+              << elapsed_seconds(downstream_eof_ns[1], origin_released_ns[1]) << "\n";
     return true;
 }
 
@@ -69505,9 +69501,8 @@ static bool validate_explicit_off_loaded_program(const std::string& source_path,
     const auto baseline_fn = get->fn;
     auto& selected_bundle =
         program->config.policy_bundles[rut::test::checked_test_difference(baseline_state, 1u)];
-    auto& selected_response =
-        program->config.response_policies[rut::test::checked_test_difference(
-            selected_bundle.response_policy_id, 1u)];
+    auto& selected_response = program->config.response_policies[rut::test::checked_test_difference(
+        selected_bundle.response_policy_id, 1u)];
     const u16 baseline_response_id = selected_bundle.response_policy_id;
     const u16 baseline_failure_id = selected_bundle.failure_policy_id;
     const u16 baseline_timeout_failure_id = selected_bundle.timeout_failure_policy_id;
@@ -82187,8 +82182,8 @@ static bool run_converter_default_buffering_three_publication_differential_impl(
                   << static_cast<double>(first_elapsed[0]) / 1e9 << "/"
                   << static_cast<double>(eof_elapsed[0]) / 1e9 << "/"
                   << static_cast<double>(peer_elapsed[0]) / 1e9
-                  << " RUT=" << elapsed_seconds(second_write_ns[1], first_write_ns[1])
-                  << "/" << elapsed_seconds(third_write_ns[1], second_write_ns[1]) << "/"
+                  << " RUT=" << elapsed_seconds(second_write_ns[1], first_write_ns[1]) << "/"
+                  << elapsed_seconds(third_write_ns[1], second_write_ns[1]) << "/"
                   << static_cast<double>(first_elapsed[1]) / 1e9 << "/"
                   << static_cast<double>(eof_elapsed[1]) / 1e9 << "/"
                   << static_cast<double>(peer_elapsed[1]) / 1e9
@@ -90412,9 +90407,10 @@ int main(int argc, char** argv) {
     const u64 default_buffering_origin_closed_ns =
         default_buffering_timeout_origin.response_peer_closed_ns.load(std::memory_order_acquire);
     const double first_byte_seconds =
-        elapsed_seconds(default_buffering_timeout_observation.first_downstream_byte_ns, default_buffering_origin_sent_ns);
-    const double eof_seconds =
-        elapsed_seconds(default_buffering_timeout_observation.downstream_eof_ns, default_buffering_origin_sent_ns);
+        elapsed_seconds(default_buffering_timeout_observation.first_downstream_byte_ns,
+                        default_buffering_origin_sent_ns);
+    const double eof_seconds = elapsed_seconds(
+        default_buffering_timeout_observation.downstream_eof_ns, default_buffering_origin_sent_ns);
     const double origin_close_seconds =
         elapsed_seconds(default_buffering_origin_closed_ns, default_buffering_origin_sent_ns);
     std::cerr << "PASS: pinned nginx default response buffering drops incomplete body at "
@@ -90496,11 +90492,12 @@ int main(int argc, char** argv) {
     std::cerr
         << "PASS: pinned nginx default response buffering honors one explicit downstream close "
            "after incomplete-body inactivity (header/EOF/origin-close seconds="
-        << elapsed_seconds(default_buffering_close_timeout_observation.first_downstream_byte_ns, close_timeout_origin_sent_ns)
+        << elapsed_seconds(default_buffering_close_timeout_observation.first_downstream_byte_ns,
+                           close_timeout_origin_sent_ns)
         << "/"
-        << elapsed_seconds(default_buffering_close_timeout_observation.downstream_eof_ns, close_timeout_origin_sent_ns)
-        << "/"
-        << elapsed_seconds(close_timeout_origin_closed_ns, close_timeout_origin_sent_ns)
+        << elapsed_seconds(default_buffering_close_timeout_observation.downstream_eof_ns,
+                           close_timeout_origin_sent_ns)
+        << "/" << elapsed_seconds(close_timeout_origin_closed_ns, close_timeout_origin_sent_ns)
         << ", one exact upstream request)\n";
 
     Recorder default_buffering_complete_origin;
@@ -90581,19 +90578,20 @@ int main(int argc, char** argv) {
     const u64 complete_part3_origin_ns =
         default_buffering_complete_origin.response_fragment_sent_ns[2].load(
             std::memory_order_acquire);
-    std::cerr
-        << "PASS: pinned nginx default response buffering withholds fragmented complete "
-           "body, then emits it atomically (origin-gaps="
-        << elapsed_seconds(complete_part2_origin_ns, complete_first_origin_ns) << "/"
-        << elapsed_seconds(complete_part3_origin_ns, complete_part2_origin_ns) << "/"
-        << elapsed_seconds(complete_final_origin_ns, complete_part3_origin_ns)
-        << ", origin-span/final-to-first/final-to-complete/final-to-origin-close seconds="
-        << elapsed_seconds(complete_final_origin_ns, complete_first_origin_ns) << "/"
-        << elapsed_seconds(default_buffering_complete_observation.first_downstream_byte_ns, complete_final_origin_ns)
-        << "/"
-        << elapsed_seconds(default_buffering_complete_observation.downstream_complete_ns, complete_final_origin_ns)
-        << "/" << elapsed_seconds(complete_origin_closed_ns, complete_final_origin_ns)
-        << ", four origin writes, one upstream request)\n";
+    std::cerr << "PASS: pinned nginx default response buffering withholds fragmented complete "
+                 "body, then emits it atomically (origin-gaps="
+              << elapsed_seconds(complete_part2_origin_ns, complete_first_origin_ns) << "/"
+              << elapsed_seconds(complete_part3_origin_ns, complete_part2_origin_ns) << "/"
+              << elapsed_seconds(complete_final_origin_ns, complete_part3_origin_ns)
+              << ", origin-span/final-to-first/final-to-complete/final-to-origin-close seconds="
+              << elapsed_seconds(complete_final_origin_ns, complete_first_origin_ns) << "/"
+              << elapsed_seconds(default_buffering_complete_observation.first_downstream_byte_ns,
+                                 complete_final_origin_ns)
+              << "/"
+              << elapsed_seconds(default_buffering_complete_observation.downstream_complete_ns,
+                                 complete_final_origin_ns)
+              << "/" << elapsed_seconds(complete_origin_closed_ns, complete_final_origin_ns)
+              << ", four origin writes, one upstream request)\n";
 
     Recorder default_buffering_close_complete_origin;
     default_buffering_close_complete_origin.wait_response_peer_close = true;
@@ -90703,11 +90701,14 @@ int main(int argc, char** argv) {
         << ", origin-span/final-to-first/final-to-complete/final-to-EOF/"
            "final-to-origin-close seconds="
         << elapsed_seconds(close_part4_origin_ns, close_part1_origin_ns) << "/"
-        << elapsed_seconds(default_buffering_close_complete_observation.first_downstream_byte_ns, close_part4_origin_ns)
+        << elapsed_seconds(default_buffering_close_complete_observation.first_downstream_byte_ns,
+                           close_part4_origin_ns)
         << "/"
-        << elapsed_seconds(default_buffering_close_complete_observation.downstream_complete_ns, close_part4_origin_ns)
+        << elapsed_seconds(default_buffering_close_complete_observation.downstream_complete_ns,
+                           close_part4_origin_ns)
         << "/"
-        << elapsed_seconds(default_buffering_close_complete_observation.downstream_eof_ns, close_part4_origin_ns)
+        << elapsed_seconds(default_buffering_close_complete_observation.downstream_eof_ns,
+                           close_part4_origin_ns)
         << "/" << elapsed_seconds(close_origin_closed_ns, close_part4_origin_ns)
         << ", four origin writes, one exact upstream request)\n";
 
@@ -90813,21 +90814,24 @@ int main(int argc, char** argv) {
     const u64 combined_origin_closed_ns =
         default_combined_buffering_post_origin.response_peer_closed_ns.load(
             std::memory_order_acquire);
-    std::cerr
-        << "PASS: pinned nginx defaults buffer a fragmented positive-CL POST before origin "
-           "connect and withhold its fragmented complete response (request-prefix-to-suffix="
-        << elapsed_seconds(default_combined_buffering_post_observation.request_suffix_sent_ns, default_combined_buffering_post_observation.request_prefix_sent_ns)
-        << ", origin-gaps="
-        << elapsed_seconds(combined_part2_origin_ns, combined_part1_origin_ns) << "/"
-        << elapsed_seconds(combined_part3_origin_ns, combined_part2_origin_ns) << "/"
-        << elapsed_seconds(combined_part4_origin_ns, combined_part3_origin_ns)
-        << ", origin-span/final-to-first/final-to-complete/final-to-origin-close seconds="
-        << elapsed_seconds(combined_part4_origin_ns, combined_part1_origin_ns) << "/"
-        << elapsed_seconds(default_combined_buffering_post_observation.first_downstream_byte_ns, combined_part4_origin_ns)
-        << "/"
-        << elapsed_seconds(default_combined_buffering_post_observation.downstream_complete_ns, combined_part4_origin_ns)
-        << "/" << elapsed_seconds(combined_origin_closed_ns, combined_part4_origin_ns)
-        << ", four origin writes, one exact binary upstream request)\n";
+    std::cerr << "PASS: pinned nginx defaults buffer a fragmented positive-CL POST before origin "
+                 "connect and withhold its fragmented complete response (request-prefix-to-suffix="
+              << elapsed_seconds(default_combined_buffering_post_observation.request_suffix_sent_ns,
+                                 default_combined_buffering_post_observation.request_prefix_sent_ns)
+              << ", origin-gaps="
+              << elapsed_seconds(combined_part2_origin_ns, combined_part1_origin_ns) << "/"
+              << elapsed_seconds(combined_part3_origin_ns, combined_part2_origin_ns) << "/"
+              << elapsed_seconds(combined_part4_origin_ns, combined_part3_origin_ns)
+              << ", origin-span/final-to-first/final-to-complete/final-to-origin-close seconds="
+              << elapsed_seconds(combined_part4_origin_ns, combined_part1_origin_ns) << "/"
+              << elapsed_seconds(
+                     default_combined_buffering_post_observation.first_downstream_byte_ns,
+                     combined_part4_origin_ns)
+              << "/"
+              << elapsed_seconds(default_combined_buffering_post_observation.downstream_complete_ns,
+                                 combined_part4_origin_ns)
+              << "/" << elapsed_seconds(combined_origin_closed_ns, combined_part4_origin_ns)
+              << ", four origin writes, one exact binary upstream request)\n";
 
     Recorder default_buffering_eof_origin;
     default_buffering_eof_origin.gate_incomplete_response_close = true;
@@ -90899,9 +90903,11 @@ int main(int argc, char** argv) {
                  "until clean origin EOF, then flushes the exact prefix and closes "
                  "(send-to-release/release-to-first/release-to-EOF seconds="
               << elapsed_seconds(eof_origin_released_ns, eof_origin_sent_ns) << "/"
-              << elapsed_seconds(default_buffering_eof_observation.first_downstream_byte_ns, eof_origin_released_ns)
+              << elapsed_seconds(default_buffering_eof_observation.first_downstream_byte_ns,
+                                 eof_origin_released_ns)
               << "/"
-              << elapsed_seconds(default_buffering_eof_observation.downstream_eof_ns, eof_origin_released_ns)
+              << elapsed_seconds(default_buffering_eof_observation.downstream_eof_ns,
+                                 eof_origin_released_ns)
               << ", one upstream request)\n";
 
     Recorder default_buffering_close_eof_origin;
@@ -90983,13 +90989,13 @@ int main(int argc, char** argv) {
            "after authorized clean origin EOF and publishes the exact incomplete prefix "
            "(send-to-authorization/authorization-to-release/release-to-first/release-to-EOF "
            "seconds="
-        << elapsed_seconds(close_eof_origin_authorized_ns, close_eof_origin_sent_ns)
+        << elapsed_seconds(close_eof_origin_authorized_ns, close_eof_origin_sent_ns) << "/"
+        << elapsed_seconds(close_eof_origin_released_ns, close_eof_origin_authorized_ns) << "/"
+        << elapsed_seconds(default_buffering_close_eof_observation.first_downstream_byte_ns,
+                           close_eof_origin_released_ns)
         << "/"
-        << elapsed_seconds(close_eof_origin_released_ns, close_eof_origin_authorized_ns)
-        << "/"
-        << elapsed_seconds(default_buffering_close_eof_observation.first_downstream_byte_ns, close_eof_origin_released_ns)
-        << "/"
-        << elapsed_seconds(default_buffering_close_eof_observation.downstream_eof_ns, close_eof_origin_released_ns)
+        << elapsed_seconds(default_buffering_close_eof_observation.downstream_eof_ns,
+                           close_eof_origin_released_ns)
         << ", one exact upstream request)\n";
 
     // Restore the converter fragment's minimal nginx config for the existing

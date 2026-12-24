@@ -61,7 +61,7 @@ void check(const Config& config, TestCase* _tc) {
     const Str inputs[] = {path_input, lit_str("{}"), payload_input, lifetime_input, lifetime_input};
     const Str outputs[] = {
         {"a\0b", 3}, lit_str(R"({"stamp":{"length":2}})"), {"a\0b", 3}, {"a\0b", 3}};
-    for (u32 route = 0; route < 5; add_test_count(route)) {
+    for (size_t route = 0; route < 5; add_test_count(route)) {
         const auto handler = config.routes[route].ws_frame_handler;
         REQUIRE(handler);
         for (bool client : {false, true}) {
@@ -98,7 +98,7 @@ void check(const Config& config, TestCase* _tc) {
         slice = pool.alloc();
         REQUIRE(slice);
     }
-    for (u32 route = 0; route < 5; add_test_count(route)) {
+    for (size_t route = 0; route < 5; add_test_count(route)) {
         const auto input = inputs[route];
         const auto result =
             config.routes[route].ws_frame_handler(conn.get(),

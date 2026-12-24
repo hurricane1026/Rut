@@ -13,11 +13,11 @@ using namespace rut;
 template <size_t Capacity>
 static ChunkStatus feed_with_body(ChunkedParser& parser,
                                   const u8* input,
-                                  u32 end,
-                                  u32& offset,
+                                  size_t end,
+                                  size_t& offset,
                                   u8 (&body)[Capacity],
-                                  u32& body_len) {
-    u32 available = 0;
+                                  size_t& body_len) {
+    size_t available = 0;
     if (sub_overflow(end, offset, &available)) test::test_arithmetic_failure();
     const u8* fragment = input + offset;
     i64 consumed = 0;
@@ -41,9 +41,9 @@ static ChunkStatus feed_with_body(ChunkedParser& parser,
 // Feed all bytes in one span, preserving the parser's first non-data status.
 template <size_t Capacity>
 static ChunkStatus feed_all(
-    ChunkedParser* parser, const u8* input, u32 length, u8 (&body)[Capacity], u32* body_len) {
+    ChunkedParser* parser, const u8* input, size_t length, u8 (&body)[Capacity], size_t* body_len) {
     *body_len = 0;
-    u32 offset = 0;
+    size_t offset = 0;
     while (offset < length) {
         const auto status = feed_with_body(*parser, input, length, offset, body, *body_len);
         if (status != ChunkStatus::Data) return status;
@@ -58,8 +58,8 @@ static bool mem_eq(const u8* a, const char* b, u32 len) {
     return true;
 }
 
-static u32 str_len(const char* s) {
-    return test::checked_test_integer<u32>(__builtin_strlen(s));
+static size_t str_len(const char* s) {
+    return __builtin_strlen(s);
 }
 
 // ============================================================================
@@ -73,7 +73,7 @@ TEST(chunked, single) {
     const char* raw = "5\r\nhello\r\n0\r\n\r\n";
     auto len = str_len(raw);
     u8 body[256];
-    u32 body_len = 0;
+    size_t body_len = 0;
 
     ChunkStatus s = feed_all(&p, reinterpret_cast<const u8*>(raw), len, body, &body_len);
     CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ChunkStatus::Done));
@@ -88,7 +88,7 @@ TEST(chunked, multiple) {
     const char* raw = "5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n";
     auto len = str_len(raw);
     u8 body[256];
-    u32 body_len = 0;
+    size_t body_len = 0;
 
     ChunkStatus s = feed_all(&p, reinterpret_cast<const u8*>(raw), len, body, &body_len);
     CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ChunkStatus::Done));
@@ -127,7 +127,7 @@ TEST(chunked, hex_upper) {
     const char* raw = "A\r\n0123456789\r\n0\r\n\r\n";
     auto len = str_len(raw);
     u8 body[256];
-    u32 body_len = 0;
+    size_t body_len = 0;
 
     ChunkStatus s = feed_all(&p, reinterpret_cast<const u8*>(raw), len, body, &body_len);
     CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ChunkStatus::Done));
@@ -142,7 +142,7 @@ TEST(chunked, hex_lower) {
     const char* raw = "a\r\n0123456789\r\n0\r\n\r\n";
     auto len = str_len(raw);
     u8 body[256];
-    u32 body_len = 0;
+    size_t body_len = 0;
 
     ChunkStatus s = feed_all(&p, reinterpret_cast<const u8*>(raw), len, body, &body_len);
     CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ChunkStatus::Done));
@@ -157,7 +157,7 @@ TEST(chunked, extension) {
     const char* raw = "5;ext=val\r\nhello\r\n0\r\n\r\n";
     auto len = str_len(raw);
     u8 body[256];
-    u32 body_len = 0;
+    size_t body_len = 0;
 
     ChunkStatus s = feed_all(&p, reinterpret_cast<const u8*>(raw), len, body, &body_len);
     CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ChunkStatus::Done));
@@ -172,7 +172,7 @@ TEST(chunked, trailer) {
     const char* raw = "0\r\nX-Trailer: value\r\n\r\n";
     auto len = str_len(raw);
     u8 body[256];
-    u32 body_len = 0;
+    size_t body_len = 0;
 
     ChunkStatus s = feed_all(&p, reinterpret_cast<const u8*>(raw), len, body, &body_len);
     CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ChunkStatus::Done));
@@ -186,7 +186,7 @@ TEST(chunked, empty) {
     const char* raw = "0\r\n\r\n";
     auto len = str_len(raw);
     u8 body[256];
-    u32 body_len = 0;
+    size_t body_len = 0;
 
     ChunkStatus s = feed_all(&p, reinterpret_cast<const u8*>(raw), len, body, &body_len);
     CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ChunkStatus::Done));
@@ -203,8 +203,8 @@ TEST(chunked, incremental) {
     const auto* input = reinterpret_cast<const u8*>(raw);
 
     u8 body[256];
-    u32 body_len = 0;
-    u32 offset = 0;
+    size_t body_len = 0;
+    size_t offset = 0;
     ChunkStatus final_status = ChunkStatus::NeedMore;
 
     while (offset < len) {
@@ -235,14 +235,14 @@ TEST(chunked, large) {
     constexpr char kHeader[] = "3e8\r\n";
     constexpr char kTrailer[] = "\r\n0\r\n\r\n";
     test::append_test_bytes(buf, pos, kHeader, sizeof(kHeader) - 1);
-    for (u32 i = 0; i < 1000; ++i) {
+    for (size_t i = 0; i < 1000; ++i) {
         const auto letter = range_constant<'A'>() + bounded_remainder<26>(i);
         test::append_test_byte(buf, pos) = letter.to<u8>();
     }
     test::append_test_bytes(buf, pos, kTrailer, sizeof(kTrailer) - 1);
 
     u8 body[1024];
-    u32 body_len = 0;
+    size_t body_len = 0;
 
     ChunkStatus s = feed_all(&p, buf, pos, body, &body_len);
     CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ChunkStatus::Done));
@@ -266,11 +266,11 @@ TEST(chunked, split_across_calls) {
         p.reset();
 
         u8 body[256];
-        u32 body_len = 0;
+        size_t body_len = 0;
         ChunkStatus final_status = ChunkStatus::NeedMore;
 
         // Feed first part.
-        u32 offset = 0;
+        size_t offset = 0;
         while (offset < split) {
             const auto before = offset;
             const auto status = feed_with_body(p, input, split, offset, body, body_len);
@@ -315,7 +315,7 @@ TEST(chunked, invalid_hex) {
     const char* raw = "XY\r\n";
     auto len = str_len(raw);
     u8 body[256];
-    u32 body_len = 0;
+    size_t body_len = 0;
 
     ChunkStatus s = feed_all(&p, reinterpret_cast<const u8*>(raw), len, body, &body_len);
     CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ChunkStatus::Error));
@@ -328,7 +328,7 @@ TEST(chunked, missing_crlf) {
     const char* raw = "5\r\nhelloX";
     auto len = str_len(raw);
     u8 body[256];
-    u32 body_len = 0;
+    size_t body_len = 0;
 
     ChunkStatus s = feed_all(&p, reinterpret_cast<const u8*>(raw), len, body, &body_len);
 
@@ -393,7 +393,7 @@ TEST(error, data_lf_missing) {
     ChunkedParser p;
     p.reset();
     u8 body[64];
-    u32 body_len = 0;
+    size_t body_len = 0;
     ChunkStatus s = feed_all(&p, input, 8, body, &body_len);
     CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ChunkStatus::Error));
 }
@@ -404,7 +404,7 @@ TEST(error, trailer_lf_missing) {
     ChunkedParser p;
     p.reset();
     u8 body[64];
-    u32 body_len = 0;
+    size_t body_len = 0;
     const auto s = feed_all(&p, input, 5, body, &body_len);
     CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ChunkStatus::Error));
 }
@@ -415,7 +415,7 @@ TEST(error, trailer_end_lf_missing) {
     ChunkedParser p;
     p.reset();
     u8 body[64];
-    u32 body_len = 0;
+    size_t body_len = 0;
     ChunkStatus s = feed_all(&p, input, 5, body, &body_len);
     CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ChunkStatus::Done));
     // Feed more after completion

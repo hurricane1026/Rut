@@ -62,7 +62,7 @@ bool write_file(const std::string& path, const std::string& bytes, mode_t mode =
             close(fd);
             return false;
         }
-        test::add_test_count(written, test::checked_test_integer<u32>(n));
+        test::add_test_count(written, n);
     }
     return close(fd) == 0;
 }
@@ -806,7 +806,7 @@ u16 listening_port(const std::string& output) {
         test::add_test_count(digits);
         if (digits > 5u) return 0u;
         value = test::checked_test_sum(test::checked_test_product(value, 10u),
-                                       test::checked_test_difference<u32>(output[cursor], '0'));
+                                       test::checked_test_difference<u8>(output[cursor], '0'));
         cursor++;
     }
     if (digits == 0u || value == 0u || value > 65535u) return 0u;

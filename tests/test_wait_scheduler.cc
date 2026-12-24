@@ -143,7 +143,7 @@ TEST(wait_scheduler, batch_limit_and_fifo_at_64_65_and_129_owners) {
         for (u32 turn = 0; turn < 3; ++turn) {
             const u32 before = calls;
             owners.loop.drain_ready_jit_handlers();
-            u32 completed = 0;
+            size_t completed = 0;
             REQUIRE(!sub_overflow(calls, before, &completed));
             CHECK_EQ(completed, 64u);
             CHECK(owners.loop.has_ready_jit_handlers());

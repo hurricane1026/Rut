@@ -796,7 +796,7 @@ std::vector<RutNode> parse_rut_route_nodes(const std::string& rut_text) {
                                              test::checked_test_difference<size_t>(q2, q1), 1u))));
             cpos = test::checked_test_sum<size_t>(q2, 1u);
         }
-        std::vector<u32> clusters;
+        std::vector<size_t> clusters;
         size_t fpos = 0;
         while (true) {
             fpos = body.find("forward(envoy_cluster_", fpos);
@@ -806,7 +806,7 @@ std::vector<RutNode> parse_rut_route_nodes(const std::string& rut_text) {
             size_t num_end = num_start;
             while (num_end < body.size() && std::isdigit(static_cast<unsigned char>(body[num_end])))
                 num_end++;
-            clusters.push_back(test::checked_test_integer<u32>(std::stoul(body.substr(
+            clusters.push_back(test::checked_test_integer<size_t>(std::stoul(body.substr(
                 num_start, test::checked_test_difference<size_t>(num_end, num_start)))));
             fpos = num_end;
         }

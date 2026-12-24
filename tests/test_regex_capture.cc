@@ -145,7 +145,7 @@ TEST(regex_capture, replacement_limits_are_atomic_and_storage_is_owned) {
                1);
     CHECK_EQ(output.len.value(), 64u);
     for (auto& c : input) c = 'z';
-    for (u32 i = 0; i < output.len.value(); test::add_test_count(i)) CHECK_EQ(output.ptr[i], 'b');
+    for (i64 i = 0; i < output.len.value(); test::add_test_count(i)) CHECK_EQ(output.ptr[i], 'b');
     SliceArena absent;
     CHECK_EQ(capture_regex_replace(*program, absent, lit_str("a"), {}, &output), 0);
     CHECK(output.ptr == nullptr);

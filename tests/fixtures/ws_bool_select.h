@@ -61,7 +61,7 @@ void check(TestCase* _tc, const Config& config) {
     REQUIRE_EQ(config.route_count, 6u);
     const Str payloads[] = {
         {"", 0}, {"ok", 2}, {"server", 6}, {"xxxx", 4}, {"longer", 6}, {"\0\xff", 2}};
-    for (u32 i = 0; i < 5; add_test_count(i)) {
+    for (size_t i = 0; i < 5; add_test_count(i)) {
         const auto handler = config.routes[i].ws_frame_handler;
         REQUIRE(handler);
         for (bool client : {false, true}) {

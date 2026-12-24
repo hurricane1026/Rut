@@ -110,7 +110,7 @@ struct Source {
             if (n < 0 && errno == EINTR) continue;
             if (n <= 0) return false;
             bytes += n;
-            test::subtract_test_count(len, test::checked_test_integer<u32>(n));
+            test::subtract_test_count(len, n);
         }
         return true;
     }
@@ -226,7 +226,7 @@ TEST(native_program, mtls_pin_and_request_property_execute_after_source_removal)
                                      source_bytes + written,
                                      test::checked_test_difference<size_t>(source_len, written));
         REQUIRE_GT(amount, 0);
-        test::add_test_count(written, test::checked_test_integer<u32>(amount));
+        test::add_test_count(written, amount);
     }
     static constexpr char kNegativeRoutes[] =
         "\nroute GET \"/wrong-pin\" {\n"

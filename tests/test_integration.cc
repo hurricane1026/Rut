@@ -28211,8 +28211,8 @@ TEST(proxy_iouring_request_body, tls_upload) {
         const i32 n = ssl_read_retry_eintr(ssl, buf, sizeof(buf));
         u32 status = 0;
         if (n >= 12)
-            status = test::checked_test_sum<decltype(status)>((buf[9] - '0') * 100 + (buf[10] - '0') * 10,
-                                                 (buf[11] - '0'));
+            status = test::checked_test_sum<decltype(status)>(
+                (buf[9] - '0') * 100 + (buf[10] - '0') * 10, (buf[11] - '0'));
         SSL_free(ssl);
         close(fd);
         // The stopgap ceiling on TLS sits in tls_in_buf (ciphertext; ~33 KB of body
@@ -29202,11 +29202,11 @@ struct RecordingUpstream {
                             }
                             if (second_header_len != 0 && second_len >= second_want) break;
                             if (second_len == sizeof(s->request)) break;
-                            const auto more = recv_timeout(
-                                client,
-                                s->request + second_len,
-                                test::checked_test_difference<size_t>(sizeof(s->request), second_len),
-                                100);
+                            const auto more = recv_timeout(client,
+                                                           s->request + second_len,
+                                                           test::checked_test_difference<size_t>(
+                                                               sizeof(s->request), second_len),
+                                                           100);
                             if (more == -EAGAIN) continue;
                             if (more <= 0) break;
                             test::add_test_count(second_len, more);
@@ -34712,7 +34712,8 @@ route GET "/fixed" {
             for (u32 ii = 0; ii < block.inst_count; ii++) {
                 if (block.insts[ii].op == rir::Opcode::ReqSetTargetTransform) {
                     saw_transform_opcode[fi] = true;
-                    CHECK_EQ(block.insts[ii].imm.i32_val, test::checked_test_sum<decltype(block.insts[ii].imm.i32_val)>(fi, 1u));
+                    CHECK_EQ(block.insts[ii].imm.i32_val,
+                             test::checked_test_sum<decltype(block.insts[ii].imm.i32_val)>(fi, 1u));
                 }
                 if (block.insts[ii].op == rir::Opcode::RetForward ||
                     block.insts[ii].op == rir::Opcode::RetForwardBundle)
@@ -42053,11 +42054,11 @@ TEST(route, public_ordinary_source_bounded_buffering_fragmented_success_reuses_d
     char second[sizeof(kExpectedTwo) + 16u]{};
     u32 second_len = 0;
     while (second_len < sizeof(kExpectedTwo) - 1u) {
-        const auto got =
-            recv_timeout(client.fd,
-                         second + second_len,
-                         test::checked_test_difference<size_t>(sizeof(kExpectedTwo) - 1u, second_len),
-                         5000);
+        const auto got = recv_timeout(
+            client.fd,
+            second + second_len,
+            test::checked_test_difference<size_t>(sizeof(kExpectedTwo) - 1u, second_len),
+            5000);
         REQUIRE_GT(got, 0);
         test::add_test_count(second_len, got);
     }
@@ -52738,10 +52739,11 @@ static bool get_complete_reply_starts_with(i32 fd, const char* path, const char*
     u32 length = 0;
     u32 total = 0;  // header + body bytes once the header is complete
     for (u32 attempt = 0; attempt < 32; attempt++) {
-        const auto got = recv_timeout(fd,
-                                      reply + length,
-                                      test::checked_test_difference<size_t>(sizeof(reply) - 1, length),
-                                      3000);
+        const auto got =
+            recv_timeout(fd,
+                         reply + length,
+                         test::checked_test_difference<size_t>(sizeof(reply) - 1, length),
+                         3000);
         if (got <= 0) return false;
         test::add_test_count(length, got);
         reply[length] = '\0';

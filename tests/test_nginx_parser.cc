@@ -8339,7 +8339,8 @@ TEST(nginx_converter, lowers_canonical_model_to_stable_rut_source) {
                 memcpy(golden.data + sizeof(kExpected) - 1u,
                        exact_golden,
                        static_cast<u32>(exact_golden_len));
-                golden.len = test::checked_test_sum<decltype(golden.len)>(sizeof(kExpected) - 1u, exact_golden_len);
+                golden.len = test::checked_test_sum<decltype(golden.len)>(sizeof(kExpected) - 1u,
+                                                                          exact_golden_len);
             };
         nginx::RutSource root_golden{};
         nginx::RutSource exact_order_golden{};
@@ -21302,9 +21303,11 @@ TEST(nginx_converter_issue600, bounded_custom_names_preserve_spelling_and_loweri
         REQUIRE(directive_at != std::string::npos);
         CHECK_EQ(header.name.ptr, source.data() + name_at);
         CHECK_EQ(header.name_span.start, static_cast<u32>(name_at));
-        CHECK_EQ(header.name_span.end, test::checked_test_sum<decltype(header.name_span.end)>(name_at, name.size()));
+        CHECK_EQ(header.name_span.end,
+                 test::checked_test_sum<decltype(header.name_span.end)>(name_at, name.size()));
         CHECK_EQ(header.span.start, static_cast<u32>(directive_at));
-        CHECK_EQ(header.span.end, test::checked_test_sum<decltype(header.span.end)>(source.find(';', name_at), 1u));
+        CHECK_EQ(header.span.end,
+                 test::checked_test_sum<decltype(header.span.end)>(source.find(';', name_at), 1u));
         const auto lowered = nginx::lower_to_rut(parsed.value());
         REQUIRE(lowered);
         const std::string output(lowered.value().data, lowered.value().len);

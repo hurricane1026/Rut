@@ -37,20 +37,20 @@ static u32 encode(Str input, char* out) {
     static constexpr char alphabet[] =
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     const auto* bytes = reinterpret_cast<const u8*>(input.ptr);
-    safecpp::ModularBits<u32> accumulator{};
-    u32 bits = 0, length = 0;
-    const auto append_symbol = [&](u32 symbol) {
+    auto accumulator = safecpp::ModularBits{0u};
+    size_t bits = 0, length = 0;
+    const auto append_symbol = [&](decltype(accumulator.bits()) symbol) {
         out[length] = alphabet[symbol & 63u];
         test::add_test_count(length);
     };
     for (i64 i = 0; i < input.len.value(); test::add_test_count(i)) {
-        accumulator = accumulator.shift_left<8>() | safecpp::ModularBits<u32>{bytes[i]};
+        accumulator = accumulator.shift_left<8>() | decltype(accumulator){bytes[i]};
         test::add_test_count(bits, 8);
         while (bits >= 6) {
             test::subtract_test_count(bits, 6u);
             range_int<0, 8> shift;
             if (!shift.try_set(bits)) test::test_arithmetic_failure();
-            append_symbol(accumulator.bits() >> shift.to<u32>());
+            append_symbol(accumulator.bits() >> shift.index());
         }
     }
     if (bits) {
@@ -390,7 +390,7 @@ TEST(jwt_rs256, validates_signed_claims_before_publication) {
         REQUIRE(invalid.len.value() > 0);
         rejected(invalid, issuer, audience, 100);
     }
-    for (u32 index = 0; index < signed_token.len.value(); test::add_test_count(index))
+    for (i64 index = 0; index < signed_token.len.value(); test::add_test_count(index))
         invalid_token[index] = token[index];
     invalid_token[signed_token.len.value() - 1] =
         token[signed_token.len.value() - 1] == 'A' ? 'B' : 'A';

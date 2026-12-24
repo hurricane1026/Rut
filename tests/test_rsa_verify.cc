@@ -156,12 +156,12 @@ TEST(rsa_verify, key_widths_binary_empty_limits_and_strict_encoding) {
             unsigned char em[512];
             REQUIRE(RSA_public_decrypt(signature_len, signature, em, rsa, RSA_NO_PADDING) ==
                     static_cast<int>(signature_len));
-            const u32 positions[] = {0,
-                                     1,
-                                     2,
-                                     test::checked_test_difference(signature_len, 52),
-                                     test::checked_test_difference(signature_len, 33),
-                                     test::checked_test_difference(signature_len, 1)};
+            const size_t positions[] = {0,
+                                        1,
+                                        2,
+                                        test::checked_test_difference(signature_len, 52),
+                                        test::checked_test_difference(signature_len, 33),
+                                        test::checked_test_difference(signature_len, 1)};
             for (u32 index : positions) {
                 // A leading 1 can exceed a non-byte-aligned modulus; that
                 // representative is already covered by the explicit s == n test.

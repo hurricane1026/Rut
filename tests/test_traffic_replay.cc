@@ -29,9 +29,9 @@ static int replay_test_descriptor(int base, Offset offset) {
     return fd;
 }
 
-static bool replay_test_content_length(const u8* bytes, u32 header_length, i64* length) {
+static bool replay_test_content_length(const u8* bytes, size_t header_length, i64* length) {
     constexpr char kName[] = "\r\nContent-Length: ";
-    constexpr u32 kNameLength = sizeof(kName) - 1;
+    constexpr size_t kNameLength = sizeof(kName) - 1;
     if (header_length < kNameLength) return false;
     const auto* begin = reinterpret_cast<const char*>(bytes);
     const auto* end = begin + header_length;
@@ -41,7 +41,7 @@ static bool replay_test_content_length(const u8* bytes, u32 header_length, i64* 
         const char* line_end = value;
         while (line_end != end && *line_end != '\r') ++line_end;
         if (line_end == end || line_end == value) return false;
-        u32 digits = 0;
+        size_t digits = 0;
         return !add_overflow(line_end - value, 0, &digits) &&
                parse_integer32({value, digits}, length) && *length >= 0;
     }
@@ -1269,10 +1269,10 @@ TEST(replay_gap, large_header_truncated_by_smallloop) {
     const char prefix[] = "GET / HTTP/1.1\r\nHost: x\r\n";
     u32 pos = 0;
     test::append_test_bytes(entry.raw_headers, pos, prefix, sizeof(prefix) - 1);
-    constexpr u32 kPaddedLength = 5000;
+    constexpr size_t kPaddedLength = 5000;
     while (pos < kPaddedLength) {
         constexpr char kHeader[] = "X-Pad: aaaaaaaaaaaaaaaaaaaaaaaaa\r\n";
-        u32 remaining = 0;
+        size_t remaining = 0;
         REQUIRE(!sub_overflow(kPaddedLength, pos, &remaining));
         const size_t length = remaining < sizeof(kHeader) - 1 ? remaining : sizeof(kHeader) - 1;
         test::append_test_bytes(entry.raw_headers, pos, kHeader, length);
@@ -1327,7 +1327,7 @@ TEST(replay_gap, format_static_response_wire_format) {
         i64 content_length = -1;
         CHECK(replay_test_content_length(data, body_start, &content_length));
         CHECK_EQ(content_length, tc.body_len);
-        u32 body_len = 0;
+        size_t body_len = 0;
         CHECK(!sub_overflow(len, body_start, &body_len));
         CHECK_EQ(body_len, tc.body_len);
 

@@ -241,7 +241,7 @@ struct TempSource {
                 ::close(fd);
                 return false;
             }
-            test::add_test_count(pos, test::checked_test_integer<u32>(n));
+            test::add_test_count(pos, n);
         }
         return ::close(fd) == 0;
     }

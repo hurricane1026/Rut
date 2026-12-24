@@ -48,9 +48,9 @@ TEST(string_split, matches_a_nonoverlapping_reference_on_repetitive_inputs) {
     REQUIRE(pool.init(8));
     SliceArena arena;
     REQUIRE(arena.init(&pool));
-    auto state = ModularBits<u32>{173u};
+    auto state = ModularBits{173u};
     const auto kNext = [&]() {
-        state = state * ModularBits<u32>{1664525u} + ModularBits<u32>{1013904223u};
+        state = state * ModularBits{1664525u} + ModularBits{1013904223u};
         return state.bits();
     };
     for (u32 sample = 0; sample < 2048; ++sample) {

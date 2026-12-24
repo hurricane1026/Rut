@@ -24,8 +24,8 @@ struct KV {
     const char* value;
 };
 
-u32 slen(const char* s) {
-    return test::checked_test_integer<u32>(__builtin_strlen(s));
+size_t slen(const char* s) {
+    return __builtin_strlen(s);
 }
 
 nghttp2_nv to_nv(const KV& kv) {
@@ -38,9 +38,10 @@ nghttp2_nv to_nv(const KV& kv) {
     return nv;
 }
 
-bool copy_decoded_field(const nghttp2_nv& field, char* arena, u32 capacity, u32& used, KV& out) {
-    u32 value_pos = 0;
-    u32 next = 0;
+bool copy_decoded_field(
+    const nghttp2_nv& field, char* arena, size_t capacity, size_t& used, KV& out) {
+    size_t value_pos = 0;
+    size_t next = 0;
     if (add_overflow(used, field.namelen, &value_pos) || !try_add_to(&value_pos, 1u) ||
         add_overflow(value_pos, field.valuelen, &next) || !try_add_to(&next, 1u) || next > capacity)
         return false;
@@ -56,8 +57,8 @@ bool copy_decoded_field(const nghttp2_nv& field, char* arena, u32 capacity, u32&
     return true;
 }
 
-template <size_t Capacity, typename Encode>
-void append_hpack_header(u8 (&block)[Capacity], u32& used, const KV& field, Encode encode) {
+template <size_t Capacity, typename Count, typename Encode>
+void append_hpack_header(u8 (&block)[Capacity], Count& used, const KV& field, Encode encode) {
     const Str name{field.name, slen(field.name)};
     const Str value{field.value, slen(field.value)};
     // A literal can contain a name index plus two string length prefixes.
@@ -78,7 +79,7 @@ i32 nghttp2_decode(const u8* block, u32 len, KV* out, char* arena, u32 arena_cap
     const u8* in = block;
     size_t inlen = len;
     u32 nout = 0;
-    u32 ap = 0;
+    size_t ap = 0;
     i32 result = -1;
     for (;;) {
         nghttp2_nv nv;
@@ -125,7 +126,7 @@ TEST(hpack_diff, our_encode_nghttp2_inflate) {
 
     u8 block[4096];
     u32 bp = 0;
-    for (u32 i = 0; i < kN; i++) append_hpack_header(block, bp, reqs[i], hpack::encode_header);
+    for (size_t i = 0; i < kN; i++) append_hpack_header(block, bp, reqs[i], hpack::encode_header);
 
     KV out[32];
     char arena[4096];
@@ -208,7 +209,7 @@ TEST(hpack_diff, sequence_shared_dynamic_table) {
 namespace {
 u32 g_rng = 0xdeadbeefu;
 u32 rnd() {
-    auto bits = ModularBits<u32>{g_rng};
+    auto bits = ModularBits{g_rng};
     bits = bits ^ bits.shift_left<13>();
     bits = bits ^ bits.shift_right<17>();
     g_rng = (bits ^ bits.shift_left<5>()).bits();
@@ -235,13 +236,13 @@ TEST(hpack_diff, fuzz_both_directions) {
                 break;
             }
             char* nm = src + sp;
-            for (u32 j = 0; j < nl; j++)
+            for (size_t j = 0; j < nl; j++)
                 test::append_test_byte(src, sp) = test::checked_test_sum<char>('a', rnd() % 26u);
             test::append_test_byte(src, sp) = '\0';
             char* vl_p = src + sp;
             // Printable values (nghttp2 validates header field values somewhat;
             // keep them clean so the differential is about HPACK, not validation).
-            for (u32 j = 0; j < vl; j++)
+            for (size_t j = 0; j < vl; j++)
                 test::append_test_byte(src, sp) = test::checked_test_sum<char>(0x20, rnd() % 0x5eu);
             test::append_test_byte(src, sp) = '\0';
             kvs[i].name = nm;
@@ -252,7 +253,8 @@ TEST(hpack_diff, fuzz_both_directions) {
         // Direction A: rut encode -> nghttp2 inflate.
         u8 block[8192];
         u32 bp = 0;
-        for (u32 i = 0; i < nh; i++) append_hpack_header(block, bp, kvs[i], hpack::encode_header);
+        for (size_t i = 0; i < nh; i++)
+            append_hpack_header(block, bp, kvs[i], hpack::encode_header);
         KV out[8];
         char arena[8192];
         i32 dn = nghttp2_decode(block, bp, out, arena, sizeof(arena), 8);
@@ -312,7 +314,7 @@ TEST(hpack_diff, our_indexing_encoder_vs_nghttp2_inflate) {
         KV out[16];
         char arena[2048];
         u32 nout = 0;
-        u32 ap = 0;
+        size_t ap = 0;
         const u8* in = block;
         size_t inlen = bp;
         bool ok = true;

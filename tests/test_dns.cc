@@ -22,7 +22,7 @@ constexpr u8 kAliasRecord[] = {0xc0, 12,  0,   5,   0, 1,   0,   0,   0,   0,   
                                'l',  'i', 'a', 's', 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 0};
 
 template <size_t Capacity>
-u32 response(u8 (&packet)[Capacity], u32 length, u16 type = 1, u32 ttl = 1) {
+size_t response(u8 (&packet)[Capacity], size_t length, u16 type = 1, i64 ttl = 1) {
     put(packet + 2, 0x8180);
     put(packet + 6, 1);
     u8 record[sizeof(kAddressRecord)];
@@ -82,7 +82,7 @@ struct Peer {
             if (n > 12 && n <= kMaxRequestSize) {
                 __atomic_add_fetch(&p.queries, 1u, __ATOMIC_RELAXED);
                 if (!p.silence) {
-                    const auto question = test::checked_test_integer<u32>(n);
+                    const auto question = test::checked_test_integer<size_t>(n);
                     auto length = response(packet, question, 1, p.ttl);
                     if (p.alias && packet[12] == 5 && !memcmp(packet + 13, "cache", 5)) {
                         length = question;

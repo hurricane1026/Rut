@@ -44,7 +44,7 @@ TEST(public_key, invalid_input_does_not_publish_a_partial_key) {
     char too_big[RsaPublicKey::kMaxDerBytes + 1]{};
     CHECK(!key.load({too_big, sizeof(too_big)}));
     const Str full = der(kRfcRsaSpki);
-    for (u32 len = 1; len < full.len.value(); test::add_test_count(len)) {
+    for (i64 len = 1; len < full.len.value(); test::add_test_count(len)) {
         CHECK(!key.load({full.ptr, len}));
         CHECK(!key.valid());
     }
@@ -82,7 +82,7 @@ TEST(public_key, noncanonical_ber_is_not_an_alternate_key_configuration) {
     ber[0] = kRfcRsaSpki[0];
     ber[1] = 0x83;
     ber[2] = 0;
-    for (u32 i = 2; i < sizeof(kRfcRsaSpki); ++i)
+    for (size_t i = 2; i < sizeof(kRfcRsaSpki); ++i)
         ber[test::checked_test_sum(i, 1)] = kRfcRsaSpki[i];
     CHECK(!key.load(der(ber)));
     CHECK(!key.valid());
@@ -117,7 +117,7 @@ static Str jwk(char (&buffer)[2048],
     u32 length = 0;
     const Str parts[] = {prefix, modulus, suffix};
     for (Str part : parts) {
-        for (u32 i = 0; i < part.len.value(); test::add_test_count(i))
+        for (i64 i = 0; i < part.len.value(); test::add_test_count(i))
             test::append_test_byte(buffer, length) = part.ptr[i];
     }
     return {buffer, length};
@@ -352,7 +352,7 @@ TEST(public_key, jwks_rejects_ambiguous_ids_and_invalid_set_shapes) {
     CHECK(!key.load_rs256_jwks(valid, lit_str("")));
     char oversized_id[129]{};
     CHECK(!key.load_rs256_jwks(valid, {oversized_id, sizeof(oversized_id)}));
-    for (u32 length = 0; length < valid.len.value(); test::add_test_count(length)) {
+    for (i64 length = 0; length < valid.len.value(); test::add_test_count(length)) {
         CHECK(!key.load_rs256_jwks({valid.ptr, length}, lit_str("fixed")));
         CHECK(!key.valid());
     }

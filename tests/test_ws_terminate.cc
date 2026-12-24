@@ -87,7 +87,7 @@ TEST(ws_terminate, json_payload_validation_bounds_and_recovery) {
     memset(deep + sizeof(deep) / 2, ']', sizeof(deep) / 2);
     CHECK_FALSE(valid(deep, sizeof(deep)));
     char nodes[2 * json::kMaxNodes + 1];
-    u32 nodes_used = 0;
+    size_t nodes_used = 0;
     test::append_test_byte(nodes, nodes_used) = '[';
     for (u32 i = 0; i < json::kMaxNodes; ++i) {
         test::append_test_byte(nodes, nodes_used) = '0';
@@ -613,17 +613,17 @@ WsFrameAction record(void* c, WsOpcode op, const u8* payload, u64 len, bool from
 const u8 kKeyIn[4] = {0x11, 0x22, 0x33, 0x44};
 
 // Append one frame and return the length of that frame.
-template <size_t Capacity>
-u32 append_ws_frame(u8 (&buf)[Capacity],
-                    u32& used,
-                    WsOpcode op,
-                    bool fin,
-                    bool masked,
-                    const u8* payload,
-                    u32 len) {
+template <size_t Capacity, typename Count>
+size_t append_ws_frame(u8 (&buf)[Capacity],
+                       Count& used,
+                       WsOpcode op,
+                       bool fin,
+                       bool masked,
+                       const u8* payload,
+                       size_t len) {
     u8 header[kWsMaxHeaderSize];
     const auto header_size = ws_write_header(header, op, fin, masked, kKeyIn, len);
-    u32 total = 0;
+    size_t total = 0;
     if (header_size > sizeof(header) || add_overflow(header_size, len, &total))
         test::test_arithmetic_failure();
     test::append_test_bytes(buf, used, header, header_size);
@@ -634,18 +634,19 @@ u32 append_ws_frame(u8 (&buf)[Capacity],
 }
 
 template <size_t Capacity>
-u32 build_at(u8 (&buf)[Capacity],
-             u32 offset,
-             WsOpcode op,
-             bool fin,
-             bool masked,
-             const u8* payload,
-             u32 len) {
+size_t build_at(u8 (&buf)[Capacity],
+                size_t offset,
+                WsOpcode op,
+                bool fin,
+                bool masked,
+                const u8* payload,
+                size_t len) {
     return append_ws_frame(buf, offset, op, fin, masked, payload, len);
 }
 
 template <size_t Capacity>
-u32 build(u8 (&buf)[Capacity], WsOpcode op, bool fin, bool masked, const u8* payload, u32 len) {
+size_t build(
+    u8 (&buf)[Capacity], WsOpcode op, bool fin, bool masked, const u8* payload, size_t len) {
     return build_at(buf, 0, op, fin, masked, payload, len);
 }
 
@@ -673,17 +674,17 @@ i64 remaining_ws_fixture_bytes(i64 length, i64 offset) {
 
 // Parse one complete frame, copying its unmasked payload without crossing either span.
 template <size_t Capacity, size_t PayloadCapacity>
-u32 parse_one(const u8 (&buf)[Capacity],
-              i64 len,
-              bool masked,
-              WsFrameHeader* h,
-              u8 (&pl)[PayloadCapacity],
-              i64 offset = 0) {
+size_t parse_one(const u8 (&buf)[Capacity],
+                 i64 len,
+                 bool masked,
+                 WsFrameHeader* h,
+                 u8 (&pl)[PayloadCapacity],
+                 i64 offset = 0) {
     if (offset < 0 || len > Capacity || len <= offset) return 0;
     const i64 remaining = remaining_ws_fixture_bytes(len, offset);
     const u8* const frame = buf + offset;
     if (ws_parse_header(frame, remaining, masked, h) != ParseStatus::Complete) return 0;
-    u32 total = 0;
+    size_t total = 0;
     if (h->payload_len < 0 || h->payload_len > PayloadCapacity ||
         add_overflow(h->header_len, h->payload_len, &total) || total > remaining)
         return 0;
@@ -1133,9 +1134,11 @@ TEST(ws_terminate, json_number_text_binding_and_rewrite_fail_closed) {
     u32 depth_len = 0;
     const char kDepthPrefix[] = R"({"v":1,"a":)";
     test::append_test_bytes(too_deep, depth_len, kDepthPrefix, sizeof(kDepthPrefix) - 1);
-    for (u32 i = 0; i < json::kMaxDepth + 1; ++i) test::append_test_byte(too_deep, depth_len) = '[';
+    for (size_t i = 0; i < json::kMaxDepth + 1; ++i)
+        test::append_test_byte(too_deep, depth_len) = '[';
     test::append_test_byte(too_deep, depth_len) = '1';
-    for (u32 i = 0; i < json::kMaxDepth + 1; ++i) test::append_test_byte(too_deep, depth_len) = ']';
+    for (size_t i = 0; i < json::kMaxDepth + 1; ++i)
+        test::append_test_byte(too_deep, depth_len) = ']';
     test::append_test_byte(too_deep, depth_len) = '}';
     rejects_parser_bound(too_deep, depth_len);
 
@@ -1474,7 +1477,7 @@ TEST(ws_terminate, borrowed_binary_reassembles_partial_frames_and_relays_control
         CHECK(h.opcode == WsOpcode::Ping);
         CHECK_EQ(decoded[0], 'P');
         const u32 n = build(in, WsOpcode::Continuation, true, masked, last, sizeof(last));
-        const u32 split = remaining_ws_fixture_bytes(n, 2);
+        const auto split = remaining_ws_fixture_bytes(n, 2);
         REQUIRE(
             ws_inspect(
                 st, in, split, out, sizeof(out), msg, sizeof(msg), record, &r, &used, &produced) ==
@@ -2089,7 +2092,7 @@ TEST(ws_terminate, fragmented_message_handler_sees_whole) {
     u8 in[128];
     const u8 a[] = {'A', 'A', 'A'};
     const u8 c[] = {'B', 'B'};
-    u32 n = build(in, WsOpcode::Text, /*fin=*/false, false, a, 3);          // first fragment
+    auto n = build(in, WsOpcode::Text, /*fin=*/false, false, a, 3);             // first fragment
     append_ws_frame(in, n, WsOpcode::Continuation, /*fin=*/true, false, c, 2);  // final fragment
 
     u8 out[128], mbuf[256];
@@ -2755,14 +2758,14 @@ TEST(ws_terminate, closing_reader_handles_fragmented_data_controls_and_split_clo
         checked_index_range<sizeof(wire)> splits;
         REQUIRE(checked_index_range<sizeof(wire)>::try_make(length, &splits));
         for (const auto split : splits) {
-            const auto chunk_size = (split + range_constant<1>()).to<u32>();
+            const auto chunk_size = (split + range_constant<1>()).index();
             auto st = make_state(masked);
             st.max_message_size = 128;
             u8 buffered[256], control[kWsMaxControlPayload], pong[256], decoded[128];
             u32 source = 0, used = 0, pings = 0;
             bool closed = false;
             while (source < length && !closed) {
-                u32 remaining = 0;
+                i64 remaining = 0;
                 REQUIRE(!sub_overflow(length, source, &remaining));
                 const auto take = remaining < chunk_size ? remaining : chunk_size;
                 test::append_test_bytes(buffered, used, wire + source, take);
@@ -2814,7 +2817,7 @@ TEST(ws_terminate, closing_reader_continues_a_partially_inspected_data_frame) {
         u8 wire[128], output[256], message[64], ping[kWsMaxControlPayload];
         const u8 data[] = {'a', 'b', 'c', 'd', 'e', 'f'};
         u32 n = build(wire, WsOpcode::Text, false, masked, data, sizeof(data));
-        const u32 first_len = remaining_ws_fixture_bytes(n, 3);
+        const auto first_len = remaining_ws_fixture_bytes(n, 3);
         i64 consumed = 0, produced = 0;
         REQUIRE(ws_inspect(st,
                            wire,
@@ -3052,19 +3055,18 @@ TEST(ws_terminate, large_frame_arrives_in_bounded_chunks) {
     static u8 input[kLen + kWsMaxHeaderSize], message[kLen], output[kLen + kWsMaxHeaderSize];
     const u8 key[] = {0x11, 0x22, 0x33, 0x44};
     const u32 header = ws_write_header(input, WsOpcode::Binary, true, true, key, kLen);
-    u32 length = 0;
+    size_t length = 0;
     REQUIRE(!add_overflow(header, kLen, &length));
     REQUIRE_LE(length, sizeof(input));
     u8* const wire_payload = input + header;
-    for (u32 i = 0; i < kLen; ++i) wire_payload[i] = bounded_remainder<256>(i).to<u8>();
+    for (size_t i = 0; i < kLen; ++i) wire_payload[i] = bounded_remainder<256>(i).to<u8>();
     ws_unmask(wire_payload, kLen, key);
     WsInspector st = make_state(true);
     Recorder recorder;
     i64 offset = 0, produced = 0;
     while (offset < length) {
-        const auto left =
-            test::checked_test_integer<u32>(remaining_ws_fixture_bytes(length, offset));
-        const u32 chunk = left < 4093 ? left : 4093;
+        const auto left = remaining_ws_fixture_bytes(length, offset);
+        const i64 chunk = left < 4093 ? left : 4093;
         i64 consumed = 0;
         REQUIRE(ws_inspect(st,
                            input + offset,
@@ -3090,7 +3092,7 @@ TEST(ws_terminate, large_frame_arrives_in_bounded_chunks) {
     REQUIRE_GE(remaining_ws_fixture_bytes(produced, h.header_len), kLen);
     u8* const decoded_payload = output + h.header_len;
     ws_unmask(decoded_payload, h.payload_len, h.mask_key);
-    for (u32 i = 0; i < kLen; ++i)
+    for (size_t i = 0; i < kLen; ++i)
         REQUIRE_EQ(decoded_payload[i], bounded_remainder<256>(i).to<u8>());
 }
 

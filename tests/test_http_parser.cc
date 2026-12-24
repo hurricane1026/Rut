@@ -31,11 +31,11 @@ static ParseStatus parse_raw(const u8* raw, u32 len, ParsedRequest* req, HttpPar
 // Feed data byte-by-byte, calling parse() after each byte.
 // Returns final status.
 static ParseStatus parse_incremental(const u8* raw,
-                                     u32 len,
+                                     i64 len,
                                      ParsedRequest* req,
                                      HttpParser* parser) {
     parser->reset();
-    for (u32 i = 0; i < len;) {
+    for (i64 i = 0; i < len;) {
         test::add_test_count(i);
         ParseStatus s = parser->parse(raw, i, req);
         if (s != ParseStatus::Incomplete) return s;
@@ -745,7 +745,7 @@ TEST(Corpus, ValidRequests) {
         CHECK_EQ(static_cast<u8>(req.method), static_cast<u8>(v.method));
 
         // Check path
-        const auto path_len = test::checked_test_integer<u32>(__builtin_strlen(v.path));
+        const auto path_len = __builtin_strlen(v.path);
         if (!req.path.eq(Str{v.path, path_len})) {
             rut::test::out("  FAIL vector: ");
             rut::test::out(v.name);
@@ -1553,7 +1553,7 @@ TEST(Edge, LongUri) {
     u32 pos = 0;
     const char method[] = "GET /";
     test::append_test_bytes(buf, pos, method, sizeof(method) - 1);
-    for (u32 i = 0; i < 1000; i++) test::append_test_byte(buf, pos) = 'a';
+    for (size_t i = 0; i < 1000; i++) test::append_test_byte(buf, pos) = 'a';
     const char rest[] = " HTTP/1.1\r\n\r\n";
     test::append_test_bytes(buf, pos, rest, sizeof(rest) - 1);
 
@@ -1637,7 +1637,7 @@ TEST(Edge, LongHeaderValue) {
     u32 rl_len = sizeof(rl) - 1;
     test::append_test_bytes(buf, pos, rl, rl_len);
 
-    for (u32 i = 0; i < 500; i++) test::append_test_byte(buf, pos) = 'x';
+    for (size_t i = 0; i < 500; i++) test::append_test_byte(buf, pos) = 'x';
     test::append_test_byte(buf, pos) = '\r';
     test::append_test_byte(buf, pos) = '\n';
     test::append_test_byte(buf, pos) = '\r';
@@ -1658,7 +1658,7 @@ TEST(Edge, LongHeaderName) {
     u32 rl_len = sizeof(rl) - 1;
     test::append_test_bytes(buf, pos, rl, rl_len);
 
-    for (u32 i = 0; i < 200; i++) test::append_test_byte(buf, pos) = 'x';
+    for (size_t i = 0; i < 200; i++) test::append_test_byte(buf, pos) = 'x';
     test::append_test_byte(buf, pos) = ':';
     test::append_test_byte(buf, pos) = ' ';
     test::append_test_byte(buf, pos) = 'v';
@@ -2613,7 +2613,7 @@ TEST(NginxLong, RequestLine200Chars) {
     u32 pos = 0;
     const char prefix[] = "GET /foo";
     test::append_test_bytes(buf, pos, prefix, sizeof(prefix) - 1);
-    for (u32 i = 0; i < 200; i++) test::append_test_byte(buf, pos) = 'x';
+    for (size_t i = 0; i < 200; i++) test::append_test_byte(buf, pos) = 'x';
     const char suffix[] = "bar HTTP/1.0\r\n\r\n";
     test::append_test_bytes(buf, pos, suffix, sizeof(suffix) - 1);
 
@@ -2630,7 +2630,7 @@ TEST(NginxLong, HeaderValue200Chars) {
     u32 pos = 0;
     const char prefix[] = "GET / HTTP/1.1\r\nX-Foo: foo";
     test::append_test_bytes(buf, pos, prefix, sizeof(prefix) - 1);
-    for (u32 i = 0; i < 200; i++) test::append_test_byte(buf, pos) = 'x';
+    for (size_t i = 0; i < 200; i++) test::append_test_byte(buf, pos) = 'x';
     const char suffix[] = "bar\r\n\r\n";
     test::append_test_bytes(buf, pos, suffix, sizeof(suffix) - 1);
 
@@ -2646,7 +2646,7 @@ TEST(NginxLong, RequestLine2000Chars) {
     u32 pos = 0;
     const char prefix[] = "GET /";
     test::append_test_bytes(buf, pos, prefix, sizeof(prefix) - 1);
-    for (u32 i = 0; i < 2000; i++) test::append_test_byte(buf, pos) = 'a';
+    for (size_t i = 0; i < 2000; i++) test::append_test_byte(buf, pos) = 'a';
     const char suffix[] = " HTTP/1.1\r\n\r\n";
     test::append_test_bytes(buf, pos, suffix, sizeof(suffix) - 1);
 
@@ -3266,7 +3266,7 @@ TEST(IncrSplit, SplitInCRLFCRLF) {
     HttpParser parser;
     ParsedRequest req;
     static constexpr char raw[] = "GET / HTTP/1.1\r\n\r\n";
-    constexpr u32 len = sizeof(raw) - 1;
+    constexpr i64 len = sizeof(raw) - 1;
 
     // Split right before final \r\n (at the \r of \r\n\r\n)
     for (auto split = len - 4; split < len; ++split) {
@@ -3403,7 +3403,7 @@ TEST(HeaderValueEdge, VeryLongValue) {
     u32 pos = 0;
     const char prefix[] = "GET / HTTP/1.1\r\nX-Big: ";
     test::append_test_bytes(buf, pos, prefix, sizeof(prefix) - 1);
-    for (u32 i = 0; i < 1000; i++)
+    for (size_t i = 0; i < 1000; i++)
         test::append_test_byte(buf, pos) = test::checked_test_integer<u8>('a' + (i % 26));
     const char suffix[] = "\r\n\r\n";
     test::append_test_bytes(buf, pos, suffix, sizeof(suffix) - 1);
@@ -3561,7 +3561,7 @@ TEST(URIChars, LongQueryString) {
     u32 pos = 0;
     const char prefix[] = "GET /search?q=";
     test::append_test_bytes(buf, pos, prefix, sizeof(prefix) - 1);
-    for (u32 i = 0; i < 200; i++)
+    for (size_t i = 0; i < 200; i++)
         test::append_test_byte(buf, pos) = test::checked_test_integer<u8>('a' + (i % 26));
     const char suffix[] = "&page=1 HTTP/1.1\r\n\r\n";
     test::append_test_bytes(buf, pos, suffix, sizeof(suffix) - 1);
@@ -3666,7 +3666,7 @@ static ParseStatus parse_response_raw(const u8* raw,
 }
 
 static bool find_resp_header(const ParsedResponse& resp, const char* name, Str* out_value) {
-    const auto name_len = test::checked_test_integer<u32>(__builtin_strlen(name));
+    const auto name_len = __builtin_strlen(name);
     for (u32 i = 0; i < resp.header_count; i++) {
         if (resp.headers[i].name.len.value() == name_len) {
             bool match = true;
@@ -4150,8 +4150,8 @@ TEST(PathCanon, canonical_view_matches_expected) {
         }
         CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Complete));
 
-        const auto path_len = test::checked_test_integer<u32>(__builtin_strlen(c.path_exp));
-        const auto canon_len = test::checked_test_integer<u32>(__builtin_strlen(c.canon_exp));
+        const auto path_len = __builtin_strlen(c.path_exp);
+        const auto canon_len = __builtin_strlen(c.canon_exp);
 
         if (!req.path.eq(Str{c.path_exp, path_len})) {
             rut::test::out("  FAIL canon case: ");
@@ -4269,7 +4269,7 @@ TEST(request_parser, full_target_fragment_witness_survives_long_query_and_resets
 // flag, so the exactly-full boundary must not be mistaken for truncation.
 TEST(response_parser, headers_truncated_flag) {
     // Build "HTTP/1.1 200 OK\r\n" + n distinct "x-hN: v\r\n" headers + CRLF.
-    auto build = [](char (&out)[2048], u32 n) -> u32 {
+    auto build = [](char (&out)[2048], size_t n) {
         u32 o = 0;
         constexpr char status[] = "HTTP/1.1 200 OK\r\n";
         constexpr char name[] = "x-h";
@@ -4311,9 +4311,9 @@ TEST(response_parser, headers_truncated_flag) {
     }
 }
 
-static u32 request_header_end(const char* raw) {
+static i64 request_header_end(const char* raw) {
     const char* end = strstr(raw, "\r\n\r\n");
-    return end == nullptr ? 0 : test::checked_test_sum<u32>(end - raw, 4u);
+    return end == nullptr ? 0 : test::checked_test_sum<i64>(end - raw, 4u);
 }
 
 TEST(http_parser, request_body_override_rewrites_length_and_preserves_tail) {
@@ -4342,7 +4342,7 @@ TEST(http_parser, request_body_override_rewrites_length_and_preserves_tail) {
     CHECK(strstr(buffer, "Content-Length: 1\r\n") != nullptr);
     const char* expected_tail = "zGET /next HTTP/1.1\r\n\r\n";
     CHECK(memcmp(buffer + header_end, expected_tail, strlen(expected_tail)) == 0);
-    CHECK_EQ(total, test::checked_test_difference<u32>(strlen(tail), 2u));
+    CHECK_EQ(total, test::checked_test_difference<i64>(strlen(tail), 2u));
 
     memcpy(buffer, same, strlen(same));
     total = static_cast<u32>(strlen(same));

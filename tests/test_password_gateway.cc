@@ -390,7 +390,7 @@ struct PasswordH2Client {
         if (start < 0 || add_overflow(start, 10000, &deadline)) return false;
         for (;;) {
             Http2FrameHeader header{};
-            u32 consumed = 0;
+            size_t consumed = 0;
             if (parse_frame_header(input, used, &header) == ParseStatus::Complete &&
                 !add_overflow(kFrameHeaderSize, header.length.value(), &consumed) &&
                 consumed <= used) {
@@ -422,7 +422,7 @@ struct PasswordH2Client {
                 if (statuses[stream] != 0) return statuses[stream] == status;
                 continue;
             }
-            u32 available = 0;
+            size_t available = 0;
             auto timeout_ms = 0;
             const i64 now = test_mono_ms();
             if (sub_overflow(sizeof(input), used, &available) || available == 0 || now < 0 ||
@@ -457,7 +457,7 @@ void exercise_password_h2(rut::test::TestCase* _tc, PasswordServer<Loop>& server
     u8 reset[kFrameHeaderSize + 4u];
     const auto reset_size = write_rst_stream(reset, 9, Http2Error::Cancel);
     test::append_test_bytes(batch, count, reset, reset_size.to_u64());
-    const auto remaining = test::checked_test_difference<u32>(sizeof(batch), count);
+    const auto remaining = test::checked_test_difference(sizeof(batch), count);
     const auto second =
         PasswordH2Client::request(batch + count, remaining, 11, lit_str("/ok"), lit_str("wrong"));
     REQUIRE(second != 0);

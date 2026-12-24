@@ -14,7 +14,7 @@ Str view(const char* value) {
 }
 bool contains(Str haystack, Str needle) {
     if (!haystack.ptr || !needle.ptr || needle.len.value() > haystack.len.value()) return false;
-    for (u32 i = 0; i <= haystack.len.value() - needle.len.value(); test::add_test_count(i))
+    for (i64 i = 0; i <= haystack.len.value() - needle.len.value(); test::add_test_count(i))
         if (memcmp(haystack.ptr + i, needle.ptr, needle.len.value()) == 0) return true;
     return false;
 }
@@ -79,14 +79,14 @@ TEST(consumer_registry, snapshot_capacity_and_ambiguous_secrets) {
             static_cast<u32>(snprintf(bytes, sizeof(bytes), "{\"version\":1,\"consumers\":["));
         for (u32 i = 0; i < count; ++i)
             test::add_test_count(length,
-                                 test::checked_test_integer<u32>(snprintf(
+                                 test::checked_test_integer<size_t>(snprintf(
                                      bytes + length,
                                      test::checked_test_difference<size_t>(sizeof(bytes), length),
                                      "%s{\"id\":\"c%u\",\"enabled\":true,\"groups\":[]}",
                                      i ? "," : "",
                                      i)));
         test::add_test_count(length,
-                             test::checked_test_integer<u32>(snprintf(
+                             test::checked_test_integer<size_t>(snprintf(
                                  bytes + length,
                                  test::checked_test_difference<size_t>(sizeof(bytes), length),
                                  "],\"credentials\":[]}")));
@@ -552,7 +552,7 @@ TEST(consumer_registry, encoded_source_capacity_and_output_fail_closed) {
     u32 length = 0;
     for (u32 i = 0; i < 65; ++i) {
         test::add_test_count(length,
-                             test::checked_test_integer<u32>(snprintf(
+                             test::checked_test_integer<size_t>(snprintf(
                                  input + length,
                                  test::checked_test_difference<size_t>(sizeof(input), length),
                                  i == 0 ? "api_key=key" : "&f%u=value",

@@ -1636,7 +1636,8 @@ TEST(h2_request, ignored_host_does_not_consume_request_header_capacity) {
     test::append_test_byte(hs, n) = {{":scheme", 7}, {"https", 5}};
     test::append_test_byte(hs, n) = {{":authority", 10}, {"authority.test", 14}};
     test::append_test_byte(hs, n) = {{":path", 5}, {"/", 1}};
-    for (u32 i = 0; i < kMaxHeaders - 1; i++) test::append_test_byte(hs, n) = {{"x", 1}, {"v", 1}};
+    for (size_t i = 0; i < kMaxHeaders - 1; i++)
+        test::append_test_byte(hs, n) = {{"x", 1}, {"v", 1}};
     test::append_test_byte(hs, n) = {{"host", 4}, {"authority.test", 14}};
     ParsedRequest req;
     REQUIRE(h2_headers_to_request(hs, n, &req));
@@ -2422,7 +2423,7 @@ TEST(http2_conn, request_trailers_close_after_local_response) {
                   http2_flag::kEndHeaders | http2_flag::kEndStream,
                   1,
                   trailer_frame + kFrameHeaderSize,
-                  test::checked_test_difference<u32>(trailer_len, kFrameHeaderSize));
+                  test::checked_test_difference(trailer_len, kFrameHeaderSize));
     ow = 0;
     CHECK_FALSE(c.process(wire, trailer_len_without_header, out, sizeof(out), &ow, &cap).close);
     CHECK(stream->state == Http2StreamState::Closed);
@@ -2440,7 +2441,7 @@ TEST(http2_conn, fragmented_request_trailers_close_after_local_response) {
         http2_write_headers(request_frame, sizeof(request_frame), 1, request, 2, false);
     const i64 trailer_len =
         http2_write_headers(trailer_frame, sizeof(trailer_frame), 1, trailers, 1, true);
-    const auto trailer_payload = test::checked_test_difference<u32>(trailer_len, kFrameHeaderSize);
+    const auto trailer_payload = test::checked_test_difference(trailer_len, kFrameHeaderSize);
     u8 wire[640];
     u32 wire_len = with_preface(wire, request_frame, request_len);
     u8 out[256];
@@ -2508,7 +2509,7 @@ TEST(http2_client, response_end_stream_keeps_open_request_half_closed_remote) {
     fragmented.peer_settings_seen = true;
     fragmented.on_headers = nullptr;
     REQUIRE(fragmented.open_stream(1) != nullptr);
-    const auto payload_len = test::checked_test_difference<u32>(frame_len, kFrameHeaderSize);
+    const auto payload_len = test::checked_test_difference(frame_len, kFrameHeaderSize);
     const u32 first = payload_len / 2;
     u8 fragments[256];
     u32 fragments_len = put_frame(fragments,
@@ -3632,7 +3633,7 @@ TEST(h2_serving, inject_content_length_exposes_data_only_body) {
         buf[len] = static_cast<u8>(req[len]);
         test::add_test_count(len);
     }
-    const auto kBodyStart = test::checked_test_difference<u32>(len, 5u);  // just past "\r\n\r\n"
+    const auto kBodyStart = test::checked_test_difference(len, 5u);  // just past "\r\n\r\n"
     REQUIRE(h2_inject_content_length(buf, &len, kBodyStart, 5, sizeof(buf)));
 
     ParsedRequest parsed;
@@ -3642,7 +3643,7 @@ TEST(h2_serving, inject_content_length_exposes_data_only_body) {
     CHECK(parsed.has_content_length);
     CHECK_EQ(parsed.content_length, 5u);
     // The 5 body octets must be the final bytes, intact, after injection.
-    CHECK(Str(reinterpret_cast<const char*>(buf + test::checked_test_difference<u32>(len, 5u)), 5)
+    CHECK(Str(reinterpret_cast<const char*>(buf + test::checked_test_difference(len, 5u)), 5)
               .eq(Str{"abcde", 5}));
 }
 
@@ -3705,7 +3706,7 @@ TEST(h2_serving, inject_content_length_rejects_overflow) {
     u8 original[sizeof(buf)];
     __builtin_memcpy(original, buf, len);
     CHECK_FALSE(h2_inject_content_length(
-        buf, &len, test::checked_test_difference<u32>(len, 2u), 2, sizeof(buf)));
+        buf, &len, test::checked_test_difference(len, 2u), 2, sizeof(buf)));
     CHECK_EQ(len, before);
     CHECK_EQ(__builtin_memcmp(original, buf, len), 0);
     len = -1;
@@ -4814,7 +4815,7 @@ TEST(http2_client, response_data_and_fragmented_trailers) {
                             http2_flag::kEndHeaders,
                             1,
                             encoded + 10,
-                            test::checked_test_difference<u32>(full, 10u));
+                            test::checked_test_difference(full, 10u));
     CHECK(!c.process(in, n, out, sizeof(out), &written, &cap).close);
     CHECK_EQ(cap.headers_calls, 2u);
     CHECK(name_is(cap, 0, "grpc-status"));

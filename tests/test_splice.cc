@@ -83,10 +83,10 @@ u8 pattern(u32 i) {
     return (input * ModularBits<u8>{37} + ModularBits<u8>{11}).bits();
 }
 
-bool send_all(i32 fd, const u8* data, u32 len) {
-    u32 off = 0;
+bool send_all(int fd, const u8* data, size_t len) {
+    size_t off = 0;
     while (off < len) {
-        u32 remaining = 0;
+        size_t remaining = 0;
         if (sub_overflow(len, off, &remaining)) return false;
         const ssize_t n = ::send(fd, data + off, remaining, MSG_NOSIGNAL);
         if (n < 0 && errno == EINTR) continue;
@@ -95,10 +95,10 @@ bool send_all(i32 fd, const u8* data, u32 len) {
     return true;
 }
 
-bool read_exact(i32 fd, u8* data, u32 len) {
-    u32 off = 0;
+bool read_exact(int fd, u8* data, size_t len) {
+    size_t off = 0;
     while (off < len) {
-        u32 remaining = 0;
+        size_t remaining = 0;
         if (sub_overflow(len, off, &remaining)) return false;
         const ssize_t n = ::recv(fd, data + off, remaining, 0);
         if (n < 0 && errno == EINTR) continue;
@@ -628,7 +628,7 @@ TEST(iouring_splice, slow_downstream_arms_real_pollout_and_completes) {
     for (u32 i = 0; i < 16 && loop.relay_written_bytes < kBody; ++i) {
         REQUIRE(pump_once(loop));
         if (body_read < kBody) {
-            u32 remaining = 0;
+            size_t remaining = 0;
             REQUIRE(!sub_overflow(kBody, body_read, &remaining));
             const ssize_t n = ::recv(downstream[1], received + body_read, remaining, 0);
             if (n > 0)
@@ -638,7 +638,7 @@ TEST(iouring_splice, slow_downstream_arms_real_pollout_and_completes) {
         }
     }
     if (body_read < kBody) {
-        u32 remaining = 0;
+        size_t remaining = 0;
         REQUIRE(!sub_overflow(kBody, body_read, &remaining));
         REQUIRE(read_exact(downstream[1], received + body_read, remaining));
     }

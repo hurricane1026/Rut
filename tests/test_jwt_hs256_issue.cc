@@ -28,9 +28,9 @@ void counted_free(void* pointer, const char*, int) {
 bool decode_base64url(Str input, char* output, u32 capacity, u32& length) {
     length = 0;
     if (!input.ptr || input.len.value() % 4 == 1) return false;
-    safecpp::ModularBits<u32> accumulator{};
+    auto accumulator = safecpp::ModularBits{0u};
     u32 bits = 0;
-    for (u32 i = 0; i < input.len.value(); test::add_test_count(i)) {
+    for (i64 i = 0; i < input.len.value(); test::add_test_count(i)) {
         const char c = input.ptr[i];
         u32 value;
         if (c >= 'A' && c <= 'Z')
@@ -45,26 +45,27 @@ bool decode_base64url(Str input, char* output, u32 capacity, u32& length) {
             value = 63;
         else
             return false;
-        accumulator = accumulator.shift_left<6>() | safecpp::ModularBits<u32>{value};
+        accumulator = accumulator.shift_left<6>() | decltype(accumulator){value};
         test::add_test_count(bits, 6);
         if (bits >= 8) {
             if (!safecpp::try_subtract_from(&bits, 8u) || length == capacity) return false;
             range_int<0, 8> shift;
             if (!shift.try_set(bits)) return false;
             const u8 octet =
-                test::checked_test_integer<u8>((accumulator.bits() >> shift.to<u32>()) & 0xffu);
+                test::checked_test_integer<u8>((accumulator.bits() >> shift.index()) & 0xffu);
             __builtin_memcpy(output + length, &octet, sizeof(octet));
             test::add_test_count(length);
         }
     }
-    const auto mask = test::checked_test_difference(test::test_bit<u32>(bits), 1u);
+    const auto mask =
+        test::checked_test_difference(test::test_bit<decltype(accumulator.bits())>(bits), 1u);
     return (accumulator.bits() & mask) == 0;
 }
 
 bool authenticate(Str token, Str key, char* payload, u32 capacity, u32& payload_len) {
     u32 first = token.len.value();
     u32 second = token.len.value();
-    for (u32 i = 0; i < token.len.value(); test::add_test_count(i)) {
+    for (i64 i = 0; i < token.len.value(); test::add_test_count(i)) {
         if (token.ptr[i] != '.') continue;
         if (first == token.len.value())
             first = i;

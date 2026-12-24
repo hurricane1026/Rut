@@ -1,4 +1,5 @@
 #include "route_config_fixture.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/forward_target.h"
 #include "rut/compiler/rir.h"
 #include "rut/runtime/compile_to_config.h"
@@ -362,9 +363,9 @@ TEST(target_transform, count_and_aggregate_caps_are_bounded) {
     CHECK_FALSE(forward_target_transform_table_valid(exact, 9));
 
     RouteConfig aggregate_cfg{};
-    for (u32 i = 0; i < 8; i++)
-        REQUIRE_EQ(aggregate_cfg.add_target_transform(exact[i]),
-                   (range_int{i} + range_constant<1>()).value());
+    for (const auto i : checked_index_range<8>::constant<8>())
+        REQUIRE_EQ(aggregate_cfg.add_target_transform(i.at(exact)),
+                   (i + range_constant<1>()).value());
     CHECK_EQ(aggregate_cfg.target_transform_bytes_used, kForwardTargetTransformBytes);
     CHECK_EQ(aggregate_cfg.add_target_transform(exact[8]), 0u);
 }
@@ -381,9 +382,8 @@ TEST(target_transform, query_bearing_table_and_aggregate_caps_are_bounded) {
     CHECK_FALSE(forward_target_transform_table_valid(specs, 9));
 
     RouteConfig cfg{};
-    for (u32 i = 0; i < 8; i++)
-        REQUIRE_EQ(cfg.add_target_transform(specs[i]),
-                   (range_int{i} + range_constant<1>()).value());
+    for (const auto i : checked_index_range<8>::constant<8>())
+        REQUIRE_EQ(cfg.add_target_transform(i.at(specs)), (i + range_constant<1>()).value());
     CHECK_EQ(cfg.target_transform_count, 8u);
     CHECK_EQ(cfg.target_transform_bytes_used, kForwardTargetTransformBytes);
     CHECK_EQ(cfg.add_target_transform(specs[8]), 0u);

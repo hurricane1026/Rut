@@ -794,7 +794,7 @@ std::vector<unsigned char> encode_bundle(const IdentityBundle& bundle) {
     append_fixture_integer(output, range_constant<kRoleCount>().to<u16>());
     append_fixture_integer(output, range_constant<kBundleFdCount>().to<u16>());
     append_fixture_integer(output, u16{0});
-    append_fixture_integer(output, range_constant<kPayloadBytes>().to<u32>());
+    append_fixture_integer(output, range_constant<kPayloadBytes>().to<FixtureWireWord>());
     for (const RoleBundle& role : bundle.roles) encode_manifest(output, role.manifest);
     return output;
 }
@@ -935,7 +935,7 @@ static std::vector<unsigned char> encode_dropped_header() {
     append_fixture_integer(output, std::to_underlying(Role::Dropped));
     append_fixture_integer(output, range_constant<kDroppedFdCount>().to<u16>());
     append_fixture_integer(output, u16{0});
-    append_fixture_integer(output, u32{0});
+    append_fixture_integer(output, FixtureWireWord{0});
     return output;
 }
 

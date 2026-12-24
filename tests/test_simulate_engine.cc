@@ -100,8 +100,8 @@ static bool load_manifest_text(const char* text, Manifest* manifest) {
     return ok;
 }
 
-static u32 remaining_test_text_capacity(u32 capacity, u32 used) {
-    u32 available = 0;
+static size_t remaining_test_text_capacity(size_t capacity, size_t used) {
+    size_t available = 0;
     if (sub_overflow(capacity, used, &available) || !try_subtract_from(&available, 1u)) return 0;
     return available;
 }
@@ -1036,7 +1036,7 @@ TEST(simulate_engine, redirect_action_is_explicitly_unsupported) {
     REQUIRE(rir.module.func_count == 1);
     auto& fn = rir.module.functions[0];
     REQUIRE(fn.entry() != nullptr);
-    u32 terminator = 0;
+    size_t terminator = 0;
     REQUIRE(!sub_overflow(fn.entry()->inst_count, 1, &terminator));
     auto& term = fn.entry()->insts[terminator];
     term.op = rir::Opcode::RetRedirect;
@@ -1064,7 +1064,7 @@ TEST(simulate_engine, recorded_target_transform_is_unsupported_before_forward) {
     REQUIRE(fn.entry() != nullptr);
     REQUIRE(fn.entry()->inst_count > 0);
     REQUIRE(fn.entry()->inst_count < fn.entry()->inst_cap);
-    u32 terminator = 0;
+    size_t terminator = 0;
     REQUIRE(!sub_overflow(fn.entry()->inst_count, 1, &terminator));
     fn.entry()->insts[fn.entry()->inst_count] = fn.entry()->insts[terminator];
     fn.entry()->insts[terminator] = {};

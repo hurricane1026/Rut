@@ -124,8 +124,7 @@ TEST(ws_deflate, rfc_vectors_decode_with_split_input_and_frame_relative_masking)
                 for (u32 offset = 0; offset < wire.size();) {
                     const auto take =
                         test::checked_test_difference<size_t>(wire.size(), offset) < stride
-                            ? test::checked_test_difference(
-                                  test::checked_test_integer<u32>(wire.size()), offset)
+                            ? test::checked_test_difference(wire.size(), offset)
                             : stride;
                     REQUIRE_EQ(ws_inflate_chunk(*owner.codec(),
                                                 wire.data() + offset,
@@ -244,7 +243,7 @@ TEST(ws_deflate, all_window_sizes_and_large_incompressible_payloads_fit_one_code
         std::vector<u8> input(kWsMaxMessageCapacity);
         u32 random = 0x12345678;
         for (u8& byte : input) {
-            auto bits = safecpp::ModularBits<u32>{random};
+            auto bits = safecpp::ModularBits{random};
             bits ^= bits.shift_left<13>();
             bits ^= bits.shift_right<17>();
             random = (bits ^ bits.shift_left<5>()).bits();
@@ -364,14 +363,12 @@ TEST(ws_deflate,
                         frame(WsOpcode::Text, false, masked, receive_compressed, body.data(), half);
                     const u8 ping_payload[] = {'p'};
                     const auto ping = frame(WsOpcode::Ping, true, masked, false, ping_payload, 1);
-                    const auto tail =
-                        frame(WsOpcode::Continuation,
-                              true,
-                              masked,
-                              false,
-                              body.data() + half,
-                              test::checked_test_difference(
-                                  test::checked_test_integer<u32>(body.size()), half));
+                    const auto tail = frame(WsOpcode::Continuation,
+                                            true,
+                                            masked,
+                                            false,
+                                            body.data() + half,
+                                            test::checked_test_difference(body.size(), half));
                     wire.insert(wire.end(), ping.begin(), ping.end());
                     wire.insert(wire.end(), tail.begin(), tail.end());
                     WsHandlerOutput publication{};
@@ -391,8 +388,7 @@ TEST(ws_deflate,
                         const auto take =
                             test::checked_test_difference<size_t>(wire.size(), offset) > 257
                                 ? 257u
-                                : test::checked_test_difference(
-                                      test::checked_test_integer<u32>(wire.size()), offset);
+                                : test::checked_test_difference(wire.size(), offset);
                         pending.insert(
                             pending.end(), wire.data() + offset, wire.data() + offset + take);
                         test::add_test_count(offset, take);
@@ -430,17 +426,15 @@ TEST(ws_deflate,
                                ParseStatus::Complete);
                     CHECK_EQ(header.opcode, WsOpcode::Ping);
                     CHECK_FALSE(header.compressed);
-                    const auto control_size = test::checked_test_sum(
-                        header.header_len, test::checked_test_integer<u32>(header.payload_len));
-                    REQUIRE_EQ(
-                        ws_parse_header(
-                            forwarded.data() + control_size,
-                            test::checked_test_difference(
-                                test::checked_test_integer<u32>(forwarded.size()), control_size),
-                            masked,
-                            &header,
-                            true),
-                        ParseStatus::Complete);
+                    const auto control_size =
+                        test::checked_test_sum(header.payload_len, header.header_len);
+                    REQUIRE_EQ(ws_parse_header(
+                                   forwarded.data() + control_size,
+                                   test::checked_test_difference(forwarded.size(), control_size),
+                                   masked,
+                                   &header,
+                                   true),
+                               ParseStatus::Complete);
                     CHECK_EQ(header.opcode, dynamic ? WsOpcode::Binary : WsOpcode::Text);
                     CHECK_EQ(header.compressed, send_compressed);
                     const u8* bytes = forwarded.data() + control_size + header.header_len;
@@ -560,7 +554,7 @@ TEST(ws_deflate, inspector_incompressible_maximum_falls_back_without_losing_owne
         std::vector<u8> input(kWsMaxMessageCapacity);
         u32 random = 0x42;
         for (u8& byte : input) {
-            auto bits = safecpp::ModularBits<u32>{random};
+            auto bits = safecpp::ModularBits{random};
             bits ^= bits.shift_left<13>();
             bits ^= bits.shift_right<17>();
             random = (bits ^ bits.shift_left<5>()).bits();

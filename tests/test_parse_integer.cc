@@ -25,7 +25,7 @@ bool reference(Str text, bool wide, i64& output) {
     for (; i < text.len.value(); test::add_test_count(i)) {
         const char c = text.ptr[i];
         if (c < '0' || c > '9') return false;
-        const auto digit = test::checked_test_difference<u32>(c, '0');
+        const auto digit = test::checked_test_difference<u8>(c, '0');
         const auto cutoff = test::checked_test_difference<u64>(limit, digit) / 10u;
         if (value > cutoff || mul_overflow(value, 10u, &value) || !try_add_to(&value, digit))
             return false;
@@ -103,7 +103,7 @@ TEST(parse_integer, packed_digits_match_cutoff_oracle) {
     char text[160];
     for (u32 number = 0; number < 10000; ++number) {
         u32 n = number;
-        for (u32 j = 4; j != 0;) {
+        for (size_t j = 4; j != 0;) {
             test::subtract_test_count(j);
             text[j] = test::checked_test_sum<char>('0', n % 10u);
             n /= 10;
@@ -140,7 +140,7 @@ TEST(parse_integer, packed_digits_match_cutoff_oracle) {
         return random.bits();
     };
     for (u32 trial = 0; trial < 40000; ++trial) {
-        const auto length = test::checked_test_integer<u32>(next() % sizeof(text));
+        const auto length = next() % sizeof(text);
         for (u32 i = 0; i < length; ++i) {
             const u64 bits = next();
             if (trial % 3) {

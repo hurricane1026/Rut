@@ -144,7 +144,7 @@ static u32 read_all(i32 fd, char* buf, u32 buf_size) {
     while (total < buf_size) {
         ssize_t n = read(fd, buf + total, test::checked_test_difference(buf_size, total));
         if (n <= 0) break;
-        test::add_test_count(total, test::checked_test_integer<u32>(n));
+        test::add_test_count(total, n);
     }
     return total;
 }
@@ -419,7 +419,7 @@ TEST(ring, push_pop_one) {
 TEST(ring, push_pop_multiple) {
     AccessLogRing ring;
     ring.init();
-    for (u32 i = 0; i < 10; i++)
+    for (size_t i = 0; i < 10; i++)
         ring.push(make_entry(
             test::checked_test_sum<u16>(200, i), test::checked_test_product(i, 100), 0, "/"));
     CHECK_EQ(ring.available(), 10u);
@@ -1110,7 +1110,7 @@ TEST(batch, flushes_when_batch_overflows) {
 TEST(zstd, compressed_output_is_smaller) {
     AccessLogRing ring;
     ring.init();
-    for (u32 i = 0; i < 100; i++)
+    for (size_t i = 0; i < 100; i++)
         ring.push(make_entry(200, test::checked_test_product(i, 10), 0, "/api/users"));
 
     // Plain text size.
@@ -1127,7 +1127,7 @@ TEST(zstd, compressed_output_is_smaller) {
 
     // Refill ring for compressed test.
     ring.init();
-    for (u32 i = 0; i < 100; i++)
+    for (size_t i = 0; i < 100; i++)
         ring.push(make_entry(200, test::checked_test_product(i, 10), 0, "/api/users"));
 
     // Compressed size.
@@ -1419,7 +1419,7 @@ TEST(zstd, stop_completes_frame_under_backpressure) {
                          ctx->buf + ctx->total,
                          test::checked_test_difference<size_t>(sizeof(ctx->buf), ctx->total));
                 if (n <= 0) break;
-                test::add_test_count(ctx->total, test::checked_test_integer<u32>(n));
+                test::add_test_count(ctx->total, n);
             }
             ctx->done = true;
             return nullptr;

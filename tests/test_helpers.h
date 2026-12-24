@@ -1564,10 +1564,8 @@ inline int recv_timeout_into(int fd, Byte (&buffer)[Capacity], Offset offset, in
     return recv_timeout(fd, reinterpret_cast<char*>(buffer + start), remaining, timeout_ms);
 }
 
-inline u32 test_cstr_length(const char* text) {
-    u32 length = 0;
-    if (add_overflow(__builtin_strlen(text), 0, &length)) test::test_arithmetic_failure();
-    return length;
+inline size_t test_cstr_length(const char* text) {
+    return __builtin_strlen(text);
 }
 
 inline bool has_200(const char* buf, i32 n) {
@@ -1592,15 +1590,13 @@ inline bool buf_contains(const char* hay, i64 hlen, const char* needle, i64 nlen
 
 // Return the byte offset immediately after the first HTTP header terminator.
 template <typename Byte>
-inline u32 find_test_http_header_end(const Byte* bytes, i64 length) {
+inline i64 find_test_http_header_end(const Byte* bytes, i64 length) {
     static_assert(__is_same(Byte, char) || __is_same(Byte, u8));
     if (length < 4) return 0;
     const Byte* const limit = bytes + length - 3;
     for (const Byte* cursor = bytes; cursor != limit; ++cursor) {
         if (__builtin_memcmp(cursor, "\r\n\r\n", 4) != 0) continue;
-        u32 end = 0;
-        if (add_overflow(cursor + 4 - bytes, 0, &end)) test::test_arithmetic_failure();
-        return end;
+        return test::checked_test_sum<i64>(cursor - bytes, 4);
     }
     return 0;
 }

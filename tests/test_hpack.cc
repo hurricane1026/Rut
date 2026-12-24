@@ -650,7 +650,7 @@ TEST(hpack_encode, roundtrip_literal_name_and_value) {
 namespace {
 u32 g_rng = 0x12345678u;
 u32 next_rng() {
-    auto bits = safecpp::ModularBits<u32>{g_rng};
+    auto bits = safecpp::ModularBits{g_rng};
     bits ^= bits.shift_left<13>();
     bits ^= bits.shift_right<17>();
     g_rng = (bits ^ bits.shift_left<5>()).bits();
@@ -681,12 +681,12 @@ TEST(hpack_fuzz, encode_decode_roundtrip) {
             noff[i] = sp;
             nlen[i] = nl;
             // Names: printable, lowercase-ish (avoids ':' pseudo-header ambiguity).
-            for (u32 j = 0; j < nl; j++)
+            for (size_t j = 0; j < nl; j++)
                 test::append_test_byte(src, sp) = test::checked_test_sum<u8>('a', next_rng() % 26u);
             voff[i] = sp;
             vlen[i] = vl;
             // Values: full octet range to stress Huffman.
-            for (u32 j = 0; j < vl; j++)
+            for (size_t j = 0; j < vl; j++)
                 test::append_test_byte(src, sp) =
                     test::checked_test_integer<u8>(next_rng() & 0xffu);
         }
@@ -874,7 +874,7 @@ TEST(hpack_encoder, sequence_stays_in_sync_with_decoder) {
     for (u32 round = 0; round < 3; round++) {
         u8 block[512];
         u32 bp = 0;
-        for (u32 i = 0; i < 4; i++)
+        for (size_t i = 0; i < 4; i++)
             test::add_test_count(bp, enc.encode(block + bp, cstr(names[i]), cstr(values[i])));
         if (round == 0) first_size = bp;
         last_size = bp;

@@ -141,8 +141,8 @@ std::vector<unsigned char> golden_frame(worker::u16 type,
     append_wire_value(bytes, worker::kMagic);
     append_wire_value(bytes, worker::kVersion);
     append_wire_value(bytes, type);
-    append_wire_value(bytes,
-                      arithmetic::checked_test_product<worker::u32>(fields.size(), sizeof(u64)));
+    append_wire_value(
+        bytes, arithmetic::checked_test_product<worker::PayloadLength>(fields.size(), sizeof(u64)));
     bytes.insert(bytes.end(), frame_token.bytes.begin(), frame_token.bytes.end());
     for (const u64 field : fields) append_wire_value(bytes, field);
     return bytes;

@@ -6,14 +6,17 @@
 
 namespace rut::test {
 
+using FixtureWireWord = u32;  // RUT_32BIT: PROTOCOL Four-byte little-endian fixture field.
+
 template <typename Integer>
 [[nodiscard]] Integer fixture_little_endian(Integer value) {
-    static_assert(__is_same(Integer, u16) || __is_same(Integer, u32) || __is_same(Integer, u64));
+    static_assert(__is_same(Integer, u16) || __is_same(Integer, FixtureWireWord) ||
+                  __is_same(Integer, u64));
     if constexpr (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) {
         return value;
     } else if constexpr (__is_same(Integer, u16)) {
         return __builtin_bswap16(value);
-    } else if constexpr (__is_same(Integer, u32)) {
+    } else if constexpr (__is_same(Integer, FixtureWireWord)) {
         return __builtin_bswap32(value);
     } else {
         return __builtin_bswap64(value);

@@ -46,7 +46,7 @@ worker::Frame frame(const worker::Token& frame_token,
     value.type = transport::kEvidenceFrameType;
     value.token = frame_token;
     value.payload.resize(payload_size);
-    std::uint32_t index = 0;
+    size_t index = 0;
     for (auto& byte : value.payload) {
         byte = arithmetic::test_pattern_byte(index, 3u, 1u);
         arithmetic::add_test_count(index);

@@ -28,8 +28,8 @@ static Str lit(const char* s) {
     return {s, __builtin_strlen(s)};
 }
 
-static u32 instruction_fixture_index(const Block& block, u32 from_end) {
-    u32 index = 0;
+static size_t instruction_fixture_index(const Block& block, size_t from_end) {
+    size_t index = 0;
     if (sub_overflow(block.inst_count, from_end, &index)) test::test_arithmetic_failure();
     return index;
 }
@@ -2290,7 +2290,7 @@ TEST(RirBuilder, InstructionOverflow) {
     CHECK_EQ(fn->value_count, 40u);
     CHECK_EQ(fn->entry()->inst_count, 40u);
 
-    u32 last_index = 0;
+    decltype(ValueId::id) last_index = 0;
     REQUIRE(!sub_overflow(fn->value_count, 1u, &last_index));
     ValueId last = {last_index};
     CHECK_EQ(fn->entry()->insts[39].result, last);
@@ -2316,7 +2316,7 @@ TEST(RirBuilder, ValueOverflow) {
 
         for (u32 i = 0; i < 32; i++) {
             auto vid = V(b.emit_const_i32(
-                test::checked_test_sum(test::checked_test_product<i32>(blk_idx, 32), i)));
+                test::checked_test_sum(test::checked_test_product<i64>(blk_idx, 32), i)));
             CHECK(vid != kNoValue);
         }
     }
@@ -3161,7 +3161,7 @@ TEST(RirVerifier, WebSocketMessageFieldsCheckIdentityArityAndResultType) {
     auto entry = V(b.create_block(fn, lit("entry")));
     b.set_insert_point(fn, entry);
     CHECK_FALSE(b.emit_ws_message_field(static_cast<WsMessageFieldId>(255)));
-    for (u32 field = 0; ws_message_field_valid(field); test::add_test_count(field))
+    for (i64 field = 0; ws_message_field_valid(field); test::add_test_count(field))
         V(b.emit_ws_message_field(static_cast<WsMessageFieldId>(field)));
     VOK(b.emit_ret_status(200));
     REQUIRE(verify_function(fn).ok);

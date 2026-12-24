@@ -48,7 +48,9 @@ void replay(rut::test::TestCase* _tc, u32 sequence, u32 depth, u32 start) {
         }
         CHECK_EQ(count, expected_count);
         test::add_test_count(now);
-        CHECK_EQ(wheel.cursor, TimerWheel::Tick{bounded_remainder<(u64{1} << 32)>(now).to<u32>()});
+        CHECK_EQ(wheel.cursor,
+                 TimerWheel::Tick{bounded_remainder<(u64{1} << 32)>(now)
+                                      .to<std::underlying_type_t<TimerWheel::Tick>>()});
     };
     // 9 actions: tick; remove either owner; arm/refresh either owner at
     // offsets 0, 1, 63. Repeated remove and re-arm exercise intrusive links.
@@ -121,11 +123,13 @@ TEST(timer_model, heap_matches_deadline_oracle) {
         u64 due[8]{};
         bool present[8]{};
         for (auto i : checked_index_range<8>::constant<8>()) {
-            i.at(due) = (pattern >> i.to<u32>()) & 1u;
+            i.at(due) = (pattern >> i.index()) & 1u;
             i.at(present) = true;
             const auto generation = i + range_constant<1>();
-            REQUIRE(heap.push(
-                i.at(due), generation.to<u32>(), bounded_remainder<3>(i.to_u64()).to<u32>()));
+            REQUIRE(heap.push(i.at(due),
+                              generation.to<decltype(epoll_yield::YieldHeap::Entry::handler_gen)>(),
+                              bounded_remainder<3>(i.to_u64())
+                                  .to<decltype(epoll_yield::YieldHeap::Entry::conn_id)>()));
         }
         u32 removed_owner = pattern % 3;
         u32 expected_removed = 0;
@@ -137,7 +141,7 @@ TEST(timer_model, heap_matches_deadline_oracle) {
         CHECK_EQ(heap.remove_by_conn(removed_owner), expected_removed);
         while (!heap.empty()) {
             auto entry = heap.top();
-            u32 i = 0;
+            size_t i = 0;
             REQUIRE(!sub_overflow(entry.handler_gen, 1u, &i));
             REQUIRE(i < 8);
             CHECK(present[i]);
@@ -198,7 +202,8 @@ TEST(timer_model, epoll_disarm_removes_all_entries_and_preserves_peer) {
     REQUIRE(loop.yield_heap.push(
         150,
         1,
-        bounded_remainder<64>((range_int{c->id} + range_constant<1>()).to_u64()).to<u32>()));
+        bounded_remainder<64>((range_int{c->id} + range_constant<1>()).to_u64())
+            .to<decltype(c->id)>()));
     loop.disarm_yield_timer(*c);
     CHECK_FALSE(c->yield_armed);
     CHECK_EQ(c->yield_timer_gen, 9u);
@@ -216,16 +221,19 @@ TEST(cross_shard, bounded_ring_wraps_and_publishes_batches) {
     i32 out[3]{};
     for (auto batch : checked_index_range<12>::constant<12>()) {
         const auto first = batch.scaled_by<3>();
-        REQUIRE(ring.stage(first.to<i32>()));
-        REQUIRE(ring.stage((first + range_constant<1>()).to<i32>()));
-        REQUIRE(ring.stage((first + range_constant<2>()).to<i32>()));
+        REQUIRE(ring.stage(first.to<std::remove_reference_t<decltype(out[0])>>()));
+        REQUIRE(ring.stage(
+            (first + range_constant<1>()).to<std::remove_reference_t<decltype(out[0])>>()));
+        REQUIRE(ring.stage(
+            (first + range_constant<2>()).to<std::remove_reference_t<decltype(out[0])>>()));
         CHECK_FALSE(ring.stage(-1));
         CHECK_FALSE(ring.has_incoming());
         CHECK_EQ(ring.drain(out, 3), 0);
         REQUIRE(ring.publish());
         CHECK_EQ(ring.drain(out, 1), 1);
         CHECK_EQ(out[0], first.value());
-        REQUIRE(ring.stage((first + range_constant<3>()).to<i32>()));
+        REQUIRE(ring.stage(
+            (first + range_constant<3>()).to<std::remove_reference_t<decltype(out[0])>>()));
         CHECK_EQ(ring.drain(out, 3), 2);
         CHECK_EQ(out[0], (first + range_constant<1>()).value());
         CHECK_EQ(out[1], (first + range_constant<2>()).value());
@@ -280,7 +288,7 @@ TEST(cross_shard, cache_notify_fifo_wake_full_invalid_and_closed) {
     for (i32 turn = 0; turn < staged && dispatch.has_incoming(2); ++turn) dispatch.drain(2);
     CHECK_FALSE(dispatch.has_incoming(2));
     REQUIRE_EQ(received_count, test::checked_test_sum(staged, 2));
-    for (auto i = 0; i < staged; ++i) CHECK_EQ(received[test::checked_test_sum<u32>(i, 2)], i);
+    for (auto i = 0; i < staged; ++i) CHECK_EQ(received[test::checked_test_sum<size_t>(i, 2)], i);
 
     REQUIRE(dispatch.send(1, 0, {5, 10, 2, 0}));
     CHECK(dispatch.has_incoming(0));

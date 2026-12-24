@@ -221,7 +221,7 @@ bool parse_proc_net_tcp(const std::string& contents, ProcTcpTable& table, Diagno
             return false;
         }
         slot_text.remove_suffix(1u);
-        if (!parse_unsigned(slot_text, 10, std::numeric_limits<std::uint32_t>::max(), slot)) {
+        if (!parse_unsigned(slot_text, 10, UINT32_MAX, slot)) {
             fail(diagnostic, DiagnosticPhase::ProcRow, table.count);
             return false;
         }

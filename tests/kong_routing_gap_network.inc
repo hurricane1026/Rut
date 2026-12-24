@@ -166,9 +166,9 @@ TEST(kong_routing_gap,
                  "POST /api/x HTTP/1.1\r\nHost: client\r\nContent-Length: %u\r\n\r\n",
                  kBody);
     REQUIRE_GT(kHeader, 0);
-    REQUIRE_LT(test::checked_test_sum<u32>(kHeader, kBody), sizeof(request));
+    REQUIRE_LT(test::checked_test_sum<size_t>(kHeader, kBody), sizeof(request));
     __builtin_memset(request + kHeader, 'b', kBody);
-    const auto kLength = test::checked_test_sum<u32>(kHeader, kBody);
+    const auto kLength = test::checked_test_sum<size_t>(kHeader, kBody);
     for (u32 attempt = 0; attempt < 4; attempt++) {
         auto* conn = setup_target_transform_request(loop, config, request, kLength);
         REQUIRE(conn != nullptr);

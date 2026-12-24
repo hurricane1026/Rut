@@ -44,14 +44,14 @@ route GET "/guard" { return websocket(ws) { msg in
 template <typename Config>
 void check(TestCase* _tc, const Config& config) {
     REQUIRE_EQ(config.route_count, 5u);
-    for (u32 i = 0; i < 4; add_test_count(i))
+    for (size_t i = 0; i < 4; add_test_count(i))
         CHECK(config.routes[i].ws_forward_text.source == WsTextSource::MessageBytes);
     REQUIRE_EQ(config.routes[3].ws_forward_text_count, 1u);
     CHECK(config.routes[3].ws_forward_texts[0].source == WsTextSource::LiteralBinary);
     REQUIRE_EQ(config.routes[4].ws_forward_text_count, 1u);
     CHECK(config.routes[4].ws_forward_texts[0].source == WsTextSource::MessageBytes);
     const Str payloads[] = {{}, {"A\0B", 3}, {"\xc3\xa9", 2}, {"\0\xff", 2}};
-    for (u32 i = 0; i < config.route_count; add_test_count(i)) {
+    for (size_t i = 0; i < config.route_count; add_test_count(i)) {
         const auto& route = config.routes[i];
         REQUIRE(route.ws_frame_handler);
         for (bool client : {false, true}) {

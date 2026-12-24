@@ -88,7 +88,7 @@ struct TlsOrigin {
                         self.request + length,
                         test::checked_test_difference<int>(sizeof(self.request) - 1, length));
                     if (n <= 0) break;
-                    test::add_test_count(length, test::checked_test_integer<u32>(n));
+                    test::add_test_count(length, n);
                     self.request[length] = 0;
                     if (strstr(self.request, "\r\n\r\n")) break;
                 }
@@ -106,11 +106,11 @@ struct TlsOrigin {
                                        : test::checked_test_difference(self.count, 1)];
                 for (u32 offset = 0; offset < response.len.value();) {
                     const auto remaining =
-                        test::checked_test_difference<u32>(response.len.value(), offset);
+                        test::checked_test_difference<i64>(response.len.value(), offset);
                     const u32 size = remaining < self.fragment ? remaining : self.fragment;
                     const int n = SSL_write(ssl, response.ptr + offset, static_cast<int>(size));
                     if (n <= 0) break;
-                    test::add_test_count(offset, test::checked_test_integer<u32>(n));
+                    test::add_test_count(offset, n);
                 }
                 if (self.clean_close) (void)SSL_shutdown(ssl);
             }
@@ -598,10 +598,10 @@ static Str replace_once(Str input, Str from, Str to, char* output, u32 capacity)
     if (!from.len.value() || input.len.value() < from.len.value()) return {};
     u32 position = 0;
     bool found = false;
-    for (u32 i = 0; test::checked_test_sum<i64>(i, from.len.value()) <= input.len.value();
+    for (i64 i = 0; test::checked_test_sum<i64>(i, from.len.value()) <= input.len.value();
          test::add_test_count(i)) {
         bool match = true;
-        for (u32 j = 0; j < from.len.value(); test::add_test_count(j)) {
+        for (i64 j = 0; j < from.len.value(); test::add_test_count(j)) {
             if (input.ptr[test::checked_test_sum(i, j)] != from.ptr[j]) {
                 match = false;
                 break;
@@ -614,8 +614,7 @@ static Str replace_once(Str input, Str from, Str to, char* output, u32 capacity)
         }
     }
     if (!found) return {};
-    const auto size =
-        test::checked_test_sum<u32>(input.len.value() - from.len.value(), to.len.value());
+    const auto size = test::checked_test_sum(input.len.value() - from.len.value(), to.len.value());
     if (size > capacity) return {};
     __builtin_memcpy(output, input.ptr, position);
     __builtin_memcpy(output + position, to.ptr, to.len.value());
@@ -1703,7 +1702,7 @@ TEST(net_client, bounded_sessions_validate_owner_generation_close_and_cancel) {
             .call(1, 1, NetOp::Send, handles[0], nullptr, lit_str("x"), 0, jwt_monotonic_ms(), 100)
             .status,
         -4);
-    for (u32 i = 1; i < NetClientWorker::kCapacity; ++i)
+    for (i64 i = 1; i < NetClientWorker::kCapacity; ++i)
         worker.cancel(test::checked_test_sum(i, 1), 1);
     NetReply reply;
     for (u32 attempt = 0; attempt < 1000; ++attempt) {

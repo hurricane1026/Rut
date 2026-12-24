@@ -1694,7 +1694,7 @@ TEST(jit, websocket_message_inputs_reuse_general_expression_codegen) {
     connection->peer_port = 43210;
     connection->tls_active = true;
     connection->ws_subprotocol = lit("chat-v1");
-    for (u32 id = 0; ws_message_field_valid(id); test::add_test_count(id)) {
+    for (i64 id = 0; ws_message_field_valid(id); test::add_test_count(id)) {
         const auto field = static_cast<WsMessageFieldId>(id);
         TestContext tc;
         REQUIRE(tc.init());
@@ -1747,8 +1747,7 @@ TEST(jit, websocket_message_inputs_reuse_general_expression_codegen) {
                 const u32 expected =
                     field == WsMessageFieldId::Payload || field == WsMessageFieldId::Length
                         ? sizeof(bytes)
-                    : field == WsMessageFieldId::Kind
-                        ? test::checked_test_difference<u32>(opcode, 1u)
+                    : field == WsMessageFieldId::Kind ? test::checked_test_difference(opcode, 1u)
                     : field == WsMessageFieldId::Direction
                         ? test::checked_test_difference(1u, client)
                     : field == WsMessageFieldId::FromClient            ? client
@@ -27557,7 +27556,7 @@ route GET "/id" {
         REQUIRE_EQ(id.len.value(), kUuidTextLength);
         CHECK_EQ(id.ptr[14], '4');
         CHECK(id.ptr[19] == '8' || id.ptr[19] == '9' || id.ptr[19] == 'a' || id.ptr[19] == 'b');
-        for (u32 j = 0; j < id.len.value(); test::add_test_count(j)) {
+        for (i64 j = 0; j < id.len.value(); test::add_test_count(j)) {
             if (j == 8 || j == 13 || j == 18 || j == 23)
                 CHECK_EQ(id.ptr[j], '-');
             else
@@ -28251,19 +28250,19 @@ route POST "/decode" {
     u32 body_len = 0;
     const char* prefix = "{\"padding\":\"";
     __builtin_memcpy(body + body_len, prefix, strlen(prefix));
-    test::add_test_count(body_len, test::checked_test_integer<u32>(strlen(prefix)));
+    test::add_test_count(body_len, strlen(prefix));
     __builtin_memset(body + body_len, 'x', 7000);
     test::add_test_count(body_len, 7000);
     const char* suffix =
         "\",\"x1\":1,\"x2\":2,\"x3\":3,\"x4\":4,\"a\":1,\"b\":2,\"c\":3,\"d\":4,\"e\":5,\"f\":6,"
         "\"g\":7,\"h\":8}";
     __builtin_memcpy(body + body_len, suffix, strlen(suffix));
-    test::add_test_count(body_len, test::checked_test_integer<u32>(strlen(suffix)));
+    test::add_test_count(body_len, strlen(suffix));
     char request[json::kMaxBytes + 128];
     const int header_len = snprintf(
         request, sizeof(request), "POST /decode HTTP/1.1\r\nContent-Length: %u\r\n\r\n", body_len);
-    REQUIRE(header_len > 0 && test::checked_test_sum(test::checked_test_integer<u32>(header_len),
-                                                     body_len) < sizeof(request));
+    REQUIRE(header_len > 0 &&
+            test::checked_test_sum<size_t>(header_len, body_len) < sizeof(request));
     __builtin_memcpy(request + header_len, body, body_len);
 
     SlicePool pool;
@@ -28271,12 +28270,12 @@ route POST "/decode" {
     auto connection = rut::make_mapped<Connection>();
     connection->reset();
     connection->json_arena.backend.pool = &pool;
-    const auto result = HandlerResult::unpack(
-        handler(connection.get(),
-                nullptr,
-                reinterpret_cast<const u8*>(request),
-                test::checked_test_sum(test::checked_test_integer<u32>(header_len), body_len),
-                nullptr));
+    const auto result =
+        HandlerResult::unpack(handler(connection.get(),
+                                      nullptr,
+                                      reinterpret_cast<const u8*>(request),
+                                      test::checked_test_sum<size_t>(header_len, body_len),
+                                      nullptr));
     CHECK_EQ(result.status_code, 200u);
     CHECK(connection->json_arena.space_used() < 128 * 1024u);
     connection->reset();
@@ -29573,7 +29572,7 @@ TEST(jit, github_webhook_rotation_pins_wire_profile_and_preserves_identity) {
                       fixture.body,
                       configs[i].invalid);
                 std::string upper = signature;
-                for (u32 j = 7; j < upper.size(); test::add_test_count(j))
+                for (size_t j = 7; j < upper.size(); test::add_test_count(j))
                     if (upper[j] >= 'a' && upper[j] <= 'f')
                         test::subtract_test_count(upper[j], 'a' - 'A');
                 check(i, version, header(upper), fixture.body, configs[i].invalid);
@@ -37161,9 +37160,10 @@ route GET "/bad-policy" {
                         const auto& headers = rir.module.header_sets[result.next_state - 1];
                         CHECK_EQ(headers.count, password.owner == 0 ? 2u : 1u);
                         for (u32 j = 0; j < headers.count; ++j)
-                            CHECK(rir.module
-                                      .header_keys[test::checked_test_sum<u32>(headers.offset, j)]
-                                      .eq(lit("WWW-Authenticate")));
+                            CHECK(
+                                rir.module
+                                    .header_keys[test::checked_test_sum<size_t>(headers.offset, j)]
+                                    .eq(lit("WWW-Authenticate")));
                         CHECK(rir.module.header_values[headers.offset].eq(
                             password.owner == 0 ? lit("Bearer") : lit("ApiKey")));
                     } else {
@@ -38152,12 +38152,8 @@ TEST(helpers, request_query_all_enforces_capacity_and_storage_failures) {
     const auto* bytes = reinterpret_cast<const u8*>(request.ptr);
     CHECK(!rut_helper_req_query_all(nullptr, nullptr, bytes, request.len.value(), "tag", 3));
     CHECK(!rut_helper_req_query_all(nullptr, &arena, nullptr, 0, "tag", 3));
-    CHECK(!rut_helper_req_query_all(nullptr,
-                                    &arena,
-                                    bytes,
-                                    test::checked_test_difference<u32>(request.len.value(), 2),
-                                    "tag",
-                                    3));
+    CHECK(!rut_helper_req_query_all(
+        nullptr, &arena, bytes, test::checked_test_difference(request.len.value(), 2), "tag", 3));
     for (const char* key : {"", "a&b", "a=b", "a#b", "a b", "a\n"})
         CHECK(!rut_helper_req_query_all(
             nullptr, &arena, bytes, request.len.value(), key, strlen(key)));

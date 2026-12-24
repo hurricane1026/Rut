@@ -314,7 +314,7 @@ TEST(redirect_policy, static_authority_foundation_accepts_only_bounded_dns_ipv4_
     const u32 max_total_labels[] = {63, 63, 63, 61};
     for (u32 label = 0; label < 4; label++) {
         if (label != 0) test::append_test_byte(max_total, at) = '.';
-        for (u32 i = 0; i < max_total_labels[label]; i++)
+        for (size_t i = 0; i < max_total_labels[label]; i++)
             test::append_test_byte(max_total, at) = 'a';
     }
     REQUIRE_EQ(at, kMaxRedirectStaticAuthorityLen);
@@ -325,7 +325,7 @@ TEST(redirect_policy, static_authority_foundation_accepts_only_bounded_dns_ipv4_
     const u32 too_long_labels[] = {63, 63, 63, 62};
     for (u32 label = 0; label < 4; label++) {
         if (label != 0) test::append_test_byte(too_long_total, at) = '.';
-        for (u32 i = 0; i < too_long_labels[label]; i++)
+        for (size_t i = 0; i < too_long_labels[label]; i++)
             test::append_test_byte(too_long_total, at) = 'a';
     }
     REQUIRE_EQ(at, kMaxRedirectStaticAuthorityLen + 1);

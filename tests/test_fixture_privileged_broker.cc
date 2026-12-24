@@ -78,8 +78,8 @@ static Integer distinct_fixture_value(Integer value) {
 }
 
 static bool decode_fixture_wait_status(const std::vector<unsigned char>& bytes, int& status) {
-    if (bytes.size() != sizeof(u32)) return false;
-    u32 encoded = 0;
+    if (bytes.size() != sizeof(rut::test::FixtureWireWord)) return false;
+    rut::test::FixtureWireWord encoded = 0;
     size_t offset = 0;
     return rut::test::read_fixture_integer(bytes.data(), bytes.size(), offset, encoded) &&
            !rut::add_overflow(encoded, 0, &status);
@@ -5750,7 +5750,7 @@ static bool exact_log_ready(const std::string& log,
     };
     const std::size_t epoll = occurrences("Backend: epoll\n");
     const std::size_t io_uring = occurrences("Backend: io_uring\n");
-    if (rut::test::checked_test_sum<u32>(epoll, io_uring) != 1u || occurrences(loaded) != 1u ||
+    if (rut::test::checked_test_sum(epoll, io_uring) != 1u || occurrences(loaded) != 1u ||
         occurrences(listening) != 1u || log.find("Backend: io_uring TLS") != std::string::npos ||
         log.find("Failed") != std::string::npos)
         return false;

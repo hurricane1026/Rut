@@ -102,7 +102,7 @@ struct ProbeRig {
 
     Connection* probe() {
         const auto slots = initialized_slots();
-        for (u32 i = 0; i < slots; test::add_test_count(i)) {
+        for (size_t i = 0; i < slots; test::add_test_count(i)) {
             auto& c = loop->conns[i];
             if (c.is_health_probe && c.upstream_fd >= 0) return &c;
         }
@@ -117,7 +117,7 @@ struct ProbeRig {
         return until([&] {
             if (peer.fd < 0)
                 peer.fd = accept4(listener.fd, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
-            u32 remaining = 0;
+            size_t remaining = 0;
             if (peer.fd >= 0 && !sub_overflow(limit, used, &remaining) && remaining != 0) {
                 const ssize_t n = recv(peer.fd, request + used, remaining, MSG_DONTWAIT);
                 if (n > 0) test::add_test_count(used, n);
@@ -372,7 +372,7 @@ void connect_timeout_wheel_ownership(rut::test::TestCase* _tc) {
     arm_connect_timeout(rig.loop, *c, target);
     CHECK_EQ(c->connect_timeout_episode, episode);
     u32 expired = 0;
-    for (u32 i = 0; i < 2; ++i)
+    for (size_t i = 0; i < 2; ++i)
         rig.loop->timer.advance([&](Connection*) { test::add_test_count(expired); });
     CHECK_EQ(expired, 0u);
     rig.loop->timer.advance([&](Connection* value) {
@@ -1088,7 +1088,7 @@ TEST(health_probe, iouring_submit_failure_and_queue_budget) {
     CHECK_EQ(rig.loop->free_conn_slots(), kFreeSlots);
     auto& backend = rig.loop->backend;
     const u32 kTail = *backend.sq_tail;
-    u32 filled = 0;
+    decltype(backend.sq_ring_entries) filled = 0;
     REQUIRE(!sub_overflow(backend.sq_ring_entries, 8u, &filled));
     *backend.sq_tail = wrap_seq<RingSeqTag>(*backend.sq_head).next(filled).raw();
     const u32 kBudget = rig.loop->health_probe_issue_budget();

@@ -248,7 +248,8 @@ struct Bench {
             for (auto remaining = iters_per_epoch; remaining != 0;) {
                 fn();
                 clobber();
-                if (!try_subtract_from(&remaining, 1)) RUT_TRAP("benchmark iteration count underflow");
+                if (!try_subtract_from(&remaining, 1))
+                    RUT_TRAP("benchmark iteration count underflow");
             }
             const u64 t1 = now_ns();
             u64 elapsed = 0;

@@ -1799,7 +1799,8 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
             loop.insts[b.cur_func->values[cursor->id].def_inst].operands[1] = next_state.value();
         } else {
             for (const auto slot : slots) {
-                const bool final_step = (slot + range_constant<1>()).value() == slots.size().value();
+                const bool final_step =
+                    (slot + range_constant<1>()).value() == slots.size().value();
                 auto next = final_step ? fail : b.create_block(b.cur_func, lit("collect.next"));
                 if (!next) return frontend_error(FrontendError::OutOfMemory, span);
                 auto next_state = emit_step(state.value(), next.value());

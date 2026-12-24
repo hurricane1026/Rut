@@ -145,10 +145,10 @@ static pid_t group_wait_target(pid_t pgid) {
 }
 
 template <typename State>
-static u32 fixture_state_bit(State state) {
+static auto fixture_state_bit(State state) {
     safecpp::range_int<0, 32> shift;
     if (!shift.try_set(std::to_underlying(state))) rut::test::test_arithmetic_failure();
-    return u32{1} << shift.to<u32>();
+    return safecpp::ModularBits{1u}.shift_left(shift).bits();
 }
 
 // Low wait-status bits distinguish a Linux signal exit from an exit code or a stop.
@@ -2330,12 +2330,14 @@ static bool parse_cidr_range(const std::string& text,
     if (!parse_ipv4(address_text, address) || !format_ipv4(address, canonical_address) ||
         canonical_address != address_text)
         return false;
-    u32 mask = 0;
+    decltype(address) mask = 0;
     if (prefix != 0) {
         safecpp::range_int<1, 33> prefix_length;
         if (!prefix_length.try_set(prefix)) return false;
         const auto host_bits = safecpp::range_constant<32>() - prefix_length;
-        mask = safecpp::ModularBits<u32>{UINT32_MAX}.shift_left(host_bits).bits();
+        mask = safecpp::ModularBits{std::numeric_limits<decltype(mask)>::max()}
+                   .shift_left(host_bits)
+                   .bits();
     }
     range.low = address & mask;
     range.high = range.low | ~mask;
@@ -7123,7 +7125,7 @@ static bool parse_nginx_proc_net_tcp(const std::string& contents,
                 tokens[0].substr(0u,
                                  rut::test::checked_test_difference<size_t>(tokens[0].size(), 1u)),
                 10,
-                std::numeric_limits<u32>::max(),
+                UINT32_MAX,
                 slot))
             return false;
         fixture_privileged_listener::ProcTcpRecord row{};

@@ -85,7 +85,7 @@ struct Origin {
                                  s.request + used,
                                  test::checked_test_difference<int>(sizeof(s.request) - 1, used));
                     if (n <= 0) break;
-                    test::add_test_count(used, test::checked_test_integer<u32>(n));
+                    test::add_test_count(used, n);
                     s.request[used] = 0;
                     if (strstr(s.request, "\r\n\r\n")) break;
                 }
@@ -107,14 +107,14 @@ struct Origin {
                         for (length += 16; *length >= '0' && *length <= '9'; ++length)
                             expected = test::checked_test_sum(
                                 test::checked_test_product(expected, 10),
-                                test::checked_test_difference<u32>(*length, '0'));
-                        auto received = test::checked_test_difference(
-                            used, test::checked_test_byte_distance<u32>(end + 4, s.request));
+                                test::checked_test_difference<u8>(*length, '0'));
+                        auto received = test::checked_test_difference<size_t>(
+                            used, test::checked_test_byte_distance<size_t>(end + 4, s.request));
                         char input[4096];
                         while (received < expected) {
                             const i32 n = SSL_read(ssl, input, sizeof(input));
                             if (n <= 0) break;
-                            test::add_test_count(received, test::checked_test_integer<u32>(n));
+                            test::add_test_count(received, n);
                         }
                         __atomic_store_n(&s.uploaded, received, __ATOMIC_RELEASE);
                     }
@@ -131,15 +131,14 @@ struct Origin {
                             char body[16384];
                             memset(body, 'x', sizeof(body));
                             for (u32 offset = 0; offset < s.body_size;) {
-                                const u32 n =
+                                const size_t n =
                                     test::checked_test_difference(s.body_size, offset) <
                                             sizeof(body)
                                         ? test::checked_test_difference(s.body_size, offset)
                                         : sizeof(body);
                                 const i32 written = SSL_write(ssl, body, static_cast<int>(n));
                                 if (written <= 0) break;
-                                test::add_test_count(offset,
-                                                     test::checked_test_integer<u32>(written));
+                                test::add_test_count(offset, written);
                                 __atomic_store_n(&s.response_started, 1u, __ATOMIC_RELEASE);
                             }
                             if (s.hold_after_response) {
@@ -347,16 +346,16 @@ void exercise(rut::test::TestCase* _tc,
         char body[4096];
         memset(body, 'b', sizeof(body));
         for (u32 sent = 0; sent < upload;) {
-            const u32 n = test::checked_test_difference(upload, sent) < sizeof(body)
-                              ? test::checked_test_difference(upload, sent)
-                              : sizeof(body);
+            const size_t n = test::checked_test_difference(upload, sent) < sizeof(body)
+                                 ? test::checked_test_difference(upload, sent)
+                                 : sizeof(body);
             const auto written = ssl ? SSL_write(ssl, body, static_cast<int>(n))
                                      : send(client, body, n, MSG_NOSIGNAL);
             if (written <= 0) {
                 if (!reject_early) CHECK(false);
                 break;
             }
-            test::add_test_count(sent, test::checked_test_integer<u32>(written));
+            test::add_test_count(sent, written);
             usleep(2000);  // Stream beyond one receive slice without overflowing request admission.
         }
     }
@@ -367,30 +366,31 @@ void exercise(rut::test::TestCase* _tc,
     } else {
         char block[8192];
         char prefix[512]{};
-        u32 total = 0;
+        size_t total = 0;
         bool body_valid = true;
         for (;;) {
             const auto n =
                 ssl ? SSL_read(ssl, block, sizeof(block)) : recv(client, block, sizeof(block), 0);
             if (n <= 0) break;
-            const auto room = test::checked_test_difference<u32>(
+            const auto room = test::checked_test_difference<size_t>(
                 sizeof(prefix) - 1, (total < sizeof(prefix) - 1 ? total : sizeof(prefix) - 1));
-            const u32 take = static_cast<u32>(n) < room ? static_cast<u32>(n) : room;
+            const auto read_size = test::checked_test_integer<size_t>(n);
+            const auto take = read_size < room ? read_size : room;
             if (take) memcpy(prefix + total, block, take);
             if (const char* start = strstr(prefix, "\r\n\r\n")) {
-                const auto offset = test::checked_test_byte_distance<u32>(start + 4, prefix);
+                const auto offset = test::checked_test_byte_distance<size_t>(start + 4, prefix);
                 for (auto i = total < offset ? test::checked_test_difference(offset, total) : 0;
-                     i < test::checked_test_integer<u32>(n);
+                     i < read_size;
                      ++i)
                     if (block[i] != 'x') body_valid = false;
             }
-            test::add_test_count(total, test::checked_test_integer<u32>(n));
+            test::add_test_count(total, n);
             if (hold_after_response) {
                 const char* response_body = strstr(prefix, "\r\n\r\n");
                 if (response_body &&
-                    total >= test::checked_test_sum(
-                                 test::checked_test_byte_distance<u32>(response_body + 4, prefix),
-                                 origin.body_size))
+                    total >= test::checked_test_sum(test::checked_test_byte_distance<size_t>(
+                                                        response_body + 4, prefix),
+                                                    origin.body_size))
                     break;
             }
         }
@@ -409,16 +409,16 @@ void exercise(rut::test::TestCase* _tc,
             CHECK(body);
             if (body) {
                 if (test::checked_test_difference(
-                        total, test::checked_test_integer<u32>(body + 4 - prefix)) !=
+                        total, test::checked_test_byte_distance<size_t>(body + 4, prefix)) !=
                     origin.body_size)
                     fprintf(stderr,
-                            "body bytes: %u expected %u prefix %.90s\n",
+                            "body bytes: %zu expected %u prefix %.90s\n",
                             test::checked_test_difference(
-                                total, test::checked_test_integer<u32>(body + 4 - prefix)),
+                                total, test::checked_test_byte_distance<size_t>(body + 4, prefix)),
                             origin.body_size,
                             prefix);
                 CHECK_EQ(test::checked_test_difference(
-                             total, test::checked_test_integer<u32>(body + 4 - prefix)),
+                             total, test::checked_test_byte_distance<size_t>(body + 4, prefix)),
                          origin.body_size);
             }
             CHECK(strstr(
@@ -447,10 +447,10 @@ void exercise(rut::test::TestCase* _tc,
             batch.dispatch();
             usleep(1000);
         }
-        for (u32 i = 0; i < loop.slots_initialized; test::add_test_count(i))
+        for (size_t i = 0; i < loop.slots_initialized; test::add_test_count(i))
             if (loop.conns[i].pending_ops)
                 fprintf(stderr,
-                        "retained conn %u pending %u fd %d upstream %d\n",
+                        "retained conn %zu pending %u fd %d upstream %d\n",
                         i,
                         loop.conns[i].pending_ops,
                         loop.conns[i].fd,

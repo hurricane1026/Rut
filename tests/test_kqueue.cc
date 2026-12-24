@@ -435,7 +435,7 @@ TEST(kqueue, failed_detach_and_close_quarantines_episode) {
     CHECK_EQ(conn.upstream_episode, episode);
     CHECK_EQ(b.active_upstream_episode[0], KqueueBackend::kUpstreamEpisodeExhausted);
     CHECK(!b.detach_upstream(conn));  // A second, fd-less cleanup cannot clear quarantine.
-    CHECK(!b.begin_upstream_episode(0, test::checked_test_sum<u32>(episode, 1u)));
+    CHECK(!b.begin_upstream_episode(0, test::checked_test_sum(episode, 1u)));
     REQUIRE(ready(b));
     IoEvent event;
     CHECK_EQ(b.wait(&event, 1, &conn, 1), 0u);  // Reject the surviving kernel event.

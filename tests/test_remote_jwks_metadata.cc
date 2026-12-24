@@ -666,7 +666,7 @@ TEST(remote_jwks_metadata, cname_graph_and_address_poisoning_fail_closed) {
     }
     DnsPacket aaaa;
     const u32 at = aaaa.record(nullptr, 28);
-    for (u32 i = 0; i < 16; ++i) test::append_test_byte(aaaa.bytes, aaaa.length) = 0;
+    for (size_t i = 0; i < 16; ++i) test::append_test_byte(aaaa.bytes, aaaa.length) = 0;
     aaaa.size(at);
     rejected(_tc, aaaa, configuration);
     DnsPacket glue;

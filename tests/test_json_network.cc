@@ -413,7 +413,7 @@ TEST(json_network, large_dynamic_body_allocation_failure_is_transactional) {
                                        8,
                                        &decoded_count));
     bool saw_500 = false;
-    for (u32 i = 0; i < decoded_count; test::add_test_count(i))
+    for (size_t i = 0; i < decoded_count; test::add_test_count(i))
         saw_500 |= headers[i].name.eq(lit_str(":status")) && headers[i].value.eq(lit_str("500"));
     CHECK(saw_500);
     CHECK(slice_is_in_use(pool, occupied));
@@ -640,7 +640,7 @@ route GET "/custom" {
         u32 content_type_count = 0;
         bool saw_status = false;
         bool saw_expected_type = false;
-        for (u32 j = 0; j < header_count; test::add_test_count(j)) {
+        for (size_t j = 0; j < header_count; test::add_test_count(j)) {
             saw_status |=
                 headers[j].name.eq(lit_str(":status")) && headers[j].value.eq(lit_str("200"));
             if (headers[j].name.eq(lit_str("content-type"))) {
@@ -874,12 +874,12 @@ TEST(json_network, jwt_decode_verifies_hs256_and_returns_claims) {
         std::string out;
         for (size_t i = 0; i < input.size(); test::add_test_count(i, 3)) {
             const u32 left = static_cast<unsigned char>(input[i]);
-            const u32 middle = test::checked_test_sum<size_t>(i, 1) < input.size()
-                                   ? byte_value(input[test::checked_test_sum<size_t>(i, 1)])
+            const auto middle = test::checked_test_sum<size_t>(i, 1) < input.size()
+                                    ? byte_value(input[test::checked_test_sum<size_t>(i, 1)])
+                                    : 0;
+            const auto right = test::checked_test_sum<size_t>(i, 2) < input.size()
+                                   ? byte_value(input[test::checked_test_sum<size_t>(i, 2)])
                                    : 0;
-            const u32 right = test::checked_test_sum<size_t>(i, 2) < input.size()
-                                  ? byte_value(input[test::checked_test_sum<size_t>(i, 2)])
-                                  : 0;
             out += alphabet[left >> 2];
             out += alphabet[((left & 3) << 4) | (middle >> 4)];
             if (test::checked_test_sum<size_t>(i, 1) < input.size())
@@ -1221,7 +1221,7 @@ route POST "/validate" {
     conn->json_arena.destroy();
     Str h1_wire{reinterpret_cast<const char*>(conn->send_buf.data()), conn->send_buf.len()};
     const char* h1_body_start = nullptr;
-    for (u32 i = 3; i < h1_wire.len.value(); test::add_test_count(i)) {
+    for (i64 i = 3; i < h1_wire.len.value(); test::add_test_count(i)) {
         if (__builtin_memcmp(h1_wire.ptr + i - 3, "\r\n\r\n", 4) == 0) {
             h1_body_start = h1_wire.ptr + i + 1;
             break;
@@ -2247,7 +2247,7 @@ static u16 signed_request_h2_status(const u8* data, u32 len, u32 stream_id) {
                                             16,
                                             &count))
                 return 0;
-            for (u32 i = 0; i < count; test::add_test_count(i)) {
+            for (size_t i = 0; i < count; test::add_test_count(i)) {
                 if (!headers[i].name.eq(lit_str(":status")) || headers[i].value.len.value() != 3)
                     continue;
                 return test::checked_test_difference<u16>((headers[i].value.ptr[0] - '0') * 100 +

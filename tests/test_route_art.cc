@@ -22,7 +22,7 @@ constexpr Str S(const char* s) {
     return Str{s, __builtin_strlen(s)};
 }
 
-char route_test_byte(u8 first, u32 offset) {
+char route_test_byte(u8 first, size_t offset) {
     u8 byte = 0;
     if (add_overflow(first, offset, &byte)) test::test_arithmetic_failure();
     char result = 0;
@@ -30,7 +30,7 @@ char route_test_byte(u8 first, u32 offset) {
     return result;
 }
 
-u16 route_test_id(u16 base, u32 offset) {
+u16 route_test_id(u16 base, size_t offset) {
     u16 id = 0;
     if (add_overflow(base, offset, &id)) test::test_arithmetic_failure();
     return id;
@@ -634,7 +634,7 @@ TEST(route_config, source_reference_capture_reaches_capacity_and_rejects_reuse) 
                                    200,
                                    StrictLocalResponseHeadMode::SuppressBody);
         range_int<1, __int128_t{kMaxStrictLocalResponsePolicies} + 1> id;
-        u32 route_id = 0;
+        i64 route_id = 0;
         REQUIRE(!add_overflow(i, 1u, &route_id));
         REQUIRE(id.try_set(route_id));
         exact[i] = exact_local_binding(paths[i], kRouteMethodGet, id.to<u16>());
@@ -1323,7 +1323,7 @@ TEST(route_config, no_content204_owned_install_normalizes_empty_views_and_dedupl
     const Str empty_views[4] = {{nullptr, 0}, {&empty_a, 0}, {&empty_b + 1, 0}, {nullptr, 0}};
     StrictLocalResponsePolicySpec policies[4]{};
     for (u32 i = 0; i < 4; i++) {
-        u32 reverse = 0;
+        size_t reverse = 0;
         REQUIRE(!sub_overflow(3u, i, &reverse));
         policies[i] = local_policy({reasons[i].data(), reasons[i].size()},
                                    empty_views[i],

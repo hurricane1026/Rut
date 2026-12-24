@@ -28,8 +28,9 @@ TEST(remove_header, strips_all_credentials_preserving_body_and_pipeline_tail) {
     REQUIRE_EQ(c->recv_buf.write(reinterpret_cast<const u8*>(kRequest), sizeof(kRequest) - 1),
                sizeof(kRequest) - 1);
     const char* body = strstr(kRequest, "\r\n\r\n") + 4;
-    c->req_header_end = rut::test::checked_test_byte_distance<rut::u32>(body, kRequest);
-    c->req_initial_send_len = rut::test::checked_test_sum<rut::u32>(c->req_header_end, 4);
+    c->req_header_end =
+        rut::test::checked_test_byte_distance<decltype(c->req_header_end)>(body, kRequest);
+    c->req_initial_send_len = rut::test::checked_test_sum(c->req_header_end, 4);
     c->req_header_overrides[0] = {lit_str("Authorization"), lit_str("")};
     c->req_header_overrides[1] = {lit_str("X-API-Key"), lit_str("")};
     c->req_header_override_count = 2;

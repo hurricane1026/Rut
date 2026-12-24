@@ -26,16 +26,16 @@ TEST(string_ops, trim_is_an_exact_borrowed_ascii_view) {
         CHECK(result.ptr + result.len.value() <= values[i].ptr + values[i].len.value());
     }
     CHECK(trim_ascii_string({}).ptr == nullptr);
-    const auto page = test::checked_test_integer<u32>(sysconf(_SC_PAGESIZE));
-    u32 final_test_offset = 0;
+    const auto page = test::checked_test_integer<size_t>(sysconf(_SC_PAGESIZE));
+    size_t final_test_offset = 0;
     REQUIRE(!sub_overflow(page, 4u, &final_test_offset));
     const auto mapping_size = test::checked_test_product<size_t>(page, 3u);
     void* raw = mmap(nullptr, mapping_size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     REQUIRE(raw != MAP_FAILED);
     auto* data = reinterpret_cast<char*>(raw) + page;
     REQUIRE_EQ(mprotect(data, page, PROT_READ | PROT_WRITE), 0);
-    const u32 positions[] = {0u, final_test_offset};
-    for (u32 end : positions) {
+    const size_t positions[] = {0u, final_test_offset};
+    for (const auto end : positions) {
         memcpy(data + end, " x \t", 4);
         CHECK(trim_ascii_string({data + end, 4}).eq(lit_str("x")));
     }
@@ -46,7 +46,7 @@ TEST(string_ops, trim_is_an_exact_borrowed_ascii_view) {
     const Str all_space = trim_ascii_string({data, page});
     CHECK(all_space.ptr == data + page);
     CHECK_EQ(all_space.len.value(), 0u);
-    const i64 boundary_bytes[] = {0, range_int{page}.value() - 1};
+    const size_t boundary_bytes[] = {0, test::checked_test_difference(page, 1u)};
     for (const auto index : boundary_bytes) {
         data[index] = '\0';
         const Str one_byte = trim_ascii_string({data, page});
@@ -88,9 +88,9 @@ TEST(string_ops, literal_replacement_matches_independent_nonoverlapping_referenc
     REQUIRE(pool.init(8));
     SliceArena arena;
     REQUIRE(arena.init(&pool));
-    auto state = ModularBits<u32>{791u};
+    auto state = ModularBits{791u};
     const auto next = [&]() {
-        state = state * ModularBits<u32>{1664525u} + ModularBits<u32>{1013904223u};
+        state = state * ModularBits{1664525u} + ModularBits{1013904223u};
         return state.bits();
     };
     for (u32 sample = 0; sample < 4096; ++sample) {
@@ -103,7 +103,7 @@ TEST(string_ops, literal_replacement_matches_independent_nonoverlapping_referenc
         for (u32 i = 0; i < new_size; ++i) replacement[i] = static_cast<char>(next() % 4);
         u32 written = 0;
         for (u32 i = 0; i < size;) {
-            u32 remaining = 0;
+            size_t remaining = 0;
             REQUIRE(!sub_overflow(size, i, &remaining));
             if (old_size <= remaining && memcmp(text + i, old, old_size) == 0) {
                 test::append_test_bytes(expected, written, replacement, new_size);
@@ -199,7 +199,7 @@ TEST(string_ops, rejects_invalid_inputs_limits_and_storage_without_partial_outpu
     CHECK_EQ(arena.space_used(), 0u);
     REQUIRE(transform_string(&arena, {bytes, 8192}, {}, {}, 0, &output));
     REQUIRE_EQ(output.len.value(), 8192u);
-    for (u32 i = 0; i < 8192u; ++i) CHECK_EQ(output.ptr[i], 'A');
+    for (size_t i = 0; i < 8192u; ++i) CHECK_EQ(output.ptr[i], 'A');
     while (arena.alloc(8192)) {
     }
     failure(&arena, {bytes, 8192}, {}, {}, 0);

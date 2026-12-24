@@ -144,7 +144,7 @@ std::vector<u32> parse_lines(const std::string& bytes) {
         if (byte >= '0' && byte <= '9') {
             have_digit = true;
             value = test::checked_test_sum(test::checked_test_product(value, 10u),
-                                           test::checked_test_difference<u32>(byte, '0'));
+                                           test::checked_test_difference<u8>(byte, '0'));
             continue;
         }
         if (byte != '\n' || !have_digit) return {};
@@ -157,7 +157,7 @@ std::vector<u32> parse_lines(const std::string& bytes) {
 }
 
 u32 index_of(const std::vector<u32>& values, u32 needle) {
-    for (u32 i = 0; i < values.size(); test::add_test_count(i)) {
+    for (size_t i = 0; i < values.size(); test::add_test_count(i)) {
         if (values[i] == needle) return i;
     }
     return static_cast<u32>(values.size());

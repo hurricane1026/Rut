@@ -134,7 +134,7 @@ TEST(h2_failover, configured_budget_releases_each_backend) {
         rig.owner.config->upstreams[0].connect_attempts = static_cast<u8>(budget);
         for (u32 attempt = 0; attempt < budget; ++attempt) rig.fail();
         CHECK_EQ(rig.loop.backend.count_ops(MockOp::Connect),
-                 rut::test::checked_test_difference<rut::u32>(budget, 1));
+                 rut::test::checked_test_difference(budget, 1));
         CHECK_EQ(rig.conn->upstream_fd, -1);
         CHECK_EQ(rig.h2.async_stream, 0u);
         CHECK_FALSE(rig.conn->epoch_held);

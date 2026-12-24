@@ -104,7 +104,7 @@ Text num(u32 n) {
 Text base64url(const unsigned char* p, u32 n) {
     Text out;
     if (n > static_cast<u32>(INT_MAX) - 2) return Text::invalid();
-    const auto kRequired = test::checked_test_product<u32>(4, ((n + 2) / 3));
+    const auto kRequired = test::checked_test_product<size_t>(4, ((n + 2) / 3));
     if (test::checked_test_sum(kRequired, 1) > sizeof(out.value)) return Text::invalid();
     const int kEncoded =
         EVP_EncodeBlock(reinterpret_cast<unsigned char*>(out.value), p, static_cast<int>(n));
@@ -279,7 +279,7 @@ void matrix(test::TestCase* _tc, Invoke invoke) {
         401);
     const Text kToken = token(claims(",\"groups\":[\"readers\",\"auditors\"]"));
     const Text kHeaders = "Authorization: Bearer " + kToken + "\r\n";
-    for (u32 i = 0; i < 4; test::add_test_count(i)) {
+    for (size_t i = 0; i < 4; test::add_test_count(i)) {
         check_headers(i, kHeaders, 204);
         check_headers(i, "", 401);
         check_headers(i, "X-Consumer-Groups: readers auditors\r\n", 401);
@@ -294,7 +294,7 @@ void matrix(test::TestCase* _tc, Invoke invoke) {
     const Text kAuditor = "Authorization: Bearer " + kAuditorToken + "\r\n";
     check_headers(2, kAuditor, 403);
     check_headers(3, kAuditor, 403);
-    for (u32 i = 4; i < 8; test::add_test_count(i)) {
+    for (size_t i = 4; i < 8; test::add_test_count(i)) {
         check_headers(i, kHeaders, 503);
         check_headers(i, "", 401);
     }
@@ -340,7 +340,7 @@ void matrix(test::TestCase* _tc, Invoke invoke) {
     Text forged_reader = kReader;
     const auto kSignature = test::checked_test_sum(forged_reader.find_last_of('.'), 1);
     forged_reader.value[kSignature] = kReader.value[kSignature] == 'A' ? 'B' : 'A';
-    for (u32 route = 8; route < 12; test::add_test_count(route)) {
+    for (size_t route = 8; route < 12; test::add_test_count(route)) {
         check_headers(route, "", 401);
         check_headers(route, "X-Consumer-Groups: readers\r\n", 401);
         check_headers(route, "Authorization: Bearer " + forged_reader + "\r\n", 401);
@@ -366,7 +366,7 @@ struct TempSource {
         while (offset < length) {
             const auto kN = write(fd, data + offset, test::checked_test_difference(length, offset));
             if (kN <= 0) return false;
-            test::add_test_count(offset, test::checked_test_integer<u32>(kN));
+            test::add_test_count(offset, kN);
         }
         return true;
     }

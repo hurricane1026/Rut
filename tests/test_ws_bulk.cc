@@ -160,8 +160,7 @@ TEST(ws_bulk, complete_payloads_span_io_slices_in_both_directions_without_trunca
                     Probe probe{&owner.conn, &payload, kOpcode, client, dynamic};
                     i64 offset = 0, produced = 0;
                     while (offset < wire.size()) {
-                        const auto kRemaining = test::checked_test_difference(
-                            test::checked_test_integer<u32>(wire.size()), offset);
+                        const auto kRemaining = test::checked_test_difference(wire.size(), offset);
                         const u32 kTake = kRemaining > 8191u ? 8191u : kRemaining;
                         i64 consumed = 0;
                         const auto kStatus = ws_inspect(inspector,

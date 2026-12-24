@@ -52,7 +52,7 @@ void check(TestCase* _tc, const Config& config) {
     WsCallbackProbe probe;
     REQUIRE(probe.init());
     for (bool client : {false, true}) {
-        for (u32 route = 0; route < config.route_count; add_test_count(route)) {
+        for (size_t route = 0; route < config.route_count; add_test_count(route)) {
             for (Str input : {lit_str("ok"), lit_str("fail"), lit_str("nil"), lit_str("")}) {
                 const bool failed = input.eq(lit_str("fail")) || input.eq(lit_str("nil"));
                 const Str expected = route == 4                 ? lit_str("unused")

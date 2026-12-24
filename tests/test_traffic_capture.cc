@@ -1,3 +1,4 @@
+#include "test_buffer.h"
 // Tests for traffic capture: CaptureEntry, CaptureRing, file I/O, and
 // integration with the mock event loop (capture through callback pipeline).
 #include "fault_injection.h"
@@ -31,9 +32,8 @@ static bool captured_headers_contain(const CaptureEntry& entry, const char* text
                         test_cstr_length(text));
 }
 
-static u8 capture_pattern_byte(u32 sequence, u32 offset) {
-    const auto position = range_int{sequence} + range_int{offset};
-    return bounded_remainder<256>(position.to_u64()).to<u8>();
+static u8 capture_pattern_byte(size_t sequence, size_t offset) {
+    return test::test_pattern_byte(sequence, 1u, offset);
 }
 
 // Compile-time interface checks: every EventLoop type that callbacks.h
@@ -829,7 +829,8 @@ static u32 send_request(SmallLoop& loop, Connection& conn, const char* req_str) 
     conn.recv_buf.reset();
     conn.recv_buf.write(reinterpret_cast<const u8*>(req_str), req_len);
 
-    IoEvent recv_ev = make_ev(conn.id, IoEventType::Recv, test::checked_test_integer<IoEvent::Result>(req_len));
+    IoEvent recv_ev =
+        make_ev(conn.id, IoEventType::Recv, test::checked_test_integer<IoEvent::Result>(req_len));
     loop.backend.inject(recv_ev);
     IoEvent events[8];
     u32 n = loop.backend.wait(events, 8);
@@ -2049,7 +2050,7 @@ static void* capture_producer(void* arg) {
         entry.req_content_length = i;  // use as sequence number
         entry.raw_header_len = 10;
         // Write a recognizable pattern into raw_headers
-        for (u32 j = 0; j < 10; j++) entry.raw_headers[j] = capture_pattern_byte(i, j);
+        for (size_t j = 0; j < 10; j++) entry.raw_headers[j] = capture_pattern_byte(i, j);
         if (ctx->ring->push(entry))
             test::add_test_count(ctx->pushed);
         else

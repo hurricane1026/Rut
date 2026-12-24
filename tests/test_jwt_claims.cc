@@ -429,7 +429,7 @@ TEST(oauth_client, scoped_form_encoding_rejects_injection_and_bounds) {
     json::Writer encoded{decoded, sizeof(decoded)};
     REQUIRE(document.string(document.pointer(lit_str("/body")), encoded));
     CHECK_EQ(encoded.len, 36u + 3u * 1024u);
-    for (u32 i = 36; i < encoded.len; test::add_test_count(i, 3)) {
+    for (size_t i = 36; i < encoded.len; test::add_test_count(i, 3)) {
         CHECK_EQ(decoded[i], '%');
         CHECK_EQ(decoded[test::checked_test_sum(i, 1)], '2');
         CHECK_EQ(decoded[test::checked_test_sum(i, 2)], '6');
@@ -535,7 +535,7 @@ TEST(oauth_client, resource_request_preserves_identifier_and_rejects_unsafe_uris
     }
     char hostname[262];
     __builtin_memcpy(hostname, "https://", 8);
-    for (u32 i = 0; i < 254; ++i)
+    for (size_t i = 0; i < 254; ++i)
         hostname[test::checked_test_sum(i, 8)] = i == 63 || i == 127 || i == 191 ? '.' : 'a';
     json::Writer label_limit{bytes};
     CHECK(oauth_client_credentials_request(
@@ -848,7 +848,7 @@ TEST(jwt_claims, all_scopes_matches_independent_three_permission_set_oracle) {
         output.text(lit_str("{\"scope\":\""));
         bool first = true;
         for (u32 bit = 0; bit < 3; ++bit) {
-            if (!(granted & (test::test_bit<u32>(bit)))) continue;
+            if (!(granted & (test::test_bit<decltype(granted)>(bit)))) continue;
             if (!first) output.put(' ');
             first = false;
             output.text(kTokens[bit]);
@@ -860,7 +860,8 @@ TEST(jwt_claims, all_scopes_matches_independent_three_permission_set_oracle) {
             first = true;
             // Reverse ordering relative to the grant list.
             for (u32 bit = 3; bit > 0; --bit) {
-                if (!(required & (test::test_bit<u32>(test::checked_test_difference(bit, 1u)))))
+                if (!(required &
+                      (test::test_bit<decltype(required)>(test::checked_test_difference(bit, 1u)))))
                     continue;
                 if (!first) policy.put(' ');
                 first = false;
@@ -943,7 +944,7 @@ TEST(jwt_claims, any_scope_bounds_and_scratch_aliases) {
     required[4] = ' ';
     CHECK(!jwt_has_any_scope(scratch, lit_str(R"({"scope":"read"})"), {required, 1025}));
     const Str policy = lit_str("missing read");
-    for (u32 i = 0; i < policy.len.value(); test::add_test_count(i))
+    for (i64 i = 0; i < policy.len.value(); test::add_test_count(i))
         scratch.scratch[i] = policy.ptr[i];
     CHECK(jwt_has_any_scope(
         scratch, lit_str(R"({"scope":"read write"})"), {scratch.scratch, policy.len.value()}));

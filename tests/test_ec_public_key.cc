@@ -53,7 +53,7 @@ Str combine(char* output, u32 capacity, Str first, Str second, Str third = {}) {
 }
 
 Str replace(char* output, Str source, Str before, Str after) {
-    for (u32 i = 0; test::checked_test_sum<i64>(i, before.len.value()) <= source.len.value();
+    for (i64 i = 0; test::checked_test_sum<i64>(i, before.len.value()) <= source.len.value();
          test::add_test_count(i)) {
         if (Str{source.ptr + i, before.len.value()}.eq(before))
             return combine(

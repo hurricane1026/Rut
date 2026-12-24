@@ -566,7 +566,8 @@ TEST(frontend, listen_declaration_preserves_span_and_bounds) {
         CHECK_EQ(ast->items[0].listen.ipv4_host, 0u);
         CHECK_EQ(ast->items[0].listen.span.start, 0u);
         CHECK_EQ(ast->items[0].listen.span.end,
-                 test::checked_test_difference<decltype(ast->items[0].listen.span.end)>(strlen(source), 1u));
+                 test::checked_test_difference<decltype(ast->items[0].listen.span.end)>(
+                     strlen(source), 1u));
         CHECK_EQ(ast->items[0].listen.span.line, 1u);
         CHECK_EQ(ast->items[0].listen.span.col, 1u);
 
@@ -577,7 +578,9 @@ TEST(frontend, listen_declaration_preserves_span_and_bounds) {
         CHECK_EQ(hir->listener.port, 0u);
         CHECK_EQ(hir->listener.ipv4_host, 0u);
         CHECK_EQ(hir->listener.span.start, 0u);
-        CHECK_EQ(hir->listener.span.end, test::checked_test_difference<decltype(hir->listener.span.end)>(strlen(source), 1u));
+        CHECK_EQ(
+            hir->listener.span.end,
+            test::checked_test_difference<decltype(hir->listener.span.end)>(strlen(source), 1u));
         CHECK_EQ(hir->listener.span.line, 1u);
         CHECK_EQ(hir->listener.span.col, 1u);
     }
@@ -605,7 +608,8 @@ TEST(frontend, exact_ipv4_listen_reaches_hir_with_host_order_boundaries_and_comp
         CHECK_EQ(listener.port, tc.port);
         CHECK_EQ(listener.ipv4_host, tc.ipv4_host);
         CHECK_EQ(listener.span.start, 0u);
-        CHECK_EQ(listener.span.end, test::checked_test_difference<decltype(listener.span.end)>(strlen(tc.source), 1u));
+        CHECK_EQ(listener.span.end,
+                 test::checked_test_difference<decltype(listener.span.end)>(strlen(tc.source), 1u));
         CHECK_EQ(listener.span.line, 1u);
         CHECK_EQ(listener.span.col, 1u);
 
@@ -2044,22 +2048,27 @@ TEST(frontend, access_log_declaration_preserves_exact_ast_and_hir_provenance) {
     CHECK_EQ(decl.path.len.value(), path_len);
     CHECK_EQ(std::string(decl.path.ptr, decl.path.len.value()), "/var/log/rut/request-length.log");
     CHECK_EQ(decl.path_span.start, path_start);
-    CHECK_EQ(decl.path_span.end, test::checked_test_sum<decltype(decl.path_span.end)>(path_start, path_len));
+    CHECK_EQ(decl.path_span.end,
+             test::checked_test_sum<decltype(decl.path_span.end)>(path_start, path_len));
     CHECK_EQ(decl.path_span.line, 2u);
     CHECK_EQ(decl.path_span.col, 12u);
-    CHECK_EQ(decl.path_token_span.start, test::checked_test_difference<decltype(decl.path_token_span.start)>(path_start, 1u));
-    CHECK_EQ(decl.path_token_span.end, test::checked_test_sum<decltype(decl.path_token_span.end)>(path_start, path_len + 1u));
+    CHECK_EQ(decl.path_token_span.start,
+             test::checked_test_difference<decltype(decl.path_token_span.start)>(path_start, 1u));
+    CHECK_EQ(decl.path_token_span.end,
+             test::checked_test_sum<decltype(decl.path_token_span.end)>(path_start, path_len + 1u));
     CHECK_EQ(decl.path_token_span.line, 2u);
     CHECK_EQ(decl.path_token_span.col, 11u);
     CHECK_EQ(decl.path_field_span.start, path_field_start);
     CHECK_EQ(decl.path_field_span.end, decl.path_token_span.end);
     CHECK_EQ(decl.format_field_span.start, format_field_start);
     CHECK_EQ(decl.format_value_span.start, format_value_start);
-    CHECK_EQ(decl.format_value_span.end, test::checked_test_sum<decltype(decl.format_value_span.end)>(format_value_start, 22u));
+    CHECK_EQ(decl.format_value_span.end,
+             test::checked_test_sum<decltype(decl.format_value_span.end)>(format_value_start, 22u));
     CHECK_EQ(decl.publication_field_span.start, publication_field_start);
     CHECK_EQ(decl.publication_value_span.start, publication_value_start);
     CHECK_EQ(decl.publication_value_span.end,
-             test::checked_test_sum<decltype(decl.publication_value_span.end)>(publication_value_start, 4u));
+             test::checked_test_sum<decltype(decl.publication_value_span.end)>(
+                 publication_value_start, 4u));
     CHECK(decl.format == AccessLogFormatProfile::DownstreamRequestBytesLine);
     CHECK(decl.publication == AccessLogPublicationProfile::LiveEachRecord);
 
@@ -9570,7 +9579,7 @@ route GET "/ws" { return websocket(ws) { message in
     REQUIRE_FALSE(hir);
     CHECK_EQ(hir.error().code, FrontendError::InvalidRegex);
     CHECK_EQ(hir.error().span.start,
-             test::checked_test_sum<u32>(strstr(source, "re\"[\"") - source, 3u));
+             test::checked_test_sum<FixtureSourceOffset>(strstr(source, "re\"[\"") - source, 3u));
 }
 #endif
 
@@ -41986,7 +41995,7 @@ route GET "/" { return forward(b, load_balance: .roundRobin, response_policy: {
         REQUIRE(lexed);
         REQUIRE(parse_file_heap(lexed.value()));
         const auto& tokens = lexed->tokens;
-        for (u32 j = 1; j < tokens.len; ++j) {
+        for (size_t j = 1; j < tokens.len; ++j) {
             const auto i = test::checked_test_difference(j, 1u);
             if (tokens[i].type != TokenType::Dot) continue;
             const auto& member = tokens[j];
@@ -42289,7 +42298,8 @@ route POST "/after" {
         const auto& value = rir.module.functions[i].values[policy.id];
         auto& constant = rir.module.functions[i].blocks[value.def_block.id].insts[value.def_inst];
         REQUIRE_EQ(constant.op, rir::Opcode::ConstI32);
-        CHECK_EQ(constant.imm.i32_val, test::checked_test_sum<decltype(constant.imm.i32_val)>(i, 1));
+        CHECK_EQ(constant.imm.i32_val,
+                 test::checked_test_sum<decltype(constant.imm.i32_val)>(i, 1));
     }
     CHECK(rir::verify_module(rir.module).ok);
     rir.destroy();

@@ -206,9 +206,9 @@ TEST(json, resource_limits_fail_closed) {
     json::Document d;
     char nested[2 * (json::kMaxDepth + 2) + 1];
     u32 p = 0;
-    for (u32 i = 0; i < json::kMaxDepth + 2; ++i) test::append_test_byte(nested, p) = '[';
+    for (size_t i = 0; i < json::kMaxDepth + 2; ++i) test::append_test_byte(nested, p) = '[';
     test::append_test_byte(nested, p) = '0';
-    for (u32 i = 0; i < json::kMaxDepth + 2; ++i) test::append_test_byte(nested, p) = ']';
+    for (size_t i = 0; i < json::kMaxDepth + 2; ++i) test::append_test_byte(nested, p) = ']';
     CHECK(!d.parse({nested, p}));
     char many[json::kMaxBytes + 1];
     for (u32 i = 0; i < sizeof(many); ++i) many[i] = ' ';
@@ -452,9 +452,9 @@ TEST(json, exact_byte_node_and_depth_budgets) {
 
     for (u32 depth = json::kMaxDepth; depth <= json::kMaxDepth + 1; ++depth) {
         len = 0;
-        for (u32 i = 0; i < depth; ++i) test::append_test_byte(input, len) = '[';
+        for (size_t i = 0; i < depth; ++i) test::append_test_byte(input, len) = '[';
         test::append_test_byte(input, len) = '0';
-        for (u32 i = 0; i < depth; ++i) test::append_test_byte(input, len) = ']';
+        for (size_t i = 0; i < depth; ++i) test::append_test_byte(input, len) = ']';
         CHECK_EQ(document.parse({input, len}), depth == json::kMaxDepth);
     }
     REQUIRE(document.parse(lit_str("null")));

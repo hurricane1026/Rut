@@ -18,8 +18,8 @@ inline void write_fixture_base64url(json::Writer& output, Str input) {
         const u8 second = have_second ? byte_value(*cursor++) : u8{0};
         const bool have_third = cursor != end;
         const u8 third = have_third ? byte_value(*cursor++) : u8{0};
-        const i64 word = (range_int{first}.value() << 16u) |
-                         (range_int{second}.value() << 8u) | third;
+        const i64 word =
+            (range_int{first}.value() << 16u) | (range_int{second}.value() << 8u) | third;
         output.put(kAlphabet[(word >> 18u) & 63u]);
         output.put(kAlphabet[(word >> 12u) & 63u]);
         if (have_second) output.put(kAlphabet[(word >> 6u) & 63u]);

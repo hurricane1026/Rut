@@ -226,7 +226,7 @@ TEST(http2_settings, every_append_combination_preserves_length_and_canaries) {
         const auto size = write_settings_frame(output, settings);
         i64 entries = 0;
         for (i64 bit = 0; bit < 6; ++bit)
-            if (mask & (test::test_bit<u32>(bit))) test::add_test_count(entries);
+            if (mask & (test::test_bit<u64>(bit))) test::add_test_count(entries);
         CHECK_EQ(size.value(),
                  test::checked_test_sum<i64>(kFrameHeaderSize,
                                              test::checked_test_product<i64>(6, entries)));

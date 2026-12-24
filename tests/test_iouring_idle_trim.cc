@@ -100,7 +100,7 @@ u32 resident_pages(const u8* p, u32 len) {
     unsigned char vec[16];
     size_t pages = 0;
     if (add_overflow(
-            len / page_size.to<u32>(), bounded_remainder(len, page_size) != 0 ? 1u : 0u, &pages))
+            len / page_size.to_u64(), bounded_remainder(len, page_size) != 0 ? 1u : 0u, &pages))
         return 0;
     checked_index_range<sizeof(vec)> resident;
     if (!decltype(resident)::try_make(pages, &resident)) return 0;
@@ -115,14 +115,14 @@ u32 slice_page_count() {
     if (!page_size.try_set(sysconf(_SC_PAGESIZE)) ||
         bounded_remainder(SlicePool::kSliceSize, page_size) != 0)
         return 0;
-    return SlicePool::kSliceSize / page_size.to<u32>();
+    return SlicePool::kSliceSize / page_size.to_u64();
 }
 
 void touch_slice_pages(u8* slice, u32 page_size) {
     range_int<1, SlicePool::kSliceSize + 1> stride;
     if (!stride.try_set(page_size) || bounded_remainder(SlicePool::kSliceSize, stride) != 0)
         test::test_arithmetic_failure();
-    for (u32 offset = 0; offset < SlicePool::kSliceSize; test::add_test_count(offset, page_size))
+    for (size_t offset = 0; offset < SlicePool::kSliceSize; test::add_test_count(offset, page_size))
         *reinterpret_cast<volatile u8*>(slice + offset) = 1;
 }
 
@@ -704,7 +704,7 @@ TEST(iouring_idle_trim, burst_larger_than_budget_is_trimmed_exactly_once_over_la
     // back the range (including any huge-page-backed pages), not only byte zero.
     range_int<1, SlicePool::kSliceSize + 1> resident_pages_checked;
     REQUIRE(resident_pages_checked.try_set(expected_resident_pages));
-    const auto page_size = SlicePool::kSliceSize / resident_pages_checked.to<u32>();
+    const auto page_size = SlicePool::kSliceSize / resident_pages_checked.to_u64();
     touch_slice_pages(sample->recv_slice.data(), page_size);
     touch_slice_pages(sample->send_slice.data(), page_size);
     const auto recv_resident_pages =
@@ -765,7 +765,7 @@ TEST(iouring_idle_trim,
     TrimRig r;
     if (!r.init(kLive + 8, false)) SKIP("io_uring or process_madvise unavailable");
     r.loop->idle_trim_budget_ns = 1;
-    for (u32 i = 0; i < kLive; i++)
+    for (size_t i = 0; i < kLive; i++)
         REQUIRE(stage_idle(r, test::checked_test_sum(100000, i)) != nullptr);
     for (u32 t = 1; t <= 55; t++) {
         const TickDelta d = tick_delta(r);
@@ -787,7 +787,8 @@ TEST(iouring_idle_trim, capacity_does_not_change_when_or_what_the_sweep_touches)
     for (u32 v = 0; v < 2; v++) {
         TrimRig r;
         if (!r.init(caps[v], false)) SKIP("io_uring or process_madvise unavailable");
-        for (u32 i = 0; i < kLive; i++) REQUIRE(stage_idle(r, test::checked_test_sum(100000, i)));
+        for (size_t i = 0; i < kLive; i++)
+            REQUIRE(stage_idle(r, test::checked_test_sum(100000, i)));
         // Bytes of never-allocated slots must be neither read (counted) nor written.
         const u32 kWatch = 32;
         // alloc_conn hands out ids in ascending order, so the slots past the
@@ -966,7 +967,7 @@ TEST(iouring_idle_trim, rotation_keeps_expiry_refresh_and_remove_working) {
     }
     auto live = [&] {
         u32 n = 0;
-        for (u32 i = 0; i < r.loop->slots_initialized; i++)
+        for (size_t i = 0; i < r.loop->slots_initialized; i++)
             if (r.loop->conns[i].fd >= 0) test::add_test_count(n);
         return n;
     };
@@ -1334,7 +1335,7 @@ TEST(iouring_idle_trim,
     TrimRig r;
     if (!r.init(kLive + 8, false)) SKIP("io_uring or process_madvise unavailable");
     r.loop->idle_trim_budget_ns = 1;  // one node per tick
-    for (u32 i = 0; i < kLive; i++)
+    for (size_t i = 0; i < kLive; i++)
         REQUIRE(stage_idle(r, test::checked_test_sum(100000, i)) != nullptr);
     for (u32 t = 0; t < 30; t++) r.tick();
     const u64 before = r.loop->idle_trim_examined;
@@ -1630,7 +1631,8 @@ struct TestUpstream {
         while (!__atomic_load_n(&u->stop, __ATOMIC_ACQUIRE)) {
             pollfd pfds[9];
             pfds[0] = {u->lfd, POLLIN, 0};
-            for (u32 i = 0; i < n; i++) pfds[test::checked_test_sum(1u, i)] = {conns[i], POLLIN, 0};
+            for (size_t i = 0; i < n; i++)
+                pfds[test::checked_test_sum(1u, i)] = {conns[i], POLLIN, 0};
             const u32 polled = n;
             if (poll(pfds, test::checked_test_sum<nfds_t>(1u, polled), 50) <= 0) continue;
             // Service the connections that were polled (their revents are valid),
