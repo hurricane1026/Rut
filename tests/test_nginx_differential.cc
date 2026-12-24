@@ -25538,12 +25538,14 @@ static bool prove_wildcard_max_no_uri_public_ownership(const std::string& source
                                                        u16 backend_port,
                                                        std::string& error) {
     const std::string route = max_proxy_route_key();
-    const auto lexed = rut::lex({source.data(), static_cast<u32>(source.size())});
+    rut::MappedArray<rut::LexedTokens> token_storage;
+    const auto lexed = rut::lex_mapped(
+        {source.data(), rut::test::checked_test_integer<rut::i64>(source.size())}, token_storage);
     if (!lexed) {
         error = "#357 wildcard P63 source failed public lexing";
         return false;
     }
-    auto ast_result = rut::parse_file(lexed.value());
+    auto ast_result = rut::parse_file(*lexed.value());
     if (!ast_result) {
         error = "#357 wildcard P63 source failed public AST parsing";
         return false;
@@ -25618,7 +25620,12 @@ static bool prove_wildcard_max_no_uri_public_ownership(const std::string& source
     hir.reset();
     ast.reset();
 
-    rut::LoadedProgram program{};
+    auto program_storage = rut::make_mapped<rut::LoadedProgram>();
+    if (!program_storage) {
+        error = "#357 could not allocate the public loaded-program fixture";
+        return false;
+    }
+    auto& program = *program_storage;
     struct Guard {
         rut::LoadedProgram* value;
         ~Guard() { value->destroy(); }
