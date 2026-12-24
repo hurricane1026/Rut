@@ -93,7 +93,7 @@ static void on_header_received(EventLoop& loop, Connection& conn, IoEvent ev) {
         return;
     }
 
-    conn.recv_len = received.to<u32>();
+    conn.recv_len = received.to<decltype(conn.recv_len)>();
     // parse_request(conn.recv_buf, conn.recv_len) → determine upstream
     // For demo: just forward the request as-is
 
@@ -136,7 +136,7 @@ static void on_upstream_response(EventLoop& loop, Connection& conn, IoEvent ev) 
         return;
     }
 
-    conn.send_len = received.to<u32>();
+    conn.send_len = received.to<decltype(conn.send_len)>();
     __builtin_memcpy(conn.send_buf, conn.recv_buf, conn.send_len);
 
     conn.on_complete = on_response_sent;
@@ -193,7 +193,7 @@ static void write_str(const char* s) {
 }
 
 int main() {
-    EventLoop loop;
+    static EventLoop loop{};
 
     // Simulate accept
     Connection& conn = loop.conns[0];
@@ -206,7 +206,8 @@ int main() {
 
     // Simulate recv completion
     constexpr char fake_req[] = "GET /users/123 HTTP/1.1\r\n\r\n";
-    constexpr i32 req_len = safecpp::range_constant<sizeof(fake_req) - 1>().to<i32>();
+    constexpr auto req_len =
+        safecpp::range_constant<sizeof(fake_req) - 1>().to<decltype(IoEvent::result)>();
     __builtin_memcpy(conn.recv_buf, fake_req, req_len);
     IoEvent recv_ev = {0, 0, req_len, 0};
     loop.dispatch(recv_ev);
@@ -228,7 +229,8 @@ int main() {
 
     // Simulate upstream response
     constexpr char fake_resp[] = "HTTP/1.1 200 OK\r\n\r\n{\"id\":123}";
-    constexpr i32 resp_len = safecpp::range_constant<sizeof(fake_resp) - 1>().to<i32>();
+    constexpr auto resp_len =
+        safecpp::range_constant<sizeof(fake_resp) - 1>().to<decltype(IoEvent::result)>();
     __builtin_memcpy(conn.recv_buf, fake_resp, resp_len);
     IoEvent resp_ev = {0, 0, resp_len, 0};
     loop.dispatch(resp_ev);
