@@ -48,8 +48,9 @@ template <typename Byte, size_t Capacity, typename Count>
 void append_test_bytes(Byte (&buffer)[Capacity], Count& used, const void* bytes, size_t length) {
     size_t start = 0;
     Count end = 0;
+    safecpp::range_int<0, __int128_t{Capacity} + 1> admitted_end;
     if (safecpp::add_overflow(used, 0, &start) || safecpp::add_overflow(used, length, &end) ||
-        end > Capacity)
+        !admitted_end.try_set(end))
         test_arithmetic_failure();
     if (length != 0) __builtin_memcpy(buffer + start, bytes, length);
     used = end;

@@ -809,8 +809,8 @@ void setup(Http2Conn& c, Capture& cap) {
 
 // Build "preface + frames" by prepending the client preface to `frames`.
 template <size_t Capacity>
-u32 with_preface(u8 (&out)[Capacity], const u8* frames, u32 flen) {
-    u32 length = 0;
+i64 with_preface(u8 (&out)[Capacity], const u8* frames, size_t flen) {
+    i64 length = 0;
     test::append_test_bytes(out, length, kClientPreface, kClientPrefaceLen);
     test::append_test_bytes(out, length, frames, flen);
     return length;
@@ -829,18 +829,13 @@ bool has_frame(const u8* out, u32 len, Http2FrameType type, u8 flags_mask, u8 fl
 }
 
 bool name_is(const Capture& cap, u32 i, const char* s) {
-    const auto n = test::checked_test_integer<u32>(__builtin_strlen(s));
-    if (cap.nlen[i] != n) return false;
-    for (u32 j = 0; j < n; j++)
-        if (cap.names[i][j] != s[j]) return false;
-    return true;
+    const auto n = __builtin_strlen(s);
+    return cap.nlen[i] == n && n <= sizeof(cap.names[i]) &&
+           __builtin_memcmp(cap.names[i], s, n) == 0;
 }
 bool val_is(const Capture& cap, u32 i, const char* s) {
-    const auto n = test::checked_test_integer<u32>(__builtin_strlen(s));
-    if (cap.vlen[i] != n) return false;
-    for (u32 j = 0; j < n; j++)
-        if (cap.vals[i][j] != s[j]) return false;
-    return true;
+    const auto n = __builtin_strlen(s);
+    return cap.vlen[i] == n && n <= sizeof(cap.vals[i]) && __builtin_memcmp(cap.vals[i], s, n) == 0;
 }
 
 }  // namespace
@@ -1539,8 +1534,8 @@ TEST(http2_conn, response_writers_roundtrip) {
 
 namespace {
 bool req_has_header(const ParsedRequest& r, const char* name, const char* value) {
-    const auto nl = test::checked_test_integer<u32>(__builtin_strlen(name));
-    const auto vl = test::checked_test_integer<u32>(__builtin_strlen(value));
+    const auto nl = __builtin_strlen(name);
+    const auto vl = __builtin_strlen(value);
     for (u32 i = 0; i < r.header_count; i++) {
         if (r.headers[i].name.eq(Str{name, nl}) && r.headers[i].value.eq(Str{value, vl}))
             return true;
@@ -2016,25 +2011,32 @@ TEST(h2_proxy_forwardable, rejects_ambiguous_host_without_authority) {
 
 // Write a raw frame (header + payload) into out; return bytes written.
 namespace {
-u32 put_frame(u8* out, Http2FrameType type, u8 flags, u32 stream_id, const u8* payload, u32 plen) {
+i64 put_frame(u8* out,
+              Http2FrameType type,
+              u8 flags,
+              Http2WireStreamId stream_id,
+              const u8* payload,
+              i64 plen) {
     Http2FrameHeader h;
     if (!h.length.try_set(plen)) return 0;
     h.type = static_cast<u8>(type);
     h.flags = flags;
     h.stream_id = stream_id;
     const auto header_size = write_frame_header(out, h);
-    if (plen != 0) __builtin_memcpy(out + header_size.value(), payload, plen);
-    return test::checked_test_sum<u32>(header_size.value(), plen);
+    if (h.length != 0) __builtin_memcpy(out + header_size.index(), payload, h.length.to_u64());
+    return (header_size + h.length).value();
 }
-u32 put_frame_bounded(u8* out,
-                      u32 capacity,
+
+i64 put_frame_bounded(u8* out,
+                      size_t capacity,
                       Http2FrameType type,
                       u8 flags,
-                      u32 stream_id,
+                      Http2WireStreamId stream_id,
                       const u8* payload,
-                      u32 length) {
-    u32 extent = 0;
-    if (add_overflow(kFrameHeaderSize, length, &extent) || extent > capacity) return 0;
+                      i64 length) {
+    size_t extent = 0;
+    if (length < 0 || add_overflow(kFrameHeaderSize, length, &extent) || extent > capacity)
+        return 0;
     return put_frame(out, type, flags, stream_id, payload, length);
 }
 
@@ -2681,10 +2683,14 @@ TEST(http2_conn, write_response_with_body_and_headers) {
     REQUIRE(hpack::decode_header_block(
         dyn, out + kFrameHeaderSize, h.length.value(), scratch, sizeof(scratch), dh, 16, &dn));
     bool has_status = false, has_ct = false, has_cl = false;
-    for (u32 i = 0; i < dn; test::add_test_count(i)) {
-        if (dh[i].name.eq(Str{":status", 7}) && dh[i].value.eq(Str{"200", 3})) has_status = true;
-        if (dh[i].name.eq(Str{"content-type", 12})) has_ct = true;
-        if (dh[i].name.eq(Str{"content-length", 14}) && dh[i].value.eq(Str{"2", 1})) has_cl = true;
+    checked_index_range<sizeof(dh) / sizeof(dh[0])> headers;
+    CHECK(decltype(headers)::try_make(dn, &headers));
+    for (const auto slot : headers) {
+        const auto& header = slot.at(dh);
+        if (header.name.eq(Str{":status", 7}) && header.value.eq(Str{"200", 3})) has_status = true;
+        if (header.name.eq(Str{"content-type", 12})) has_ct = true;
+        if (header.name.eq(Str{"content-length", 14}) && header.value.eq(Str{"2", 1}))
+            has_cl = true;
     }
     CHECK(has_status);
     CHECK(has_ct);
@@ -2722,9 +2728,11 @@ TEST(http2_conn, rate_limit_retry_after_header_is_encoded) {
                                        8,
                                        &decoded_count));
     bool found = false;
-    for (u32 i = 0; i < decoded_count; test::add_test_count(i)) {
-        if (decoded[i].name.eq(Str{"retry-after", 11}) && decoded[i].value.eq(Str{"60", 2}))
-            found = true;
+    checked_index_range<sizeof(decoded) / sizeof(decoded[0])> headers;
+    CHECK(decltype(headers)::try_make(decoded_count, &headers));
+    for (const auto slot : headers) {
+        const auto& header = slot.at(decoded);
+        if (header.name.eq(Str{"retry-after", 11}) && header.value.eq(Str{"60", 2})) found = true;
     }
     CHECK(found);
 }
@@ -2806,8 +2814,12 @@ TEST(h2_serving, rate_limit_retry_after_header_failure_keeps_429) {
     CHECK(decoded[0].name.eq(Str{":status", 7}));
     CHECK(decoded[0].value.eq(Str{"429", 3}));
     bool has_retry = false;
-    for (u32 i = 0; i < decoded_count; test::add_test_count(i))
-        if (decoded[i].name.eq(Str{"retry-after", 11})) has_retry = true;
+    checked_index_range<sizeof(decoded) / sizeof(decoded[0])> headers;
+    CHECK(decltype(headers)::try_make(decoded_count, &headers));
+    for (const auto slot : headers) {
+        const auto& header = slot.at(decoded);
+        if (header.name.eq(Str{"retry-after", 11})) has_retry = true;
+    }
     CHECK_FALSE(has_retry);
 
     u8 no_room[1]{};
@@ -2938,12 +2950,14 @@ TEST(http2_conn, write_head_headers_with_representation_length_is_transactional)
     bool has_status = false;
     bool has_custom = false;
     bool has_length = false;
-    for (u32 i = 0; i < decoded_count; test::add_test_count(i)) {
-        if (decoded[i].name.eq(Str{":status", 7}) && decoded[i].value.eq(Str{"200", 3}))
-            has_status = true;
-        if (decoded[i].name.eq(Str{"x-head-check", 12}) && decoded[i].value.eq(Str{"enabled", 7}))
+    checked_index_range<sizeof(decoded) / sizeof(decoded[0])> headers;
+    CHECK(decltype(headers)::try_make(decoded_count, &headers));
+    for (const auto slot : headers) {
+        const auto& header = slot.at(decoded);
+        if (header.name.eq(Str{":status", 7}) && header.value.eq(Str{"200", 3})) has_status = true;
+        if (header.name.eq(Str{"x-head-check", 12}) && header.value.eq(Str{"enabled", 7}))
             has_custom = true;
-        if (decoded[i].name.eq(Str{"content-length", 14}) && decoded[i].value.eq(Str{"12", 2}))
+        if (header.name.eq(Str{"content-length", 14}) && header.value.eq(Str{"12", 2}))
             has_length = true;
     }
     CHECK(has_status);
@@ -2972,10 +2986,14 @@ TEST(http2_conn, write_head_headers_with_representation_length_is_transactional)
                                        16,
                                        &wide_count));
     bool has_wide_length = false;
-    for (u32 i = 0; i < wide_count; test::add_test_count(i))
-        if (wide_decoded[i].name.eq(Str{"content-length", 14}) &&
-            wide_decoded[i].value.eq(Str{"9223372036854775807", 19}))
+    checked_index_range<sizeof(wide_decoded) / sizeof(wide_decoded[0])> wide_headers;
+    CHECK(decltype(wide_headers)::try_make(wide_count, &wide_headers));
+    for (const auto slot : wide_headers) {
+        const auto& header = slot.at(wide_decoded);
+        if (header.name.eq(Str{"content-length", 14}) &&
+            header.value.eq(Str{"9223372036854775807", 19}))
             has_wide_length = true;
+    }
     CHECK(has_wide_length);
 }
 
@@ -3451,7 +3469,7 @@ TEST(http2_conn, duplicate_headers_block_is_decoded_before_reset) {
 
     hpack::Encoder enc;
     enc.init(4096);
-    auto append_literal = [&](auto& block, u32& used, Str name, Str value) {
+    auto append_literal = [&](auto& block, auto& used, Str name, Str value) {
         u8 encoded[128];
         const i64 content = test::checked_test_sum<i64>(name.len.value(), value.len.value());
         // The prefix and integer fields for these short literals fit in 16 bytes.
@@ -4046,9 +4064,12 @@ TEST(h2_serving, timer_resume_parks_grpc_local_result_and_preserves_mutation_ali
         bool status = false;
         bool resumed_header = false;
         const Str expected = actual == 3 ? Str{"207", 3} : Str{"400", 3};
-        for (u32 i = 0; i < count; test::add_test_count(i)) {
-            if (decoded[i].name.eq({":status", 7}) && decoded[i].value.eq(expected)) status = true;
-            if (decoded[i].name.eq({"x-resumed", 9}) && decoded[i].value.eq({"on/g", 4}))
+        checked_index_range<sizeof(decoded) / sizeof(decoded[0])> headers;
+        CHECK(decltype(headers)::try_make(count, &headers));
+        for (const auto slot : headers) {
+            const auto& header = slot.at(decoded);
+            if (header.name.eq({":status", 7}) && header.value.eq(expected)) status = true;
+            if (header.name.eq({"x-resumed", 9}) && header.value.eq({"on/g", 4}))
                 resumed_header = true;
         }
         CHECK(status);
@@ -4138,14 +4159,17 @@ TEST(h2_serving, grpc_local_jit_validates_content_length_after_single_invoke) {
                                            decoded,
                                            16,
                                            &decoded_count)) {
-                for (u32 i = 0; i < decoded_count; test::add_test_count(i)) {
-                    if (decoded[i].name.eq({":status", 7}) && decoded[i].value.eq({"207", 3}))
+                checked_index_range<sizeof(decoded) / sizeof(decoded[0])> headers;
+                CHECK(decltype(headers)::try_make(decoded_count, &headers));
+                for (const auto slot : headers) {
+                    const auto& header = slot.at(decoded);
+                    if (header.name.eq({":status", 7}) && header.value.eq({"207", 3}))
                         result.status207 = true;
-                    if (decoded[i].name.eq({":status", 7}) && decoded[i].value.eq({"400", 3}))
+                    if (header.name.eq({":status", 7}) && header.value.eq({"400", 3}))
                         result.status400 = true;
-                    if (decoded[i].name.eq({"x-local", 7}) && decoded[i].value.eq({"kept", 4}))
+                    if (header.name.eq({"x-local", 7}) && header.value.eq({"kept", 4}))
                         result.kept = true;
-                    if (decoded[i].name.eq({"x-local", 7}) && decoded[i].value.eq({"changed", 7}))
+                    if (header.name.eq({"x-local", 7}) && header.value.eq({"changed", 7}))
                         result.changed = true;
                 }
             }
@@ -4220,8 +4244,12 @@ TEST(h2_serving, grpc_parked_dynamic_json_body_survives_until_end_stream) {
                                        8,
                                        &count));
     bool status_ok = false;
-    for (u32 i = 0; i < count; test::add_test_count(i))
-        if (decoded[i].name.eq({":status", 7}) && decoded[i].value.eq({"200", 3})) status_ok = true;
+    checked_index_range<sizeof(decoded) / sizeof(decoded[0])> headers;
+    CHECK(decltype(headers)::try_make(count, &headers));
+    for (const auto slot : headers) {
+        const auto& header = slot.at(decoded);
+        if (header.name.eq({":status", 7}) && header.value.eq({"200", 3})) status_ok = true;
+    }
     CHECK(status_ok);
 }
 
@@ -4279,10 +4307,12 @@ TEST(h2_serving, resumed_grpc_return_status_validates_declared_length) {
                                            8,
                                            &count));
         bool status = false;
-        for (u32 i = 0; i < count; test::add_test_count(i)) {
-            if (decoded[i].name.eq({":status", 7}) &&
-                decoded[i].value.eq(lengths.first == lengths.second ? Str{"207", 3}
-                                                                    : Str{"400", 3}))
+        checked_index_range<sizeof(decoded) / sizeof(decoded[0])> headers;
+        CHECK(decltype(headers)::try_make(count, &headers));
+        for (const auto slot : headers) {
+            const auto& header = slot.at(decoded);
+            if (header.name.eq({":status", 7}) &&
+                header.value.eq(lengths.first == lengths.second ? Str{"207", 3} : Str{"400", 3}))
                 status = true;
         }
         CHECK(status);

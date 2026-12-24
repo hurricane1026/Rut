@@ -18755,7 +18755,7 @@ struct DelayedCloseUpstream {
                 const auto n =
                     recv_timeout(client,
                                  req + got,
-                                 test::checked_test_difference<u32>(sizeof(req) - 1u, got),
+                                 test::checked_test_difference<size_t>(sizeof(req) - 1u, got),
                                  1000);
                 if (n <= 0) break;
                 test::add_test_count(got, n);
@@ -18883,7 +18883,7 @@ static u32 run_delayed_close_upstream_reuse(
                                    test::checked_test_difference<int>(sizeof(in), total))
                         : recv_timeout(c,
                                        reinterpret_cast<char*>(in) + total,
-                                       test::checked_test_difference<u32>(sizeof(in), total),
+                                       test::checked_test_difference<size_t>(sizeof(in), total),
                                        3000);
                 if (n <= 0) break;
                 test::add_test_count(total, n);
@@ -27362,15 +27362,7 @@ struct PostEchoServer {
             const auto ps = test::checked_test_sum(i, 1);
             u32 pe = ps;
             while (pe < total && req[pe] != ' ') pe++;
-            u32 body_off = 0;
-            for (u32 k = 0; test::checked_test_sum(k, 3) < total; test::add_test_count(k)) {
-                if (req[k] == '\r' && req[test::checked_test_sum(k, 1)] == '\n' &&
-                    req[test::checked_test_sum(k, 2)] == '\r' &&
-                    req[test::checked_test_sum(k, 3)] == '\n') {
-                    body_off = test::checked_test_sum(k, 4);
-                    break;
-                }
-            }
+            const auto body_off = find_test_http_header_end(req, total);
             const auto plen = pe > ps ? test::checked_test_difference(pe, ps) : 0;
             const auto blen =
                 (body_off && total > body_off) ? test::checked_test_difference(total, body_off) : 0;
@@ -27836,7 +27828,7 @@ Reply read_reply(i32 fd, i32 ms) {
         if (left <= 0) break;
         const auto n = recv_timeout(fd,
                                     buf + r.total,
-                                    test::checked_test_difference<u32>(sizeof(buf), r.total),
+                                    test::checked_test_difference<size_t>(sizeof(buf), r.total),
                                     test::checked_test_integer<int>(left));
         if (n <= 0) break;
         test::add_test_count(r.total, n);
@@ -28565,7 +28557,7 @@ struct EarlyReplyOrigin {
             while (!have_head && len < sizeof(buf)) {
                 const auto n = recv_timeout(client,
                                             reinterpret_cast<char*>(buf) + len,
-                                            test::checked_test_difference<u32>(sizeof(buf), len),
+                                            test::checked_test_difference<size_t>(sizeof(buf), len),
                                             5000);
                 if (n <= 0) break;
                 test::add_test_count(len, n);
@@ -29216,7 +29208,7 @@ struct RecordingUpstream {
                             const auto more = recv_timeout(
                                 client,
                                 s->request + second_len,
-                                test::checked_test_difference<u32>(sizeof(s->request), second_len),
+                                test::checked_test_difference<size_t>(sizeof(s->request), second_len),
                                 100);
                             if (more == -EAGAIN) continue;
                             if (more <= 0) break;
@@ -29798,7 +29790,7 @@ struct ConcurrentKeepAliveUpstream {
         u32 have = 0;
         while (w->owner->running.load(std::memory_order_acquire)) {
             const auto n = recv_timeout(
-                w->fd, buf + have, test::checked_test_difference<u32>(sizeof(buf), have), 5000);
+                w->fd, buf + have, test::checked_test_difference<size_t>(sizeof(buf), have), 5000);
             if (n <= 0) break;
             test::add_test_count(have, n);
             u32 scan = 0;
@@ -42068,7 +42060,7 @@ TEST(route, public_ordinary_source_bounded_buffering_fragmented_success_reuses_d
         const auto got =
             recv_timeout(client.fd,
                          second + second_len,
-                         test::checked_test_difference<u32>(sizeof(kExpectedTwo) - 1u, second_len),
+                         test::checked_test_difference<size_t>(sizeof(kExpectedTwo) - 1u, second_len),
                          5000);
         REQUIRE_GT(got, 0);
         test::add_test_count(second_len, got);
@@ -51237,7 +51229,7 @@ TEST(
         const auto got =
             recv_timeout(client.fd,
                          response.data() + response_len,
-                         test::checked_test_difference<u32>(response.size(), response_len),
+                         test::checked_test_difference<size_t>(response.size(), response_len),
                          6000);
         REQUIRE_GE(got, 0);
         if (got == 0) {
@@ -51371,7 +51363,7 @@ TEST(
         const auto got =
             recv_timeout(client.fd,
                          response.data() + response_len,
-                         test::checked_test_difference<u32>(response.size(), response_len),
+                         test::checked_test_difference<size_t>(response.size(), response_len),
                          6000);
         REQUIRE_GE(got, 0);
         if (got == 0) {
@@ -51492,7 +51484,7 @@ TEST(
         const auto got =
             recv_timeout(client.fd,
                          response.data() + response_len,
-                         test::checked_test_difference<u32>(response.size(), response_len),
+                         test::checked_test_difference<size_t>(response.size(), response_len),
                          6000);
         REQUIRE_GE(got, 0);
         if (got == 0) break;
@@ -52762,7 +52754,7 @@ static bool get_complete_reply_starts_with(i32 fd, const char* path, const char*
     for (u32 attempt = 0; attempt < 32; attempt++) {
         const auto got = recv_timeout(fd,
                                       reply + length,
-                                      test::checked_test_difference<u32>(sizeof(reply) - 1, length),
+                                      test::checked_test_difference<size_t>(sizeof(reply) - 1, length),
                                       3000);
         if (got <= 0) return false;
         test::add_test_count(length, got);

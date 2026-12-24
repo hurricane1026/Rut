@@ -119,9 +119,10 @@ bool grpc_temp_template(char* path, size_t capacity, const char* name) {
     return length >= 0 && static_cast<size_t>(length) < capacity;
 }
 
-u32 client_stream_id(u32 index) {
-    const auto id = range_int{index} * range_constant<2>() + range_constant<1>();
-    return test::checked_test_integer<u32>(id.value());
+Http2WireStreamId client_stream_id(i64 index) {
+    range_int<0, 1LL << 30> slot;
+    if (!slot.try_set(index)) test::test_arithmetic_failure();
+    return (slot * range_constant<2>() + range_constant<1>()).to<Http2WireStreamId>();
 }
 
 #if RUT_GRPC_JIT || RUT_GRPC_NATIVE
@@ -885,10 +886,11 @@ struct Client {
         return bounded_remainder<256>(test::checked_test_sum<u64>(scaled.to_u64(), i / 256u))
             .to<u8>();
     }
-    Rpc* stream_rpc(int32_t id) {
-        u32 index = 0;
-        if (id % 2 != 1 || sub_overflow(id, 1, &index)) return nullptr;
-        return index / 2 < sizeof(rpcs) / sizeof(rpcs[0]) ? &rpcs[index / 2] : nullptr;
+    Rpc* stream_rpc(decltype(nghttp2_frame_hd::stream_id) id) {
+        if (id <= 0 || id % 2 != 1) return nullptr;
+        const auto stream = range_int{id} - range_constant<1>();
+        range_int<0, sizeof(rpcs) / sizeof(rpcs[0])> index;
+        return index.try_set(stream.divided_by<2>().value()) ? &index.at(rpcs) : nullptr;
     }
     static bool parse_status(const uint8_t* digits, size_t length, u32& result) {
         u32 parsed = 0;

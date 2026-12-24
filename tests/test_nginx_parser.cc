@@ -17141,7 +17141,7 @@ TEST(nginx_converter, issue357_wildcard_complete_clean_no_uri_prefix_class_is_ca
     REQUIRE_LE(ast_if.then_stmt->redirect_policy_id, ast->redirect_policies.len);
     CHECK(ast->redirect_policies[test::checked_test_difference<u32>(
                                      ast_if.then_stmt->redirect_policy_id, 1u)]
-              .target_path.eq({p63.data(), test::checked_test_integer<u32>(p63.size())}));
+              .target_path.eq({p63.data(), test::checked_test_integer<i64>(p63.size())}));
     const AstStatement* ast_forward = ast_if.else_stmt;
     if (ast_forward->kind == AstStmtKind::Block) {
         REQUIRE_EQ(ast_forward->block_stmts.len, 1u);
@@ -22004,7 +22004,7 @@ TEST(nginx_converter_issue270, custom_hide_header_and_timeout_lower_together) {
     CHECK_EQ(count_text(profile_output, "response_read_timeout: 63s"), 4u);
     const std::string direct_source = "server {" + server_content + "}";
     const auto direct =
-        nginx::parse({direct_source.data(), test::checked_test_integer<u32>(direct_source.size())});
+        nginx::parse({direct_source.data(), test::checked_test_integer<i64>(direct_source.size())});
     REQUIRE(direct);
     const auto direct_lowered = nginx::lower_to_rut(direct.value());
     REQUIRE(direct_lowered);
@@ -22363,7 +22363,7 @@ TEST(nginx_converter_issue600,
 
     const std::string complete_source = "events {}\n" + source;
     const auto complete = nginx::parse_nginx_http_config(
-        {complete_source.data(), test::checked_test_integer<u32>(complete_source.size())});
+        {complete_source.data(), test::checked_test_integer<i64>(complete_source.size())});
     REQUIRE(complete);
     const auto complete_lowered = nginx::lower_to_rut(complete.value());
     REQUIRE(complete_lowered);

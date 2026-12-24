@@ -783,16 +783,9 @@ static u64 response_coalesced_phase1_handler(
     test::add_test_count(response_coalesced_phase1_handler_calls);
     response_coalesced_phase1_handler_len = request_len;
     static constexpr char kSuccessorNeedle[] = "GET /two";
-    response_coalesced_phase1_handler_saw_successor = false;
-    if (request != nullptr && request_len >= sizeof(kSuccessorNeedle) - 1u) {
-        for (u32 i = 0; i + sizeof(kSuccessorNeedle) - 1u <= request_len; test::add_test_count(i)) {
-            if (__builtin_memcmp(request + i, kSuccessorNeedle, sizeof(kSuccessorNeedle) - 1u) ==
-                0) {
-                response_coalesced_phase1_handler_saw_successor = true;
-                break;
-            }
-        }
-    }
+    response_coalesced_phase1_handler_saw_successor =
+        buf_contains(reinterpret_cast<const char*>(request),
+                     request_len, kSuccessorNeedle, sizeof(kSuccessorNeedle) - 1u);
     if (response_coalesced_phase1_mutation_conn != nullptr) {
         Connection& conn = *response_coalesced_phase1_mutation_conn;
         if (response_coalesced_phase1_mutation_kind == 1) {
@@ -24138,16 +24131,11 @@ static StrictLocalResponsePolicySpec make_no_content204_policy(Str content_type 
 static bool normalize_strict_local_response_date(u8* wire, u32 wire_len) {
     static constexpr char kDatePrefix[] = "\r\nDate: ";
     if (wire == nullptr || count_occurrences(wire, wire_len, "Date: ") != 1) return false;
-    u32 date_start = 0;
-    bool found = false;
-    for (u32 i = 0; i + sizeof(kDatePrefix) - 1u <= wire_len; test::add_test_count(i)) {
-        if (__builtin_memcmp(wire + i, kDatePrefix, sizeof(kDatePrefix) - 1u) == 0) {
-            date_start = test::checked_test_difference<decltype(date_start)>(i + sizeof(kDatePrefix), 1u);
-            found = true;
-            break;
-        }
-    }
-    if (!found || test::checked_test_sum(date_start, 31u) > wire_len ||
+    const std::string_view response(reinterpret_cast<const char*>(wire), wire_len);
+    const auto prefix = response.find(kDatePrefix);
+    if (prefix == std::string_view::npos) return false;
+    const auto date_start = test::checked_test_sum(prefix, sizeof(kDatePrefix) - 1);
+    if (test::checked_test_sum(date_start, 31u) > wire_len ||
         wire[test::checked_test_sum(date_start, 29u)] != '\r' ||
         wire[test::checked_test_sum(date_start, 30u)] != '\n')
         return false;
@@ -30926,17 +30914,8 @@ TEST(drain, on_header_received_sends_close) {
     CHECK_EQ(c->keep_alive, false);
     REQUIRE(dispatch_complete_http1_test_request(loop, *c));
     // Should have "Connection: close" in send buffer
-    const u8* sb = c->send_buf.data();
-    bool has_close = false;
-    for (u32 i = 0; test::checked_test_sum(i, 4) < c->send_buf.len(); test::add_test_count(i)) {
-        if (sb[i] == 'c' && sb[test::checked_test_sum(i, 1)] == 'l' &&
-            sb[test::checked_test_sum(i, 2)] == 'o' && sb[test::checked_test_sum(i, 3)] == 's' &&
-            sb[test::checked_test_sum(i, 4)] == 'e') {
-            has_close = true;
-            break;
-        }
-    }
-    CHECK(has_close);
+    CHECK(buf_contains(reinterpret_cast<const char*>(c->send_buf.data()),
+                       c->send_buf.len(), "close", 5));
     CHECK_EQ(c->keep_alive, false);
 }
 
@@ -61133,16 +61112,9 @@ TEST(response_read_deadline, timeout_header_only_head_live_proof_is_strict) {
 
     auto rejects_timeout_wire_mutation = [&](const char* needle) {
         u8* wire = const_cast<u8*>(conn->response_header_buf.data());
-        const u32 len = conn->response_header_buf.len();
-        const u32 needle_len = static_cast<u32>(__builtin_strlen(needle));
-        u32 offset = len;
-        for (u32 i = 0; test::checked_test_sum(i, needle_len) <= len; test::add_test_count(i)) {
-            if (__builtin_memcmp(wire + i, needle, needle_len) == 0) {
-                offset = i;
-                break;
-            }
-        }
-        REQUIRE_LT(offset, len);
+        const auto len = test::checked_test_integer<size_t>(conn->response_header_buf.len());
+        const auto offset = std::string_view(reinterpret_cast<const char*>(wire), len).find(needle);
+        REQUIRE(offset != std::string_view::npos);
         const u8 saved = wire[offset];
         wire[offset] = saved == 'x' ? 'y' : 'x';
         CHECK_FALSE(response_read_timeout_header_only_head_live_proof_is_stable(
@@ -64922,18 +64894,11 @@ TEST(response_read_deadline_fixed_upload_head_timeout_unreachable,
                 break;
             case Forgery::WireContentLength: {
                 static constexpr char kNeedle[] = "Content-Length: 7";
-                bool changed = false;
-                for (u32 i = 0; i + sizeof(kNeedle) - 1u <= conn.response_header_buf.len(); test::add_test_count(i)) {
-                    if (__builtin_memcmp(conn.response_header_buf.data() + i,
-                                         kNeedle,
-                                         sizeof(kNeedle) - 1u) == 0) {
-                        const_cast<u8*>(conn.response_header_buf.data())[i + sizeof(kNeedle) - 2u] =
-                            '8';
-                        changed = true;
-                        break;
-                    }
-                }
-                REQUIRE(changed);
+                const auto len = test::checked_test_integer<size_t>(conn.response_header_buf.len());
+                const auto* wire = reinterpret_cast<const char*>(conn.response_header_buf.data());
+                const auto offset = std::string_view(wire, len).find(kNeedle);
+                REQUIRE(offset != std::string_view::npos);
+                const_cast<char*>(wire)[test::checked_test_sum(offset, sizeof(kNeedle) - 2)] = '8';
                 break;
             }
             case Forgery::BodyMode:

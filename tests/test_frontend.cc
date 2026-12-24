@@ -83,13 +83,16 @@ static i64 last_fixture_index(Count count) {
     return last;
 }
 
-static u32 source_end_column(size_t size) {
-    u32 column = 0;
+using FixtureSourceOffset = decltype(Span::start);
+using FixtureSourceColumn = decltype(Span::col);
+
+static FixtureSourceColumn source_end_column(size_t size) {
+    FixtureSourceColumn column = 0;
     if (add_overflow(size, 1u, &column)) test::test_arithmetic_failure();
     return column;
 }
 
-static char fixture_path_letter(char first, u32 index) {
+static char fixture_path_letter(char first, i64 index) {
     char value = 0;
     if (add_overflow(first, index, &value)) test::test_arithmetic_failure();
     return value;
@@ -1954,11 +1957,12 @@ TEST(frontend, rate_limit_key_policy_diagnostics_are_token_local) {
         REQUIRE_FALSE(ast);
         CHECK_EQ(ast.error().code, tc.code);
         CHECK_EQ(ast.error().span.line, 1u);
-        const u32 token_start =
-            test::checked_test_integer<u32>(strstr(tc.source, tc.token) - tc.source);
+        const auto token_start = test::checked_test_integer<FixtureSourceOffset>(
+            strstr(tc.source, tc.token) - tc.source);
         CHECK_EQ(ast.error().span.start, token_start);
-        CHECK_EQ(ast.error().span.end, test::checked_test_sum<u32>(token_start, strlen(tc.token)));
-        CHECK_EQ(ast.error().span.col, test::checked_test_sum<u32>(token_start, 1u));
+        CHECK_EQ(ast.error().span.end, test::checked_test_sum(token_start, strlen(tc.token)));
+        CHECK_EQ(ast.error().span.col,
+                 test::checked_test_sum<FixtureSourceColumn>(token_start, 1u));
         CHECK_EQ(std::string(ast.error().detail.ptr, ast.error().detail.len.value()),
                  std::string(tc.detail));
     }
@@ -2022,7 +2026,8 @@ TEST(frontend, access_log_declaration_preserves_exact_ast_and_hir_provenance) {
     const u32 publication_field_start = static_cast<u32>(source.find("publication:"));
     const u32 publication_value_start =
         static_cast<u32>(source.find("live", publication_field_start));
-    const u32 declaration_end = test::checked_test_sum<u32>(source.find("}\n"), 1u);
+    const auto declaration_end =
+        test::checked_test_sum<FixtureSourceOffset>(source.find("}\n"), 1u);
 
     auto lexed = lex({source.data(), static_cast<u32>(source.size())});
     REQUIRE(lexed);
@@ -2196,7 +2201,8 @@ TEST(frontend, access_log_path_boundaries_and_invalid_inventory_fail_closed) {
         REQUIRE_FALSE(hir);
         CHECK_EQ(hir.error().code, FrontendError::UnsupportedSyntax);
         CHECK_EQ(hir.error().span.start, 19u);
-        CHECK_EQ(hir.error().span.end, test::checked_test_sum<u32>(19u, path.size()));
+        CHECK_EQ(hir.error().span.end,
+                 test::checked_test_sum<FixtureSourceOffset>(19u, path.size()));
     }
 
     CHECK_FALSE(access_log_sink_path_valid({"", 0}));
@@ -2248,7 +2254,8 @@ TEST(frontend, access_log_exact_field_inventory_and_profiles_reject_mutations) {
         REQUIRE_FALSE(ast);
         const u32 marker = static_cast<u32>(std::string(tc.source).find(tc.marker));
         CHECK(ast.error().span.start >= marker);
-        CHECK(ast.error().span.start <= test::checked_test_sum<u32>(marker, strlen(tc.marker)));
+        CHECK(ast.error().span.start <=
+              test::checked_test_sum<FixtureSourceOffset>(marker, strlen(tc.marker)));
     }
 
     const char duplicate[] =
@@ -2431,7 +2438,7 @@ TEST(frontend, rir_verifier_e2e_reports_invalid_yield_next_state) {
     const u64 packed = static_cast<u64>(yield->imm.i64_val);
     const u64 payload = packed & 0xffffffffu;
     const u64 kind = (packed >> 48) & 0xffu;
-    const u32 next = test::checked_test_sum(fn.yield_count, 1u);
+    const auto next = test::checked_test_sum(fn.yield_count, 1u);
     const u64 state = test::checked_test_product<u64>(next, u64{1} << 32);
     yield->imm.i64_val = test::checked_test_integer<i64>((kind << 48) | state | payload);
 
@@ -3144,7 +3151,7 @@ static u64 write_import_chain(const std::string& dir, u32 depth, bool cycle) {
     for (u64 i = 1; i <= depth; test::add_test_count(i)) {
         std::string body = "\n";
         if (i < depth)
-            body += "import \"m" + std::to_string(test::checked_test_sum<u32>(i, 1)) + ".rut\"\n";
+            body += "import \"m" + std::to_string(test::checked_test_sum(i, 1)) + ".rut\"\n";
         else if (cycle)
             body += "import \"m1.rut\"\n";
         body += "func f" + std::to_string(i) + "() -> i32 => " + std::to_string(i) + "\n";
@@ -5163,7 +5170,7 @@ TEST(frontend, rate_limit_invalid_limit_and_window_have_actionable_diagnostics) 
         CHECK_EQ(ast.error().code, FrontendError::UnsupportedSyntax);
         CHECK_EQ(ast.error().span.line, 1u);
         CHECK_EQ(ast.error().span.col, i == 0 ? 19u : 30u);
-        CHECK_EQ(test::checked_test_difference<u32>(ast.error().span.end, ast.error().span.start),
+        CHECK_EQ(test::checked_test_difference(ast.error().span.end, ast.error().span.start),
                  i == 0 ? 1u : 2u);
         CHECK(ast.error().detail.eq(lit(details[i])));
     }
@@ -5180,7 +5187,7 @@ TEST(frontend, rate_limit_unrepresentable_burst_has_actionable_diagnostic) {
     CHECK_EQ(ast.error().code, FrontendError::UnsupportedSyntax);
     CHECK_EQ(ast.error().span.line, 1u);
     CHECK_EQ(ast.error().span.col, 50u);
-    CHECK_EQ(test::checked_test_difference<u32>(ast.error().span.end, ast.error().span.start), 10u);
+    CHECK_EQ(test::checked_test_difference(ast.error().span.end, ast.error().span.start), 10u);
     CHECK(ast.error().detail.eq(lit("rate-limit burst is too large for this limit and window")));
 }
 
@@ -5203,7 +5210,7 @@ TEST(frontend, rate_limit_window_rounding_and_range_boundaries) {
     CHECK_EQ(ast.error().code, FrontendError::UnsupportedSyntax);
     CHECK_EQ(ast.error().span.line, 1u);
     CHECK_EQ(ast.error().span.col, 30u);
-    CHECK_EQ(test::checked_test_difference<u32>(ast.error().span.end, ast.error().span.start), 20u);
+    CHECK_EQ(test::checked_test_difference(ast.error().span.end, ast.error().span.start), 20u);
     CHECK(ast.error().detail.eq(
         lit("rate-limit window must round up to between 1 and 9223372036854775807 seconds")));
 }
@@ -5274,7 +5281,7 @@ TEST(frontend, rate_limit_preserves_four_rules_per_route) {
     REQUIRE_EQ(rules.count, 4u);
     for (u32 i = 0; i < rules.count; ++i) {
         CHECK_EQ(rules.rules[i].max,
-                 test::checked_test_product<u32>(test::checked_test_sum<u32>(i, 1u), 10u));
+                 test::checked_test_product(test::checked_test_sum(i, 1u), 10u));
         CHECK_EQ(rules.rules[i].window_sec, 60u);
         CHECK_EQ(rules.rules[i].key.count, 1u);
     }
@@ -10481,9 +10488,10 @@ TEST(frontend, websocket_max_message_size_rejects_values_over_bulk_capacity) {
         const char* value_start = strstr(source.c_str(), value);
         REQUIRE(value_start != nullptr);
         CHECK_EQ(ast.error().span.start,
-                 test::checked_test_difference<u32>(value_start - source.c_str(), 0));
+                 test::checked_test_integer<FixtureSourceOffset>(value_start - source.c_str()));
         CHECK_EQ(ast.error().span.end,
-                 test::checked_test_sum<u32>(value_start - source.c_str(), strlen(value)));
+                 test::checked_test_sum<FixtureSourceOffset>(value_start - source.c_str(),
+                                                             strlen(value)));
     }
     const char* zero_source =
         "upstream ws\nroute GET \"/ws\" { return websocket(ws, maxMessageSize: 0 b) { message "
@@ -10708,9 +10716,10 @@ TEST(frontend, analyze_rejects_websocket_close_reserved_code) {
     REQUIRE_FALSE(hir.has_value());
     CHECK(hir.error().code == FrontendError::UnsupportedSyntax);
     // The message binding parsed successfully; rejection must point to the illegal code.
-    const u32 code_start = test::checked_test_difference<u32>(strstr(src, "1006") - src, 0);
+    const auto code_start =
+        test::checked_test_integer<FixtureSourceOffset>(strstr(src, "1006") - src);
     CHECK_EQ(hir.error().span.start, code_start);
-    CHECK_EQ(hir.error().span.end, test::checked_test_sum<u32>(code_start, 4u));
+    CHECK_EQ(hir.error().span.end, test::checked_test_sum(code_start, 4u));
 }
 
 TEST(frontend, analyze_rejects_websocket_drop_with_args) {
@@ -15075,9 +15084,10 @@ route "/" use chain access {
             }
         } else {
             for (u32 ai = 0; ai < guard.fail_match_count; ai++)
-                CHECK(
-                    module.guard_match_arms[test::checked_test_sum<u32>(guard.fail_match_start, ai)]
-                        .direct_term.commit_response_mutations);
+                CHECK(module
+                          .guard_match_arms[test::checked_test_sum<size_t>(guard.fail_match_start,
+                                                                           ai)]
+                          .direct_term.commit_response_mutations);
         }
     };
 
@@ -15155,9 +15165,8 @@ route GET "/users" use chain access { return forward(api, load_balance: .roundRo
     REQUIRE(lowered);
     const auto& block = rir.module.functions[0].blocks[0];
     REQUIRE(block.inst_count >= 3u);
-    CHECK_EQ(
-        block.insts[test::checked_test_difference<u32>(block.inst_count, 2u)].op,
-        rir::Opcode::RespCommitHeaders);
+    CHECK_EQ(block.insts[test::checked_test_difference<size_t>(block.inst_count, 2u)].op,
+             rir::Opcode::RespCommitHeaders);
     CHECK_EQ(block.insts[last_fixture_index(block.inst_count)].op, rir::Opcode::RetForward);
     rir.destroy();
 }
@@ -41978,7 +41987,7 @@ route GET "/" { return forward(b, load_balance: .roundRobin, response_policy: {
         REQUIRE(parse_file_heap(lexed.value()));
         const auto& tokens = lexed->tokens;
         for (u32 j = 1; j < tokens.len; ++j) {
-            const u32 i = test::checked_test_difference(j, 1u);
+            const auto i = test::checked_test_difference(j, 1u);
             if (tokens[i].type != TokenType::Dot) continue;
             const auto& member = tokens[j];
             const std::string name(member.text.ptr, member.text.len.value());
@@ -42391,7 +42400,7 @@ TEST(frontend, retained_header_value_trim_sp_preserve_htab_is_get_timeout_only) 
     REQUIRE(bundle_constant.imm.i32_val > 0);
     REQUIRE_LE(static_cast<u32>(bundle_constant.imm.i32_val), rir.module.policy_bundle_count);
     CHECK_EQ(bundle_constant.imm.i32_val, 1);
-    const u32 bundle_index = test::checked_test_difference<u32>(bundle_constant.imm.i32_val, 1);
+    const auto bundle_index = test::checked_test_difference<size_t>(bundle_constant.imm.i32_val, 1);
     u32 matching_bundle_count = 0;
     u32 matching_bundle_index = 0;
     for (u32 i = 0; i < rir.module.policy_bundle_count; ++i) {
@@ -45890,9 +45899,9 @@ route "/" {
                 CHECK_EQ(const_i32_value(block, inst.operands[1]), 1);
                 CHECK_EQ(const_i32_value(block, inst.operands[2]), 1);
                 REQUIRE(ii > 0);
-                CHECK_EQ(block.insts[test::checked_test_difference<u32>(ii, 1)].op,
+                CHECK_EQ(block.insts[test::checked_test_difference<size_t>(ii, 1)].op,
                          rir::Opcode::ReqSetTargetTransform);
-                CHECK_EQ(block.insts[test::checked_test_difference<u32>(ii, 1)].imm.i32_val, 1);
+                CHECK_EQ(block.insts[test::checked_test_difference<size_t>(ii, 1)].imm.i32_val, 1);
             }
         }
     }
@@ -46394,7 +46403,8 @@ TEST(frontend, exact_local_response_syntax_and_selector_rejection_matrix) {
         REQUIRE(method_at != std::string::npos);
         CHECK_EQ(rejected.error().span.start, static_cast<u32>(method_at));
         CHECK_EQ(rejected.error().span.line, 1u);
-        CHECK_EQ(rejected.error().span.col, test::checked_test_sum<u32>(method_at, 1u));
+        CHECK_EQ(rejected.error().span.col,
+                 test::checked_test_sum<FixtureSourceColumn>(method_at, 1u));
 
         const std::string method_first =
             source_for(std::string(method) + " \"/healthz\"", "reject");
@@ -46431,9 +46441,10 @@ TEST(frontend, exact_local_response_syntax_and_selector_rejection_matrix) {
         CHECK_EQ(rejected.error().code, FrontendError::UnsupportedSyntax);
         const std::size_t quote = source.find('"');
         REQUIRE(quote != std::string::npos);
-        CHECK_EQ(rejected.error().span.start, test::checked_test_sum<u32>(quote, 1u));
+        CHECK_EQ(rejected.error().span.start,
+                 test::checked_test_sum<FixtureSourceOffset>(quote, 1u));
         CHECK_EQ(rejected.error().span.line, 1u);
-        CHECK_EQ(rejected.error().span.col, test::checked_test_sum<u32>(quote, 2u));
+        CHECK_EQ(rejected.error().span.col, test::checked_test_sum<FixtureSourceColumn>(quote, 2u));
     }
 
     const std::string exact_boundary =
@@ -48908,7 +48919,8 @@ route GET "/other" { return forward(api, load_balance: .roundRobin) }
     for (u32 i = 0; i < 3; ++i) {
         auto* term = find_first_op(out.module.functions[i], rir::Opcode::RetForward);
         REQUIRE(term != nullptr);
-        CHECK_EQ(test::checked_test_integer<u32>(term->imm.i32_val) >> 8, test::checked_test_sum<u32>(i, 1));
+        CHECK_EQ(test::checked_test_integer<u64>(term->imm.i32_val) >> 8,
+                 test::checked_test_sum(i, 1));
         CHECK_EQ(static_cast<u32>(term->imm.i32_val) & 255, i == 1 ? 2u : 1u);
     }
     auto* term = find_first_op(out.module.functions[0], rir::Opcode::RetForward);
@@ -55155,8 +55167,10 @@ TEST(frontend, upstream_connect_attempts_bounds_and_prebound) {
         REQUIRE(cfg.add_upstream("api", 0x7f000001, 9001));
         REQUIRE(populate_route_config(cfg, rir.module));
         CHECK_EQ(cfg.upstreams[0].connect_attempts,
-                 value[0] == '0' ? (value[1] == 'x' ? 8u : 1u)
-                                 : test::checked_test_difference<u32>(value[0], '0'));
+                 value[0] == '0'
+                     ? (value[1] == 'x' ? 8u : 1u)
+                     : test::checked_test_difference<decltype(cfg.upstreams[0].connect_attempts)>(
+                           value[0], '0'));
         rir.module.upstreams[0].connect_attempts = 0;
         CHECK_FALSE(populate_route_config(cfg, rir.module));
         rir.destroy();

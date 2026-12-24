@@ -131,7 +131,9 @@ static u64 elapsed_distance(u64 first, u64 second) {
     return result;
 }
 
-static bool span_matches_source(const char* bytes, u32 start, uintptr_t source_base) {
+static bool span_matches_source(const char* bytes,
+                                decltype(rut::Span::start) start,
+                                uintptr_t source_base) {
     uintptr_t base = 0;
     return !rut::sub_overflow(reinterpret_cast<uintptr_t>(bytes), start, &base) &&
            base == source_base;
@@ -1083,13 +1085,13 @@ static std::string_view first_fixture_line(std::string_view text) {
     return text.substr(0, rut::test::checked_test_sum<size_t>(end, 1u));
 }
 
-static u32 fixture_column(std::string_view text, size_t offset) {
+static decltype(rut::Span::col) fixture_column(std::string_view text, size_t offset) {
     if (offset == 0u) return 1u;
     const size_t previous = rut::test::checked_test_difference<size_t>(offset, 1u);
     const size_t newline = text.rfind('\n', previous);
     if (newline != std::string_view::npos)
-        return rut::test::checked_test_difference<u32>(offset, newline);
-    return rut::test::checked_test_sum<u32>(offset, 1u);
+        return rut::test::checked_test_difference<decltype(rut::Span::col)>(offset, newline);
+    return rut::test::checked_test_sum<decltype(rut::Span::col)>(offset, 1u);
 }
 
 static bool bounded_contains(const char* data, size_t size, const char* needle) {
@@ -48071,8 +48073,8 @@ static bool validate_exact_loopback_prefix_root_generated_source(
         "upstream nginx_upstream at \"127.0.0.1:" + std::to_string(backend_port) + "\"\n";
     const auto declarations = [&](const char* keyword) {
         const std::string prefix = std::string(keyword) + " ";
-        return rut::test::checked_test_sum<u32>(source.starts_with(prefix),
-                                                count_text(source, "\n" + prefix));
+        return rut::test::checked_test_sum(count_text(source, "\n" + prefix),
+                                           source.starts_with(prefix));
     };
     const std::string location(profile.semantics->location);
     const std::string route =
