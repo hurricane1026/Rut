@@ -1720,12 +1720,9 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         auto array = b.emit_opt_unwrap(allocated.value(), array_type.value(), location);
         if (!array) return frontend_error(FrontendError::UnsupportedSyntax, span);
         const rir::Builder::ValueBinding input_binding{value.lhs, input.value(), b.value_bindings};
-        // Compile the fixed work budget to a forward-only graph. The existing
-        // automaton verifier therefore proves termination without a trusted
-        // backedge annotation or hidden runtime callback/function pointer.
-        for (const auto slot : slots) {
-            const rir::Builder::ValueBinding state_binding{
-                value.rhs, state.value(), &input_binding};
+        const auto emit_step = [&](rir::ValueId cursor,
+                                   rir::BlockId next) -> FrontendResult<rir::ValueId> {
+            const rir::Builder::ValueBinding state_binding{value.rhs, cursor, &input_binding};
             const auto* previous = b.value_bindings;
             b.value_bindings = &state_binding;
             auto stepped = kMaterialize(*value.args[0]);
@@ -1756,16 +1753,60 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
                 return frontend_error(FrontendError::UnsupportedSyntax, span);
             auto stored = b.emit_array_push(array.value(), item.value(), location);
             auto committed = b.create_block(b.cur_func, lit("collect.committed"));
-            const bool final_step = (slot + range_constant<1>()).value() == slots.size().value();
-            auto next = final_step ? fail : b.create_block(b.cur_func, lit("collect.next"));
-            if (!stored || !committed || !next ||
+            if (!stored || !committed ||
                 !b.emit_br(stored.value(), committed.value(), fail.value(), location))
                 return frontend_error(FrontendError::UnsupportedSyntax, span);
             b.set_insert_point(b.cur_func, committed.value());
-            if (!b.emit_br(done.value(), success.value(), next.value(), location))
+            if (!b.emit_br(done.value(), success.value(), next, location))
                 return frontend_error(FrontendError::UnsupportedSyntax, span);
-            if (!final_step) b.set_insert_point(b.cur_func, next.value());
-            state = next_state.value();
+            return next_state.value();
+        };
+        const auto* state_type = b.cur_func->values[state->id].type;
+        if (slots.size() > 1 && b.cur_func->yield_count == 0 && state_type &&
+            state_type->kind == rir::TypeKind::Struct) {
+            // The verifier recognizes a zero-initialized, unit-stride counter
+            // with a literal bound. Materialize the synchronous step once.
+            auto header = b.create_block(b.cur_func, lit("collect.header"));
+            auto body = b.create_block(b.cur_func, lit("collect.body"));
+            auto latch = b.create_block(b.cur_func, lit("collect.latch"));
+            auto zero = b.emit_const_i64(0, location);
+            if (!header || !body || !latch || !zero || !b.emit_jmp(header.value(), location))
+                return frontend_error(FrontendError::OutOfMemory, span);
+            b.set_insert_point(b.cur_func, header.value());
+            auto iteration =
+                b.emit_phi(zero.value(), first.value(), zero.value(), latch.value(), location);
+            auto cursor =
+                b.emit_phi(state.value(), first.value(), state.value(), latch.value(), location);
+            auto limit = b.emit_const_i64(slots.size().value(), location);
+            if (!iteration || !cursor || !limit)
+                return frontend_error(FrontendError::OutOfMemory, span);
+            auto in_bounds =
+                b.emit_cmp(rir::Opcode::CmpLt, iteration.value(), limit.value(), location);
+            if (!in_bounds || !b.emit_br(in_bounds.value(), body.value(), fail.value(), location))
+                return frontend_error(FrontendError::UnsupportedSyntax, span);
+            b.set_insert_point(b.cur_func, body.value());
+            auto next_state = emit_step(cursor.value(), latch.value());
+            if (!next_state) return core::make_unexpected(next_state.error());
+            b.set_insert_point(b.cur_func, latch.value());
+            auto one = b.emit_const_i64(1, location);
+            if (!one) return frontend_error(FrontendError::OutOfMemory, span);
+            auto increment =
+                b.emit_arith(rir::Opcode::Add, iteration.value(), one.value(), location);
+            if (!increment || !b.emit_jmp(header.value(), location))
+                return frontend_error(FrontendError::UnsupportedSyntax, span);
+            auto& loop = b.cur_func->blocks[header->id];
+            loop.insts[b.cur_func->values[iteration->id].def_inst].operands[1] = increment.value();
+            loop.insts[b.cur_func->values[cursor->id].def_inst].operands[1] = next_state.value();
+        } else {
+            for (const auto slot : slots) {
+                const bool final_step = (slot + range_constant<1>()).value() == slots.size().value();
+                auto next = final_step ? fail : b.create_block(b.cur_func, lit("collect.next"));
+                if (!next) return frontend_error(FrontendError::OutOfMemory, span);
+                auto next_state = emit_step(state.value(), next.value());
+                if (!next_state) return core::make_unexpected(next_state.error());
+                state = next_state.value();
+                if (!final_step) b.set_insert_point(b.cur_func, next.value());
+            }
         }
         b.set_insert_point(b.cur_func, fail.value());
         auto nil = b.emit_opt_nil(array_type.value(), location);

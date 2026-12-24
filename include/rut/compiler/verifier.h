@@ -1596,8 +1596,8 @@ struct PhiPredecessors {
 }  // namespace verifier_detail
 
 [[nodiscard]] inline bool verify_phi(const Function& fn,
-                                     u32 block_index,
-                                     u32 inst_index,
+                                     decltype(BlockId::id) block_index,
+                                     decltype(Value::def_inst) inst_index,
                                      const verifier_detail::PhiPredecessors& predecessors) {
     const Block& block = fn.blocks[block_index];
     const Instruction& inst = block.insts[inst_index];
