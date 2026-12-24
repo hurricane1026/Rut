@@ -133,9 +133,11 @@
 
 ## 7. 缓存与传输优化（K079–K085）
 
+K079 的新鲜缓存条目支持单个 `If-None-Match` 弱比较并可返回本地 304；尚不支持源站重验证。详见[语言卡的 HTTP 响应缓存说明](language-card.md#public-http-response-cache-implemented)。
+
 | 编号 | TODO 条目 | 当前状态 | 已有代码 / 文档证据 | 缺口与所需原语 | 目标 Batch |
 |---|---|---|---|---|---|
-| K079 | HTTP 响应缓存 | 部分支持 | `@cache(ttl:)`（64 条/shard、≤16KB、仅匿名 GET；新鲜条目支持单个 `If-None-Match` 弱比较与本地 304） | 缺可配容量、完整 Vary、源站重验证、If-Modified-Since、Stale/Purge/私有隔离（`P4`） | S3.1 |
+| K079 | HTTP 响应缓存 | 部分支持 | `@cache(ttl:)`（64 条/shard、≤16KB、仅匿名 GET） | 缺可配容量、Vary/304/Stale/Purge/私有隔离（`P4`） | S3.1 |
 | K080 | Redis 等高级缓存 | 部分支持 | [examples/clients/redis-client.rut](../examples/clients/redis-client.rut) 已提供固定端点 Redis GET/SET、命令与会话 profiles | 缺 gateway-cache integration、LRU/Vary/TTL/Purge 等精确缓存语义；不以动态 TCP 作为已有 client 的前置条件 | S3.1 |
 | K081 | GraphQL 查询缓存 | 缺失 | 无 | `P2` + `P4` + GraphQL `.rut` 模块 | S4.1 |
 | K082 | LLM 结果/语义缓存 | 缺失 | 无 | `P1`（向量库调用）+ `P4` + `.rut` 模块 | S4.1 |
