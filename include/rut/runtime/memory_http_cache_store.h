@@ -12,7 +12,9 @@ struct MemoryHttpCacheStore : HttpCacheStorage {
     static_assert(kWays == 4);
     static constexpr i64 kMaxCapacity = 1024;
     [[nodiscard]] static constexpr bool valid_capacity(i64 n) {
-        return n >= 4 && n <= kMaxCapacity && (n & (n - 1)) == 0;
+        range_int<4, kMaxCapacity + 1> capacity;
+        return capacity.try_set(n) &&
+               (capacity.to_u64() & (capacity - range_constant<1>()).to_u64()) == 0u;
     }
 
 private:
