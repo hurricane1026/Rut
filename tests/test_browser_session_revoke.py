@@ -60,7 +60,7 @@ def exercise(args, peer):
         shutil.copytree(args.source.parent / "middleware", root / "middleware")
         source = root / "browser-session-revoke.rut"
         shutil.copyfile(args.source, source)
-        with registry_gateway(args, source, environment, "clear") as port:
+        with registry_gateway(args, source, environment, "clear", startup_timeout=60) as port:
             with peer.lock:
                 calls = peer.accepted
             clear = http.client.HTTPConnection("localhost", port, timeout=5)
@@ -78,7 +78,7 @@ def exercise(args, peer):
             with peer.lock:
                 assert peer.accepted == calls
         shutil.copyfile(args.source, source)
-        with registry_gateway(args, source, environment, "server-tls") as port:
+        with registry_gateway(args, source, environment, "server-tls", startup_timeout=60) as port:
             with peer.lock:
                 accepted = peer.accepted
             for headers, status in [

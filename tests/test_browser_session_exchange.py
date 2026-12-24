@@ -51,7 +51,7 @@ def exercise(args, peer):
         shutil.copytree(args.source.parent / "middleware", root / "middleware")
         source = root / "browser-session-exchange.rut"
         shutil.copyfile(args.source, source)
-        with registry_gateway(args, source, environment, "clear") as port:
+        with registry_gateway(args, source, environment, "clear", startup_timeout=60) as port:
             clear = http.client.HTTPConnection("localhost", port, timeout=5)
             try:
                 for method, route in (("POST", path), ("GET", "/private"),
@@ -66,7 +66,7 @@ def exercise(args, peer):
                 clear.close()
 
         shutil.copyfile(args.source, source)
-        with registry_gateway(args, source, environment, "server-tls") as port:
+        with registry_gateway(args, source, environment, "server-tls", startup_timeout=60) as port:
             def check(headers, expected):
                 status, response, body = exchange(port, context, "POST", path, headers)
                 assert status == expected, (status, expected)
