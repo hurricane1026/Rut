@@ -4551,8 +4551,9 @@ TEST(RirVerifier, RuntimeWalkAcceptsFullByteTransitionCountsAndPreservesFailureC
     }
     auto result = verify_handler_runtime_states(automaton);
     REQUIRE(result.ok);
-    CHECK_EQ(result.runtime_state_count, 8192u);
-    CHECK_EQ(result.runtime_transition_count, 2093056u);
+    CHECK_EQ(result.runtime_state_count, 2 * VerifyHandlerAutomaton::kMaxNodes);
+    CHECK_EQ(result.runtime_transition_count,
+             VerifyHandlerAutomaton::kMaxNodes * (1 + 2 * UINT8_MAX));
     automaton.nodes[0].runtime.ok = false;
     result = verify_handler_runtime_states(automaton);
     CHECK_FALSE(result.ok);
@@ -4577,15 +4578,15 @@ TEST(RirVerifier, AutomatonBuilderRetainsMaximumCountsAndChecksResumeStorage) {
     }
     VerifyHandlerAutomaton automaton{};
     REQUIRE(build_verify_handler_automaton(&fn, automaton));
-    CHECK_EQ(automaton.node_count, 4096u);
-    CHECK_EQ(automaton.edge_count, 8192u);
+    CHECK_EQ(automaton.node_count, VerifyHandlerAutomaton::kMaxNodes);
+    CHECK_EQ(automaton.edge_count, 2 * VerifyHandlerAutomaton::kMaxNodes);
     term.op = Opcode::YieldTimer;
     term.imm.i64_val = (i64{u8(jit::YieldKind::Any)} << 48) | 25;
     REQUIRE(build_verify_handler_automaton(&fn, automaton));
-    CHECK_EQ(automaton.yield_count, 4096u);
-    CHECK_EQ(automaton.runtime_submit_count, 8192u);
-    CHECK_EQ(automaton.runtime_completion_count, 8192u);
-    CHECK_EQ(automaton.runtime_fail_closed_count, 8192u);
+    CHECK_EQ(automaton.yield_count, VerifyHandlerAutomaton::kMaxNodes);
+    CHECK_EQ(automaton.runtime_submit_count, 2 * VerifyHandlerAutomaton::kMaxNodes);
+    CHECK_EQ(automaton.runtime_completion_count, 2 * VerifyHandlerAutomaton::kMaxNodes);
+    CHECK_EQ(automaton.runtime_fail_closed_count, 2 * VerifyHandlerAutomaton::kMaxNodes);
     fn.block_count = 1;
     fn.has_explicit_resume_blocks = true;
     fn.yield_count = Function::kMaxResumeBlocks;
@@ -4639,9 +4640,9 @@ TEST(RirVerifier, FunctionReachabilityRetainsMaximumQueueAndEdgeCounts) {
     }
     auto result = verify_function(&fn);
     REQUIRE(result.ok);
-    CHECK_EQ(result.summary.block_count, 4096u);
-    CHECK_EQ(result.summary.reachable_block_count, 4096u);
-    CHECK_EQ(result.summary.branch_edge_count, 8190u);
+    CHECK_EQ(result.summary.block_count, VerifyHandlerAutomaton::kMaxNodes);
+    CHECK_EQ(result.summary.reachable_block_count, VerifyHandlerAutomaton::kMaxNodes);
+    CHECK_EQ(result.summary.branch_edge_count, 2 * (VerifyHandlerAutomaton::kMaxNodes - 1));
     CHECK_EQ(result.summary.terminal_block_count, 1u);
     fn.has_explicit_resume_blocks = true;
     fn.resume_blocks[0] = VerifyHandlerAutomaton::kMaxNodes - 1;
@@ -4665,10 +4666,10 @@ TEST(RirVerifier, FunctionReachabilityRetainsMaximumQueueAndEdgeCounts) {
     result = verify_module(ctx.mod);
     REQUIRE(result.ok);
     CHECK_EQ(result.summary.function_count, 3u);
-    CHECK_EQ(result.summary.block_count, 12288u);
-    CHECK_EQ(result.summary.reachable_block_count, 12288u);
+    CHECK_EQ(result.summary.block_count, 3 * VerifyHandlerAutomaton::kMaxNodes);
+    CHECK_EQ(result.summary.reachable_block_count, 3 * VerifyHandlerAutomaton::kMaxNodes);
     CHECK_EQ(result.summary.terminal_block_count, 3u);
-    CHECK_EQ(result.summary.branch_edge_count, 24570u);
+    CHECK_EQ(result.summary.branch_edge_count, 6 * (VerifyHandlerAutomaton::kMaxNodes - 1));
     ctx.destroy();
 }
 
@@ -4767,9 +4768,9 @@ TEST(RirVerifier, InternalRaceSsaAndCycleWalkRetainMaximumBlockDomain) {
     }
     auto result = verify_function(fn);
     REQUIRE(result.ok);
-    CHECK_EQ(result.summary.block_count, 4096u);
-    CHECK_EQ(result.summary.reachable_block_count, 4096u);
-    CHECK_EQ(result.summary.branch_edge_count, 8186u);
+    CHECK_EQ(result.summary.block_count, VerifyHandlerAutomaton::kMaxNodes);
+    CHECK_EQ(result.summary.reachable_block_count, VerifyHandlerAutomaton::kMaxNodes);
+    CHECK_EQ(result.summary.branch_edge_count, 2 * (VerifyHandlerAutomaton::kMaxNodes - 3));
     CHECK_EQ(result.summary.yield_count, 1u);
     auto& last = fn->blocks[VerifyHandlerAutomaton::kMaxNodes - 1].insts[0];
     last.imm.block_targets[0] = resume;

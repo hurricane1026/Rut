@@ -4,12 +4,98 @@
 #include "rut/runtime/arena.h"
 
 namespace rut::rir {
-// Bound compiler scratch: four u64 bitset tables use at most 256 MiB.
+// Limit the liveness table to 256 MiB. Block transfers reuse a single scratch row.
 static constexpr i64 kCallLivenessMaxValueCount = 1'048'576;
-static constexpr i64 kCallLivenessMaxBlockCount = 4'096;
-static constexpr i64 kCallLivenessMaxCells = 8'388'608;
+static constexpr i64 kCallLivenessMaxBlockCount = Function::kMaxVerifiedBlocks;
+static constexpr i64 kCallLivenessMaxCells =
+    256LL * 1024 * 1024 / range_constant<sizeof(u64)>().value();
 static constexpr i64 kCallLivenessWordBits = 64;
 static constexpr i64 kCallLivenessWordRounding = kCallLivenessWordBits - 1;
+
+namespace call_liveness_detail {
+struct Region {
+    struct Edge {
+        Region* source = nullptr;
+        Edge* next = nullptr;
+    };
+    Region* successors[2]{};
+    Edge outgoing[2]{};
+    Edge* predecessors = nullptr;
+    i64 index = 0;
+    bool suspends = false;
+    bool before_wait = false;
+    bool after_wait = false;
+    bool queued = false;
+};
+
+[[nodiscard]] inline bool build_regions(const Function& fn, Region* regions, Region** work) {
+    for (i64 b = 0; b < range_int{fn.block_count}.value(); ++b) {
+        auto& region = regions[b];
+        region.index = b;
+        const auto& block = fn.blocks[b];
+        if (!block.insts) return false;
+        const auto* term = block.terminator();
+        if (!term) return false;
+        for (i64 i = 0; i < range_int{block.inst_count}.value(); ++i)
+            region.suspends |= is_http_call(block.insts[i]) || is_http_race(block.insts[i]);
+        region.suspends |= fn.uses_event_frame && term->op == Opcode::YieldTimer;
+        i64 targets[2]{};
+        i64 count = 0;
+        if (term->op == Opcode::Br || term->op == Opcode::Jmp) {
+            count = term->op == Opcode::Br ? 2 : 1;
+            for (i64 i = 0; i < count; ++i) targets[i] = term->imm.block_targets[i].id;
+        } else if (term->op == Opcode::YieldHttpRace ||
+                   (fn.uses_event_frame && term->op == Opcode::YieldTimer)) {
+            range_int<0, kI64ExclusiveEnd> immediate;
+            range_int<1, Function::kMaxResumeBlocks> state;
+            if (!fn.has_explicit_resume_blocks || !immediate.try_set(term->imm.i64_val) ||
+                !state.try_set(
+                    bounded_remainder<0x10000u>(immediate.divided_by<0x1'0000'0000LL>().to_u64())
+                        .value()) ||
+                state > fn.yield_count)
+                return false;
+            targets[0] = state.at(fn.resume_blocks);
+            count = 1;
+        }
+        for (i64 i = 0; i < count; ++i) {
+            if (targets[i] >= range_int{fn.block_count}.value()) return false;
+            auto& target = regions[targets[i]];
+            region.successors[i] = &target;
+            region.outgoing[i] = {&region, target.predecessors};
+            target.predecessors = &region.outgoing[i];
+        }
+    }
+
+    // A value can cross a wait only if its definition can reach a wait and a
+    // use can be reached from one. Compute an overapproximation independent
+    // of block allocation order. The bitsets still perform exact liveness.
+    const auto walk = [&](bool forward) {
+        range_int<0, kCallLivenessMaxBlockCount + 1> pending;
+        const auto mark = [&](Region& region) {
+            auto& visited = forward ? region.after_wait : region.before_wait;
+            if (visited) return;
+            visited = true;
+            work[(pending++).index()] = &region;
+        };
+        for (i64 b = 0; b < range_int{fn.block_count}.value(); ++b)
+            if (regions[b].suspends) mark(regions[b]);
+        while (pending != 0) {
+            --pending;
+            const auto& region = *work[pending.index()];
+            if (forward) {
+                for (auto* successor : region.successors)
+                    if (successor) mark(*successor);
+            } else {
+                for (const auto* edge = region.predecessors; edge; edge = edge->next)
+                    mark(*edge->source);
+            }
+        }
+    };
+    walk(false);
+    walk(true);
+    return true;
+}
+}  // namespace call_liveness_detail
 
 // Mark only values used after a suspension. Phi inputs belong to predecessor
 // edges, not to the block containing the phi. Compiler scratch is arena-owned;
@@ -22,9 +108,14 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
     // Only cross-block values and values in call-containing blocks can cross
     // a suspension. Compact them before building the liveness bitsets; large
     // pure parsers otherwise multiply compiler scratch by all local temporaries.
-    auto* indices = arena.alloc_array<u32>(fn.value_count);
-    auto* candidates = arena.alloc_array<u32>(fn.value_count);
-    if (!indices || !candidates) return false;
+    using Region = call_liveness_detail::Region;
+    auto* regions = arena.alloc_array<Region>(fn.block_count);
+    auto* region_work = arena.alloc_array<Region*>(fn.block_count);
+    auto* indices = arena.alloc_array<decltype(fn.value_count)>(fn.value_count);
+    auto* candidates = arena.alloc_array<decltype(ValueId::id)>(fn.value_count);
+    if (!regions || !region_work || !indices || !candidates ||
+        !call_liveness_detail::build_regions(fn, regions, region_work))
+        return false;
     range_int<0, kCallLivenessMaxValueCount + 1> candidate_count;
     const auto admit = [&](ValueId id) {
         if (id == kNoValue || id.id >= fn.value_count) return false;
@@ -38,21 +129,23 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
         }
         return true;
     };
-    for (u32 b = 0; b < fn.block_count; ++b) {
+    for (i64 b = 0; b < range_int{fn.block_count}.value(); ++b) {
         const auto& block = fn.blocks[b];
-        bool call = false;
-        for (i64 i = 0; i < range_int{block.inst_count}.value(); ++i)
-            call |= is_http_call(block.insts[i]) || is_http_race(block.insts[i]);
-        for (u32 i = 0; i < block.inst_count; ++i) {
+        const auto& region = regions[b];
+        for (i64 i = 0; i < range_int{block.inst_count}.value(); ++i) {
             const auto& inst = block.insts[i];
-            for (u32 o = 0; o < inst.operand_count; ++o) {
+            for (decltype(inst.operand_count) o = 0; o < inst.operand_count; ++o) {
                 const auto id = inst.operand(o);
                 if (id == kNoValue || id.id >= fn.value_count) return false;
-                if ((call || inst.op == Opcode::Phi || fn.values[id.id].def_block.id != b) &&
+                const auto definition = fn.values[id.id].def_block.id;
+                if (definition >= fn.block_count) return false;
+                if ((region.suspends ||
+                     (regions[definition].before_wait && region.after_wait &&
+                      (inst.op == Opcode::Phi || range_int{definition}.value() != b))) &&
                     !admit(id))
                     return false;
             }
-            if (call && inst.result != kNoValue && !admit(inst.result)) return false;
+            if (region.suspends && inst.result != kNoValue && !admit(inst.result)) return false;
         }
     }
     const auto kWordCount =
@@ -61,18 +154,13 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
     if (kWordCount == 0) return true;
     range_int<0, kCallLivenessMaxBlockCount + 1> block_count;
     if (!block_count.try_set(fn.block_count)) return false;
-    const u32 kWords = kWordCount.to<u32>();
+    const i64 kWords = kWordCount.value();
     const auto kCells = kWordCount * block_count;
-    u32 cells = 0;
-    if (!kCells.to(&cells)) return false;
-    if (range_int{cells}.value() > kCallLivenessMaxCells)
-        return false;  // bounded compiler scratch, at most 256 MiB
-    auto* uses = arena.alloc_array<u64>(cells);
-    auto* defs = arena.alloc_array<u64>(cells);
+    range_int<0, kCallLivenessMaxCells + 1> cells;
+    if (!cells.try_set(kCells.value())) return false;
     auto* inputs = arena.alloc_array<u64>(cells);
-    auto* outputs = arena.alloc_array<u64>(cells);
     auto* live = arena.alloc_array<u64>(kWords);
-    if (!uses || !defs || !inputs || !outputs || !live) return false;
+    if (!inputs || !live) return false;
     const auto set = [&](u64* bits, u32 value) {
         if (!indices[value]) return;
         range_int<1, kCallLivenessMaxValueCount + 1> compact;
@@ -81,122 +169,89 @@ inline bool call_live_values(const Function& fn, MmapArena& arena, u32* saved) {
         const auto kWord = kOffset.divided_by<64>();
         bits[kWord.index()] |= u64{1} << bounded_remainder<64>(kOffset.to_u64()).to_u64();
     };
-    for (u32 b = 0; b < fn.block_count; ++b) {
-        const auto kBlockOffset = range_int{b} * kWordCount;
-        auto* used = uses + kBlockOffset.index();
-        auto* defined = defs + kBlockOffset.index();
-        const auto& block = fn.blocks[b];
-        for (u32 i = 0; i < block.inst_count; ++i) {
-            const auto& inst = block.insts[i];
-            if (inst.op != Opcode::Phi) {
-                for (u32 o = 0; o < inst.operand_count; ++o) {
-                    const auto id = inst.operand(o);
+    const auto transfer = [&](const Instruction& inst) {
+        if (inst.result != kNoValue) {
+            if (inst.result.id >= fn.value_count) return false;
+            if (indices[inst.result.id]) {
+                range_int<1, kCallLivenessMaxValueCount + 1> compact;
+                if (!compact.try_set(indices[inst.result.id])) return false;
+                const auto kOffset = compact - range_constant<1>();
+                live[kOffset.divided_by<kCallLivenessWordBits>().index()] &= ~(
+                    u64{1} << bounded_remainder<kCallLivenessWordBits>(kOffset.to_u64()).to_u64());
+            }
+        }
+        if (inst.op != Opcode::Phi)
+            for (decltype(inst.operand_count) o = 0; o < inst.operand_count; ++o)
+                set(live, inst.operand(o).id);
+        return true;
+    };
+    const auto load_live_out = [&](i64 source) {
+        for (i64 w = 0; w < kWords; ++w) live[w] = 0;
+        for (const auto* successor : regions[source].successors) {
+            if (!successor) continue;
+            range_int<0, kCallLivenessMaxBlockCount> target;
+            if (!target.try_set(successor->index)) return false;
+            const auto* incoming = inputs + (target * kWordCount).index();
+            for (i64 w = 0; w < kWords; ++w) live[w] |= incoming[w];
+            const auto& next = fn.blocks[target.index()];
+            for (i64 i = 0; i < range_int{next.inst_count}.value(); ++i) {
+                const auto& phi = next.insts[i];
+                if (phi.op != Opcode::Phi) continue;
+                for (i64 edge = 0; edge < 2; ++edge) {
+                    if (range_int{phi.imm.block_targets[edge].id}.value() != source) continue;
+                    const auto id = phi.operands[edge];
                     if (id == kNoValue || id.id >= fn.value_count) return false;
-                    if (indices[id.id]) {
-                        range_int<1, kCallLivenessMaxValueCount + 1> compact;
-                        if (!compact.try_set(indices[id.id])) return false;
-                        const auto kOffset = compact - range_int<1, 2>{};
-                        const auto kWord = kOffset.divided_by<64>();
-                        if (!(defined[kWord.index()] &
-                              (u64{1} << bounded_remainder<64>(kOffset.to_u64()).to_u64())))
-                            set(used, id.id);
-                    }
+                    set(live, id.id);
                 }
             }
-            if (inst.result != kNoValue) {
-                if (inst.result.id >= fn.value_count) return false;
-                set(defined, inst.result.id);
-            }
         }
+        return true;
+    };
+    // Iterate backward until the live-in rows stop growing. A changed row
+    // can affect only its predecessors; keep at most one queue entry per block.
+    auto pending = block_count;
+    for (i64 b = 0; b < range_int{fn.block_count}.value(); ++b) {
+        regions[b].queued = true;
+        region_work[b] = &regions[b];
     }
-    bool changed = true;
-    while (changed) {
-        changed = false;
-        if (block_count == 0) break;
-        auto block_slot = block_count.max(range_constant<1>()) - range_constant<1>();
+    while (pending != 0) {
+        --pending;
+        auto& region = *region_work[pending.index()];
+        region.queued = false;
+        if (!load_live_out(region.index)) return false;
+        const auto& block = fn.blocks[region.index];
+        const auto inst_count = range_int{block.inst_count};
+        auto inst_slot = inst_count.max(range_constant<1>()) - range_constant<1>();
         do {
-            for (u32 w = 0; w < kWords; ++w) live[w] = 0;
-            const auto* term = fn.blocks[block_slot.index()].terminator();
-            if (!term) return false;
-            i64 targets[2]{};
-            i64 successors = 0;
-            if (term->op == Opcode::Br) {
-                targets[0] = term->imm.block_targets[0].id;
-                targets[1] = term->imm.block_targets[1].id;
-                successors = 2;
-            } else if (term->op == Opcode::Jmp) {
-                targets[0] = term->imm.block_targets[0].id;
-                successors = 1;
-            } else if (term->op == Opcode::YieldHttpRace ||
-                       (fn.uses_event_frame && term->op == Opcode::YieldTimer)) {
-                if (!fn.has_explicit_resume_blocks) return false;
-                range_int<0, kI64ExclusiveEnd> checked_imm;
-                if (!checked_imm.try_set(term->imm.i64_val)) return false;
-                const auto decoded_state =
-                    bounded_remainder<0x10000u>(checked_imm.divided_by<0x1'0000'0000LL>().to_u64());
-                range_int<1, Function::kMaxResumeBlocks> next_state;
-                if (!next_state.try_set(decoded_state.value()) || next_state > fn.yield_count)
-                    return false;
-                targets[0] = next_state.at(fn.resume_blocks);
-                successors = 1;
+            if (!transfer(block.insts[inst_slot.index()])) return false;
+        } while (inst_slot.try_decrement());
+        range_int<0, kCallLivenessMaxBlockCount> block_slot;
+        if (!block_slot.try_set(region.index)) return false;
+        auto* incoming = inputs + (block_slot * kWordCount).index();
+        bool changed = false;
+        for (i64 w = 0; w < kWords; ++w) {
+            if (incoming[w] != live[w]) {
+                incoming[w] = live[w];
+                changed = true;
             }
-            for (i64 edge = 0; edge < successors; ++edge) {
-                const i64 target = targets[edge];
-                range_int<0, kCallLivenessMaxBlockCount + 1> target_idx;
-                if (target < 0 || target >= range_int{fn.block_count}.value() ||
-                    !target_idx.try_set(target))
-                    return false;
-                const auto kTargetOffset = target_idx * kWordCount;
-                for (u32 w = 0; w < kWords; ++w) {
-                    const auto kOffset = kTargetOffset + range_int{w};
-                    live[w] |= inputs[kOffset.index()];
-                }
-                const auto& next = fn.blocks[target];
-                for (u32 i = 0; i < next.inst_count; ++i) {
-                    const auto& phi = next.insts[i];
-                    if (phi.op != Opcode::Phi) continue;
-                    for (u32 incoming = 0; incoming < 2; ++incoming)
-                        if (block_slot == phi.imm.block_targets[incoming].id) {
-                            const auto id = phi.operands[incoming];
-                            if (id == kNoValue || id.id >= fn.value_count) return false;
-                            set(live, id.id);
-                        }
-                }
-            }
-            for (u32 w = 0; w < kWords; ++w) {
-                const auto kBlockOffset = block_slot * kWordCount;
-                const auto kOffset = kBlockOffset + range_int{w};
-                outputs[kOffset.index()] = live[w];
-                const u64 kValue = uses[kOffset.index()] | (live[w] & ~defs[kOffset.index()]);
-                if (inputs[kOffset.index()] != kValue) {
-                    inputs[kOffset.index()] = kValue;
-                    changed = true;
-                }
-            }
-        } while (block_slot.try_decrement());
-    }
-    for (u32 b = 0; b < fn.block_count; ++b) {
-        const auto kBlockOffset = range_int{b} * kWordCount;
-        for (u32 w = 0; w < kWords; ++w) {
-            const auto kOffset = kBlockOffset + range_int{w};
-            live[w] = outputs[kOffset.index()];
         }
+        if (!changed) continue;
+        for (const auto* edge = region.predecessors; edge; edge = edge->next) {
+            auto& predecessor = *edge->source;
+            if (predecessor.queued) continue;
+            predecessor.queued = true;
+            region_work[(pending++).index()] = &predecessor;
+        }
+    }
+    for (i64 b = 0; b < range_int{fn.block_count}.value(); ++b) {
+        if (!load_live_out(b)) return false;
         const auto& block = fn.blocks[b];
         const auto inst_count = range_int{block.inst_count};
         if (inst_count == 0) continue;
         auto inst_slot = inst_count.max(range_constant<1>()) - range_constant<1>();
         do {
             const auto& inst = block.insts[inst_slot.index()];
-            if (inst.result != kNoValue && indices[inst.result.id]) {
-                range_int<1, kCallLivenessMaxValueCount + 1> compact;
-                if (!compact.try_set(indices[inst.result.id])) return false;
-                const auto kOffset = compact - range_int<1, 2>{};
-                const auto kWord = kOffset.divided_by<64>();
-                live[kWord.index()] &=
-                    ~(u64{1} << bounded_remainder<64>(kOffset.to_u64()).to_u64());
-            }
-            if (inst.op != Opcode::Phi)
-                for (u32 o = 0; o < inst.operand_count; ++o) set(live, inst.operand(o).id);
+            if (!transfer(inst)) return false;
             // Poll/resume reuses the call arguments too, even when no later
             // source instruction refers to them.
             if (is_http_call(inst) || is_http_race(inst) ||

@@ -52,15 +52,41 @@ static const HelperEntry kHelpers[] = {
 
 // ── JitEngine ──────────────────────────────────────────────────────
 
-bool JitEngine::init() {
+bool JitEngine::init(bool unoptimized_codegen) {
     if (lljit) return false;
     // Initialize native target (required before creating LLJIT).
     if (LLVMInitializeNativeTarget()) return false;
     LLVMInitializeNativeAsmPrinter();
     ctx_count = 0;
 
-    // Create LLJIT with default settings (auto-detects host target).
-    LLVMErrorRef err = LLVMOrcCreateLLJIT(&lljit, nullptr);
+    LLVMOrcLLJITBuilderRef builder = nullptr;
+    if (unoptimized_codegen) {
+        char* triple = LLVMGetDefaultTargetTriple();
+        LLVMTargetRef target = nullptr;
+        char* error = nullptr;
+        if (LLVMGetTargetFromTriple(triple, &target, &error)) {
+            if (error) LLVMDisposeMessage(error);
+            LLVMDisposeMessage(triple);
+            return false;
+        }
+        char* cpu = LLVMGetHostCPUName();
+        char* features = LLVMGetHostCPUFeatures();
+        auto machine = LLVMCreateTargetMachine(target,
+                                               triple,
+                                               cpu,
+                                               features,
+                                               LLVMCodeGenLevelNone,
+                                               LLVMRelocPIC,
+                                               LLVMCodeModelJITDefault);
+        LLVMDisposeMessage(cpu);
+        LLVMDisposeMessage(features);
+        LLVMDisposeMessage(triple);
+        if (!machine) return false;
+        builder = LLVMOrcCreateLLJITBuilder();
+        LLVMOrcLLJITBuilderSetJITTargetMachineBuilder(
+            builder, LLVMOrcJITTargetMachineBuilderCreateFromTargetMachine(machine));
+    }
+    LLVMErrorRef err = LLVMOrcCreateLLJIT(&lljit, builder);
     if (err) {
         log_error("jit: LLJIT creation failed", err);
         return false;
@@ -368,8 +394,10 @@ bool emit_native_object(LLVMModuleRef mod, const char* output, OptLevel level) {
     }
     char* cpu = LLVMGetHostCPUName();
     char* features = LLVMGetHostCPUFeatures();
+    const auto codegen_level =
+        level == OptLevel::O0 ? LLVMCodeGenLevelNone : LLVMCodeGenLevelDefault;
     auto tm = LLVMCreateTargetMachine(
-        target, triple, cpu, features, LLVMCodeGenLevelDefault, LLVMRelocPIC, LLVMCodeModelSmall);
+        target, triple, cpu, features, codegen_level, LLVMRelocPIC, LLVMCodeModelSmall);
     LLVMDisposeMessage(cpu);
     LLVMDisposeMessage(features);
     if (!tm) {

@@ -4,6 +4,7 @@
 #include "rut/common/forward_policy_head_mode.h"
 #include "rut/common/forward_preflight.h"
 #include "rut/common/load_balance.h"
+#include "rut/common/mapped_unique.h"
 #include "rut/common/range_int.h"
 #include "rut/common/redirect_policy.h"
 #include "rut/common/request_policy.h"
@@ -164,7 +165,7 @@ namespace {
     const Function& fn, const Instruction& race, i64 race_block, i64 race_inst, u16 next_state) {
     if (race.result == kNoValue || race.result.id >= fn.value_count || !fn.values ||
         race_block < 0 || range_int{race_block} >= fn.block_count || !fn.blocks ||
-        fn.block_count > VerifyHandlerAutomaton::kMaxNodes ||
+        range_int{fn.block_count}.value() > VerifyHandlerAutomaton::kMaxNodes ||
         fn.yield_count >= Function::kMaxResumeBlocks)
         return false;
     const Value& produced = fn.values[race.result.id];
@@ -174,7 +175,7 @@ namespace {
         fn.blocks[race_block].insts[produced.def_inst].result != race.result)
         return false;
     auto reaches_without_def = [&](i64 start, i64 forbidden, i64 target) {
-        static constexpr i64 kMaxBlocks = 4096;
+        static constexpr i64 kMaxBlocks = verifier_detail::kMaxNodes;
         bool seen[kMaxBlocks]{};
         verifier_detail::NodeStack pending;
         verifier_detail::NodeIndex first;
@@ -365,6 +366,32 @@ namespace {
     return true;
 }
 
+[[nodiscard]] static bool collect_phi_predecessors(const Function& fn,
+                                                   verifier_detail::PhiPredecessors* predecessors) {
+    for (i64 source_index = 0; source_index < range_int{fn.block_count}.value(); ++source_index) {
+        const Block& source = fn.blocks[source_index];
+        if (!source.insts) return false;
+        const Instruction* term = source.terminator();
+        if (!term) return false;
+        const i64 edges = term->op == Opcode::Br ? 2 : term->op == Opcode::Jmp ? 1 : 0;
+        BlockId id{};
+        if (add_overflow(source_index, 0, &id.id)) return false;
+        for (i64 edge = 0; edge < edges; ++edge) {
+            const auto target = term->imm.block_targets[edge];
+            if (target.id >= fn.block_count) return false;
+            auto& incoming = predecessors[target.id];
+            if (incoming.first == id || incoming.second == id) continue;
+            if (incoming.first == kNoBlock)
+                incoming.first = id;
+            else if (incoming.second == kNoBlock)
+                incoming.second = id;
+            else
+                incoming.excess = true;
+        }
+    }
+    return true;
+}
+
 VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptions options) {
     VerifySummary summary{};
     summary.function_count = 1;
@@ -379,7 +406,7 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
         return verify_fail(summary, VerifyIssueCode::MissingBlocks, function_index);
     }
 
-    static constexpr u32 kMaxVerifierBlocks = 4096;
+    static constexpr i64 kMaxVerifierBlocks = verifier_detail::kMaxNodes;
     range_int<1, kMaxVerifierBlocks + 1> blocks;
     if (!blocks.try_set(fn->block_count)) {
         return verify_fail(summary, VerifyIssueCode::TooManyBlocks, function_index);
@@ -397,6 +424,11 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
 
     summary.block_count = fn->block_count;
 
+    struct PhiScratch {
+        MmapArena arena{};
+        verifier_detail::PhiPredecessors* predecessors = nullptr;
+        ~PhiScratch() { arena.destroy(); }
+    } phi;
     bool reachable[kMaxVerifierBlocks]{};
     verifier_detail::NodeStack worklist;
     range_int<0, kMaxVerifierBlocks + 1> work_start;
@@ -457,8 +489,22 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
                 (!options.allow_unlowered_http_race || !valid_http_race_instruction(*fn, inst)))
                 return verify_fail(
                     summary, VerifyIssueCode::UnsupportedYieldTerminator, function_index, bi, ii);
-            if (inst.op == Opcode::Phi && !verify_phi(*fn, bi, ii))
-                return verify_fail(summary, VerifyIssueCode::InvalidPhi, function_index, bi, ii);
+            if (inst.op == Opcode::Phi) {
+                if (!phi.predecessors) {
+                    if (phi.arena.init(4096))
+                        phi.predecessors =
+                            phi.arena.alloc_array<verifier_detail::PhiPredecessors>(blocks);
+                    if (!phi.predecessors)
+                        return verify_fail(
+                            summary, VerifyIssueCode::ConcurrentVerificationLimit, function_index);
+                    if (!collect_phi_predecessors(*fn, phi.predecessors))
+                        return verify_fail(
+                            summary, VerifyIssueCode::InvalidPhi, function_index, bi, ii);
+                }
+                if (!verify_phi(*fn, bi, ii, phi.predecessors[bi]))
+                    return verify_fail(
+                        summary, VerifyIssueCode::InvalidPhi, function_index, bi, ii);
+            }
             if (inst.op == Opcode::Select) {
                 if (inst.extra_operands || inst.operand_count != 3 || inst.result == kNoValue ||
                     inst.result.id >= fn->value_count || !fn->values ||
@@ -916,7 +962,10 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
         return result;
     }
 
-    VerifyHandlerAutomaton automaton{};
+    auto automaton_storage = make_mapped<VerifyHandlerAutomaton>();
+    if (!automaton_storage)
+        return verify_fail(summary, VerifyIssueCode::ConcurrentVerificationLimit, function_index);
+    auto& automaton = *automaton_storage;
     if (!build_verify_handler_automaton(fn, automaton)) {
         return verify_fail(summary, VerifyIssueCode::InvalidHandlerAutomaton, function_index);
     }
