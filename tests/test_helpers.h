@@ -49,8 +49,8 @@ inline T& append_mock_entry(T (&entries)[Capacity], Count& count) {
     return index.at(entries);
 }
 
-template <typename T, size_t Capacity>
-inline T& remove_mock_entry(T (&entries)[Capacity], u32& count) {
+template <typename T, size_t Capacity, typename Count>
+inline T& remove_mock_entry(T (&entries)[Capacity], Count& count) {
     range_int<0, Capacity> index;
     if (!try_subtract_from(&count, 1u) || !index.try_set(count)) test::test_arithmetic_failure();
     return index.at(entries);
@@ -1580,12 +1580,13 @@ inline bool has_200(const char* buf, i32 n) {
 // Byte-literal substring search over a fixed-length buffer. Returns true
 // iff `[needle, needle+nlen)` appears anywhere in `[hay, hay+hlen)`.
 // Handles nlen == 0 (always true) and nlen > hlen (always false).
-inline bool buf_contains(const char* hay, i64 hlen, const char* needle, u32 nlen) {
+inline bool buf_contains(const char* hay, i64 hlen, const char* needle, i64 nlen) {
     if (nlen == 0) return true;
-    if (nlen > hlen) return false;
+    if (nlen < 0 || nlen > hlen || !hay || !needle) return false;
     const char* const limit = (hay + hlen) - nlen + 1;
+    const auto needle_size = range_int{nlen}.max(range_constant<1>()).to_u64();
     for (const char* p = hay; p != limit; ++p)
-        if (__builtin_memcmp(p, needle, nlen) == 0) return true;
+        if (__builtin_memcmp(p, needle, needle_size) == 0) return true;
     return false;
 }
 

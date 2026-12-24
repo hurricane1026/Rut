@@ -7,6 +7,7 @@
 #include "receive_slice_fixture.h"
 #include "route_config_fixture.h"
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/mapped_unique.h"
 #include "rut/compiler/analyze.h"
 #include "rut/compiler/lexer.h"
@@ -11201,7 +11202,8 @@ TEST(tls_iouring, need_room_retry_drains_multiple_ciphertext_targets_before_one_
 
     static u8 payload[40000];
     static u8 decrypted[40000];
-    for (u32 i = 0; i < sizeof(payload); i++) payload[i] = test::test_pattern_byte(i, 31u, 7u);
+    for (const auto slot : checked_index_range<sizeof(payload)>::constant<sizeof(payload)>())
+        slot.at(payload) = test::test_pattern_byte(slot.to_u64(), 31u, 7u);
 
     u32 logical_generation = 0;
     REQUIRE(conn.next_non_upstream_send_generation(logical_generation));
@@ -11374,7 +11376,8 @@ TEST(tls_engine, encrypt_continuation_large_payload) {
     REQUIRE(tls_engine_handshake_loopback(eng, cl));
 
     static u8 pt[40000];
-    for (u32 i = 0; i < sizeof(pt); i++) pt[i] = test::test_pattern_byte(i, 31u, 7u);
+    for (const auto slot : checked_index_range<sizeof(pt)>::constant<sizeof(pt)>())
+        slot.at(pt) = test::test_pattern_byte(slot.to_u64(), 31u, 7u);
 
     // Small output buffer (smaller than the payload and than a max TLS record) so
     // a single submit needs several flushes — mirrors tls_out_slice filling up.
@@ -11428,7 +11431,8 @@ TEST(tls_engine, decrypt_multi_record_one_feed) {
     REQUIRE(tls_engine_handshake_loopback(eng, cl));
 
     static u8 pt[40000];
-    for (u32 i = 0; i < sizeof(pt); i++) pt[i] = test::test_pattern_byte(i, 17u, 3u);
+    for (const auto slot : checked_index_range<sizeof(pt)>::constant<sizeof(pt)>())
+        slot.at(pt) = test::test_pattern_byte(slot.to_u64(), 17u, 3u);
 
     // Client encrypts the payload (OpenSSL splits it into multiple records).
     u32 sent = 0;

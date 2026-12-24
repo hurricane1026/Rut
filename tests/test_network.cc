@@ -11308,7 +11308,8 @@ TEST(http2, nonempty_response_uses_flow_controlled_data_owner) {
     loop.bind_h2(*conn, &h2);
     conn->epoch_held = true;
     static u8 body[9000];
-    for (u32 i = 0; i < sizeof(body); i++) body[i] = test::test_pattern_byte(i, 17, 3);
+    for (const auto slot : checked_index_range<sizeof(body)>::constant<sizeof(body)>())
+        slot.at(body) = test::test_pattern_byte(slot.to_u64(), 17, 3);
     RouteConfig cfg{};
     REQUIRE_EQ(cfg.add_response_body_view(reinterpret_cast<const char*>(body), sizeof(body)), 1u);
     JitDispatchOutcome outcome{};
@@ -11418,7 +11419,8 @@ TEST(http2, configured_205_body_is_suppressed) {
     loop.bind_h2(*conn, &h2);
     conn->epoch_held = true;
     static u8 body[64];
-    for (u32 i = 0; i < sizeof(body); i++) body[i] = test::test_pattern_byte(i, 1u, 1);
+    for (const auto slot : checked_index_range<sizeof(body)>::constant<sizeof(body)>())
+        slot.at(body) = test::test_pattern_byte(slot.to_u64(), 1u, 1);
     RouteConfig cfg{};
     REQUIRE_EQ(cfg.add_response_body_view(reinterpret_cast<const char*>(body), sizeof(body)), 1u);
     JitDispatchOutcome outcome{};
@@ -11446,7 +11448,8 @@ TEST(http2, flow_controlled_route_body_boundaries_and_window_resume) {
     REQUIRE(conn != nullptr);
     static u8 body[1u << 20];
     static u8 wire[(1u << 20) + 32768];
-    for (u32 i = 0; i < sizeof(body); i++) body[i] = test::test_pattern_byte(i, 29u, 7u);
+    for (const auto slot : checked_index_range<sizeof(body)>::constant<sizeof(body)>())
+        slot.at(body) = test::test_pattern_byte(slot.to_u64(), 29u, 7u);
     constexpr u32 kSizes[] = {8167, 8168, 9000, 65535, 65536, 1u << 20};
     for (u32 body_len : kSizes) {
         Http2Conn h2{};
@@ -43771,7 +43774,8 @@ TEST(iouring_relay, sync_pipe_moves_exact_content_length_body) {
                0);
     static u8 expected[128 * 1024];
     static u8 received_body[128 * 1024];
-    for (u32 i = 0; i < sizeof(expected); ++i) expected[i] = test::test_pattern_byte(i, 13u);
+    for (const auto slot : checked_index_range<sizeof(expected)>::constant<sizeof(expected)>())
+        slot.at(expected) = test::test_pattern_byte(slot.to_u64(), 13u);
     u32 sent = 0;
     while (sent != sizeof(expected)) {
         const ssize_t n = ::send(upstream[1],
@@ -78995,7 +78999,9 @@ TEST(iouring_final_response, config_body_direct_write_partial_drains_before_clos
     auto* loop = guard.loop;
     if (!loop->backend.nop_inject_result) SKIP("IORING_NOP_INJECT_RESULT unsupported");
     static u8 body[1u << 20];
-    for (u32 i = 0; i < sizeof(body); i++) body[i] = test::test_pattern_byte(i, 29u, i / 4096u);
+    for (const auto slot : checked_index_range<sizeof(body)>::constant<sizeof(body)>())
+        slot.at(body) =
+            test::test_pattern_byte(slot.to_u64(), 29u, slot.divided_by<4096>().to_u64());
     RouteConfig config{};
     REQUIRE_EQ(config.add_response_body_view(reinterpret_cast<const char*>(body), sizeof(body)),
                1u);
@@ -89969,7 +89975,9 @@ TEST(response_headers, large_config_body_sends_from_pinned_read_only_memory) {
         REQUIRE(conn != nullptr);
         RouteConfig cfg{};
         static u8 body[1u << 20];
-        for (u32 i = 0; i < sizeof(body); ++i) body[i] = test::test_pattern_byte(i, 29, i / 4096);
+        for (const auto slot : checked_index_range<sizeof(body)>::constant<sizeof(body)>())
+            slot.at(body) =
+                test::test_pattern_byte(slot.to_u64(), 29, slot.divided_by<4096>().to_u64());
         REQUIRE_EQ(cfg.add_response_body_view(reinterpret_cast<const char*>(body), sizeof(body)),
                    1u);
         conn->request_config.set_borrowed(&cfg);
@@ -94125,7 +94133,8 @@ TEST(http2, buffered_upload_during_send_preserves_headroom_and_send_owner) {
     conn->transition_to_sending(callback);
     conn->send_progress = 123;
     u8 bytes[4096];
-    for (u32 i = 0; i < sizeof(bytes); i++) bytes[i] = test::test_pattern_byte(i, 17u);
+    for (const auto slot : checked_index_range<sizeof(bytes)>::constant<sizeof(bytes)>())
+        slot.at(bytes) = test::test_pattern_byte(slot.to_u64(), 17u);
     REQUIRE_EQ(conn->recv_buf.write(bytes, sizeof(bytes)), sizeof(bytes));
     loop->backend.clear_ops();
     loop->handle_unhandled_recv(*conn, make_ev(conn->id, IoEventType::Recv, sizeof(bytes)));

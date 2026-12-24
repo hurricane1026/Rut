@@ -12,7 +12,7 @@ inline void emit_reference_set(u64 bits) {
     bool first = true;
     for (auto bit : checked_index_range<64>::constant<64>()) {
         if (!(bits & (u64{1} << bit.to_u64()))) continue;
-        printf("%s%u", first ? "" : ", ", bit.to<u32>());
+        printf("%s%u", first ? "" : ", ", bit.to<unsigned>());
         first = false;
     }
     printf("}");
