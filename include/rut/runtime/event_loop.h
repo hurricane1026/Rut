@@ -342,6 +342,7 @@ public:
     ListenerContext listener_context{};
     ConnHandle grpc_upstreams = ConnHandle::invalid();
     bool connect_retry_scan_pending = false;
+    bool allow_limited_h2_data = false;
     bool response_body_idle_expiries_pending = false;
 
     // An already-completed wait still suspends: never call its continuation

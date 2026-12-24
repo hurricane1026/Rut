@@ -548,6 +548,7 @@ template <typename EventLoopType>
                                                  i32 upstream_max_requests,
                                                  TlsServerContext* tls_server,
                                                  bool allow_io_uring_fallback,
+                                                 bool allow_limited_h2_data,
                                                  const char* access_log_path,
                                                  bool access_log_compress,
                                                  i32 access_log_level,
@@ -656,6 +657,7 @@ template <typename EventLoopType>
         auto rc =
             shard.init(shard_id, lfd, pool_prealloc, connection_capacity, upstream_pool_capacity);
         if (rc) {
+            shard.loop->allow_limited_h2_data = allow_limited_h2_data;
             if (signing_startup_config)
                 shard.automatic_password_gateway.configure_signer(signing_startup_config->key,
                                                                   signing_startup_config->id);
@@ -1292,6 +1294,7 @@ int main(int argc, char** argv) {
     u16 cli_port = 0;
     u32 shard_count = 0;  // 0 = auto-detect
     bool pin_cpus = true;
+    bool allow_limited_h2_data = false;
     u32 drain_secs = kDefaultDrainSecs;
     u32 pool_prealloc = 0;  // 0 = fully lazy
     u32 connection_capacity = kDefaultConnectionCapacity;
@@ -1358,6 +1361,7 @@ int main(int argc, char** argv) {
     //                      [--access-log-syslog-format rfc3164|rfc5424]
     //                      [--access-log-compress] [--access-log-path-only]
     //                      [--metrics]
+    //                      [--allow-limited-h2-data]
     // --metrics: serve an aggregated Prometheus exposition at GET /metrics.
     //   NOTE: this RESERVES the /metrics path — GET /metrics (and /metrics/,
     //   /metrics?…) is served by the built-in endpoint ahead of route matching,
@@ -1735,6 +1739,7 @@ int main(int argc, char** argv) {
                 if (!parsed.to(&opt_level)) return 1;
             }
         }
+        if (str_eq(argv[i.index()], "--allow-limited-h2-data")) allow_limited_h2_data = true;
         if (str_eq(argv[i.index()], "--no-pin")) pin_cpus = false;
         if (str_eq(argv[i.index()], "--access-log-compress")) {
             access_log_compress = true;
@@ -2195,6 +2200,7 @@ int main(int argc, char** argv) {
                                           upstream_max_requests,
                                           tls_server.get(),
                                           false,
+                                          allow_limited_h2_data,
                                           access_log_path,
                                           access_log_compress,
                                           access_log_level,
@@ -2232,6 +2238,7 @@ int main(int argc, char** argv) {
             upstream_max_requests,
             tls_server.get(),
             tls_server != nullptr && backend_selection == BackendSelection::Auto,
+            allow_limited_h2_data,
             access_log_path,
             access_log_compress,
             access_log_level,
@@ -2258,6 +2265,7 @@ int main(int argc, char** argv) {
                                                  upstream_max_requests,
                                                  tls_server.get(),
                                                  false,
+                                                 allow_limited_h2_data,
                                                  access_log_path,
                                                  access_log_compress,
                                                  access_log_level,
@@ -2284,6 +2292,7 @@ int main(int argc, char** argv) {
                                              upstream_max_requests,
                                              tls_server.get(),
                                              false,
+                                             allow_limited_h2_data,
                                              access_log_path,
                                              access_log_compress,
                                              access_log_level,

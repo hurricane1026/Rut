@@ -3717,6 +3717,7 @@ TEST(h2_serving, inject_content_length_rejects_overflow) {
 
 namespace {
 struct FakeH2Loop {
+    bool allow_limited_h2_data = false;
     RateLimiter rate_limiter{};
     SlicePool pool;
     Http2Conn owned_h2;
@@ -7541,4 +7542,51 @@ TEST(h2_serving, pending_body_limit_uses_pinned_route_before_copy) {
     h2_on_data_cb<FakeH2Loop>(&d, h2, 3, body, 1, false);
     CHECK_EQ(h2.pending_stream, 0u);
     CHECK_GT(d.resp_len, 0);
+}
+
+TEST(h2_serving, limited_data_keeps_native_proxy_ineligible) {
+    auto cfg = rut::make_mapped<RouteConfig>();
+    REQUIRE(cfg->add_upstream("backend", 0x7f000001, 9000).has_value());
+    REQUIRE(cfg->add_proxy("/", kRouteMethodPost, 0));
+    cfg->routes[0].request_body_limit = 4;
+    Http2Conn h2;
+    h2.init();
+    Connection conn;
+    conn.reset();
+    conn.request_config.set_borrowed(cfg.get());
+    FakeH2Loop loop;
+    loop.allow_limited_h2_data = true;
+    loop.bind_h2(conn, &h2);
+    u8 response[512]{};
+    H2Dispatch<FakeH2Loop> d{&loop, &conn, response, sizeof(response), 0, false};
+    const hpack::Header headers[] = {{{":method", 7}, {"POST", 4}},
+                                     {{":scheme", 7}, {"http", 4}},
+                                     {{":authority", 10}, {"localhost", 9}},
+                                     {{":path", 5}, {"/", 1}}};
+    h2_dispatch_request(d, 1, headers, 4, false);
+    CHECK_EQ(loop.connect_calls.value(), 0);
+    CHECK_EQ(h2.pending_stream, 0u);
+    Http2FrameHeader frame{};
+    REQUIRE_EQ(parse_frame_header(response, d.resp_len, &frame), ParseStatus::Complete);
+    hpack::DynamicTable dyn{};
+    dyn.init(4096);
+    hpack::Header decoded[8]{};
+    u8 scratch[256]{};
+    i64 count = 0;
+    REQUIRE(hpack::decode_header_block(dyn,
+                                       response + kFrameHeaderSize,
+                                       frame.length.value(),
+                                       scratch,
+                                       sizeof(scratch),
+                                       decoded,
+                                       8,
+                                       &count));
+    checked_index_range<8> indices;
+    REQUIRE(decltype(indices)::try_make(count, &indices));
+    bool saw_411 = false;
+    for (const auto i : indices) {
+        const auto& header = i.at(decoded);
+        saw_411 |= header.name.eq(lit_str(":status")) && header.value.eq(lit_str("411"));
+    }
+    CHECK(saw_411);
 }

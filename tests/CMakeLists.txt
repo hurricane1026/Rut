@@ -6522,6 +6522,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter
                 --server $<TARGET_FILE:rut> --backend ${weighted_backend})
         set_tests_properties(test_route_request_body_limit_${weighted_backend} PROPERTIES
             LABELS "integration;network;kong-core" TIMEOUT 60 SKIP_RETURN_CODE 77)
+        add_test(NAME test_limited_h2_data_${weighted_backend}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_limited_h2_data.py
+                --server $<TARGET_FILE:rut> --backend ${weighted_backend})
+        set_tests_properties(test_limited_h2_data_${weighted_backend} PROPERTIES
+            LABELS "integration;network;kong-core" TIMEOUT 90 SKIP_RETURN_CODE 77)
         add_test(NAME test_weighted_upstream_${weighted_backend}
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_weighted_upstream.py
                 --server $<TARGET_FILE:rut> --backend ${weighted_backend})

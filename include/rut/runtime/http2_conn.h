@@ -197,6 +197,7 @@ struct RUT_POOLED_OBJECT Http2Conn {
     i64 pending_content_length;
     bool pending_has_content_length;
     bool pending_buffer_body;
+    bool pending_limited_data;
     bool pending_request_forwardable;
     bool pending_prepared_forward;
     bool pending_overflow;  // body exceeded kBodySynthCap → respond 413
@@ -274,6 +275,7 @@ struct RUT_POOLED_OBJECT Http2Conn {
     // immediate Forward outcome without consulting reused decoder scratch.
     bool async_request_body_followed;
     bool async_request_body_buffered_for_forward;
+    bool async_limited_data;
     bool async_request_stream_open;
     bool async_request_forwardable;
     bool async_request_has_content_length;

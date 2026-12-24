@@ -1138,11 +1138,21 @@ HTTP/2 or gRPC upstream forwarding or explicit `connect()`. Pooled-connection
 replay retains its existing rules; if its fresh reconnect fails, subsequent
 backend selection uses this budget.
 
+The CLI option `--allow-limited-h2-data` permits open HTTP/2 requests without
+Content-Length on limited Static and JIT routes, excluding CONNECT, gRPC,
+WebSocket and Expect requests. Static routes count DATA without buffering it.
+JIT routes buffer the synthesized headers and body within 16384 bytes, inject
+the observed Content-Length, and execute after END_STREAM. Oversized DATA is
+rejected early with 413. A buffered nonempty body cannot be forwarded to an
+HTTP/2 upstream. Native Proxy routes remain ineligible. Rate limits are charged
+once at HEADERS, before body completion. Other request paths retain their
+existing behavior.
+
 A route may declare `@requestBodyLimit(max: 4kb)` to enforce a positive
 ByteSize limit before executing its handler or contacting an upstream. A validated
 Content-Length above the limit receives 413. HTTP/1 Transfer-Encoding receives
 411 and rejected HTTP/1 connections close. HTTP/2 requests with an open stream and
-no Content-Length receive 411; an END_STREAM request without a length is empty.
+no Content-Length receive 411 by default; an END_STREAM request without a length is empty.
 HTTP/2 counts actual unpadded DATA bytes and rejects an over-limit stream with 413
 before END_STREAM. Declared-length mismatches within the limit still receive 400.
 HTTP/2 rejection is stream-local. Omission leaves the route unlimited. Values
