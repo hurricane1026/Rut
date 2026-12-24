@@ -56,7 +56,7 @@ def main():
                     if time.monotonic() >= deadline:
                         raise AssertionError(log_path.read_text())
                     time.sleep(.025)
-            for path, expected in (("/a", 201), ("/snapshot", 200),
+            for path, expected in (("/a", 201), ("/inline", 200), ("/snapshot", 200),
                                    ("/a", 201), ("/b", 201), ("/branch", 204),
                                    ("/c", 201), ("/getA", 404), ("/getB", 200),
                                    ("/oversized", 413), ("/brief", 201)):
