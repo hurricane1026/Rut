@@ -1070,7 +1070,7 @@ TEST(batch, flushes_when_batch_overflows) {
     const char upstream[] = "backend-service-long";
     for (u32 i = 0; i < AccessLogRing::kCapacity; i++) {
         AccessLogEntry entry = make_entry(test::checked_test_integer<u16>(200 + (i % 5)),
-                                          test::checked_test_sum<u32>(1000, i),
+                                          test::checked_test_sum(i, 1000),
                                           7,
                                           long_path);
         u32 j = 0;
@@ -1079,7 +1079,7 @@ TEST(batch, flushes_when_batch_overflows) {
             j++;
         }
         entry.upstream[j] = '\0';
-        entry.upstream_us = test::checked_test_sum<u32>(500, i);
+        entry.upstream_us = test::checked_test_sum(i, 500);
         CHECK(ring.push(entry));
     }
 

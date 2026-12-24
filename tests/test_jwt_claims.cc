@@ -536,7 +536,7 @@ TEST(oauth_client, resource_request_preserves_identifier_and_rejects_unsafe_uris
     char hostname[262];
     __builtin_memcpy(hostname, "https://", 8);
     for (u32 i = 0; i < 254; ++i)
-        hostname[test::checked_test_sum<u32>(8, i)] = i == 63 || i == 127 || i == 191 ? '.' : 'a';
+        hostname[test::checked_test_sum(i, 8)] = i == 63 || i == 127 || i == 191 ? '.' : 'a';
     json::Writer label_limit{bytes};
     CHECK(oauth_client_credentials_request(
         lit_str("read"), lit_str("Basic YTpi"), {hostname, 71}, label_limit));

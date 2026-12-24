@@ -34,11 +34,11 @@ bool decode_base64url(Str input, char* output, u32 capacity, u32& length) {
         const char c = input.ptr[i];
         u32 value;
         if (c >= 'A' && c <= 'Z')
-            value = test::checked_test_difference<u32>(c, 'A');
+            value = test::checked_test_difference<decltype(value)>(c, 'A');
         else if (c >= 'a' && c <= 'z')
-            value = test::checked_test_sum<u32>(c - 'a', 26);
+            value = test::checked_test_sum<decltype(value)>(c - 'a', 26);
         else if (c >= '0' && c <= '9')
-            value = test::checked_test_sum<u32>(c - '0', 52);
+            value = test::checked_test_sum<decltype(value)>(c - '0', 52);
         else if (c == '-')
             value = 62;
         else if (c == '_')

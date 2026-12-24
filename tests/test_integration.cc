@@ -18466,7 +18466,7 @@ TEST(iouring_provided_ring_burst, exhausted_ring_never_resets_clients) {
             if (fscanf(fp, "%d", &somaxconn) != 1) somaxconn = 0;
             fclose(fp);
         }
-        if (somaxconn < test::checked_test_sum<i32>(kClients, 1))
+        if (somaxconn < test::checked_test_sum<decltype(somaxconn)>(kClients, 1))
             SKIP("net.core.somaxconn too small");
     }
 
@@ -27531,9 +27531,9 @@ struct ChunkDecoder {
             case Size: {
                 u32 d = 16;
                 if (b >= '0' && b <= '9')
-                    d = test::checked_test_difference<u32>(b, '0');
+                    d = test::checked_test_difference<decltype(d)>(b, '0');
                 else if (b >= 'a' && b <= 'f')
-                    d = test::checked_test_difference<u32>(b, 'a' - 10);
+                    d = test::checked_test_difference<decltype(d)>(b, 'a' - 10);
                 if (d < 16) {
                     size = test::checked_test_sum(test::checked_test_product(size, 16), d);
                     have_digit = true;
@@ -27840,7 +27840,7 @@ Reply read_reply(i32 fd, i32 ms) {
             body_off = find_test_http_header_end(buf, r.total);
             if (body_off != 0) {
                 if (r.total >= 12 && buf[9] >= '0' && buf[9] <= '9')
-                    r.status = test::checked_test_sum<u32>(
+                    r.status = test::checked_test_sum<decltype(r.status)>(
                         (buf[9] - '0') * 100 + (buf[10] - '0') * 10, (buf[11] - '0'));
                 r.conn_close = buf_contains(buf, body_off, "Connection: close", 17);
                 for (u32 k = 0; test::checked_test_sum(k, 2) < body_off; test::add_test_count(k)) {
@@ -28221,7 +28221,7 @@ TEST(proxy_iouring_request_body, tls_upload) {
         const i32 n = ssl_read_retry_eintr(ssl, buf, sizeof(buf));
         u32 status = 0;
         if (n >= 12)
-            status = test::checked_test_sum<u32>((buf[9] - '0') * 100 + (buf[10] - '0') * 10,
+            status = test::checked_test_sum<decltype(status)>((buf[9] - '0') * 100 + (buf[10] - '0') * 10,
                                                  (buf[11] - '0'));
         SSL_free(ssl);
         close(fd);
@@ -34719,7 +34719,7 @@ route GET "/fixed" {
             for (u32 ii = 0; ii < block.inst_count; ii++) {
                 if (block.insts[ii].op == rir::Opcode::ReqSetTargetTransform) {
                     saw_transform_opcode[fi] = true;
-                    CHECK_EQ(block.insts[ii].imm.i32_val, test::checked_test_sum<i32>(fi, 1u));
+                    CHECK_EQ(block.insts[ii].imm.i32_val, test::checked_test_sum<decltype(block.insts[ii].imm.i32_val)>(fi, 1u));
                 }
                 if (block.insts[ii].op == rir::Opcode::RetForward ||
                     block.insts[ii].op == rir::Opcode::RetForwardBundle)
@@ -37321,10 +37321,10 @@ TEST(route, response_policy_suppress_body_serializes_explicit_close_head) {
         char* date = strstr(normalized, "Date: ");
         if (date == nullptr) return false;
         for (u32 i = 0; i < 29; i++) {
-            if (date[test::checked_test_sum<u32>(6, i)] == '\0' ||
-                date[test::checked_test_sum<u32>(6, i)] == '\r')
+            if (date[test::checked_test_sum(i, 6)] == '\0' ||
+                date[test::checked_test_sum(i, 6)] == '\r')
                 return false;
-            date[test::checked_test_sum<u32>(6, i)] = 'X';
+            date[test::checked_test_sum(i, 6)] = 'X';
         }
         char expected[512]{};
         const int expected_len = snprintf(expected,
@@ -37459,7 +37459,7 @@ TEST(route, response_and_failure_bundle_suppress_head_serializes_live_success) {
         char* date = strstr(normalized, "Date: ");
         REQUIRE(date != nullptr);
         REQUIRE(date[6 + 29] == '\r');
-        for (u32 i = 0; i < 29; i++) date[test::checked_test_sum<u32>(6, i)] = 'X';
+        for (u32 i = 0; i < 29; i++) date[test::checked_test_sum(i, 6)] = 'X';
         REQUIRE_EQ(response_len, static_cast<u32>(sizeof(kExpectedResponse) - 1));
         CHECK_EQ(memcmp(normalized, kExpectedResponse, sizeof(kExpectedResponse) - 1), 0);
         CHECK_EQ(recv_timeout(client.fd, response, sizeof(response), 3000), 0);

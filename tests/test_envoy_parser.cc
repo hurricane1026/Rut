@@ -137,7 +137,7 @@ TEST(envoy_json, parses_milestone_document_with_spans_and_lookup) {
     CHECK(top.kind == envoy::JsonKind::Object);
     CHECK_EQ(top.child_count, 1u);
     CHECK_EQ(top.span.start, 0u);
-    CHECK_EQ(top.span.end, test::checked_test_difference<u32>(text.size(), 1u));
+    CHECK_EQ(top.span.end, test::checked_test_difference<decltype(top.span.end)>(text.size(), 1u));
     CHECK_EQ(top.span.line, 1u);
     CHECK_EQ(top.span.col, 1u);
 
@@ -423,7 +423,7 @@ TEST(envoy_parser, accepts_milestone_bootstrap) {
     REQUIRE(result);
     const envoy::Bootstrap& b = result.value();
     CHECK_EQ(b.span.start, 0u);
-    CHECK_EQ(b.span.end, test::checked_test_difference<u32>(text.size(), 1u));
+    CHECK_EQ(b.span.end, test::checked_test_difference<decltype(b.span.end)>(text.size(), 1u));
 
     CHECK(b.listener.name.eq(lit_str("ingress")));
     CHECK_EQ(b.listener.name_span.line, 4u);

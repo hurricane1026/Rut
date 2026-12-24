@@ -760,7 +760,7 @@ TEST(serve_loader, over_token_bound_fails_lex_without_partial_publication) {
     CHECK_EQ(err.diag.span.start, static_cast<u32>(source.size()));
     CHECK_EQ(err.diag.span.end, static_cast<u32>(source.size()));
     CHECK_EQ(err.diag.span.line, 1u);
-    CHECK_EQ(err.diag.span.col, test::checked_test_sum<u32>(source.size(), 1u));
+    CHECK_EQ(err.diag.span.col, test::checked_test_sum<decltype(err.diag.span.col)>(source.size(), 1u));
     CHECK_FALSE(program.jit_inited);
     CHECK_EQ(program.rir.module.func_count, 0u);
     CHECK_EQ(program.config.route_count, 0u);

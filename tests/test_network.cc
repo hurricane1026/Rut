@@ -11186,7 +11186,7 @@ TEST(http2, outbound_owner_refuses_after_continuation_and_keeps_control_sync) {
     CHECK_EQ(h2.streams[1].id, 5u);
     CHECK(h2.streams[1].state == Http2StreamState::Closed);
     CHECK_EQ(h2.find_stream(3), nullptr);
-    CHECK_EQ(h2.streams[0].send_window, test::checked_test_sum<i32>(kDefaultInitialWindowSize, 1));
+    CHECK_EQ(h2.streams[0].send_window, test::checked_test_sum<decltype(h2.streams[0].send_window)>(kDefaultInitialWindowSize, 1));
 
     u32 refused_count = 0;
     test::Http2TestFrames response_frames(output, output_len);
@@ -14093,7 +14093,7 @@ TEST(iouring_send, send_file_continues_on_pollout_and_completes_once) {
     CHECK_GT(continuation_rounds, 1u);
     CHECK_EQ(done.type, IoEventType::Send);
     CHECK_EQ(done.result,
-             test::checked_test_difference<i32>(kLen, kOff));  // one completion, whole length
+             test::checked_test_difference<decltype(done.result)>(kLen, kOff));  // one completion, whole length
     CHECK_EQ(done.non_upstream_generation, kGen);
     CHECK_EQ(backend.send_state[0].file_fd, -1);
     ssize_t n;
@@ -18242,7 +18242,7 @@ TEST(route, upstream_backend_list_full) {
     t.set_addr(0x0A000101, 8080);  // count = 1
     // Fill to capacity, then reject the overflow.
     for (u32 i = 1; i < UpstreamTarget::kMaxBackends; i++)
-        CHECK(t.add_addr(test::checked_test_sum<u32>(0x0A000101, i), 8080));
+        CHECK(t.add_addr(test::checked_test_sum(i, 0x0A000101), 8080));
     CHECK_EQ(t.addr_count, UpstreamTarget::kMaxBackends);
     CHECK(!t.add_addr(0xDEADBEEF, 9999));  // full
     CHECK_EQ(t.addr_count, UpstreamTarget::kMaxBackends);
@@ -23119,10 +23119,10 @@ TEST(streaming, request_body_surplus_keeps_pipelined_successor_out_of_the_upload
     const char* next = "GET /next HTTP/1.1\r\nHost: test\r\n\r\n";
     const auto next_len = test::checked_test_integer<u32>(__builtin_strlen(next));
     u8 burst[1024];
-    for (u32 i = 0; i < 700; i++) burst[i] = body_pattern_byte(test::checked_test_sum<u32>(300, i));
+    for (u32 i = 0; i < 700; i++) burst[i] = body_pattern_byte(test::checked_test_sum(i, 300));
     for (u32 i = 0; i < next_len; i++)
-        burst[test::checked_test_sum<u32>(700, i)] = byte_value(next[i]);
-    REQUIRE(append_recv_bytes(*conn, burst, test::checked_test_sum<u32>(700, next_len)));
+        burst[test::checked_test_sum(i, 700)] = byte_value(next[i]);
+    REQUIRE(append_recv_bytes(*conn, burst, test::checked_test_sum(next_len, 700)));
 
     loop.backend.clear_ops();
     loop.inject_and_dispatch(
@@ -24139,7 +24139,7 @@ static bool normalize_strict_local_response_date(u8* wire, u32 wire_len) {
     bool found = false;
     for (u32 i = 0; i + sizeof(kDatePrefix) - 1u <= wire_len; test::add_test_count(i)) {
         if (__builtin_memcmp(wire + i, kDatePrefix, sizeof(kDatePrefix) - 1u) == 0) {
-            date_start = test::checked_test_difference<u32>(i + sizeof(kDatePrefix), 1u);
+            date_start = test::checked_test_difference<decltype(date_start)>(i + sizeof(kDatePrefix), 1u);
             found = true;
             break;
         }
@@ -71965,7 +71965,7 @@ TEST(response_buffering_runtime, complete_post_commit_role_validation_is_bound_f
 
     const u16 bundle_id = conn.response_read_deadline_bundle_id;
     REQUIRE_NE(bundle_id, 0u);
-    auto& bundle = config.policy_bundles[test::checked_test_difference<u32>(bundle_id, 1u)];
+    auto& bundle = config.policy_bundles[test::checked_test_difference(bundle_id, 1u)];
     const ForwardPolicyBundle original_bundle = bundle;
     const ForwardResponsePolicySpec original_response = config.response_policies[0];
     const ForwardFailurePolicySpec original_failure = config.failure_policies[0];
@@ -72237,7 +72237,7 @@ TEST(response_buffering_runtime,
         REQUIRE(response_read_deadline_post_commit_is_stable(conn));
 
         const u16 bundle_id = conn.response_read_deadline_bundle_id;
-        auto& bundle = config.policy_bundles[test::checked_test_difference<u32>(bundle_id, 1u)];
+        auto& bundle = config.policy_bundles[test::checked_test_difference(bundle_id, 1u)];
         const ForwardPolicyBundle original_bundle = bundle;
         const u16 original_response_id = conn.response_policy_id;
         const u16 original_failure_id = conn.failure_policy_id;
@@ -76465,7 +76465,7 @@ TEST(response_buffering_runtime,
         auto& partial_cqe = backend.cq_entries[cq_tail & *backend.cq_ring_mask];
         partial_cqe.user_data =
             IoUringBackend::encode_user_data(conn.id, IoEventType::Send, generation);
-        partial_cqe.res = test::checked_test_difference<i32>(header_len, 1u);
+        partial_cqe.res = test::checked_test_difference<decltype(partial_cqe.res)>(header_len, 1u);
         partial_cqe.flags = 0;
         __atomic_store_n(backend.cq_tail, wrap_seq<RingSeqTag>(cq_tail).next().raw(), __ATOMIC_RELEASE);
         IoEvent events[2]{};
@@ -81880,7 +81880,7 @@ TEST(iouring_retirement, production_paired_head_success_retires_before_old_preco
     char* date = strstr(normalized, "Date: ");
     REQUIRE(date != nullptr);
     REQUIRE(date[6 + 29] == '\r');
-    for (u32 i = 0; i < 29; i++) date[test::checked_test_sum<u32>(6, i)] = 'X';
+    for (u32 i = 0; i < 29; i++) date[test::checked_test_sum(i, 6)] = 'X';
     static constexpr char kExpected[] =
         "HTTP/1.1 200 OK\r\n"
         "Server: nginx/1.29.7\r\n"
@@ -82414,14 +82414,14 @@ TEST(iouring_send_generation, partial_completions_conserve_bytes_and_fit_event_r
         test::add_test_count(sent, chunk);
         REQUIRE_EQ(backend.wait(&event, 1, nullptr, 0), sent == 9 ? 1u : 0u);
         CHECK_EQ(state.offset, sent);
-        CHECK_EQ(state.remaining, test::checked_test_difference<u32>(9, sent));
+        CHECK_EQ(state.remaining, test::checked_test_difference<decltype(state.remaining)>(9, sent));
         if (sent != 9) {
             const auto& suffix =
                 fixture.sq_entries[((ModularBits<u32>{fixture.sq_tail} - ModularBits<u32>{1u})
                                         .bits()) &
                                    fixture.sq_mask];
             CHECK_EQ(suffix.addr, reinterpret_cast<u64>(payload + sent));
-            CHECK_EQ(suffix.len, test::checked_test_difference<u32>(9, sent));
+            CHECK_EQ(suffix.len, test::checked_test_difference<decltype(suffix.len)>(9, sent));
         }
     }
     CHECK_EQ(event.result, 9);
@@ -83336,7 +83336,7 @@ TEST(state_invariant, jit_event_yield_failures_send_error_responses) {
     outcome.kind = JitDispatchOutcome::Kind::EventYield;
     outcome.next_state = 9;
     outcome.yield_kind = jit::YieldKind::UpstreamConnect;
-    outcome.timer_ms = test::checked_test_sum<u32>(upstream.value(), 1);
+    outcome.timer_ms = test::checked_test_sum<decltype(outcome.timer_ms)>(upstream.value(), 1);
     loop.backend.clear_ops();
     loop.backend.fail_connect = true;
     handle_jit_outcome<SmallLoop>(
@@ -83372,7 +83372,7 @@ TEST(state_invariant, jit_upstream_connect_resets_old_upstream_armed_state) {
     outcome.kind = JitDispatchOutcome::Kind::EventYield;
     outcome.next_state = 9;
     outcome.yield_kind = jit::YieldKind::UpstreamConnect;
-    outcome.timer_ms = test::checked_test_sum<u32>(upstream.value(), 1);
+    outcome.timer_ms = test::checked_test_sum<decltype(outcome.timer_ms)>(upstream.value(), 1);
     loop.backend.clear_ops();
     handle_jit_outcome<SmallLoop>(&loop, *c, outcome, &state_invariant_wait_recv_then_status, true);
 
@@ -85734,7 +85734,7 @@ TEST(state_invariant, jit_forward_direct_paired_head_negative_connect_is_idempot
     char* date = strstr(normalized, "Date: ");
     REQUIRE(date != nullptr);
     REQUIRE(date[6 + 29] == '\r');
-    for (u32 i = 0; i < 29; i++) date[test::checked_test_sum<u32>(6, i)] = 'X';
+    for (u32 i = 0; i < 29; i++) date[test::checked_test_sum(i, 6)] = 'X';
     static constexpr char kExpected[] =
         "HTTP/1.1 502 Bad Gateway\r\n"
         "Server: nginx/1.29.7\r\n"
@@ -91507,7 +91507,7 @@ TEST(response_read_deadline_fixed_upload_head_configured_failure_live_unreachabl
                 event.aux = 1;
                 break;
             case Mutation::Result:
-                event.result = test::checked_test_difference<i32>(len, 1u);
+                event.result = test::checked_test_difference<decltype(event.result)>(len, 1u);
                 break;
             case Mutation::Type:
                 event.type = IoEventType::UpstreamSend;

@@ -24095,7 +24095,7 @@ static bool prepare_wildcard_service_no_uri_generated_side(
                 return false;
             const auto& redirect =
                 program.config
-                    .redirect_policies[rut::test::checked_test_difference<u32>(redirect_id, 1u)];
+                    .redirect_policies[rut::test::checked_test_difference(redirect_id, 1u)];
             if (!program.config.redirect_policy_strings_are_owned(redirect) ||
                 redirect.scheme != rut::RedirectPolicyScheme::Http ||
                 redirect.authority != rut::RedirectPolicyAuthority::RequestHost ||
@@ -24132,7 +24132,7 @@ static bool prepare_wildcard_service_no_uri_generated_side(
                 bundle.response_buffering != rut::ForwardResponseBufferingMode::None)
                 return false;
             const auto& response =
-                program.config.response_policies[rut::test::checked_test_difference<u32>(
+                program.config.response_policies[rut::test::checked_test_difference(
                     bundle.response_policy_id, 1u)];
             if (response.version != rut::ResponsePolicyVersion::Http11 ||
                 response.framing != rut::ResponsePolicyFraming::ContentLength ||
@@ -24154,7 +24154,7 @@ static bool prepare_wildcard_service_no_uri_generated_side(
                               program.config.response_policy_bytes_used))
                     return false;
             const auto& failure =
-                program.config.failure_policies[rut::test::checked_test_difference<u32>(
+                program.config.failure_policies[rut::test::checked_test_difference(
                     bundle.failure_policy_id, 1u)];
             static constexpr char kFailureBody[] =
                 "<html>\r\n<head><title>502 Bad Gateway</title></head>\r\n"
@@ -25713,7 +25713,7 @@ static bool prove_wildcard_max_no_uri_public_ownership(const std::string& source
             return false;
         const auto& redirect =
             program.config
-                .redirect_policies[rut::test::checked_test_difference<u32>(redirect_id, 1u)];
+                .redirect_policies[rut::test::checked_test_difference(redirect_id, 1u)];
         if (!program.config.redirect_policy_strings_are_owned(redirect) ||
             !redirect.target_path.eq(
                 {max_proxy_prefix().data(), static_cast<u32>(max_proxy_prefix().size())}) ||
@@ -25722,17 +25722,17 @@ static bool prove_wildcard_max_no_uri_public_ownership(const std::string& source
                       program.config.redirect_policy_bytes_used))
             return false;
         const auto& bundle =
-            program.config.policy_bundles[rut::test::checked_test_difference<u32>(bundle_id, 1u)];
+            program.config.policy_bundles[rut::test::checked_test_difference(bundle_id, 1u)];
         if (!program.config.response_policy_id_is_valid(bundle.response_policy_id) ||
             !program.config.failure_policy_id_is_valid(bundle.failure_policy_id) ||
             bundle.timeout_failure_policy_id != 0u || bundle.response_read_timeout_seconds != 0u ||
             bundle.response_buffering != rut::ForwardResponseBufferingMode::None)
             return false;
         const auto& response =
-            program.config.response_policies[rut::test::checked_test_difference<u32>(
+            program.config.response_policies[rut::test::checked_test_difference(
                 bundle.response_policy_id, 1u)];
         const auto& failure =
-            program.config.failure_policies[rut::test::checked_test_difference<u32>(
+            program.config.failure_policies[rut::test::checked_test_difference(
                 bundle.failure_policy_id, 1u)];
         return response.server.eq(rut::lit_str("nginx/1.29.7")) &&
                owned_by(response.server,
@@ -45190,7 +45190,7 @@ static bool capture_generated_exact_loopback_fixed_redirect_side(
         }
         const auto& policy =
             program.config
-                .redirect_policies[rut::test::checked_test_difference<u32>(redirect_policy_id, 1u)];
+                .redirect_policies[rut::test::checked_test_difference(redirect_policy_id, 1u)];
         if (!program.config.redirect_policy_strings_are_owned(policy) ||
             policy.scheme != rut::RedirectPolicyScheme::Http ||
             policy.authority != rut::RedirectPolicyAuthority::Static ||
@@ -48839,7 +48839,7 @@ static bool capture_generated_exact_loopback_prefix_root_side(
                 return false;
             const auto& bundle =
                 program.config
-                    .policy_bundles[rut::test::checked_test_difference<u32>(bundle_id, 1u)];
+                    .policy_bundles[rut::test::checked_test_difference(bundle_id, 1u)];
             if (!program.config.response_policy_id_is_valid(bundle.response_policy_id) ||
                 !program.config.failure_policy_id_is_valid(bundle.failure_policy_id) ||
                 bundle.timeout_failure_policy_id != 0u ||
@@ -48847,7 +48847,7 @@ static bool capture_generated_exact_loopback_prefix_root_side(
                 bundle.response_buffering != rut::ForwardResponseBufferingMode::None)
                 return false;
             const auto& response =
-                program.config.response_policies[rut::test::checked_test_difference<u32>(
+                program.config.response_policies[rut::test::checked_test_difference(
                     bundle.response_policy_id, 1u)];
             if (response.version != rut::ResponsePolicyVersion::Http11 ||
                 response.framing != rut::ResponsePolicyFraming::ContentLength ||
@@ -48869,7 +48869,7 @@ static bool capture_generated_exact_loopback_prefix_root_side(
                     return false;
             }
             const auto& failure =
-                program.config.failure_policies[rut::test::checked_test_difference<u32>(
+                program.config.failure_policies[rut::test::checked_test_difference(
                     bundle.failure_policy_id, 1u)];
             static constexpr char kFailureBody[] =
                 "<html>\r\n<head><title>502 Bad Gateway</title></head>\r\n"
@@ -48897,7 +48897,7 @@ static bool capture_generated_exact_loopback_prefix_root_side(
         const auto owned_program_state_is_canonical = [&]() {
             const auto& redirect =
                 program.config
-                    .redirect_policies[rut::test::checked_test_difference<u32>(redirect_id, 1u)];
+                    .redirect_policies[rut::test::checked_test_difference(redirect_id, 1u)];
             if (!program.config.redirect_policy_strings_are_owned(redirect) ||
                 redirect.authority != rut::RedirectPolicyAuthority::RequestHost ||
                 redirect.port != rut::RedirectPolicyPort::ActualListener ||
@@ -48911,7 +48911,7 @@ static bool capture_generated_exact_loopback_prefix_root_side(
                        program.config.target_transform_bytes_used == 0u;
             const auto& transform =
                 program.config
-                    .target_transforms[rut::test::checked_test_difference<u32>(transform_id, 1u)];
+                    .target_transforms[rut::test::checked_test_difference(transform_id, 1u)];
             return transform.strip_prefix.eq(
                        {profile.semantics->location,
                         static_cast<u32>(strlen(profile.semantics->location))}) &&
@@ -50932,7 +50932,7 @@ static bool capture_generated_exact_loopback_action_side(
             return false;
         }
         const auto& policy =
-            program.config.strict_local_response_policies[rut::test::checked_test_difference<u32>(
+            program.config.strict_local_response_policies[rut::test::checked_test_difference(
                 exact.policy_id, 1u)];
         const bool policy_ok =
             profile.local_status == 204u
@@ -56827,23 +56827,23 @@ static bool validate_custom_hide_timeout_loaded_program(
             return false;
         const auto& bundle =
             program->config
-                .policy_bundles[rut::test::checked_test_difference<u32>(result.next_state, 1u)];
+                .policy_bundles[rut::test::checked_test_difference(result.next_state, 1u)];
         if (bundle.response_read_timeout_seconds != expected_timeout_seconds ||
             bundle.response_buffering != buffering ||
             !program->config.response_policy_id_is_valid(bundle.response_policy_id) ||
             !program->config.failure_policy_id_is_valid(bundle.failure_policy_id) ||
             !program->config.timeout_failure_policy_id_is_valid(bundle.timeout_failure_policy_id) ||
             !policy_ok(program->config,
-                       program->config.response_policies[rut::test::checked_test_difference<u32>(
+                       program->config.response_policies[rut::test::checked_test_difference(
                            bundle.response_policy_id, 1u)],
                        static_cast<rut::ResponsePolicyHeadMode>(expected_head),
                        custom_name))
             return false;
         const auto& failure =
-            program->config.failure_policies[rut::test::checked_test_difference<u32>(
+            program->config.failure_policies[rut::test::checked_test_difference(
                 bundle.failure_policy_id, 1u)];
         const auto& timeout =
-            program->config.failure_policies[rut::test::checked_test_difference<u32>(
+            program->config.failure_policies[rut::test::checked_test_difference(
                 bundle.timeout_failure_policy_id, 1u)];
         const auto failure_head =
             expected_head == static_cast<u16>(rut::ResponsePolicyHeadMode::SuppressBody)
@@ -56941,13 +56941,13 @@ static bool validate_custom_hide_timeout_loaded_program(
         }
         auto& selected_bundle =
             program->config
-                .policy_bundles[rut::test::checked_test_difference<u32>(selected_bundle_id, 1u)];
+                .policy_bundles[rut::test::checked_test_difference(selected_bundle_id, 1u)];
         if (!program->config.response_policy_id_is_valid(selected_bundle.response_policy_id)) {
             error = "#630 selected HEAD bundle response policy id was invalid";
             return false;
         }
         auto& selected_response_policy =
-            program->config.response_policies[rut::test::checked_test_difference<u32>(
+            program->config.response_policies[rut::test::checked_test_difference(
                 selected_bundle.response_policy_id, 1u)];
         const auto same_result_identity = [&](const rut::jit::HandlerResult& result) {
             return result.action == selected_head.action &&
@@ -56969,7 +56969,7 @@ static bool validate_custom_hide_timeout_loaded_program(
                            static_cast<u16>(rut::ResponsePolicyHeadMode::SuppressBody),
                            rut::ForwardResponseBufferingMode::None) ||
                 program->config
-                        .policy_bundles[rut::test::checked_test_difference<u32>(restored.next_state,
+                        .policy_bundles[rut::test::checked_test_difference(restored.next_state,
                                                                                 1u)]
                         .response_policy_id != selected_response_policy_id) {
                 error = std::string("#630 selected HEAD restoration failed: ") + label;
@@ -57034,9 +57034,9 @@ static bool validate_custom_hide_timeout_loaded_program(
         }
         const auto original_timeout =
             program->config
-                .policy_bundles[rut::test::checked_test_difference<u32>(get_bundle_id, 1u)]
+                .policy_bundles[rut::test::checked_test_difference(get_bundle_id, 1u)]
                 .response_read_timeout_seconds;
-        program->config.policy_bundles[rut::test::checked_test_difference<u32>(get_bundle_id, 1u)]
+        program->config.policy_bundles[rut::test::checked_test_difference(get_bundle_id, 1u)]
             .response_read_timeout_seconds = 1u;
         const auto mutated_get = invoke(*get, g, static_cast<u32>(strlen(g)));
         const bool mutant_rejected =
@@ -57048,7 +57048,7 @@ static bool validate_custom_hide_timeout_loaded_program(
         const bool mutant_kept_route_result =
             mutated_get.action == rg.action && mutated_get.status_code == rg.status_code &&
             mutated_get.upstream_id == rg.upstream_id && mutated_get.next_state == rg.next_state;
-        program->config.policy_bundles[rut::test::checked_test_difference<u32>(get_bundle_id, 1u)]
+        program->config.policy_bundles[rut::test::checked_test_difference(get_bundle_id, 1u)]
             .response_read_timeout_seconds = original_timeout;
         const auto restored_get = invoke(*get, g, static_cast<u32>(strlen(g)));
         const bool restored_positive =
@@ -57167,13 +57167,13 @@ static bool validate_custom_hide_timeout_loaded_program(
     }
     const auto& mutant_bundle =
         mutant->config
-            .policy_bundles[rut::test::checked_test_difference<u32>(mutant_result.next_state, 1u)];
+            .policy_bundles[rut::test::checked_test_difference(mutant_result.next_state, 1u)];
     if (!mutant->config.response_policy_id_is_valid(mutant_bundle.response_policy_id)) {
         error = "#616 same-length custom-name mutant GET response policy was out of range";
         return false;
     }
     if (!policy_ok(mutant->config,
-                   mutant->config.response_policies[rut::test::checked_test_difference<u32>(
+                   mutant->config.response_policies[rut::test::checked_test_difference(
                        mutant_bundle.response_policy_id, 1u)],
                    rut::ResponsePolicyHeadMode::Reject,
                    mutant_name.c_str())) {
@@ -57181,7 +57181,7 @@ static bool validate_custom_hide_timeout_loaded_program(
         return false;
     }
     if (policy_ok(mutant->config,
-                  mutant->config.response_policies[rut::test::checked_test_difference<u32>(
+                  mutant->config.response_policies[rut::test::checked_test_difference(
                       mutant_bundle.response_policy_id, 1u)],
                   rut::ResponsePolicyHeadMode::Reject,
                   custom_name)) {
@@ -57189,13 +57189,13 @@ static bool validate_custom_hide_timeout_loaded_program(
         return false;
     }
     const u16 saved_response =
-        program->config.policy_bundles[rut::test::checked_test_difference<u32>(rg.next_state, 1u)]
+        program->config.policy_bundles[rut::test::checked_test_difference(rg.next_state, 1u)]
             .response_policy_id;
     const u16 saved_failure =
-        program->config.policy_bundles[rut::test::checked_test_difference<u32>(rg.next_state, 1u)]
+        program->config.policy_bundles[rut::test::checked_test_difference(rg.next_state, 1u)]
             .failure_policy_id;
     const u16 saved_timeout_failure =
-        program->config.policy_bundles[rut::test::checked_test_difference<u32>(rg.next_state, 1u)]
+        program->config.policy_bundles[rut::test::checked_test_difference(rg.next_state, 1u)]
             .timeout_failure_policy_id;
     const u16 saved_states[] = {r0.next_state, r1.next_state, rg.next_state, ra.next_state};
     program->engine.shutdown();
@@ -57214,7 +57214,7 @@ static bool validate_custom_hide_timeout_loaded_program(
             return false;
         }
         const auto& bundle =
-            program->config.policy_bundles[rut::test::checked_test_difference<u32>(state, 1u)];
+            program->config.policy_bundles[rut::test::checked_test_difference(state, 1u)];
         const bool suppress = state == r0.next_state;
         const auto response_head = suppress ? rut::ResponsePolicyHeadMode::SuppressBody
                                             : rut::ResponsePolicyHeadMode::Reject;
@@ -57224,16 +57224,16 @@ static bool validate_custom_hide_timeout_loaded_program(
             !program->config.failure_policy_id_is_valid(bundle.failure_policy_id) ||
             !program->config.timeout_failure_policy_id_is_valid(bundle.timeout_failure_policy_id) ||
             !policy_ok(program->config,
-                       program->config.response_policies[rut::test::checked_test_difference<u32>(
+                       program->config.response_policies[rut::test::checked_test_difference(
                            bundle.response_policy_id, 1u)],
                        response_head,
                        custom_name) ||
-            !failure_ok(program->config.failure_policies[rut::test::checked_test_difference<u32>(
+            !failure_ok(program->config.failure_policies[rut::test::checked_test_difference(
                             bundle.failure_policy_id, 1u)],
                         502u,
                         failure_head,
                         "Bad Gateway") ||
-            !failure_ok(program->config.failure_policies[rut::test::checked_test_difference<u32>(
+            !failure_ok(program->config.failure_policies[rut::test::checked_test_difference(
                             bundle.timeout_failure_policy_id, 1u)],
                         504u,
                         failure_head,
@@ -57246,16 +57246,16 @@ static bool validate_custom_hide_timeout_loaded_program(
         !program->config.failure_policy_id_is_valid(saved_failure) ||
         !program->config.timeout_failure_policy_id_is_valid(saved_timeout_failure) ||
         !policy_ok(program->config,
-                   program->config.response_policies[rut::test::checked_test_difference<u32>(
+                   program->config.response_policies[rut::test::checked_test_difference(
                        saved_response, 1u)],
                    rut::ResponsePolicyHeadMode::Reject,
                    custom_name) ||
-        !failure_ok(program->config.failure_policies[rut::test::checked_test_difference<u32>(
+        !failure_ok(program->config.failure_policies[rut::test::checked_test_difference(
                         saved_failure, 1u)],
                     502u,
                     rut::FailurePolicyHeadMode::Reject,
                     "Bad Gateway") ||
-        !failure_ok(program->config.failure_policies[rut::test::checked_test_difference<u32>(
+        !failure_ok(program->config.failure_policies[rut::test::checked_test_difference(
                         saved_timeout_failure, 1u)],
                     504u,
                     rut::FailurePolicyHeadMode::Reject,
@@ -57474,12 +57474,12 @@ static bool run_converter_request_length_rut_side(
                     result.next_state > loaded.value->config.policy_bundle_count)
                     return false;
                 const auto& bundle =
-                    loaded.value->config.policy_bundles[rut::test::checked_test_difference<u32>(
+                    loaded.value->config.policy_bundles[rut::test::checked_test_difference(
                         result.next_state, 1u)];
                 return bundle.response_policy_id == expected_response_policy_id &&
                        bundle.response_policy_id <= loaded.value->config.response_policy_count &&
                        exact_policy(loaded.value->config
-                                        .response_policies[rut::test::checked_test_difference<u32>(
+                                        .response_policies[rut::test::checked_test_difference(
                                             bundle.response_policy_id, 1u)]);
             };
             u32 root_route_count = 0u;
@@ -61914,7 +61914,7 @@ static bool validate_explicit_timeout_head_generated_source(const std::string& s
         return false;
     }
     const auto& rir_bundle =
-        rir.value.module.policy_bundles[rut::test::checked_test_difference<u32>(
+        rir.value.module.policy_bundles[rut::test::checked_test_difference(
             rir_head->preflight_forward_policy_bundle_id, 1u)];
     if (rir_bundle.response_read_timeout_seconds != 1u ||
         rir_bundle.response_buffering != rut::ForwardResponseBufferingMode::None ||
@@ -61924,11 +61924,11 @@ static bool validate_explicit_timeout_head_generated_source(const std::string& s
         rir_bundle.failure_policy_id > rir.value.module.failure_policy_count ||
         rir_bundle.timeout_failure_policy_id > rir.value.module.failure_policy_count ||
         !rut::fixed_upload_head_timeout_policies_valid(
-            rir.value.module.response_policies[rut::test::checked_test_difference<u32>(
+            rir.value.module.response_policies[rut::test::checked_test_difference(
                 rir_bundle.response_policy_id, 1u)],
-            rir.value.module.failure_policies[rut::test::checked_test_difference<u32>(
+            rir.value.module.failure_policies[rut::test::checked_test_difference(
                 rir_bundle.failure_policy_id, 1u)],
-            rir.value.module.failure_policies[rut::test::checked_test_difference<u32>(
+            rir.value.module.failure_policies[rut::test::checked_test_difference(
                 rir_bundle.timeout_failure_policy_id, 1u)])) {
         error = "#270 generated verified RIR lost the HEAD None/suppress-body timeout bundle";
         return false;
@@ -62128,7 +62128,7 @@ static bool validate_explicit_timeout_get_generated_provenance(const std::string
         return false;
     }
     const auto& rir_bundle =
-        rir.value.module.policy_bundles[rut::test::checked_test_difference<u32>(
+        rir.value.module.policy_bundles[rut::test::checked_test_difference(
             rir_get->preflight_forward_policy_bundle_id, 1u)];
     if (rir_bundle.response_read_timeout_seconds != 1u ||
         rir_bundle.response_buffering != rut::ForwardResponseBufferingMode::CompleteContentLength ||
@@ -62138,14 +62138,14 @@ static bool validate_explicit_timeout_get_generated_provenance(const std::string
         rir_bundle.failure_policy_id > rir.value.module.failure_policy_count ||
         rir_bundle.timeout_failure_policy_id > rir.value.module.failure_policy_count ||
         !rut::complete_content_length_buffering_policies_valid(
-            rir.value.module.response_policies[rut::test::checked_test_difference<u32>(
+            rir.value.module.response_policies[rut::test::checked_test_difference(
                 rir_bundle.response_policy_id, 1u)],
-            rir.value.module.failure_policies[rut::test::checked_test_difference<u32>(
+            rir.value.module.failure_policies[rut::test::checked_test_difference(
                 rir_bundle.failure_policy_id, 1u)],
-            rir.value.module.failure_policies[rut::test::checked_test_difference<u32>(
+            rir.value.module.failure_policies[rut::test::checked_test_difference(
                 rir_bundle.timeout_failure_policy_id, 1u)]) ||
         rir.value.module
-                .failure_policies[rut::test::checked_test_difference<u32>(
+                .failure_policies[rut::test::checked_test_difference(
                     rir_bundle.timeout_failure_policy_id, 1u)]
                 .status_code != 504u) {
         error = "#271 inactivity verified RIR lost complete 200/502/504 policy custody";
@@ -62187,10 +62187,10 @@ static bool validate_explicit_timeout_get_generated_provenance(const std::string
         cfg_get->action != rut::RouteAction::JitHandler || cfg_get->fn == nullptr ||
         cfg_get->preflight_forward_policy_bundle_id !=
             rir_get->preflight_forward_policy_bundle_id ||
-        cfg->policy_bundles[rut::test::checked_test_difference<u32>(
+        cfg->policy_bundles[rut::test::checked_test_difference(
                                 cfg_get->preflight_forward_policy_bundle_id, 1u)]
                 .response_read_timeout_seconds != 1u ||
-        cfg->policy_bundles[rut::test::checked_test_difference<u32>(
+        cfg->policy_bundles[rut::test::checked_test_difference(
                                 cfg_get->preflight_forward_policy_bundle_id, 1u)]
                 .response_buffering != rut::ForwardResponseBufferingMode::CompleteContentLength) {
         error = "#271 inactivity generated O2 config lost exact GET endpoint/bundle custody";
@@ -69485,9 +69485,9 @@ static bool validate_explicit_off_loaded_program(const std::string& source_path,
     const u16 baseline_state = result.next_state;
     const auto baseline_fn = get->fn;
     auto& selected_bundle =
-        program->config.policy_bundles[rut::test::checked_test_difference<u32>(baseline_state, 1u)];
+        program->config.policy_bundles[rut::test::checked_test_difference(baseline_state, 1u)];
     auto& selected_response =
-        program->config.response_policies[rut::test::checked_test_difference<u32>(
+        program->config.response_policies[rut::test::checked_test_difference(
             selected_bundle.response_policy_id, 1u)];
     const u16 baseline_response_id = selected_bundle.response_policy_id;
     const u16 baseline_failure_id = selected_bundle.failure_policy_id;
@@ -69514,11 +69514,11 @@ static bool validate_explicit_off_loaded_program(const std::string& source_path,
             selected_response.head_mode == rut::ResponsePolicyHeadMode::Reject &&
             selected_bundle.response_buffering == rut::ForwardResponseBufferingMode::None &&
             policy_ok(selected_response) &&
-            failure_ok(program->config.failure_policies[rut::test::checked_test_difference<u32>(
+            failure_ok(program->config.failure_policies[rut::test::checked_test_difference(
                            selected_bundle.failure_policy_id, 1u)],
                        502u,
                        "Bad Gateway") &&
-            failure_ok(program->config.failure_policies[rut::test::checked_test_difference<u32>(
+            failure_ok(program->config.failure_policies[rut::test::checked_test_difference(
                            selected_bundle.timeout_failure_policy_id, 1u)],
                        504u,
                        "Gateway Time-out");

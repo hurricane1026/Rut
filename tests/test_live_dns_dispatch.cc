@@ -154,7 +154,7 @@ TEST(live_dns_connection, selection_and_pin_survive_refresh) {
 TEST(live_dns_snapshot, eight_address_boundary) {
     LiveDnsSnapshot snapshot{};
     u32 ips[9]{};
-    for (u32 i = 0; i < 9; ++i) ips[i] = htonl(test::checked_test_sum<u32>(0x7f000001, i));
+    for (u32 i = 0; i < 9; ++i) ips[i] = htonl(test::checked_test_sum(i, 0x7f000001));
     REQUIRE(snapshot.set(ips, 8, 42));
     CHECK_EQ(snapshot.count, 8u);
     CHECK(!snapshot.set(ips, 9, 99));

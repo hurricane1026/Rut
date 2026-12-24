@@ -2226,7 +2226,7 @@ void streaming_case(rut::test::TestCase* _tc,
         CHECK(entry.grpc_status_plus_one >= 1 && entry.grpc_status_plus_one <= 17);
         if (entry.grpc_status_plus_one >= 1 && entry.grpc_status_plus_one <= 17)
             test::add_test_count(
-                statuses[test::checked_test_difference<u32>(entry.grpc_status_plus_one, 1u)]);
+                statuses[test::checked_test_difference(entry.grpc_status_plus_one, 1u)]);
         if (entry.req_size == 200000 && entry.resp_size == 200000) large_call = true;
     }
     CHECK_EQ(logs, 20u);
