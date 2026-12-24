@@ -1303,7 +1303,9 @@ TEST(iouring_idle_trim, every_arm_clears_the_examined_mark_and_connection_stays_
     // Bounded ChunkedParser extension/trailer tracking widens each parser from
     // 24 to 40 bytes (+32 bytes across request and response parsers);
     // interim_resp_count fits existing padding after resp_body_mode.
-    CHECK_EQ(sizeof(Connection), 6864u);
+    // Gauge concurrency leases reserve 8 40-byte GaugeLeaseTokens plus an
+    // 8-byte gauge_lease_count (+328 bytes, no extra padding).
+    CHECK_EQ(sizeof(Connection), 7192u);
 }
 
 TEST(iouring_idle_trim,

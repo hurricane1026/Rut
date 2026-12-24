@@ -1545,6 +1545,41 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v.cache_index = expr.cache_index;
         return v;
     }
+    if (expr.kind == HirExprKind::GaugeGet) {
+        auto slot = mir_value(*expr.lhs, module, fn, ctx);
+        if (!slot) return core::make_unexpected(slot.error());
+        if (!fn->values.push(slot.value()))
+            return frontend_error(FrontendError::OutOfMemory, expr.span);
+        v.kind = MirValueKind::GaugeGet;
+        v.type = MirTypeKind::I64;
+        v.may_nil = true;
+        v.cache_index = expr.cache_index;
+        v.lhs = &fn->values.back();
+        return v;
+    }
+    if (expr.kind == HirExprKind::GaugeAcquire) {
+        auto slot = mir_value(*expr.lhs, module, fn, ctx);
+        if (!slot) return core::make_unexpected(slot.error());
+        auto limit = mir_value(*expr.rhs, module, fn, ctx);
+        if (!limit) return core::make_unexpected(limit.error());
+        if (!fn->values.push(slot.value()))
+            return frontend_error(FrontendError::OutOfMemory, expr.span);
+        MirValue* slot_ptr = &fn->values.back();
+        if (!fn->values.push(limit.value()))
+            return frontend_error(FrontendError::OutOfMemory, expr.span);
+        v.kind = MirValueKind::GaugeAcquire;
+        v.type = MirTypeKind::Bool;
+        v.cache_index = expr.cache_index;
+        v.lhs = slot_ptr;
+        v.rhs = &fn->values.back();
+        return v;
+    }
+    if (expr.kind == HirExprKind::GaugeCapacity) {
+        v.kind = MirValueKind::GaugeCapacity;
+        v.type = MirTypeKind::I64;
+        v.cache_index = expr.cache_index;
+        return v;
+    }
     if (expr.kind == HirExprKind::CacheSet || expr.kind == HirExprKind::CacheNotify) {
         auto key = mir_value(*expr.lhs, module, fn, ctx);
         if (!key) return core::make_unexpected(key.error());
@@ -1975,6 +2010,16 @@ struct BlockPlan {
         hi.max_key_bytes = src.max_key_bytes;
         if (!mir->hashes.push(hi)) return frontend_error(FrontendError::TooManyItems, {});
     }
+    range_int<0, HirModule::kMaxGauges + 1> gauge_count;
+    if (!gauge_count.try_set(module.gauges.len))
+        return frontend_error(FrontendError::TooManyItems, {});
+    for (range_int<0, HirModule::kMaxGauges + 1> i; i.value() < gauge_count.value(); ++i) {
+        MirGaugeInstance gi{};
+        gi.span = module.gauges[i.index()].span;
+        gi.name = module.gauges[i.index()].name;
+        gi.capacity = module.gauges[i.index()].capacity;
+        if (!mir->gauges.push(gi)) return frontend_error(FrontendError::TooManyItems, {});
+    }
     for (u32 i = 0; i < module.upstreams.len; i++) {
         MirUpstream up{};
         up.span = module.upstreams[i].span;
@@ -2265,6 +2310,7 @@ struct BlockPlan {
                 source_route.locals[li].init.kind != HirExprKind::CacheSet &&
                 source_route.locals[li].init.kind != HirExprKind::HashSet &&
                 source_route.locals[li].init.kind != HirExprKind::HashDelete &&
+                source_route.locals[li].init.kind != HirExprKind::GaugeAcquire &&
                 source_route.locals[li].init.kind != HirExprKind::ReqSetHeader &&
                 source_route.locals[li].init.kind != HirExprKind::ReqAddHeader &&
                 source_route.locals[li].init.kind != HirExprKind::ReqRemoveHeader &&

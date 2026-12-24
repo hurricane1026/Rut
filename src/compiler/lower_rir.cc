@@ -4217,6 +4217,52 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         if (!out) return frontend_error(FrontendError::OutOfMemory, span);
         return out.value();
     }
+    if (value.kind == MirValueKind::GaugeCapacity) {
+        auto out = b.emit_gauge_capacity(value.cache_index, {span.line, span.col});
+        if (!out) return frontend_error(FrontendError::OutOfMemory, span);
+        return out.value();
+    }
+    if (value.kind == MirValueKind::GaugeGet || value.kind == MirValueKind::GaugeAcquire) {
+        auto slot = materialize_value(*value.lhs,
+                                      mir,
+                                      variant_infos,
+                                      tuple_infos,
+                                      tuple_info_count,
+                                      error_scalar_infos,
+                                      error_variant_infos,
+                                      error_struct_infos,
+                                      user_struct_defs,
+                                      b,
+                                      locals,
+                                      local_count,
+                                      span,
+                                      race_ctx);
+        if (!slot) return core::make_unexpected(slot.error());
+        if (value.kind == MirValueKind::GaugeGet) {
+            auto out = b.emit_gauge_get(value.cache_index, slot.value(), {span.line, span.col});
+            if (!out) return frontend_error(FrontendError::OutOfMemory, span);
+            return out.value();
+        }
+        auto limit = materialize_value(*value.rhs,
+                                       mir,
+                                       variant_infos,
+                                       tuple_infos,
+                                       tuple_info_count,
+                                       error_scalar_infos,
+                                       error_variant_infos,
+                                       error_struct_infos,
+                                       user_struct_defs,
+                                       b,
+                                       locals,
+                                       local_count,
+                                       span,
+                                       race_ctx);
+        if (!limit) return core::make_unexpected(limit.error());
+        auto out = b.emit_gauge_acquire(
+            value.cache_index, slot.value(), limit.value(), {span.line, span.col});
+        if (!out) return frontend_error(FrontendError::OutOfMemory, span);
+        return out.value();
+    }
     if (value.kind == MirValueKind::ReqSetHeader || value.kind == MirValueKind::ReqAddHeader ||
         value.kind == MirValueKind::ReqRemoveHeader) {
         if (value.lhs == nullptr) return frontend_error(FrontendError::UnsupportedSyntax, span);
@@ -6198,6 +6244,30 @@ template <typename Predicate>
     }
     out.module.hash_instance_count = mir.hashes.len;
 
+    using GaugeCount = range_int<0, rir::Module::kMaxGaugeInstances + 1>;
+    using GaugeSlot = range_int<0, rir::Module::kMaxGaugeInstances>;
+    GaugeCount gauge_count;
+    if (!gauge_count.try_set(mir.gauges.len)) {
+        return frontend_error(FrontendError::TooManyItems,
+                              mir.gauges.len > 0 ? mir.gauges[0].span : Span{});
+    }
+    for (GaugeCount i; i.value() < gauge_count.value(); ++i) {
+        GaugeSlot slot;
+        if (!slot.try_set(i.value())) return frontend_error(FrontendError::TooManyItems, Span{});
+        const Str src_name = mir.gauges[slot.index()].name;
+        char* name_buf = nullptr;
+        if (src_name.len.value() > 0) {
+            name_buf = alloc_string_bytes(*out.module.arena, src_name);
+            if (!name_buf)
+                return frontend_error(FrontendError::OutOfMemory, mir.gauges[slot.index()].span);
+            for (range_int<0, __int128_t{INT64_MAX} + 1> k; k.value() < src_name.len.value(); ++k)
+                name_buf[k.index()] = src_name.ptr[k.index()];
+        }
+        slot.at(out.module.gauge_instances).name = {name_buf, src_name.len.value()};
+        slot.at(out.module.gauge_instances).capacity = mir.gauges[slot.index()].capacity;
+    }
+    out.module.gauge_instance_count = gauge_count.value();
+
     VariantLoweringInfo variant_infos[MirModule::kMaxVariants]{};
     TupleLoweringInfo tuple_infos[64]{};
     i64 tuple_info_count = 0;
@@ -7497,6 +7567,8 @@ template <typename Predicate>
             return node.kind == MirValueKind::CacheGet || node.kind == MirValueKind::CacheSet ||
                    node.kind == MirValueKind::HashGet || node.kind == MirValueKind::HashSet ||
                    node.kind == MirValueKind::HashDelete || node.kind == MirValueKind::HashCount ||
+                   node.kind == MirValueKind::GaugeGet || node.kind == MirValueKind::GaugeAcquire ||
+                   node.kind == MirValueKind::GaugeCapacity ||
                    (kEventWait &&
                     (node.kind == MirValueKind::Uuid || node.kind == MirValueKind::HashDigest));
         };
@@ -7504,7 +7576,9 @@ template <typename Predicate>
         bool has_hash_op = false;
         const auto is_hash_op = [](const MirValue& node) {
             return node.kind == MirValueKind::HashGet || node.kind == MirValueKind::HashSet ||
-                   node.kind == MirValueKind::HashDelete || node.kind == MirValueKind::HashCount;
+                   node.kind == MirValueKind::HashDelete || node.kind == MirValueKind::HashCount ||
+                   node.kind == MirValueKind::GaugeGet || node.kind == MirValueKind::GaugeAcquire ||
+                   node.kind == MirValueKind::GaugeCapacity;
         };
         for (const auto kSlot : error_local_slots) {
             const auto& init = mir.functions[i].locals.data[kSlot.index()].init;
