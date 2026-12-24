@@ -6566,3 +6566,20 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter
             LABELS "integration;network;health" TIMEOUT 60 SKIP_RETURN_CODE 77)
     endforeach()
 endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter_FOUND)
+    foreach(quota_backend epoll io_uring)
+        foreach(quota_opt 0 2)
+            add_test(NAME test_redis_service_quota_${quota_backend}_opt${quota_opt}
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_redis_service_quota.py
+                    --server $<TARGET_FILE:rut> --backend ${quota_backend} --opt ${quota_opt})
+            set_tests_properties(test_redis_service_quota_${quota_backend}_opt${quota_opt} PROPERTIES
+                LABELS "integration;network" TIMEOUT 300 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+        endforeach()
+        add_test(NAME test_redis_service_quota_live_${quota_backend}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_redis_service_quota.py
+                --server $<TARGET_FILE:rut> --backend ${quota_backend} --opt 2 --real-redis)
+        set_tests_properties(test_redis_service_quota_live_${quota_backend} PROPERTIES
+            LABELS "integration;network;docker" TIMEOUT 300 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+    endforeach()
+endif()
