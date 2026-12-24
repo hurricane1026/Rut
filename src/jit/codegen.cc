@@ -7259,6 +7259,7 @@ static CodegenResult codegen_impl(const rir::Module& rir_mod,
                     (ws_body_mode && (inst.op == rir::Opcode::TimerSchedule ||
                                       inst.op == rir::Opcode::TimerHandleCancel ||
                                       inst.op == rir::Opcode::TimerHandleReschedule)) ||
+                    !rir::valid_lru_instruction(fn, inst) ||
                     !rir::valid_string_instruction(fn, inst) || !rir::valid_bytes_read(fn, inst) ||
                     !rir::valid_integer_operation(fn, inst) ||
                     !rir::valid_integer_parse(fn, inst) || !rir::valid_bytes_field(fn, inst) ||
@@ -7289,7 +7290,7 @@ static CodegenResult codegen_impl(const rir::Module& rir_mod,
                 if (inst.op == rir::Opcode::LruGet || inst.op == rir::Opcode::LruSet ||
                     inst.op == rir::Opcode::LruRemove) {
                     range_int<0, rir::Module::kMaxLruInstances> slot;
-                    if (!slot.try_set(inst.imm.i32_val) ||
+                    if (ws_body_mode || !slot.try_set(inst.imm.i32_val) ||
                         slot.value() >= rir_mod.lru_instance_count)
                         return {nullptr, nullptr, false};
                     const auto& spec = slot.at(rir_mod.lru_instances);

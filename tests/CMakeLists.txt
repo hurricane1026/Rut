@@ -4530,6 +4530,14 @@ if(RUT_ENABLE_JIT)
     add_test(NAME test_routing_properties COMMAND test_routing_properties)
     set_tests_properties(test_routing_properties PROPERTIES LABELS "unit;routing-capability")
 
+    add_executable(test_lru_codegen test_lru_codegen.cc ${PROJECT_SOURCE_DIR}/src/placement_new.cc)
+    target_link_libraries(test_lru_codegen rut_jit rut_compiler)
+    target_include_directories(test_lru_codegen PRIVATE ${PROJECT_SOURCE_DIR}/include
+        ${PROJECT_SOURCE_DIR}/testing ${LLVM_INCLUDE_DIRS})
+    target_compile_definitions(test_lru_codegen PRIVATE ${RUT_LLVM_DEFINITIONS})
+    add_test(NAME test_lru_codegen COMMAND test_lru_codegen)
+    set_tests_properties(test_lru_codegen PROPERTIES LABELS "unit;jit")
+
     add_executable(test_jit test_jit.cc ${PROJECT_SOURCE_DIR}/src/placement_new.cc)
     target_link_libraries(test_jit rut_jit rut_compiler)
     target_include_directories(test_jit PRIVATE

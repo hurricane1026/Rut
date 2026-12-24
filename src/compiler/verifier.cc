@@ -568,30 +568,9 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
                     return verify_fail(
                         summary, VerifyIssueCode::InvalidWsMessageField, function_index, bi, ii);
             }
-            if (inst.op == Opcode::LruGet || inst.op == Opcode::LruSet ||
-                inst.op == Opcode::LruRemove) {
-                const auto exact = [&](ValueId id, TypeKind kind) {
-                    if (id == kNoValue || id.id >= fn->value_count || !fn->values) return false;
-                    const Type* type = fn->values[id.id].type;
-                    return type && type->kind == kind && !type->inner && !type->struct_def;
-                };
-                const bool get = inst.op == Opcode::LruGet;
-                const bool set = inst.op == Opcode::LruSet;
-                const Type* result =
-                    inst.result != kNoValue && inst.result.id < fn->value_count && fn->values
-                        ? fn->values[inst.result.id].type
-                        : nullptr;
-                const bool valid_result =
-                    get ? result && result->kind == TypeKind::Optional && result->inner &&
-                              result->inner->kind == TypeKind::Str && !result->inner->inner &&
-                              !result->inner->struct_def && !result->struct_def
-                        : exact(inst.result, TypeKind::Bool);
-                if (inst.extra_operands || inst.operand_count != (set ? 2u : 1u) || !valid_result ||
-                    !exact(inst.operands[0], TypeKind::Str) ||
-                    (set && !exact(inst.operands[1], TypeKind::Str)) || inst.imm.i32_val < 0)
-                    return verify_fail(
-                        summary, VerifyIssueCode::InvalidLruOperation, function_index, bi, ii);
-            }
+            if (!valid_lru_instruction(*fn, inst))
+                return verify_fail(
+                    summary, VerifyIssueCode::InvalidLruOperation, function_index, bi, ii);
             if (!valid_string_instruction(*fn, inst))
                 return verify_fail(
                     summary, VerifyIssueCode::InvalidStringOperation, function_index, bi, ii);
