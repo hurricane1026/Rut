@@ -180,7 +180,7 @@
 - **K003 gRPC-Web — 当前 `.http2` 转发选项不实现。** [语言卡](language-card.md#native-grpc-forwarding)明确将 gRPC-Web 排除在该选项之外。浏览器跨域、文本/二进制 framing、trailers 与流式能力仍需设计、实现及验证；此结论不推断任意外部适配器的能力。
 - **K004 HTTP/JSON 到 gRPC 转码 — 受限支持。** 独立 `--grpc-json-unary` 提供固定 schema 的 TLS H2 JSON 到 h2c unary gRPC 转换，见[使用说明](usage.md#fixed-schema-json-to-grpc-unary-bridge)。通用 schema、HTTP/1 和流式转码仍待实现。
 - **K007 SSE / 流 — 部分实现。** 明文 HTTP/1 可透明转发 chunked 事件流，符合条件的上游可配置读取空闲超时；下游发送受阻时暂停计时。[SSE 测试](../tests/test_sse_streaming.py)覆盖进展、静默、背压和断开；[原 Content-Length 测试](../tests/test_response_body_idle_timeout.py)保留回归。空闲超时不覆盖 TLS、HTTP/2 或 close-delimited 响应；事件解析、改写、主动心跳和脚本级取消钩子尚未提供，也不代表竞品等价。
-- **K009 TLS 终止 / SNI / 透传 — 部分证据。** [TLS 实现](../src/runtime/tls.cc)包含客户端验证及 SNI 设置，[集成测试](../tests/test_integration.cc)包含 TLS 握手和 HTTP/2 ALPN。上游客户端 SNI 不能证明下游 SNI 路由或 TLS 透传；后两项及证书轮换仍需单独审计和验收。
+- **K009 TLS 终止 / SNI / 透传 — 部分证据。** [TLS 实现](../src/runtime/tls.cc)包含客户端验证及 SNI 设置，[集成测试](../tests/test_integration.cc)包含 TLS 握手和 HTTP/2 ALPN。固定目标 TCP 代理支持端到端 TLS 透传，见 [测试](../tests/test_cli_tls_passthrough.py)（基于 #1599）；按 SNI 选择目标及证书轮换仍需单独审计和验收。
 
 - **K005 WebSocket 代理 — 部分实现，未完成竞品验收。** Rut 提供 `return websocket(chat)` 透明代理入口（[语言卡](language-card.md)）；[集成测试](../tests/test_integration.cc)包含 WebSocket 连接与分片往返。还需固定 Nginx/Envoy 版本并比较握手、超时、背压、半关闭和扩展等行为，不能据此声明完整兼容。
 - **K006 消息检查 — 部分实现，未完成竞品验收。** 终止模式支持 `forward`、`drop`、`close`、分片重组和解码后文本增量 UTF-8 校验；消息仍完整缓冲后才调用 handler，最大 262130 字节，并支持压缩输入。见 [WebSocket 终止模式](websocket-terminate.md) 与 [测试](../tests/test_ws_terminate.cc)。主动注帧、流式业务回调和完整竞品差分仍待处理。
