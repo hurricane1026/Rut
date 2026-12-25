@@ -316,9 +316,7 @@ static bool tcp_endpoint_loops(const sockaddr_in& listener, const sockaddr_in& t
     if (listener.sin_port != target.sin_port) return false;
     const u32 local = ntohl(listener.sin_addr.s_addr);
     const u32 remote = ntohl(target.sin_addr.s_addr);
-    if (local == remote ||
-        ((local & 0xff000000U) == 0x7f000000U && (remote & 0xff000000U) == 0x7f000000U))
-        return true;
+    if (local == remote) return true;
     if (local != INADDR_ANY) return false;
     bool target_is_local = false;
     if (!tcp_target_is_local_ipv4(target, &target_is_local)) {
