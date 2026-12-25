@@ -5326,3 +5326,11 @@ The [AI proxy example](../examples/ai-proxy.rut) uses ordinary Rut helpers and
 verified HTTPS calls for two fixed non-streaming provider contracts. The
 [profile](ai-proxy.md) describes the closed request and response formats and
 operational limits. No new syntax or generic provider library is added.
+
+### Consumer subscription gate
+
+The fixed-route [subscription example](../examples/consumer-subscription-auth.rut)
+combines Bearer Consumer authentication with a per-request verified HTTPS
+subscription lookup. Its exact bound response and expiry contract is described
+in [Consumer subscription gate](consumer-subscription.md). This uses ordinary
+Rut helpers and does not add syntax or a subscription management service.
