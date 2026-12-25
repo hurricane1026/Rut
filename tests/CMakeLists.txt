@@ -6341,6 +6341,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter
             set_tests_properties(test_zipkin_trace_${backend}_O${zipkin_trace_opt} PROPERTIES
                 LABELS "integration;network" TIMEOUT 120 SKIP_RETURN_CODE 77)
         endforeach()
+        foreach(splunk_audit_opt 0 2)
+            add_test(NAME test_splunk_audit_${backend}_O${splunk_audit_opt}
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_splunk_audit.py
+                    --server $<TARGET_FILE:rut> --testdata ${RUT_TLS_TESTDATA_DIR}
+                    --backend ${backend} --opt ${splunk_audit_opt})
+            set_tests_properties(test_splunk_audit_${backend}_O${splunk_audit_opt} PROPERTIES
+                LABELS "integration;network" TIMEOUT 120 SKIP_RETURN_CODE 77)
+        endforeach()
         add_test(NAME test_wolf_auth_${backend}
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_wolf_auth.py
                 --server $<TARGET_FILE:rut> --testdata ${RUT_TLS_TESTDATA_DIR} --backend ${backend})

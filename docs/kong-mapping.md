@@ -162,7 +162,7 @@ K080 的[固定公开状态 Redis 示例](redis-availability-cache.md)仅缓存�
 | K088 | 请求 ID 与上下游日志关联 | 部分支持 | `uuid()` + `req.set`/`req.add` 已可用。S2.1c/d 允许[两臂 HTTP 竞态](../examples/http-race-id.rut)与[普通事件等待](../examples/wait-request-id.rut)复用同一请求 ID（待合并） | 缺结构化日志关联（`P5`） | S3.3 |
 | K089 | 文件、HTTP、TCP、UDP、Syslog 日志 | 部分支持 | 固定格式文件 `accessLog`；固定端点 [net-clients.md](net-clients.md) | `P5`（`log.emit`）+ `P1`（`fire`）+ `.rut` 格式化 | S2.2 / S3.3 |
 | K090 | Kafka 日志 | 缺失 | 无 | 依赖 K099 Kafka `.rut` 协议模块 | S4.2 |
-| K091 | RocketMQ/ClickHouse/ES/Loki/Splunk/Loggly 等 | 缺失 | 无 | HTTP 类依赖 `P1` `fire`（S3.3）；TCP 协议类依赖 S4.2 | S3.3 / S4.2 |
+| K091 | RocketMQ/ClickHouse/ES/Loki/Splunk/Loggly 等 | 部分支持 | 固定 Splunk HEC 同步事件示例，见 [Splunk audit](splunk-audit.md) | 异步投递、持久化确认与其他后端未提供 | S3.3 / S4.2 |
 | K092 | 云日志（SLS/CLS/GCP Logging） | 缺失 | 无 | `P1`（`fire`）+ HMAC 签名 + `.rut` 模块 | S3.3 |
 | K093 | 错误日志集中收集与轮转 | 部分支持 | 启动期日志与进程信号 | 缺运行时日志导出与轮转策略（`P5`） | S3.3 |
 | K094 | 节点状态、运行时诊断与健康接口 | 部分支持 | `/metrics` 端点 | 缺可编程健康/诊断接口（`P5`） | S4.2 |
