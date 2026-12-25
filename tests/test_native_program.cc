@@ -4684,8 +4684,10 @@ TEST(native_program, routes_only_isolated_bodies_survive_source_removal) {
     REQUIRE(load_native_program(b.path, *second.p, error, sizeof(error), 2, false, 0, 53, true));
     REQUIRE_EQ(unlink(a.path), 0);
     REQUIRE_EQ(unlink(b.path), 0);
-    for (u32 iteration = 0; iteration < 4; ++iteration) {
-        auto& config = iteration % 2 == 0 ? first.p->config : second.p->config;
+    range_int<0, 4> iteration;
+    do {
+        const bool is_blue = iteration.index() % 2 == 0;
+        auto& config = is_blue ? first.p->config : second.p->config;
         RouteParam params[kMaxRouteParams];
         u32 count = 0;
         const auto* route = config.match_canonical(
@@ -4697,9 +4699,9 @@ TEST(native_program, routes_only_isolated_bodies_survive_source_removal) {
         REQUIRE_EQ(result.status_code, 200u);
         REQUIRE(result.upstream_id > 0 && result.upstream_id <= config.response_body_count);
         const auto& body = config.response_bodies[result.upstream_id - 1];
-        const Str expected = iteration % 2 == 0 ? lit_str("blue") : lit_str("green");
+        const Str expected = is_blue ? lit_str("blue") : lit_str("green");
         CHECK((Str{body.data, body.len}.eq(expected)));
-    }
+    } while (iteration.try_set((iteration + range_constant<1>()).value()));
 }
 
 TEST(native_program, routes_only_rejects_non_route_effects_before_analysis) {
