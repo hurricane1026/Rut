@@ -1295,6 +1295,69 @@ TEST(request_rewrite, last_override_slot_and_excess_count) {
     CHECK_EQ(__builtin_memcmp(bytes, removed, sizeof(removed) - 1), 0);
 }
 
+TEST(request_rewrite, host_preflight_matches_writer_validation) {
+    Connection conn{};
+    u8 bytes[256]{};
+    bind_test_receive_buffer(conn, bytes, sizeof(bytes));
+    constexpr char request[] = "GET / HTTP/1.1\r\nHost: old\r\n\r\n";
+    REQUIRE_EQ(conn.recv_buf.write(request, sizeof(request) - 1), sizeof(request) - 1);
+    conn.req_header_end = conn.recv_buf.len();
+    conn.req_initial_send_len = conn.recv_buf.len();
+    conn.req_header_override_count = 1;
+    conn.req_header_overrides[0].name = lit_str("hOsT");
+    const Str invalid[] = {lit_str(""),
+                           lit_str(" "),
+                           lit_str("example:65536"),
+                           lit_str("user@example"),
+                           lit_str("bad\r\nname")};
+    for (const Str value : invalid) {
+        conn.req_header_overrides[0].value = value;
+        CHECK_FALSE(detail::request_host_override_preflight(conn));
+        CHECK_FALSE(apply_request_header_overrides(conn));
+        CHECK_EQ(__builtin_memcmp(bytes, request, sizeof(request) - 1), 0);
+    }
+    conn.req_header_overrides[0].value = lit_str("example.test:8080");
+    CHECK(detail::request_host_override_preflight(conn));
+    conn.req_header_append_mask = 1;
+    CHECK_FALSE(detail::request_host_override_preflight(conn));
+    CHECK_FALSE(apply_request_header_overrides(conn));
+    conn.req_header_append_mask = 0;
+    conn.req_header_remove_mask = 1;
+    conn.req_header_overrides[0].value = {};
+    CHECK_FALSE(detail::request_host_override_preflight(conn));
+    CHECK_FALSE(apply_request_header_overrides(conn));
+    conn.req_header_remove_mask = 0;
+    conn.req_header_overrides[0].value = lit_str("example.test:8080");
+    REQUIRE(apply_request_header_overrides(conn));
+    CHECK(buf_has(bytes, conn.recv_buf.len(), "hOsT: example.test:8080\r\n"));
+}
+
+TEST(request_rewrite, host_preflight_checks_last_slot_and_borrowed_views) {
+    Connection conn{};
+    u8 bytes[256]{};
+    bind_test_receive_buffer(conn, bytes, sizeof(bytes));
+    constexpr char request[] = "GET / HTTP/1.1\r\nHost: client\r\n\r\n";
+    REQUIRE_EQ(conn.recv_buf.write(request, sizeof(request) - 1), sizeof(request) - 1);
+    conn.req_header_end = conn.recv_buf.len();
+    conn.req_initial_send_len = conn.recv_buf.len();
+    for (auto& field : conn.req_header_overrides) field = {lit_str("X"), lit_str("v")};
+    conn.req_header_override_count = Connection::kMaxReqHeaderOverrides;
+    conn.req_header_overrides[15] = {lit_str("HOST"), lit_str("ok.example")};
+    CHECK(detail::request_host_override_preflight(conn));
+    conn.req_header_overrides[15].value = {reinterpret_cast<const char*>(bytes) + 22, 6};
+    CHECK_FALSE(detail::request_host_override_preflight(conn));
+    conn.req_header_overrides[15].value = lit_str("ok.example");
+    conn.req_header_overrides[15].name = {reinterpret_cast<const char*>(bytes) + 16, 4};
+    CHECK_FALSE(detail::request_host_override_preflight(conn));
+    conn.req_header_overrides[15].name = lit_str("HOST");
+    conn.req_header_override_overflow = true;
+    CHECK_FALSE(detail::request_host_override_preflight(conn));
+    conn.req_header_override_overflow = false;
+    conn.req_header_override_count = 17;
+    CHECK_FALSE(detail::request_host_override_preflight(conn));
+    CHECK_EQ(__builtin_memcmp(bytes, request, sizeof(request) - 1), 0);
+}
+
 TEST(set_header, replaces_all_duplicate_client_fields) {
     SmallLoop loop;
     loop.setup();
