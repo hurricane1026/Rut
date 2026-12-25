@@ -5345,3 +5345,10 @@ combines Bearer Consumer authentication with a per-request verified HTTPS
 subscription lookup. Its exact bound response and expiry contract is described
 in [Consumer subscription gate](consumer-subscription.md). This uses ordinary
 Rut helpers and does not add syntax or a subscription management service.
+
+### Fixed AI request rewrite profile
+
+The [rewrite example](../examples/ai-rewrite.rut) validates a closed translation
+request, calls the fixed chat adapter, and constructs a fresh business request
+from its checked answer. See [the contract](ai-rewrite.md). This uses existing
+Rut helpers and HTTPS calls; it does not mutate or forward the original request.
