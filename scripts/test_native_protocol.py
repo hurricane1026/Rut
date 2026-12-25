@@ -185,9 +185,9 @@ def main():
         offset = data.find(b"\x7fELF" if sys.platform.startswith("linux") else b"\xcf\xfa\xed\xfe")
         assert offset > 0, "compiler stream must contain a framed native image"
         header, image = data[:offset], data[offset:]
-        assert struct.unpack_from("<I", header, 8)[0] == 47, "unexpected native ABI version"
+        assert struct.unpack_from("<I", header, 8)[0] == 48, "unexpected native ABI version"
         old_versions = []
-        for version in (45, 46):
+        for version in (45, 46, 47):
             previous = bytearray(header)
             struct.pack_into("<I", previous, 8, version)
             old_versions.append(bytes(previous))
@@ -371,6 +371,7 @@ def main():
             ("mismatched build", wrong, b"", 30, "build mismatch"),
             ("native ABI version 45", old_versions[0], b"", 30, "build mismatch"),
             ("native ABI version 46", old_versions[1], b"", 30, "build mismatch"),
+            ("native ABI version 47", old_versions[2], b"", 30, "build mismatch"),
             ("truncated image", header, image[:16], 0, "truncated compiler artifact"),
             ("trailing bytes", header, image + b"x", 0, "invalid compiler artifact framing"),
         )

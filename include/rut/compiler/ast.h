@@ -352,6 +352,7 @@ struct AstStatement {
     Str forward_set_path{};
     AstExpr* forward_set_path_expr = nullptr;
     bool has_forward_set_path = false;
+    bool forward_post_to_put = false;
     // Optional request-body replacement from `forward(name, set_body: expr)`.
     // Lowered to a ReqSetBody op before the forward terminator; the runtime
     // admits only a fully buffered, non-chunked Content-Length request.

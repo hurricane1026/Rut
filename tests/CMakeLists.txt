@@ -6477,6 +6477,16 @@ set_tests_properties(test_kong_routing_gap_network PROPERTIES
     LABELS "unit;network;kong-gap" TIMEOUT 60)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter_FOUND)
+    foreach(method_backend epoll io_uring)
+        add_test(NAME test_method_rewrite_${method_backend}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_method_rewrite.py
+                --server $<TARGET_FILE:rut> --backend ${method_backend})
+        set_tests_properties(test_method_rewrite_${method_backend} PROPERTIES
+            LABELS "integration;compiler;network" TIMEOUT 90 SKIP_RETURN_CODE 77)
+    endforeach()
+endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter_FOUND)
     foreach(routing_backend epoll io_uring)
         add_test(NAME test_routing_capabilities_${routing_backend}
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_routing_capabilities.py

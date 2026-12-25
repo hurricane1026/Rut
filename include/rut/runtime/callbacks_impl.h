@@ -2001,6 +2001,26 @@ inline bool build_failure_policy_response(const Connection& conn,
                                           u8* out,
                                           u32 out_cap,
                                           u32* out_len);
+[[nodiscard]] inline bool post_to_put_request_admitted(const Connection& conn) {
+    return conn.protocol == ConnProtocol::Http11 && !conn.h2 && !conn.tls_active &&
+           !conn.h1_tls_upstream &&
+           conn.req_http_version == std::to_underlying(HttpVersion::Http11) &&
+           conn.req_method == std::to_underlying(LogHttpMethod::Post) && !conn.req_malformed &&
+           !conn.req_wants_upgrade && !conn.req_client_has_upgrade_header &&
+           !conn.req_client_has_transfer_encoding && !conn.req_client_has_te &&
+           !conn.req_client_has_expect && conn.req_client_has_content_length &&
+           conn.req_client_content_length_count == 1 && conn.req_content_length >= 0 &&
+           !conn.req_body_streamed && !conn.request_body_fully_buffered &&
+           !conn.request_upload_complete && !conn.upstream_request_incomplete &&
+           conn.retry_req_send_len == 0 && conn.upstream_attempts == 0 &&
+           !conn.req_path_overridden && !conn.req_body_overridden &&
+           !conn.req_body_override_failed && conn.req_header_override_count == 0 &&
+           !conn.req_header_override_overflow && conn.resp_header_mutation_count == 0 &&
+           !conn.resp_header_mutation_overflow && conn.resp_header_mutation_pending_count == 0 &&
+           !conn.resp_header_mutation_pending_overflow;
+}
+[[nodiscard]] inline bool rewrite_post_to_put(Connection& conn);
+
 template <typename Loop>
 inline void reject_request_policy(Loop* loop, Connection& conn);
 template <typename Loop>
@@ -4285,6 +4305,12 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
                                         conn.routing_host());
     }
 
+    if (route && route->forward_post_to_put != 0 &&
+        (!forward_post_to_put_route_valid(*route) || !post_to_put_request_admitted(conn))) {
+        reject_request_policy(loop, conn);
+        return;
+    }
+
     if (route && route->request_body_limit != 0) {
         const u16 status =
             conn.req_client_has_transfer_encoding ? 411
@@ -6035,6 +6061,17 @@ void handle_jit_outcome(Loop* loop,
             return;
         }
         case JitDispatchOutcome::Kind::Forward: {
+            const bool post_to_put = selected_route && selected_route->forward_post_to_put != 0;
+            if (post_to_put &&
+                (!forward_post_to_put_route_valid(*selected_route) || selected_route->fn != fn ||
+                 !post_to_put_request_admitted(conn) || outcome.request_policy_id != 0 ||
+                 outcome.policy_bundle_id != 0 || outcome.response_policy_id != 0 ||
+                 outcome.failure_policy_id != 0 || outcome.timeout_failure_policy_id != 0 ||
+                 outcome.response_read_timeout_seconds != 0 || conn.target_transform_recorded ||
+                 conn.forward_load_balance.policy != LoadBalancePolicy::RoundRobin)) {
+                reject_request_policy(loop, conn);
+                return;
+            }
             if (conn.req_path_overridden && !forward_target_valid(conn.req_path_override)) {
                 reject_request_policy(loop, conn);
                 return;
@@ -6064,10 +6101,20 @@ void handle_jit_outcome(Loop* loop,
             const u16 original_outcome_timeout_failure_policy_id =
                 outcome.timeout_failure_policy_id;
             const RouteConfig* config = conn.request_config.config_ptr();
+            u16 rewrite_route_index = 0;
+            if (post_to_put && (!config || !response_read_deadline_route_index(
+                                               *config, selected_route, &rewrite_route_index))) {
+                reject_request_policy(loop, conn);
+                return;
+            }
             conn.set_live_dns_pinned(false);
             bool live_dns_target = false;
             if constexpr (requires { loop->live_dns_target(config, outcome.upstream_id); })
                 live_dns_target = loop->live_dns_target(config, outcome.upstream_id);
+            if (post_to_put && live_dns_target) {
+                reject_request_policy(loop, conn);
+                return;
+            }
             if (live_dns_target) {
                 const bool restricted =
                     conn.protocol != ConnProtocol::Http11 || conn.tls_active ||
@@ -6573,6 +6620,16 @@ void handle_jit_outcome(Loop* loop,
                 return;
             }
             const u16 kUpstreamId = checked_upstream_id.to<u16>();
+            if (post_to_put) {
+                const auto& rewrite_target = config->upstreams[checked_upstream_id.index()];
+                if (rewrite_target.http2 || rewrite_target.tls.enabled ||
+                    rewrite_target.addr_count != 1 ||
+                    rewrite_target.addrs[0].sin_family != AF_INET ||
+                    rewrite_target.failover_mask != 0 || !rewrite_post_to_put(conn)) {
+                    reject_request_policy(loop, conn);
+                    return;
+                }
+            }
             if (!live_dns_target && outcome.request_policy_id == 0 &&
                 outcome.policy_bundle_id == 0 && forward_response_policy_id == 0 &&
                 forward_failure_policy_id == 0 && forward_timeout_failure_policy_id == 0 &&
@@ -8379,6 +8436,36 @@ namespace detail {
     return true;
 }
 
+// The request metadata remains POST; only the already-admitted wire prefix changes.
+[[nodiscard]] inline bool rewrite_post_to_put_impl(Connection& conn) {
+    Http1BufferExtent header, initial, total;
+    StrLength declared, remaining;
+    if (!post_to_put_request_admitted(conn) || !conn.recv_buf.data() ||
+        !header.try_set(conn.req_header_end) || !initial.try_set(conn.req_initial_send_len) ||
+        !total.try_set(conn.recv_buf.len()) || header < 6 || header > initial.value() ||
+        initial > total.value() || !declared.try_set(conn.req_content_length) ||
+        !remaining.try_set(conn.req_body_remaining) ||
+        __builtin_memcmp(conn.recv_buf.data(), "POST /", 6) != 0)
+        return false;
+    if ((declared == 0 && conn.req_body_mode != BodyMode::None) ||
+        (declared != 0 && conn.req_body_mode != BodyMode::ContentLength))
+        return false;
+    const auto available = (total - header).max(range_constant<0>());
+    const auto body = declared.min(available);
+    if ((initial - header).value() != body.value() ||
+        remaining.value() != (declared - body).value())
+        return false;
+    if (!splice_request_span(conn,
+                             Http1BufferExtent{},
+                             Http1BufferExtent{range_constant<4>()},
+                             Http1BufferExtent{range_constant<3>()}))
+        return false;
+    __builtin_memcpy(conn.recv_buf.mutable_data(), "PUT", 3);
+    conn.clear_raw_request_target_witness();
+    conn.req_path_canon = {};
+    return true;
+}
+
 // Advance one line at a time. A partial final line cannot borrow its LF
 // from the body or a coalesced frame.
 struct RequestField {
@@ -8415,6 +8502,10 @@ struct RequestField {
     }
 };
 }  // namespace detail
+
+[[nodiscard]] inline bool rewrite_post_to_put(Connection& conn) {
+    return detail::rewrite_post_to_put_impl(conn);
+}
 
 // The method and version stay in place relative to the rewritten target.
 inline bool rewrite_request_line_path(Connection& conn) {

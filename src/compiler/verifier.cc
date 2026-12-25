@@ -1203,6 +1203,13 @@ VerifyResult verify_module_impl(const Module& mod,
          more_functions = function_index.try_set((function_index + range_constant<1>()).value())) {
         const auto fi = function_index.to<decltype(VerifyIssue::function_index)>();
         const Function& fn = mod.functions[function_index.index()];
+        if (fn.forward_post_to_put > 1 ||
+            (fn.forward_post_to_put &&
+             (fn.http_method != kRouteMethodPost || fn.is_timer || fn.yield_count ||
+              fn.rate_limit.count || fn.throttle_down_bps || fn.request_body_limit ||
+              fn.http_cache_ttl || fn.forward_preflight_mode != ForwardPreflightMode::None ||
+              fn.preflight_forward_policy_bundle_id)))
+            return verify_fail(summary, VerifyIssueCode::InvalidForwardPreflight, fi);
         if (fn.http_cache_ttl > 86400 || (fn.http_cache_ttl && (fn.http_method != kRouteMethodGet ||
                                                                 fn.is_timer || fn.yield_count)))
             return verify_fail(summary, VerifyIssueCode::InvalidHttpCachePolicy, fi);
@@ -1649,6 +1656,27 @@ VerifyResult verify_module_impl(const Module& mod,
         }
         VerifyResult result = verify_function(&mod.functions[fi], fi, options);
         if (!result.ok) return result;
+        if (fn.forward_post_to_put) {
+            if (fn.block_count != 1 || fn.blocks[0].inst_count != 2 || !fn.blocks[0].insts)
+                return verify_fail(summary, VerifyIssueCode::InvalidForwardPreflight, fi);
+            const Instruction& first = fn.blocks[0].insts[0];
+            const Instruction& last = fn.blocks[0].insts[1];
+            range_int<0, (__int128_t{kMaxForwardSites} + 1) * 256> encoded;
+            if (first.op != Opcode::ConstI32 || first.imm.i32_val < 0 ||
+                last.op != Opcode::RetForward || last.operand_count != 1 ||
+                last.operands[0] != first.result || !encoded.try_set(last.imm.i32_val) ||
+                bounded_remainder<256>(encoded.to_u64()).to<u8>() !=
+                    std::to_underlying(LoadBalancePolicy::RoundRobin))
+                return verify_fail(summary, VerifyIssueCode::InvalidForwardPreflight, fi);
+            range_int<0, Module::kMaxUpstreams> upstream_index;
+            if (!upstream_index.try_set(first.imm.i32_val) || upstream_index >= mod.upstream_count)
+                return verify_fail(summary, VerifyIssueCode::InvalidForwardPreflight, fi);
+            const auto& upstream = mod.upstreams[upstream_index.index()];
+            if (!upstream.has_address || upstream.dns_host.len.value() != 0 ||
+                upstream.extra_count || upstream.failover_mask || upstream.tls.enabled ||
+                upstream.http2)
+                return verify_fail(summary, VerifyIssueCode::InvalidForwardPreflight, fi);
+        }
         if (!add_function_summary(summary, result.summary))
             return verify_fail(summary, VerifyIssueCode::TooManyBlocks, fi);
     }

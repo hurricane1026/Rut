@@ -679,6 +679,7 @@ bool RouteConfig::add_proxy(const char* path, u8 method, u16 upstream_id) {
     r.upstream_id = upstream_id;
     r.status_code = 0;
     r.fn = nullptr;
+    r.forward_post_to_put = 0;
     r.needs_req_body = false;
     r.forward_preflight_mode = ForwardPreflightMode::None;
     r.preflight_forward_policy_bundle_id = 0;
@@ -1022,6 +1023,7 @@ bool RouteConfig::add_static(const char* path, u8 method, u16 status) {
     r.upstream_id = 0;
     r.status_code = status;
     r.fn = nullptr;
+    r.forward_post_to_put = 0;
     r.needs_req_body = false;
     r.forward_preflight_mode = ForwardPreflightMode::None;
     r.preflight_forward_policy_bundle_id = 0;
@@ -1151,6 +1153,7 @@ bool RouteConfig::add_verified_jit_handler(const char* path,
             slot.at(r.host) = route_host_lower(host.ptr[slot.index()]);
         host_end.at(r.host) = '\0';
     }
+    r.forward_post_to_put = 0;
     r.needs_req_body = needs_req_body;
     r.needs_password_gateway = 0;
     r.forward_preflight_mode = forward_preflight_mode;

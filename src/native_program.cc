@@ -775,6 +775,8 @@ bool load_native_program(const char* source,
     }
     for (i64 i = 0; i < route_count.value(); i++) {
         const auto& route = c.routes[i];
+        if (!forward_post_to_put_route_valid(route))
+            return fail("invalid native method rewrite route");
         if (!route.ws_terminate) {
             if (route.ws_open_handler || route.ws_close_handler)
                 return fail("invalid native WebSocket lifecycle route");

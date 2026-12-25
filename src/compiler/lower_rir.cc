@@ -6882,6 +6882,7 @@ template <typename Predicate>
         fn.value()->forward_preflight_mode = mir.functions[i].forward_preflight_mode;
         fn.value()->throttle_down_bps = mir.functions[i].throttle_down_bps;
         fn.value()->request_body_limit = mir.functions[i].request_body_limit;
+        fn.value()->forward_post_to_put = mir.functions[i].forward_post_to_put;
         fn.value()->http_cache_ttl = mir.functions[i].http_cache_ttl;
         fn.value()->compress = mir.functions[i].compress;
         fn.value()->is_timer = mir.functions[i].is_timer;

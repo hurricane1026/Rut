@@ -1210,6 +1210,63 @@ TEST(header_validation, failure_policy_rejects_negative_string_lengths) {
     CHECK_FALSE(failure_policy_safe_body({max_body, kMaxFailurePolicyBodyLen + 1}));
 }
 
+TEST(request_rewrite, post_to_put_preserves_body_pipeline_and_metadata) {
+    constexpr char original[] =
+        "POST /x?q=1 HTTP/1.1\r\nHost: h\r\nContent-Length: 3\r\n\r\nabcGET /next";
+    constexpr char expected[] =
+        "PUT /x?q=1 HTTP/1.1\r\nHost: h\r\nContent-Length: 3\r\n\r\nabcGET /next";
+    u8 bytes[sizeof(original)]{};
+    Connection conn{};
+    bind_test_receive_buffer(conn, bytes, sizeof(bytes));
+    REQUIRE_EQ(conn.recv_buf.write(original, sizeof(original) - 1), sizeof(original) - 1);
+    conn.protocol = ConnProtocol::Http11;
+    conn.req_http_version = std::to_underlying(HttpVersion::Http11);
+    conn.req_method = std::to_underlying(LogHttpMethod::Post);
+    conn.req_client_has_content_length = true;
+    conn.req_client_content_length_count = 1;
+    conn.req_body_mode = BodyMode::ContentLength;
+    conn.req_content_length = 3;
+    conn.req_body_remaining = 0;
+    conn.req_header_end = sizeof(original) - sizeof("abcGET /next");
+    conn.req_initial_send_len = sizeof(original) - sizeof("GET /next");
+    conn.req_path_canon = {reinterpret_cast<const char*>(bytes) + 6, 1};
+    REQUIRE(rewrite_post_to_put(conn));
+    CHECK_EQ(conn.recv_buf.len(), sizeof(expected) - 1);
+    CHECK_EQ(__builtin_memcmp(bytes, expected, sizeof(expected) - 1), 0);
+    CHECK_EQ(conn.req_header_end, sizeof(expected) - sizeof("abcGET /next"));
+    CHECK_EQ(conn.req_initial_send_len, sizeof(expected) - sizeof("GET /next"));
+    CHECK_EQ(conn.req_method, std::to_underlying(LogHttpMethod::Post));
+    CHECK_EQ(conn.req_content_length, 3);
+    CHECK_EQ(conn.req_body_remaining, 0);
+    CHECK(conn.req_path_canon.ptr == nullptr);
+}
+
+TEST(request_rewrite, post_to_put_rejects_unadmitted_or_inconsistent_state) {
+    constexpr char request[] = "POST /x HTTP/1.1\r\nHost: h\r\nContent-Length: 3\r\n\r\na";
+    u8 bytes[sizeof(request)]{};
+    Connection conn{};
+    bind_test_receive_buffer(conn, bytes, sizeof(bytes));
+    REQUIRE_EQ(conn.recv_buf.write(request, sizeof(request) - 1), sizeof(request) - 1);
+    conn.protocol = ConnProtocol::Http11;
+    conn.req_http_version = std::to_underlying(HttpVersion::Http11);
+    conn.req_method = std::to_underlying(LogHttpMethod::Post);
+    conn.req_client_has_content_length = true;
+    conn.req_client_content_length_count = 1;
+    conn.req_body_mode = BodyMode::ContentLength;
+    conn.req_content_length = 3;
+    conn.req_body_remaining = 1;
+    conn.req_header_end = sizeof(request) - sizeof("a");
+    conn.req_initial_send_len = sizeof(request) - 1;
+    CHECK_FALSE(rewrite_post_to_put(conn));
+    CHECK_EQ(__builtin_memcmp(bytes, request, sizeof(request) - 1), 0);
+    conn.req_body_remaining = 2;
+    conn.req_client_has_expect = true;
+    CHECK_FALSE(rewrite_post_to_put(conn));
+    conn.req_client_has_expect = false;
+    REQUIRE(rewrite_post_to_put(conn));
+    CHECK_EQ(conn.req_body_remaining, 2);
+}
+
 TEST(request_rewrite, exact_capacity_preserves_body_and_pipeline) {
     constexpr char original[] =
         "POST /x HTTP/1.1\r\nHost: h\r\nContent-Length: 3\r\n\r\nabcGET /next";

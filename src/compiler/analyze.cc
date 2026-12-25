@@ -21634,6 +21634,12 @@ static FrontendResult<HirTerminator> analyze_term(const AstStatement& stmt,
 
     auto upstream_index = find_upstream_index_by_name(mod, stmt.name, stmt.span);
     if (!upstream_index) return core::make_unexpected(upstream_index.error());
+    if (stmt.forward_post_to_put) {
+        const auto& up = mod.upstreams[upstream_index.value()];
+        if (!route || !up.has_address || up.dns_host.len.value() != 0 || up.extra_count != 0 ||
+            up.failover_mask != 0 || up.tls.enabled || up.http2)
+            return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
+    }
     term.kind = HirTerminatorKind::ForwardUpstream;
     term.forward_load_balance = stmt.forward_load_balance;
     if (stmt.forward_load_balance.policy == LoadBalancePolicy::ConsistentHash) {
@@ -34021,6 +34027,11 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                                                 : route_method_key_from_token(route_decl.method);
         if (!route_decl.method_is_any && route.method == kRouteMethodAny)
             return frontend_error(FrontendError::UnsupportedSyntax, route_decl.span);
+        if (route_decl.statements.len == 1 && route_decl.statements[0]->forward_post_to_put) {
+            if (is_timer_item || route_decl.decorators.len != 0 || route_decl.chains.len != 0)
+                return frontend_error(FrontendError::UnsupportedSyntax, route_decl.span);
+            route.forward_post_to_put = 1;
+        }
         route.is_timer = is_timer_item;
         if (is_timer_item) {
             route.timer_interval_ms = item.timer.interval_ms;

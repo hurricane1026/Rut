@@ -1382,6 +1382,21 @@ connection; no URI normalization is implicit. Queries are part of the supplied
 target, not automatically appended. Existing explicit request-policy combination
 restrictions still apply. See [the capability ledger](kong-routing-capability-gaps.md).
 
+### Fixed POST to PUT forwarding
+
+A direct `route POST` may use `forward(upstream, load_balance: .roundRobin,
+set_method: "PUT")` to delegate the upstream operation to the gateway. This
+profile requires an HTTP/1.1 plaintext client with exactly one Content-Length
+and a fixed plaintext IPv4 HTTP/1 upstream. The target, query and body are
+preserved. Streaming may send a body prefix before a later disconnect, so the
+operation is not transactional and is not automatically retried. Dynamic
+method changes and combining this option with other route effects are absent.
+
+The existing io_uring upload pump can return 413 when instantaneous undrained
+bytes exceed the 16 KiB receive buffer. The Content-Length may be larger. A
+256 KiB upload paced by origin acknowledgements in 4 KiB segments is covered
+on both backends.
+
 ### Runtime request-body replacement
 
 `forward(upstream, load_balance: .roundRobin, set_body: body)` accepts an

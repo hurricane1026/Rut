@@ -203,9 +203,10 @@ struct RouteEntry {
 
     // Action
     RouteAction action;
-    u16 upstream_id;                // Proxy target or the fixed WebSocket JIT forward target
-    u16 status_code;                // status code (if action == Static, e.g., 200, 404)
-    jit::HandlerFn fn = nullptr;    // JIT-compiled handler (if action == JitHandler)
+    u16 upstream_id;              // Proxy target or the fixed WebSocket JIT forward target
+    u16 status_code;              // status code (if action == Static, e.g., 200, 404)
+    jit::HandlerFn fn = nullptr;  // JIT-compiled handler (if action == JitHandler)
+    u8 forward_post_to_put = 0;
     u8 needs_password_gateway = 0;  // serialized native feature requirement (0/1)
     bool needs_req_body = false;    // JIT handler reads req.body and needs the full body buffered
     bool h2_buffer_forward_body = false;  // explicit owned/general target profiles only
@@ -248,6 +249,17 @@ struct RouteEntry {
     ForwardPreflightMode forward_preflight_mode = ForwardPreflightMode::None;
     u16 preflight_forward_policy_bundle_id = 0;
 };
+
+[[nodiscard]] inline bool forward_post_to_put_route_valid(const RouteEntry& route) {
+    if (route.forward_post_to_put == 0) return true;
+    return route.forward_post_to_put == 1 && route.action == RouteAction::JitHandler &&
+           route.method == kRouteMethodPost && !route.needs_req_body &&
+           !route.h2_buffer_forward_body && !route.needs_password_gateway && !route.ws_terminate &&
+           route.forward_preflight_mode == ForwardPreflightMode::None &&
+           route.preflight_forward_policy_bundle_id == 0 && route.rate_limit.count == 0 &&
+           route.throttle_down_bps == 0 && route.request_body_limit == 0 &&
+           route.http_cache_ttl == 0 && !route.compress.enabled();
+}
 
 [[nodiscard]] inline u64 rate_limit_id_mix(u64 hash, const void* data, i64 len) {
     const auto* bytes = static_cast<const u8*>(data);
