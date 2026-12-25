@@ -6593,6 +6593,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter
     endforeach()
 endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter_FOUND)
+    foreach(ingress_backend epoll io_uring)
+        add_test(NAME test_ingress_translation_${ingress_backend}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_ingress_translation.py
+                --server $<TARGET_FILE:rut> --cli ${PROJECT_SOURCE_DIR}/helpers/config/ingress.py
+                --backend ${ingress_backend})
+        set_tests_properties(test_ingress_translation_${ingress_backend} PROPERTIES
+            LABELS "integration;network;kong-core" TIMEOUT 120 RUN_SERIAL TRUE)
+    endforeach()
+
     foreach(snapshot_backend epoll io_uring)
         add_test(NAME test_config_snapshots_${snapshot_backend}
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_config_snapshots.py
