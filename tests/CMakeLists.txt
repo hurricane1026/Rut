@@ -6623,3 +6623,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter
             LABELS "integration;network;docker" TIMEOUT 300 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
     endforeach()
 endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter_FOUND)
+    foreach(backend IN ITEMS epoll io_uring)
+        add_test(NAME test_sse_streaming_${backend}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_sse_streaming.py
+                --server $<TARGET_FILE:rut> --backend ${backend})
+        set_tests_properties(test_sse_streaming_${backend} PROPERTIES
+            LABELS "cli;network" RUN_SERIAL TRUE TIMEOUT 120 SKIP_RETURN_CODE 77)
+    endforeach()
+endif()

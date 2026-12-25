@@ -1265,13 +1265,29 @@ a three-second query deadline, and a one-second retry delay.
 An upstream may set `response_body_idle_timeout: 2s` (1–63 whole seconds).
 For a cleartext HTTP/1 client forwarding a bodyless, ordinary HTTP/1 request to a
 plaintext HTTP/1 origin without cache, throttling, upgrade, or response/failure
-policies, the deadline applies while a positive Content-Length response is
-waiting for an origin body read. Buffered bytes are forwarded first; the deadline
-is suspended while a downstream send owns the pump and starts again only on the
-next origin read. A timeout after headers truncates and closes the response.
-Chunked and close-delimited bodies and other transport or policy profiles keep
-their existing behavior. Omission leaves the existing timeout behavior intact.
-Native artifact version 37 requires rebuilding older artifacts.
+policies, the deadline applies while an incomplete Content-Length or chunked
+response is waiting for an origin body read. Any received bytes, including chunk
+framing and SSE heartbeats, count as progress. Buffered bytes are forwarded first;
+the deadline is suspended while a downstream send owns the pump and starts again
+only on the next origin read. A timeout after headers truncates the response and
+closes both connections without synthesizing a final chunk or retrying. This is an
+idle deadline, not a total stream duration. It applies to every eligible chunked
+response from that upstream, not just SSE; use a separate upstream or omit the
+option for streams that may remain silent longer. Close-delimited bodies and other
+transport or policy profiles keep their existing behavior. Omission leaves the
+existing timeout behavior intact. Native artifact version 37 requires rebuilding
+older artifacts.
+
+For example, a dedicated SSE upstream can use the existing forwarding syntax:
+
+```swift
+upstream events {
+    backends: ["127.0.0.1:9001"]
+    response_body_idle_timeout: 2s
+}
+route GET "/events" { return forward(events, load_balance: .roundRobin) }
+```
+
 An upstream may set `write_timeout: 2s` (1–63 whole seconds) for stalled
 plaintext HTTP/1 request-body writes. Partial writes refresh the idle deadline;
 waiting for client data does not. Native artifact version 38 requires rebuilding

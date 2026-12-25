@@ -179,7 +179,7 @@
 - **K002 HTTP/2 / 原生 gRPC — 部分实现。** [语言卡的 Native gRPC forwarding](language-card.md#native-grpc-forwarding)描述下游 h2c/TLS、上游 `.http2` 和四类 RPC 流；[gRPC 测试](../tests/test_grpc_proxy.cc)包含 epoll/io_uring 的流和连接池用例。该路径对消息和元数据按文档保持不透明，受头、缓冲和连接资源上限约束；协议及竞品行为矩阵仍待运行验收。
 - **K003 gRPC-Web — 当前 `.http2` 转发选项不实现。** [语言卡](language-card.md#native-grpc-forwarding)明确将 gRPC-Web 排除在该选项之外。浏览器跨域、文本/二进制 framing、trailers 与流式能力仍需设计、实现及验证；此结论不推断任意外部适配器的能力。
 - **K004 HTTP/JSON 到 gRPC 转码 — 当前 `.http2` 转发选项不实现。** 同一[语言卡](language-card.md#native-grpc-forwarding)明确排除 JSON transcoding；尚需定义 schema、方法映射及双向错误语义并验证。
-- **K007 SSE / 流 — 部分底座，场景未验收。** [集成测试](../tests/test_integration.cc)包含大请求体分段转发、早期上游响应及取消相关路径；这不是 SSE 语义或竞品等价的证明。需单独验证持续响应、缓冲、超时、背压和客户端断开。
+- **K007 SSE / 流 — 部分实现。** 明文 HTTP/1 可透明转发 chunked 事件流，符合条件的上游可配置读取空闲超时；下游发送受阻时暂停计时。[SSE 测试](../tests/test_sse_streaming.py)覆盖进展、静默、背压和断开；[原 Content-Length 测试](../tests/test_response_body_idle_timeout.py)保留回归。空闲超时不覆盖 TLS、HTTP/2 或 close-delimited 响应；事件解析、改写、主动心跳和脚本级取消钩子尚未提供，也不代表竞品等价。
 - **K009 TLS 终止 / SNI / 透传 — 部分证据。** [TLS 实现](../src/runtime/tls.cc)包含客户端验证及 SNI 设置，[集成测试](../tests/test_integration.cc)包含 TLS 握手和 HTTP/2 ALPN。上游客户端 SNI 不能证明下游 SNI 路由或 TLS 透传；后两项及证书轮换仍需单独审计和验收。
 
 - **K005 WebSocket 代理 — 部分实现，未完成竞品验收。** Rut 提供 `return websocket(chat)` 透明代理入口（[语言卡](language-card.md)）；[集成测试](../tests/test_integration.cc)包含 WebSocket 连接与分片往返。还需固定 Nginx/Envoy 版本并比较握手、超时、背压、半关闭和扩展等行为，不能据此声明完整兼容。
