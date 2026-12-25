@@ -835,6 +835,7 @@ void NativeProgram::destroy() {
             return fail("cannot rebuild native route index");
         c.route_count = (i + range_constant<1>()).to<decltype(c.route_count)>();
     }
+    if (!c.jwe_metadata_valid()) return fail("invalid native JWE metadata");
     if (!c.strict_local_response_table_is_valid()) return fail("invalid native response metadata");
     if (h.ebpf_plan_size) {
         memcpy(&out.ebpf_plan, ebpf_data, sizeof(out.ebpf_plan));

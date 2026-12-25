@@ -206,6 +206,7 @@ struct RouteEntry {
     u16 upstream_id;                // Proxy target or the fixed WebSocket JIT forward target
     u16 status_code;                // status code (if action == Static, e.g., 200, 404)
     jit::HandlerFn fn = nullptr;    // JIT-compiled handler (if action == JitHandler)
+    u8 needs_jwe = 0;               // serialized native feature requirement (0/1)
     u8 needs_password_gateway = 0;  // serialized native feature requirement (0/1)
     bool needs_req_body = false;    // JIT handler reads req.body and needs the full body buffered
     bool h2_buffer_forward_body = false;  // explicit owned/general target profiles only
@@ -1647,6 +1648,26 @@ public:
         if (!password_gateway_metadata_valid()) return false;
         for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < route_count; ++i)
             if (routes[i.index()].needs_password_gateway) return true;
+        return false;
+    }
+
+    [[nodiscard]] bool jwe_metadata_valid() const {
+        checked_index_range<kMaxRoutes> indices;
+        if (!checked_index_range<kMaxRoutes>::try_make(route_count, &indices)) return false;
+        for (const auto i : indices) {
+            const auto& route = i.at(routes);
+            if (route.needs_jwe > 1 || (route.needs_jwe && route.action != RouteAction::JitHandler))
+                return false;
+        }
+        return true;
+    }
+    [[nodiscard]] bool requires_jwe() const {
+        checked_index_range<kMaxRoutes> indices;
+        if (!jwe_metadata_valid() ||
+            !checked_index_range<kMaxRoutes>::try_make(route_count, &indices))
+            return false;
+        for (const auto i : indices)
+            if (i.at(routes).needs_jwe) return true;
         return false;
     }
 

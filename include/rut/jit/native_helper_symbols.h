@@ -109,6 +109,7 @@
     X(rut_crypto_rsa_verifier_set_select_v1)          \
     X(rut_crypto_rsa_verifier_set_select_id_v1)       \
     X(rut_helper_uuid)                                \
+    X(rut_helper_jwe_decrypt_dir_a256gcm)             \
     X(rut_helper_random_bytes)                        \
     X(rut_helper_str_has_prefix)                      \
     X(rut_helper_http_origin_list_allows)             \

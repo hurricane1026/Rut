@@ -90,6 +90,12 @@ bool JweStartupGate::enter(JweThreadBinding& binding) {
     pthread_mutex_unlock(&mutex_);
     return run;
 }
+bool JweStartupGate::running() {
+    pthread_mutex_lock(&mutex_);
+    const bool result = state_ == State::Run;
+    pthread_mutex_unlock(&mutex_);
+    return result;
+}
 bool JweStartupGate::finish() {
     pthread_mutex_lock(&mutex_);
     while (state_ == State::Pending && ready_.value() < expected_.value())

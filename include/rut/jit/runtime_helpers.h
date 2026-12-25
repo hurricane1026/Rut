@@ -510,6 +510,12 @@ void rut_helper_jwt_issue_hs256_with_id_and_scope(void* conn,
                                                   rut::i64* out_len);
 void rut_helper_uuid(
     void* conn, void* arena, rut::u8* has_value, const char** out_ptr, rut::i64* out_len);
+void rut_helper_jwe_decrypt_dir_a256gcm(void* conn,
+                                        const char* compact,
+                                        rut::i64 len,
+                                        rut::u8* has_value,
+                                        const char** out_ptr,
+                                        rut::i64* out_len);
 void rut_helper_random_bytes(void* conn,
                              void* arena,
                              rut::i64 count,
