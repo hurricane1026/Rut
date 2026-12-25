@@ -94,7 +94,7 @@ bool identity_block(const char* text,
 }
 
 bool identity_pem(
-    const char* text, u32 length, const char* expected, unsigned char** data, long* data_length) {
+    const char* text, i64 length, const char* expected, unsigned char** data, long* data_length) {
     int size = 0;
     if (!range_int{length}.to(&size)) return false;
     BIO* bio = BIO_new_mem_buf(text, size);
@@ -179,12 +179,12 @@ bool install_identity(SSL_CTX* ctx, const char* path) {
     unsigned char* key_der = nullptr;
     long cert_len = 0, key_len = 0;
     ok = identity_pem(input.data + cert_start.index(),
-                      cert_size.to<u32>(),
+                      cert_size.to<i64>(),
                       "CERTIFICATE",
                       &cert_der,
                       &cert_len) &&
          identity_pem(
-             input.data + key_start.index(), key_size.to<u32>(), "PRIVATE KEY", &key_der, &key_len);
+             input.data + key_start.index(), key_size.to<i64>(), "PRIVATE KEY", &key_der, &key_len);
     X509* cert = nullptr;
     EVP_PKEY* key = nullptr;
     if (ok) {
@@ -193,8 +193,8 @@ bool install_identity(SSL_CTX* ctx, const char* path) {
         ok = cert && cursor == cert_der + cert_len;
     }
     if (ok) {
-        u32 size = 0;
-        ok = range_int{key_len}.to(&size);
+        size_t size = 0;
+        ok = key_len > 0 && range_int{key_len}.try_to_unsigned(&size);
         if (ok) {
             CBS cbs;
             CBS_init(&cbs, key_der, size);
@@ -214,8 +214,9 @@ bool install_identity(SSL_CTX* ctx, const char* path) {
     EVP_PKEY_free(key);
     OPENSSL_free(cert_der);
     if (key_der) {
-        u32 size = 0;
-        if (key_len > 0 && range_int{key_len}.to(&size)) OPENSSL_cleanse(key_der, size);
+        size_t size = 0;
+        if (key_len > 0 && range_int{key_len}.try_to_unsigned(&size))
+            OPENSSL_cleanse(key_der, size);
         OPENSSL_free(key_der);
     }
     return ok;
