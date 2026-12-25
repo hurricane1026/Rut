@@ -127,7 +127,7 @@ TEST(timer_model, heap_matches_deadline_oracle) {
         u64 due[8]{};
         bool present[8]{};
         for (auto i : checked_index_range<8>::constant<8>()) {
-            i.at(due) = (pattern.to<unsigned>() >> i.index()) & 1u;
+            i.at(due) = (bounded_shift_right(pattern.to<unsigned>(), i)) & 1u;
             i.at(present) = true;
             const auto generation = i + range_constant<1>();
             REQUIRE(heap.push(i.at(due),

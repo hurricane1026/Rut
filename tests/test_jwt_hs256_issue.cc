@@ -54,8 +54,8 @@ bool decode_base64url(Str input, char* output, u32 capacity, u32& length) {
             if (!safecpp::try_subtract_from(&bits, 8u) || length == capacity) return false;
             range_int<0, 8> shift;
             if (!shift.try_set(bits)) return false;
-            const u8 octet =
-                test::checked_test_integer<u8>((accumulator.bits() >> shift.index()) & 0xffu);
+            const u8 octet = test::checked_test_integer<u8>(
+                (bounded_shift_right(accumulator.bits(), shift)) & 0xffu);
             __builtin_memcpy(output + length, &octet, sizeof(octet));
             test::add_test_count(length);
         }

@@ -63,7 +63,7 @@ bool coordinate(Str input, u8 (&output)[32]) {
             range_int<0, kOutputSize.value()> index;
             if (!index.try_set(written.value())) return false;
             output[index.index()] =
-                bounded_remainder<256>(accumulator >> pending.to_u64()).to<u8>();
+                bounded_remainder<256>(bounded_shift_right(accumulator, pending)).to<u8>();
             written = index + range_constant<1>();
         }
     }

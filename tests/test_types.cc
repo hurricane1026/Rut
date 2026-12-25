@@ -29,6 +29,31 @@ static_assert([] {
     return try_product(narrow, 3, &narrow) && narrow == 21;
 }());
 
+static_assert([] {
+    i64 value = 17;
+    if (try_signed_divide(INT64_MIN, i64{-1}, &value) || value != 17) return false;
+    if (try_signed_divide(value, i64{0}, &value) || value != 17) return false;
+    if (try_signed_remainder(value, i64{0}, &value) || value != 17) return false;
+    if (!try_signed_remainder(INT64_MIN, i64{-1}, &value) || value != 0) return false;
+    if (!try_signed_divide(i64{-17}, i64{3}, &value) || value != -5) return false;
+    if (!try_signed_remainder(value, i64{3}, &value) || value != -2) return false;
+    return try_signed_divide(value, i64{-1}, &value) && value == 2;
+}());
+
+template <typename Word, typename Distance>
+concept SupportsRightShift =
+    requires(Word word, Distance distance) { bounded_shift_right(word, distance); };
+
+static_assert(SupportsRightShift<u8, range_int<0, 8>>);
+static_assert(!SupportsRightShift<u8, range_int<0, 9>>);
+static_assert(!SupportsRightShift<u64, range_int<-1, 1>>);
+static_assert(!SupportsRightShift<u64, range_int<0, 65>>);
+static_assert(!SupportsRightShift<i64, range_int<0, 64>>);
+static_assert(bounded_shift_right(u8{0x80}, range_constant<7>()) == 1);
+static_assert(bounded_shift_right(UINT64_MAX, range_constant<0>()) == UINT64_MAX);
+static_assert(bounded_shift_right(UINT64_MAX, range_constant<63>()) == 1);
+static_assert(bounded_shift_right(~__uint128_t{0}, range_constant<127>()) == 1);
+
 template <typename Word, typename Position>
 concept SupportsBitMask = requires(Position pos) { bit_mask_at<Word>(pos); };
 

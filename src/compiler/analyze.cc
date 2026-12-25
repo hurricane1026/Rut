@@ -4902,7 +4902,7 @@ static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
                     bits = ModularBits{bits}.shift_left(distance).bits();
                 } else {
                     const u64 dist = distance.to_u64();
-                    bits = i128_bits(a) >> dist;
+                    bits = bounded_shift_right(i128_bits(a), distance);
                     range_int<1, 128> fill_shift;
                     if (a < 0 && dist != 0 &&
                         fill_shift.try_set((range_constant<128>() - distance).value()))
@@ -4914,7 +4914,7 @@ static void adopt_int_literal_type(HirExpr* a, HirExpr* b);
     const auto shift = range_constant<128>() - width;
     bits = ModularBits{bits}.shift_left(shift).bits();
     const u64 shift_u64 = shift.to_u64();
-    __uint128_t normalized = bits >> shift_u64;
+    __uint128_t normalized = bounded_shift_right(bits, shift);
     range_int<1, 128> sign_shift;
     if (!unsigned_integer(type) && shift_u64 != 0 && (bits & (__uint128_t{1} << 127u)) != 0 &&
         sign_shift.try_set((range_constant<128>() - shift).value()))
@@ -5131,16 +5131,9 @@ template <typename T>
         case HirExprKind::Mul:
             return !mul_overflow(a, b, out);
         case HirExprKind::Div:
-        case HirExprKind::Mod: {
-            if (b == 0) return false;
-            if (b == -1) {
-                if (kind == HirExprKind::Div) return !sub_overflow(T{0}, a, out);
-                *out = 0;
-            } else {
-                *out = kind == HirExprKind::Div ? a / b : a % b;
-            }
-            return true;
-        }
+            return try_signed_divide(a, b, out);
+        case HirExprKind::Mod:
+            return try_signed_remainder(a, b, out);
         default:
             return false;
     }
@@ -5155,7 +5148,8 @@ template <typename T>
     range_int<1, 65> width;
     if (!kWide && !width.try_set(bits)) RUT_TRAP("invalid wrapping integer width");
     const __uint128_t mask =
-        kWide ? ~__uint128_t{0} : ~__uint128_t{0} >> (range_constant<128>() - width).to_u64();
+        kWide ? ~__uint128_t{0}
+              : bounded_shift_right(~__uint128_t{0}, range_constant<128>() - width);
     __uint128_t a{};
     __uint128_t b{};
     __builtin_memcpy(&a, &lhs, sizeof(a));
@@ -21807,7 +21801,8 @@ static FrontendResult<HirTerminator> analyze_term(const AstStatement& stmt,
                 if (offset < kIndexBytes.value()) {
                     const auto prefix_offset = offset.min(kIndexBytes - range_constant<1>());
                     const auto shift = prefix_offset.scaled_by<8>();
-                    byte = bounded_remainder<256>(block.to_u64() >> shift.to_u64()).to<u8>();
+                    byte =
+                        bounded_remainder<256>(bounded_shift_right(block.to_u64(), shift)).to<u8>();
                 } else {
                     const auto payload_offset = offset.max(kIndexBytes) - kIndexBytes;
                     const auto mixed = block.scaled_by<17>() + payload_offset.scaled_by<29>();

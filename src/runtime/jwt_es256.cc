@@ -49,7 +49,7 @@ constexpr i64 kMaxEncodedTokenBytes = 3LL * json::kMaxBytes;
         if (incoming_bits >= 8) {
             if (length == capacity) return false;
             reinterpret_cast<u8*>(out)[(length++).index()] =
-                bounded_remainder<256>(accumulator.to_u64() >> bits.to_u64()).to<u8>();
+                bounded_remainder<256>(bounded_shift_right(accumulator.to_u64(), bits)).to<u8>();
         }
     }
     if (bits == 0) {

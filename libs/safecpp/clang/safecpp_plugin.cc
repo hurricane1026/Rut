@@ -671,6 +671,7 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
     };
     static constexpr unsigned Width = 257;
     ASTContext& context;
+    bool require_checked_operands;
     llvm::DenseMap<const VarDecl*, bool> unescaped_counters;
     llvm::DenseMap<const FunctionDecl*, bool> structured_step_functions;
     using GuardKey = std::pair<const VarDecl*, const FieldDecl*>;
@@ -1949,7 +1950,8 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
     }
 
 public:
-    explicit IntegerArithmeticVisitor(ASTContext& context) : context(context) {}
+    IntegerArithmeticVisitor(ASTContext& context, bool require_checked_operands)
+        : context(context), require_checked_operands(require_checked_operands) {}
 
     bool shouldVisitTemplateInstantiations() const { return true; }
 
@@ -1990,6 +1992,20 @@ public:
         if (!arithmetic_type->isIntegerType() || !lhs_type->isIntegerType() ||
             !rhs_type->isIntegerType())
             return true;
+        // Distinguish a proven native expression from an API that preserves
+        // the proof. Apply this extra policy only to the requested operators.
+        const auto& sm = context.getSourceManager();
+        if (require_checked_operands &&
+            (op->isShiftOp() || op->isShiftAssignOp() || kind == BO_Div || kind == BO_Rem ||
+             kind == BO_DivAssign || kind == BO_RemAssign) &&
+            !sm.isInSystemHeader(sm.getSpellingLoc(op->getOperatorLoc())) &&
+            !op->getRHS()->isIntegerConstantExpr(context)) {
+            auto& diagnostics = context.getDiagnostics();
+            const auto id = diagnostics.getCustomDiagID(
+                DiagnosticsEngine::Warning,
+                "use a checked operation for dynamic shifts and divisors");
+            diagnostics.Report(op->getOperatorLoc(), id);
+        }
         const auto a = expr_range(op->getLHS(), lhs_type);
         const auto b = expr_range(op->getRHS(), rhs_type);
         const auto limits = type_range(arithmetic_type);
@@ -2076,17 +2092,26 @@ public:
 };
 
 class IntegerArithmeticConsumer : public ASTConsumer {
+    bool require_checked_operands;
+
+public:
+    explicit IntegerArithmeticConsumer(bool enabled) : require_checked_operands(enabled) {}
+
     void HandleTranslationUnit(ASTContext& context) override {
-        IntegerArithmeticVisitor(context).TraverseDecl(context.getTranslationUnitDecl());
+        IntegerArithmeticVisitor(context, require_checked_operands)
+            .TraverseDecl(context.getTranslationUnitDecl());
     }
 };
 
 class IntegerArithmeticAction : public PluginASTAction {
+    bool require_checked_operands = false;
+
     std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance&, llvm::StringRef) override {
-        return std::make_unique<IntegerArithmeticConsumer>();
+        return std::make_unique<IntegerArithmeticConsumer>(require_checked_operands);
     }
 
-    bool ParseArgs(const CompilerInstance&, const std::vector<std::string>&) override {
+    bool ParseArgs(const CompilerInstance&, const std::vector<std::string>& args) override {
+        require_checked_operands = llvm::is_contained(args, "require-checked-operands");
         return true;
     }
 };

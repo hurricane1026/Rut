@@ -10,6 +10,8 @@ using ::safecpp::mul_overflow;
 using ::safecpp::sub_overflow;
 using ::safecpp::TelemetryCounter;
 using ::safecpp::try_add_to;
+using ::safecpp::try_signed_divide;
+using ::safecpp::try_signed_remainder;
 using ::safecpp::try_subtract_from;
 using ::safecpp::WrapSeq;
 

@@ -88,8 +88,9 @@ bool build_wait_protocol_model(u8 first_arms, u8 second_arms, WaitProtocolModel&
         const u64 kWaitingBit = bit_mask_at<u64>(range_constant<8>() + generation);
         const u64 kResumedBit = bit_mask_at<u64>(range_constant<10>() + generation);
         const u64 kSeenBit = bit_mask_at<u64>(range_constant<14>() + generation);
-        const u64 kGenerationSlots = arm_count.at(kLowBits).to_u64()
-                                     << (range_constant<4>() + op_base).to_u64();
+        const u64 kGenerationSlots = ModularBits<u64>{arm_count.at(kLowBits).to_u64()}
+                                         .shift_left(range_constant<4>() + op_base)
+                                         .bits();
         for (range_int<0, 2> arm; arm < arm_count.value();) {
             const auto operation = op_base + arm;
             const auto pending_bit = operation.at(kOperationBits);

@@ -75,7 +75,7 @@ using ConsistentHashCost = range_int<1, range_constant<65>().scaled_by<4'294'967
     if (!leading_zeros.try_set(LeadingZeros::count_leading_zeros(hash).value())) return {};
     using Wide = unsigned __int128;
     const Wide wide_hash{hash};
-    Wide x = wide_hash << leading_zeros.to_u64();
+    Wide x = ModularBits<Wide>{wide_hash}.shift_left(leading_zeros).bits();
     u64 fraction = 0;
     // Visit each fractional bit exactly once, from most to least significant.
     for (const auto position : checked_index_range<kFractionBits>::constant<kFractionBits>()) {

@@ -97,19 +97,8 @@ extern "C" [[nodiscard]] u8 rut_helper_checked_wide(u8 op,
         return 1;
     }
     if (op > 2) return 0;
-    const auto divisor = *b;
-    if (divisor == 0) return 0;
-    if (divisor == -1) {
-        if (op == 1) {
-            if (sub_overflow(__int128{0}, *a, out)) return 0;
-            return 1;
-        }
-        *out = 0;
-    } else {
-        const auto dividend = *a;
-        *out = op == 1 ? dividend / divisor : dividend % divisor;
-    }
-    return 1;
+    const bool ok = op == 1 ? try_signed_divide(*a, *b, out) : try_signed_remainder(*a, *b, out);
+    return ok ? 1 : 0;
 }
 
 namespace {
@@ -4656,7 +4645,7 @@ namespace {
             if (written >= capacity.value()) return false;
             if (!output_slot.try_set(written.value()))
                 RUT_TRAP("Base64URL output cursor invariant violated");
-            const u8 byte = bounded_remainder<256>(acc >> bits.to_u64()).to<u8>();
+            const u8 byte = bounded_remainder<256>(bounded_shift_right(acc, bits)).to<u8>();
             __builtin_memcpy(out + output_slot.index(), &byte, 1);
             written = output_slot + range_constant<1>();
             *out_len = written.value();

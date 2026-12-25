@@ -45,8 +45,9 @@ static constexpr u64 u64_lit(const char* s) {
     u64 v = 0;
     for (range_int<0, 8> position;;) {
         // position in [0,7] bounds the shift to [0,56].
-        v |= range_int{byte_value(s[position.index()])}.to_u64()
-             << position.scaled_by<8>().to_u64();
+        v |= ModularBits<u64>{range_int{byte_value(s[position.index()])}.to_u64()}
+                 .shift_left(position.scaled_by<8>())
+                 .bits();
         if (!position.try_set((position + range_constant<1>()).value())) break;
     }
     return v;

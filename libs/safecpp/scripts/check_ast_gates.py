@@ -33,6 +33,7 @@ OVERFLOW_MESSAGE = 'checked arithmetic requires an explicit return from a nodisc
 OVERFLOW_NODISCARD_MESSAGE = 'checked arithmetic status requires [[nodiscard]]'
 ADDRESS_MESSAGE = 'use bounded offsets for address arithmetic or validate a raw span explicitly'
 ARITHMETIC_MESSAGE = 'integer arithmetic needs a range proof'
+CHECKED_OPERAND_MESSAGE = 'use a checked operation for dynamic shifts and divisors'
 NARROWING_MESSAGE = 'integer arithmetic result may not fit the destination'
 INDEX_MESSAGE = 'use range_int::index() or at() for array indexing'
 RANGE_CAST_MESSAGE = 'narrow a range_int with a range-checked conversion'
@@ -117,7 +118,7 @@ MESSAGES = (MESSAGE, NUMERIC_ACCUMULATOR_MESSAGE, SIGNED_BUFFER_MESSAGE, MIXED_S
             INDEX_MESSAGE, RANGE_CAST_MESSAGE, NODISCARD_MESSAGE,
             ADDRESS_MESSAGE, BIT_CAST_MESSAGE, VOID_DISCARD_MESSAGE, MUTABLE_REFERENCE_MESSAGE,
             *PARAMETER_MESSAGES, *FIELD_MESSAGES,
-            *CAST_MESSAGES, *ARITHMETIC_MESSAGES)
+            *CAST_MESSAGES, *ARITHMETIC_MESSAGES, CHECKED_OPERAND_MESSAGE)
 DIAGNOSTIC = re.compile(
     r'^(.+?):(\d+):(\d+):(?:\{(\d+):(\d+)-(\d+):(\d+)\}:)?'
     rf' warning: ({"|".join(map(re.escape, MESSAGES))})(?: \[([a-f0-9]{{32}})\])?$', re.M
@@ -848,6 +849,8 @@ def main():
                         help='require arithmetic proofs in a reviewed source file or directory')
     parser.add_argument('--arithmetic-inventory', type=Path,
                         help='write native arithmetic sites that need a proof')
+    parser.add_argument('--require-checked-operands', action='store_true',
+                        help='reject native dynamic shifts and divisors in application code')
     parser.add_argument('--require-arithmetic-proofs', action='store_true',
                         help='fail on unannotated native arithmetic in the audit scope')
     parser.add_argument('--arithmetic-proof-base',
@@ -956,6 +959,8 @@ def main():
     parser.add_argument('--explicit-i64-inventory', type=Path,
                         help='write unique explicit non-native-to-i64 diagnostics')
     args = parser.parse_args()
+    if args.require_checked_operands:
+        args.scan_all_arithmetic = True
     strict_arithmetic_paths = [(ROOT / item).resolve() for item in args.strict_arithmetic_proofs_in]
     for path in strict_arithmetic_paths:
         if not in_arithmetic_scope(path) or not path.exists():
@@ -1113,6 +1118,11 @@ def main():
     verify_fixture([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
                     str(args.plugin.resolve()), *arithmetic_check, '-Xclang', '-verify',
                     '-std=c11', FIXTURES_DIR / 'integer_arithmetic_c_cases.c'], check=True)
+    if args.require_checked_operands:
+        arithmetic_check += ['-Xclang', '-plugin-arg-rut-integer-arithmetic',
+                             '-Xclang', 'require-checked-operands']
+        verify_fixture([args.clang, *load_plugin, *arithmetic_check, '-Xclang', '-verify',
+                        '-std=c++23', FIXTURES_DIR / 'checked_operands.cc'], check=True)
     _step_test = SAFECPP_ROOT / 'scripts/test_integer_step_gate.py'
     if not _step_test.is_file():
         _step_test = ROOT / 'scripts/test_integer_step_gate.py'
@@ -1347,7 +1357,9 @@ def main():
                          *nodiscard_check, *address_check, *parameter_width_check]
         else:
             compiler += load_plugin
-            if args.scan_all_arithmetic and command not in gate_only:
+            if args.scan_all_arithmetic and (command not in gate_only or
+                                             (args.require_checked_operands and
+                                              in_cast_scope(input_file))):
                 compiler += arithmetic_check
         if production or args.uaf_coverage:
             compiler += uaf_checks
@@ -1377,7 +1389,12 @@ def main():
                 continue
             path = (cwd / filename).resolve()
             line = int(line)
-            if message in CAST_MESSAGES:
+            if message == CHECKED_OPERAND_MESSAGE:
+                # The checked primitives themselves still undergo the regular
+                # range audit, including their native division and shift bodies.
+                if not in_cast_scope(path) or path.is_relative_to(SAFECPP_INCLUDE / 'safecpp'):
+                    continue
+            elif message in CAST_MESSAGES:
                 if not in_cast_scope(path):
                     continue
             elif (message in UAF_FIELD_MESSAGES or message in UAF_ALLOCATOR_MESSAGES or

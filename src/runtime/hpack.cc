@@ -114,7 +114,7 @@ struct HuffTrie {
             if (!bit_position.try_set(remaining.value()))
                 RUT_TRAP("HPACK Huffman code exceeds its bit width");
             // bit_position proves the shift is within the 32-bit code.
-            const auto kBit = bounded_remainder<2>(kCode >> bit_position.to_u64());
+            const auto kBit = bounded_remainder<2>(bounded_shift_right(kCode, bit_position));
             if (t.child[node][kBit.index()] < 0) {
                 range_int<1, kMaxNodes> node_count;
                 if (!node_count.try_set(t.node_count))
@@ -181,7 +181,7 @@ struct HuffFsm {
             u16 emitted = kNoHuffmanByte;
             u8 failed = 0;
             for (const auto bit : kNibbleBits) {
-                const auto digit = bounded_remainder<2>(v_bits >> bit.to_u64());
+                const auto digit = bounded_remainder<2>(bounded_shift_right(v_bits, bit));
                 cur = kTrie.child[cur][digit.index()];
                 if (cur < 0) break;  // unreachable: code is complete
                 if (kTrie.sym[cur] >= 0) {
@@ -241,7 +241,8 @@ constexpr u8 kLowBits[] = {0, 1, 3, 7, 15, 31, 63, 127, 255};
         const auto shift = (pos - range_constant<1>()).scaled_by<7>();
         const auto digit = bounded_remainder<128>(byte);
         range_int<0, 1ULL << 35u> part;
-        if (!part.try_set(digit.to_u64() << shift.to_u64()) || !acc.try_set((acc + part).value()))
+        if (!part.try_set(ModularBits<u64>{digit.to_u64()}.shift_left(shift).bits()) ||
+            !acc.try_set((acc + part).value()))
             return 0;
         const auto next = pos + range_constant<1>();
         if ((byte & 0x80u) == 0u) {
@@ -320,11 +321,12 @@ static constexpr i64 kMaxHuffmanInput = (INT64_MAX - 7) / 30;
         const auto entry = kHuff[src[i.index()]];
         // The table assertion proves the width fits in five bits.
         const auto width = bounded_remainder<32>(entry.bits);
-        const u64 acc = (range_int{carry}.to_u64() << width.to_u64()) | entry.code;
+        const u64 acc =
+            (ModularBits<u64>{range_int{carry}.to_u64()}.shift_left(width).bits()) | entry.code;
         auto bits = pending + width;
         while (bits >= 8) {
             bits = (bits - range_constant<8>()).max(range_constant<0>());
-            if (!emit(bounded_remainder<256>(acc >> bits.to_u64()).to<u8>())) return -1;
+            if (!emit(bounded_remainder<256>(bounded_shift_right(acc, bits)).to<u8>())) return -1;
         }
         pending = bounded_remainder<8>(bits.to_u64());
         carry = bounded_remainder<256>(acc).to<u8>();
@@ -332,7 +334,8 @@ static constexpr i64 kMaxHuffmanInput = (INT64_MAX - 7) / 30;
     }
     if (pending != 0) {
         const auto pad = range_constant<8>() - pending;
-        const u64 padded = (range_int{carry}.to_u64() << pad.to_u64()) | pad.at(kLowBits);
+        const u64 padded =
+            (ModularBits<u64>{range_int{carry}.to_u64()}.shift_left(pad).bits()) | pad.at(kLowBits);
         if (!emit(bounded_remainder<256>(padded).to<u8>())) return -1;
     }
     return written.value();

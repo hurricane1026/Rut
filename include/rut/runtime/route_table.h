@@ -134,7 +134,7 @@ struct UpstreamTarget {
         if (failover_mask == 0) return true;
         range_int<1, __int128_t{kMaxBackends} + 1> count;
         if (!count.try_set(addr_count) ||
-            (range_int{failover_mask}.to_u64() >> count.to_u64()) != 0)
+            (bounded_shift_right(range_int{failover_mask}.to_u64(), count)) != 0)
             return false;
         for (::safecpp::range_int<0> i; i < count.value(); ++i)
             for (::safecpp::range_int<0> j; j < i.value(); ++j)

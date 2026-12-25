@@ -368,8 +368,8 @@ struct IntervalArithResult {
             for (const __int128 y : ys) {
                 if (y == 0 || y < b.lo || y > b.hi) continue;
                 for (const __int128 x : xs) {
-                    if (x == kInt128Min && y == -1) return out;
-                    const __int128 q = x / y;
+                    __int128 q = 0;
+                    if (!try_signed_divide(x, y, &q)) return out;
                     if (!have_quotient) {
                         out.lo = q;
                         out.hi = q;

@@ -103,7 +103,7 @@ namespace {
             range_int<0, kModulusCapacity> index;
             if (!index.try_set(written.value())) return false;
             output[index.index()] =
-                bounded_remainder<256>(accumulator >> pending.to_u64()).to<u8>();
+                bounded_remainder<256>(bounded_shift_right(accumulator, pending)).to<u8>();
             written = index + range_constant<1>();
             *length = written.value();
         }

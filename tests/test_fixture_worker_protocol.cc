@@ -402,7 +402,7 @@ bool run_ready_case(const std::string& executable, std::string& error, const cha
                      static_cast<u64>(std::chrono::steady_clock::now().time_since_epoch().count());
     for (const auto i : rut::checked_index_range<kTokenBytes>::constant<kTokenBytes>()) {
         const auto shift = rut::bounded_remainder<8>(i.to_u64()).scaled_by<8>();
-        const auto seed_byte = rut::bounded_remainder<256>(seed >> shift.value());
+        const auto seed_byte = rut::bounded_remainder<256>(rut::bounded_shift_right(seed, shift));
         const auto mixed = seed_byte + i.scaled_by<17>() + rut::range_constant<3>();
         token.bytes[i.index()] = rut::bounded_remainder<256>(mixed.to_u64()).to<rut::u8>();
     }

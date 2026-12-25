@@ -51,7 +51,7 @@ static u32 encode(Str input, char* out) {
             test::subtract_test_count(bits, 6u);
             range_int<0, 8> shift;
             if (!shift.try_set(bits)) test::test_arithmetic_failure();
-            append_symbol(accumulator.bits() >> shift.index());
+            append_symbol(bounded_shift_right(accumulator.bits(), shift));
         }
     }
     if (bits) {

@@ -67,14 +67,14 @@ struct CidrSetTable {
         range_int<1, 32> length;
         if (!length.try_set(len)) return 0ull;
         const auto shift_r = range_constant<32>() - length;
-        return (0xffffffffull << shift_r.to<unsigned>()) & 0xffffffffull;
+        return (ModularBits<u64>{0xffffffffull}.shift_left(shift_r).bits()) & 0xffffffffull;
     }
 
     [[nodiscard]] static constexpr i64 bit_at(u64 ip, i64 pos) {
         range_int<0, 32> position;
         if (!position.try_set(pos)) return 0;
         const auto shift_r = range_constant<31>() - position;
-        return ((ip >> shift_r.to<unsigned>()) & 1ull) != 0 ? 1 : 0;
+        return ((bounded_shift_right(ip, shift_r)) & 1ull) != 0 ? 1 : 0;
     }
 
     [[nodiscard]] static constexpr i64 common_prefix_len(u64 a, u64 b, i64 max_len) {

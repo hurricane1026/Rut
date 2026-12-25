@@ -286,8 +286,8 @@ struct Parser {
     }
 
     // Decode source integers once for expressions and bounded configuration
-    // fields. Keep the original token text/span for diagnostics. Check before
-    // multiplying so arbitrarily long inputs cannot wrap into a valid value.
+    // fields. Check each multiply and add for representation overflow, then
+    // enforce the caller's limit on the exact value.
     template <typename UInt>
     [[nodiscard]] static FrontendResult<UInt> parse_integer_literal(const Token& token,
                                                                     UInt maximum) {
@@ -310,11 +310,9 @@ struct Parser {
             if (!decode_hex_digit(kC, &digit))
                 return frontend_error(FrontendError::InvalidInteger, span_from(token), kText);
             const u64 kDigit = digit.to_u64();
-            if (kDigit >= radix.to_u64() || kDigit > maximum ||
-                value > (maximum - kDigit) / radix.to_u64())
-                return frontend_error(FrontendError::InvalidInteger, span_from(token), kText);
             UInt next = 0;
-            if (mul_overflow(value, radix.to_u64(), &next) || add_overflow(next, kDigit, &value))
+            if (kDigit >= radix.to_u64() || mul_overflow(value, radix.to_u64(), &next) ||
+                add_overflow(next, kDigit, &value) || value > maximum)
                 return frontend_error(FrontendError::InvalidInteger, span_from(token), kText);
         }
         return value;
@@ -1288,7 +1286,11 @@ struct Parser {
                 const Token& unit = cur();
                 range_int<1, 0x40000000LL + 1> mult;
                 if (mult.try_set(byte_size_multiplier(unit.text).value())) {
-                    auto amount = parse_integer_literal(tok, 0x7fffffffffffffffull / mult.to_u64());
+                    u64 limit = 0;
+                    if (!safecpp::try_unsigned_divide(0x7fffffffffffffffull, mult.to_u64(), &limit))
+                        return frontend_error(
+                            FrontendError::InvalidInteger, span_from(tok), tok.text);
+                    auto amount = parse_integer_literal(tok, limit);
                     if (!amount) return core::make_unexpected(amount.error());
                     advance();  // consume the unit
                     expr.kind = AstExprKind::ByteSizeLit;
@@ -6655,8 +6657,10 @@ struct Parser {
             const Str kUnit = unit.value()->text;
             range_int<1, 0x40000000LL + 1> mult;
             const auto kAmount = parsed.value();
+            u64 limit = 0;
             if (!mult.try_set(byte_size_multiplier(kUnit).value()) || kAmount == 0 ||
-                kAmount.value() > UINT32_MAX / mult.value() || !expect(TokenType::RParen))
+                !safecpp::try_unsigned_divide(u64{UINT32_MAX}, mult.to_u64(), &limit) ||
+                kAmount.to_u64() > limit || !expect(TokenType::RParen))
                 return frontend_error(FrontendError::UnsupportedSyntax, deco.span, deco.name);
             range_int<0, __int128_t{UINT32_MAX} + 1> bytes;
             if (!bytes.try_set((kAmount * mult).value()))
@@ -6705,7 +6709,9 @@ struct Parser {
             if (!expect(TokenType::RParen))
                 return frontend_error(FrontendError::UnexpectedToken, deco.span, deco.name);
             range_int<1, __int128_t{UINT32_MAX} + 1> bps;
-            if (!bps.try_set(kBytes / window.to_u64()))
+            u64 quotient = 0;
+            if (!safecpp::try_unsigned_divide(kBytes, window.to_u64(), &quotient) ||
+                !bps.try_set(quotient))
                 return frontend_error(FrontendError::UnsupportedSyntax, deco.span, deco.name);
             deco.throttle_down_bps = bps.to<u32>();
             return deco;

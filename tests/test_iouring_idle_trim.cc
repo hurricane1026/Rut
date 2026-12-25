@@ -100,8 +100,9 @@ u32 resident_pages(const u8* p, u32 len) {
         return 0xffffffffu;
     unsigned char vec[16];
     size_t pages = 0;
-    if (add_overflow(
-            len / page_size.to_u64(), bounded_remainder(len, page_size) != 0 ? 1u : 0u, &pages))
+    u64 quotient = 0;
+    if (!safecpp::try_unsigned_divide(len, page_size.to_u64(), &quotient) ||
+        add_overflow(quotient, bounded_remainder(len, page_size) != 0 ? 1u : 0u, &pages))
         return 0;
     checked_index_range<sizeof(vec)> resident;
     if (!decltype(resident)::try_make(pages, &resident)) return 0;
@@ -116,7 +117,10 @@ u32 slice_page_count() {
     if (!page_size.try_set(sysconf(_SC_PAGESIZE)) ||
         bounded_remainder(SlicePool::kSliceSize, page_size) != 0)
         return 0;
-    return SlicePool::kSliceSize / page_size.to_u64();
+    decltype(slice_page_count()) quotient = 0;
+    if (!safecpp::try_unsigned_divide(SlicePool::kSliceSize, page_size.to_u64(), &quotient))
+        return 0;
+    return quotient;
 }
 
 void touch_slice_pages(u8* slice, u32 page_size) {
@@ -716,7 +720,9 @@ TEST(iouring_idle_trim, burst_larger_than_budget_is_trimmed_exactly_once_over_la
     // back the range (including any huge-page-backed pages), not only byte zero.
     range_int<1, SlicePool::kSliceSize + 1> resident_pages_checked;
     REQUIRE(resident_pages_checked.try_set(expected_resident_pages));
-    const auto page_size = SlicePool::kSliceSize / resident_pages_checked.to_u64();
+    decltype(slice_page_count()) page_size = 0;
+    REQUIRE(safecpp::try_unsigned_divide(
+        SlicePool::kSliceSize, resident_pages_checked.to_u64(), &page_size));
     touch_slice_pages(sample->recv_slice.data(), page_size);
     touch_slice_pages(sample->send_slice.data(), page_size);
     const auto recv_resident_pages =

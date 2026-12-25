@@ -2859,7 +2859,10 @@ inline void throttle_advance(Connection& conn, ThrottleBytes len) {
     const u64 kNowNs = monotonic_ns();
     const u64 kBase = (kNowNs > conn.throttle_tat_ns) ? kNowNs : conn.throttle_tat_ns;
     // The bounded byte count keeps the product within i64.
-    const i64 delta_ns = len.scaled_by<1'000'000'000>().value() / rate.value();
+    i64 delta_ns = 0;
+    if (!safecpp::try_unsigned_divide(
+            len.scaled_by<1'000'000'000>().to_u64(), rate.to_u64(), &delta_ns))
+        return;
     u64 next_tat = 0;
     if (!checked_add_u64(kBase, range_int{delta_ns}.max(range_constant<0>()).to_u64(), &next_tat))
         next_tat = UINT64_MAX;
