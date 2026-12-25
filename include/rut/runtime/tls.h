@@ -87,6 +87,8 @@ bool tls_handshake_finished(SSL* ssl);
     const char* client_ca_path = nullptr,
     const char* client_crl_path = nullptr,
     bool verify_crl_issuer = false);
+[[nodiscard]] core::Expected<TlsServerOwner, Error> create_tls_server_context_from_identity_file(
+    const char* path, bool offer_h2 = false);
 core::Expected<SSL*, Error> create_tls_server_ssl(TlsServerContext* ctx, i32 fd);
 void destroy_tls_session(SSL* ssl) noexcept;
 // Pooled connections release sessions explicitly before slot reuse. Standalone

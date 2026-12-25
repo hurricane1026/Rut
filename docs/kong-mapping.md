@@ -227,7 +227,7 @@ K080 的[固定公开状态 Redis 示例](redis-availability-cache.md)仅缓存�
 | K133 | Kubernetes Ingress、Gateway API | 部分支持 | [离线 Ingress 转换](ingress-translation.md) | 受限单文件转换，Kubernetes watch、Gateway API 和实时发布仍缺失 | S4.2 |
 | K134 | GitOps/CI/CD | 部分支持 | [离线 GitOps 计划](gitops.md) | 可信单文件计划与下次启动部署，远程传送、签名和实时发布仍缺失 | S4.2 |
 | K135 | 多云、混合云与托管数据面 | 部分支持 | [本地多站点发版](site-release.md) | 逐站点离线计划和下次启动选择，远程分发及托管数据面仍缺失 | S4.2 |
-| K136 | 密钥外置、配置加密与证书轮换（Vault） | 缺失 | 仅编译期 `env()`（写死在产物中） | 运行时密钥/证书热重载（`P5`）+ `P1`（Vault `.rut` 客户端） | S4.2 |
+| K136 | 密钥外置、配置加密与证书轮换（Vault） | 部分支持 | `--tls-identity-file` 在启动时加载限权单文件服务端证书与私钥，原子替换后重启生效 | 运行时证书热重载（`P5`）+ `P1`（Vault `.rut` 客户端）及配置加密 | S4.2 |
 | K137 | 自定义 Lua 插件 | 不纳入 | — | 由 Rut 模块与单一编译链直接替代（无需 Lua） | — |
 | K138 | 外部语言插件（Plugin Runner） | 不纳入 | — | 由 Rut 模块直接替代（不建设多语言 Runner） | — |
 | K139 | Wasm 扩展 | 不纳入 | — | 由 Rut 模块直接替代（不承诺 Wasm 二进制兼容） | — |
