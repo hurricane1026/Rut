@@ -78,6 +78,69 @@ TEST(http_cache, hit_age_expiry_and_owned_copy) {
     CHECK(lookup(*cache, request, 61000000) == HttpCache::Result::Miss);
     CHECK(lookup(*cache, request, 999999) == HttpCache::Result::Miss);
 }
+TEST(http_cache, conditional_get_weak_match_and_no_fill_on_miss) {
+    auto cache = rut::make_mapped<HttpCache>();
+    REQUIRE(store(*cache,
+                  key(),
+                  response("Cache-Control: max-age=60\r\nETag: \"a,b\"\r\nContent-Location: "
+                           "/asset\r\nVary: Accept-Language\r\n")));
+    std::string wire;
+    CHECK(lookup(*cache, key("If-None-Match: W/\"a,b\"\r\n"), 2000000, &wire) ==
+          HttpCache::Result::NotModified);
+    CHECK(wire.starts_with("HTTP/1.1 304 Not Modified\r\n"));
+    CHECK(wire.find("ETag: \"a,b\"\r\n") != std::string::npos);
+    CHECK(wire.find("Content-Location: /asset\r\n") != std::string::npos);
+    CHECK(wire.find("Age: 1\r\n") != std::string::npos);
+    CHECK(wire.find("Content-Length:") == std::string::npos);
+    CHECK(wire.ends_with("\r\n\r\n"));
+    CHECK(lookup(*cache, key("If-None-Match: \"other\"\r\n"), 2000000, &wire) ==
+          HttpCache::Result::Hit);
+    CHECK(wire.ends_with("hello"));
+    CHECK(lookup(*cache, key("If-None-Match: \"A,b\"\r\n"), 2000000) == HttpCache::Result::Hit);
+    CHECK(lookup(*cache, key("If-None-Match: \"a,b\"\r\n"), 61000000) == HttpCache::Result::Bypass);
+    CHECK(lookup(*cache,
+                 key("If-None-Match: \"a,b\"\r\nCache-Control: only-if-cached\r\n"),
+                 61000000) == HttpCache::Result::OnlyCachedMiss);
+    auto request = key("If-None-Match: \"x\"\r\n", 1, "/missing");
+    u8 output[HttpCache::kMaxResponse];
+    i64 written = 0;
+    HttpCache::Token token;
+    CHECK(cache->begin(request, 60, 2000000, true, output, sizeof(output), &written, token) ==
+          HttpCache::Result::Bypass);
+    CHECK_EQ(token.generation, 0u);
+    CHECK(!cache->pending(token));
+}
+
+TEST(http_cache, conditional_invalid_validators_and_vary_bypass) {
+    auto cache = rut::make_mapped<HttpCache>();
+    const std::string maximum = "If-None-Match: \"" + std::string(1022, 'x') + "\"\r\n";
+    const std::string oversized = "If-None-Match: \"" + std::string(1023, 'x') + "\"\r\n";
+    CHECK(key(maximum.c_str()).eligible);
+    CHECK(!key(oversized.c_str()).eligible);
+    CHECK(!key("If-None-Match: *\r\n").eligible);
+    CHECK(!key("If-None-Match: \"a\", \"b\"\r\n").eligible);
+    CHECK(!key("If-None-Match: \"a\"\r\nIf-None-Match: \"a\"\r\n").eligible);
+    CHECK(!key("If-Modified-Since: Mon, 26 Oct 2026 00:00:00 GMT\r\n").eligible);
+    CHECK(!store(*cache, key(), response("Vary: If-None-Match\r\n")));
+    for (const char* headers : {"Cache-Control: max-age=60\r\n",
+                                "Cache-Control: max-age=60\r\nETag: invalid\r\n",
+                                "Cache-Control: max-age=60\r\nETag: \"a\"\r\nETag: \"a\"\r\n"}) {
+        auto request = key();
+        cache->invalidate_host(request.config, request.host);
+        REQUIRE(store(*cache, request, response(headers)));
+        CHECK(lookup(*cache, key("If-None-Match: \"a\"\r\n"), 2000000) ==
+              HttpCache::Result::Bypass);
+        CHECK(lookup(*cache,
+                     key("If-None-Match: \"a\"\r\nCache-Control: only-if-cached\r\n"),
+                     2000000) == HttpCache::Result::OnlyCachedMiss);
+    }
+    auto request = key();
+    cache->invalidate_host(request.config, request.host);
+    REQUIRE(store(*cache, request, response("Cache-Control: max-age=60\r\nETag: W/\"a\"\r\n")));
+    CHECK(lookup(*cache, key("If-None-Match: \"a\"\r\n"), 2000000) ==
+          HttpCache::Result::NotModified);
+}
+
 TEST(http_cache, credentials_ranges_conditionals_and_controls_bypass) {
     const char* denied[] = {"Authorization: Bearer secret\r\n",
                             "X-API-Key: secret\r\n",

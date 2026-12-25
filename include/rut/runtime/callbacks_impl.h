@@ -3234,14 +3234,15 @@ bool try_http_cache_response(Loop* loop, Connection& conn, u16 upstream) {
                                           conn.send_buf.write_avail(),
                                           &length,
                                           replay_mutations);
-    if (result != HttpCache::Result::Hit && result != HttpCache::Result::OnlyCachedMiss)
+    if (result != HttpCache::Result::Hit && result != HttpCache::Result::NotModified &&
+        result != HttpCache::Result::OnlyCachedMiss)
         return false;
     conn.keep_alive = keep_alive;
     if (result == HttpCache::Result::OnlyCachedMiss) {
         conn.resp_status = 504;
         format_static_response(conn, 504, conn.keep_alive);
     } else {
-        conn.resp_status = 200;
+        conn.resp_status = result == HttpCache::Result::NotModified ? 304 : 200;
         conn.send_buf.commit(length);
         if (replay_mutations) {
             if (!loop->alloc_upstream_buf(conn) || !loop->alloc_response_header_buf(conn)) {
@@ -12200,7 +12201,7 @@ void h2_proxy_begin(Loop* loop, Connection& conn) {
             h2_proxy_fail(loop, conn, 504);
             return;
         }
-        if (result == HttpCache::Result::Hit) {
+        if (result == HttpCache::Result::Hit || result == HttpCache::Result::NotModified) {
             // No upstream request is sent on a hit; retire the synthesized request
             // before the response serializer reuses its storage for the body.
             h2->async_synth_sent = h2->async_synth_len;
@@ -12215,8 +12216,14 @@ void h2_proxy_begin(Loop* loop, Connection& conn) {
                 h2_proxy_fail(loop, conn, 502);
                 return;
             }
+            if (result == HttpCache::Result::NotModified &&
+                range_int{parser.header_end}.value() != length) {
+                h2_proxy_fail(loop, conn, 502);
+                return;
+            }
             unsigned content_len = 0;
-            if (!range_int{response.content_length}.to(&content_len)) {
+            if (result != HttpCache::Result::NotModified &&
+                !range_int{response.content_length}.to(&content_len)) {
                 h2_proxy_fail(loop, conn, 502);
                 return;
             }

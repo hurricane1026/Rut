@@ -285,6 +285,15 @@ UDP provides neither delivery acknowledgments nor encryption. For TCP, TLS,
 durable queues, or vendor-specific exports, configure a local logging daemon
 to receive the Unix datagrams and forward them.
 
+### Conditional cached responses
+
+A fresh `@cache` entry with a single valid `ETag` can answer a GET carrying one
+quoted `If-None-Match` tag with 304, using weak comparison. Unsupported forms
+and cache misses are forwarded without filling the cache; `only-if-cached`
+returns 504 on a miss. Origin revalidation and `If-Modified-Since` are not
+supported. See the [HTTP response cache](language-card.md#public-http-response-cache-implemented)
+for limits and bypass rules.
+
 ## 4. Verify a change actually serves
 
 A quick smoke test (no TLS):

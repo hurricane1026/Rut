@@ -72,7 +72,8 @@ inline void http_cache_complete(Connection& conn, const u8* wire, i64 length) {
         return HttpCache::Result::Bypass;
     // Explicit only-if-cached stays on the pre-existing bypass path when
     // response mutations are present; synthetic 504 handling is separate.
-    if (allow_response_mutations && conn.resp_header_mutation_count && key.only_cached)
+    if (allow_response_mutations && conn.resp_header_mutation_count &&
+        (key.only_cached || key.conditional))
         return HttpCache::Result::Bypass;
     return local_http_cache().begin(key,
                                     conn.http_cache_ttl,

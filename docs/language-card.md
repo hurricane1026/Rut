@@ -3463,10 +3463,16 @@ MIME types can be written as strongly-typed dot-enums alongside string literals
 
 This is a bounded, per-shard, in-memory cache for public anonymous content.
 Requests with `Authorization`, `Proxy-Authorization`, `X-API-Key`, cookies,
-bodies, range/conditional headers, or `no-cache`/`no-store` bypass it. Use it
+bodies, range headers, unsupported conditional headers, or `no-cache`/`no-store` bypass it. Use it
 only on public routes: custom credentials in query parameters or other header
-names are not recognized automatically. Request `only-if-cached` returns 504
-on a miss. Request `max-age` and `min-fresh` can tighten freshness.
+names are not recognized automatically. A single quoted `If-None-Match` entity
+tag of at most 1024 bytes after trimming whitespace, optionally prefixed by `W/`,
+is compared weakly against a fresh cached
+response's single valid `ETag`. A match returns a bodyless 304; a mismatch
+returns the cached 200. Lists and `*` bypass the cache. A conditional miss,
+expired entry or missing, invalid or duplicate stored `ETag` is forwarded
+without a cache fill. `Vary: If-None-Match` responses are not stored.
+Request `only-if-cached` returns 504 on a miss. Request `max-age` and `min-fresh` can tighten freshness.
 
 Only complete 200 responses with `Content-Length`, a valid IMF-fixdate `Date`,
 and a wire size at most 16 KiB minus 256 bytes are stored. `private`,
@@ -3481,7 +3487,8 @@ committed Set/Remove mutations for `Access-Control-Allow-Origin`,
 upstream response is stored and the current request's mutations are applied on
 each hit. If the decorated hit exceeds the bounded send buffer, the connection
 closes before sending its response. Other response mutations and HTTP/2 response
-mutations bypass the cache. For requests with these committed mutations, `only-if-cached` retains
+mutations bypass the cache. Conditional requests also bypass with response mutations.
+For requests with these committed mutations, `only-if-cached` retains
 the bypass behavior and can contact upstream.
 
 Keys include configuration, route, upstream, peer address, transport, exact
@@ -3492,7 +3499,7 @@ at dispatch and on successful response headers. Other shards are independent;
 this is not cross-shard write coherence. Configuration reloads start a new
 cache namespace. HTTP/1.1 and HTTP/2 clients work with both I/O backends.
 
-Revalidation (304), stale serving, request coalescing, configurable capacity,
+Origin revalidation and `If-Modified-Since`, stale serving, request coalescing,
 private caches, persistence and distributed invalidation are not implemented.
 
 ### Unified CORS policy

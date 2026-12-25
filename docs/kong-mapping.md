@@ -139,6 +139,8 @@ K059/K063 的[固定服务共享入场配额示例](redis-service-quota.md)使�
 
 ## 7. 缓存与传输优化（K079–K085）
 
+K079 的新鲜缓存条目支持单个 `If-None-Match` 弱比较并可返回本地 304；尚不支持源站重验证。详见[语言卡的 HTTP 响应缓存说明](language-card.md#public-http-response-cache-implemented)。
+
 | 编号 | TODO 条目 | 当前状态 | 已有代码 / 文档证据 | 缺口与所需原语 | 目标 Batch |
 |---|---|---|---|---|---|
 | K079 | HTTP 响应缓存 | 部分支持 | `@cache(ttl:)`（64 条/shard、≤16KB、仅匿名 GET） | 缺可配容量、Vary/304/Stale/Purge/私有隔离（`P4`） | S3.1 |
