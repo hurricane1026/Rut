@@ -1194,6 +1194,25 @@ VerifyResult verify_module_impl(const Module& mod,
         if (seconds != 0) module_has_response_read_timeout = true;
     }
 
+    if (mod.upstream_count > Module::kMaxUpstreams)
+        return verify_fail(summary, VerifyIssueCode::InvalidForwardPreflight, 0);
+    for (range_int<0, Module::kMaxUpstreams + 1> i; i < mod.upstream_count;) {
+        const auto& up = mod.upstreams[i.index()];
+        BackendSlot extra;
+        if (!extra.try_set(up.extra_count) || range_int{up.weight_count} > kMaxStaticBackends ||
+            (!up.has_address && (up.extra_count || up.weight_count || up.failover_mask)) ||
+            (up.weight_count &&
+             range_int{up.weight_count} != (extra + range_constant<1>()).value()))
+            return verify_fail(summary, VerifyIssueCode::InvalidForwardPreflight, 0);
+        BackendCount count;
+        if (!count.try_set(up.has_address ? (extra + range_constant<1>()).value() : 0) ||
+            range_int{up.failover_mask & backend_low_mask(count)}.value() !=
+                range_int{up.failover_mask}.value())
+            return verify_fail(summary, VerifyIssueCode::InvalidForwardPreflight, 0);
+        if (!i.try_set((i + range_constant<1>()).value()))
+            return verify_fail(summary, VerifyIssueCode::InvalidForwardPreflight, 0);
+    }
+
     if (mod.func_count > 0 && mod.functions == nullptr) {
         return verify_fail(summary, VerifyIssueCode::MissingFunction, 0);
     }
@@ -1300,7 +1319,8 @@ VerifyResult verify_module_impl(const Module& mod,
                             return verify_fail(
                                 summary, VerifyIssueCode::InvalidForwardPreflight, fi, bi, ii);
                         const auto& up = mod.upstreams[ch_upstream];
-                        if (!up.has_address || !up.port || up.extra_count > 7)
+                        if (!up.has_address || !up.port ||
+                            range_int{up.extra_count} > rir::Module::Upstream::kMaxExtraBackends)
                             return verify_fail(
                                 summary, VerifyIssueCode::InvalidForwardPreflight, fi, bi, ii);
                         for (u32 i = 0; i < up.extra_count; ++i) {

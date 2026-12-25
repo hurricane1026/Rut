@@ -949,6 +949,9 @@ policy; `websocket(...)` does not accept these arguments. Native ABI 28 requires
 recompiling older artifacts. See [the implementation design](consistent-hash-design.md)
 for the deterministic algorithm and compatibility boundaries.
 
+A static IPv4 upstream accepts up to 16 backends. DNS snapshots remain limited to
+eight addresses; connect attempts and active-probe concurrency remain capped at eight.
+
 Weighted backends use a Swift dictionary literal:
 `backends: ["127.0.0.1:9001": 3, "127.0.0.1:9002": 1]`.
 Keys are endpoint string literals and values are literal integers (0–65535;

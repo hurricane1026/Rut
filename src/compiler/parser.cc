@@ -4391,8 +4391,7 @@ struct Parser {
                     seen_connect_attempts = true;
                     auto lit = expect(TokenType::IntLit);
                     if (!lit) return core::make_unexpected(lit.error());
-                    auto attempts =
-                        parse_integer_literal<AstUpstreamDecl::kMaxBackends>(*lit.value());
+                    auto attempts = parse_integer_literal<8>(*lit.value());
                     if (!attempts) return core::make_unexpected(attempts.error());
                     if (attempts.value().value() == 0)
                         return frontend_error(
@@ -4756,8 +4755,7 @@ struct Parser {
                                                       hc_key);
                             auto lit = expect(TokenType::IntLit);
                             if (!lit) return core::make_unexpected(lit.error());
-                            auto parsed =
-                                parse_integer_literal<AstUpstreamDecl::kMaxBackends>(*lit.value());
+                            auto parsed = parse_integer_literal<8>(*lit.value());
                             if (!parsed) return core::make_unexpected(parsed.error());
                             if (parsed.value().value() == 0)
                                 return frontend_error(FrontendError::InvalidInteger,

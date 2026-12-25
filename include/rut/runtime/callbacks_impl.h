@@ -372,7 +372,7 @@ namespace detail {
 using BackendSlot = range_int<0, UpstreamTarget::kMaxBackends>;
 using BackendCount = range_int<1, __int128_t{UpstreamTarget::kMaxBackends} + 1>;
 using BackendWeightTotal = range_int<0, __int128_t{UpstreamTarget::kMaxBackends} * UINT16_MAX + 1>;
-static_assert(UpstreamTarget::kMaxBackends == 8);
+static_assert(range_constant<UpstreamTarget::kMaxBackends>().value() == kMaxStaticBackends);
 
 template <typename T>
 [[nodiscard]] inline decltype(IoEvent::result) checked_io_result(T value) {
@@ -381,9 +381,8 @@ template <typename T>
     return checked.to<decltype(IoEvent::result)>();
 }
 
-[[nodiscard]] constexpr u8 backend_bit(BackendSlot slot) {
-    constexpr u8 kBits[] = {1, 2, 4, 8, 16, 32, 64, 128};
-    return slot.at(kBits);
+[[nodiscard]] constexpr BackendMask backend_bit(BackendSlot slot) {
+    return rut::backend_bit(slot);
 }
 
 // A cursor can outlive a change in pool size. Normalize it once, then wrap
@@ -400,7 +399,8 @@ struct BackendRotation {
     [[nodiscard]] BackendSlot take() {
         const auto slot = next;
         const auto following = slot + range_constant<1>();
-        next = following < count.value() ? bounded_remainder<8>(following.to_u64()) : BackendSlot{};
+        next = following < count.value() ? bounded_remainder<kMaxStaticBackends>(following.to_u64())
+                                         : BackendSlot{};
         return slot;
     }
 };
@@ -409,18 +409,19 @@ struct BackendRotation {
 // Round-robin over enabled backends, preferring healthy endpoints. If all
 // enabled backends are ejected, fail open to the first enabled endpoint in
 // rotation. Returning backend_count means no endpoint is enabled.
-inline u32 select_backend(u16 upstream_id,
-                          u32 backend_count,
-                          u64 now_us,
-                          const u16* weights,
-                          bool strict = false,
-                          u8 excluded = 0,
-                          const UpstreamTarget* readiness_target = nullptr) {
+[[nodiscard]] inline decltype(UpstreamTarget::addr_count) select_backend(
+    u16 upstream_id,
+    decltype(UpstreamTarget::addr_count) backend_count,
+    u64 now_us,
+    const u16* weights,
+    bool strict = false,
+    BackendMask excluded = 0,
+    const UpstreamTarget* readiness_target = nullptr) {
     static thread_local u16 rr_cursor[RouteConfig::kMaxUpstreams] = {};
     if (backend_count == 0 || backend_count > UpstreamTarget::kMaxBackends ||
         upstream_id >= RouteConfig::kMaxUpstreams)
         return backend_count;
-    if (backend_count == 1 && !strict && !readiness_target)
+    if (backend_count == 1 && !strict && !readiness_target && excluded == 0)
         return weights && weights[0] == 0 ? backend_count : 0;
     auto& cursor = rr_cursor[upstream_id];
     detail::BackendRotation rotation;
@@ -481,15 +482,14 @@ inline bool upstream_capacity_available(const UpstreamTarget& target, u16 uid, u
 
 // Choose the regular tier while any enabled, ready and healthy regular target
 // exists; otherwise choose the corresponding backup tier.
-inline u8 failover_eligible(const UpstreamTarget& target, u16 uid, u64 now) {
+[[nodiscard]] inline BackendMask failover_eligible(const UpstreamTarget& target, u16 uid, u64 now) {
     detail::BackendCount count;
-    constexpr u8 kValidMasks[] = {0, 1, 3, 7, 15, 31, 63, 127, 255};
     if (target.failover_mask == 0 || !count.try_set(target.addr_count)) return 0;
     const u64 kFailoverMask = target.failover_mask;
-    const u64 kValidMask = count.at(kValidMasks);
+    const u64 kValidMask = backend_low_mask(rut::BackendCount{count});
     if ((kFailoverMask & ~kValidMask) != 0 || !upstream_capacity_available(target, uid, now))
         return 0;
-    u8 regular = 0, backup = 0;
+    BackendMask regular = 0, backup = 0;
     detail::BackendSlot i;
     while (i < target.addr_count) {
         const auto index = i.index();
@@ -507,7 +507,8 @@ inline u8 failover_eligible(const UpstreamTarget& target, u16 uid, u64 now) {
     return regular != 0 ? regular : backup;
 }
 
-inline u32 select_strict_backend(const UpstreamTarget& target, u16 uid, u64 now, u8 excluded) {
+[[nodiscard]] inline decltype(UpstreamTarget::addr_count) select_strict_backend(
+    const UpstreamTarget& target, u16 uid, u64 now, BackendMask excluded) {
     if (!upstream_capacity_available(target, uid, now)) return target.addr_count;
     return select_backend(uid, target.addr_count, now, target.weights, true, excluded, &target);
 }
@@ -515,22 +516,24 @@ inline u32 select_strict_backend(const UpstreamTarget& target, u16 uid, u64 now,
 // Selection uses only the owning shard's sidecar in the pinned configuration.
 // Ties rotate at this forward site. Health eligibility matches existing fail-open
 // behavior: if every unattempted endpoint is ejected, consider that remaining set.
-inline u32 select_forward_backend(const RouteConfig* cfg,
-                                  u32 shard,
-                                  ForwardLoadBalance spec,
-                                  u16 uid,
-                                  u32 count,
-                                  u64 now,
-                                  u8 excluded_backends) {
+[[nodiscard]] inline decltype(UpstreamTarget::addr_count) select_forward_backend(
+    const RouteConfig* cfg,
+    decltype(UpstreamTarget::addr_count) shard,
+    ForwardLoadBalance spec,
+    u16 uid,
+    decltype(UpstreamTarget::addr_count) count,
+    u64 now,
+    BackendMask excluded_backends) {
     if (!cfg || shard >= kMaxShards || uid >= cfg->upstream_count || count == 0 ||
         count > UpstreamTarget::kMaxBackends || count != cfg->upstreams[uid].addr_count)
         return count;
-    if (!forward_load_balance_valid(spec)) return count;
+    if (!forward_load_balance_valid(spec) || cfg->backend_selection.constructed() != kMaxShards)
+        return count;
     const auto& target = cfg->upstreams[uid];
     const bool strict = target.minimum_healthy_weight_percent != 0 || target.failover_mask != 0;
     if (target.failover_mask != 0) {
         if (spec.policy == LoadBalancePolicy::ConsistentHash) return count;
-        excluded_backends |= (~ModularBits{failover_eligible(target, uid, now)}).bits();
+        excluded_backends |= (0xffffu ^ failover_eligible(target, uid, now));
     }
     // Native callers without a compiled forward site retain their legacy path.
     if (spec.policy == LoadBalancePolicy::None) {
@@ -551,7 +554,7 @@ inline u32 select_forward_backend(const RouteConfig* cfg,
     detail::BackendRotation rotation;
     if (!rotation.start(count, cursor)) return count;
     const auto pool_size = rotation.count;
-    u8 ready = 0, healthy = 0;
+    BackendMask ready = 0, healthy = 0;
     for (detail::BackendSlot step; step.value() < pool_size.value();) {
         const auto slot = rotation.take();
         const auto i = slot.to<decltype(count)>();
@@ -563,8 +566,8 @@ inline u32 select_forward_backend(const RouteConfig* cfg,
         }
         if (!step.try_set((step + range_constant<1>()).value())) break;
     }
-    const u8 candidates = strict || healthy != 0 ? healthy : ready;
-    u8 eligible = 0;
+    const BackendMask candidates = strict || healthy != 0 ? healthy : ready;
+    BackendMask eligible = 0;
     u32 best = count;
     for (detail::BackendSlot step; step.value() < pool_size.value();) {
         const auto slot = rotation.take();
@@ -609,9 +612,8 @@ inline u32 select_forward_backend(const RouteConfig* cfg,
         if ((eligible & detail::backend_bit(slot)) != 0) {
             const auto i = slot.to<decltype(count)>();
             const auto weight = range_int{weights[i]};
-            if (!(range_int{current[i]} + weight).to(&current[i]) ||
-                !total.try_set((total + weight).value()))
-                return count;
+            if (add_overflow(current[i], weight.to<i64>(), &current[i])) return count;
+            if (!total.try_set((total + weight).value())) return count;
             if (best == count || current[i] > current[best]) {
                 best = i;
                 next_cursor = rotation.next.to<u16>();
@@ -619,7 +621,8 @@ inline u32 select_forward_backend(const RouteConfig* cfg,
         }
         if (!step.try_set((step + range_constant<1>()).value())) break;
     }
-    if (best == count || !(range_int{current[best]} - total).to(&current[best])) return count;
+    if (best == count) return count;
+    if (sub_overflow(current[best], total.to<i64>(), &current[best])) return count;
     cursor = next_cursor;
     return best;
 }
@@ -627,7 +630,8 @@ inline void hold_backend_active(Connection& conn, const RouteConfig* cfg = nullp
     conn.release_backend_active();
     if (!cfg) cfg = conn.request_config.config_ptr();
     if (!cfg || conn.shard_id >= kMaxShards || conn.upstream_idx >= RouteConfig::kMaxUpstreams ||
-        conn.upstream_backend_idx >= UpstreamTarget::kMaxBackends)
+        conn.upstream_backend_idx >= UpstreamTarget::kMaxBackends ||
+        cfg->backend_selection.constructed() != kMaxShards)
         return;
     conn.backend_active =
         &cfg->backend_selection[conn.shard_id].active[conn.upstream_idx][conn.upstream_backend_idx];
@@ -5938,8 +5942,7 @@ void handle_jit_outcome(Loop* loop,
                               target,
                               kUpstreamId,
                               kStartUs,
-                              (~ModularBits{failover_eligible(target, kUpstreamId, kStartUs)})
-                                  .bits())
+                              (0xffffu ^ failover_eligible(target, kUpstreamId, kStartUs)))
                     : target.minimum_healthy_weight_percent != 0
                         ? select_strict_backend(target, kUpstreamId, kStartUs, 0)
                         : select_backend(kUpstreamId,

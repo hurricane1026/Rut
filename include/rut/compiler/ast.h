@@ -442,7 +442,7 @@ struct AstUpstreamDecl {
     //      backend_lits[1..] into the extra-backend arrays on HirUpstream,
     //      so existing single-address readers are unchanged. Mutually
     //      exclusive with host_lit/port_lit (the parser rejects mixing).
-    static constexpr u32 kMaxBackends = 8;
+    static constexpr auto kMaxBackends = kMaxStaticBackends;
     static constexpr i64 kMaxBackendsCap = 32;
     u32 failover_count = 0;
     Str failover_lits[kMaxBackendsCap]{};
@@ -781,7 +781,7 @@ struct AstLimits {
     i64 max_type_pool = 256;
     i64 max_route_statements = 20;
     i64 max_block_statements = 8;
-    i64 max_upstream_backends = 8;
+    i64 max_upstream_backends = kMaxStaticBackends;
     i64 max_struct_fields = 8;
 };
 
@@ -801,7 +801,7 @@ inline void set_global_ast_limits(AstLimits limits) {
     if (limits.max_type_pool == 0) limits.max_type_pool = 256;
     if (limits.max_route_statements == 0) limits.max_route_statements = 20;
     if (limits.max_block_statements == 0) limits.max_block_statements = 8;
-    if (limits.max_upstream_backends == 0) limits.max_upstream_backends = 8;
+    if (limits.max_upstream_backends == 0) limits.max_upstream_backends = kMaxStaticBackends;
     if (limits.max_struct_fields == 0) limits.max_struct_fields = 8;
     mutable_global_ast_limits() = limits;
 }

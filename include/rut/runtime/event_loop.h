@@ -101,7 +101,7 @@ public:
     bool pin_live_dns(Connection& c, const RouteConfig* cfg, u32 id) {
         if (!live_dns_target(cfg, id)) return false;
         const auto& snapshot = live_dns_slots[id].snapshot;
-        range_int<1, __int128_t{UpstreamTarget::kMaxBackends} + 1> address_count;
+        range_int<1, __int128_t{kMaxDnsAddresses} + 1> address_count;
         if (!address_count.try_set(snapshot.count) || monotonic_us() / 1000 >= snapshot.stale_until)
             return false;
         const auto& spec = c.forward_load_balance;
@@ -110,8 +110,8 @@ public:
         if (snapshot.count > 1 && spec.policy != LoadBalancePolicy::RoundRobin &&
             spec.policy != LoadBalancePolicy::ConsistentHash)
             return false;
-        sockaddr_in addresses[UpstreamTarget::kMaxBackends]{};
-        u16 weights[UpstreamTarget::kMaxBackends]{};
+        sockaddr_in addresses[kMaxDnsAddresses]{};
+        u16 weights[kMaxDnsAddresses]{};
         for (u32 i = 0; i < snapshot.count; ++i) {
             addresses[i].sin_family = AF_INET;
             addresses[i].sin_port = cfg->upstreams[id].addrs[0].sin_port;
@@ -120,12 +120,11 @@ public:
         }
         u32 selected = 0;
         if (spec.policy == LoadBalancePolicy::ConsistentHash) {
-            static constexpr u8 kMask[] = {0x00, 0x01, 0x03, 0x07, 0x0f, 0x1f, 0x3f, 0x7f, 0xff};
-            static_assert(sizeof(kMask) > UpstreamTarget::kMaxBackends);
-
-            range_int<0, __int128_t{UpstreamTarget::kMaxBackends} + 1> chosen;
-            if (!chosen.try_set(select_consistent_hash(
-                    spec, addresses, weights, snapshot.count, address_count.at(kMask))))
+            range_int<0, __int128_t{kMaxDnsAddresses} + 1> chosen;
+            BackendCount eligible_count;
+            if (!eligible_count.try_set(address_count.value()) ||
+                !chosen.try_set(select_consistent_hash(
+                    spec, addresses, weights, snapshot.count, backend_low_mask(eligible_count))))
                 return false;
             selected = chosen.to<decltype(selected)>();
         } else if (snapshot.count > 1) {

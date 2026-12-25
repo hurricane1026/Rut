@@ -953,9 +953,8 @@ bool RouteConfig::set_upstream_health_check(u32 uid,
     if (uid >= upstream_count) return false;
     UpstreamTarget& up = upstreams[uid];
     range_int<0, sizeof(up.hc_path)> path_end;
-    if ((interval_ms == 0 && (!up.passive_health.valid() || up.http2)) ||
-        concurrency > UpstreamTarget::kMaxBackends || !headers.valid() ||
-        (headers.count && type == ActiveHealthType::Tcp) ||
+    if ((interval_ms == 0 && (!up.passive_health.valid() || up.http2)) || concurrency > 8 ||
+        !headers.valid() || (headers.count && type == ActiveHealthType::Tcp) ||
         (host.len.value() && (!active_health_host_valid(host) || type == ActiveHealthType::Tcp)) ||
         (https_sni.len.value() && (!valid_probe_tls_name(https_sni) || !up.tls.enabled ||
                                    up.http2 || type != ActiveHealthType::Http)) ||
@@ -1670,6 +1669,8 @@ bool RouteConfig::add_redirect_policy_table(const RedirectPolicySpec* specs, u32
     range_int<0, kMaxUpstreams> index;
     if (!index.try_set(upstream_count))
         return core::make_unexpected(Error::make(ENOSPC, Error::Source::RouteTable));
+    if (!prepare_backend_selection())
+        return core::make_unexpected(Error::make(ENOMEM, Error::Source::Mmap));
     auto& upstream = index.at(upstreams);
     upstream.set_name(name);
     upstream.set_addr(ip, port);

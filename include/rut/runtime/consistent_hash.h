@@ -140,9 +140,9 @@ inline bool consistent_hash_endpoint_less(const sockaddr_in& a, const sockaddr_i
                                                 const sockaddr_in* addresses,
                                                 const u16* weights,
                                                 i64 count,
-                                                u8 eligible) {
+                                                BackendMask eligible) {
     if (spec.hash_status != 1 || !addresses || !weights) return count;
-    using BackendSlots = checked_index_range<8>;
+    using BackendSlots = checked_index_range<kMaxStaticBackends>;
     BackendSlots backends;
     if (!BackendSlots::try_make(count, &backends)) return count;
     BackendSlots::index_type best;

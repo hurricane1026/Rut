@@ -1961,7 +1961,7 @@ int main(int argc, char** argv) {
             for (const auto upstream : upstreams) {
                 const auto& target = upstream.at(program.config.upstreams);
                 if (!target.dns_host[0]) continue;
-                using AddressSlots = checked_index_range<UpstreamTarget::kMaxBackends>;
+                using AddressSlots = checked_index_range<kMaxDnsAddresses>;
                 AddressSlots address_slots;
                 if (target.addr_count == 0 ||
                     !AddressSlots::try_make(target.addr_count, &address_slots) ||
@@ -1976,11 +1976,11 @@ int main(int argc, char** argv) {
                 }
                 auto& slot = upstream.at(live_dns_control.slots);
                 slot.enabled = true;
-                u32 addresses[UpstreamTarget::kMaxBackends]{};
+                DnsResult addresses{};
                 for (const auto address : address_slots)
-                    address.at(addresses) = address.at(target.addrs).sin_addr.s_addr;
+                    address.at(addresses.addresses) = address.at(target.addrs).sin_addr.s_addr;
                 const auto expires = upstream.at(program.dns_expires);
-                if (!slot.snapshot.set(addresses,
+                if (!slot.snapshot.set(addresses.addresses,
                                        address_slots.size().to<decltype(slot.snapshot.count)>(),
                                        live_dns_deadline(expires))) {
                     write_str("invalid live upstream DNS addresses\n");

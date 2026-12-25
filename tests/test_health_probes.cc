@@ -2294,11 +2294,12 @@ TEST(health_probe, classified_policy_shared_validation) {
 TEST(backend_ranges, rotation_wraps_after_pool_resize) {
     detail::BackendRotation rotation;
     CHECK_FALSE(rotation.start(0, 0));
-    CHECK_FALSE(rotation.start(9, 0));
-    for (i64 size = 1; size <= 8; ++size) {
-        REQUIRE(rotation.start(size, UINT16_MAX));
-        range_int<1, 9> divisor;
-        REQUIRE(divisor.try_set(size));
+    CHECK_FALSE(rotation.start(17, 0));
+    for (auto index : checked_index_range<16>::constant<16>()) {
+        const auto size = index + range_constant<1>();
+        REQUIRE(rotation.start(size.value(), UINT16_MAX));
+        range_int<1, 17> divisor;
+        REQUIRE(divisor.try_set(size.value()));
         for (auto step : checked_index_range<16>::constant<16>()) {
             const auto slot = rotation.take();
             const auto position = range_constant<65535>() + step;
@@ -2312,7 +2313,7 @@ TEST(backend_ranges, maximum_weights_and_failover) {
     rut::test::RouteConfigFixture fixture;
     REQUIRE(fixture.config);
     auto& cfg = *fixture.config;
-    cfg.upstream_count = 1;
+    REQUIRE(cfg.add_upstream("api", 0x7f000001, 9001));
     auto& target = cfg.upstreams[0];
     target.addr_count = 8;
     target.minimum_healthy_weight_percent = 100;
@@ -2354,6 +2355,39 @@ TEST(backend_ranges, maximum_weights_and_failover) {
     target.addr_count = 7;
     CHECK_EQ(failover_eligible(target, 0, 0), 0);
     for (u8 i = 0; i < 8; ++i) *backend_health(0, i) = saved[i];
+}
+
+TEST(backend_ranges, high_slots_and_full_mask) {
+    rut::test::RouteConfigFixture fixture;
+    REQUIRE(fixture.config);
+    auto& cfg = *fixture.config;
+    REQUIRE(cfg.add_upstream("api", 0x7f000001, 9001));
+    auto& target = cfg.upstreams[0];
+    target.addr_count = 16;
+    for (auto i : checked_index_range<16>::constant<16>()) {
+        target.weights[i.index()] = UINT16_MAX;
+        *backend_health(0, i.to<decltype(target.addr_count)>()) = {};
+    }
+    CHECK(upstream_capacity_available(target, 0, 0));
+    const ForwardLoadBalance rr{1, LoadBalancePolicy::RoundRobin};
+    CHECK_EQ(select_forward_backend(&cfg, 0, rr, 0, 16, 0, 0x7fff), 15u);
+    CHECK_EQ(select_forward_backend(&cfg, 0, rr, 0, 16, 0, 0xffff), 16u);
+    Connection conn{};
+    conn.shard_id = 0;
+    conn.upstream_idx = 0;
+    conn.upstream_backend_idx = 15;
+    hold_backend_active(conn, &cfg);
+    CHECK_EQ(cfg.backend_selection[0].active[0][15], 1u);
+    conn.release_backend_active();
+    conn.release_backend_active();
+    CHECK_EQ(cfg.backend_selection[0].active[0][15], 0u);
+    target.failover_mask = 0x8000;
+    CHECK_EQ(failover_eligible(target, 0, 0), 0x7fff);
+    for (auto i : checked_index_range<15>::constant<15>())
+        backend_health(0, i.to<decltype(target.addr_count)>())->active_down = true;
+    CHECK_EQ(failover_eligible(target, 0, 0), 0x8000);
+    for (auto i : checked_index_range<16>::constant<16>())
+        *backend_health(0, i.to<decltype(target.addr_count)>()) = {};
 }
 
 TEST(backend_ranges, probe_exact_space_and_invalid_lengths) {

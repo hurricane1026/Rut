@@ -25207,6 +25207,45 @@ TEST(route, populate_route_config_accepts_pre_bound_upstreams) {
     rir.destroy();
 }
 
+TEST(route, populate_failure_restores_backend_selection_ownership) {
+    using namespace rut;
+    constexpr char source[] =
+        "upstream backend at \"127.0.0.1:8080\"\n"
+        "route GET \"/\" { return response(200, body: \"a\") }\n";
+    auto lexed = lex(Str{source, sizeof(source) - 1});
+    REQUIRE(lexed);
+    auto ast = parse_file(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file(*ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir(*hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(*mir.value(), rir));
+    REQUIRE_EQ(rir.module.response_body_count, 1u);
+    static char oversized[RouteConfig::kResponseBodyPoolBytes + 1]{};
+    rir.module.response_bodies[0] = Str{oversized, sizeof(oversized)};
+
+    rut::test::RouteConfigFixture fresh;
+    REQUIRE(fresh.config);
+    CHECK_EQ(fresh.config->backend_selection.constructed(), 0u);
+    CHECK(!populate_route_config(*fresh.config, rir.module));
+    CHECK_EQ(fresh.config->backend_selection.constructed(), 0u);
+    CHECK_EQ(fresh.config->upstream_count, 0u);
+
+    rut::test::RouteConfigFixture bound;
+    REQUIRE(bound.config);
+    REQUIRE(bound.config->add_upstream("backend", 0x7f000001, 8080));
+    auto* original = &bound.config->backend_selection[0];
+    original->active[0][0] = 7;
+    CHECK(!populate_route_config(*bound.config, rir.module));
+    CHECK_EQ(bound.config->backend_selection.constructed(), kMaxShards);
+    CHECK_EQ(&bound.config->backend_selection[0], original);
+    CHECK_EQ(original->active[0][0], 7u);
+    CHECK_EQ(bound.config->upstream_count, 1u);
+    rir.destroy();
+}
+
 // Round-robin backend selection: a multi-backend upstream rotates through its
 // endpoints; a single-backend upstream always returns index 0. Uses dedicated
 // upstream ids so the per-shard (thread_local) cursor + health start clean.

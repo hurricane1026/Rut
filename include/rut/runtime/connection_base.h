@@ -517,9 +517,9 @@ struct RUT_POOLED_OBJECT ConnectionBase {
         }
     }
     u16 upstream_idx;
-    u8 upstream_attempts;            // connect attempts so far (initial + retries) this request
-    u8 upstream_backend_idx;         // which backend endpoint the current connect targets
-    u8 upstream_attempted_backends;  // endpoints already tried by this request
+    u8 upstream_attempts;     // connect attempts so far (initial + retries) this request
+    u8 upstream_backend_idx;  // which backend endpoint the current connect targets
+    BackendMask upstream_attempted_backends;  // endpoints already tried by this request
     bool response_header_timeout_armed;
     bool upstream_write_idle_armed = false;
     bool upstream_write_idle_expiry_pending = false;
@@ -1107,7 +1107,7 @@ struct RUT_POOLED_OBJECT ConnectionBase {
     u16 connect_retry_slot_uid = 0;
     u8 connect_retry_attempts = 0;
     u8 connect_retry_backend_idx = 0;
-    u8 connect_retry_attempted_backends = 0;
+    BackendMask connect_retry_attempted_backends = 0;
 
     // Fail-closed terminal state for an exhausted io_uring episode token. Like
     // upstream_episode, this deliberately survives reset(): a quarantined slot

@@ -26,6 +26,7 @@ def main():
     servers = []
     threads = []
     process = None
+    placeholders = []
     dead = socket.socket()
     dead.bind(('127.0.0.1', 0))  # Reserved but not listening: deterministic refused connect.
     try:
@@ -53,14 +54,29 @@ def main():
         ports = [server.server_port for server in servers]
         addresses = ', '.join(f'"127.0.0.1:{port}": {weight}'
                               for port, weight in zip(ports, (65535, 21845, 0)))
+        for _ in range(14):
+            placeholder = socket.socket()
+            placeholder.bind(('127.0.0.1', 0))
+            placeholders.append(placeholder)
+        addresses16 = [f'"127.0.0.1:{sock.getsockname()[1]}": 0' for sock in placeholders]
+        addresses16.insert(8, f'"127.0.0.1:{ports[0]}": 65535')
+        addresses16.append(f'"127.0.0.1:{ports[1]}": 21845')
+        retry16 = list(addresses16)
+        retry16[8] = f'"127.0.0.1:{dead.getsockname()[1]}": 65535'
+        retry16[15] = f'"127.0.0.1:{ports[1]}": 1'
         disabled = ', '.join(f'"127.0.0.1:{port}": 0' for port in ports)
         source = f'''
 upstream api {{ backends: [{addresses}] }}
+upstream high {{ backends: [{", ".join(addresses16)}] }}
+upstream high_retry {{ backends: [{", ".join(retry16)}] }}
 upstream off {{ backends: [{disabled}] }}
 upstream retry {{ backends: ["127.0.0.1:{dead.getsockname()[1]}": 65535, "127.0.0.1:{ports[1]}": 1] }}
 upstream one {{ connect_attempts: 1, backends: ["127.0.0.1:{dead.getsockname()[1]}": 65535, "127.0.0.1:{ports[1]}": 1] }}
 upstream two {{ connect_attempts: 2, backends: ["127.0.0.1:{dead.getsockname()[1]}": 65535, "127.0.0.1:{ports[1]}": 1] }}
 upstream connect_api {{ backends: ["127.0.0.1:{dead.getsockname()[1]}": 0, "127.0.0.1:{ports[1]}": 1] }}
+route GET "/high-rr" {{ return forward(high, load_balance: .roundRobin) }}
+route GET "/high-least" {{ return forward(high, load_balance: .leastRequests) }}
+route GET "/high-retry" {{ return forward(high_retry, load_balance: .roundRobin) }}
 route GET "/rr" {{ return forward(api, load_balance: .roundRobin) }}
 route GET "/least" {{ return forward(api, load_balance: .leastRequests) }}
 route GET "/off" {{ return forward(off, load_balance: .roundRobin) }}
@@ -110,7 +126,7 @@ route GET "/connect-off" {{
                     connection.close()
 
             for protocol, request in [('H1', h1), ('H2', lambda path: h2_request(port, path, []))]:
-                for path in ('/rr', '/least'):
+                for path in ('/rr', '/least', '/high-rr', '/high-least'):
                     replies = Counter()
                     for _ in range(40):
                         code, body = request(path)
@@ -123,6 +139,7 @@ route GET "/connect-off" {{
                 for _ in range(5):
                     code, body = request('/retry')
                     assert (code, body) == (200, b'B'), (protocol, 'retry', code, body)
+                assert request('/high-retry') == (200, b'B'), protocol
                 assert request('/one')[0] == 502, protocol
                 assert request('/two') == (200, b'B'), protocol
             for path, status in (('/connect', 204), ('/connect-off', 503)):
@@ -141,6 +158,8 @@ route GET "/connect-off" {{
                 process.kill()
                 process.wait()
         dead.close()
+        for placeholder in placeholders:
+            placeholder.close()
         for server in servers:
             server.shutdown()
             server.server_close()

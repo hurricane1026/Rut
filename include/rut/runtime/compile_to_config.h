@@ -564,7 +564,9 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
     //     names match and skips the add loop.
     const bool upstreams_pre_bound = cfg.upstream_count == mod.upstream_count;
     const bool upstreams_empty = cfg.upstream_count == 0;
-    if (!upstreams_empty && !upstreams_pre_bound) return false;
+    if (!upstreams_empty &&
+        (!upstreams_pre_bound || cfg.backend_selection.constructed() != kMaxShards))
+        return false;
 
     // Defensive bounds-checks against malformed modules (e.g. a
     // hand-built rir::Module with inconsistent counts). Refuse before
@@ -672,8 +674,7 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
         if (mod.upstreams[i].minimum_healthy_weight_percent > 100 ||
             !mod.upstreams[i].passive_health.valid() ||
             (mod.upstreams[i].passive_health.enabled && mod.upstreams[i].http2) ||
-            mod.upstreams[i].connect_attempts == 0 ||
-            mod.upstreams[i].connect_attempts > UpstreamTarget::kMaxBackends ||
+            mod.upstreams[i].connect_attempts == 0 || mod.upstreams[i].connect_attempts > 8 ||
             (mod.upstreams[i].connect_timeout_seconds >= TimerWheel::kSlots ||
              mod.upstreams[i].response_header_timeout_seconds >= TimerWheel::kSlots ||
              mod.upstreams[i].response_body_idle_timeout_seconds >= TimerWheel::kSlots ||
@@ -682,6 +683,19 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
 
     for (u32 i = 0; i < mod.upstream_count; ++i) {
         const auto& up = mod.upstreams[i];
+        range_int<0, kMaxStaticBackends> extra_count;
+        if (!extra_count.try_set(up.extra_count) ||
+            range_int{up.weight_count} > kMaxStaticBackends ||
+            (!up.has_address && (up.extra_count || up.weight_count || up.failover_mask)) ||
+            (up.weight_count &&
+             range_int{up.weight_count} != (extra_count + range_constant<1>()).value()))
+            return false;
+        rut::BackendCount backend_count;
+        if (!backend_count.try_set(up.has_address ? (extra_count + range_constant<1>()).value()
+                                                  : 0) ||
+            range_int{up.failover_mask & backend_low_mask(backend_count)}.value() !=
+                range_int{up.failover_mask}.value())
+            return false;
         if (up.dns_host.len.value() != 0) {
             if (!allow_unresolved_dns || !upstreams_empty || !up.dns_host.ptr ||
                 up.dns_host.len.value() >= 254 || !up.has_address || up.port == 0 ||
@@ -1159,6 +1173,7 @@ inline bool populate_route_config_impl(RouteConfig& cfg,
     MappedArray<u8> before;
     if (!before.init_lazy(snapshot_bytes)) return false;
     __builtin_memcpy(before.data(), &cfg, snapshot_bytes);
+    const bool had_backend_selection = cfg.backend_selection.initialized();
     const bool populated = detail::populate_verified_route_config(
         cfg, mod, retain_response_body_views, allow_unresolved_dns);
     const bool strict_copied =
@@ -1167,7 +1182,10 @@ inline bool populate_route_config_impl(RouteConfig& cfg,
          cfg.copy_strict_local_response_table_from_owned(*strict_local_response_probe));
     const bool auth_copied = strict_copied && detail::populate_rs256_configurations(cfg, mod) &&
                              detail::populate_es256_configurations(cfg, mod);
-    if (!auth_copied) __builtin_memcpy(&cfg, before.data(), snapshot_bytes);
+    if (!auth_copied) {
+        if (!had_backend_selection) cfg.backend_selection.destroy();
+        __builtin_memcpy(&cfg, before.data(), snapshot_bytes);
+    }
     return auth_copied;
 }
 
@@ -1221,6 +1239,7 @@ inline bool populate_route_config_for_internal_propagation(RouteConfig& cfg,
     MappedArray<u8> before;
     if (!before.init_lazy(snapshot_bytes)) return false;
     __builtin_memcpy(before.data(), &cfg, snapshot_bytes);
+    const bool had_backend_selection = cfg.backend_selection.initialized();
     const bool populated = detail::populate_verified_route_config(cfg, mod);
     const bool strict_copied =
         populated && (!strict_local_response_probe ||
@@ -1228,6 +1247,7 @@ inline bool populate_route_config_for_internal_propagation(RouteConfig& cfg,
                           *strict_local_response_probe));
     if (!strict_copied || !detail::populate_rs256_configurations(cfg, mod) ||
         !detail::populate_es256_configurations(cfg, mod)) {
+        if (!had_backend_selection) cfg.backend_selection.destroy();
         __builtin_memcpy(&cfg, before.data(), snapshot_bytes);
         return false;
     }

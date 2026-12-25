@@ -6039,6 +6039,16 @@ template <typename Predicate>
                               mir.upstreams.len > 0 ? mir.upstreams[0].span : Span{});
     }
     for (u32 i = 0; i < mir.upstreams.len; i++) {
+        const auto& source_upstream = mir.upstreams[i];
+        range_int<0, kMaxStaticBackends> extra_count;
+        if (!extra_count.try_set(source_upstream.extra_count) ||
+            range_int{source_upstream.weight_count} > kMaxStaticBackends ||
+            (!source_upstream.has_address &&
+             (source_upstream.extra_count || source_upstream.failover_mask)) ||
+            (source_upstream.weight_count &&
+             (!source_upstream.has_address || range_int{source_upstream.weight_count} !=
+                                                  (extra_count + range_constant<1>()).value())))
+            return frontend_error(FrontendError::UnsupportedSyntax, source_upstream.span);
         const Str src_name = mir.upstreams[i].name;
         char* name_buf = nullptr;
         if (src_name.len.value() > 0) {

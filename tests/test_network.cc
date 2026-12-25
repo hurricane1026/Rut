@@ -94736,10 +94736,33 @@ TEST(route_config_fixture, aligns_mmap_storage_before_constructing_snapshot) {
     rut::test::RouteConfigFixture fixture;
     REQUIRE(fixture.config);
     CHECK_EQ(reinterpret_cast<uintptr_t>(fixture.config) % alignof(RouteConfig), 0u);
+    REQUIRE(fixture.config->add_upstream("api", 0x7f000001, 9001));
     CHECK_EQ(reinterpret_cast<uintptr_t>(&fixture.config->backend_selection[0]) %
                  alignof(BackendSelectionState),
              0u);
-    CHECK(fixture.config->add_upstream("api", 0x7f000001, 9001));
+}
+
+TEST(weighted_load_balance, mapped_state_lifetime_and_fail_closed) {
+    rut::test::RouteConfigFixture first;
+    rut::test::RouteConfigFixture second;
+    REQUIRE(first.config);
+    REQUIRE(second.config);
+    CHECK_EQ(first.config->backend_selection.constructed(), 0u);
+    first.config->upstream_count = 1;
+    first.config->upstreams[0].addr_count = 1;
+    const ForwardLoadBalance rr{1, LoadBalancePolicy::RoundRobin};
+    CHECK_EQ(select_forward_backend(first.config, 0, rr, 0, 1, 0, 0), 1u);
+    first.config->upstream_count = 0;
+    REQUIRE(first.config->add_upstream("one", 0x7f000001, 9001));
+    auto* state = &first.config->backend_selection[0];
+    state->active[0][0] = 7;
+    REQUIRE(first.config->add_upstream("two", 0x7f000001, 9002));
+    CHECK_EQ(&first.config->backend_selection[0], state);
+    CHECK_EQ(state->active[0][0], 7u);
+    REQUIRE(second.config->add_upstream("one", 0x7f000001, 9001));
+    CHECK(&second.config->backend_selection[0] != state);
+    CHECK_EQ(second.config->backend_selection[0].active[0][0], 0u);
+    CHECK_EQ(state->active[0][0], 7u);
 }
 
 TEST(weighted_load_balance, minimum_healthy_capacity_uses_configured_weight) {

@@ -59,8 +59,8 @@
 #include <unistd.h>
 
 using namespace rut;
-TEST(native_program, method_rewrite_layout_uses_version_48) {
-    CHECK_EQ(native::kVersion, 48);
+TEST(native_program, static_backend_layout_uses_version_49) {
+    CHECK_EQ(native::kVersion, 49);
     CHECK_EQ(__builtin_offsetof(native::Header, route_count), 28u);
     CHECK_EQ(sizeof(native::Header::route_count), 4u);
     CHECK_NE(43u, native::kVersion);
@@ -68,6 +68,7 @@ TEST(native_program, method_rewrite_layout_uses_version_48) {
     CHECK_NE(45u, native::kVersion);
     CHECK_NE(46u, native::kVersion);
     CHECK_NE(47, native::kVersion);
+    CHECK_NE(48, native::kVersion);
 }
 
 TEST(native_program, method_rewrite_metadata_rejects_invalid_route_shapes) {
@@ -183,6 +184,42 @@ bool load(Source& source, NativeProgram& p, u8 opt = 2) {
     return ok;
 }
 }  // namespace
+
+TEST(native_program, static_backends_and_selection_mapping_round_trip) {
+    Source source;
+    REQUIRE(source.append(
+        "upstream api { backends: [\"127.0.0.1:9001\", \"127.0.0.1:9002\", \"127.0.0.1:9003\", "
+        "\"127.0.0.1:9004\", "
+        "\"127.0.0.1:9005\", \"127.0.0.1:9006\", \"127.0.0.1:9007\", \"127.0.0.1:9008\", "
+        "\"127.0.0.1:9009\", \"127.0.0.1:9010\", \"127.0.0.1:9011\", \"127.0.0.1:9012\", "
+        "\"127.0.0.1:9013\", \"127.0.0.1:9014\", \"127.0.0.1:9015\", \"127.0.0.1:9016\"] }\n"
+        "route GET \"/\" { return forward(api, load_balance: .roundRobin) }\n"));
+    Program owner;
+    REQUIRE(owner.p);
+    REQUIRE(load(source, *owner.p));
+    auto& cfg = owner.p->config;
+    REQUIRE_EQ(cfg.upstream_count, 1);
+    CHECK_EQ(cfg.upstreams[0].addr_count, kMaxStaticBackends);
+    REQUIRE_EQ(cfg.backend_selection.constructed(), kMaxShards);
+    const auto& state = cfg.backend_selection[0];
+    for (const auto slot :
+         checked_index_range<kMaxStaticBackends>::constant<kMaxStaticBackends>()) {
+        CHECK_EQ(slot.at(cfg.upstreams[0].weights), 1);
+        CHECK_EQ(slot.at(state.active[0]), 0);
+        CHECK_EQ(slot.at(state.weighted_current[0]), 0);
+    }
+    CHECK_EQ(state.weighted_eligible[0], 0);
+}
+
+TEST(native_program, without_upstreams_has_no_selection_mapping) {
+    Source source;
+    REQUIRE(source.append("route GET \"/\" { return 200 }\n"));
+    Program owner;
+    REQUIRE(owner.p);
+    REQUIRE(load(source, *owner.p));
+    CHECK_EQ(owner.p->config.upstream_count, 0);
+    CHECK_EQ(owner.p->config.backend_selection.constructed(), 0);
+}
 
 TEST(native_program, method_rewrite_flag_round_trips_through_native_config) {
     Source source;

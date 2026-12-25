@@ -39,7 +39,8 @@ struct StreamHeader {
     char build_id[sizeof(kBuildId)];
     u64 artifact_size;
 };
-constexpr decltype(StreamHeader::version) kVersion = 48;
+// Version 49 expands static upstreams and maps backend selection separately.
+constexpr decltype(StreamHeader::version) kVersion = 49;
 using ArtifactMetadataSize = u32;  // RUT_32BIT: ABI version 47 stores this field in four bytes.
 using ArtifactRouteCount = u32;    // RUT_32BIT: ABI version 47 stores this field in four bytes.
 struct Header {

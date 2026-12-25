@@ -242,11 +242,11 @@ bool dns_hostname(char* name) {
                 bool duplicate = false;
                 for (u32 j = 0; j < result.count; ++j) duplicate |= result.addresses[j] == address;
                 if (!duplicate) {
-                    if (result.count < 8) {
+                    if (result.count < kMaxDnsAddresses) {
                         result.addresses[result.count] = address;
                         result.count = (range_int(result.count) + range_int<1, 2>{})
-                                           .min(range_int<8, 9>{})
-                                           .to<u32>();
+                                           .min(range_constant<kMaxDnsAddresses>())
+                                           .to<decltype(result.count)>();
                     } else {
                         result.overflow = true;
                     }

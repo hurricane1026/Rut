@@ -48,7 +48,7 @@
 | K014 | 请求头、查询条件与表达式路由 | 部分支持 | handler 内可用 `if`/`guard`/`match`、已合并 indexed/multi-value header/query reads 与有界循环 | 缺生产级复杂规则集合/容量与组合审计（`P3`/`P4`） | S1.3 / S3.1 |
 | K015 | API 多版本共存 | 部分支持 | 扁平路径前缀路由 + `ReqSetPath` | 缺生产级路由容量扩展（`P4`） | S1.2 |
 | K016 | URL 前缀剥离、Host/URI 重写 | 部分支持 | `ReqSetPath`、`ReqSetOwnedHeader`、`StrTrimPrefix`/`StrRegexReplace` | 固定 POST 到 PUT 使用 `set_method: "PUT"`，动态方法改写尚缺 | S1.2 |
-| K017 | 多实例与加权负载均衡 | 部分支持 | `.roundRobin`/`.leastRequests`、静态权重与禁用目标（[kong-upstream-weights.md](kong-upstream-weights.md)） | 缺可编程 `forward(backend: idx)`（`P5`）+ 解除后端数量上限（`P4`） | S1.2 / S3.2 |
+| K017 | 多实例与加权负载均衡 | 部分支持 | `.roundRobin`/`.leastRequests`、静态权重与禁用目标（[kong-upstream-weights.md](kong-upstream-weights.md)） | 静态 IPv4 池最多 16 个目标；缺动态目标发布及标签选择 | S1.2 / S3.2 |
 | K018 | 根据客户端或请求属性进行哈希、保持后端选择 | 部分支持 | 显式 `.consistentHash` 与加权 rendezvous（[consistent-hash-design.md](consistent-hash-design.md)） | 完整 Kong Ketama 等价性与自定义动态路由需 `P5` | S3.2 |
 | K019 | 主动健康检查、被动失败检测、故障摘除与恢复 | 部分支持 | `epoll`/`io_uring`/`kqueue` 均支持主动探测（[kong-active-health.md](kong-active-health.md)）与被动阈值 | 缺 HTTPS 探活完整策略、控制面与 `.rut` 熔断写（`P5`） | S3.2 |
 | K020 | 上游连接/读写超时与重试 | 部分支持 | 分阶段超时（connect/header/body_idle/write）与 connect deadline 重试（`#1373`） | 缺通用请求级重试条件/退避/预算（`P5`） | S3.2 |
