@@ -75,6 +75,11 @@ def main():
             catalog_entries.append({'team': 'red', 'workspace': 'red', 'environment': environment,
                                     'cluster': cluster, 'apiId': 'orders', 'apiVersion': 'v1',
                                     'observation': str(path)})
+        dynamic_parent = root / 'dynamic' / 'nested'
+        dynamic_observation = dynamic_parent / 'observation.json'
+        catalog_entries.append({'team': 'red', 'workspace': 'red', 'environment': 'test',
+                                'cluster': 'later', 'apiId': 'orders', 'apiVersion': 'v1',
+                                'observation': str(dynamic_observation)})
         catalog.write_text(json.dumps({'version': 1, 'maxAgeSeconds': 300, 'entries': catalog_entries}))
         catalog.chmod(0o600)
         base = [sys.executable, args.workspace_cli, '--manifest', str(manifest),
@@ -107,13 +112,60 @@ def main():
             response = send(query)
             assert response['status'] == 'ok'
             rows = response['entries']
-            assert [row['state'] for row in rows] == ['match', 'drift', 'unknown', 'stale', 'unknown', 'unknown']
+            assert [row['state'] for row in rows] == ['match', 'drift', 'unknown', 'stale', 'unknown', 'unknown', 'unknown']
             assert rows[0]['observedId'] == ids[('red', 'one')] and type(rows[0]['observedAt']) is int
             assert rows[2]['observedId'] is None and rows[2]['observedAt'] is None
             assert rows[3]['observedId'] == ids[('red', 'one')] and type(rows[3]['observedAt']) is int
             assert all(row['observedId'] is None and row['observedAt'] is None for row in rows[4:])
             assert all(row['apiId'] == 'orders' and row['desiredRevision'] == 1 for row in rows)
             assert str(root) not in json.dumps(response)
+
+            # Known malformed catalog requests are audited once with safe fields.
+            invalid_catalog_requests = [
+                {'action': 'catalog'},
+                {'action': 'catalog', 'team': 'red', 'requestId': 'malformed01', 'secret': '/etc/passwd'},
+                {'action': 'catalog', 'team': 'not a team', 'requestId': 'bad id'},
+            ]
+            audit_path = root / 'red' / 'audit.jsonl'
+            for malformed in invalid_catalog_requests:
+                before = audit_path.read_text().splitlines()
+                response = send(dict(malformed, workspace='red'))
+                after = audit_path.read_text().splitlines()
+                assert response == {'status': 'invalid'}
+                assert len(after) == len(before) + 1
+                row = json.loads(after[-1])
+                assert row['phase'] == 'result' and row['status'] == 'invalid'
+                assert row['workspace'] == 'red' and row['team'] is None
+                assert row['action'] == 'catalog' and row['requestId'] not in ('malformed01', 'bad id')
+                assert 'secret' not in row and '/etc/passwd' not in json.dumps(row)
+
+            # A missing nested parent is unknown at startup, then observed after creation.
+            later = next(row for row in rows if row['cluster'] == 'later')
+            assert later['state'] == 'unknown' and later['observedId'] is None and later['observedAt'] is None
+            dynamic_parent.mkdir(parents=True)
+            dynamic_observation.write_text(json.dumps({'id': ids[('red', 'one')], 'observedAt': int(time.time())}))
+            dynamic_observation.chmod(0o600)
+            later_rows = send(query)['entries']
+            assert next(row for row in later_rows if row['cluster'] == 'later')['state'] == 'match'
+            linked_parent = root / 'linked-parent'
+            linked_parent.mkdir()
+            (linked_parent / dynamic_observation.name).write_text(dynamic_observation.read_text())
+            dynamic_observation.unlink()
+            dynamic_parent.rmdir()
+            (root / 'dynamic').rmdir()
+            (root / 'dynamic').mkdir()
+            dynamic_parent.symlink_to(linked_parent, target_is_directory=True)
+            later_rows = send(query)['entries']
+            later = next(row for row in later_rows if row['cluster'] == 'later')
+            assert later['state'] == 'unknown' and later['observedId'] is None and later['observedAt'] is None
+            dynamic_parent.unlink()
+            (linked_parent / dynamic_observation.name).unlink()
+            linked_parent.rmdir()
+            (root / 'dynamic').rmdir()
+            (root / 'dynamic').write_text('not a directory')
+            later_rows = send(query)['entries']
+            later = next(row for row in later_rows if row['cluster'] == 'later')
+            assert later['state'] == 'unknown' and later['observedId'] is None and later['observedAt'] is None
             assert send(dict(query, team='blue'))['status'] == 'denied'
             assert send(dict(query, workspace='unknown'))['status'] == 'denied'
             assert red == {'status': 'ok', 'id': ids[('red', 'one')], 'revision': 1}
@@ -199,6 +251,9 @@ def main():
                 raise OSError('injected audit failure')
 
             local.instances['red'].audit.append = fail_audit
+            catalog_query = {'action': 'catalog', 'team': 'red', 'workspace': 'red',
+                             'requestId': 'auditcat1'}
+            assert local.handle(uid, json.dumps(catalog_query).encode())['status'] == 'audit-unavailable'
             query = {'action': 'show', 'team': 'red', 'workspace': 'red', 'requestId': 'audit001'}
             assert local.handle(uid, json.dumps(query).encode())['status'] == 'audit-unavailable'
             query.update(team='blue', workspace='blue', requestId='audit002')
