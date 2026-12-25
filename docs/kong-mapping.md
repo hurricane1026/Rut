@@ -193,7 +193,7 @@ K080 的[固定公开状态 Redis 示例](redis-availability-cache.md)仅缓存�
 | K109 | AI 个人敏感信息脱敏（PII） | 缺失 | 无 | `StrRegexReplace` + `P2`（流式/缓冲体改写）+ `.rut` | S4.1 |
 | K110 | 提示词压缩 | 缺失 | 无 | `P1`/`P2` + `.rut` | S4.1 |
 | K111 | 检索增强与上下文注入（RAG） | 缺失 | 无 | `P1`（向量库 `httpCall`）+ `P2`（体改写）+ `.rut` | S4.1 |
-| K112 | LLM 缓存（语义缓存） | 缺失 | 无 | `P1` + `P4` + `.rut` | S4.1 |
+| K112 | LLM 缓存（语义缓存） | 部分支持 | 固定公共标签和受信相似度服务，见 [AI semantic cache](ai-semantic-cache.md) | 通用嵌入、私有数据和供应商实现未提供 | S4.1 |
 | K113 | LLM 改写请求 | 部分支持 | 固定翻译请求及独立业务 HTTPS 调用，见 [AI rewrite](ai-rewrite.md) | 通用改写、原请求修改及流式协议未提供 | S4.1 |
 | K114 | LLM 改写响应 | 部分支持 | 固定公共文章摘要，见 [AI response rewrite](ai-response-rewrite.md) | 通用响应改写、流式协议和私有文章授权未提供 | S4.1 |
 | K115 | 模型评估模型输出（LLM as Judge） | 缺失 | 无 | `P1`（`fire`/`httpCall`）+ `P2` + `.rut` | S4.1 |

@@ -5384,3 +5384,9 @@ See [the metering contract](ai-token-meter.md) for limits and failure handling.
 The [AI result cache example](../examples/ai-result-cache.rut) caches labels
 for a bounded public prompt lexicon using exact decoded input bytes. See [the
 cache contract](ai-result-cache.md) for key isolation and failure handling.
+
+### Fixed public AI semantic cache
+
+The [semantic cache example](../examples/ai-semantic-cache.rut) uses a fixed
+public prompt vocabulary and trusted lookup and store services. See [the
+contract](ai-semantic-cache.md) for score validation and operational limits.
