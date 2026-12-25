@@ -5372,3 +5372,9 @@ The [AI quota example](../examples/ai-token-quota.rut) reserves a requested
 maximum against one Redis fixed window before calling the chat adapter. See
 [the quota contract](ai-token-quota.md) for validation, failure and sharing
 limits. This uses existing Rut, Redis and HTTPS capabilities.
+
+### Fixed AI output metering
+
+The [AI metering example](../examples/ai-token-meter.rut) reserves output
+tokens in Redis, validates a fixed chat response and settles its reported usage.
+See [the metering contract](ai-token-meter.md) for limits and failure handling.
