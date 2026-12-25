@@ -18,6 +18,7 @@
 #else
 #include "rut/runtime/kqueue_event_loop.h"
 #endif
+#include "rut/runtime/config_reload_batch.h"
 #include "rut/runtime/listener.h"
 #include "rut/runtime/listener_context.h"
 #include "rut/runtime/live_dns.h"
@@ -557,6 +558,7 @@ template <typename EventLoopType>
                                                  SourceAccessLogFd* source_live_fd,
                                                  AccessLogFormatProfile source_live_format,
                                                  const RouteConfig* route_config,
+                                                 const RouteConfig* alternate_config,
                                                  bool serve_metrics,
                                                  bool relay_stats_enabled) {
     using ShardSlots = checked_index_range<kMaxShards>;
@@ -869,6 +871,10 @@ template <typename EventLoopType>
     sigaddset(&wait_set, SIGINT);
     sigaddset(&wait_set, SIGTERM);
     if (consumer_file_path) sigaddset(&wait_set, SIGHUP);
+    if (alternate_config) {
+        sigaddset(&wait_set, SIGUSR1);
+        sigaddset(&wait_set, SIGUSR2);
+    }
     pthread_sigmask(SIG_BLOCK, &wait_set, nullptr);
 
     if (source_live_fd != nullptr) {
@@ -1139,10 +1145,42 @@ template <typename EventLoopType>
     write_u32(shard_count);
     write_str(" shard(s)\n");
 
+    ConfigReloadBatch<EventLoopType, kMaxShards> config_batch(shards, shard_count);
+    u64 config_ticket = 0;
+    bool config_pending = false;
+    bool config_live_alternate = false;
+    bool config_target_alternate = false;
+    bool config_failed = false;
+    auto finish_config_batch = [&]() {
+        if (!config_pending) return true;
+        const auto snapshot = config_batch.poll(config_ticket);
+        if (snapshot.outcome == ConfigBatchOutcome::Pending ||
+            snapshot.outcome == ConfigBatchOutcome::Stale || !config_batch.consume(config_ticket)) {
+            write_str("Config switch failed\n");
+            return false;
+        }
+        config_pending = false;
+        if (snapshot.outcome == ConfigBatchOutcome::Partial) {
+            write_str("Config switch failed\n");
+            return false;
+        }
+        if (snapshot.outcome == ConfigBatchOutcome::Installed) {
+            config_live_alternate = config_target_alternate;
+            write_str(config_live_alternate ? "Config installed: alternate ticket="
+                                            : "Config installed: primary ticket=");
+            write_u64(config_ticket);
+            write_str("\n");
+        } else {
+            write_str("Config switch rejected or cancelled\n");
+        }
+        return true;
+    };
     auto stop_all_shards = [&]() {
+        if (config_pending) (void)config_batch.cancel_queued(config_ticket);
         for (const auto i : shard_slots) i.at(shards).stop();
         for (const auto i : shard_slots) i.at(shards).join();
-        return finish_access_logs_and_shutdown();
+        const bool batch_ok = finish_config_batch();
+        return finish_access_logs_and_shutdown() && batch_ok;
     };
 
     // Poll for SIGINT/SIGTERM — signals remain blocked and sigtimedwait() is
@@ -1194,7 +1232,9 @@ template <typename EventLoopType>
         sig = -1;
         if (sigpending(&pending) == 0 &&
             (sigismember(&pending, SIGINT) || sigismember(&pending, SIGTERM) ||
-             (consumer_file_path && sigismember(&pending, SIGHUP)))) {
+             (consumer_file_path && sigismember(&pending, SIGHUP)) ||
+             (alternate_config &&
+              (sigismember(&pending, SIGUSR1) || sigismember(&pending, SIGUSR2))))) {
             const int error = sigwait(&wait_set, &sig);
             if (error != 0) {
                 sig = -1;
@@ -1218,6 +1258,41 @@ template <typename EventLoopType>
             live_dns_query.close();
             if (!stop_all_shards()) write_str("Shutdown cleanup was incomplete\n");
             return {RunShardsOutcomeKind::Failure};
+        }
+        if (alternate_config && (sig == SIGUSR1 || sig == SIGUSR2)) {
+            const bool target = sig == SIGUSR1;
+            if (config_pending) {
+                write_str("Config switch busy\n");
+            } else if (target == config_live_alternate) {
+                write_str(target ? "Config already active: alternate\n"
+                                 : "Config already active: primary\n");
+            } else if (config_ticket == ShardControlBlock::kTrackedMaxTicket) {
+                write_str("Config switch failed\n");
+                config_failed = true;
+                break;
+            } else {
+                u64 next_ticket = 0;
+                if (add_overflow(config_ticket, u64{1}, &next_ticket)) {
+                    write_str("Config switch failed\n");
+                    config_failed = true;
+                    break;
+                }
+                config_ticket = next_ticket;
+                const auto start =
+                    config_batch.begin(target ? alternate_config : route_config, config_ticket);
+                if (start == ConfigBatchStart::Started) {
+                    config_pending = true;
+                    config_target_alternate = target;
+                } else {
+                    write_str("Config switch busy or unavailable\n");
+                }
+            }
+        }
+        if (config_pending &&
+            config_batch.poll(config_ticket).outcome != ConfigBatchOutcome::Pending &&
+            !finish_config_batch()) {
+            config_failed = true;
+            break;
         }
         if (consumer_file_path && sig == SIGHUP) reload_requested = true;
         if (adopting) {
@@ -1249,7 +1324,8 @@ template <typename EventLoopType>
     }
 
     live_dns_query.close();
-    if (source_live_fatal.kind != SourceLiveAccessLogFatalKind::None || backend_error != 0) {
+    if (source_live_fatal.kind != SourceLiveAccessLogFatalKind::None || backend_error != 0 ||
+        config_failed) {
         report_runtime_failures();
         if (!stop_all_shards()) write_str("Shutdown cleanup was incomplete\n");
         return {RunShardsOutcomeKind::Failure};
@@ -1263,6 +1339,7 @@ template <typename EventLoopType>
     // Each shard will: respond with Connection: close on new requests,
     // probabilistically close idle connections, and exit when empty or
     // when the drain deadline is reached.
+    if (config_pending) (void)config_batch.cancel_queued(config_ticket);
     for (const auto i : shard_slots) i.at(shards).drain(drain_secs);
 
     // Wait for all shard threads to finish (they exit after drain completes).
@@ -1271,7 +1348,8 @@ template <typename EventLoopType>
     const bool backend_failed_during_drain = observe_backend_failure();
 
     if (source_live_failed_during_drain || backend_failed_during_drain) report_runtime_failures();
-    const bool cleanup_succeeded = finish_access_logs_and_shutdown();
+    const bool batch_succeeded = finish_config_batch();
+    const bool cleanup_succeeded = finish_access_logs_and_shutdown() && batch_succeeded;
 
     if (source_live_failed_during_drain || backend_failed_during_drain || !cleanup_succeeded) {
         return {RunShardsOutcomeKind::Failure};
@@ -1309,6 +1387,7 @@ int main(int argc, char** argv) {
     const char* tls_client_crl_path = nullptr;
     bool tls_client_crl_verify_issuer = false;
     const char* config_path = nullptr;
+    const char* alternate_path = nullptr;
     ListenerSpec source_listener{};
     bool source_listener_present = false;
     AccessLogSinkSpec source_access_log{};
@@ -1364,6 +1443,16 @@ int main(int argc, char** argv) {
     //   shadowing any user route on that path. Non-GET methods are unaffected.
     for (auto i = ArgumentIndex::constant<1>(); i < argc; i = next_argument(i)) {
         const auto next = next_argument(i);
+        if (str_eq(argv[i.index()], "--alternate-config")) {
+            if (alternate_path || next >= argc || !argv[next.index()][0] ||
+                starts_with_dash_dash(argv[next.index()])) {
+                write_str("--alternate-config requires one source path\n");
+                return 1;
+            }
+            i = next;
+            alternate_path = argv[i.index()];
+            continue;
+        }
         if (str_eq(argv[i.index()], "--upstream-keepalive-max-requests")) {
             if (upstream_max_requests_specified || next >= argc ||
                 !is_all_digits(argv[next.index()])) {
@@ -1773,6 +1862,28 @@ int main(int argc, char** argv) {
         }
     }
 
+    if (alternate_path) {
+#if !defined(RUT_ENABLE_JIT) || !defined(__linux__)
+        write_str("--alternate-config requires Linux and JIT\n");
+        return 1;
+#else
+        if (!config_path || !cli_port_present || ebpf_plan_requested || live_dns_enabled ||
+            cli_access_log_path_present || access_log_syslog || consumer_file_path) {
+            write_str(
+                "--alternate-config requires a primary source and CLI port; logs, consumer "
+                "registry, eBPF and live DNS are unsupported\n");
+            return 1;
+        }
+        sigset_t alternate_set;
+        sigemptyset(&alternate_set);
+        sigaddset(&alternate_set, SIGUSR1);
+        sigaddset(&alternate_set, SIGUSR2);
+        if (pthread_sigmask(SIG_BLOCK, &alternate_set, nullptr) != 0) {
+            write_str("Cannot block configuration signals\n");
+            return 1;
+        }
+#endif
+    }
     if (ebpf_plan_requested) {
         if (jwt_signing_key_file || jwt_signing_key_id) {
             write_str("eBPF plan diagnostics do not accept JWT signing key options\n");
@@ -1907,14 +2018,24 @@ int main(int argc, char** argv) {
     // Keep the owner alive until every shard has joined and keep the
     // 1.28 MB RouteConfig off the stack.
     const RouteConfig* route_config = nullptr;
+    const RouteConfig* alternate_config = nullptr;
 #ifdef RUT_ENABLE_JIT
     MappedArray<NativeProgram> program_storage;
-    auto program_allocation = program_storage.init(1);
+    auto program_allocation = program_storage.init(alternate_path ? 2 : 1);
     if (!program_allocation) {
         write_error("Failed to allocate native program", program_allocation.error());
         return 1;
     }
     NativeProgram& program = program_storage[0];
+    struct ProgramCleanup {
+        MappedArray<NativeProgram>& storage;
+        bool primary = false;
+        bool alternate = false;
+        ~ProgramCleanup() {
+            if (alternate) storage[1].destroy();
+            if (primary) storage[0].destroy();
+        }
+    } program_cleanup{program_storage};
     if (config_path) {
         char msg[512];
         if (!load_native_program(config_path,
@@ -1924,14 +2045,33 @@ int main(int argc, char** argv) {
                                  bounded_remainder<256>(opt_level).to<u8>(),
                                  ebpf_plan_requested,
                                  upstream_dns_server,
-                                 upstream_dns_port)) {
+                                 upstream_dns_port,
+                                 alternate_path != nullptr)) {
             write_str("Failed to load ");
             write_str(config_path);
             write_str(": ");
             write_str(msg);
             write_str("\n");
-            program.destroy();
             return 1;
+        }
+        program_cleanup.primary = true;
+        if (alternate_path) {
+            if (!load_native_program(alternate_path,
+                                     program_storage[1],
+                                     msg,
+                                     sizeof(msg),
+                                     bounded_remainder<256>(opt_level).to<u8>(),
+                                     false,
+                                     upstream_dns_server,
+                                     upstream_dns_port,
+                                     true)) {
+                write_str("Failed to load alternate config: ");
+                write_str(msg);
+                write_str("\n");
+                return 1;
+            }
+            program_cleanup.alternate = true;
+            alternate_config = &program_storage[1].config;
         }
         if (ebpf_plan_requested) {
             bool ok;
@@ -1943,7 +2083,6 @@ int main(int argc, char** argv) {
                 }
             } else
                 ok = write_ebpf_plan_json(program, STDOUT_FILENO);
-            program.destroy();
             return ok ? 0 : 1;
         }
         if (live_dns_enabled) {
@@ -1951,7 +2090,6 @@ int main(int argc, char** argv) {
             UpstreamSlots upstreams;
             if (!UpstreamSlots::try_make(program.config.upstream_count, &upstreams)) {
                 write_str("invalid upstream count for live DNS\n");
-                program.destroy();
                 return 1;
             }
             live_dns_stale_ms = upstream_dns_stale_ttl.scaled_by<1000>().to_u64();
@@ -1971,7 +2109,6 @@ int main(int argc, char** argv) {
                     write_str(
                         "live upstream DNS requires 1–8 IPv4 addresses and no TLS, H2, failover or "
                         "health checks\n");
-                    program.destroy();
                     return 1;
                 }
                 auto& slot = upstream.at(live_dns_control.slots);
@@ -1984,7 +2121,6 @@ int main(int argc, char** argv) {
                                        address_slots.size().to<decltype(slot.snapshot.count)>(),
                                        live_dns_deadline(expires))) {
                     write_str("invalid live upstream DNS addresses\n");
-                    program.destroy();
                     return 1;
                 }
                 upstream.at(live_dns_next) = expires;
@@ -2023,9 +2159,6 @@ int main(int argc, char** argv) {
     }
     if (syslog_error) {
         write_str(syslog_error);
-#ifdef RUT_ENABLE_JIT
-        program.destroy();
-#endif
         return 1;
     }
 
@@ -2067,9 +2200,6 @@ int main(int argc, char** argv) {
                 write_str("Conflicting source accessLog and --access-log-path-only\n");
                 break;
         }
-#ifdef RUT_ENABLE_JIT
-        program.destroy();
-#endif
         return 1;
     }
 
@@ -2098,9 +2228,6 @@ int main(int argc, char** argv) {
                     break;
             }
             write_str("\n");
-#ifdef RUT_ENABLE_JIT
-            program.destroy();
-#endif
             return 1;
         }
         source_live_fd = static_cast<SourceAccessLogFd&&>(source_fd.value());
@@ -2125,17 +2252,11 @@ int main(int argc, char** argv) {
             write_str("Invalid source or CLI listener metadata\n");
         else
             write_str("Conflicting source and CLI listen ports\n");
-#ifdef RUT_ENABLE_JIT
-        program.destroy();
-#endif
         return 1;
     }
     const ListenerSpec listener = resolved_listener.value();
     if ((listener.transport == ListenerTransport::Tls) != (tls_server != nullptr)) {
         write_str("Resolved listener transport does not match CLI TLS settings\n");
-#ifdef RUT_ENABLE_JIT
-        program.destroy();
-#endif
         return 1;
     }
 #ifdef RUT_ENABLE_JIT
@@ -2161,9 +2282,6 @@ int main(int argc, char** argv) {
             write_str(" but only ");
             write_u32(shard_count);
             write_str(" shard(s) are configured\n");
-#ifdef RUT_ENABLE_JIT
-            program.destroy();
-#endif
             return 1;
         }
     }
@@ -2204,6 +2322,7 @@ int main(int argc, char** argv) {
                                           source_live_fd_ptr,
                                           source_live_format,
                                           route_config,
+                                          alternate_config,
                                           serve_metrics,
                                           relay_stats_enabled);
 #else
@@ -2212,9 +2331,6 @@ int main(int argc, char** argv) {
     const bool use_io_uring = backend_selection != BackendSelection::Epoll && detect_io_uring();
     if (backend_selection == BackendSelection::IoUring && !use_io_uring) {
         write_str("--backend io_uring requested, but io_uring is unavailable\n");
-#ifdef RUT_ENABLE_JIT
-        program.destroy();
-#endif
         return 1;
     }
     if (use_io_uring) {
@@ -2241,6 +2357,7 @@ int main(int argc, char** argv) {
             source_live_fd_ptr,
             source_live_format,
             route_config,
+            alternate_config,
             serve_metrics,
             relay_stats_enabled);
         if (outcome.kind == RunShardsOutcomeKind::IoUringStartupFailure && tls_server &&
@@ -2267,6 +2384,7 @@ int main(int argc, char** argv) {
                                                  source_live_fd_ptr,
                                                  source_live_format,
                                                  route_config,
+                                                 alternate_config,
                                                  serve_metrics,
                                                  relay_stats_enabled);
         }
@@ -2293,6 +2411,7 @@ int main(int argc, char** argv) {
                                              source_live_fd_ptr,
                                              source_live_format,
                                              route_config,
+                                             alternate_config,
                                              serve_metrics,
                                              relay_stats_enabled);
     }
@@ -2301,7 +2420,6 @@ int main(int argc, char** argv) {
 #ifdef RUT_ENABLE_JIT
     // Shards have joined inside run_shards; safe to release native code
     // and the owned configuration.
-    program.destroy();
 #endif
     return outcome.exit_code();
 }

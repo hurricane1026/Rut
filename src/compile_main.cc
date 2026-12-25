@@ -30,8 +30,9 @@ namespace {
 }  // namespace
 int main(int argc, char** argv) {
     const bool kEbpfPlan = argc == 4 && strcmp(argv[3], "--ebpf-plan") == 0;
-    if ((argc != 3 && !kEbpfPlan) || strlen(argv[2]) != 1 || argv[2][0] < '0' || argv[2][0] > '3' ||
-        isatty(STDOUT_FILENO)) {
+    const bool kRoutesOnly = argc == 4 && strcmp(argv[3], "--routes-only") == 0;
+    if ((argc != 3 && !kEbpfPlan && !kRoutesOnly) || strlen(argv[2]) != 1 || argv[2][0] < '0' ||
+        argv[2][0] > '3' || isatty(STDOUT_FILENO)) {
         fprintf(stderr,
                 "Internal helper: rut-compile SOURCE OPT_LEVEL(0..3); [--ebpf-plan]; binary output "
                 "requires a pipe\n");
@@ -76,7 +77,8 @@ int main(int argc, char** argv) {
                                     static_cast<rut::jit::OptLevel>(argv[2][0] - '0'),
                                     ~rut::u64{0},
                                     true,
-                                    true);
+                                    true,
+                                    kRoutesOnly);
     if (!ok) {
         char message[512];
         rut::format_load_error(error, message, sizeof(message));

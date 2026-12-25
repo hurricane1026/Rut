@@ -4665,3 +4665,68 @@ TEST(native_program, raw_string_slots_reject_negative_before_copy) {
         [&](auto visit) { return native::visit_all_metadata_string_slots(*config, visit); },
         416);
 }
+
+TEST(native_program, routes_only_isolated_bodies_survive_source_removal) {
+    Source a;
+    Source b;
+    REQUIRE(
+        a.append("route GET \"/version\" { return response(200, body: \"blue\") }\n"
+                 "route GET \"/other\" { return response(200, body: \"one\") }\n"));
+    REQUIRE(
+        b.append("route GET \"/other\" { return response(200, body: \"two\") }\n"
+                 "route GET \"/version\" { return response(200, body: \"green\") }\n"));
+    Program first;
+    Program second;
+    REQUIRE(first.p);
+    REQUIRE(second.p);
+    char error[512]{};
+    REQUIRE(load_native_program(a.path, *first.p, error, sizeof(error), 2, false, 0, 53, true));
+    REQUIRE(load_native_program(b.path, *second.p, error, sizeof(error), 2, false, 0, 53, true));
+    REQUIRE_EQ(unlink(a.path), 0);
+    REQUIRE_EQ(unlink(b.path), 0);
+    for (u32 iteration = 0; iteration < 4; ++iteration) {
+        auto& config = iteration % 2 == 0 ? first.p->config : second.p->config;
+        RouteParam params[kMaxRouteParams];
+        u32 count = 0;
+        const auto* route = config.match_canonical(
+            lit_str("version"), kRouteMethodGet, params, &count, kMaxRouteParams);
+        REQUIRE(route);
+        jit::HandlerCtx ctx{};
+        const auto result =
+            jit::HandlerResult::unpack(route->fn(nullptr, &ctx, nullptr, 0, nullptr));
+        REQUIRE_EQ(result.status_code, 200u);
+        REQUIRE(result.upstream_id > 0 && result.upstream_id <= config.response_body_count);
+        const auto& body = config.response_bodies[result.upstream_id - 1];
+        const Str expected = iteration % 2 == 0 ? lit_str("blue") : lit_str("green");
+        CHECK((Str{body.data, body.len}.eq(expected)));
+    }
+}
+
+TEST(native_program, routes_only_rejects_non_route_effects_before_analysis) {
+    const char* rejected[] = {
+        "import \"/missing/rut-profile-import\"\n",
+        "import Crypto\n",
+        "listen :8080\nroute GET \"/\" { return 204 }\n",
+        "upstream origin at \"example.invalid:80\"\nroute GET \"/\" { return 204 }\n",
+        "timer tick { return 204 }\n",
+        "route GET \"/\" { let x = 1; return 204 }\n",
+        "route GET \"/\" { return workload(bytes: 2) }\n",
+        "route GET \"/\" { return response(200, headers: {\"X-Test\": \"a\"}) }\n",
+    };
+    for (const char* text : rejected) {
+        Source source;
+        REQUIRE(source.append(text));
+        Program owner;
+        REQUIRE(owner.p);
+        char error[512]{};
+        CHECK_FALSE(load_native_program(
+            source.path, *owner.p, error, sizeof(error), 2, false, 0, 53, true));
+    }
+    Source source;
+    REQUIRE(source.append("route GET \"/\" { return 204 }\n"));
+    Program owner;
+    REQUIRE(owner.p);
+    char error[512]{};
+    CHECK_FALSE(
+        load_native_program(source.path, *owner.p, error, sizeof(error), 2, true, 0, 53, true));
+}
