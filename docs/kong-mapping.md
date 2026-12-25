@@ -166,7 +166,7 @@ K080 的[固定公开状态 Redis 示例](redis-availability-cache.md)仅缓存�
 | K092 | 云日志（SLS/CLS/GCP Logging） | 部分支持 | 固定 Google Cloud Logging 同步写入，见 [Cloud Logging](cloud-logging.md) | 其他服务、自动令牌刷新及异步投递未提供 | S3.3 |
 | K093 | 错误日志集中收集与轮转 | 部分支持 | 启动期日志与进程信号 | 缺运行时日志导出与轮转策略（`P5`） | S3.3 |
 | K094 | 节点状态、运行时诊断与健康接口 | 部分支持 | `/metrics` 端点 | 缺可编程健康/诊断接口（`P5`） | S4.2 |
-| K095 | 企业 APM（AppDynamics 等） | 缺失 | 无 | 依赖外部代理/HTTP 上报（`P1`）与追踪底座（`P5`） | S3.3 |
+| K095 | 企业 APM（AppDynamics 等） | 部分支持 | 固定 Dynatrace metrics v2 上报，见 [Dynatrace metrics](dynatrace-metrics.md) | 通用 APM、其他供应商和异步导出未提供 | S3.3 |
 
 ## 9. 消息与 Serverless（K096–K102）
 
