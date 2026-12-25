@@ -1397,6 +1397,7 @@ TEST(http2_conn, coalesced_rst_cancels_parked_stream) {
     // serving-layer reset callback.
     c.pending_stream = 1;
     c.pending_is_head = true;
+    c.pending_grpc_web = true;
     u8 rf[kFrameHeaderSize + 4];
     i64 rn = write_rst_stream(rf, 1, Http2Error::Cancel).value();
     ow = 0;
@@ -1407,6 +1408,41 @@ TEST(http2_conn, coalesced_rst_cancels_parked_stream) {
     CHECK(c.async_kind == H2AsyncKind::None);
     CHECK_EQ(c.pending_stream, 0u);
     CHECK_FALSE(c.pending_is_head);
+    CHECK_FALSE(c.pending_grpc_web);
+}
+
+TEST(http2_conn, init_clears_pending_grpc_web_after_connection_reuse) {
+    Http2Conn c;
+    c.init();
+    c.pending_stream = 1;
+    c.pending_grpc_web = true;
+
+    c.init();
+
+    CHECK_EQ(c.pending_stream, 0u);
+    CHECK_FALSE(c.pending_grpc_web);
+}
+
+TEST(http2_conn, resetting_other_stream_preserves_pending_grpc_web) {
+    Http2Conn c;
+    Capture cap;
+    setup(c, cap);
+    c.on_reset = &h2_on_reset_cb;
+    c.last_stream_id = 3;
+    c.pending_stream = 1;
+    c.pending_grpc_web = true;
+
+    u8 out[64];
+    i64 ow = 0;
+    CHECK_FALSE(c.process(kClientPreface, kClientPrefaceLen, out, sizeof(out), &ow, &cap).close);
+    u8 rf[kFrameHeaderSize + 4];
+    const i64 rn = write_rst_stream(rf, 3, Http2Error::Cancel).value();
+    const Http2Result r = c.process(rf, rn, out, sizeof(out), &ow, &cap);
+
+    CHECK_FALSE(r.close);
+    CHECK_EQ(r.consumed, rn);
+    CHECK_EQ(c.pending_stream, 1u);
+    CHECK(c.pending_grpc_web);
 }
 
 // Complement: a NEW request's HEADERS coalesced behind a parked stream stays
