@@ -1324,7 +1324,7 @@ TEST(iouring_idle_trim, every_arm_clears_the_examined_mark_and_connection_stays_
     // interim_resp_count fits existing padding after resp_body_mode.
     // Gauge concurrency leases reserve 8 40-byte GaugeLeaseTokens plus an
     // 8-byte gauge_lease_count (+328 bytes, no extra padding).
-    CHECK_EQ(sizeof(Connection), 7192u);
+    CHECK_EQ(sizeof(Connection), 7200u);
 }
 
 TEST(iouring_idle_trim,
