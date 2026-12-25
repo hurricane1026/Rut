@@ -66,3 +66,18 @@ unsigned c_or_upper_bound(unsigned a, unsigned b) {
 int c_signed_or_upper_bound(int a, int b) {
     return (a | b) + 1; // expected-warning {{integer arithmetic needs a range proof}}
 }
+
+int c_negative_shift_operand(signed char input) {
+    // expected-warning@+1 {{integer arithmetic needs a range proof}}
+    return input << 1;
+}
+int c_positive_shift_operand(unsigned char input) {
+    return input << 1;
+}
+unsigned char c_exact_byte(unsigned short input) {
+    return input >> 8;
+}
+unsigned char c_truncated_byte(unsigned short input) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return input >> 7;
+}

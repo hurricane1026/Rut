@@ -1,4 +1,5 @@
 #include "../testing/test_buffer.h"
+#include "fixture_cmsg_sizes.h"
 #include "fixture_identity_bundle.h"
 #include "fixture_wire.h"
 #include "safecpp/checked_index_range.h"
@@ -116,19 +117,20 @@ static bool send_dropped_raw(int fd,
     message.msg_iov = &vector;
     message.msg_iovlen = 1;
     if (shape != CmsgShape::Missing) {
-        safecpp::range_int<0, (kDroppedFdCount + 1u) * sizeof(int) + 1u> rights_length;
-        if (!rights_length.try_set(arithmetic::checked_test_product<size_t>(count, sizeof(int))))
-            return false;
-        const auto rights_bytes = rights_length.to_u64();
+        safecpp::range_int<0, kDroppedFdCount + 2> bounded_count;
+        if (!bounded_count.try_set(count)) return false;
+        const auto rights_bytes = bounded_count.scaled_by<sizeof(int)>().to_u64();
         message.msg_control = control.data();
-        message.msg_controllen = CMSG_SPACE(rights_bytes);
+        message.msg_controllen =
+            rut::test::RightsCmsgSizes<kDroppedFdCount + 1>::table.spaces[bounded_count.index()];
         if (shape == CmsgShape::ExtraCredentials &&
             !safecpp::try_add_to(&message.msg_controllen, CMSG_SPACE(sizeof(struct ucred))))
             return false;
         cmsghdr* header = CMSG_FIRSTHDR(&message);
         header->cmsg_level = SOL_SOCKET;
         header->cmsg_type = SCM_RIGHTS;
-        header->cmsg_len = CMSG_LEN(rights_bytes);
+        header->cmsg_len =
+            rut::test::RightsCmsgSizes<kDroppedFdCount + 1>::table.lengths[bounded_count.index()];
         memcpy(CMSG_DATA(header), rights.data(), rights_bytes);
         if (shape == CmsgShape::ExtraCredentials) {
             cmsghdr* credentials_header = CMSG_NXTHDR(&message, header);
@@ -204,19 +206,20 @@ static bool send_raw(int fd,
     message.msg_iov = &vector;
     message.msg_iovlen = 1;
     if (shape != CmsgShape::Missing) {
-        safecpp::range_int<0, (kBundleFdCount + 1u) * sizeof(int) + 1u> rights_length;
-        if (!rights_length.try_set(arithmetic::checked_test_product<size_t>(count, sizeof(int))))
-            return false;
-        const auto rights_bytes = rights_length.to_u64();
+        safecpp::range_int<0, kBundleFdCount + 2> bounded_count;
+        if (!bounded_count.try_set(count)) return false;
+        const auto rights_bytes = bounded_count.scaled_by<sizeof(int)>().to_u64();
         message.msg_control = control.data();
-        message.msg_controllen = CMSG_SPACE(rights_bytes);
+        message.msg_controllen =
+            rut::test::RightsCmsgSizes<kBundleFdCount + 1>::table.spaces[bounded_count.index()];
         if (shape == CmsgShape::ExtraCredentials &&
             !safecpp::try_add_to(&message.msg_controllen, CMSG_SPACE(sizeof(struct ucred))))
             return false;
         cmsghdr* header = CMSG_FIRSTHDR(&message);
         header->cmsg_level = SOL_SOCKET;
         header->cmsg_type = SCM_RIGHTS;
-        header->cmsg_len = CMSG_LEN(rights_bytes);
+        header->cmsg_len =
+            rut::test::RightsCmsgSizes<kBundleFdCount + 1>::table.lengths[bounded_count.index()];
         memcpy(CMSG_DATA(header), rights.data(), rights_bytes);
         if (shape == CmsgShape::ExtraCredentials) {
             cmsghdr* credentials_header = CMSG_NXTHDR(&message, header);

@@ -467,9 +467,9 @@ struct DnsPacket {
         return size;
     }
     void size(u32 at) {
-        const auto value =
-            test::checked_test_difference(test::checked_test_difference(length, at), 2);
-        bytes[at] = static_cast<u8>(value >> 8);
+        const auto value = test::checked_test_integer<u16>(
+            test::checked_test_difference(test::checked_test_difference(length, at), 2));
+        bytes[at] = test::checked_test_integer<u8>(value >> 8);
         bytes[test::checked_test_sum(at, 1)] = test::checked_test_integer<u8>(value & 0xffu);
     }
     u32 cname(const char* owner, const char* target, u32 ttl = 30) {

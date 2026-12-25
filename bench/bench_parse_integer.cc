@@ -26,8 +26,13 @@ static uint64_t rng() {
     return random_state;
 }
 template <bool Wide>
+static constexpr uint64_t magnitude_limit(bool negative) {
+    if constexpr (Wide) return negative ? 9223372036854775808ULL : 9223372036854775807ULL;
+    return negative ? 2147483648ULL : 2147483647ULL;
+}
+template <bool Wide>
 static bool finish(uint64_t n, bool negative, int64_t* result) {
-    const uint64_t limit = (Wide ? 9223372036854775807ULL : 2147483647ULL) + negative;
+    const uint64_t limit = magnitude_limit<Wide>(negative);
     if (n > limit) return false;
     return rut::try_signed_magnitude(n, negative, result);
 }
@@ -40,7 +45,7 @@ __attribute__((noinline)) static bool scalar(const char* p, uint32_t len, int64_
         ++p;
     }
     uint64_t n = 0;
-    const uint64_t limit = (Wide ? 9223372036854775807ULL : 2147483647ULL) + negative;
+    const uint64_t limit = magnitude_limit<Wide>(negative);
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < len; ++i) {
         unsigned digit = 0;
         if (rut::sub_overflow(rut::byte_value(p[i.index()]), '0', &digit) || digit > 9 ||

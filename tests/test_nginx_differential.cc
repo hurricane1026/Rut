@@ -9732,10 +9732,12 @@ static bool capture_nginx_default_buffering_eof(u16 frontend_port,
         if (loop_now_ns >= downstream_deadline_ns) break;
         const u64 remaining_ns =
             rut::test::checked_test_difference<size_t>(downstream_deadline_ns, loop_now_ns);
-        const int remaining_ms = static_cast<int>(remaining_ns / 1'000'000ull);
+        const auto remaining_ms = remaining_ns / 1'000'000ull;
         pollfd p{client.fd, POLLIN | POLLHUP | POLLERR, 0};
-        const int ready =
-            poll(&p, 1, remaining_ms > 50 ? 50 : (remaining_ms > 0 ? remaining_ms : 1));
+        const int ready = poll(&p,
+                               1,
+                               rut::test::checked_test_integer<int>(
+                                   remaining_ms > 50 ? 50 : (remaining_ms > 0 ? remaining_ms : 1)));
         if (ready < 0) {
             if (errno == EINTR) continue;
             error = "default-buffering EOF downstream poll failed";

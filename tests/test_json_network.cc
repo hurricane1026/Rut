@@ -889,11 +889,11 @@ TEST(json_network, jwt_decode_verifies_hs256_and_returns_claims) {
             const auto middle =
                 test::checked_test_sum<size_t>(i.to_u64(), 1) < input.size()
                     ? byte_value(input[test::checked_test_sum<size_t>(i.to_u64(), 1)])
-                    : 0;
+                    : 0u;
             const auto right =
                 test::checked_test_sum<size_t>(i.to_u64(), 2) < input.size()
                     ? byte_value(input[test::checked_test_sum<size_t>(i.to_u64(), 2)])
-                    : 0;
+                    : 0u;
             out += alphabet[left >> 2];
             out += alphabet[((left & 3) << 4) | (middle >> 4)];
             if (test::checked_test_sum<size_t>(i.to_u64(), 1) < input.size())

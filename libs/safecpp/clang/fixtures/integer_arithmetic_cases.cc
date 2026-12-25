@@ -1583,3 +1583,44 @@ u32 checked_fixture_aliased_product(u32 bytes) {
     replace_fixture_scale(bytes);
     return bytes * 4;  // expected-warning {{integer arithmetic needs a range proof}}
 }
+
+// A well-defined operation may still lose bits at the destination.
+u8 exact_high_byte(u16 word) {
+    return word >> 8;
+}
+u8 truncated_high_byte(u16 word) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return word >> 7;
+}
+u8 truncated_left_byte(u8 word) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return word << 1;
+}
+u8 exact_unsigned_quotient(u16 word) {
+    return word / 256;
+}
+u8 large_unsigned_quotient(u16 word) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return word / 255;
+}
+signed char exact_negative_quotient(signed char word) {
+    return word / -2;
+}
+signed char large_negative_quotient(signed char word) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return word / -1;
+}
+signed char exact_signed_remainder(int word) {
+    return word % -128;
+}
+u8 negative_remainder(int word) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return word % 10;
+}
+u8 exact_unsigned_remainder(u64 word) {
+    return word % 256;
+}
+u8 large_unsigned_remainder(u64 word) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return word % 257;
+}

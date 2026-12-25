@@ -9134,11 +9134,11 @@ static int dropped_broker_main(const char* executable,
         close(custody_pair[0]);
         custody_pair[0] = -1;
     }
-    const std::vector<unsigned char> status_payload{
-        static_cast<unsigned char>(target_status),
-        static_cast<unsigned char>(target_status >> 8),
-        static_cast<unsigned char>(target_status >> 16),
-        static_cast<unsigned char>(target_status >> 24)};
+    rut::test::FixtureWireWord status_word;
+    static_assert(sizeof(status_word) == sizeof(target_status));
+    __builtin_memcpy(&status_word, &target_status, sizeof(status_word));
+    std::vector<unsigned char> status_payload;
+    rut::test::append_fixture_integer(status_payload, status_word);
     if (!send_frame(control, Frame{kTargetExited, token, status_payload}, kHandshakeMs) ||
         !receive_frame(control, command, kHandshakeMs) || command.type != kRelease ||
         !token_equal(command.token, token) || !command.payload.empty())

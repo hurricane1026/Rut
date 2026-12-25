@@ -2463,7 +2463,7 @@ TEST(http2_conn, fragmented_request_trailers_close_after_local_response) {
     CHECK(stream->state == Http2StreamState::HalfClosedLocal);
     u8 in[512];
     u32 inlen = 0;
-    const u32 first = trailer_payload / 2;
+    const auto first = test::checked_test_integer<unsigned>(trailer_payload / 2);
     test::append_test_frame(in,
                             inlen,
                             put_frame_bounded,
@@ -2520,7 +2520,7 @@ TEST(http2_client, response_end_stream_keeps_open_request_half_closed_remote) {
     fragmented.on_headers = nullptr;
     REQUIRE(fragmented.open_stream(1) != nullptr);
     const auto payload_len = test::checked_test_difference(frame_len, kFrameHeaderSize);
-    const u32 first = payload_len / 2;
+    const auto first = test::checked_test_integer<unsigned>(payload_len / 2);
     u8 fragments[256];
     u32 fragments_len = put_frame(fragments,
                                   Http2FrameType::Headers,

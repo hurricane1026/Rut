@@ -11068,10 +11068,8 @@ TEST(http2, local_stream_window_errors_notify_reset_once) {
         h.type = static_cast<u8>(Http2FrameType::WindowUpdate);
         h.stream_id = stream_id;
         write_frame_header(out, h);
-        out[kFrameHeaderSize + 0] = static_cast<u8>(increment >> 24);
-        out[kFrameHeaderSize + 1] = static_cast<u8>(increment >> 16);
-        out[kFrameHeaderSize + 2] = static_cast<u8>(increment >> 8);
-        out[kFrameHeaderSize + 3] = static_cast<u8>(increment);
+        const auto wire_increment = htonl(increment);
+        __builtin_memcpy(out + kFrameHeaderSize, &wire_increment, sizeof(wire_increment));
     };
     Http2Conn no_room{};
     no_room.init();
@@ -13385,10 +13383,8 @@ TEST(http2, queued_owner_cross_batch_rst_and_window_update) {
         header.type = static_cast<u8>(Http2FrameType::WindowUpdate);
         header.stream_id = stream_id;
         write_frame_header(out, header);
-        out[kFrameHeaderSize + 0] = static_cast<u8>(increment >> 24);
-        out[kFrameHeaderSize + 1] = static_cast<u8>(increment >> 16);
-        out[kFrameHeaderSize + 2] = static_cast<u8>(increment >> 8);
-        out[kFrameHeaderSize + 3] = static_cast<u8>(increment);
+        const auto wire_increment = htonl(increment);
+        __builtin_memcpy(out + kFrameHeaderSize, &wire_increment, sizeof(wire_increment));
     };
     append_window_update(updates, 0, sizeof(body));
     append_window_update(updates + kFrameHeaderSize + 4, 1, sizeof(body));
@@ -13609,10 +13605,8 @@ TEST(http2, queued_owner_cross_batch_queued_rst_and_window_update) {
         header.type = static_cast<u8>(Http2FrameType::WindowUpdate);
         header.stream_id = stream_id;
         write_frame_header(out, header);
-        out[kFrameHeaderSize + 0] = static_cast<u8>(increment >> 24);
-        out[kFrameHeaderSize + 1] = static_cast<u8>(increment >> 16);
-        out[kFrameHeaderSize + 2] = static_cast<u8>(increment >> 8);
-        out[kFrameHeaderSize + 3] = static_cast<u8>(increment);
+        const auto wire_increment = htonl(increment);
+        __builtin_memcpy(out + kFrameHeaderSize, &wire_increment, sizeof(wire_increment));
     };
     append_window_update(updates, 0, sizeof(body));
     append_window_update(updates + kFrameHeaderSize + 4, 3, sizeof(body));

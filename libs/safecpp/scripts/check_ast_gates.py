@@ -1118,6 +1118,9 @@ def main():
     verify_fixture([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
                     str(args.plugin.resolve()), *arithmetic_check, '-Xclang', '-verify',
                     '-std=c11', FIXTURES_DIR / 'integer_arithmetic_c_cases.c'], check=True)
+    for standard in ('c++17', 'c++20'):
+        verify_fixture([args.clang, *load_plugin, *arithmetic_check, '-Xclang', '-verify',
+                        f'-std={standard}', FIXTURES_DIR / 'signed_shift_cases.cc'], check=True)
     if args.require_checked_operands:
         arithmetic_check += ['-Xclang', '-plugin-arg-rut-integer-arithmetic',
                              '-Xclang', 'require-checked-operands']

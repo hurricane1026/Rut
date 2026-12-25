@@ -8922,12 +8922,23 @@ TEST(shard, spawn_stop_join) {
 }
 
 #ifdef __linux__
+TEST(shard, cpu_set_index_bounds) {
+    CpuSetIndex cpu;
+    CHECK(!cpu.try_set(-1));
+    REQUIRE(cpu.try_set(0));
+    CHECK_EQ(cpu.value(), 0);
+    REQUIRE(cpu.try_set(CPU_SETSIZE - 1));
+    CHECK_EQ(cpu.value(), CPU_SETSIZE - 1);
+    CHECK(!cpu.try_set(CPU_SETSIZE));
+}
+
 TEST(shard, affinity_is_applied_before_event_loop_entry) {
     cpu_set_t allowed;
     REQUIRE_EQ(sched_getaffinity(0, sizeof(allowed), &allowed), 0);
     range_int<0, CPU_SETSIZE + 1> cpu;
-    while (cpu < CPU_SETSIZE && !CPU_ISSET(cpu.to<int>(), &allowed)) ++cpu;
-    REQUIRE(cpu < CPU_SETSIZE);
+    CpuSetIndex valid_cpu;
+    while (valid_cpu.try_set(cpu.to<int>()) && !CPU_ISSET(valid_cpu.to<int>(), &allowed)) ++cpu;
+    REQUIRE(valid_cpu.try_set(cpu.to<int>()));
     struct ProbeLoop {
         cpu_set_t observed{};
         int result = -1;
@@ -8936,11 +8947,11 @@ TEST(shard, affinity_is_applied_before_event_loop_entry) {
     } probe;
     Shard<ProbeLoop> shard;
     shard.loop = &probe;
-    REQUIRE(shard.spawn(cpu.to<int>()).has_value());
+    REQUIRE(shard.spawn(valid_cpu.to<int>()).has_value());
     shard.join();
     CHECK_EQ(probe.result, 0);
     CHECK_EQ(CPU_COUNT(&probe.observed), 1);
-    CHECK(CPU_ISSET(cpu.to<int>(), &probe.observed));
+    CHECK(CPU_ISSET(valid_cpu.to<int>(), &probe.observed));
     // The parent must retain its original allowed CPUs.
     cpu_set_t parent;
     REQUIRE_EQ(sched_getaffinity(0, sizeof(parent), &parent), 0);
@@ -12949,7 +12960,9 @@ static BoundedTlsConnectResult ssl_connect_with_deadline(Ops& ops,
     }
 
     const u64 start_us = ops.now_us();
-    const u64 deadline_us = timeout_us > UINT64_MAX - start_us ? UINT64_MAX : start_us + timeout_us;
+    const u64 deadline_us = timeout_us > test::checked_test_difference<u64>(UINT64_MAX, start_us)
+                                ? UINT64_MAX
+                                : test::checked_test_sum<u64>(start_us, timeout_us);
     for (;;) {
         const u64 now_us = ops.now_us();
         if (now_us >= deadline_us) {
@@ -13023,7 +13036,8 @@ static BoundedTlsConnectResult ssl_connect_with_deadline(Ops& ops,
         if (!ready) break;
     }
     const u64 finished_us = ops.now_us();
-    outcome.elapsed_us = finished_us >= start_us ? finished_us - start_us : 0;
+    outcome.elapsed_us =
+        finished_us >= start_us ? test::checked_test_difference<u64>(finished_us, start_us) : 0;
 
     if (changed_flags && ops.set_flags(fd, original_flags) < 0) {
         outcome.restore_error = errno;

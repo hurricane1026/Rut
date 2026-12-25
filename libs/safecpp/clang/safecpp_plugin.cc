@@ -807,7 +807,7 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
                 op &&
                 (arithmetic(op->getOpcode()) || op->getOpcode() == BO_And ||
                  op->getOpcode() == BO_Or || op->getOpcode() == BO_Rem ||
-                 op->getOpcode() == BO_Shl) &&
+                 op->getOpcode() == BO_Div || op->isShiftOp()) &&
                 op->getLHS()->getType()->isIntegerType() &&
                 op->getRHS()->getType()->isIntegerType()) {
                 const auto* lhs = op->getLHS();
@@ -823,14 +823,30 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
                         result = product(a,
                                          {Int::getOneBitSet(Width, b.min.getZExtValue()),
                                           Int::getOneBitSet(Width, b.max.getZExtValue())});
-                } else if (op->getOpcode() == BO_Rem) {
-                    // A fixed nonzero unsigned divisor bounds every remainder,
-                    // independently of aliases or changes to the numerator.
-                    if (expr->getType()->isUnsignedIntegerType()) {
-                        const auto divisor = rhs->getIntegerConstantExpr(context);
-                        if (divisor && !divisor->isZero() && divisor->getBitWidth() < Width) {
-                            const Int upper = divisor->extend(Width) - Int(Width, 1);
-                            if (!upper.isNegative()) result = {Int(Width, 0), upper};
+                } else if (op->getOpcode() == BO_Shr) {
+                    // Sign-extended endpoints also represent unsigned operands
+                    // exactly at Width. C leaves negative right shifts implementation-defined.
+                    const auto bits = context.getIntWidth(expr->getType());
+                    if (b.min == b.max && !b.min.isNegative() && b.max.slt(Int(Width, bits)) &&
+                        (!a.min.isNegative() || context.getLangOpts().CPlusPlus20)) {
+                        const auto count = b.min.getZExtValue();
+                        result = {a.min.ashr(count), a.max.ashr(count)};
+                    }
+                } else if (op->getOpcode() == BO_Div || op->getOpcode() == BO_Rem) {
+                    // The widened endpoints cover the full unsigned domain too.
+                    // Only a fixed nonzero divisor permits these monotone bounds.
+                    if (b.min == b.max && !b.min.isZero()) {
+                        const auto& divisor = b.min;
+                        if (op->getOpcode() == BO_Div) {
+                            result = divisor.isNegative()
+                                         ? Range{a.max.sdiv(divisor), a.min.sdiv(divisor)}
+                                         : Range{a.min.sdiv(divisor), a.max.sdiv(divisor)};
+                        } else {
+                            const Int bound = divisor.abs() - Int(Width, 1);
+                            const Int zero(Width, 0);
+                            result = {
+                                a.min.isNegative() ? llvm::APIntOps::smax(a.min, -bound) : zero,
+                                a.max.isNegative() ? zero : llvm::APIntOps::smin(a.max, bound)};
                         }
                     }
                 } else if (op->getOpcode() == BO_Or) {
@@ -2027,7 +2043,10 @@ public:
                 const auto min_factor = Int::getOneBitSet(Width, b.min.getZExtValue());
                 const auto max_factor = Int::getOneBitSet(Width, b.max.getZExtValue());
                 const auto result = product(a, {min_factor, max_factor});
-                if (!fits(result, limits) || !fits(result, type_range(op->getType())))
+                // In C and pre-C++20, a negative left operand is undefined
+                // even if multiplying by the power of two would fit.
+                if ((!context.getLangOpts().CPlusPlus20 && a.min.isNegative()) ||
+                    !fits(result, limits) || !fits(result, type_range(op->getType())))
                     report(op->getOperatorLoc());
             }
             return true;
@@ -2061,8 +2080,10 @@ public:
             context.getSourceManager().isInSystemHeader(cast->getExprLoc()))
             return true;
         const auto* op = dyn_cast<BinaryOperator>(cast->getSubExpr()->IgnoreParens());
-        if (!op || !arithmetic(op->getOpcode()) || !op->getType()->isIntegerType() ||
-            !cast->getType()->isIntegerType())
+        if (!op || !op->getType()->isIntegerType() || !cast->getType()->isIntegerType())
+            return true;
+        if (!arithmetic(op->getOpcode()) && !op->isShiftOp() && op->getOpcode() != BO_Div &&
+            op->getOpcode() != BO_Rem)
             return true;
         if (!fits(expr_range(op, op->getType()), type_range(cast->getType()))) {
             auto& diagnostics = context.getDiagnostics();

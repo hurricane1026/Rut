@@ -5712,7 +5712,7 @@ route GET "/ws" { return websocket(backend) { message in
         WsInspector inspector;
         const char* fragmented = R"({"type":"subscribe"})";
         const auto size = test_cstr_length(fragmented);
-        const u32 split = size / 2;
+        const auto split = size / 2;
         size_t remaining = 0;
         REQUIRE(!sub_overflow(size, split, &remaining));
         u8 frames[128];
@@ -6082,7 +6082,7 @@ route GET "/ws" { return websocket(backend) { message in
         WsInspector inspector;
         const char* fragmented = R"({"count":42})";
         const auto size = test_cstr_length(fragmented);
-        const u32 split = size / 2;
+        const auto split = size / 2;
         size_t remaining = 0;
         REQUIRE(!sub_overflow(size, split, &remaining));
         u8 frames[128];
