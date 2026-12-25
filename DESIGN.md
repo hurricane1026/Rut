@@ -1641,6 +1641,16 @@ only bounded (8192-byte) valid origin-form targets, preserves percent spelling
 and explicit query bytes, and fails closed on invalid input or ownership failure.
 This does not implicitly normalize routing paths or change route selection.
 
+**Fixed POST to PUT forwarding.** An explicitly configured direct POST route may forward as PUT to a fixed
+plaintext IPv4 HTTP/1 upstream. This delegates the changed upstream operation to
+the gateway. The original method remains the routing and logging identity.
+Only plaintext HTTP/1.1 requests with exactly one Content-Length are supported.
+The body streams, and an interrupted transfer may already have delivered a
+prefix to the upstream. No transaction or automatic retry is promised.
+
+The native artifact format is version 48. Older native artifacts must be
+recompiled for this layout.
+
 Runtime `forward(..., set_body: expression)` accepts the same unwrapped-string
 surface and replaces one fully buffered HTTP/1 Content-Length body before
 upstream connection. The bounded helper rewrites the single Content-Length field

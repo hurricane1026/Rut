@@ -23,6 +23,7 @@ func require_path(_ req: i32) -> i32 {
 }
 chain gate { before require_path(req) }
 route GET "/plain" { return forward(b, load_balance: .roundRobin) }
+route POST "/method-rewrite" { return forward(b, load_balance: .roundRobin, set_method: "PUT") }
 route GET "/h2" { return forward(h2, load_balance: .roundRobin) }
 route GET "/headers" {
     return forward(b, load_balance: .roundRobin, request_policy: { version: .http11, host: .upstream,
@@ -126,7 +127,8 @@ def main():
         routes = {route["path"]: route for route in plan["routes"]}
         assert routes["/plain"]["decision"] == "body-candidate", routes
         assert routes["/headers"]["request_policy_id"] == 1, routes
-        reasons = {"/h2": "http2-upstream-framing", "/static": "not-a-terminal-forward", "/body": "request-body-access",
+        reasons = {"/method-rewrite": "user-computation-or-side-effects",
+                   "/h2": "http2-upstream-framing", "/static": "not-a-terminal-forward", "/body": "request-body-access",
                    "/regex": "regex-in-user-space", "/limited": "rate-limit-or-throttle",
                    "/state": "user-computation-or-side-effects", "/chain": "control-flow-not-proven",
                    "/buffered": "forward-policy-bundle"}

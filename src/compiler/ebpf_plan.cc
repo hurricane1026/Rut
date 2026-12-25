@@ -33,6 +33,7 @@ ebpf::RoutePlan classify(const rir::Function& fn, const rir::Module& module, boo
         return plan;
     };
     if (tls) return reject(Reason::Tls);
+    if (fn.forward_post_to_put) return reject(Reason::UserComputation);
     if (fn.rate_limit.count || fn.throttle_down_bps || fn.request_body_limit || fn.http_cache_ttl)
         return reject(Reason::Metering);
     for (u32 b = 0; b < fn.block_count; ++b) {

@@ -83,6 +83,7 @@ bool write_native_program(LoadedProgram& p, const char* output) {
     range_int<0, kMaxSymbols.value() + 1> counted_symbols = timer_slots.size();
     for (const auto slot : route_slots) {
         const auto& route = slot.at(c.routes);
+        if (!forward_post_to_put_route_valid(route)) return false;
         const auto route_symbols = range_int{u8{route.fn != nullptr}} +
                                    range_int{u8{route.ws_frame_handler != nullptr}} +
                                    range_int{u8{route.ws_open_handler != nullptr}} +

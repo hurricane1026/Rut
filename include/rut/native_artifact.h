@@ -32,13 +32,14 @@ constexpr u64 kMagic = 0x5255544e41544956ull;
 // Version 45 records one-shot timers and supports persistent scalar locals across waits.
 // Version 46 permits timer callbacks without an automatic schedule.
 // Version 47 combines timer support with signed 64-bit rate-limit policy fields and IDs.
-constexpr u32 kVersion = 47;
+// Version 48 records the fixed POST-to-PUT forwarding flag.
 struct StreamHeader {
     u64 magic;
     u32 version;
     char build_id[sizeof(kBuildId)];
     u64 artifact_size;
 };
+constexpr decltype(StreamHeader::version) kVersion = 48;
 using ArtifactMetadataSize = u32;  // RUT_32BIT: ABI version 47 stores this field in four bytes.
 using ArtifactRouteCount = u32;    // RUT_32BIT: ABI version 47 stores this field in four bytes.
 struct Header {

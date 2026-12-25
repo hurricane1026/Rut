@@ -1488,6 +1488,12 @@ void print_function(PrintBuf& buf, const Function& fn) {
     buf.put_str(fn.route_pattern);
     buf.newline();
 
+    if (fn.forward_post_to_put) {
+        buf.indent(1);
+        buf.put_cstr("forward_post_to_put: 1");
+        buf.newline();
+    }
+
     if (fn.forward_preflight_mode != ForwardPreflightMode::None ||
         fn.preflight_forward_policy_bundle_id != 0) {
         buf.indent(1);

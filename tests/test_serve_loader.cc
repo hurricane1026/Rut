@@ -250,6 +250,24 @@ static u64 sentinel_timer_handler(void*, jit::HandlerCtx*, const u8*, u32, void*
     return jit::HandlerResult::make_status(200).pack();
 }
 
+TEST(serve_loader, method_rewrite_metadata_survives_jit_registration) {
+    const auto path = write_file("/tmp/rut_serve_loader_method_rewrite",
+                                 "app.rut",
+                                 "upstream storage at \"127.0.0.1:9001\"\n"
+                                 "route POST \"/objects/:id\" { return forward(storage, "
+                                 "load_balance: .roundRobin, set_method: \"PUT\") }\n");
+    auto program = make_mapped<LoadedProgram>();
+    REQUIRE(program);
+    ScopedLoadedProgramResources cleanup(*program);
+    LoadError error;
+    REQUIRE(load_rut_program(path.c_str(), *program, error));
+    REQUIRE_EQ(program->config.route_count, 1);
+    const auto& route = program->config.routes[0];
+    CHECK_EQ(route.forward_post_to_put, 1);
+    CHECK(forward_post_to_put_route_valid(route));
+    REQUIRE(route.fn);
+}
+
 TEST(serve_loader, large_response_body_borrows_the_pinned_module_storage) {
     const std::string body(1048576, 'x');
     const std::string source =

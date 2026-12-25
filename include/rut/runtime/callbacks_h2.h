@@ -2438,6 +2438,11 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
         return;
     }
 
+    if (route->forward_post_to_put != 0) {
+        h2_emit_status(d, stream_id, 400);
+        return;
+    }
+
     if (route->request_body_limit != 0) {
         const u16 status = req.has_content_length &&
                                    req.content_length > range_int{route->request_body_limit}.value()

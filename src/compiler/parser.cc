@@ -54,6 +54,8 @@ constexpr Str kRateLimitArgsDetail =
 
 struct Parser {
     bool ws_lifecycle_body = false;
+    bool method_route_active = false;
+    bool method_seen = false;
     const LexedTokens* toks = nullptr;
     AstFile* file = nullptr;
     using Position = range_int<0, __int128_t{LexedTokens::kMaxTokens} + 1>;
@@ -2600,10 +2602,13 @@ struct Parser {
                 // Named arguments after the upstream name; load_balance is required.
                 // Optional set_path: "<StringLit>"  — rewrite the outbound request path.
                 // Each at most once; analyze/lowering emits ReqSetPath.
+                bool other_forward_argument = false;
                 while (take(TokenType::Comma)) {
                     auto kw = expect(TokenType::Ident);
                     if (!kw) return core::make_unexpected(kw.error());
                     const Str kw_text = kw.value()->text;
+                    if (!kw_text.eq(lit_str("load_balance")) && !kw_text.eq(lit_str("set_method")))
+                        other_forward_argument = true;
                     auto colon = expect(TokenType::Colon);
                     if (!colon) return core::make_unexpected(colon.error());
                     if (kw_text.eq({"load_balance", 12})) {
@@ -3315,6 +3320,18 @@ struct Parser {
                                                   kw_text);
                         stmt.forward_target_transform = transform;
                         stmt.has_forward_target_transform = true;
+                    } else if (kw_text.eq({"set_method", 10})) {
+                        if (!method_route_active || method_seen)
+                            return frontend_error(
+                                FrontendError::UnsupportedSyntax, span_from(*kw.value()), kw_text);
+                        auto value = expect(TokenType::StringLit);
+                        if (!value) return core::make_unexpected(value.error());
+                        if (!value.value()->text.eq(lit_str("PUT")))
+                            return frontend_error(FrontendError::UnsupportedSyntax,
+                                                  span_from(*value.value()),
+                                                  kw_text);
+                        method_seen = true;
+                        stmt.forward_post_to_put = true;
                     } else if (kw_text.eq({"set_path", 8})) {
                         if (stmt.has_forward_set_path)
                             return frontend_error(
@@ -3416,6 +3433,10 @@ struct Parser {
                         return frontend_error(
                             FrontendError::UnsupportedSyntax, span_from(*kw.value()), kw_text);
                 }
+                if (stmt.forward_post_to_put &&
+                    (other_forward_argument ||
+                     stmt.forward_load_balance.policy != LoadBalancePolicy::RoundRobin))
+                    return frontend_error(FrontendError::UnsupportedSyntax, span_from(start));
                 if (stmt.forward_load_balance.policy == LoadBalancePolicy::None)
                     return frontend_error(FrontendError::UnsupportedSyntax,
                                           span_from(start),
@@ -6802,6 +6823,8 @@ struct Parser {
         }
         auto lbrace = expect(TokenType::LBrace);
         if (!lbrace) return core::make_unexpected(lbrace.error());
+        method_route_active = true;
+        method_seen = false;
         while (cur().type != TokenType::RBrace && cur().type != TokenType::Eof) {
             auto stmt = parse_stmt(/*allow_tuple_let=*/true);
             if (!stmt) return core::make_unexpected(stmt.error());
@@ -6819,8 +6842,13 @@ struct Parser {
                 stmt->kind != AstStmtKind::Assign)
                 break;
         }
+        method_route_active = false;
         auto rbrace = expect(TokenType::RBrace);
         if (!rbrace) return core::make_unexpected(rbrace.error());
+        if (method_seen &&
+            (item.route.statements.len != 1 || !item.route.statements[0]->forward_post_to_put ||
+             !method || method->type != TokenType::KwPost || item.route.chains.len != 0))
+            return frontend_error(FrontendError::UnsupportedSyntax, span_from(*rbrace.value()));
         if (item.route.statements.len == 0)
             return frontend_error(FrontendError::UnexpectedToken, span_from(*rbrace.value()));
         item.span = Span{kw_route.start, rbrace.value()->end, kw_route.line, kw_route.col};

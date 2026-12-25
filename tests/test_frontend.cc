@@ -58908,3 +58908,102 @@ TEST(frontend, http_fanout_single_wait_validates_declared_type) {
         rir.destroy();
     }
 }
+
+TEST(frontend, forward_post_to_put_is_direct_and_survives_lowering) {
+    auto tokens = lex(lit(R"(upstream api at "127.0.0.1:9001"
+route POST "/objects/:id" { return forward(api, load_balance: .roundRobin, set_method: "PUT") })"));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    CHECK_EQ(hir.value().routes[0].forward_post_to_put, 1);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    CHECK_EQ(mir.value().functions[0].forward_post_to_put, 1);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK_EQ(rir.module.functions[0].forward_post_to_put, 1);
+    CHECK(rir::verify_module(rir.module).ok);
+    auto& fn = rir.module.functions[0];
+    auto& up = rir.module.upstreams[0];
+    fn.forward_post_to_put = 2;
+    CHECK_FALSE(rir::verify_module(rir.module).ok);
+    fn.forward_post_to_put = 1;
+    fn.http_method = kRouteMethodGet;
+    CHECK_FALSE(rir::verify_module(rir.module).ok);
+    fn.http_method = kRouteMethodPost;
+    fn.request_body_limit = 1;
+    CHECK_FALSE(rir::verify_module(rir.module).ok);
+    fn.request_body_limit = 0;
+    up.http2 = true;
+    CHECK_FALSE(rir::verify_module(rir.module).ok);
+    up.http2 = false;
+    up.extra_count = 1;
+    CHECK_FALSE(rir::verify_module(rir.module).ok);
+    up.extra_count = 0;
+    up.tls.enabled = true;
+    CHECK_FALSE(rir::verify_module(rir.module).ok);
+    up.tls.enabled = false;
+    up.has_address = false;
+    CHECK_FALSE(rir::verify_module(rir.module).ok);
+    up.has_address = true;
+    CHECK(rir::verify_module(rir.module).ok);
+    fn.forward_post_to_put = 0;
+    CHECK(rir::verify_module(rir.module).ok);
+    rir.destroy();
+}
+
+TEST(frontend, forward_post_to_put_rejects_other_shapes) {
+    const char* routes[] = {
+        "route GET \"/\" { return forward(api, load_balance: .roundRobin, set_method: \"PUT\") }",
+        "route POST \"/\" { return forward(api, load_balance: .roundRobin, set_method: \"POST\") }",
+        "route POST \"/\" { return forward(api, load_balance: .roundRobin, set_method: req.path) }",
+        "route POST \"/\" { return forward(api, load_balance: .roundRobin, set_method: \"PUT\", "
+        "set_method: \"PUT\") }",
+        "route POST \"/\" { return forward(api, load_balance: .roundRobin, set_method: \"PUT\", "
+        "set_path: \"/x\") }",
+        "route POST \"/\" { if true { return forward(api, load_balance: .roundRobin, set_method: "
+        "\"PUT\") } else { return 400 } }",
+        "route POST \"/\" { let x = 1 return forward(api, load_balance: .roundRobin, set_method: "
+        "\"PUT\") }",
+        "route POST \"/\" { return forward(api, load_balance: .leastRequests, set_method: \"PUT\") "
+        "}",
+        "route POST \"/\" { let m = \"PUT\" return forward(api, load_balance: .roundRobin, "
+        "set_method: m) }",
+        "route POST \"/\" { match req.method { .POST => return forward(api, load_balance: "
+        ".roundRobin, set_method: \"PUT\") _ => return 400 } }",
+        "route POST \"/\" use chain audit { return forward(api, load_balance: .roundRobin, "
+        "set_method: \"PUT\") }",
+    };
+    for (const char* route : routes) {
+        char source[1024];
+        snprintf(source, sizeof(source), "upstream api at \"127.0.0.1:9001\"\n%s", route);
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        CHECK_FALSE(parse_file_heap(tokens.value()));
+    }
+}
+
+TEST(frontend, forward_post_to_put_rejects_incompatible_upstreams) {
+    const char* declarations[] = {
+        "upstream api { backends: [\"127.0.0.1:9001\", \"127.0.0.1:9002\"] }",
+        "upstream api { host: \"127.0.0.1\", port: 9001, protocol: .http2 }",
+        "upstream api { host: \"127.0.0.1\", port: 9001, tls: { ca: \"ca.pem\", server_name: "
+        "\"localhost\" } }",
+        "upstream api",
+    };
+    for (const char* declaration : declarations) {
+        char source[1024];
+        snprintf(source,
+                 sizeof(source),
+                 "%s\nroute POST \"/\" { return forward(api, load_balance: .roundRobin, "
+                 "set_method: \"PUT\") }",
+                 declaration);
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        CHECK_FALSE(analyze_file_heap(ast.value()));
+    }
+}
