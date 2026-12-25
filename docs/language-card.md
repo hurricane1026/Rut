@@ -869,6 +869,13 @@ route GET "/users/:id" {                         // capture: req.params.id
 route POST "/form" { return 204 }                 // to this one route
 ```
 
+The compiler admits at most 128 HTTP routes in total across global and Host
+scopes, independently of up to 16 timers. For example, 16 API versions with eight
+resource routes each use the full HTTP quota. Other limits, including tokens,
+response bodies, policies, upstreams and Host scopes, remain independent and may
+be reached first. Routes are configured statically. Dynamic version management
+remains unsupported.
+
 The shipped parser accepts repeated top-level `route METHOD "pattern"`
 declarations and the method-omitted form `route "pattern"`, which matches all
 HTTP methods. Literal routes match a complete segment prefix: `/api` matches
