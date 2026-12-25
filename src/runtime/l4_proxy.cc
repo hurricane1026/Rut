@@ -14,18 +14,20 @@ constexpr int kConnections = 128;
 constexpr int kBuffer = 16384;
 constexpr int kWatches = 1 + kConnections * 4;
 constexpr u64 kSecond = 1000000ULL;
+using SocketFd = decltype(socket(AF_INET, SOCK_STREAM, 0));  // RUT_32BIT: ABI POSIX socket fd.
 using SessionSlot = range_int<0, kConnections>;
 using Side = range_int<0, 2>;
 using DirectionIndex = range_int<0, 2>;
 using WatchId = range_int<0, kWatches>;
 
-u64 deadline(u64 now, u64 delta) {
+[[nodiscard]] u64 deadline(u64 now, u64 delta) {
     u64 result = 0;
-    return __builtin_add_overflow(now, delta, &result) ? UINT64_MAX : result;
+    if (add_overflow(now, delta, &result)) return UINT64_MAX;
+    return result;
 }
 
 struct Watch {
-    int fd = -1;
+    SocketFd fd = -1;
     IoWatchGeneration generation = 0;
     bool armed = false;
     bool cancelling = false;
@@ -41,7 +43,7 @@ struct Direction {
     bool write_ready = true;
 };
 struct Session {
-    int fd[2] = {-1, -1};
+    SocketFd fd[2] = {-1, -1};
     Direction flow[2];
     u64 progress = 0;
     bool active = false;
@@ -49,22 +51,23 @@ struct Session {
     bool retiring = false;
 };
 
-u64 now_us() {
+[[nodiscard]] u64 now_us() {
     const i64 now = monotonic_us_i64();
-    return now > 0 ? static_cast<u64>(now) : 0;
+    return range_int{now}.max(range_constant<0>()).to_u64();
 }
 
 template <typename Backend>
-i64 harvest(Backend& b, IoEvent* events, u64 now);
+[[nodiscard]] i64 harvest(Backend& b, IoEvent* events, u64 now);
 template <>
-i64 harvest(EpollBackend& b, IoEvent* events, u64) {
+[[nodiscard]] i64 harvest(EpollBackend& b, IoEvent* events, u64) {
     return b.wait(events, 128, nullptr, 0, 100);
 }
 template <>
 i64 harvest(IoUringBackend& b, IoEvent* events, u64 now) {
     u64 deadline_ns = 0;
     const u64 wait_until = deadline(now, kSecond / 10);
-    if (__builtin_mul_overflow(wait_until, u64{1000}, &deadline_ns)) deadline_ns = UINT64_MAX;
+    if (mul_overflow(wait_until, u64{1000}, &deadline_ns))
+        return b.wait_l4(events, 128, true, UINT64_MAX);
     return b.wait_l4(events, 128, true, deadline_ns);
 }
 template <typename Backend>
@@ -76,19 +79,19 @@ void force_shutdown(IoUringBackend& backend) {
     backend.shutdown_l4_force();
 }
 template <typename Backend>
-bool arm_failure_is_fatal(Backend&) {
+[[nodiscard]] bool arm_failure_is_fatal(Backend&) {
     return false;
 }
 template <>
-bool arm_failure_is_fatal(EpollBackend&) {
+[[nodiscard]] bool arm_failure_is_fatal(EpollBackend&) {
     return true;
 }
 template <typename Backend>
-bool failed(Backend&) {
+[[nodiscard]] bool failed(Backend&) {
     return false;
 }
 template <>
-bool failed(IoUringBackend& b) {
+[[nodiscard]] bool failed(IoUringBackend& b) {
     return b.failure_code() != 0;
 }
 
@@ -98,17 +101,17 @@ class Proxy {
     MappedArray<Session> sessions_;
     Watch watches_[kWatches]{};
     sockaddr_in target_{};
-    int listener_ = -1;
+    SocketFd listener_ = -1;
     bool failed_ = false;
     bool draining_ = false;
     u64 accept_after_ = 0;
 
-    Session& session(SessionSlot slot) { return sessions_.data()[slot.index()]; }
-    static WatchId watch_id(SessionSlot slot, Side side, DirectionIndex direction) {
+    [[nodiscard]] Session& session(SessionSlot slot) { return sessions_.data()[slot.index()]; }
+    [[nodiscard]] static WatchId watch_id(SessionSlot slot, Side side, DirectionIndex direction) {
         return slot.scaled_by<4>() + side.scaled_by<2>() + direction + range_constant<1>();
     }
-    Watch& watch(WatchId id) { return watches_[id.index()]; }
-    bool arm(WatchId id, int fd, IoL4Mask mask) {
+    [[nodiscard]] Watch& watch(WatchId id) { return watches_[id.index()]; }
+    [[nodiscard]] bool arm(WatchId id, SocketFd fd, IoL4Mask mask) {
         Watch& w = watch(id);
         if (w.armed || w.cancelling) return true;
         if (w.generation == UINT32_MAX) {
@@ -226,7 +229,8 @@ class Proxy {
             Side side;
             DirectionIndex direction;
             if (!side.try_set(1) || !direction.try_set(1)) RUT_TRAP("invalid L4 direction");
-            arm(watch_id(slot, side, direction), s.fd[1], kL4Write);
+            [[maybe_unused]] const bool armed =
+                arm(watch_id(slot, side, direction), s.fd[1], kL4Write);
             return;
         }
         for (const auto side_index : checked_index_range<2>::constant<2>()) {
@@ -234,15 +238,19 @@ class Proxy {
             const Side other_side = range_constant<1>() - side;
             Direction& f = s.flow[side.index()];
             if (f.begin < f.end && f.write_ready) {
+                range_int<0, kBuffer + 1> begin;
+                range_int<1, kBuffer + 1> end;
+                if (!begin.try_set(f.begin) || !end.try_set(f.end))
+                    RUT_TRAP("invalid L4 buffer range");
+                const auto pending = (end - begin).max(range_constant<1>());
                 f.write_ready = false;
                 ssize_t n = send(s.fd[other_side.index()],
-                                 f.bytes + f.begin,
-                                 static_cast<size_t>(f.end - f.begin),
+                                 f.bytes + begin.index(),
+                                 pending.to<u16>(),
                                  MSG_NOSIGNAL);
                 if (n > 0) {
-                    range_int<0, kBuffer + 1> begin;
                     range_int<1, kBuffer + 1> sent;
-                    if (!begin.try_set(f.begin) || !sent.try_set(n) || n > f.end - f.begin ||
+                    if (!sent.try_set(n) || sent.value() > pending.value() ||
                         !begin.try_set((begin + sent).value()))
                         RUT_TRAP("invalid L4 send");
                     f.begin = begin.value();
@@ -282,12 +290,14 @@ class Proxy {
             if (!f.eof && f.begin == f.end) {
                 DirectionIndex direction;
                 if (!direction.try_set(0)) RUT_TRAP("invalid L4 direction");
-                arm(watch_id(slot, side, direction), s.fd[side.index()], kL4Read);
+                [[maybe_unused]] const bool armed =
+                    arm(watch_id(slot, side, direction), s.fd[side.index()], kL4Read);
             }
             if (f.begin < f.end) {
                 DirectionIndex direction;
                 if (!direction.try_set(1)) RUT_TRAP("invalid L4 direction");
-                arm(watch_id(slot, other_side, direction), s.fd[other_side.index()], kL4Write);
+                [[maybe_unused]] const bool armed =
+                    arm(watch_id(slot, other_side, direction), s.fd[other_side.index()], kL4Write);
             }
         }
         if (s.retiring || (s.flow[0].fin && s.flow[1].fin)) {
@@ -365,11 +375,11 @@ class Proxy {
     }
 
 public:
-    int run(int listener,
-            const sockaddr_in& target,
-            volatile sig_atomic_t* stop,
-            bool use_uring,
-            void (*ready)(int, bool)) {
+    [[nodiscard]] int run(SocketFd listener,
+                          const sockaddr_in& target,
+                          volatile sig_atomic_t* stop,
+                          bool use_uring,
+                          void (*ready)(int, bool)) {
         listener_ = listener;
         target_ = target;
         if (!sessions_.init(kConnections) || !backend_.init(0, -1, 256) || !backend_.enable_l4()) {
@@ -410,8 +420,9 @@ public:
                 } else
                     free_slot = true;
             }
-            if (!draining_ && free_slot && now >= accept_after_)
-                arm(kListenerWatch, listener_, kL4Read);
+            if (!draining_ && free_slot && now >= accept_after_) {
+                [[maybe_unused]] const bool armed = arm(kListenerWatch, listener_, kL4Read);
+            }
             const Watch& listener_watch = watch(kListenerWatch);
             if (draining_ && !occupied && !listener_watch.armed && !listener_watch.cancelling)
                 break;
