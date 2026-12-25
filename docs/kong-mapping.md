@@ -67,7 +67,7 @@
 | K028 | LDAP 企业目录 | 部分支持 | 固定目录有界 LDAPS simple Bind 示例（[#1416](https://github.com/hurricane1026/Rut/pull/1416)） | 缺目录搜索、动态 `tcp`（`P3`）与完整 ASN.1/BER 目录协议模块 | S3.3 |
 | K029 | OIDC 单点登录、OAuth2 Token 内省 | 部分支持 | [examples/middleware/opa.rut](../examples/middleware/opa.rut)、[examples/middleware/introspection.rut](../examples/middleware/introspection.rut)、OIDC 浏览器登录/Consumer 重载/签名密钥轮换（[#1411](https://github.com/hurricane1026/Rut/pull/1411)） | 缺动态 OIDC discovery、通用动态注册与完整多 IdP 缓存边界 | S2.4 / S3.3 |
 | K030 | 网关 OAuth2 认证端点 | 缺失 | `randomBytes(n)` 已合并（[#1383](https://github.com/hurricane1026/Rut/pull/1383)），但没有 OAuth2 端点本身 | 缺 `P4`（精确状态）+ `.rut` OAuth2 端点模块 | S3.3 |
-| K031 | SAML 单点登录 | 缺失 | 无 | `P3`（有界 XML/签名）+ `P4`（防重放）+ `.rut` 模块 | S3.3 |
+| K031 | SAML 单点登录 | 部分支持 | 外部 SP 的固定 mTLS 身份接入 [saml-sp-auth.md](saml-sp-auth.md)；真实 SSO 尚未实测 | 缺原生 ACS、SLO、动态元数据、签名校验及集群重放验证 | S3.3 |
 | K032 | CAS、Keycloak、Casdoor | 部分支持 | 固定 mTLS 调用方的 CAS service ticket 校验（[#1420](https://github.com/hurricane1026/Rut/pull/1420)）与 OIDC 浏览器登录子集（[#1411](https://github.com/hurricane1026/Rut/pull/1411)） | 缺完整 CAS/Keycloak/Casdoor 发现与全量适配器 | S3.3 |
 | K033 | 多种认证共存与匿名回退策略 | 部分支持 | `auth.multiAuth`、`auth.apiKeyOrAnonymous`、`auth.headerKeyAndBasic`。[可选 Consumer 认证](../examples/optional-consumer-registry-auth.rut)支持 Bearer、Basic、API Key，只有 `Authorization` 和 `X-API-Key` 都缺失才允许匿名 204，空值、混合、重复或认证失败返回 401。[双后端 HTTP/1 与 HTTP/2 测试](../tests/test_optional_consumer_registry.py)覆盖静态与在线增停 Consumer | 仅以上两个请求头参与此策略，注册表上限为 32 个 Consumer、64 份凭证，缺跨实例统一发布 | S3.1 |
 | K034 | Consumer、分组及 API 访问范围 | 部分支持 | 静态 Consumer/Group、Consumer 重载（[#1411](https://github.com/hurricane1026/Rut/pull/1411)）与 `jwtHasGroup`、`ReqSetOwnedHeader` 透传 | 缺运行时动态 Consumer/ACL 精确状态表（`P4`） | S3.1 |
