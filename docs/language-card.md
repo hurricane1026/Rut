@@ -5460,3 +5460,10 @@ The [protected MCP example](../examples/mcp-protected.rut) composes MCP helpers
 with verified HTTPS token introspection and static resource metadata. Its
 [contract](mcp-protected.md) defines the resource, policy and deployment limits.
 This adds no language syntax.
+
+### Fixed A2A agent profile
+
+The [A2A agent example](../examples/a2a-agent.rut) composes the existing
+Consumer registry with a verified HTTPS agent call. Its
+[contract](a2a-agent.md) defines the public card, bounded messages and policy.
+This adds no language syntax.

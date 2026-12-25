@@ -201,7 +201,7 @@ K080 的[固定公开状态 Redis 示例](redis-availability-cache.md)仅缓存�
 | K117 | MCP 代理、工具聚合与可观测性 | 部分支持 | 两个固定无会话工具上游，见 [MCP aggregation](mcp-aggregate.md) | 通用聚合、会话、流式代理和工具级指标未提供 | S4.1 |
 | K118 | MCP OAuth2 | 部分支持 | 固定资源元数据与每次 token introspection，见 [MCP protected resource](mcp-protected.md) | 授权服务器、动态注册和通用资源策略未提供 | S4.1 |
 | K119 | SSE 到 stdio MCP 桥接 | 待评估 | APISIX 已弃用；需受限进程白名单与隔离决定 | 若保留需受限子进程原语（当前不优先） | S4.2 |
-| K120 | A2A Agent 流量治理 | 缺失 | 无 | `P1` + `P2` + `P4` + `.rut` | S4.1 |
+| K120 | A2A Agent 流量治理 | 部分支持 | 固定单技能同步文本代理，见 [A2A agent](a2a-agent.md) | 通用 Agent 发现、任务、流式与动态策略未提供 | S4.1 |
 
 ## 11. API 平台、商业化与组织治理（K121–K128）
 

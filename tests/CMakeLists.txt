@@ -6317,6 +6317,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter
             set_tests_properties(test_mcp_protected_${backend}_O${mcp_protected_opt} PROPERTIES
                 LABELS "integration;network;auth" TIMEOUT 120 SKIP_RETURN_CODE 77)
         endforeach()
+        foreach(a2a_agent_opt 0 2)
+            add_test(NAME test_a2a_agent_${backend}_O${a2a_agent_opt}
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_a2a_agent.py
+                    --server $<TARGET_FILE:rut> --testdata ${RUT_TLS_TESTDATA_DIR}
+                    --backend ${backend} --opt ${a2a_agent_opt})
+            set_tests_properties(test_a2a_agent_${backend}_O${a2a_agent_opt} PROPERTIES
+                LABELS "integration;network;auth" TIMEOUT 120 SKIP_RETURN_CODE 77)
+        endforeach()
         add_test(NAME test_wolf_auth_${backend}
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_wolf_auth.py
                 --server $<TARGET_FILE:rut> --testdata ${RUT_TLS_TESTDATA_DIR} --backend ${backend})
