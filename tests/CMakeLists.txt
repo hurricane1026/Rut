@@ -6623,3 +6623,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter
             LABELS "integration;network;docker" TIMEOUT 300 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
     endforeach()
 endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT)
+    foreach(backend IN ITEMS epoll io_uring)
+        foreach(opt IN ITEMS 0 2)
+            add_test(NAME test_oauth_token_${backend}_opt${opt}
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_oauth_token.py
+                    --server $<TARGET_FILE:rut> --source ${PROJECT_SOURCE_DIR}/examples/oauth-token.rut
+                    --testdata ${RUT_TLS_TESTDATA_DIR} --backend ${backend} --opt ${opt})
+            set_tests_properties(test_oauth_token_${backend}_opt${opt} PROPERTIES
+                LABELS "cli;auth;network" RUN_SERIAL TRUE TIMEOUT 180 SKIP_RETURN_CODE 77)
+        endforeach()
+    endforeach()
+endif()
