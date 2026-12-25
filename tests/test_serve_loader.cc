@@ -9974,3 +9974,53 @@ TEST(serve_loader, unresolved_dns_is_rejected_by_in_process_source_loader) {
     CHECK_FALSE(load_rut_program(path.c_str(), program, err, jit::OptLevel::O0, ~u64{0}, true));
     program.destroy();
 }
+
+TEST(serve_loader, routes_only_reports_profile_rejection_before_analysis) {
+    const char* rejected[] = {
+        "import \"missing-profile-test.rut\"\n",
+        "import Crypto\n",
+        "listen :8080\nroute GET \"/\" { return 204 }\n",
+        "accessLog { path: \"/tmp/rut.log\", format: downstreamRequestBytes, publication: live }\n",
+        "upstream backend at \"example.invalid:80\"\nroute GET \"/\" { return 204 }\n",
+        "timer tick { return 204 }\n",
+        "let buckets = Cache<IP, i64>(capacity: 128)\n",
+        "@rateLimit(limit: 10, window: 1m)\nroute GET \"/\" { return 204 }\n",
+        "route GET \"/\" { let x = 1\n return 204 }\n",
+        "route GET \"/\" { return workload(bytes: 2) }\n",
+        "route GET \"/\" { return response(200, body: local) }\n",
+        R"rut(route GET "/old" { return redirect({scheme: .http, authority: .static,
+          static_authority: "redirect.example", port: .omit, path: .static,
+          query: .discard, date: .current, connection: .close,
+          header_order: .connectionThenLocation, status: 302,
+          reason: "Moved Temporarily", server: "wire-test", content_type: "text/html",
+          target_path: "/new", body: b"fixed-302"}) })rut",
+        "route GET \"/\" { return response(200, headers: {\"X-Test\": \"a\"}) }\n",
+    };
+    for (const char* source : rejected) {
+        const auto path = write_file("/tmp/rut_routes_only_profile", "app.rut", source);
+        LoadedProgram program;
+        LoadError error;
+        CHECK_FALSE(load_rut_program(
+            path.c_str(), program, error, jit::OptLevel::O0, ~u64{0}, false, false, true));
+        CHECK(error.routes_only_rejected);
+        CHECK_FALSE(error.has_diag);
+        program.destroy();
+    }
+}
+
+TEST(serve_loader, routes_only_bounds_source_before_mapping) {
+    static char oversized[65538];
+    memset(oversized, ' ', sizeof(oversized) - 1);
+    oversized[sizeof(oversized) - 1] = '\0';
+    const char* sources[] = {"", oversized};
+    for (const char* source : sources) {
+        const auto path = write_file("/tmp/rut_routes_only_size", "app.rut", source);
+        LoadedProgram program;
+        LoadError error;
+        CHECK_FALSE(load_rut_program(
+            path.c_str(), program, error, jit::OptLevel::O0, ~u64{0}, false, false, true));
+        CHECK(error.routes_only_rejected);
+        CHECK(program.src_map == nullptr);
+        program.destroy();
+    }
+}

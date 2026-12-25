@@ -6601,3 +6601,18 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter
             LABELS "integration;network;health" TIMEOUT 60 SKIP_RETURN_CODE 77)
     endforeach()
 endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter_FOUND)
+    foreach(alternate_backend epoll io_uring)
+        add_test(NAME test_cli_alternate_config_${alternate_backend}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_cli_alternate_config.py
+                --server $<TARGET_FILE:rut> --backend ${alternate_backend})
+        set_tests_properties(test_cli_alternate_config_${alternate_backend} PROPERTIES
+            LABELS "integration;network;kong-core" TIMEOUT 240 RUN_SERIAL TRUE
+            SKIP_RETURN_CODE 77)
+    endforeach()
+    add_test(NAME test_cli_alternate_config_startup
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_cli_alternate_config_startup.py)
+    set_tests_properties(test_cli_alternate_config_startup PROPERTIES
+        LABELS "integration;network;kong-core" TIMEOUT 10)
+endif()

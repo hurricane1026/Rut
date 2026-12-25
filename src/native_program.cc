@@ -275,7 +275,8 @@ bool load_native_program(const char* source,
                          u8 opt,
                          bool request_ebpf_plan,
                          u32 upstream_dns_server,
-                         u16 upstream_dns_port) {
+                         u16 upstream_dns_port,
+                         bool routes_only) {
     if (!error || !error_size) return false;
     error[0] = '\0';
     auto fail = [&](const char* message) {
@@ -294,6 +295,7 @@ bool load_native_program(const char* source,
 #if !RUT_ENABLE_EBPF
     if (request_ebpf_plan) return fail("eBPF plans require RUT_ENABLE_EBPF=ON");
 #endif
+    if (routes_only && request_ebpf_plan) return fail("routes-only conflicts with eBPF plans");
     range_int<0, 4> checked_opt;
     if (!checked_opt.try_set(opt)) return fail("invalid optimization level");
     char compiler[4096];
@@ -361,6 +363,8 @@ bool load_native_program(const char* source,
         if (channel[1] != STDOUT_FILENO) close(channel[1]);
         if (request_ebpf_plan)
             execl(compiler, compiler, source, level, "--ebpf-plan", nullptr);
+        else if (routes_only)
+            execl(compiler, compiler, source, level, "--routes-only", nullptr);
         else
             execl(compiler, compiler, source, level, nullptr);
         const int kErrorNumber = errno;
@@ -864,6 +868,43 @@ bool load_native_program(const char* source,
     if (!out.es256.load(c.es256_configurations, c.es256_configuration_count))
         return fail("cannot initialize native ES256 policies");
     c.es256 = &out.es256;
+    if (routes_only) {
+        if (h.has_listener || h.access_log.present || h.ebpf_plan_size || h.regex_count ||
+            !c.route_count || c.upstream_count || c.timer_count || c.cache_instance_count ||
+            c.hash_instance_count || c.gauge_instance_count || c.set_instance_count ||
+            c.http_cache_route_count || c.rs256_configuration_count ||
+            c.es256_configuration_count || c.firewall_allow_count || c.firewall_deny_count ||
+            c.firewall_allow_cidr_count || c.firewall_deny_cidr_count ||
+            c.firewall_allow_range_count || c.firewall_deny_range_count ||
+            c.firewall_allow_port_count || c.firewall_deny_port_count ||
+            !c.firewall_default_allow || c.header_pool_used || c.has_pre_route_metadata() ||
+            c.has_unmatched_metadata() || c.response_header_set_count || c.response_policy_count ||
+            c.failure_policy_count || c.policy_bundle_count || c.target_transform_count ||
+            c.redirect_policy_count || c.strict_local_response_policy_count ||
+            c.exact_strict_local_response_binding_count)
+            return fail("invalid routes-only native metadata");
+        checked_index_range<RouteConfig::kMaxRoutes> routes;
+        checked_index_range<RouteConfig::kMaxResponseBodies> bodies;
+        if (!decltype(routes)::try_make(c.route_count, &routes) ||
+            !decltype(bodies)::try_make(c.response_body_count, &bodies))
+            return fail("invalid routes-only native counts");
+        for (const auto i : routes) {
+            const auto& route = i.at(c.routes);
+            if (route.action != RouteAction::JitHandler || !route.fn ||
+                route.needs_password_gateway || route.needs_req_body ||
+                route.h2_buffer_forward_body || route.rate_limit.count || route.throttle_down_bps ||
+                route.request_body_limit || route.http_cache_ttl || route.compress.enabled() ||
+                route.ws_terminate || route.ws_frame_handler || route.ws_open_handler ||
+                route.ws_close_handler ||
+                route.forward_preflight_mode != ForwardPreflightMode::None)
+                return fail("invalid routes-only native route");
+        }
+        for (const auto i : bodies) {
+            const auto& body = i.at(c.response_bodies);
+            if (!body.data || !body.len || body.len > 4096 || body.file_ref)
+                return fail("invalid routes-only native body");
+        }
+    }
     // Resolve only in the gateway parent, before any listener or shard exists.
     // The compiler producer and offline eBPF export must never query DNS.
     bool needs_dns = false;

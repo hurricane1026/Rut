@@ -75,7 +75,7 @@ namespace {
 // LoadedProgram so any Str that points back into the source stays valid
 // while the server runs. A zero-length file maps to {"", 0} and is a
 // valid (route-less) program.
-bool map_source(const char* path, LoadedProgram& out) {
+bool map_source(const char* path, LoadedProgram& out, bool routes_only, bool& profile_rejected) {
     const int kFd = ::open(path, O_RDONLY);
     if (kFd < 0) return false;
 
@@ -87,6 +87,11 @@ bool map_source(const char* path, LoadedProgram& out) {
     range_int<0, __int128_t{UINT32_MAX} + 1> source_size;
     if (!source_size.try_set(st.st_size)) {
         ::close(kFd);
+        return false;
+    }
+    if (routes_only && (source_size.value() == 0 || source_size.value() > 65536)) {
+        ::close(kFd);
+        profile_rejected = true;
         return false;
     }
     if (source_size.value() == 0) {
@@ -190,14 +195,15 @@ bool load_rut_program(const char* path,
                       jit::OptLevel opt,
                       u64 max_source_bytes,
                       bool retain_native_module,
-                      bool allow_unresolved_native_dns) {
+                      bool allow_unresolved_native_dns,
+                      bool routes_only) {
     err = LoadError{};
     out.has_listener = false;
     out.listener = ListenerSpec{};
     out.access_log = AccessLogSinkSpec{};
 
     err.stage = LoadStage::Read;
-    if (!map_source(path, out)) return false;
+    if (!map_source(path, out, routes_only, err.routes_only_rejected)) return false;
 
     // A zero-byte program leaves src_map null (nothing to unmap). lex()
     // forms its EOF token at source.ptr + source.len, so hand it a
@@ -237,6 +243,33 @@ bool load_rut_program(const char* path,
             return false;
         }
         ir.ast = ast.value().take();
+    }
+
+    if (routes_only) {
+        checked_index_range<AstFile::kMaxItemsCap> items;
+        bool valid = ir.ast->items.len != 0 && decltype(items)::try_make(ir.ast->items.len, &items);
+        for (const auto i : items) {
+            if (!valid) break;
+            const auto& item = ir.ast->items[i.index()];
+            if (item.kind != AstItemKind::Route || item.route.decorators.len ||
+                item.route.chains.len || item.route.statements.len != 1 ||
+                !item.route.statements[0]) {
+                valid = false;
+                break;
+            }
+            const auto& stmt = *item.route.statements[0];
+            valid = stmt.kind == AstStmtKind::ReturnStatus && stmt.status_code >= 200 &&
+                    stmt.status_code <= 599 && !stmt.returns_response_local &&
+                    stmt.response_body_local.len.value() == 0 && !stmt.workload_body_bytes &&
+                    !stmt.response_headers.len && !stmt.has_redirect_policy &&
+                    (!stmt.has_response_body ||
+                     (stmt.status_code == 200 && stmt.response_body.len.value() > 0 &&
+                      stmt.response_body.len.value() <= 4096));
+        }
+        if (!valid) {
+            err.routes_only_rejected = true;
+            return false;
+        }
     }
 
     err.stage = LoadStage::Analyze;
@@ -835,7 +868,9 @@ u32 format_load_error(const LoadError& err, char* buf, u32 buf_size) {
     append(buf, limit, &pos, stage_str(err.stage));
     append(buf, limit, &pos, " failed");
 
-    if (err.has_verification_failure) {
+    if (err.routes_only_rejected) {
+        append(buf, limit, &pos, ": routes-only profile rejected source");
+    } else if (err.has_verification_failure) {
         append(buf, limit, &pos, ": ");
         append(buf, limit, &pos, err.detail_buf);
     } else if (err.has_diag) {
