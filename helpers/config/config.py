@@ -60,13 +60,15 @@ def json_object(pairs):
 class SnapshotStore:
     """Store operations for other local tools. The directory is caller-owned."""
 
-    def __init__(self, directory, compiler):
+    def __init__(self, directory, compiler, *, create=True, readonly=False):
         self.directory = Path(directory).absolute()
         self.compiler = str(Path(compiler).absolute())
-        try:
-            os.mkdir(self.directory, 0o700)
-        except FileExistsError:
-            pass
+        self.readonly = readonly
+        if create:
+            try:
+                os.mkdir(self.directory, 0o700)
+            except FileExistsError:
+                pass
         self.dirfd = os.open(self.directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         info = os.fstat(self.dirfd)
         if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
@@ -77,18 +79,27 @@ class SnapshotStore:
         os.close(self.dirfd)
 
     @contextlib.contextmanager
-    def lock(self):
-        fd = os.open('lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
-                     0o600, dir_fd=self.dirfd)
+    def lock(self, *, shared=False):
+        flags = os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+        if shared:
+            flags |= os.O_RDONLY | os.O_NOATIME
+        else:
+            if self.readonly:
+                raise StoreError('read-only store')
+            flags |= os.O_RDWR | os.O_CREAT
+        fd = os.open('lock', flags, 0o600, dir_fd=self.dirfd)
         try:
             secure_file(fd)
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            fcntl.flock(fd, fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
             yield
         finally:
             os.close(fd)
 
     def read_file(self, name, limit):
-        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=self.dirfd)
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+        if self.readonly:
+            flags |= os.O_NOATIME
+        fd = os.open(name, flags, dir_fd=self.dirfd)
         try:
             info = secure_file(fd)
             if info.st_size > limit:
@@ -140,7 +151,9 @@ class SnapshotStore:
             if os.path.exists(temporary):
                 os.unlink(temporary)
 
-    def snapshot(self, data):
+    def snapshot(self, data, *, opt='0', compiler_fd=None):
+        if self.readonly or opt not in ('0', '2'):
+            raise StoreError('invalid snapshot operation')
         source_check(data)
         with tempfile.TemporaryDirectory(prefix='.compile-', dir=self.directory) as temp:
             source = Path(temp) / 'main.rut'
@@ -148,9 +161,10 @@ class SnapshotStore:
             with os.fdopen(fd, 'wb') as stream:
                 stream.write(data)
             try:
-                result = subprocess.run([self.compiler, str(source), '0'], env={},
-                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                        timeout=30, check=False)
+                result = subprocess.run(
+                    [self.compiler if compiler_fd is None else '/proc/self/fd/' + str(compiler_fd),
+                     str(source), opt], env={}, pass_fds=() if compiler_fd is None else (compiler_fd,),
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30, check=False)
             except (OSError, subprocess.TimeoutExpired) as exc:
                 raise StoreError('compiler unavailable or timed out') from exc
             if result.returncode != 0:
@@ -169,21 +183,30 @@ class SnapshotStore:
         with self.lock():
             return self.current()
 
+    def plan_data_unlocked(self, candidate):
+        source_check(candidate)
+        current = self.current()
+        base = self.read_snapshot(current['id']) if current['id'] is not None else b''
+        old_lines = Counter(base.splitlines())
+        new_lines = Counter(candidate.splitlines())
+        summary = {
+            'base_bytes': len(base), 'candidate_bytes': len(candidate),
+            'base_lines': sum(old_lines.values()), 'candidate_lines': sum(new_lines.values()),
+            'added_lines': sum((new_lines - old_lines).values()),
+            'removed_lines': sum((old_lines - new_lines).values()),
+        }
+        candidate_id = hashlib.sha256(candidate).hexdigest()
+        return {'base': current, 'candidate': candidate_id,
+                'changed': current['id'] != candidate_id, 'summary': summary}
+
     def plan(self, snapshot_id):
         with self.lock():
-            candidate = self.read_snapshot(snapshot_id)
-            current = self.current()
-            base = self.read_snapshot(current['id']) if current['id'] is not None else b''
-            old_lines = Counter(base.splitlines())
-            new_lines = Counter(candidate.splitlines())
-            summary = {
-                'base_bytes': len(base), 'candidate_bytes': len(candidate),
-                'base_lines': sum(old_lines.values()), 'candidate_lines': sum(new_lines.values()),
-                'added_lines': sum((new_lines - old_lines).values()),
-                'removed_lines': sum((old_lines - new_lines).values()),
-            }
-            return {'base': current, 'candidate': snapshot_id,
-                    'changed': current['id'] != snapshot_id, 'summary': summary}
+            return self.plan_data_unlocked(self.read_snapshot(snapshot_id))
+
+    def plan_data(self, candidate):
+        """Compare checked source with HEAD without creating any store files."""
+        with self.lock(shared=True):
+            return self.plan_data_unlocked(candidate)
 
     def activate(self, snapshot_id, expected):
         checked_id(snapshot_id)
