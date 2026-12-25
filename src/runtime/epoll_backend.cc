@@ -1463,10 +1463,15 @@ void EpollBackend::cancel_accept() {
                     event.conn_id = read_watch.id;
                     event.type = IoEventType::L4Ready;
                     event.non_upstream_generation = read_watch.generation;
-                    event.result =
-                        installed ? static_cast<IoEvent::Result>(std::to_underlying(
-                                        common | ((flags & EPOLLIN) ? kL4Read : IoL4Mask::None)))
-                                  : -EIO;
+                    if (installed) {
+                        range_int<0, 16> result;
+                        if (!result.try_set(
+                                (common | ((flags & EPOLLIN) ? kL4Read : IoL4Mask::None)).bits()))
+                            RUT_TRAP("invalid L4 readiness mask");
+                        event.result = result.to<IoEvent::Result>();
+                    } else {
+                        event.result = -EIO;
+                    }
                 });
             if (write) {
                 if (out < out_limit.value())
@@ -1474,21 +1479,28 @@ void EpollBackend::cancel_accept() {
                         event.conn_id = write_watch.id;
                         event.type = IoEventType::L4Ready;
                         event.non_upstream_generation = write_watch.generation;
-                        event.result =
-                            installed
-                                ? static_cast<IoEvent::Result>(std::to_underlying(
-                                      common | ((flags & EPOLLOUT) ? kL4Write : IoL4Mask::None)))
-                                : -EIO;
+                        if (installed) {
+                            range_int<0, 16> result;
+                            if (!result.try_set(
+                                    (common | ((flags & EPOLLOUT) ? kL4Write : IoL4Mask::None))
+                                        .bits()))
+                                RUT_TRAP("invalid L4 readiness mask");
+                            event.result = result.to<IoEvent::Result>();
+                        } else {
+                            event.result = -EIO;
+                        }
                     });
                 else {
                     range_int<0, kPendingCap> pending;
                     if (!pending.try_set(pending_count)) RUT_TRAP("L4 completion queue full");
                     auto& event = pending_completions[pending.index()];
+                    range_int<0, 16> result;
+                    if (installed &&
+                        !result.try_set(
+                            (common | ((flags & EPOLLOUT) ? kL4Write : IoL4Mask::None)).bits()))
+                        RUT_TRAP("invalid L4 readiness mask");
                     event = {write_watch.id,
-                             installed
-                                 ? static_cast<IoEvent::Result>(std::to_underlying(
-                                       common | ((flags & EPOLLOUT) ? kL4Write : IoL4Mask::None)))
-                                 : -EIO,
+                             installed ? result.to<IoEvent::Result>() : -EIO,
                              0,
                              0,
                              IoEventType::L4Ready,

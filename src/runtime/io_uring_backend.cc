@@ -1098,8 +1098,10 @@ bool IoUringBackend::l4_arm(int fd,
     memset(sqe, 0, sizeof(*sqe));
     sqe->opcode = IORING_OP_POLL_ADD;
     sqe->fd = fd;
-    sqe->poll32_events = static_cast<decltype(io_uring_sqe::poll32_events)>(
-        mask == kL4Read ? (POLLIN | POLLRDHUP) : POLLOUT);
+    const auto poll_events = mask == kL4Read ? (POLLIN | POLLRDHUP) : POLLOUT;
+    range_int<0, (POLLIN | POLLRDHUP | POLLOUT) + 1> checked_poll_events;
+    if (!checked_poll_events.try_set(poll_events)) RUT_TRAP("invalid L4 poll mask");
+    sqe->poll32_events = checked_poll_events.to<decltype(io_uring_sqe::poll32_events)>();
     sqe->user_data = token;
     publish_sqe();
     return true;
@@ -2389,9 +2391,11 @@ IoUringBackend::EventCount IoUringBackend::harvest(IoEvent* events,
                 const IoL4Mask mask =
                     ((bits & POLLIN) ? kL4Read : IoL4Mask::None) |
                     ((bits & POLLOUT) ? kL4Write : IoL4Mask::None) |
-                    ((bits & (POLLHUP | POLLRDHUP)) ? kL4Hangup : IoL4Mask::None) |
-                    ((bits & (POLLERR | POLLNVAL)) ? kL4Error : IoL4Mask::None);
-                event.result = static_cast<IoEvent::Result>(std::to_underlying(mask));
+                    ((bits & (u64{POLLHUP} | u64{POLLRDHUP})) ? kL4Hangup : IoL4Mask::None) |
+                    ((bits & (u64{POLLERR} | u64{POLLNVAL})) ? kL4Error : IoL4Mask::None);
+                range_int<0, 16> result;
+                if (!result.try_set(mask.bits())) RUT_TRAP("invalid L4 readiness mask");
+                event.result = result.to<IoEvent::Result>();
             }
             ++head;
             count = next_count;
