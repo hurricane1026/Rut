@@ -5365,3 +5365,10 @@ Rut helpers and HTTPS calls; it does not mutate or forward the original request.
 The [article example](../examples/ai-response-rewrite.rut) validates a fixed
 public article source response, requests a summary from the fixed chat adapter,
 and returns a fresh response. See [the contract](ai-response-rewrite.md).
+
+### Fixed shared AI output quota
+
+The [AI quota example](../examples/ai-token-quota.rut) reserves a requested
+maximum against one Redis fixed window before calling the chat adapter. See
+[the quota contract](ai-token-quota.md) for validation, failure and sharing
+limits. This uses existing Rut, Redis and HTTPS capabilities.

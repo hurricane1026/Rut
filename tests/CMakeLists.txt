@@ -6198,6 +6198,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter
                     --backend ${backend} --opt ${ai_proxy_opt})
             set_tests_properties(test_ai_response_rewrite_${backend}_O${ai_proxy_opt} PROPERTIES
                 LABELS "integration;network" TIMEOUT 120 SKIP_RETURN_CODE 77)
+            add_test(NAME test_ai_token_quota_${backend}_O${ai_proxy_opt}
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_ai_token_quota.py
+                    --server $<TARGET_FILE:rut> --testdata ${RUT_TLS_TESTDATA_DIR}
+                    --backend ${backend} --opt ${ai_proxy_opt})
+            set_tests_properties(test_ai_token_quota_${backend}_O${ai_proxy_opt} PROPERTIES
+                LABELS "integration;network;docker" TIMEOUT 300 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
         endforeach()
         foreach(subscription_opt 0 2)
             add_test(NAME test_consumer_subscription_${backend}_O${subscription_opt}
