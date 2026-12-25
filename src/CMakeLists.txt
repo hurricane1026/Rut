@@ -214,7 +214,7 @@ add_library(rut_runtime STATIC
 )
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    target_sources(rut_runtime PRIVATE runtime/l4_proxy.cc)
+    target_sources(rut_runtime PRIVATE runtime/l4_proxy.cc runtime/l4_udp_proxy.cc)
 endif()
 
 target_include_directories(rut_runtime PUBLIC
