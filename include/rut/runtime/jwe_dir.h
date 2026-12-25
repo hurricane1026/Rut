@@ -21,6 +21,7 @@ public:
     [[nodiscard]] bool init(Str raw_key);
     void clear();
     [[nodiscard]] bool open_compact(Str compact, char* output, i64 capacity, i64* length);
+    // Requires a pool; initializes the arena only for authenticated nonempty output.
     [[nodiscard]] bool open_in_arena(Str compact, SliceArena& arena, Str* result);
 };
 }  // namespace rut

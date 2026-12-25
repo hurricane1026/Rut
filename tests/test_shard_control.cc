@@ -15,6 +15,7 @@
 #include "test.h"
 #include "test_helpers.h"
 
+#include <stdlib.h>
 #include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
@@ -143,6 +144,132 @@ TEST_F(ShardF, password_gateway_startup_rejects_invalid_metadata) {
     CHECK(self.shard.loop->password_gateway == &self.shard.automatic_password_gateway);
     self.shard.shutdown();
     self.ok = false;
+}
+
+TEST(shard_control, jwe_metadata_and_publication) {
+    struct ProbeLoop {
+        void run() {}
+        [[nodiscard]] bool set_capture(CaptureRing*) { return true; }
+    } probe;
+    RouteConfig good{};
+    RouteConfig needs{};
+    REQUIRE(good.add_static("/good", kRouteMethodGet, 200));
+    REQUIRE(needs.add_static("/jwe", kRouteMethodGet, 200));
+    CHECK(needs.jwe_metadata_valid());
+    CHECK_FALSE(needs.requires_jwe());
+    needs.routes[0].needs_jwe = 2;
+    CHECK_FALSE(needs.jwe_metadata_valid());
+    needs.routes[0].needs_jwe = 1;
+    CHECK_FALSE(needs.jwe_metadata_valid());
+    needs.routes[0].action = RouteAction::JitHandler;
+    CHECK(needs.jwe_metadata_valid());
+    CHECK(needs.requires_jwe());
+
+    Shard<ProbeLoop> shard;
+    shard.loop = &probe;
+    REQUIRE(shard.reload_config_unchecked(&good));
+    needs.routes[0].needs_jwe = 2;
+    CHECK_FALSE(shard.reload_config_unchecked(&needs));
+    CHECK(shard.active_config.config_ptr() == &good);
+    needs.routes[0].needs_jwe = 1;
+    CHECK_FALSE(shard.reload_config_unchecked(&needs));
+    CHECK(shard.active_config.config_ptr() == &good);
+    shard.route_config = PinnedConfigSlot::borrowed(&needs);
+    // Clear the preinstalled config so spawn validates the route seed.
+    shard.active_config.set_borrowed(nullptr);
+    CHECK_FALSE(shard.spawn().has_value());
+    CHECK(shard.active_config.config_ptr() == nullptr);
+    shard.route_config = PinnedConfigSlot::borrowed(&good);
+    REQUIRE(shard.spawn().has_value());
+    CHECK_FALSE(shard.reload_config_unchecked(&needs));
+    CHECK(shard.control.pending_config.load(std::memory_order_acquire) == nullptr);
+    CHECK(shard.active_config.config_ptr() == &good);
+    shard.join();
+    shard.loop = nullptr;
+}
+
+TEST(shard_control, jwe_gate_allows_queue_and_join_discards_pending) {
+    struct ProbeLoop {
+        void run() {}
+        [[nodiscard]] bool set_capture(CaptureRing*) { return true; }
+    } probe;
+    RouteConfig good{};
+    RouteConfig needs{};
+    REQUIRE(good.add_static("/good", kRouteMethodGet, 200));
+    REQUIRE(needs.add_static("/jwe", kRouteMethodGet, 200));
+    needs.routes[0].action = RouteAction::JitHandler;
+    needs.routes[0].needs_jwe = 1;
+    char path[] = "/tmp/rut-jwe-shard-XXXXXX";
+    const int fd = mkstemp(path);
+    REQUIRE(fd >= 0);
+    const char raw[32]{};
+    const bool wrote = write(fd, raw, sizeof(raw)) == sizeof(raw);
+    close(fd);
+    JweStartupKey key;
+    const bool loaded = wrote && key.load(path);
+    unlink(path);
+    REQUIRE(loaded);
+    JweStartupGate gate(key, 1);
+    Shard<ProbeLoop> shard;
+    shard.loop = &probe;
+    shard.route_config = PinnedConfigSlot::borrowed(&good);
+    const auto started = shard.spawn(-1, &gate);
+    if (!started) gate.abort();
+    REQUIRE(started.has_value());
+    CHECK_FALSE(shard.reload_config_unchecked(&needs));
+    CHECK(shard.control.pending_config.load(std::memory_order_acquire) == nullptr);
+    CHECK(shard.active_config.config_ptr() == &good);
+    const bool bound = gate.finish();
+    if (!bound) {
+        shard.join();
+        shard.loop = nullptr;
+    }
+    REQUIRE(bound);
+    CHECK_FALSE(key.configured());
+    CHECK(shard.reload_config_unchecked(&needs));
+    CHECK(shard.control.pending_config.load(std::memory_order_acquire) == &needs);
+    shard.join();
+    CHECK(shard.active_config.config_ptr() == &good);
+    CHECK(shard.control.pending_config.load(std::memory_order_acquire) == nullptr);
+    CHECK_FALSE(shard.reload_config_unchecked(&needs));
+    shard.loop = nullptr;
+}
+
+TEST(shard_control, jwe_aborted_gate_rejects_queue) {
+    struct ProbeLoop {
+        void run() {}
+        [[nodiscard]] bool set_capture(CaptureRing*) { return true; }
+    } probe;
+    RouteConfig good{};
+    RouteConfig needs{};
+    REQUIRE(good.add_static("/good", kRouteMethodGet, 200));
+    REQUIRE(needs.add_static("/jwe", kRouteMethodGet, 200));
+    needs.routes[0].action = RouteAction::JitHandler;
+    needs.routes[0].needs_jwe = 1;
+    char path[] = "/tmp/rut-jwe-abort-XXXXXX";
+    const int fd = mkstemp(path);
+    REQUIRE(fd >= 0);
+    const char raw[32]{};
+    const bool wrote = write(fd, raw, sizeof(raw)) == sizeof(raw);
+    close(fd);
+    JweStartupKey key;
+    const bool loaded = wrote && key.load(path);
+    unlink(path);
+    REQUIRE(loaded);
+    JweStartupGate gate(key, 1);
+    Shard<ProbeLoop> shard;
+    shard.loop = &probe;
+    shard.route_config = PinnedConfigSlot::borrowed(&good);
+    const auto started = shard.spawn(-1, &gate);
+    if (!started) gate.abort();
+    REQUIRE(started.has_value());
+    gate.abort();
+    CHECK_FALSE(gate.running());
+    CHECK_FALSE(shard.reload_config_unchecked(&needs));
+    CHECK(shard.control.pending_config.load(std::memory_order_acquire) == nullptr);
+    CHECK(shard.active_config.config_ptr() == &good);
+    shard.join();
+    shard.loop = nullptr;
 }
 
 TEST(shard_control, control_block_config_write_read) {

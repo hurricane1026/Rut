@@ -59,21 +59,22 @@
 #include <unistd.h>
 
 using namespace rut;
-TEST(native_program, combined_timer_and_rate_layout_uses_version_47) {
-    CHECK_EQ(native::kVersion, 47u);
+TEST(native_program, jwe_layout_uses_version_48) {
+    CHECK_EQ(native::kVersion, 48);
     CHECK_EQ(__builtin_offsetof(native::Header, route_count), 28u);
     CHECK_EQ(sizeof(native::Header::route_count), 4u);
     CHECK_NE(43u, native::kVersion);
     CHECK_NE(44u, native::kVersion);
     CHECK_NE(45u, native::kVersion);
     CHECK_NE(46u, native::kVersion);
+    CHECK_NE(47u, native::kVersion);
 }
 
 // native_program.cc rejects stream.version != native::kVersion before loading.
-TEST(native_program, version_42_differs_from_current_abi_version) {
+TEST(native_program, version_47_differs_from_current_abi_version) {
     native::Header header{};
     header.magic = native::kMagic;
-    header.version = 42;
+    header.version = 47;
     CHECK(header.version != native::kVersion);
 }
 
