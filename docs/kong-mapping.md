@@ -38,7 +38,7 @@
 | K009 | TLS 终止、SNI 分流及 TLS 透传 | 部分支持 | 下游单 `TlsServerContext`（[tls.h](../include/rut/runtime/tls.h)） | 缺 SNI 多证书（`P5`）与 L4 SNI 透传（`P5`） | S3.2 / S4.2 |
 | K010 | HTTP/3/QUIC | 待评估 | 无 | 需独立评估底座与无 stdlib/静态加密约束（`P5`） | S4.2 |
 | K011 | MQTT 按 client_id 分流 | 缺失 | 无 | 依赖 L4 入口（`P5`）+ `.rut` 字节解析模块 | S4.2 |
-| K012 | HTTP 到 Dubbo | 缺失 | 无 | 依赖动态 `tcp`（`P3`）+ `.rut` 字节编解码模块 | S4.2 |
+| K012 | HTTP 到 Dubbo | 部分支持 | 纯 Rut 固定 Dubbo2 Echo profile；32 次经 Rut 到 Apache Dubbo Go 3.3.2 的端到端请求通过，见 [使用说明](usage.md#fixed-dubbo-echo-example) | 缺通用调用、动态目标及服务发现 | S4.2 |
 
 ## 2. 路由、服务发现与高可用（K013–K026）
 

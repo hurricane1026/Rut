@@ -3,6 +3,27 @@
 This document explains how to build the `rut` binary and run a `.rut`
 program with it.
 
+## Fixed Dubbo Echo example
+
+`examples/dubbo-echo.rut` exposes `POST /dubbo/echo` and calls the fixed
+Dubbo2 Hessian2 method `demo.EchoService` version `1.0.0`, `echo(String)`.
+Configure the trusted endpoint with `DUBBO_ENDPOINT`, for example
+`{"address":"127.0.0.1","port":20880}`. The policy may use verified TLS as
+described in [network clients](net-clients.md), but must omit `poolIdleMs`.
+Each request opens a fresh connection and sends one call without retry.
+
+The HTTP body must contain 1 to 31 ASCII letters, digits, dots, underscores or
+hyphens. Invalid input returns 400 without opening a connection. Network
+failures and responses outside the exact supported profile return 502. A
+successful response must echo the input and uses the validated response bytes.
+The profile uses protocol version `2.0.0` and sends fixed `path` and `version`
+attachments. It accepts only a value response with no trailing bytes or one
+trailing Hessian null. It does not support generic Hessian, other services,
+discovery, Triple, events or connection pooling. End-to-end testing through Rut to an Apache Dubbo Go 3.3.2 provider passed
+32 requests. The matrix covered HTTPS HTTP/1.1 and HTTP/2 ingress, epoll and
+io_uring, and optimization levels 0 and 2, with four inputs per combination.
+The provider received all 32 calls.
+
 ## The execution model (read this first)
 
 The `rut` server loads a `.rut` file at startup. Compilation runs in the
