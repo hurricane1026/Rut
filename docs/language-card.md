@@ -5446,3 +5446,10 @@ The [MCP product example](../examples/mcp-product.rut) and its
 [middleware helpers](../examples/middleware/mcp.rut) expose one static tool
 through a bounded stateless HTTP profile. Its [contract](mcp-product.md)
 describes validation, transport and limitations. This adds no language syntax.
+
+### Fixed MCP tool aggregation
+
+The [MCP aggregation example](../examples/mcp-aggregate.rut) reuses the MCP
+helpers for two static, stateless upstream tools. Its
+[contract](mcp-aggregate.md) defines the per-call handshake, validation and
+observability limits. This adds no language syntax.

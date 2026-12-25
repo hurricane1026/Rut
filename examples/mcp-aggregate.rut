@@ -1,0 +1,122 @@
+import "middleware/mcp.rut"
+
+func listTools() -> Json { mcp.fixed("{\"result\":{\"tools\":[{\"name\":\"catalog_lookup\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\",\"pattern\":\"^[a-zA-Z0-9_-]{1,32}$\"}},\"required\":[\"id\"],\"additionalProperties\":false}},{\"name\":\"stock_lookup\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\",\"pattern\":\"^[a-zA-Z0-9_-]{1,32}$\"}},\"required\":[\"id\"],\"additionalProperties\":false}}]}}") }
+func headersFor(_ initial: bool,_ fields: Json,_ next: Json) -> Json {
+    if initial { fields } else { next }
+}
+func sendRPC(_ product: bool, _ wire: str, _ initial: bool) -> Json {
+    guard let fields = mcp.fixed("{\"Content-Type\":\"application/json\",\"Accept\":\"application/json, text/event-stream\"}") else { nil }
+    guard let version = json.value("2025-06-18") else { nil }
+    guard let next = json.member(fields,"MCP-Protocol-Version",version) else { nil }
+    let chosen = headersFor(initial,fields,next)
+    guard let message = json.value({method:"POST",body:wire,headers:chosen}) else { nil }
+    if product { httpCall(env("PRODUCT_ENDPOINT"),message,1000) } else { httpCall(env("SECOND_ENDPOINT"),message,1000) }
+}
+func rpc(_ reply: Json, _ id: i64) -> Json {
+    guard json.get(reply,"/headers/mcp-session-id") == nil else { nil }
+    guard let doc = mcp.source(reply) else { nil }
+    guard json.kind(doc).or("") == "object" && json.count(doc).or(-1) == 3 && mcp.field(doc,"/jsonrpc").or("") == "2.0" else { nil }
+    guard json.int(json.get(doc,"/id").or(doc)).or(-1) == id else { nil }
+    json.get(doc,"/result")
+}
+func validInitialize(_ init: Json) -> bool {
+    guard json.kind(init).or("") == "object" && json.count(init).or(-1) == 3 else { false }
+    guard mcp.field(init,"/protocolVersion").or("") == "2025-06-18" && mcp.kind(init,"/capabilities").or("") == "object" && mcp.kind(init,"/capabilities/tools").or("") == "object" else { false }
+    guard let info = json.get(init,"/serverInfo") else { false }
+    guard json.kind(info).or("") == "object" && json.count(info).or(-1) == 2 else { false }
+    guard let name = mcp.field(info,"/name") else { false }
+    guard let version = mcp.field(info,"/version") else { false }
+    !name.isEmpty && Bytes(name).count <= 128 && !version.isEmpty && Bytes(version).count <= 128
+}
+func ackContentType(_ reply: Json) -> bool {
+    guard let h = json.get(reply,"/headers/content-type/0") else { true }
+    guard json.get(reply,"/headers/content-type/1") == nil else { false }
+    guard let text = json.string(h) else { false }
+    text.matches(re"(?i)^application/json$")
+}
+func validAck(_ reply: Json) -> bool {
+    guard json.bool(json.get(reply,"/ok").or(reply)).or(false) && json.int(json.get(reply,"/status").or(reply)).or(0) == 202 else { false }
+    guard json.get(reply,"/headers/mcp-session-id") == nil && json.get(reply,"/headers/content-encoding/0") == nil && mcp.connectionValid(reply) && ackContentType(reply) else { false }
+    mcp.field(reply,"/body").or("bad") == ""
+}
+func start(_ product: bool) -> bool {
+    let pending = sendRPC(product,"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"rut\",\"version\":\"1\"}}}",true)
+    guard let reply = pending else { false }
+    guard let init = rpc(reply,1) else { false }
+    guard validInitialize(init) else { false }
+    let ready = sendRPC(product,"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",false)
+    guard let ack = ready else { false }
+    validAck(ack)
+}
+func callTool(_ product: bool,_ key: str) -> Json {
+    guard let values = json.value({id:key}) else { nil }
+    guard let params = json.value({name:"lookup",arguments:values}) else { nil }
+    guard let request = json.value({jsonrpc:"2.0",id:2,method:"tools/call",params:params}) else { nil }
+    guard let wire = json(request) else { nil }
+    let call = sendRPC(product,wire,false)
+    guard let reply = call else { nil }
+    rpc(reply,2)
+}
+func validResult(_ result: Json) -> bool {
+    guard json.kind(result).or("") == "object" else { false }
+    if let failure = json.get(result,"/isError") {
+        json.count(result).or(-1) == 2 && !json.bool(failure).or(true)
+    } else { json.count(result).or(-1) == 1 }
+}
+func checked(_ result: Json) -> Json {
+    guard validResult(result) else { mcp.unavailable() }
+    guard let items = json.get(result,"/content") else { mcp.unavailable() }
+    guard json.kind(items).or("") == "array" && json.count(items).or(-1) == 1 else { mcp.unavailable() }
+    guard let item = json.at(items,0) else { mcp.unavailable() }
+    guard json.kind(item).or("") == "object" && json.count(item).or(-1) == 2 && mcp.field(item,"/type").or("") == "text" else { mcp.unavailable() }
+    guard let text = mcp.field(item,"/text") else { mcp.unavailable() }
+    guard Bytes(text).count > 0 && Bytes(text).count <= 256 else { mcp.unavailable() }
+    json.value({result:result})
+}
+func invokeTool(_ doc: Json) -> Json {
+    guard let name = mcp.field(doc,"/params/name") else { mcp.invalidParams() }
+    guard name == "catalog_lookup" || name == "stock_lookup" else { mcp.invalidParams() }
+    guard let key = mcp.argument(doc) else { mcp.invalidParams() }
+    let product = name == "catalog_lookup"
+    let active = start(product)
+    guard active else { mcp.unavailable() }
+    let pending = callTool(product,key)
+    guard let result = pending else { mcp.unavailable() }
+    checked(result)
+}
+func dispatch(_ method: str,_ doc: Json) -> Json {
+    if method == "initialize" { mcp.initialize(doc) } else {
+        if method == "ping" { if mcp.emptyParams(doc) { mcp.fixed("{\"result\":{}}") } else { mcp.invalidParams() } } else {
+            if method == "tools/list" { if mcp.emptyParams(doc) { listTools() } else { mcp.invalidParams() } } else {
+                if method == "tools/call" { invokeTool(doc) } else {
+                    mcp.fixed("{\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}")
+                }
+            }
+        }
+    }
+}
+func responseFor(_ method: str,_ doc: Json) -> str {
+    guard let id = json.get(doc,"/id") else { nil }
+    guard mcp.validId(id) else { nil }
+    let pending = dispatch(method,doc)
+    guard let value = pending else { nil }
+    mcp.formatReply(id,value)
+}
+route GET "/mcp" {
+    guard mcp.hostOK(req.headerCount("Host"),req.header("Host").or("")) && mcp.originOK(req.headerCount("Origin"),req.header("Origin").or("")) else { return 403 }
+    return response(405,headers:{"Allow":"POST"})
+}
+@requestBodyLimit(max: 4kb)
+route POST "/mcp" {
+    guard req.path == "/mcp" && mcp.hostOK(req.headerCount("Host"),req.header("Host").or("")) && mcp.originOK(req.headerCount("Origin"),req.header("Origin").or("")) else { return 403 }
+    guard req.uniqueHeader("Content-Type").or("").matches(re"(?i)^application/json(; *charset=utf-8)?$") && req.headerCount("Content-Encoding")==0 else { return 415 }
+    guard req.uniqueHeader("Accept").or("").matches(re"(?i)^(application/json, *text/event-stream|text/event-stream, *application/json)$") else { return 406 }
+    guard let doc = json.parse(req.body) else { return 400 }
+    guard let method = mcp.methodOf(doc) else { return 400 }
+    guard mcp.versionOK(method,req.headerCount("MCP-Protocol-Version"),req.header("MCP-Protocol-Version").or("")) else { return 400 }
+    guard method != "notifications/initialized" || json.get(doc,"/id") != nil else { return response(202,body:"",headers:{"Cache-Control":"no-store"}) }
+    let result = responseFor(method,doc)
+    guard let body = result else { return 400 }
+    return response(200,body:body,headers:{"Content-Type":"application/json","Cache-Control":"no-store"})
+}
+route "/" { return 404 }
