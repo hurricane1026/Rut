@@ -22,7 +22,7 @@ u64 deadline(u64 now, u64 delta) {
 
 struct Watch {
     int fd = -1;
-    u32 generation = 0;
+    IoWatchGeneration generation = 0;
     bool armed = false;
     bool cancelling = false;
     bool cancel_done = false;
@@ -102,23 +102,26 @@ class Proxy {
     Session& session(int slot) {
         range_int<0, kConnections> checked;
         if (!checked.try_set(slot)) RUT_TRAP("invalid L4 session");
-        return sessions_[checked.to<u32>()];
+        return sessions_.data()[checked.index()];
     }
     static int id(int slot, int side, int direction) { return 1 + slot * 4 + side * 2 + direction; }
-    bool arm(int n, int fd, u32 mask) {
-        Watch& w = watches_[n];
+    bool arm(int n, int fd, IoL4Mask mask) {
+        range_int<0, kWatches> checked;
+        if (!checked.try_set(n)) RUT_TRAP("invalid L4 watch id");
+        Watch& w = watches_[checked.index()];
         if (w.armed || w.cancelling) return true;
         if (w.generation == UINT32_MAX) {
             failed_ = true;
             return false;
         }
-        u32 next = 0;
-        u32 counter = w.generation;
+        IoWatchGeneration next = 0;
+        IoWatchGeneration counter = w.generation;
         if (!allocate_io_generation(counter, next, UINT32_MAX)) {
             failed_ = true;
             return false;
         }
-        if (!backend_.l4_arm(fd, static_cast<u32>(n), next, mask)) {
+        const IoWatchId watch_id = checked.to<IoWatchId>();
+        if (!backend_.l4_arm(fd, watch_id, next, mask)) {
             if (failed(backend_) || arm_failure_is_fatal(backend_)) failed_ = true;
             return false;
         }
@@ -128,8 +131,11 @@ class Proxy {
         return true;
     }
     void cancel(int n) {
-        Watch& w = watches_[n];
-        if (w.armed && !w.cancelling && backend_.l4_cancel(w.fd, static_cast<u32>(n), w.generation))
+        range_int<0, kWatches> checked;
+        if (!checked.try_set(n)) RUT_TRAP("invalid L4 watch id");
+        Watch& w = watches_[checked.index()];
+        const IoWatchId watch_id = checked.to<IoWatchId>();
+        if (w.armed && !w.cancelling && backend_.l4_cancel(w.fd, watch_id, w.generation))
             w.cancelling = true;
         if (failed(backend_)) failed_ = true;
     }
