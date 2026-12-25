@@ -23,7 +23,7 @@ struct OpaqueJitCode {};
 static inline CaptureRing* kCaptureDisable = reinterpret_cast<CaptureRing*>(1);
 
 // The phase occupies the low three bits. Tickets never wrap or repeat.
-enum class TrackedConfigPhase : u64 {
+enum class TrackedConfigPhase : u8 {
     Idle = 0,
     Queued = 1,
     Installing = 2,
@@ -51,22 +51,23 @@ struct alignas(64) ShardControlBlock {
     std::atomic<PasswordGateway*> pending_password_gateway{nullptr};
     std::atomic<CaptureRing*> pending_capture{nullptr};
 
+    static constexpr u64 kTrackedPhaseBits = 3;
     static constexpr u64 kTrackedPhaseMask = 7;
-    static constexpr u64 kTrackedMaxTicket = ~u64{0} >> 3;
+    static constexpr u64 kTrackedMaxTicket = ~u64{0} >> kTrackedPhaseBits;
 
     static constexpr bool valid_tracked_ticket(u64 ticket) {
         return ticket != 0 && ticket <= kTrackedMaxTicket;
     }
 
     static constexpr u64 tracked_value(u64 ticket, TrackedConfigPhase phase) {
-        return (ticket << 3) | static_cast<u64>(phase);
+        return (ticket << kTrackedPhaseBits) | static_cast<u64>(phase);
     }
 
     // One control thread owns submission, cancellation and consumption.
     bool queue_tracked(const RouteConfig* cfg, u64 ticket) {
         const u64 previous = tracked_state.load(std::memory_order_acquire);
         if (!cfg || pending_config.load(std::memory_order_acquire) != nullptr ||
-            !valid_tracked_ticket(ticket) || ticket <= (previous >> 3) ||
+            !valid_tracked_ticket(ticket) || ticket <= (previous >> kTrackedPhaseBits) ||
             (previous & kTrackedPhaseMask) != 0)
             return false;
         tracked_cfg.store(cfg, std::memory_order_relaxed);
@@ -80,11 +81,12 @@ struct alignas(64) ShardControlBlock {
         u64 state = tracked_state.load(std::memory_order_relaxed);
         if ((state & kTrackedPhaseMask) != static_cast<u64>(TrackedConfigPhase::Queued))
             return nullptr;
-        const u64 desired = tracked_value(state >> 3, TrackedConfigPhase::Installing);
+        const u64 desired =
+            tracked_value(state >> kTrackedPhaseBits, TrackedConfigPhase::Installing);
         if (!tracked_state.compare_exchange_strong(
                 state, desired, std::memory_order_acq_rel, std::memory_order_acquire))
             return nullptr;
-        ticket = desired >> 3;
+        ticket = desired >> kTrackedPhaseBits;
         return tracked_cfg.load(std::memory_order_acquire);
     }
 
@@ -111,7 +113,7 @@ struct alignas(64) ShardControlBlock {
 
     TrackedConfigPhase tracked_phase(u64 ticket) const {
         const u64 state = tracked_state.load(std::memory_order_acquire);
-        if (!valid_tracked_ticket(ticket) || (state >> 3) != ticket ||
+        if (!valid_tracked_ticket(ticket) || (state >> kTrackedPhaseBits) != ticket ||
             (state & kTrackedPhaseMask) == 0)
             return TrackedConfigPhase::Stale;
         return static_cast<TrackedConfigPhase>(state & kTrackedPhaseMask);
@@ -131,7 +133,8 @@ struct alignas(64) ShardControlBlock {
     void stop_queued_tracked() {
         u64 state = tracked_state.load(std::memory_order_acquire);
         if ((state & kTrackedPhaseMask) == static_cast<u64>(TrackedConfigPhase::Queued)) {
-            const u64 stopped = tracked_value(state >> 3, TrackedConfigPhase::Stopped);
+            const u64 stopped =
+                tracked_value(state >> kTrackedPhaseBits, TrackedConfigPhase::Stopped);
             (void)tracked_state.compare_exchange_strong(
                 state, stopped, std::memory_order_acq_rel, std::memory_order_acquire);
         }
