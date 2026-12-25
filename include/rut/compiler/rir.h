@@ -769,11 +769,11 @@ struct Module {
         Str dns_host{};
         // Extra load-balancing endpoints (primary = ip/port). The
         // compile→config helper appends these via add_upstream_backend.
-        static constexpr u32 kMaxExtraBackends = 7;
+        static constexpr auto kMaxExtraBackends = kMaxStaticBackends - 1;
         u32 extra_count = 0;
         u32 extra_ips[kMaxExtraBackends] = {};
         u16 extra_ports[kMaxExtraBackends] = {};
-        u8 failover_mask = 0;
+        BackendMask failover_mask = 0;
         u8 minimum_healthy_weight_percent = 0;
         u8 connect_attempts = 3;
         u8 connect_timeout_seconds = 0;  // 0 retains the global timeout.
@@ -781,7 +781,7 @@ struct Module {
         u8 response_body_idle_timeout_seconds = 0;
         u8 write_timeout_seconds = 0;
         u32 weight_count = 0;
-        u16 backend_weights[8]{};
+        u16 backend_weights[kMaxStaticBackends]{};
         // Active health-check config carried verbatim from MIR (data only; the
         // compile→config helper feeds it to set_upstream_health_check). hc_path
         // is a Str copied into UpstreamTarget::hc_path there.

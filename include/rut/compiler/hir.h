@@ -57,11 +57,12 @@ struct HirUpstream {
     // Extra load-balancing endpoints beyond the primary (ip, port), from
     // `{ backends: [...] }`. Each forward site selects its explicit policy.
     // ips in host byte order, matching RouteConfig::add_upstream_backend.
-    static constexpr u32 kMaxExtraBackends = 7;  // AstUpstreamDecl::kMaxBackends - 1
+    static constexpr auto kMaxExtraBackends =
+        kMaxStaticBackends - 1;  // AstUpstreamDecl::kMaxBackends - 1
     u32 extra_count = 0;
     u32 extra_ips[kMaxExtraBackends] = {};
     u16 extra_ports[kMaxExtraBackends] = {};
-    u8 failover_mask = 0;
+    BackendMask failover_mask = 0;
     u8 minimum_healthy_weight_percent = 0;
     u8 connect_attempts = 3;
     u8 connect_timeout_seconds = 0;  // 0 retains the global timeout.
@@ -69,7 +70,7 @@ struct HirUpstream {
     u8 response_body_idle_timeout_seconds = 0;
     u8 write_timeout_seconds = 0;
     u32 weight_count = 0;
-    u16 backend_weights[8]{};
+    u16 backend_weights[kMaxStaticBackends]{};
     // Active health-check config copied from the DSL (data only; no probing in
     // this slice). hc_enabled gates the rest. path/interval required when set;
     // status defaults to 200. hc_path is a Str (like name) copied into a char

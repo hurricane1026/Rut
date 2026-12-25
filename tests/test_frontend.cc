@@ -53521,7 +53521,7 @@ route GET "/" { return forward(api, load_balance: .roundRobin) }
     const auto& up = hir.value().upstreams[0];
     CHECK_EQ(up.ip, 0u);
     CHECK_EQ(up.port, 1u);
-    REQUIRE(up.extra_count == HirUpstream::kMaxExtraBackends);
+    REQUIRE_EQ(up.extra_count, 7);
     CHECK_EQ(up.extra_ips[6], UINT32_MAX);
     CHECK_EQ(up.extra_ports[6], 65535u);
     CHECK_EQ(up.failover_mask, 128u);
@@ -53598,7 +53598,10 @@ TEST(frontend, upstream_weights_reject_invalid_shapes_and_integer_overflow) {
         "backends: [\"127.0.0.1:9001\"], weights: [1]",
         "backends: [\"127.0.0.1:9000\": 1, \"127.0.0.1:9001\": 1, \"127.0.0.1:9002\": 1, "
         "\"127.0.0.1:9003\": 1, \"127.0.0.1:9004\": 1, \"127.0.0.1:9005\": 1, \"127.0.0.1:9006\": "
-        "1, \"127.0.0.1:9007\": 1, \"127.0.0.1:9008\": 1]",
+        "1, \"127.0.0.1:9007\": 1, \"127.0.0.1:9008\": 1, \"127.0.0.1:9009\": 1, "
+        "\"127.0.0.1:9010\": 1, \"127.0.0.1:9011\": 1, \"127.0.0.1:9012\": 1, "
+        "\"127.0.0.1:9013\": 1, \"127.0.0.1:9014\": 1, \"127.0.0.1:9015\": 1, "
+        "\"127.0.0.1:9016\": 1]",
     };
     for (const char* field : fields) {
         char source[1024];
@@ -56532,6 +56535,31 @@ TEST(frontend, upstream_backend_and_failover_append_limits) {
     CHECK_EQ(unweighted.weight_count, 0u);
     CHECK(unweighted.failover_lits[7].eq(lit("127.0.0.1:9008")));
 
+    const auto sixteen = "upstream api { backends: [" + endpoints(9001, 9016, true) +
+                         "], failover: [\"127.0.0.1:9016\"] }\n"
+                         "route GET \"/\" { return forward(api, load_balance: .roundRobin) }";
+    auto sixteen_tokens = lex(lit(sixteen.c_str()));
+    REQUIRE(sixteen_tokens);
+    auto sixteen_ast = parse_file_heap(sixteen_tokens.value());
+    REQUIRE(sixteen_ast);
+    auto sixteen_hir = analyze_file_heap(sixteen_ast.value());
+    REQUIRE(sixteen_hir);
+    CHECK_EQ(sixteen_hir->upstreams[0].failover_mask, 0x8000);
+    auto sixteen_mir = build_mir_heap(sixteen_hir.value());
+    REQUIRE(sixteen_mir);
+    FrontendRirModule sixteen_rir{};
+    REQUIRE(lower_to_rir(sixteen_mir.value(), sixteen_rir));
+    CHECK(rir::verify_module(sixteen_rir.module).ok);
+    CHECK_EQ(sixteen_rir.module.upstreams[0].extra_count, 15);
+    CHECK_EQ(sixteen_rir.module.upstreams[0].backend_weights[15], 16);
+    CHECK_EQ(sixteen_rir.module.upstreams[0].failover_mask, 0x8000);
+    sixteen_rir.module.upstreams[0].extra_count = 16;
+    CHECK_FALSE(rir::verify_module(sixteen_rir.module).ok);
+    sixteen_rir.module.upstreams[0].extra_count = 0;
+    sixteen_rir.module.upstreams[0].weight_count = 0;
+    CHECK_FALSE(rir::verify_module(sixteen_rir.module).ok);
+    sixteen_rir.destroy();
+
     AstLimits limits{};
     limits.max_upstream_backends = 2;
     auto two_tokens = lex(lit(
@@ -56596,7 +56624,7 @@ TEST(frontend, upstream_backend_and_failover_append_limits) {
 
 TEST(frontend, configured_upstream_backend_limit_cannot_exceed_ast_storage) {
     std::string source = "upstream api { backends: [";
-    for (int i = 0; i < 9; ++i) {
+    for (int i = 0; i < 17; ++i) {
         if (i != 0) source += ", ";
         source += "\"127.0.0.1:" + std::to_string(test::checked_test_sum<int>(9001, i)) + "\"";
     }

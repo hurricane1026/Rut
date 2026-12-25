@@ -81,14 +81,15 @@ struct UpstreamTarget {
     using NativeUpstreamSize = u32;  // RUT_32BIT: ABI Serialized native upstream sizes.
 
     static constexpr u32 kMaxUpstreamNameLen = 32;
-    static constexpr u32 kMaxBackends = 8;  // endpoints per upstream (LB pool)
+    static constexpr NativeUpstreamSize kMaxBackends =
+        kMaxStaticBackends;  // endpoints per upstream (LB pool)
 
     struct sockaddr_in addrs[kMaxBackends];
     NativeUpstreamSize addr_count;
     // Nonempty only for a native artifact awaiting cold-start DNS resolution.
     char dns_host[254]{};
     u16 dns_port = 0;
-    u16 weights[kMaxBackends]{1, 1, 1, 1, 1, 1, 1, 1};
+    u16 weights[kMaxBackends]{1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
     // Short name for logging/debugging (e.g., "api-v1")
     char name[kMaxUpstreamNameLen];
     NativeUpstreamSize name_len;
@@ -96,7 +97,7 @@ struct UpstreamTarget {
     // Enforced cluster-wide via the shared UpstreamConcurrency gauge; over the
     // cap the runtime answers 503 before connecting.
     NativeUpstreamSize max_inflight = 0;
-    u8 failover_mask = 0;
+    BackendMask failover_mask = 0;
     u8 minimum_healthy_weight_percent = 0;
     u8 connect_attempts = 3;
 
@@ -524,9 +525,9 @@ struct RouteConfig {
     u32 route_count = 0;
     u64 http_cache_identity = http_cache_config_identity();
     u32 http_cache_route_count = 0;
-    // Runtime sidecars are excluded from native metadata. Each shard exclusively
-    // owns its row; the existing request epoch pins the sidecar with its config.
-    mutable BackendSelectionState backend_selection[kMaxShards]{};
+    [[nodiscard]] bool prepare_backend_selection() const {
+        return backend_selection.init(kMaxShards).has_value();
+    }
     // Sidecar is excluded from native metadata and retained with the program.
     Rs256Policies* rs256 = nullptr;
     Es256Policies* es256 = nullptr;
@@ -2696,6 +2697,8 @@ public:
     // metadata rollback snapshots and native serialization. Metadata population
     // never modifies them; route registration builds them afterward.
     HostScope host_scopes[kMaxHostScopes];
+    // Runtime sidecar ownership is outside metadata snapshots and native payloads.
+    mutable MappedArray<BackendSelectionState> backend_selection{};
     [[nodiscard]]
     u32 metadata_snapshot_size() const {
         using Size = decltype(route_count);

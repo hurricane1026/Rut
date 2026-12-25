@@ -10,20 +10,20 @@
 namespace rut {
 // Immutable value copied from the control thread to each shard.
 struct LiveDnsSnapshot {
-    u32 addresses[UpstreamTarget::kMaxBackends]{};
+    decltype(DnsResult::addresses) addresses{};
     u32 count = 0;
     u64 stale_until = 0;
 
     bool set(const u32* ips, u32 size, u64 deadline) {
-        if (!ips || size == 0 || size > UpstreamTarget::kMaxBackends) return false;
+        if (!ips || size == 0 || size > kMaxDnsAddresses) return false;
         LiveDnsSnapshot next{};
         next.count = size;
         next.stale_until = deadline;
-        range_int<0, UpstreamTarget::kMaxBackends> i;
+        range_int<0, kMaxDnsAddresses> i;
         while (i < size) {
             const auto index = i.index();
             if (!ips[index]) return false;
-            range_int<0, UpstreamTarget::kMaxBackends> j = i;
+            range_int<0, kMaxDnsAddresses> j = i;
             while (j.value() != 0) {
                 auto previous = j;
                 if (!previous.try_decrement()) return false;
@@ -34,7 +34,7 @@ struct LiveDnsSnapshot {
             next.addresses[j.index()] = ips[index];
             if (!i.try_set((i + range_constant<1>()).value())) break;
         }
-        range_int<0, UpstreamTarget::kMaxBackends> duplicate_index;
+        range_int<0, kMaxDnsAddresses> duplicate_index;
         if (size > 1) {
             if (!duplicate_index.try_set(1)) return false;
             while (duplicate_index < size) {
