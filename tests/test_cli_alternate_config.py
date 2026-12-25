@@ -13,6 +13,7 @@ import tempfile
 import time
 
 from auth_h2_fixture import frame, status, string
+from test_cli_access_log_host import known_io_uring_environment_failure
 
 
 def exact(sock, length):
@@ -74,6 +75,36 @@ class Output:
                 self.data += os.read(self.process.stdout.fileno(), 4096)
         raise AssertionError(('server log timeout', pattern, self.data))
 
+    def wait_for_listening(self, backend, timeout=60):
+        deadline = time.monotonic() + timeout
+        pattern = re.compile(rb'Listening on port (\d+) with')
+        while time.monotonic() < deadline:
+            found = pattern.search(self.data, self.cursor)
+            if found:
+                self.cursor = found.end()
+                return int(found[1])
+            if self.process.poll() is not None:
+                # The process may have exited after writing diagnostics still buffered
+                # in the merged stdout/stderr pipe. Include that tail in classification.
+                self.data += self.process.stdout.read()
+                found = pattern.search(self.data, self.cursor)
+                if found:
+                    self.cursor = found.end()
+                    return int(found[1])
+                if (backend == 'io_uring' and self.process.returncode == 1 and
+                        known_io_uring_environment_failure(self.data.decode(errors='replace'))):
+                    return None
+                raise AssertionError(('server exited before listening', self.process.returncode,
+                                      self.data.decode(errors='replace')))
+            if select.select([self.process.stdout], [], [], .25)[0]:
+                chunk = os.read(self.process.stdout.fileno(), 4096)
+                if chunk:
+                    self.data += chunk
+                elif self.process.poll() is not None:
+                    continue
+        raise AssertionError(('server log timeout', 'Listening on port',
+                              self.data.decode(errors='replace')))
+
 
 def main():
     parser = argparse.ArgumentParser()
@@ -95,7 +126,10 @@ def main():
                                    stderr=subprocess.STDOUT)
         try:
             output = Output(process)
-            port = int(output.wait(rb'Listening on port (\d+) with')[1])
+            port = output.wait_for_listening(args.backend)
+            if port is None:
+                print('io_uring alternate-config CLI skipped: unavailable in this environment')
+                return 77
             primary.unlink()
             alternate.unlink()
             h1 = http.client.HTTPConnection('127.0.0.1', port, timeout=10)
@@ -159,4 +193,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())
