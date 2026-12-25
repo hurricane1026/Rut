@@ -30,7 +30,7 @@ class ConfigReloadBatch {
 public:
     ConfigReloadBatch(Shard<Loop> (&shards)[N], i64 raw_count) : shards_(shards) {
         valid_count_ = count_.try_set(raw_count) && raw_count > 0 &&
-                       checked_index_range<N>::try_make(count_, &indices_);
+                       checked_index_range<N>::try_make(count_.value(), &indices_);
     }
     ConfigReloadBatch(const ConfigReloadBatch&) = delete;
     ConfigReloadBatch& operator=(const ConfigReloadBatch&) = delete;
