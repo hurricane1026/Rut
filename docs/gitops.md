@@ -11,7 +11,8 @@ Initialize the K130 store once with its `head` command. A read-only plan needs
 that existing private store and its lock file. Point the tool at a trusted
 `rut-compile` binary and a relative source path inside the checkout. Symbolic
 links in the selected path are rejected. K130's single-file source restrictions
-and 64 KiB limit apply. The compiler receives an empty environment and its
+and 64 KiB limit apply. Reading a checkout source can update its access time.
+The compiler receives an empty environment and its
 output is discarded. A temporary compile directory is created outside the
 checkout and store.
 

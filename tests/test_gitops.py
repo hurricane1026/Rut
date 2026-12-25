@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify offline GitOps plans and next-start deployment without remotes."""
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -9,6 +10,47 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+
+
+def test_checkout_source_without_noatime(checkout, source):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'helpers' / 'config'))
+    import gitops
+
+    original_open = os.open
+    opened_source = []
+
+    def guarded_open(path, flags, mode=0o777, *, dir_fd=None):
+        if path == 'config.rut':
+            # Model the EPERM behavior of O_NOATIME for a readable file owned
+            # by another user, and verify the dirfd-relative source open.
+            assert dir_fd is not None
+            os.fstat(dir_fd)
+            assert not flags & getattr(os, 'O_NOATIME', 0)
+            opened_source.append(flags)
+        return original_open(path, flags, mode, dir_fd=dir_fd)
+
+    os.open = guarded_open
+    try:
+        assert gitops.checkout_source(str(checkout), 'config.rut') == source.read_bytes()
+    finally:
+        os.open = original_open
+    assert len(opened_source) == 1
+
+    def denied_open(path, flags, mode=0o777, *, dir_fd=None):
+        if path == 'config.rut':
+            raise PermissionError(errno.EACCES, 'permission denied', path)
+        return original_open(path, flags, mode, dir_fd=dir_fd)
+
+    os.open = denied_open
+    try:
+        try:
+            gitops.checkout_source(str(checkout), 'config.rut')
+        except PermissionError:
+            pass
+        else:
+            raise AssertionError('checkout source permission failure was ignored')
+    finally:
+        os.open = original_open
 
 
 def main():
@@ -24,6 +66,7 @@ def main():
         subprocess.run(['git', '-c', 'init.templateDir=', 'init', '-q', str(checkout)], check=True)
         source = checkout / 'config.rut'
         source.write_text('route GET "/v" { return response(200,body:"one") }\n')
+        test_checkout_source_without_noatime(checkout, source)
         subprocess.run(['git', '-C', str(checkout), 'add', 'config.rut'], check=True)
         subprocess.run(['git', '-C', str(checkout), '-c', 'user.name=Test',
                         '-c', 'user.email=test@example.invalid', '-c', 'core.hooksPath=/dev/null',
