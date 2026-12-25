@@ -2112,7 +2112,7 @@ struct HirModule {
     static constexpr u32 kMaxProtocols = 32;
     static constexpr u32 kMaxConformances = 64;
     static constexpr u32 kMaxImpls = 64;
-    static constexpr u32 kMaxRoutes = 96;
+    static constexpr i64 kMaxRoutes = 128;
     // Timers compile to routes (is_timer flag) to reuse route→MIR→codegen, but are
     // registered into RouteConfig.timers[] (a separate kMaxTimers table) at load,
     // so they must NOT consume HTTP-route capacity. The routes vector is sized to

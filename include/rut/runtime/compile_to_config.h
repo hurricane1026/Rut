@@ -100,6 +100,8 @@ inline bool redirect_references_valid(const rir::Module& mod) {
     return true;
 }
 
+static_assert(HirModule::kMaxRoutes == range_constant<RouteConfig::kMaxRoutes>().value(),
+              "frontend and runtime HTTP route limits must match");
 // The frontend (analyze.cc) caps declared timers at HirModule::kMaxTimers so a
 // surplus is a deterministic DSL error; that cap must fit the runtime table, or
 // RouteConfig::add_timer would still reject the overflow at load time.

@@ -46,7 +46,7 @@
 |---|---|---|---|---|---|
 | K013 | Host 多域名、路径、请求方法路由 | 部分支持 | `@host("...") route`、ART 分段前缀、`:param`、方法匹配、`RouteTable::lookup` 精确/通配/全局回退 | 缺可选 `host:` 字段迁移与完整兼容优先序 | S3.2 |
 | K014 | 请求头、查询条件与表达式路由 | 部分支持 | handler 内可用 `if`/`guard`/`match`、已合并 indexed/multi-value header/query reads 与有界循环 | 缺生产级复杂规则集合/容量与组合审计（`P3`/`P4`） | S1.3 / S3.1 |
-| K015 | API 多版本共存 | 部分支持 | 扁平路径前缀路由 + `ReqSetPath` | 缺生产级路由容量扩展（`P4`） | S1.2 |
+| K015 | API 多版本共存 | 部分支持 | 静态路径前缀路由全局最多 128 条，另可配置 16 个独立定时器；例如 16 版本 × 8 资源 | 其他配置上限独立，缺动态版本管理和任意规模路由（`P4`） | S1.2 |
 | K016 | URL 前缀剥离、Host/URI 重写 | 部分支持 | `ReqSetPath`、`ReqSetOwnedHeader`、`StrTrimPrefix`/`StrRegexReplace` | 缺动态 `req.setMethod`/查询串整体重写缺口审计 | S1.2 |
 | K017 | 多实例与加权负载均衡 | 部分支持 | `.roundRobin`/`.leastRequests`、静态权重与禁用目标（[kong-upstream-weights.md](kong-upstream-weights.md)） | 缺可编程 `forward(backend: idx)`（`P5`）+ 解除后端数量上限（`P4`） | S1.2 / S3.2 |
 | K018 | 根据客户端或请求属性进行哈希、保持后端选择 | 部分支持 | 显式 `.consistentHash` 与加权 rendezvous（[consistent-hash-design.md](consistent-hash-design.md)） | 完整 Kong Ketama 等价性与自定义动态路由需 `P5` | S3.2 |
