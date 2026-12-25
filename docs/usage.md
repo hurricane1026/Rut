@@ -33,6 +33,8 @@ application protocol inspection.
 
 ## Fixed-endpoint UDP proxy (Linux)
 
+For transparent QUIC relay limits and deployment, see [QUIC relay](quic-relay.md).
+
 Run a separate single-shard process with a numeric unicast IPv4 listener and
 fixed numeric unicast IPv4 target.
 
