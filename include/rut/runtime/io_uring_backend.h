@@ -764,8 +764,11 @@ public:
         l4_mode = true;
         return true;
     }
-    [[nodiscard]] bool l4_arm(i32 fd, u32 watch_id, u32 generation, u32 mask);
-    [[nodiscard]] bool l4_cancel(i32 fd, u32 watch_id, u32 generation);
+    [[nodiscard]] bool l4_arm(int fd,
+                              IoWatchId watch_id,
+                              IoWatchGeneration generation,
+                              IoL4Mask mask);
+    [[nodiscard]] bool l4_cancel(int fd, IoWatchId watch_id, IoWatchGeneration generation);
     [[nodiscard]] EventCount wait_l4(IoEvent* events,
                                      EventCount max_events,
                                      bool wait_for_event = true,

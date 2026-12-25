@@ -154,24 +154,27 @@ struct EpollBackend {
 
     // Allocated only for an explicit L4 owner. Each fd has one kernel one-shot
     // registration and two independently identified logical watches.
-    static constexpr u32 kL4Slots = 512;
+    static constexpr i64 kL4Slots = 512;
     struct L4Watch {
-        u32 id = 0;
-        u32 generation = 0;
+        IoWatchId id = 0;
+        IoWatchGeneration generation = 0;
         bool armed = false;
     };
     struct L4Fd {
-        i32 fd = -1;
-        u32 epoch = 0;
+        int fd = -1;
+        IoWatchGeneration epoch = 0;
         L4Watch read;
         L4Watch write;
     };
     MappedArray<L4Fd> l4_fds;
     bool l4_enabled = false;
     [[nodiscard]] bool enable_l4();
-    [[nodiscard]] bool l4_arm(i32 fd, u32 watch_id, u32 generation, u32 mask);
-    [[nodiscard]] bool l4_cancel(i32 fd, u32 watch_id, u32 generation);
-    [[nodiscard]] bool l4_install(u32 slot);
+    [[nodiscard]] bool l4_arm(int fd,
+                              IoWatchId watch_id,
+                              IoWatchGeneration generation,
+                              IoL4Mask mask);
+    [[nodiscard]] bool l4_cancel(int fd, IoWatchId watch_id, IoWatchGeneration generation);
+    [[nodiscard]] bool l4_install(i64 slot);
 
     // --- Interface methods ---
 

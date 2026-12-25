@@ -210,28 +210,29 @@ static void rearm_recv_interest(EpollBackend::FdInterest* interest,
 
 bool EpollBackend::enable_l4() {
     if (l4_enabled) return true;
-    if (!l4_fds.init(kL4Slots)) return false;
+    if (!l4_fds.init(range_constant<kL4Slots>().to<decltype(connection_capacity)>())) return false;
     l4_enabled = true;
     return true;
 }
 
-bool EpollBackend::l4_install(u32 index) {
+bool EpollBackend::l4_install(i64 index) {
     range_int<0, kL4Slots> slot;
     if (!l4_enabled || !slot.try_set(index)) return false;
-    auto& entry = l4_fds[slot.to<u32>()];
+    auto& entry = l4_fds[slot.to<decltype(connection_capacity)>()];
     if (!entry.read.armed && !entry.write.armed) {
         if (epoll_ctl(epoll_fd, EPOLL_CTL_DEL, entry.fd, nullptr) < 0 && errno != ENOENT)
             return false;
         entry.fd = -1;
         return true;
     }
-    u32 counter = entry.epoch;
-    u32 next = 0;
+    IoWatchGeneration counter = entry.epoch;
+    IoWatchGeneration next = 0;
     if (!allocate_io_generation(counter, next, UINT32_MAX)) return false;
     epoll_event event{};
     event.events = EPOLLONESHOT | (entry.read.armed ? EPOLLIN | EPOLLRDHUP : 0u) |
                    (entry.write.armed ? EPOLLOUT : 0u);
-    event.data.u64 = encode_non_upstream_user_data({index, IoEventType::L4Ready, next});
+    event.data.u64 =
+        encode_non_upstream_user_data({slot.to<IoWatchId>(), IoEventType::L4Ready, next});
     int rc = epoll_ctl(epoll_fd, EPOLL_CTL_MOD, entry.fd, &event);
     if (rc < 0 && errno == ENOENT) rc = epoll_ctl(epoll_fd, EPOLL_CTL_ADD, entry.fd, &event);
     if (rc < 0) return false;
@@ -239,7 +240,7 @@ bool EpollBackend::l4_install(u32 index) {
     return true;
 }
 
-bool EpollBackend::l4_arm(i32 fd, u32 id, u32 generation, u32 mask) {
+bool EpollBackend::l4_arm(int fd, IoWatchId id, IoWatchGeneration generation, IoL4Mask mask) {
     if (!l4_enabled || fd < 0 || id > kIoUserDataMaxConnId || !generation ||
         (mask != kL4Read && mask != kL4Write))
         return false;
@@ -248,7 +249,7 @@ bool EpollBackend::l4_arm(i32 fd, u32 id, u32 generation, u32 mask) {
     bool free_found = false;
     range_int<0, kL4Slots> free_slot;
     for (range_int<0, kL4Slots> i;;) {
-        const auto& entry = l4_fds[i.to<u32>()];
+        const auto& entry = l4_fds[i.to<decltype(connection_capacity)>()];
         if ((entry.read.armed && entry.read.id == id) ||
             (entry.write.armed && entry.write.id == id))
             return false;
@@ -266,17 +267,17 @@ bool EpollBackend::l4_arm(i32 fd, u32 id, u32 generation, u32 mask) {
         if (!free_found) return false;
         chosen = free_slot;
     }
-    auto& entry = l4_fds[chosen.to<u32>()];
+    auto& entry = l4_fds[chosen.to<decltype(connection_capacity)>()];
     auto& watch = mask == kL4Read ? entry.read : entry.write;
     if (watch.armed) return false;
     // A second direction needs one further epoch to cancel either watch.
     if ((entry.read.armed || entry.write.armed) &&
         range_int{entry.epoch} >= (range_constant<UINT32_MAX>() - range_constant<1>()).value())
         return false;
-    const i32 previous_fd = entry.fd;
+    const int previous_fd = entry.fd;
     entry.fd = fd;
     watch = {id, generation, true};
-    if (!l4_install(chosen.to<u32>())) {
+    if (!l4_install(chosen.value())) {
         watch = {};
         entry.fd = previous_fd;
         return false;
@@ -284,12 +285,12 @@ bool EpollBackend::l4_arm(i32 fd, u32 id, u32 generation, u32 mask) {
     return true;
 }
 
-bool EpollBackend::l4_cancel(i32 fd, u32 id, u32 generation) {
+bool EpollBackend::l4_cancel(int fd, IoWatchId id, IoWatchGeneration generation) {
     if (!l4_enabled ||
         range_int{pending_count} > (range_constant<kPendingCap>() - range_constant<2>()).value())
         return false;
     for (range_int<0, kL4Slots> i;;) {
-        auto& entry = l4_fds[i.to<u32>()];
+        auto& entry = l4_fds[i.to<decltype(connection_capacity)>()];
         if (entry.fd == fd) {
             L4Watch* watch = nullptr;
             if (entry.read.armed && entry.read.id == id && entry.read.generation == generation)
@@ -298,7 +299,7 @@ bool EpollBackend::l4_cancel(i32 fd, u32 id, u32 generation) {
                 watch = &entry.write;
             if (!watch) return false;
             watch->armed = false;
-            if (!l4_install(i.to<u32>())) {
+            if (!l4_install(i.value())) {
                 watch->armed = true;
                 return false;
             }
@@ -309,7 +310,7 @@ bool EpollBackend::l4_cancel(i32 fd, u32 id, u32 generation) {
             pending_completions[a.index()].non_upstream_generation = generation;
             pending_completions[b.index()] = {id, 0, 0, 0, IoEventType::L4Cancel, 0};
             pending_completions[b.index()].non_upstream_generation = generation;
-            pending_count = (b + range_constant<1>()).to<u32>();
+            pending_count = (b + range_constant<1>()).to<decltype(pending_count)>();
             return true;
         }
         if (!i.try_set((i + range_constant<1>()).value())) break;
@@ -1439,18 +1440,18 @@ void EpollBackend::cancel_accept() {
             if (!l4_enabled || !decode_non_upstream_user_data(ep_event.data.u64, &token) ||
                 !index.try_set(token.conn_id))
                 continue;
-            auto& entry = l4_fds[index.to<u32>()];
+            auto& entry = l4_fds[index.to<decltype(connection_capacity)>()];
             if (entry.fd < 0 || entry.epoch != token.generation) continue;
-            const u32 flags = ep_event.events;
-            const u32 common = (flags & (EPOLLHUP | EPOLLRDHUP) ? kL4Hangup : 0u) |
-                               (flags & EPOLLERR ? kL4Error : 0u);
+            const auto flags = ep_event.events;
+            const IoL4Mask common = (flags & (EPOLLHUP | EPOLLRDHUP) ? kL4Hangup : 0u) |
+                                    (flags & EPOLLERR ? kL4Error : 0u);
             bool read = entry.read.armed && (flags & (EPOLLIN | EPOLLRDHUP | EPOLLHUP | EPOLLERR));
             bool write = entry.write.armed && (flags & (EPOLLOUT | EPOLLHUP | EPOLLERR));
             const auto read_watch = entry.read;
             const auto write_watch = entry.write;
             if (read) entry.read.armed = false;
             if (write) entry.write.armed = false;
-            const bool installed = l4_install(index.to<u32>());
+            const bool installed = l4_install(index.value());
             if (!installed) {
                 read = read || entry.read.armed;
                 write = write || entry.write.armed;
@@ -1462,9 +1463,9 @@ void EpollBackend::cancel_accept() {
                     event.conn_id = read_watch.id;
                     event.type = IoEventType::L4Ready;
                     event.non_upstream_generation = read_watch.generation;
-                    event.result =
-                        installed ? static_cast<i32>(common | ((flags & EPOLLIN) ? kL4Read : 0u))
-                                  : -EIO;
+                    event.result = installed ? static_cast<IoEvent::Result>(
+                                                   common | ((flags & EPOLLIN) ? kL4Read : 0u))
+                                             : -EIO;
                 });
             if (write) {
                 if (out < out_limit.value())
@@ -1472,25 +1473,25 @@ void EpollBackend::cancel_accept() {
                         event.conn_id = write_watch.id;
                         event.type = IoEventType::L4Ready;
                         event.non_upstream_generation = write_watch.generation;
-                        event.result =
-                            installed
-                                ? static_cast<i32>(common | ((flags & EPOLLOUT) ? kL4Write : 0u))
-                                : -EIO;
+                        event.result = installed
+                                           ? static_cast<IoEvent::Result>(
+                                                 common | ((flags & EPOLLOUT) ? kL4Write : 0u))
+                                           : -EIO;
                     });
                 else {
                     range_int<0, kPendingCap> pending;
                     if (!pending.try_set(pending_count)) RUT_TRAP("L4 completion queue full");
                     auto& event = pending_completions[pending.index()];
                     event = {write_watch.id,
-                             installed
-                                 ? static_cast<i32>(common | ((flags & EPOLLOUT) ? kL4Write : 0u))
-                                 : -EIO,
+                             installed ? static_cast<IoEvent::Result>(
+                                             common | ((flags & EPOLLOUT) ? kL4Write : 0u))
+                                       : -EIO,
                              0,
                              0,
                              IoEventType::L4Ready,
                              0};
                     event.non_upstream_generation = write_watch.generation;
-                    pending_count = (pending + range_constant<1>()).to<u32>();
+                    pending_count = (pending + range_constant<1>()).to<decltype(pending_count)>();
                 }
             }
             continue;

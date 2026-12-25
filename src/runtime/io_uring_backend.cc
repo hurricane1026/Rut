@@ -1084,7 +1084,10 @@ void IoUringBackend::WaitSubmission::record(Connection& conn) {
     type = IoEventType::Count;
 }
 
-bool IoUringBackend::l4_arm(i32 fd, u32 watch_id, u32 generation, u32 mask) {
+bool IoUringBackend::l4_arm(int fd,
+                            IoWatchId watch_id,
+                            IoWatchGeneration generation,
+                            IoL4Mask mask) {
     if (!l4_mode || failure_code() || fd < 0 || generation == 0 ||
         watch_id > kIoUserDataMaxConnId || (mask != kL4Read && mask != kL4Write))
         return false;
@@ -1095,13 +1098,14 @@ bool IoUringBackend::l4_arm(i32 fd, u32 watch_id, u32 generation, u32 mask) {
     memset(sqe, 0, sizeof(*sqe));
     sqe->opcode = IORING_OP_POLL_ADD;
     sqe->fd = fd;
-    sqe->poll32_events = mask == kL4Read ? (POLLIN | POLLRDHUP) : POLLOUT;
+    sqe->poll32_events = static_cast<decltype(io_uring_sqe::poll32_events)>(
+        mask == kL4Read ? (POLLIN | POLLRDHUP) : POLLOUT);
     sqe->user_data = token;
     publish_sqe();
     return true;
 }
 
-bool IoUringBackend::l4_cancel(i32 fd, u32 watch_id, u32 generation) {
+bool IoUringBackend::l4_cancel(int fd, IoWatchId watch_id, IoWatchGeneration generation) {
     if (!l4_mode || failure_code() || fd < 0 || generation == 0 || watch_id > kIoUserDataMaxConnId)
         return false;
     // A queued poll must reach the kernel before cancellation can match it.
