@@ -84,7 +84,7 @@
 
 | 编号 | TODO 条目 | 当前状态 | 已有代码 / 文档证据 | 缺口与所需原语 | 目标 Batch |
 |---|---|---|---|---|---|
-| K043 | CORS、IP 白/黑名单 | 部分支持 | 统一 CORS 模块与已合并的 `ipInCidr(ip, cidr)`（[#1380](https://github.com/hurricane1026/Rut/pull/1380)） | 缺 `Set<CIDR>` LPM 高基数表（`P4`） | S3.1 |
+| K043 | CORS、IP 白/黑名单 | 部分支持 | 统一 CORS 模块、`ipInCidr(ip, cidr)`、分片内 `Set<CIDR>` IPv4 前缀匹配与 `Set<IP>` 精确匹配（[Set 端到端测试](../tests/test_set_state.py)） | IPv6 与跨 shard 或跨实例的统一规则发布仍未覆盖 | S3.1 |
 | K044 | URI、User-Agent、Referer 规则拦截 | 部分支持 | `re"..."`、`StrPredicate`、`StrHasPrefix`、`StrTransform` | 缺动态规则列表与循环遍历（`P3`） | S1.2 |
 | K045 | Consumer 访问限制与 ACL | 部分支持 | 静态 Consumer/Group 与 `jwtHasGroup` | 同 K034，需动态注册表（`P4`） | S3.1 |
 | K046 | CSRF | 部分支持 | 已提供无状态浏览器 Origin / Fetch Metadata 防护：[examples/middleware/browser_origin.rut](../examples/middleware/browser_origin.rut) 与 [examples/middleware/browser_fetch_metadata.rut](../examples/middleware/browser_fetch_metadata.rut)（在副作用前拒绝缺失、重复、opaque（`null`）、跨域或非 `same-origin` 浏览器请求头），由 [examples/browser-fetch-metadata-auth.rut](../examples/browser-fetch-metadata-auth.rut) 组合，并由 [tests/test_browser_fetch_metadata_auth.py](../tests/test_browser_fetch_metadata_auth.py) 在 [tests/CMakeLists.txt](../tests/CMakeLists.txt) 为 Linux `epoll`/`io_uring` 双后端（`opt0`/`opt2`）注册；另 `randomBytes(n)` 已合并（[#1383](https://github.com/hurricane1026/Rut/pull/1383)），`hmac` 与 `constantTimeEqual` 已支持 | 已有无状态 Origin / Fetch Metadata profile，无需依赖 `P4` 或重复实现中间件；剩余缺口仅为基于令牌的 CSRF profile（synchronizer token 流程需 `P4` 精确状态与 `.rut` 模块，signed/double-submit token 流程需 `.rut` cookie-token 辅助模块）；非浏览器客户端可伪造请求头，需配合认证授权 | S3.1 |
@@ -108,7 +108,7 @@
 | K059 | 跨实例共享计数 | 部分支持 | `examples/clients/redis-client.rut` 已提供 bounded Redis `redisIncr`/`redisDecr`，含 signed-i64 结果与 Redis overflow/error 传播；配置的 shared Redis endpoint 可跨 gateway instance 使用 | 缺 middleware/gateway integration、明确的故障降级与 retry/fencing 保证；动态 `tcp` 不是该 Redis client 的前置条件 | S3.1 |
 | K060 | 滑动窗口与高级分布式限流 | 部分支持 | [精确滑动窗口](../examples/ratelimit-sliding.rut)在每个分片记录每个客户端 IPv4 最近两次放行的微秒时间戳，任意连续 60 秒最多放行两次。[双后端测试](../tests/test_ratelimit_sliding.py)覆盖窗口边界、同微秒请求、时钟回退和满表拒绝 | 仅支持固定两次额度，过期不回收 IP 槽位，表满后新 IP 返回 503。缺跨分片和分布式共享额度 | S3.1 |
 | K061 | 平滑突发与漏桶 | 部分支持 | GCRA 已内置及有 `.rut` 示例 | 缺延迟排队的真漏桶阻塞能力（`P1` `wait` 结合 `P4`） | S3.1 |
-| K062 | 并发限制（`limit-conn`） | 部分支持 | `UpstreamTarget::max_inflight` | 缺可编程连接托管 `Gauge`（断连自动单次释放，`P4`） | S3.1 |
+| K062 | 并发限制（`limit-conn`） | 部分支持 | `UpstreamTarget::max_inflight`，以及按 slot 计数、请求结束或断连自动释放的分片内 `Gauge`（[Gauge 与 CIDR 访问控制组合测试](../tests/test_gauge_state.py)） | 跨 shard 或跨实例共享同一并发额度仍未覆盖 | S3.1 |
 | K063 | 服务整体保护额度 | 部分支持 | 全局 `@rateLimit` 与 `max_inflight` | 缺 `P4` 精确全局额度与自定义降级 | S3.1 |
 | K064 | 根据响应计量值扣减额度 | 缺失 | 无 | `P2`（读取响应头/体）+ `P4`（扣减状态） | S3.1 |
 | K065 | GraphQL 查询成本限额 | 缺失 | 无 | `P2` + `P3` + `P4` + GraphQL `.rut` 模块 | S4.1 |

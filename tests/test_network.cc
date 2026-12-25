@@ -16601,6 +16601,87 @@ TEST(tls_iouring, proxy_stream_complete_restores_keepalive_after_throttle) {
     CHECK(!conn->timer_node.empty());  // keepalive timer restored (back on the wheel)
 }
 
+namespace {
+GaugeTable* g_h1_proxy_gauge_table = nullptr;
+void h1_proxy_test_release_gauge_hook(i64, u64, u64, i64 slot) {
+    if (g_h1_proxy_gauge_table != nullptr) g_h1_proxy_gauge_table->release(slot);
+}
+}  // namespace
+
+TEST(proxy, proxy_completion_releases_gauge_leases_on_keep_alive) {
+    GaugeTable table{};
+    REQUIRE(table.init(2));
+    const GaugeLeaseReleaseFn prev_hook =
+        gauge_lease_release_hook().load(std::memory_order_acquire);
+    g_h1_proxy_gauge_table = &table;
+    register_gauge_lease_release_hook(&h1_proxy_test_release_gauge_hook);
+    struct HookRestore {
+        GaugeLeaseReleaseFn prev;
+        GaugeTable* tbl;
+        ~HookRestore() {
+            register_gauge_lease_release_hook(prev);
+            g_h1_proxy_gauge_table = nullptr;
+            tbl->destroy();
+        }
+    } restore{prev_hook, &table};
+
+    auto count_slot = [&](i64 slot) {
+        i64 v = -1;
+        CHECK(table.get(slot, &v));
+        return v;
+    };
+
+    // 1. proxy_stream_complete() releases leases before parking keep-alive conn.
+    {
+        SmallLoop loop;
+        loop.setup();
+        loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 42));
+        auto* conn = loop.find_fd(42);
+        REQUIRE(conn != nullptr);
+        REQUIRE(loop.alloc_upstream_buf(*conn));
+        conn->keep_alive = true;
+        conn->req_start_us = 1;
+        conn->epoch_held = true;
+        loop.epoch_enter();
+        REQUIRE(table.try_acquire(0, 1));
+        REQUIRE(conn->record_gauge_lease(GaugeLeaseToken{0, 77, 1, 0}));
+        const auto cid = conn->id;
+
+        proxy_stream_complete<SmallLoop>(&loop, *conn);
+        CHECK_EQ(loop.conns[cid].fd, 42);
+        CHECK_EQ(conn->gauge_lease_count, 0);
+        CHECK_EQ(count_slot(0), 0);
+        // Another connection can immediately acquire the same limit-1 slot.
+        CHECK(table.try_acquire(0, 1));
+        table.release(0);
+    }
+
+    // 2. on_proxy_response_sent() releases leases before parking keep-alive conn.
+    {
+        SmallLoop loop;
+        loop.setup();
+        loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, 43));
+        auto* conn = loop.find_fd(43);
+        REQUIRE(conn != nullptr);
+        REQUIRE(loop.alloc_upstream_buf(*conn));
+        conn->keep_alive = true;
+        conn->req_start_us = 1;
+        conn->epoch_held = true;
+        loop.epoch_enter();
+        conn->on_send = &on_proxy_response_sent<SmallLoop>;
+        REQUIRE(table.try_acquire(0, 1));
+        REQUIRE(conn->record_gauge_lease(GaugeLeaseToken{0, 77, 1, 0}));
+        const auto cid = conn->id;
+
+        on_proxy_response_sent<SmallLoop>(&loop, *conn, make_ev(cid, IoEventType::Send, 1));
+        CHECK_EQ(loop.conns[cid].fd, 43);
+        CHECK_EQ(conn->gauge_lease_count, 0);
+        CHECK_EQ(count_slot(0), 0);
+        CHECK(table.try_acquire(0, 1));
+        table.release(0);
+    }
+}
+
 struct ParkedTlsCounterLoop : SmallLoop {
     static constexpr u32 kTlsOutHigh = UINT32_MAX;
     i64 sent_at_close = 0;

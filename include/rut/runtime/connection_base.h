@@ -24,6 +24,7 @@
 #include "rut/runtime/chunked_parser.h"
 #include "rut/runtime/direct_body_recv_phase.h"
 #include "rut/runtime/epoch_pin.h"
+#include "rut/runtime/gauge_table.h"
 #include "rut/runtime/http_cache.h"
 #include "rut/runtime/http_compress.h"
 #include "rut/runtime/http_parser.h"
@@ -2419,12 +2420,91 @@ struct RUT_POOLED_OBJECT ConnectionBase {
         upstream_send_len = 0;
     }
 
+    static constexpr i64 kMaxGaugeLeases = 8;
+    GaugeLeaseToken gauge_leases[kMaxGaugeLeases]{};
+    i64 gauge_lease_count = 0;
+
+    [[nodiscard]] bool record_gauge_lease(const GaugeLeaseToken& token) {
+        if (gauge_lease_count < 0 || gauge_lease_count >= kMaxGaugeLeases) return false;
+        range_int<0, kMaxGaugeLeases> slot;
+        if (!slot.try_set(gauge_lease_count)) return false;
+        slot.at(gauge_leases) = token;
+        gauge_lease_count = (slot + range_constant<1>()).value();
+        return true;
+    }
+
+    void tag_gauge_leases_since(i64 start_count, i64 stream_id) {
+        if (stream_id == 0) return;
+        const i64 n = gauge_lease_count;
+        if (start_count < 0) start_count = 0;
+        for (range_int<0, kMaxGaugeLeases + 1> i; i.value() < n && i.value() < kMaxGaugeLeases;
+             ++i) {
+            if (i.value() < start_count) continue;
+            range_int<0, kMaxGaugeLeases> slot;
+            if (!slot.try_set(i.value())) break;
+            if (slot.at(gauge_leases).stream_id == 0) slot.at(gauge_leases).stream_id = stream_id;
+        }
+    }
+
+    void release_gauge_leases_for_stream(i64 stream_id) {
+        const i64 n = gauge_lease_count;
+        GaugeLeaseToken to_release[kMaxGaugeLeases]{};
+        range_int<0, kMaxGaugeLeases + 1> release_count;
+        range_int<0, kMaxGaugeLeases + 1> keep_count;
+        for (range_int<0, kMaxGaugeLeases + 1> i; i.value() < n && i.value() < kMaxGaugeLeases;
+             ++i) {
+            range_int<0, kMaxGaugeLeases> src;
+            if (!src.try_set(i.value())) break;
+            const GaugeLeaseToken token = src.at(gauge_leases);
+            if (token.stream_id == stream_id) {
+                range_int<0, kMaxGaugeLeases> dst;
+                if (dst.try_set(release_count.value())) {
+                    dst.at(to_release) = token;
+                    release_count = dst + range_constant<1>();
+                }
+            } else {
+                range_int<0, kMaxGaugeLeases> dst;
+                if (dst.try_set(keep_count.value())) {
+                    dst.at(gauge_leases) = token;
+                    keep_count = dst + range_constant<1>();
+                }
+            }
+        }
+        gauge_lease_count = keep_count.value();
+        for (range_int<0, kMaxGaugeLeases + 1> i; i.value() < n && i.value() < kMaxGaugeLeases;
+             ++i) {
+            if (i.value() < keep_count.value()) continue;
+            range_int<0, kMaxGaugeLeases> slot;
+            if (!slot.try_set(i.value())) break;
+            slot.at(gauge_leases) = {};
+        }
+        for (range_int<0, kMaxGaugeLeases + 1> i;
+             i.value() < release_count.value() && i.value() < kMaxGaugeLeases;
+             ++i) {
+            range_int<0, kMaxGaugeLeases> slot;
+            if (!slot.try_set(i.value())) break;
+            release_gauge_lease_token(slot.at(to_release));
+        }
+    }
+
+    void release_gauge_leases() {
+        const i64 n = gauge_lease_count;
+        gauge_lease_count = 0;
+        for (range_int<0, kMaxGaugeLeases + 1> i; i < n && i < kMaxGaugeLeases; ++i) {
+            range_int<0, kMaxGaugeLeases> slot;
+            if (!slot.try_set(i.value())) break;
+            release_gauge_lease_token(slot.at(gauge_leases));
+            slot.at(gauge_leases) = {};
+        }
+    }
+
     void (*on_close)(void*, ConnectionBase&);
 
     void reset() {
         // Loop retirement must release this CPU-only slice before slot reuse.
         if (!ws_handshake_slice.empty() || ws_handshake_phase != WsHandshakePhase::None)
             RUT_TRAP("Connection %u reset before releasing its WebSocket handshake slice", id);
+        release_gauge_leases();
         json_arena.destroy();
         jit_response_body = {};
         jit_response_body_valid = false;

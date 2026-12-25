@@ -180,6 +180,15 @@
     X(rut_helper_hash_set_str_bound)                  \
     X(rut_helper_hash_del_str_bound)                  \
     X(rut_helper_hash_count_bound)                    \
+    X(rut_helper_gauge_get_bound)                     \
+    X(rut_helper_gauge_acquire_bound)                 \
+    X(rut_helper_gauge_capacity_bound)                \
+    X(rut_helper_set_contains_ip_bound)               \
+    X(rut_helper_set_add_ip_bound)                    \
+    X(rut_helper_set_remove_ip_bound)                 \
+    X(rut_helper_set_add_cidr_bound)                  \
+    X(rut_helper_set_remove_cidr_bound)               \
+    X(rut_helper_set_count_bound)                     \
     X(rut_helper_time_now_micros)                     \
     X(rut_helper_time_now_unix)                       \
     X(rut_helper_time_unlatch)                        \

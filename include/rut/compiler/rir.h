@@ -407,6 +407,17 @@ enum class Opcode : u8 {
     HashDelete,  // %r = hash.delete %key, inst=N     → bool
     HashCount,   // %r = hash.count inst=N            → i64
 
+    // ── Gauge state (per-shard exact indexed in-flight counter; eBPF ARRAY model) ──
+    GaugeGet,       // %r = gauge.get %slot, inst=N             → Optional(i64)
+    GaugeAcquire,   // %r = gauge.acquire %slot, %lim, inst=N   → bool
+    GaugeCapacity,  // %r = gauge.capacity inst=N               → i64
+
+    // ── Set<IP> / Set<CIDR> state (per-shard exact IPv4 LPM trie; eBPF LPM_TRIE model) ──
+    SetContains,  // %r = set.contains %ip, inst=N      → bool
+    SetAdd,       // %r = set.add %elem, inst=N         → bool
+    SetRemove,    // %r = set.remove %elem, inst=N      → bool
+    SetCount,     // %r = set.count inst=N              → i64
+
     // Background callback scheduling and local lifecycle controls.
     TimerSchedule,
     TimerHandleCancel,
@@ -816,6 +827,23 @@ struct Module {
     };
     HashInstance hash_instances[kMaxHashInstances];
     i64 hash_instance_count = 0;
+
+    static constexpr i64 kMaxGaugeInstances = 8;
+    struct GaugeInstance {
+        Str name;
+        i64 capacity = 0;
+    };
+    GaugeInstance gauge_instances[kMaxGaugeInstances];
+    i64 gauge_instance_count = 0;
+
+    static constexpr i64 kMaxSetInstances = 8;
+    struct SetInstance {
+        Str name;
+        u8 kind = 0;  // 0=IP, 1=Cidr
+        i64 capacity = 0;
+    };
+    SetInstance set_instances[kMaxSetInstances];
+    i64 set_instance_count = 0;
 
     // Arena that owns all IR memory (mmap-backed, compiler use).
     MmapArena* arena;

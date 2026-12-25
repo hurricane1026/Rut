@@ -181,6 +181,13 @@ enum class MirValueKind : u8 {
     HashSet,
     HashDelete,
     HashCount,
+    GaugeGet,
+    GaugeAcquire,
+    GaugeCapacity,
+    SetContains,
+    SetAdd,
+    SetRemove,
+    SetCount,
     TimerSchedule,
     TimerHandleCancel,
     TimerHandleReschedule,
@@ -806,6 +813,19 @@ struct MirHashInstance {
     i64 max_key_bytes = 0;
 };
 
+struct MirGaugeInstance {
+    Span span{};
+    Str name{};
+    i64 capacity = 0;
+};
+
+struct MirSetInstance {
+    Span span{};
+    Str name{};
+    u8 kind = 0;  // 0=IP, 1=Cidr
+    i64 capacity = 0;
+};
+
 struct MirModule {
     static constexpr u32 kMaxUpstreams = 32;
     static constexpr u32 kMaxCaches = 8;
@@ -831,6 +851,10 @@ struct MirModule {
     FixedVec<MirCacheInstance, kMaxCaches> caches;
     static constexpr i64 kMaxHashes = 8;
     FixedVec<MirHashInstance, kMaxHashes> hashes;
+    static constexpr i64 kMaxGauges = 8;
+    FixedVec<MirGaugeInstance, kMaxGauges> gauges;
+    static constexpr i64 kMaxSets = 8;
+    FixedVec<MirSetInstance, kMaxSets> sets;
     FixedVec<MirStruct, kMaxStructs> structs;
     FixedVec<MirVariant, kMaxVariants> variants;
     FixedVec<MirFunction, kMaxFunctions> functions;
@@ -846,6 +870,8 @@ struct MirModule {
           redirect_policies(other.redirect_policies),
           caches(other.caches),
           hashes(other.hashes),
+          gauges(other.gauges),
+          sets(other.sets),
           structs(other.structs),
           variants(other.variants),
           functions(other.functions),
@@ -869,6 +895,8 @@ struct MirModule {
         redirect_policies = other.redirect_policies;
         caches = other.caches;
         hashes = other.hashes;
+        gauges = other.gauges;
+        sets = other.sets;
         structs = other.structs;
         variants = other.variants;
         functions = other.functions;
@@ -884,6 +912,8 @@ struct MirModule {
           redirect_policies(other.redirect_policies),
           caches(other.caches),
           hashes(other.hashes),
+          gauges(other.gauges),
+          sets(other.sets),
           structs(other.structs),
           variants(other.variants),
           functions(other.functions),
@@ -907,6 +937,8 @@ struct MirModule {
         redirect_policies = other.redirect_policies;
         caches = other.caches;
         hashes = other.hashes;
+        gauges = other.gauges;
+        sets = other.sets;
         structs = other.structs;
         variants = other.variants;
         functions = other.functions;
