@@ -758,12 +758,10 @@ public:
 
     // Select before arming any L4 watch. The caller owns all pending watches
     // until both the poll and any submitted cancellation have completed.
-    [[nodiscard]] bool enable_l4() {
-        require_no_reader();
-        if (l4_mode || !ring_attached || failure_code()) return false;
-        l4_mode = true;
-        return true;
-    }
+    [[nodiscard]] bool enable_l4();
+    // L4 submits only pointer-free polls and cancels. Tear down the ring
+    // without another drain when the owner's bounded retirement expires.
+    void shutdown_l4_force() RUT_UNBORROWED(this);
     [[nodiscard]] bool l4_arm(int fd,
                               IoWatchId watch_id,
                               IoWatchGeneration generation,
