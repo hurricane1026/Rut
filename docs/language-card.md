@@ -5317,3 +5317,10 @@ Rut syntax or a Wolf runtime library. See [the contract](wolf-authorization.md).
 The [GraphQL cache example](../examples/graphql-cache.rut) caches one fixed
 anonymous availability operation in Redis and bypasses its cache for one
 fixed mutation. See [the cache contract](graphql-cache.md).
+
+### Fixed AI proxy profile
+
+The [AI proxy example](../examples/ai-proxy.rut) uses ordinary Rut helpers and
+verified HTTPS calls for two fixed non-streaming provider contracts. The
+[profile](ai-proxy.md) describes the closed request and response formats and
+operational limits. No new syntax or generic provider library is added.
