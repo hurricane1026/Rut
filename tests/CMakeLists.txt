@@ -6654,3 +6654,23 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND Python3_Interpreter_FOUND)
             LABELS "cli;network" RUN_SERIAL TRUE TIMEOUT 120 SKIP_RETURN_CODE 77)
     endforeach()
 endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(test_tls_preread test_tls_preread.cc)
+    target_include_directories(test_tls_preread PRIVATE ${PROJECT_SOURCE_DIR}/testing)
+    target_link_libraries(test_tls_preread PRIVATE rut_runtime)
+    add_test(NAME test_tls_preread COMMAND test_tls_preread)
+    set_tests_properties(test_tls_preread PROPERTIES LABELS "unit;network" TIMEOUT 30)
+    if(TARGET check)
+        add_dependencies(check test_tls_preread)
+    endif()
+    if(Python3_Interpreter_FOUND)
+        foreach(backend IN ITEMS epoll io_uring)
+            add_test(NAME test_cli_sni_proxy_${backend}
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_cli_sni_proxy.py
+                        $<TARGET_FILE:rut> ${backend})
+            set_tests_properties(test_cli_sni_proxy_${backend} PROPERTIES
+                LABELS "cli;network" RUN_SERIAL TRUE TIMEOUT 120 SKIP_RETURN_CODE 77)
+        endforeach()
+    endif()
+endif()

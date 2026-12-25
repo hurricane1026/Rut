@@ -16,6 +16,7 @@
 #include "rut/runtime/io_uring_memlock.h"
 #include "rut/runtime/iouring_event_loop.h"
 #include "rut/runtime/l4_proxy.h"
+#include "rut/runtime/tls_preread.h"
 #else
 #include "rut/runtime/kqueue_event_loop.h"
 #endif
@@ -258,9 +259,10 @@ static bool detect_io_uring() {
 static volatile sig_atomic_t tcp_proxy_stop = 0;
 static char tcp_proxy_host[INET_ADDRSTRLEN]{};
 static u16 tcp_proxy_port = 0;
+static bool tcp_proxy_sni = false;
 
 static void tcp_proxy_ready(int, bool use_uring) {
-    write_str("TCP proxy listening on ");
+    write_str(tcp_proxy_sni ? "TLS passthrough listening on " : "TCP proxy listening on ");
     write_str(tcp_proxy_host);
     write_str(":");
     write_u32(tcp_proxy_port);
@@ -272,7 +274,9 @@ static void stop_tcp_proxy(int) {
     tcp_proxy_stop = 1;
 }
 
-static bool parse_tcp_endpoint(const char* text, sockaddr_in& endpoint, bool listener) {
+[[nodiscard]] static bool parse_tcp_endpoint(const char* text,
+                                             sockaddr_in& endpoint,
+                                             bool listener) {
     const char* colon = strrchr(text, ':');
     char host[INET_ADDRSTRLEN]{};
     range_int<1, INET_ADDRSTRLEN> length;
@@ -326,7 +330,7 @@ static bool tcp_endpoint_loops(const sockaddr_in& listener, const sockaddr_in& t
     return target_is_local;
 }
 
-static int run_tcp_proxy_cli(int argc, char** argv) {
+static int run_tcp_proxy_cli(int argc, char** argv, bool sni_mode) {
     using Index = range_int<1, __int128_t{INT_MAX} + 1>;
     const auto next = [](Index i) -> Index {
         range_int<1, INT_MAX> body;
@@ -335,11 +339,52 @@ static int run_tcp_proxy_cli(int argc, char** argv) {
     };
     const char* listen_text = nullptr;
     const char* target_text = nullptr;
+    SniTargetTable targets{};
     bool backend_seen = false;
     bool force_uring = false;
     bool force_epoll = false;
     for (auto i = Index::constant<1>(); i < argc; i = next(i)) {
-        if (str_eq(argv[i.index()], "--tcp-proxy") && !listen_text) {
+        if (sni_mode && str_eq(argv[i.index()], "--tls-passthrough") && !listen_text) {
+            i = next(i);
+            if (i >= argc) {
+                write_str("--tls-passthrough requires an IPv4:port listener\n");
+                return 1;
+            }
+            listen_text = argv[i.index()];
+        } else if (sni_mode && str_eq(argv[i.index()], "--sni-target")) {
+            range_int<0, kMaxSniTargets> slot;
+            if (!slot.try_set(targets.count)) {
+                write_str("too many SNI targets\n");
+                return 1;
+            }
+            i = next(i);
+            if (i >= argc) {
+                write_str("--sni-target requires a name and IPv4:port endpoint\n");
+                return 1;
+            }
+            const char* name = argv[i.index()];
+            range_int<1, 254> length;
+            if (!length.try_set(strlen(name)) ||
+                !tls_preread_normalize_name({name, length.value()},
+                                            targets.entries[slot.index()].name)) {
+                write_str("invalid SNI target name\n");
+                return 1;
+            }
+            i = next(i);
+            if (i >= argc || !parse_tcp_endpoint(
+                                 argv[i.index()], targets.entries[slot.index()].address, false)) {
+                write_str("invalid SNI target endpoint\n");
+                return 1;
+            }
+            for (range_int<0, kMaxSniTargets> j; j < slot.value();) {
+                if (str_eq(targets.entries[j.index()].name, targets.entries[slot.index()].name)) {
+                    write_str("duplicate SNI target name\n");
+                    return 1;
+                }
+                if (!j.try_set((j + range_constant<1>()).value())) break;
+            }
+            targets.count = (slot + range_constant<1>()).value();
+        } else if (!sni_mode && str_eq(argv[i.index()], "--tcp-proxy") && !listen_text) {
             i = next(i);
             if (i >= argc) {
                 write_str("--tcp-proxy requires two IPv4:port endpoints\n");
@@ -372,8 +417,23 @@ static int run_tcp_proxy_cli(int argc, char** argv) {
     }
     sockaddr_in listener{};
     sockaddr_in target{};
-    if (!listen_text || !target_text || !parse_tcp_endpoint(listen_text, listener, true) ||
-        !parse_tcp_endpoint(target_text, target, false) || tcp_endpoint_loops(listener, target)) {
+    if (!listen_text || !parse_tcp_endpoint(listen_text, listener, true) ||
+        (sni_mode ? targets.count == 0
+                  : (!target_text || !parse_tcp_endpoint(target_text, target, false)))) {
+        write_str("invalid TCP proxy endpoints or self-loop\n");
+        return 1;
+    }
+    auto has_loop = [&]() {
+        if (!sni_mode) return tcp_endpoint_loops(listener, target);
+        range_int<0, kMaxSniTargets + 1> count;
+        if (!count.try_set(targets.count)) return true;
+        for (range_int<0, kMaxSniTargets> i; i < count.value();) {
+            if (tcp_endpoint_loops(listener, targets.entries[i.index()].address)) return true;
+            if (!i.try_set((i + range_constant<1>()).value())) break;
+        }
+        return false;
+    };
+    if (has_loop()) {
         write_str("invalid TCP proxy endpoints or self-loop\n");
         return 1;
     }
@@ -397,7 +457,7 @@ static int run_tcp_proxy_cli(int argc, char** argv) {
     }
     socklen_t size = sizeof(listener);
     if (getsockname(fd, reinterpret_cast<sockaddr*>(&listener), &size) < 0 ||
-        size != sizeof(listener) || tcp_endpoint_loops(listener, target)) {
+        size != sizeof(listener) || has_loop()) {
         write_str("TCP proxy listener invalid or self-loop\n");
         close(fd);
         return 1;
@@ -416,7 +476,10 @@ static int run_tcp_proxy_cli(int argc, char** argv) {
         return 1;
     }
     tcp_proxy_port = ntohs(listener.sin_port);
-    return rut::run_tcp_proxy(fd, target, use_uring, &tcp_proxy_stop, tcp_proxy_ready);
+    tcp_proxy_sni = sni_mode;
+    return sni_mode
+               ? rut::run_tls_passthrough(fd, targets, use_uring, &tcp_proxy_stop, tcp_proxy_ready)
+               : rut::run_tcp_proxy(fd, target, use_uring, &tcp_proxy_stop, tcp_proxy_ready);
 }
 #endif
 
@@ -1459,9 +1522,11 @@ int main(int argc, char** argv) {
     // TCP proxy is an isolated process mode; reject every HTTP option in its parser.
     using ModeArgumentIndex = range_int<1, __int128_t{INT_MAX} + 1>;
     for (auto i = ModeArgumentIndex::constant<1>(); i < argc;) {
-        if (str_eq(argv[i.index()], "--tcp-proxy")) {
+        if (str_eq(argv[i.index()], "--tcp-proxy") ||
+            str_eq(argv[i.index()], "--tls-passthrough") ||
+            str_eq(argv[i.index()], "--sni-target")) {
 #ifdef __linux__
-            return run_tcp_proxy_cli(argc, argv);
+            return run_tcp_proxy_cli(argc, argv, !str_eq(argv[i.index()], "--tcp-proxy"));
 #else
             write_str("--tcp-proxy requires Linux\n");
             return 1;

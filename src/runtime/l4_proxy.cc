@@ -1,8 +1,10 @@
 #include "rut/runtime/l4_proxy.h"
 
+#include "rut/common/checked_arithmetic.h"
 #include "rut/runtime/epoll_backend.h"
 #include "rut/runtime/io_uring_backend.h"
 #include "rut/runtime/mapped_array.h"
+#include "rut/runtime/tls_preread.h"
 
 #include <errno.h>
 #include <sys/socket.h>
@@ -19,9 +21,9 @@ using Side = range_int<0, 2>;
 using DirectionIndex = range_int<0, 2>;
 using WatchId = range_int<0, kWatches>;
 
-u64 deadline(u64 now, u64 delta) {
+[[nodiscard]] u64 deadline(u64 now, u64 delta) {
     u64 result = 0;
-    return __builtin_add_overflow(now, delta, &result) ? UINT64_MAX : result;
+    return add_overflow(now, delta, &result) ? UINT64_MAX : result;
 }
 
 struct Watch {
@@ -46,16 +48,19 @@ struct Session {
     u64 progress = 0;
     bool active = false;
     bool connecting = false;
+    bool preread = false;
+    TlsPrereadState hello{};
     bool retiring = false;
 };
 
 u64 now_us() {
     const i64 now = monotonic_us_i64();
-    return now > 0 ? static_cast<u64>(now) : 0;
+    range_int<0> checked;
+    return checked.try_set(now) ? checked.to_u64() : 0;
 }
 
 template <typename Backend>
-i64 harvest(Backend& b, IoEvent* events, u64 now);
+[[nodiscard]] i64 harvest(Backend& b, IoEvent* events, u64 now);
 template <>
 i64 harvest(EpollBackend& b, IoEvent* events, u64) {
     return b.wait(events, 128, nullptr, 0, 100);
@@ -64,7 +69,7 @@ template <>
 i64 harvest(IoUringBackend& b, IoEvent* events, u64 now) {
     u64 deadline_ns = 0;
     const u64 wait_until = deadline(now, kSecond / 10);
-    if (__builtin_mul_overflow(wait_until, u64{1000}, &deadline_ns)) deadline_ns = UINT64_MAX;
+    if (mul_overflow(wait_until, u64{1000}, &deadline_ns)) deadline_ns = UINT64_MAX;
     return b.wait_l4(events, 128, true, deadline_ns);
 }
 template <typename Backend>
@@ -98,6 +103,7 @@ class Proxy {
     MappedArray<Session> sessions_;
     Watch watches_[kWatches]{};
     sockaddr_in target_{};
+    const SniTargetTable* targets_ = nullptr;
     int listener_ = -1;
     bool failed_ = false;
     bool draining_ = false;
@@ -137,6 +143,21 @@ class Proxy {
         if (failed(backend_)) failed_ = true;
     }
     void retire(SessionSlot slot) { session(slot).retiring = true; }
+    void begin_connect(SessionSlot slot, const sockaddr_in& target, u64 now) {
+        Session& s = session(slot);
+        s.fd[1] = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+        if (s.fd[1] < 0) {
+            retire(slot);
+            return;
+        }
+        s.progress = now;
+        if (connect(s.fd[1], reinterpret_cast<const sockaddr*>(&target), sizeof(target)) == 0)
+            s.connecting = false;
+        else if (errno == EINPROGRESS)
+            s.connecting = true;
+        else
+            retire(slot);
+    }
     void cleanup(SessionSlot slot) {
         Session& s = session(slot);
         for (const auto side_index : checked_index_range<2>::constant<2>()) {
@@ -198,17 +219,10 @@ class Proxy {
             s.active = true;
             s.fd[0] = fd;
             s.progress = now;
-            s.fd[1] = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-            if (s.fd[1] < 0) {
-                retire(slot);
-                continue;
-            }
-            if (connect(s.fd[1], reinterpret_cast<const sockaddr*>(&target_), sizeof(target_)) == 0)
-                s.connecting = false;
-            else if (errno == EINPROGRESS)
-                s.connecting = true;
+            if (targets_)
+                s.preread = true;
             else
-                retire(slot);
+                begin_connect(slot, target_, now);
         }
     }
     void advance(SessionSlot slot, u64 now) {
@@ -217,10 +231,80 @@ class Proxy {
             cleanup(slot);
             return;
         }
-        if (now >= deadline(s.progress, s.connecting ? 3 * kSecond : 60 * kSecond)) {
+        if (now >= deadline(s.progress, (s.preread || s.connecting) ? 3 * kSecond : 60 * kSecond)) {
             retire(slot);
             cleanup(slot);
             return;
+        }
+        if (s.preread) {
+            Direction& f = s.flow[0];
+            range_int<0, kBuffer + 1> end;
+            if (!end.try_set(f.end)) {
+                retire(slot);
+                cleanup(slot);
+                return;
+            }
+            if (f.read_ready && end.value() < kBuffer) {
+                f.read_ready = false;
+                const auto capacity = range_constant<kBuffer>() - end;
+                const ssize_t n = recv(s.fd[0], f.bytes + end.index(), capacity.to_u64(), 0);
+                if (n > 0) {
+                    range_int<1, kBuffer + 1> received;
+                    if (!received.try_set(n) || !end.try_set((end + received).value())) {
+                        retire(slot);
+                        cleanup(slot);
+                        return;
+                    }
+                    f.end = end.value();
+                } else if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+                    retire(slot);
+                    cleanup(slot);
+                    return;
+                }
+            }
+            char name[254]{};
+            const auto result = tls_preread(s.hello,
+                                            reinterpret_cast<const u8*>(f.bytes),
+                                            f.end,
+                                            reinterpret_cast<u8*>(s.flow[1].bytes),
+                                            kBuffer,
+                                            name);
+            if (result == TlsPrereadResult::Found) {
+                const sockaddr_in* target = nullptr;
+                range_int<0, kMaxSniTargets + 1> count;
+                if (count.try_set(targets_->count)) {
+                    for (range_int<0, kMaxSniTargets> i; i < count.value();) {
+                        if (__builtin_strcmp(targets_->entries[i.index()].name, name) == 0) {
+                            target = &targets_->entries[i.index()].address;
+                            break;
+                        }
+                        if (!i.try_set((i + range_constant<1>()).value())) break;
+                    }
+                }
+                if (!target) {
+                    retire(slot);
+                    cleanup(slot);
+                    return;
+                }
+                s.preread = false;
+                f.begin = 0;
+                f.write_ready = true;
+                begin_connect(slot, *target, now);
+                if (s.retiring) {
+                    cleanup(slot);
+                    return;
+                }
+            } else if (result == TlsPrereadResult::Reject || f.end == kBuffer) {
+                retire(slot);
+                cleanup(slot);
+                return;
+            } else {
+                Side side;
+                DirectionIndex direction;
+                if (!side.try_set(0) || !direction.try_set(0)) RUT_TRAP("invalid L4 direction");
+                arm(watch_id(slot, side, direction), s.fd[0], kL4Read);
+                return;
+            }
         }
         if (s.connecting) {
             Side side;
@@ -234,10 +318,15 @@ class Proxy {
             const Side other_side = range_constant<1>() - side;
             Direction& f = s.flow[side.index()];
             if (f.begin < f.end && f.write_ready) {
+                range_int<0, kBuffer + 1> start, end;
+                if (!start.try_set(f.begin) || !end.try_set(f.end)) {
+                    retire(slot);
+                    break;
+                }
                 f.write_ready = false;
                 ssize_t n = send(s.fd[other_side.index()],
-                                 f.bytes + f.begin,
-                                 static_cast<size_t>(f.end - f.begin),
+                                 f.bytes + start.index(),
+                                 (end - start).max(range_constant<0>()).to_u64(),
                                  MSG_NOSIGNAL);
                 if (n > 0) {
                     range_int<0, kBuffer + 1> begin;
@@ -367,11 +456,13 @@ class Proxy {
 public:
     int run(int listener,
             const sockaddr_in& target,
+            const SniTargetTable* targets,
             volatile sig_atomic_t* stop,
             bool use_uring,
             void (*ready)(int, bool)) {
         listener_ = listener;
         target_ = target;
+        targets_ = targets;
         if (!sessions_.init(kConnections) || !backend_.init(0, -1, 256) || !backend_.enable_l4()) {
             backend_.shutdown();
             close(listener_);
@@ -405,7 +496,8 @@ public:
                 Session& s = session(slot);
                 if (s.active) {
                     occupied = true;
-                    if (draining_ && now >= deadline(drain_start, 3 * kSecond)) retire(slot);
+                    if (draining_ && (s.preread || now >= deadline(drain_start, 3 * kSecond)))
+                        retire(slot);
                     advance(slot, now);
                 } else
                     free_slot = true;
@@ -456,9 +548,23 @@ int run_tcp_proxy(int listener_fd,
                   void (*ready)(int, bool)) {
     if (use_uring) {
         Proxy<IoUringBackend> proxy;
-        return proxy.run(listener_fd, target, stop, use_uring, ready);
+        return proxy.run(listener_fd, target, nullptr, stop, use_uring, ready);
     }
     Proxy<EpollBackend> proxy;
-    return proxy.run(listener_fd, target, stop, use_uring, ready);
+    return proxy.run(listener_fd, target, nullptr, stop, use_uring, ready);
+}
+
+int run_tls_passthrough(int listener_fd,
+                        const SniTargetTable& targets,
+                        bool use_uring,
+                        volatile sig_atomic_t* stop,
+                        void (*ready)(int, bool)) {
+    const sockaddr_in unused{};
+    if (use_uring) {
+        Proxy<IoUringBackend> proxy;
+        return proxy.run(listener_fd, unused, &targets, stop, use_uring, ready);
+    }
+    Proxy<EpollBackend> proxy;
+    return proxy.run(listener_fd, unused, &targets, stop, use_uring, ready);
 }
 }  // namespace rut

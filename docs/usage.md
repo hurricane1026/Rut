@@ -53,6 +53,30 @@ TLS 1.2 and 1.3, ALPN, mutual TLS and hostname/client-certificate rejection on
 both Linux backends. Its certificates are test material only. The h2 case
 checks ALPN negotiation, not HTTP/2 application semantics.
 
+## Visible SNI routing for TLS passthrough (Linux)
+
+A separate process can route a TCP connection to one of up to 16 fixed IPv4
+targets using the visible TLS ClientHello server name.
+
+```sh
+build/src/rut --tls-passthrough 127.0.0.1:8443 \
+  --sni-target a.example 127.0.0.1:9001 \
+  --sni-target b.example 127.0.0.1:9002 --backend epoll
+```
+
+Names are matched exactly without ASCII case sensitivity. There is no default
+target. Unknown or absent SNI, malformed or oversized ClientHello, and an
+incomplete preface after three seconds cause the connection to close before
+contacting an upstream. The initial byte stream is forwarded unchanged after
+selection. Names and targets are static for the process lifetime.
+
+TLS handshake, server certificate, client authentication and ALPN remain the
+responsibility of the endpoints. SNI is client-supplied routing metadata, not
+an authenticated identity. This profile reads only the visible outer name; it
+does not inspect ECH inner names, terminate TLS, route QUIC or STARTTLS,
+provide wildcards or reload the table. The current prereader requires the
+ClientHello to end at a TLS record boundary. Subsequent records remain opaque.
+
 ## The execution model (read this first)
 
 The `rut` server loads a `.rut` file at startup. Compilation runs in the
