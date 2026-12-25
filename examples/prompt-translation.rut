@@ -1,0 +1,23 @@
+// Fixed, bounded translation prompt and separate untrusted user message.
+import "middleware/prompt.rut"
+listen :8080
+upstream backend at "127.0.0.1:9000"
+
+@requestBodyLimit(max: 2kb)
+route POST "/translate" {
+    req.remove("Authorization")
+    req.remove("Cookie")
+    req.remove("X-API-Key")
+    req.remove("Proxy-Authorization")
+    req.remove("X-Auth-Token")
+    guard req.path == "/translate" else { return 400 }
+    guard req.headerCount("Content-Type") == 1 && req.headerCount("Content-Encoding") == 0 &&
+        req.header("Content-Type").or("").matches(re"(?i)^application/json$") else { return 415 }
+    guard let doc = json.parse(req.body) else { return 400 }
+    let decision = prompt.check(doc)
+    guard decision != 422 else { return 422 }
+    guard decision == 200 else { return 403 }
+    guard let body = prompt.message(doc) else { return 503 }
+    return forward(backend, load_balance: .roundRobin,
+        set_path: "/v1/chat/completions", set_body: body)
+}
