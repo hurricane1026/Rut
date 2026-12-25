@@ -102,7 +102,7 @@ struct MmapBackend {
     }
 };
 
-void clear_sensitive_arena_bytes(void* data, u32 size);
+void clear_sensitive_arena_bytes(void* data, i64 size);
 
 struct SlicePoolBackend {
     SlicePool* pool = nullptr;
@@ -471,7 +471,7 @@ private:
         if (block->size.value() < Block::kHeaderSize || !used.try_set(block->used.value()) ||
             used.value() > block->capacity())
             RUT_TRAP("invalid sensitive arena block");
-        clear_sensitive_arena_bytes(block->data(), used.to<u32>());
+        clear_sensitive_arena_bytes(block->data(), used.value());
     }
 
     void release_block(Block* block) {
