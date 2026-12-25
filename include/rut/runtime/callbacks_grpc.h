@@ -755,7 +755,8 @@ void grpc_web_finish(Loop* loop, Http2Conn& h, GrpcExchange& x, const hpack::Hea
     const bool length_ok =
         !x.has_response_length ||
         (x.expected_response_bytes >= 0 &&
-         x.response_bytes == range_int(x.expected_response_bytes).max(range_int(u32{0})).to_u64());
+         x.response_bytes ==
+             range_int(x.expected_response_bytes).max(range_constant<0>()).to_u64());
     const auto result = length_ok ? grpc_web_write_response(hs,
                                                             n,
                                                             x.download,
