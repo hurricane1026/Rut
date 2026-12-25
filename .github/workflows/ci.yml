@@ -490,6 +490,7 @@ jobs:
             --scan-header include/rut/runtime/debug.h \
             --scan-header include/rut/runtime/ebpf_handoff.h \
             --scan-header include/rut/runtime/epoch_pin.h \
+            --scan-header include/rut/runtime/lru_table.h \
             --scan-header include/rut/harness/replay_driver.h \
             --strict-u32-parameters-in src/runtime/http_cache.cc \
             --strict-u32-parameters-in include/rut/runtime/http_cache.h \
