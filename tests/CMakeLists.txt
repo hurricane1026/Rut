@@ -6618,3 +6618,18 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter
             LABELS "integration;network;docker" TIMEOUT 300 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
     endforeach()
 endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter_FOUND)
+    foreach(approval_backend epoll io_uring)
+        foreach(approval_opt 0 2)
+            add_test(NAME test_application_approval_${approval_backend}_opt${approval_opt}
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_application_approval.py
+                    --server $<TARGET_FILE:rut>
+                    --source ${PROJECT_SOURCE_DIR}/examples/application-approval.rut
+                    --fixtures ${CMAKE_CURRENT_SOURCE_DIR}/fixtures
+                    --backend ${approval_backend} --opt ${approval_opt})
+            set_tests_properties(test_application_approval_${approval_backend}_opt${approval_opt} PROPERTIES
+                LABELS "integration;network;docker;kong-core" TIMEOUT 120 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+        endforeach()
+    endforeach()
+endif()
