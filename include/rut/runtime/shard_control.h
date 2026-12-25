@@ -64,15 +64,23 @@ struct alignas(64) ShardControlBlock {
     }
 
     // One control thread owns submission, cancellation and consumption.
-    bool queue_tracked(const RouteConfig* cfg, u64 ticket) {
+    bool can_queue_tracked(u64 ticket) const {
         const u64 previous = tracked_state.load(std::memory_order_acquire);
-        if (!cfg || pending_config.load(std::memory_order_acquire) != nullptr ||
-            !valid_tracked_ticket(ticket) || ticket <= (previous >> kTrackedPhaseBits) ||
-            (previous & kTrackedPhaseMask) != 0)
-            return false;
+        return pending_config.load(std::memory_order_acquire) == nullptr &&
+               valid_tracked_ticket(ticket) && ticket > (previous >> kTrackedPhaseBits) &&
+               (previous & kTrackedPhaseMask) == 0;
+    }
+
+    // Requires successful preflight and exclusive control-thread ownership.
+    void publish_tracked_prechecked(const RouteConfig* cfg, u64 ticket) {
         tracked_cfg.store(cfg, std::memory_order_relaxed);
         tracked_state.store(tracked_value(ticket, TrackedConfigPhase::Queued),
                             std::memory_order_release);
+    }
+
+    bool queue_tracked(const RouteConfig* cfg, u64 ticket) {
+        if (!cfg || !can_queue_tracked(ticket)) return false;
+        publish_tracked_prechecked(cfg, ticket);
         return true;
     }
 
