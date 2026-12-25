@@ -15,6 +15,11 @@ constexpr int kPeers = 128;
 constexpr int kBuffer = 16384;
 constexpr int kWatches = 2 + kPeers * 2;
 constexpr u64 kSecond = 1000000ULL;
+using PeerSlot = range_int<0, kPeers>;
+using PeerLookup = range_int<-1, kPeers>;
+using Direction = range_int<0, 2>;
+using WatchId = range_int<0, kWatches>;
+using PeerWatchId = range_int<2, kWatches>;
 
 u64 deadline(u64 now, u64 delay) {
     u64 result = 0;
@@ -123,14 +128,12 @@ class Proxy {
     bool stopping_ = false;
     bool failed_ = false;
 
-    Peer& peer(int slot) {
-        range_int<0, kPeers> checked;
-        if (!checked.try_set(slot)) RUT_TRAP("invalid UDP peer");
-        return peers_[checked.to<u32>()];
+    Peer& peer(PeerSlot slot) { return peers_[slot.to<u32>()]; }
+    static auto id(PeerSlot slot, Direction direction) {
+        return slot.scaled_by<2>() + direction + range_constant<2>();
     }
-    static int id(int slot, int direction) { return 2 + slot * 2 + direction; }
-    bool arm(int id_value, int fd, u32 mask) {
-        Watch& w = watches_[id_value];
+    bool arm(WatchId id_value, int fd, u32 mask) {
+        Watch& w = watches_[id_value.index()];
         if (w.armed || w.cancelling) return true;
         u32 next = 0;
         u32 counter = w.generation;
@@ -138,7 +141,7 @@ class Proxy {
             failed_ = true;
             return false;
         }
-        if (!backend_.l4_arm(fd, static_cast<u32>(id_value), next, mask)) {
+        if (!backend_.l4_arm(fd, id_value.to<u32>(), next, mask)) {
             if (backend_failed(backend_) || permanent_arm_failure(backend_)) failed_ = true;
             return false;
         }
@@ -147,45 +150,45 @@ class Proxy {
         w.armed = true;
         return true;
     }
-    void cancel(int id_value) {
-        Watch& w = watches_[id_value];
-        if (w.armed && !w.cancelling &&
-            backend_.l4_cancel(w.fd, static_cast<u32>(id_value), w.generation))
+    void cancel(WatchId id_value) {
+        Watch& w = watches_[id_value.index()];
+        if (w.armed && !w.cancelling && backend_.l4_cancel(w.fd, id_value.to<u32>(), w.generation))
             w.cancelling = true;
         if (backend_failed(backend_)) failed_ = true;
     }
-    void cleanup(int slot) {
+    void cleanup(PeerSlot slot) {
         Peer& p = peer(slot);
         for (const auto direction : checked_index_range<2>::constant<2>())
-            cancel(id(slot, direction.to<int>()));
+            cancel(id(slot, direction));
         for (const auto direction : checked_index_range<2>::constant<2>()) {
-            const Watch& w = watches_[id(slot, direction.to<int>())];
+            const Watch& w = watches_[id(slot, direction).index()];
             if (w.armed || w.cancelling) return;
         }
         if (p.fd >= 0) close(p.fd);
         p = Peer{};
     }
-    int find_or_create(const sockaddr_in& address, u64 now) {
-        int free_slot = -1;
+    PeerLookup find_or_create(const sockaddr_in& address, u64 now) {
+        PeerLookup free_slot = PeerLookup::constant<-1>();
         for (const auto index : checked_index_range<kPeers>::constant<kPeers>()) {
-            const int slot = index.to<int>();
-            Peer& p = peer(slot);
+            Peer& p = peer(index);
             if (p.active && !p.retiring && now >= deadline(p.progress, 30 * kSecond))
                 p.retiring = true;
             if (!p.active) {
-                if (free_slot < 0) free_slot = slot;
+                if (free_slot < 0) free_slot = PeerLookup{index};
             } else if (!p.retiring && p.address.sin_addr.s_addr == address.sin_addr.s_addr &&
                        p.address.sin_port == address.sin_port)
-                return slot;
+                return PeerLookup{index};
         }
-        if (free_slot < 0) return -1;
+        if (free_slot < 0) return PeerLookup::constant<-1>();
         int fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-        if (fd < 0) return -1;
+        if (fd < 0) return PeerLookup::constant<-1>();
         if (connect(fd, reinterpret_cast<const sockaddr*>(&target_), sizeof(target_)) < 0) {
             close(fd);
-            return -1;
+            return PeerLookup::constant<-1>();
         }
-        Peer& p = peer(free_slot);
+        PeerSlot slot;
+        if (!slot.try_set(free_slot.value())) RUT_TRAP("invalid UDP peer");
+        Peer& p = peer(slot);
         p.active = true;
         p.address = address;
         p.fd = fd;
@@ -207,12 +210,14 @@ class Proxy {
         }
         range_int<0, kBuffer + 1> length;
         if (!length.try_set(n)) RUT_TRAP("invalid UDP length");
-        const int slot = find_or_create(address, now);
+        const PeerLookup slot = find_or_create(address, now);
         if (slot < 0) {
             count_drop(dropped_);
             return;
         }
-        Peer& p = peer(slot);
+        PeerSlot peer_slot;
+        if (!peer_slot.try_set(slot.value())) RUT_TRAP("invalid UDP peer");
+        Peer& p = peer(peer_slot);
         if (p.upstream.occupied) {
             count_drop(dropped_);
             return;
@@ -261,7 +266,7 @@ class Proxy {
         range_int<0, kPeers> index;
         if (!index.try_set(cursor_)) RUT_TRAP("invalid UDP cursor");
         for ([[maybe_unused]] const auto step : checked_index_range<kPeers>::constant<kPeers>()) {
-            Peer& p = peer(index.to<int>());
+            Peer& p = peer(index);
             if (index.value() == kPeers - 1)
                 index = range_int<0, kPeers>::constant<0>();
             else if (!index.try_set((index + range_constant<1>()).value()))
@@ -288,11 +293,12 @@ class Proxy {
     }
     void event(const IoEvent& e) {
         if (e.type != IoEventType::L4Ready && e.type != IoEventType::L4Cancel) return;
-        if (e.conn_id >= kWatches) {
+        WatchId watch_id;
+        if (!watch_id.try_set(e.conn_id)) {
             failed_ = true;
             return;
         }
-        Watch& w = watches_[e.conn_id];
+        Watch& w = watches_[watch_id.index()];
         if (w.generation != e.non_upstream_generation) return;
         if (e.type == IoEventType::L4Cancel) {
             w.cancel_done = true;
@@ -308,27 +314,27 @@ class Proxy {
             w.cancel_done = false;
         }
         if (stopping_) return;
-        if (e.conn_id < 2) {
+        if (watch_id < 2) {
             if (e.result < 0)
                 failed_ = true;
-            else if (e.conn_id == 0)
+            else if (watch_id == 0)
                 listener_read_ready_ = true;
             else
                 listener_write_ready_ = true;
             return;
         }
-        range_int<2, kWatches> watch_id;
-        if (!watch_id.try_set(e.conn_id)) {
+        PeerWatchId peer_watch_id;
+        if (!peer_watch_id.try_set(watch_id.value())) {
             failed_ = true;
             return;
         }
-        const auto offset = watch_id - range_constant<2>();
+        const auto offset = peer_watch_id - range_constant<2>();
         range_int<0, kPeers> slot;
         if (!slot.try_set(bounded_quotient<2>(offset.to_u64()).value())) {
             failed_ = true;
             return;
         }
-        Peer& p = peer(slot.to<int>());
+        Peer& p = peer(slot);
         if (!p.active || p.retiring) return;
         if (e.result < 0)
             p.retiring = true;
@@ -351,7 +357,7 @@ public:
             close(listener_);
             return 1;
         }
-        if (!arm(0, listener_, kL4Read)) {
+        if (!arm(WatchId::constant<0>(), listener_, kL4Read)) {
             backend_.shutdown();
             close(listener_);
             return 1;
@@ -369,41 +375,42 @@ public:
                 stop_time = now;
             }
             if (stopping_) {
-                cancel(0);
-                cancel(1);
+                cancel(WatchId::constant<0>());
+                cancel(WatchId::constant<1>());
             } else if (listener_read_ready_)
                 read_listener(now);
             bool occupied = false;
             bool replies = false;
             for (const auto index : checked_index_range<kPeers>::constant<kPeers>()) {
-                const int slot = index.to<int>();
-                Peer& p = peer(slot);
+                Peer& p = peer(index);
                 if (!p.active) continue;
                 occupied = true;
                 if (stopping_ || now >= deadline(p.progress, 30 * kSecond)) p.retiring = true;
                 if (p.retiring) {
-                    cleanup(slot);
+                    cleanup(index);
                     continue;
                 }
                 if (p.read_ready) read_peer(p);
                 if (!p.retiring && p.upstream.occupied && p.write_ready) send_upstream(p, now);
                 if (p.retiring) {
-                    cleanup(slot);
+                    cleanup(index);
                     continue;
                 }
                 if (p.downstream.occupied) replies = true;
-                arm(id(slot, 0), p.fd, kL4Read);
-                if (p.upstream.occupied) arm(id(slot, 1), p.fd, kL4Write);
+                arm(id(index, Direction::constant<0>()), p.fd, kL4Read);
+                if (p.upstream.occupied) arm(id(index, Direction::constant<1>()), p.fd, kL4Write);
             }
             if (!stopping_) {
                 if (replies) {
                     send_downstream(now);
-                    arm(1, listener_, kL4Write);
+                    arm(WatchId::constant<1>(), listener_, kL4Write);
                 }
-                arm(0, listener_, kL4Read);
+                arm(WatchId::constant<0>(), listener_, kL4Read);
             }
-            if (stopping_ && !occupied && !watches_[0].armed && !watches_[0].cancelling &&
-                !watches_[1].armed && !watches_[1].cancelling)
+            if (stopping_ && !occupied && !watches_[WatchId::constant<0>().index()].armed &&
+                !watches_[WatchId::constant<0>().index()].cancelling &&
+                !watches_[WatchId::constant<1>().index()].armed &&
+                !watches_[WatchId::constant<1>().index()].cancelling)
                 break;
             if (stopping_ && now >= deadline(stop_time, kSecond)) {
                 failed_ = true;
@@ -429,7 +436,7 @@ public:
         teardown(backend_);
         close(listener_);
         for (const auto index : checked_index_range<kPeers>::constant<kPeers>()) {
-            Peer& p = peer(index.to<int>());
+            Peer& p = peer(index);
             if (p.active && p.fd >= 0) close(p.fd);
         }
         return failed_ ? 1 : 0;
