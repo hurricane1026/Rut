@@ -120,7 +120,7 @@ K048 的[有界 JSON 请求校验示例](request-schema.md)组合复用字段校
 
 | 编号 | TODO 条目 | 当前状态 | 已有代码 / 文档证据 | 缺口与所需原语 | 目标 Batch |
 |---|---|---|---|---|---|
-| K067 | 请求头、查询参数增删改；Host、URI、方法重写 | 部分支持 | `ReqSetOwnedHeader`/`ReqAddOwnedHeader`/`ReqRemoveHeader`/`ReqSetPath`/`ReqSetBody`；`set_path` 可替换完整 origin-form target（含 query） | 缺结构化 query helpers 与 `req.setMethod` | S1.2 |
+| K067 | 请求头、查询参数增删改；Host、URI、方法重写 | 部分支持 | `ReqSetOwnedHeader`/`ReqAddOwnedHeader`/`ReqRemoveHeader`/`ReqSetPath`/`ReqSetBody`；[有界原始 query 编辑示例](query-edit.md)组合 `.rut` helper 和 `set_path` | 仅支持示例中的有界字节规则；缺通用 query 编辑 API 与 `req.setMethod` | S1.2 |
 | K068 | 响应头、状态码、响应体修改 | 部分支持 | `chain after` 与直连 `response()` 支持头改写。S2.1f 支持[等待后按选中分支改写响应头](../examples/wait-chain-after.rut)，S2.1g 支持[循环内提前返回及循环结束后改写响应头](../examples/loop-chain-after.rut)（待合并） | 缺 `forward(buffered: true)`、改状态码与改响应体（`P2`） | S2.3 |
 | K069 | JSON/XML 等结构转换 | 部分支持 | JSON 读写与可配置边界已支持 | 缺 `P2`（响应体读写）+ XML（`P3`） | S2.3 |
 | K070 | 复杂 JSON 处理（jq 类） | 部分支持 | `JsonOp` 基础操作与已合并有界循环 | 缺 `P2`（响应体绑定）+ `.rut` 变换函数与 schema 语义 | S2.3 |
