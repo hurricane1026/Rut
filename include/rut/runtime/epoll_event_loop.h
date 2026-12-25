@@ -1537,6 +1537,8 @@ public:
                 }
                 break;
             case IoEventType::ResponseReadTimer:
+            case IoEventType::L4Ready:
+            case IoEventType::L4Cancel:
             case IoEventType::Count:
                 // io_uring owns relay poll events; epoll stays on the copy
                 // fallback and must never route these into legacy callbacks.

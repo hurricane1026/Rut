@@ -348,6 +348,7 @@ void IoUringBackend::destroy_send_state_storage() {
         return core::make_unexpected(storage.error());
     }
     pending = 0;
+    l4_mode = false;
     listen_fd = lfd;
     // Explicitly init fds to -1: mmap-zeroed memory skips default member initializers,
     // so timer_fd/ring_fd could be 0. If init fails early and calls shutdown(), closing
@@ -1081,6 +1082,41 @@ void IoUringBackend::WaitSubmission::record(Connection& conn) {
         relay.phase = read ? RelayPhase::Reading : RelayPhase::Writing;
     }
     type = IoEventType::Count;
+}
+
+bool IoUringBackend::l4_arm(i32 fd, u32 watch_id, u32 generation, u32 mask) {
+    if (!l4_mode || failure_code() || fd < 0 || generation == 0 ||
+        watch_id > kIoUserDataMaxConnId || (mask != kL4Read && mask != kL4Write))
+        return false;
+    const auto token = encode_non_upstream_user_data({watch_id, IoEventType::L4Ready, generation});
+    if (token == kInvalidIoUserData) return false;
+    io_uring_sqe* sqe = get_sqe_flushing();
+    if (!sqe) return false;
+    memset(sqe, 0, sizeof(*sqe));
+    sqe->opcode = IORING_OP_POLL_ADD;
+    sqe->fd = fd;
+    sqe->poll32_events = mask == kL4Read ? (POLLIN | POLLRDHUP) : POLLOUT;
+    sqe->user_data = token;
+    publish_sqe();
+    return true;
+}
+
+bool IoUringBackend::l4_cancel(i32 fd, u32 watch_id, u32 generation) {
+    if (!l4_mode || failure_code() || fd < 0 || generation == 0 || watch_id > kIoUserDataMaxConnId)
+        return false;
+    // A queued poll must reach the kernel before cancellation can match it.
+    if (pending && (!flush_pending_nonblocking() || pending != 0)) return false;
+    const auto target = encode_non_upstream_user_data({watch_id, IoEventType::L4Ready, generation});
+    const auto token = encode_non_upstream_user_data({watch_id, IoEventType::L4Cancel, generation});
+    if (target == kInvalidIoUserData || token == kInvalidIoUserData) return false;
+    io_uring_sqe* sqe = get_sqe_flushing();
+    if (!sqe) return false;
+    memset(sqe, 0, sizeof(*sqe));
+    sqe->opcode = IORING_OP_ASYNC_CANCEL;
+    sqe->addr = target;
+    sqe->user_data = token;
+    publish_sqe();
+    return true;
 }
 
 IoUringBackend::WaitSubmission IoUringBackend::submit_relay_poll(Connection& conn,
@@ -2332,6 +2368,28 @@ IoUringBackend::EventCount IoUringBackend::harvest(IoEvent* events,
         u32 aux = 0;
         u32 upstream_episode = 0;
         decode_user_data(cqe->user_data, conn_id, type, aux);
+        if (type == IoEventType::L4Ready || type == IoEventType::L4Cancel) {
+            NonUpstreamUserData token{};
+            if (mode != HarvestMode::L4 || !l4_mode ||
+                !decode_non_upstream_user_data(cqe->user_data, &token) || token.generation == 0 ||
+                (cqe->flags & (IORING_CQE_F_BUFFER | IORING_CQE_F_MORE)) != 0) {
+                protocol_failure();
+                break;
+            }
+            event.conn_id = token.conn_id;
+            event.type = type;
+            event.non_upstream_generation = token.generation;
+            event.result = cqe->res;
+            if (type == IoEventType::L4Ready && cqe->res >= 0) {
+                const auto bits = range_int{cqe->res}.max(range_constant<0>()).to_u64();
+                event.result = ((bits & POLLIN) ? kL4Read : 0) | ((bits & POLLOUT) ? kL4Write : 0) |
+                               ((bits & (POLLHUP | POLLRDHUP)) ? kL4Hangup : 0) |
+                               ((bits & (POLLERR | POLLNVAL)) ? kL4Error : 0);
+            }
+            ++head;
+            count = next_count;
+            continue;
+        }
         if ((type == IoEventType::Recv || type == IoEventType::UpstreamRecv) &&
             (aux & kRecvPauseBit) != 0) {
             // Validate before exposing a stale cancel to batch arbitration.

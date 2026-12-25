@@ -17884,6 +17884,8 @@ inline u32 settlement_event_generation_or_episode(const IoEvent& event) {
         case IoEventType::UpstreamSend:
         case IoEventType::RelayRead:
         case IoEventType::RelayWrite:
+        case IoEventType::L4Ready:
+        case IoEventType::L4Cancel:
         case IoEventType::Count:
             return 0;
     }

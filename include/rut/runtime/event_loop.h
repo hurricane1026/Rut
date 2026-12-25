@@ -696,6 +696,8 @@ public:
             case IoEventType::Timeout:
             case IoEventType::HandlerTimer:
             case IoEventType::ResponseReadTimer:
+            case IoEventType::L4Ready:
+            case IoEventType::L4Cancel:
             case IoEventType::Count:
                 // Relay completions are consumed by the concrete proactor's
                 // dedicated state machine; they must never enter Recv/Send
@@ -2374,6 +2376,8 @@ public:
                         reclaim_pending();
                 }
                 break;
+            case IoEventType::L4Ready:
+            case IoEventType::L4Cancel:
             case IoEventType::Count:
                 break;
         }

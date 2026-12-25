@@ -41,11 +41,18 @@ enum class IoEventType : u8 {
                         //   drains its min-heap to find which conns to resume.
     ResponseReadTimer,  // Generic precise response-read transport timer.
                         // Kept distinct from JIT and TimerWheel wakeups.
+    L4Ready,
+    L4Cancel,
     Count,
 };
 
-static_assert(std::to_underlying(IoEventType::Count) == 11u,
+static_assert(std::to_underlying(IoEventType::Count) == 13u,
               "IoEventType should keep all runtime event tags and remain small");
+
+inline constexpr u32 kL4Read = 1;
+inline constexpr u32 kL4Write = 2;
+inline constexpr u32 kL4Hangup = 4;
+inline constexpr u32 kL4Error = 8;
 
 // Future upstream-event token layout in the existing 64-bit user_data budget:
 // [63:56] aux (8 bits) | [55:32] upstream episode (24 bits) |
@@ -87,6 +94,8 @@ inline constexpr bool io_event_uses_upstream_episode(IoEventType type) {
         case IoEventType::Timeout:
         case IoEventType::HandlerTimer:
         case IoEventType::ResponseReadTimer:
+        case IoEventType::L4Ready:
+        case IoEventType::L4Cancel:
         case IoEventType::Count:
             return false;
     }
@@ -237,6 +246,9 @@ inline constexpr bool valid_non_upstream_user_data(const NonUpstreamUserData& va
     if (value.conn_id > kIoUserDataMaxConnId ||
         std::to_underlying(value.type) >= std::to_underlying(IoEventType::Count) ||
         io_event_uses_upstream_episode(value.type))
+        return false;
+    if ((value.type == IoEventType::L4Ready || value.type == IoEventType::L4Cancel) &&
+        value.generation == 0)
         return false;
     if (value.type == IoEventType::ResponseReadTimer)
         return (value.generation & kResponseReadTimerGenerationMask) != 0;
