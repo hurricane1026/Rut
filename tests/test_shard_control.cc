@@ -1,6 +1,7 @@
 // Per-shard independent control system tests.
 #include "es256_fixture.h"
 #include "rs256_fixture.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/runtime/consumer_file.h"
 #include "rut/runtime/consumer_registry.h"
 #include "rut/runtime/mapped_array.h"
@@ -2035,4 +2036,154 @@ TEST(shard_control, owned_jwt_configurations_remain_distinct_and_select_their_ke
                      payload,
                      sizeof(payload),
                      &length));
+}
+
+TEST(shard_control, tracked_ticket_claim_cancel_and_aba) {
+    ShardControlBlock control{};
+    MappedArray<RouteConfig> configs;
+    REQUIRE(configs.init(1).has_value());
+    auto* cfg = configs.data();
+    CHECK_FALSE(control.queue_tracked(nullptr, 1));
+    CHECK_FALSE(control.queue_tracked(cfg, 0));
+    CHECK_FALSE(control.queue_tracked(cfg, (u64{1} << 61) + 1));
+    REQUIRE(control.queue_tracked(cfg, 1));
+    CHECK_FALSE(control.cancel_tracked((u64{1} << 61) + 1));
+    CHECK(control.tracked_phase(1) == TrackedConfigPhase::Queued);
+    CHECK_FALSE(control.queue_tracked(cfg, 2));
+    REQUIRE(control.cancel_tracked(1));
+    CHECK(control.tracked_phase(1) == TrackedConfigPhase::Cancelled);
+    u64 ticket = 0;
+    CHECK(control.claim_tracked(ticket) == nullptr);
+    CHECK_EQ(ticket, 0u);
+    REQUIRE(control.consume_tracked(1));
+    CHECK(control.tracked_phase(1) == TrackedConfigPhase::Stale);
+    CHECK_FALSE(control.queue_tracked(cfg, 1));
+    REQUIRE(control.queue_tracked(cfg, 2));
+    CHECK(control.claim_tracked(ticket) == cfg);
+    CHECK_EQ(ticket, 2u);
+    CHECK_FALSE(control.cancel_tracked(2));
+    control.finish_tracked(1, true);
+    control.finish_tracked((u64{1} << 61) + 2, true);
+    CHECK(control.tracked_phase(2) == TrackedConfigPhase::Installing);
+    control.finish_tracked(2, true);
+    CHECK(control.tracked_phase(2) == TrackedConfigPhase::Installed);
+    REQUIRE(control.consume_tracked(2));
+    CHECK_FALSE(control.consume_tracked(2));
+    REQUIRE(control.queue_tracked(cfg, 3));
+    control.stop_queued_tracked();
+    CHECK(control.tracked_phase(3) == TrackedConfigPhase::Stopped);
+    REQUIRE(control.consume_tracked(3));
+    const u64 last = ShardControlBlock::kTrackedMaxTicket;
+    REQUIRE(control.queue_tracked(cfg, last));
+    REQUIRE(control.cancel_tracked(last));
+    REQUIRE(control.consume_tracked(last));
+    CHECK_FALSE(control.queue_tracked(cfg, last));
+}
+
+namespace {
+template <typename Loop>
+void tracked_poll_install(rut::test::TestCase* _tc) {
+    MappedArray<Loop> storage;
+    MappedArray<RouteConfig> configs;
+    REQUIRE(storage.init(1).has_value());
+    REQUIRE(configs.init(2).has_value());
+    auto* loop = storage.data();
+    auto* before = &configs.data()[0];
+    auto* after = &configs.data()[1];
+    ShardControlBlock control{};
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(nullptr);
+    loop->control = &control;
+    loop->config_ptr = &active;
+    MappedArray<UpstreamPool> pool_storage;
+    REQUIRE(pool_storage.init(1).has_value());
+    auto* pool = pool_storage.data();
+    pool->init();
+    loop->upstream = pool;
+    control.pending_config.store(before, std::memory_order_release);
+    CHECK_FALSE(control.queue_tracked(after, 1));
+    loop->poll_command();
+    CHECK(active.config_ptr() == before);
+    const auto fd = UpstreamPool::create_socket();
+    REQUIRE(fd >= 0);
+    REQUIRE(pool->put_idle(fd, 1, 0, 0));
+    REQUIRE(control.queue_tracked(after, 1));
+    loop->poll_command();
+    CHECK(pool->idle_count.load(std::memory_order_acquire) == 0);
+    CHECK(active.config_ptr() == after);
+    CHECK(control.tracked_phase(1) == TrackedConfigPhase::Installed);
+    REQUIRE(control.consume_tracked(1));
+    loop->config_ptr = nullptr;
+    REQUIRE(control.queue_tracked(before, 2));
+    loop->poll_command();
+    CHECK(control.tracked_phase(2) == TrackedConfigPhase::Failed);
+    REQUIRE(control.consume_tracked(2));
+    loop->config_ptr = &active;
+    REQUIRE(control.queue_tracked(before, 3));
+    control.tracked_cfg.store(nullptr, std::memory_order_release);
+    loop->poll_command();
+    CHECK(control.tracked_phase(3) == TrackedConfigPhase::Failed);
+    REQUIRE(control.consume_tracked(3));
+}
+}  // namespace
+
+TEST(shard_control, tracked_install_epoll_or_kqueue) {
+    tracked_poll_install<RealLoop>(_tc);
+}
+#ifdef __linux__
+TEST(shard_control, tracked_install_iouring) {
+    tracked_poll_install<IoUringEventLoop>(_tc);
+}
+#endif
+
+TEST_F(ShardF, tracked_requires_spawn_and_blocks_legacy_until_consumed) {
+    REQUIRE(self.ok);
+    MappedArray<RouteConfig> configs;
+    REQUIRE(configs.init(2).has_value());
+    auto* cfg = &configs.data()[0];
+    auto* invalid = &configs.data()[1];
+    REQUIRE(invalid->add_timer(
+        "t", 1, 1000, [](void*, jit::HandlerCtx*, const u8*, auto, void*) -> u64 { return 0; }, 5));
+    CHECK_FALSE(self.shard.queue_tracked_config(cfg, 1, 1));
+    // stop before spawn makes run skip its polling loop deterministically.
+    self.shard.stop();
+    REQUIRE(self.shard.spawn(false).has_value());
+    CHECK_FALSE(self.shard.queue_tracked_config(cfg, -1, 1));
+    CHECK_FALSE(self.shard.queue_tracked_config(cfg, i64{UINT32_MAX} + 1, 1));
+    CHECK_FALSE(self.shard.queue_tracked_config(nullptr, 1, 1));
+    CHECK_FALSE(self.shard.queue_tracked_config(invalid, 1, 1));
+    self.shard.control.pending_config.store(cfg, std::memory_order_release);
+    CHECK_FALSE(self.shard.queue_tracked_config(cfg, 1, 1));
+    self.shard.control.pending_config.store(nullptr, std::memory_order_release);
+    REQUIRE(self.shard.queue_tracked_config(cfg, 1, 1));
+    CHECK_FALSE(self.shard.reload_config_unchecked(cfg));
+    self.shard.join();
+    CHECK(self.shard.control.tracked_phase(1) == TrackedConfigPhase::Stopped);
+    CHECK_FALSE(self.shard.reload_config_unchecked(cfg));
+    REQUIRE(self.shard.control.consume_tracked(1));
+    CHECK(self.shard.reload_config_unchecked(cfg));
+    self.shard.active_config.set_borrowed(nullptr);
+}
+
+TEST_F(ShardF, tracked_real_spawn_installs_and_retains_result) {
+    REQUIRE(self.ok);
+    MappedArray<RouteConfig> configs;
+    REQUIRE(configs.init(1).has_value());
+    auto* cfg = configs.data();
+    REQUIRE(self.shard.spawn(false).has_value());
+    const bool queued = self.shard.queue_tracked_config(cfg, 1, 1);
+    for (const auto attempt : checked_index_range<300>::constant<300>()) {
+        (void)attempt;
+        if (self.shard.control.tracked_phase(1) == TrackedConfigPhase::Installed) break;
+        struct timespec delay = {0, 10000000L};
+        nanosleep(&delay, nullptr);
+    }
+    self.shard.stop();
+    self.shard.join();
+    const auto phase = self.shard.control.tracked_phase(1);
+    const bool adopted = self.shard.active_config.config_ptr() == cfg;
+    self.shard.active_config.set_borrowed(nullptr);
+    CHECK(queued);
+    CHECK(phase == TrackedConfigPhase::Installed);
+    CHECK(adopted);
+    CHECK(self.shard.control.consume_tracked(1));
 }

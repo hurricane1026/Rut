@@ -992,6 +992,8 @@ public:
         if (!control) return;
         control->adopt_consumers();
         auto* cfg = control->pending_config.exchange(nullptr, std::memory_order_acq_rel);
+        u64 tracked_ticket = 0;
+        if (!cfg) cfg = control->claim_tracked(tracked_ticket);
         // A prepared worker is published before its requiring config. Acquire
         // config FIRST, then service, so config adoption cannot outrun binding.
         if (auto* passwords =
@@ -1008,6 +1010,7 @@ public:
             // config so post-reload requests don't reuse a stale connection.
             if (upstream) upstream->drain();
         }
+        if (tracked_ticket) control->finish_tracked(tracked_ticket, cfg && config_ptr);
         auto* jit = control->pending_jit.exchange(nullptr, std::memory_order_acq_rel);
         if (jit && jit_code_ptr) *jit_code_ptr = jit;
         auto* cap = control->pending_capture.exchange(nullptr, std::memory_order_acq_rel);
