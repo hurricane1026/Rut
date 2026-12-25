@@ -5312,4 +5312,6 @@ Rut syntax or a Wolf runtime library. See [the contract](wolf-authorization.md).
 
 The runtime's internal [single-shard installation receipt](shard-config-receipts.md)
 tracks one borrowed configuration with a monotonic ticket and explicit terminal
-result. It is not a Rut language feature or a process-wide reload API.
+result. The [batch helper](shard-config-batches.md) coordinates a fixed local
+shard array with explicit partial outcomes. Neither is a Rut language feature
+or an external management API.

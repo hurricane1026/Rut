@@ -551,15 +551,18 @@ struct Shard {
     // Borrowed configuration must remain alive through result consumption and
     // any later request pins. This API does not grant reclamation rights.
     using NativeShardCount = u32;  // RUT_32BIT: ABI Existing timer validation API parameter.
-    bool queue_tracked_config(const RouteConfig* cfg, i64 shard_count, u64 ticket) {
+    static bool candidate_valid(const RouteConfig* cfg, i64 shard_count) {
         range_int<0, __int128_t{UINT32_MAX} + 1> checked_shard_count;
-        if (!thread_spawned || !cfg ||
-            control.pending_config.load(std::memory_order_acquire) != nullptr ||
-            !checked_shard_count.try_set(shard_count) ||
-            cfg->first_out_of_range_timer_shard(checked_shard_count.to<NativeShardCount>()) >= 0 ||
-            !cfg->rate_limit_ids_valid() || !cfg->forward_policy_tables_valid() ||
-            !cfg->password_gateway_metadata_valid() || cfg->requires_password_gateway())
-            return false;
+        return cfg && checked_shard_count.try_set(shard_count) &&
+               cfg->first_out_of_range_timer_shard(checked_shard_count.to<NativeShardCount>()) <
+                   0 &&
+               cfg->rate_limit_ids_valid() && cfg->forward_policy_tables_valid() &&
+               cfg->password_gateway_metadata_valid() && !cfg->requires_password_gateway();
+    }
+
+    bool queue_tracked_config(const RouteConfig* cfg, i64 shard_count, u64 ticket) {
+        if (!thread_spawned || !candidate_valid(cfg, shard_count)) return false;
+        if (control.pending_config.load(std::memory_order_acquire) != nullptr) return false;
         return control.queue_tracked(cfg, ticket);
     }
 

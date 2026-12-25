@@ -2,6 +2,7 @@
 #include "es256_fixture.h"
 #include "rs256_fixture.h"
 #include "rut/common/checked_index_range.h"
+#include "rut/runtime/config_reload_batch.h"
 #include "rut/runtime/consumer_file.h"
 #include "rut/runtime/consumer_registry.h"
 #include "rut/runtime/mapped_array.h"
@@ -2186,4 +2187,167 @@ TEST_F(ShardF, tracked_real_spawn_installs_and_retains_result) {
     CHECK(phase == TrackedConfigPhase::Installed);
     CHECK(adopted);
     CHECK(self.shard.control.consume_tracked(1));
+}
+
+namespace {
+template <typename Loop>
+void tracked_batch_real(rut::test::TestCase* _tc) {
+    static Shard<Loop> shards[2];
+    MappedArray<RouteConfig> configs;
+    REQUIRE(configs.init(1).has_value());
+    auto* cfg = configs.data();
+    auto first = create_listen_socket(0);
+    auto second = create_listen_socket(0);
+    REQUIRE(first.has_value());
+    REQUIRE(second.has_value());
+    auto first_init = shards[0].init(0, first.value());
+#ifdef __linux__
+    if (!first_init &&
+        io_uring_init_error_is_unsupported(first_init.error(), shards[0].init_failure_detail())) {
+        close(first.value());
+        close(second.value());
+        SKIP("io_uring unavailable");
+    }
+#endif
+    REQUIRE(first_init.has_value());
+    auto second_init = shards[1].init(1, second.value());
+#ifdef __linux__
+    if (!second_init &&
+        io_uring_init_error_is_unsupported(second_init.error(), shards[1].init_failure_detail())) {
+        shards[0].shutdown();
+        close(first.value());
+        close(second.value());
+        SKIP("io_uring unavailable");
+    }
+#endif
+    if (!second_init) {
+        shards[0].shutdown();
+        close(first.value());
+        close(second.value());
+        CHECK(second_init.has_value());
+        return;
+    }
+    const auto idle_first = UpstreamPool::create_socket();
+    const auto idle_second = UpstreamPool::create_socket();
+    REQUIRE(idle_first >= 0 && idle_second >= 0);
+    REQUIRE(shards[0].upstream->put_idle(idle_first, 1, 0, 0));
+    REQUIRE(shards[1].upstream->put_idle(idle_second, 1, 0, 0));
+    auto first_spawn = shards[0].spawn(false);
+    if (!first_spawn) {
+        shards[0].shutdown();
+        shards[1].shutdown();
+        close(first.value());
+        close(second.value());
+        CHECK(first_spawn.has_value());
+        return;
+    }
+    auto second_spawn = shards[1].spawn(false);
+    if (!second_spawn) {
+        shards[0].stop();
+        shards[0].join();
+        shards[0].shutdown();
+        shards[1].shutdown();
+        close(first.value());
+        close(second.value());
+        CHECK(second_spawn.has_value());
+        return;
+    }
+    ConfigReloadBatch<Loop, 2> batch(shards, 2);
+    CHECK(batch.begin(nullptr, 1) == ConfigBatchStart::Invalid);
+    const auto started = batch.begin(cfg, 1);
+    ConfigBatchSnapshot result{};
+    for (const auto attempt : checked_index_range<300>::constant<300>()) {
+        (void)attempt;
+        result = batch.poll(1);
+        if (result.outcome != ConfigBatchOutcome::Pending) break;
+        struct timespec delay = {0, 10000000L};
+        nanosleep(&delay, nullptr);
+    }
+    shards[0].stop();
+    shards[1].stop();
+    shards[0].join();
+    shards[1].join();
+    CHECK(started == ConfigBatchStart::Started);
+    CHECK(result.outcome == ConfigBatchOutcome::Installed);
+    CHECK(result.count == 2);
+    CHECK(shards[0].upstream->idle_count.load(std::memory_order_acquire) == 0);
+    CHECK(shards[1].upstream->idle_count.load(std::memory_order_acquire) == 0);
+    CHECK(batch.consume(1));
+    CHECK(batch.poll(1).outcome == ConfigBatchOutcome::Stale);
+    shards[0].active_config.set_borrowed(nullptr);
+    shards[1].active_config.set_borrowed(nullptr);
+    shards[0].shutdown();
+    shards[1].shutdown();
+    close(first.value());
+    close(second.value());
+}
+
+}  // namespace
+
+TEST(shard_control, tracked_batch_real_epoll_or_kqueue) {
+    tracked_batch_real<RealLoop>(_tc);
+}
+#ifdef __linux__
+TEST(shard_control, tracked_batch_real_iouring) {
+    tracked_batch_real<IoUringEventLoop>(_tc);
+}
+#endif
+
+TEST(shard_control, tracked_batch_deterministic_partial_and_cancel) {
+    static Shard<RealLoop> shards[2];
+    MappedArray<RouteConfig> configs;
+    REQUIRE(configs.init(1).has_value());
+    auto* cfg = configs.data();
+    auto first = create_listen_socket(0);
+    auto second = create_listen_socket(0);
+    REQUIRE(first.has_value());
+    REQUIRE(second.has_value());
+    REQUIRE(shards[0].init(0, first.value()).has_value());
+    REQUIRE(shards[1].init(1, second.value()).has_value());
+    // No workers are spawned in this deterministic state-machine test.
+    shards[0].thread_spawned = true;
+    shards[1].thread_spawned = true;
+    ConfigReloadBatch<RealLoop, 2> batch(shards, 2);
+    ConfigReloadBatch<RealLoop, 2> zero(shards, 0);
+    ConfigReloadBatch<RealLoop, 2> excess(shards, 3);
+    CHECK(zero.begin(cfg, 1) == ConfigBatchStart::Invalid);
+    CHECK(excess.begin(cfg, 1) == ConfigBatchStart::Invalid);
+    shards[1].thread_spawned = false;
+    CHECK(batch.begin(cfg, 1) == ConfigBatchStart::Unavailable);
+    shards[1].thread_spawned = true;
+    shards[1].control.pending_config.store(cfg, std::memory_order_release);
+    CHECK(batch.begin(cfg, 1) == ConfigBatchStart::Busy);
+    CHECK(shards[0].control.tracked_phase(1) == TrackedConfigPhase::Stale);
+    shards[1].control.pending_config.store(nullptr, std::memory_order_release);
+    CHECK(batch.begin(cfg, 1) == ConfigBatchStart::Started);
+    CHECK_FALSE(batch.consume(1));
+    CHECK(batch.cancel_queued(99).outcome == ConfigBatchOutcome::Stale);
+    u64 claimed = 0;
+    CHECK(shards[0].control.claim_tracked(claimed) == cfg);
+    CHECK(claimed == 1);
+    CHECK(batch.cancel_queued(1).outcome == ConfigBatchOutcome::Pending);
+    shards[0].control.finish_tracked(1, true);
+    CHECK(batch.poll(1).outcome == ConfigBatchOutcome::Partial);
+    CHECK(batch.consume(1));
+    CHECK(batch.begin(cfg, 1) == ConfigBatchStart::Busy);
+    CHECK(batch.begin(cfg, 2) == ConfigBatchStart::Started);
+    CHECK(batch.cancel_queued(2).outcome == ConfigBatchOutcome::Cancelled);
+    CHECK(batch.consume(2));
+    CHECK(batch.begin(cfg, 3) == ConfigBatchStart::Started);
+    shards[0].control.stop_queued_tracked();
+    shards[1].control.stop_queued_tracked();
+    CHECK(batch.poll(3).outcome == ConfigBatchOutcome::Rejected);
+    CHECK(batch.consume(3));
+    CHECK(batch.begin(cfg, 4) == ConfigBatchStart::Started);
+    CHECK(batch.cancel_queued(4).outcome == ConfigBatchOutcome::Cancelled);
+    CHECK(shards[0].control.consume_tracked(4));
+    CHECK(batch.poll(4).outcome == ConfigBatchOutcome::Stale);
+    CHECK_FALSE(batch.consume(4));
+    CHECK(shards[1].control.consume_tracked(4));
+    shards[0].thread_spawned = false;
+    shards[1].thread_spawned = false;
+    shards[0].shutdown();
+    shards[1].shutdown();
+    close(first.value());
+    close(second.value());
 }
