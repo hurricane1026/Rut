@@ -6000,6 +6000,20 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter
                 --testdata ${RUT_TLS_TESTDATA_DIR} --backend ${backend} --opt 2 --tls --real-redis)
         set_tests_properties(test_redis_commands_live_${backend}_tls PROPERTIES
             LABELS "integration;network;docker" TIMEOUT 300 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+        foreach(graphql_cost_opt 0 2)
+            add_test(NAME test_graphql_cost_limit_${backend}_opt${graphql_cost_opt}
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_graphql_cost_limit.py
+                    --server $<TARGET_FILE:rut> --backend ${backend} --opt ${graphql_cost_opt})
+            set_tests_properties(test_graphql_cost_limit_${backend}_opt${graphql_cost_opt} PROPERTIES
+                LABELS "integration;network" TIMEOUT 240 SKIP_RETURN_CODE 77)
+            if(backend STREQUAL "epoll")
+                add_test(NAME test_graphql_cost_limit_real_opt${graphql_cost_opt}
+                    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_graphql_cost_limit.py
+                        --server $<TARGET_FILE:rut> --backend epoll --opt ${graphql_cost_opt} --real)
+                set_tests_properties(test_graphql_cost_limit_real_opt${graphql_cost_opt} PROPERTIES
+                    LABELS "integration;network;docker" TIMEOUT 300 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+            endif()
+        endforeach()
         foreach(stream_opt 0 2)
             add_test(NAME test_incremental_resp2_${backend}_opt${stream_opt}
                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_incremental_resp2.py

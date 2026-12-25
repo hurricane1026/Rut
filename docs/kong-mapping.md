@@ -113,7 +113,7 @@ K048 的[有界 JSON 请求校验示例](request-schema.md)组合复用字段校
 | K062 | 并发限制（`limit-conn`） | 部分支持 | `UpstreamTarget::max_inflight`，以及按 slot 计数、请求结束或断连自动释放的分片内 `Gauge`（[Gauge 与 CIDR 访问控制组合测试](../tests/test_gauge_state.py)） | 跨 shard 或跨实例共享同一并发额度仍未覆盖 | S3.1 |
 | K063 | 服务整体保护额度 | 部分支持 | 全局 `@rateLimit` 与 `max_inflight` | 缺 `P4` 精确全局额度与自定义降级 | S3.1 |
 | K064 | 根据响应计量值扣减额度 | 缺失 | 无 | `P2`（读取响应头/体）+ `P4`（扣减状态） | S3.1 |
-| K065 | GraphQL 查询成本限额 | 缺失 | 无 | `P2` + `P3` + `P4` + GraphQL `.rut` 模块 | S4.1 |
+| K065 | GraphQL 查询成本限额 | 部分支持 | [固定操作共享成本限额示例](graphql-cost-limit.md) | 两个固定操作和 Redis 共享固定窗，通用 GraphQL 成本分析待实现 | S4.1 |
 | K066 | AI Token 限额 | 缺失 | 无 | `P2`（SSE 流式钩子）+ `P4`（预算扣减）+ `.rut` 模块 | S4.1 |
 
 ## 6. 转换、适配与接口编排（K067–K078）
