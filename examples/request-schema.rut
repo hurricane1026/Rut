@@ -1,0 +1,40 @@
+// This bounded example validates a small order before forwarding its original body.
+import "middleware/request_schema.rut"
+listen :8080
+upstream backend at "127.0.0.1:9000"
+
+func orderRoot(_ doc: Json) -> bool {
+    guard json.kind(doc).or("") == "object" else { false }
+    guard request_schema.requiredString(doc, "/id", 1, 32) else { false }
+    guard let items = json.get(doc, "/items") else { false }
+    guard request_schema.arraySize(items, 1, 16) else { false }
+    request_schema.objectSize(doc, 2)
+}
+
+func orderItem(_ item: Json) -> bool {
+    guard json.kind(item).or("") == "object" else { false }
+    guard request_schema.requiredString(item, "/sku", 1, 32) &&
+        request_schema.requiredInteger(item, "/qty", 1, 100) else { false }
+    request_schema.objectSize(item, 2)
+}
+func orderItemAt(_ items: Json, _ index: i32) -> bool {
+    guard let item = json.at(items, index) else { false }
+    orderItem(item)
+}
+
+@requestBodyLimit(max: 4kb)
+route POST "/orders" {
+    guard req.headerCount("Content-Type") == 1 && req.headerCount("Content-Encoding") == 0 &&
+        req.header("Content-Type").or("").matches(re"(?i)^application/json$") else { return 415 }
+    guard let doc = json.parse(req.body) else { return 400 }
+    guard orderRoot(doc) else { return 422 }
+    guard let items = json.get(doc, "/items") else { return 422 }
+    guard let count = json.count(items) else { return 422 }
+    for i in 0..<16 {
+        guard i < int(count) else { break }
+        guard orderItemAt(items, i32(i)) else { return 422 }
+    }
+    // The identity transform enables the bounded H2 body-forward profile.
+    return forward(backend, load_balance: .roundRobin,
+        target_transform: { strip_prefix: "/", replace_prefix: "/", mode: .rawPrefix })
+}

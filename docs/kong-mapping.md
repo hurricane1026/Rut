@@ -99,6 +99,8 @@
 | K055 | TLS 证书、自动签发/轮换、OCSP、握手与证书元数据 | 部分支持 | 已有下游客户端证书指纹与上游主动探活 SNI/TLS | 缺下游 SNI 多证书、OCSP、ACME 与热重载（`P5`） | S3.2 / S4.2 |
 | K056 | 敏感数据脱敏（请求/响应/日志/AI） | 部分支持 | `ReqSetBody`/`ReqSetOwnedHeader`、`StrRegexReplace` | 缺响应体改写（`P2`）与日志脱敏（`P5`） | S2.3 / S3.3 |
 
+K048 的[有界 JSON 请求校验示例](request-schema.md)组合复用字段校验函数，完整检查固定订单结构后原样转发。它不是通用 JSON Schema 或 XML 校验器。
+
 ## 5. 限流、配额与服务保护（K057–K066）
 
 | 编号 | TODO 条目 | 当前状态 | 已有代码 / 文档证据 | 缺口与所需原语 | 目标 Batch |
