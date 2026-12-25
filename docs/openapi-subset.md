@@ -2,7 +2,13 @@
 
 [helpers/openapi/convert.py](../helpers/openapi/convert.py) converts a bounded
 OpenAPI 3.0.3 JSON subset into ordinary, self-contained `.rut` source. It uses
-only the Python standard library and is separate from the runtime. For example:
+only the Python standard library and is separate from the runtime.
+
+The default mode validates request bodies and forwards to a loopback upstream.
+The separate [`--validate-response` mode](openapi-response.md) uses a fixed
+HTTPS callout and validates a bounded JSON response.
+
+These commands generate and run the request-validation example:
 
 ```sh
 python3 helpers/openapi/convert.py helpers/openapi/fixtures/orders.json \
@@ -46,7 +52,7 @@ features are rejected, including `$ref`, `parameters`, `security`, `servers`,
 compositions, `nullable`, `format`, `pattern`, `minLength` and `maxLength`.
 Responses consist of HTTP status keys and nonempty descriptions only. Titles,
 versions and descriptions are not inserted into generated code. The converter
-checks those response declarations only; generated handlers do not validate
+checks those response declarations only. Default-mode handlers do not validate
 the upstream response status, headers or body.
 
 Generated POST handlers require exactly one `application/json` Content-Type,
@@ -59,7 +65,7 @@ transform selects the existing bounded HTTP/2 request-body forwarding profile.
 Undeclared paths or methods never reach the generated upstream. Unmatched
 requests retain the gateway's ordinary fallback response.
 
-This subset validates request bodies only. Query parameters, authentication,
+The default mode validates request bodies only. Query parameters, authentication,
 OpenAPI response bodies and full JSON Schema semantics are outside its scope.
 Normal HTTP framing limits apply, including the default 411 for HTTP/1 chunked
 requests and open HTTP/2 requests without Content-Length.

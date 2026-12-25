@@ -90,8 +90,8 @@
 | K046 | CSRF | 部分支持 | 已提供无状态浏览器 Origin / Fetch Metadata 防护：[examples/middleware/browser_origin.rut](../examples/middleware/browser_origin.rut) 与 [examples/middleware/browser_fetch_metadata.rut](../examples/middleware/browser_fetch_metadata.rut)（在副作用前拒绝缺失、重复、opaque（`null`）、跨域或非 `same-origin` 浏览器请求头），由 [examples/browser-fetch-metadata-auth.rut](../examples/browser-fetch-metadata-auth.rut) 组合，并由 [tests/test_browser_fetch_metadata_auth.py](../tests/test_browser_fetch_metadata_auth.py) 在 [tests/CMakeLists.txt](../tests/CMakeLists.txt) 为 Linux `epoll`/`io_uring` 双后端（`opt0`/`opt2`）注册；另 `randomBytes(n)` 已合并（[#1383](https://github.com/hurricane1026/Rut/pull/1383)），`hmac` 与 `constantTimeEqual` 已支持 | 已有无状态 Origin / Fetch Metadata profile，无需依赖 `P4` 或重复实现中间件；剩余缺口仅为基于令牌的 CSRF profile（synchronizer token 流程需 `P4` 精确状态与 `.rut` 模块，signed/double-submit token 流程需 `.rut` cookie-token 辅助模块）；非浏览器客户端可伪造请求头，需配合认证授权 | S3.1 |
 | K047 | 请求体大小限制 | 部分支持 | `req.contentLength` 比较与固定 body 缓冲限制 | 缺按**实际接收字节**限流（含 chunked/H2 DATA，`P2`） | S2.3 |
 | K048 | 请求字段与结构校验 | 部分支持 | `JsonOp`、`StrRegexMatch`、有界循环与可配置 JSON parser byte/node/depth limits | 缺完整 `.rut` schema/结构校验模块及 XML 边界（`P3`） | S2.3 |
-| K049 | OpenAPI 请求校验 | 部分支持 | [离线 OpenAPI 3.0.3 有界子集生成器](openapi-subset.md)生成自包含请求校验路由 | 仅固定静态 POST 路径和闭合 JSON 子集；完整 OpenAPI、参数、安全和响应校验待实现 | S2.3 |
-| K050 | OpenAPI 响应校验 | 缺失 | 无 OpenAPI response validator；固定 `httpCall` 可消费 bounded response | `P2` stream-owned Response 与 `P3` `.rut` validator 模块 | S2.3 |
+| K049 | OpenAPI 请求校验 | 部分支持 | [离线 OpenAPI 3.0.3 有界子集生成器](openapi-subset.md)生成自包含请求校验路由 | 仅固定静态 POST 路径和闭合 JSON 子集；完整 OpenAPI、参数、安全和通用响应校验待实现 | S2.3 |
+| K050 | OpenAPI 响应校验 | 部分支持 | [离线生成的有界请求和响应校验](openapi-response.md)通过固定 HTTPS `httpCall` 验证单一路径的 JSON 200 响应 | 仅固定端点与闭合 JSON 子集；缺通用透明代理响应、其他状态及流式校验 | S2.3 |
 | K051 | JSON/XML 结构、深度与大小防护 | 部分支持 | JSON 解析有可配置的字节/节点/深度边界与失败语义 | XML 有界解析（`P3`）及各协议独立 envelope/body 边界 | S3.3 |
 | K052 | 注入攻击与 Bot 防护 | 部分支持 | Vectorscan 正则、`StrRegexMatch`、`StrTransform` 与已合并有界循环 | 缺规则集/策略模块与生产容量审计（`P3`） | S3.1 |
 | K053 | WAF/WAAP/API 安全集成 | 缺失 | 无 | `P1`（`httpCall`）+ `P2`（体读取）+ `.rut` 连接器 | S2.3 |
