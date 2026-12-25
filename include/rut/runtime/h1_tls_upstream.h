@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/checked_arithmetic.h"
 #include "rut/runtime/connection.h"
 #include "rut/runtime/http2_conn.h"
 #include "rut/runtime/pool_handle.h"
@@ -16,6 +17,9 @@ struct H1TlsUpstream {
     ConnHandle owner_handle = ConnHandle::invalid();
     ConnHandle transport_handle = ConnHandle::invalid();
     u32 owner_upstream_episode = 0;
+    u64 parked_at_us = 0;
+    bool response_framing_valid = false;
+    bool borrowed_once = false;
     bool local_setup_failure = false;
     bool socket_timeout = false;
     bool ready = false;
@@ -23,6 +27,15 @@ struct H1TlsUpstream {
     bool driving = false;
     bool eof = false;
 };
+
+[[nodiscard]] inline bool h1_tls_idle_expired(u64 now, u64 parked) {
+    u64 elapsed = 0;
+    return now == 0 || now == UINT64_MAX || parked == 0 || sub_overflow(now, parked, &elapsed) ||
+           elapsed >= 1'000'000;
+}
+
+template <typename Loop>
+bool h1_tls_idle_child_clean(Loop*, Connection&, ConnHandle);
 
 template <typename Loop>
 [[nodiscard]] inline Connection* h1_tls_resolve_conn(Loop* loop, ConnHandle handle) {

@@ -546,6 +546,7 @@ template <typename EventLoopType>
                                                  u32 upstream_idle_timeout,
                                                  u32 upstream_pool_capacity,
                                                  i32 upstream_max_requests,
+                                                 bool h1_tls_reuse,
                                                  TlsServerContext* tls_server,
                                                  bool allow_io_uring_fallback,
                                                  const char* access_log_path,
@@ -662,6 +663,11 @@ template <typename EventLoopType>
             shard.upstream->idle_timeout_configured = upstream_idle_timeout_set;
             shard.upstream->idle_timeout_sec = upstream_idle_timeout;
             shard.upstream->max_requests = upstream_max_requests;
+#ifdef __linux__
+            shard.loop->h1_tls_reuse_enabled = h1_tls_reuse;
+#else
+            (void)h1_tls_reuse;
+#endif
         }
         if (!rc) {
             write_str("Failed to init shard ");
@@ -1301,6 +1307,7 @@ int main(int argc, char** argv) {
     bool upstream_pool_capacity_specified = false;
     i32 upstream_max_requests = 0;
     bool upstream_max_requests_specified = false;
+    bool h1_tls_reuse = false;
     const char* jwt_signing_key_file = nullptr;
     const char* jwt_signing_key_id = nullptr;
     const char* tls_cert_path = nullptr;
@@ -1364,6 +1371,18 @@ int main(int argc, char** argv) {
     //   shadowing any user route on that path. Non-GET methods are unaffected.
     for (auto i = ArgumentIndex::constant<1>(); i < argc; i = next_argument(i)) {
         const auto next = next_argument(i);
+        if (str_eq(argv[i.index()], "--h1-tls-reuse")) {
+#ifndef __linux__
+            write_str("--h1-tls-reuse is only supported on Linux\n");
+            return 1;
+#endif
+            if (h1_tls_reuse) {
+                write_str("--h1-tls-reuse may only be specified once\n");
+                return 1;
+            }
+            h1_tls_reuse = true;
+            continue;
+        }
         if (str_eq(argv[i.index()], "--upstream-keepalive-max-requests")) {
             if (upstream_max_requests_specified || next >= argc ||
                 !is_all_digits(argv[next.index()])) {
@@ -2193,6 +2212,7 @@ int main(int argc, char** argv) {
                                           upstream_idle_timeout,
                                           upstream_pool_capacity,
                                           upstream_max_requests,
+                                          h1_tls_reuse,
                                           tls_server.get(),
                                           false,
                                           access_log_path,
@@ -2230,6 +2250,7 @@ int main(int argc, char** argv) {
             upstream_idle_timeout,
             upstream_pool_capacity,
             upstream_max_requests,
+            h1_tls_reuse,
             tls_server.get(),
             tls_server != nullptr && backend_selection == BackendSelection::Auto,
             access_log_path,
@@ -2256,6 +2277,7 @@ int main(int argc, char** argv) {
                                                  upstream_idle_timeout,
                                                  upstream_pool_capacity,
                                                  upstream_max_requests,
+                                                 h1_tls_reuse,
                                                  tls_server.get(),
                                                  false,
                                                  access_log_path,
@@ -2282,6 +2304,7 @@ int main(int argc, char** argv) {
                                              upstream_idle_timeout,
                                              upstream_pool_capacity,
                                              upstream_max_requests,
+                                             h1_tls_reuse,
                                              tls_server.get(),
                                              false,
                                              access_log_path,

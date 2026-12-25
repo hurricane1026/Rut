@@ -530,6 +530,9 @@ struct Shard {
             // endpoints) would survive into the new config and be handed out for a
             // now-different (upstream_id, backend_idx). drain() is a no-op on an
             // empty pool, so an apply-before-spawn is harmless.
+            if constexpr (requires { loop->clear_h1_tls_idle(); }) {
+                if (loop) loop->clear_h1_tls_idle();
+            }
             active_config.set_borrowed(cfg);
             if (upstream) upstream->drain();
             return true;
@@ -548,6 +551,9 @@ struct Shard {
     // Send a JIT swap to the shard (fire-and-forget).
     void swap_jit(OpaqueJitCode* code) {
         if (!thread_spawned) {
+            if constexpr (requires { loop->clear_h1_tls_idle(); }) {
+                if (loop) loop->clear_h1_tls_idle();
+            }
             jit_code = code;
             return;
         }
@@ -574,11 +580,19 @@ struct Shard {
                 // path must also drop idle sockets parked under the old config, or
                 // a stop/join → reload → spawn sequence could hand a stale backend
                 // fd to a now-different (upstream_id, backend_idx).
+                if constexpr (requires { loop->clear_h1_tls_idle(); }) {
+                    if (loop) loop->clear_h1_tls_idle();
+                }
                 active_config.set_borrowed(cfg);
                 if (upstream) upstream->drain();
             }
             auto* jit = control.pending_jit.exchange(nullptr, std::memory_order_acq_rel);
-            if (jit) jit_code = jit;
+            if (jit) {
+                if constexpr (requires { loop->clear_h1_tls_idle(); }) {
+                    if (loop) loop->clear_h1_tls_idle();
+                }
+                jit_code = jit;
+            }
             auto* cap = control.pending_capture.exchange(nullptr, std::memory_order_acq_rel);
             if (cap == kCaptureDisable) {
                 disable_capture();

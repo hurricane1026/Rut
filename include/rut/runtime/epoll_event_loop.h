@@ -403,6 +403,7 @@ public:
             if (can_block) this->finish_background_wait();
             dispatch_batch(events, n);
             poll_command();
+            this->sweep_h1_tls_idle();
             // Run due timers and arm any newly activated config after reload.
             if (is_running()) {
                 this->drain_cache_notifications();
@@ -422,6 +423,7 @@ public:
                 // idle sockets must close them here or run() could exit (active_count
                 // == 0 below) with backend fds still open. Idempotent: drain() no-ops
                 // once the pool is empty, and drain-time completions never re-pool.
+                this->clear_h1_tls_idle();
                 if (upstream) upstream->drain();
                 u64 start = drain_start_.load(std::memory_order_relaxed);
                 i64 period = drain_period_.load(std::memory_order_relaxed);
@@ -437,6 +439,7 @@ public:
                 }
             }
         }
+        this->clear_h1_tls_idle();
         if (const RouteConfig* cfg = pinned_config_ptr(config_ptr)) cfg->cancel_jwks(shard_id);
     }
 
@@ -455,6 +458,7 @@ public:
                 control->pending_password_gateway.exchange(nullptr, std::memory_order_acq_rel))
             this->password_gateway = passwords;
         if (cfg && config_ptr) {
+            this->clear_h1_tls_idle();
             const RouteConfig* prev = config_ptr->config_ptr();
             if (prev && prev != cfg) prev->cancel_jwks(shard_id);
             cfg->activate_rs256(shard_id);
@@ -466,7 +470,10 @@ public:
             if (upstream) upstream->drain();
         }
         auto* jit = control->pending_jit.exchange(nullptr, std::memory_order_acq_rel);
-        if (jit && jit_code_ptr) *jit_code_ptr = jit;
+        if (jit) {
+            this->clear_h1_tls_idle();
+            if (jit_code_ptr) *jit_code_ptr = jit;
+        }
         auto* cap = control->pending_capture.exchange(nullptr, std::memory_order_acq_rel);
         if (cap && !this->set_capture(cap == kCaptureDisable ? nullptr : cap))
             control->pending_capture.store(cap, std::memory_order_release);
@@ -492,6 +499,7 @@ public:
     }
 
     void shutdown() {
+        this->clear_h1_tls_idle();
         this->dynamic_timers.clear();
         this->discard_ready_jit_handlers();
         for (u32 i = 0; i < connection_capacity; ++i) close_response_splice_pipe(conns[i]);

@@ -90,6 +90,39 @@ class EventLoopCRTP {
     ConnHandle jit_ready_tail_ = ConnHandle::invalid();
 
 public:
+    // One shard-local TLS transport retains its own SSL and fd while idle.
+    bool h1_tls_reuse_enabled = false;
+    ConnHandle h1_tls_idle = ConnHandle::invalid();
+    bool h1_tls_idle_borrowable = false;
+
+    void forget_h1_tls_idle(ConnHandle handle) {
+        if (h1_tls_idle == handle) {
+            h1_tls_idle = ConnHandle::invalid();
+            h1_tls_idle_borrowable = false;
+        }
+    }
+
+    void clear_h1_tls_idle() {
+        const ConnHandle handle = h1_tls_idle;
+        h1_tls_idle = ConnHandle::invalid();
+        h1_tls_idle_borrowable = false;
+        if (Connection* child = h1_tls_resolve_conn(&self(), handle)) self().close_conn(*child);
+    }
+
+    void sweep_h1_tls_idle() {
+        if (!h1_tls_idle.valid()) return;
+        Connection* child = h1_tls_resolve_conn(&self(), h1_tls_idle);
+        H1TlsUpstream* state = child ? h1_tls_transport_state(*child) : nullptr;
+        const u64 now = monotonic_us();
+        if (!state || state->owner_handle.valid() || state->owner_upstream_episode != 0 ||
+            h1_tls_idle_expired(now, state->parked_at_us) ||
+            !h1_tls_idle_child_clean(&self(), *child, h1_tls_idle)) {
+            clear_h1_tls_idle();
+            return;
+        }
+        h1_tls_idle_borrowable = true;
+    }
+
     LiveDnsDispatch* live_dns_dispatch = nullptr;
     PinnedConfigSlot live_dns_config{};
     LiveDnsShardSlot live_dns_slots[RouteConfig::kMaxUpstreams]{};
