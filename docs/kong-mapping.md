@@ -196,7 +196,7 @@ K080 的[固定公开状态 Redis 示例](redis-availability-cache.md)仅缓存�
 | K116 | API 转 MCP Tools | 缺失 | 无 | `P2` + `P4`（放宽 JSON）+ `.rut` MCP 模块 | S4.1 |
 | K117 | MCP 代理、工具聚合与可观测性 | 缺失 | 无 | `P1` + `P2`（Streamable HTTP/SSE）+ `P4` + `.rut` | S4.1 |
 | K118 | MCP OAuth2 | 缺失 | 无 | 复用 K029 OAuth2/OIDC `.rut` 模块 | S4.1 |
-| K119 | SSE 到 stdio MCP 桥接 | 待评估 | APISIX 已弃用；需受限进程白名单与隔离决定 | 若保留需受限子进程原语（当前不优先） | S4.2 |
+| K119 | SSE 到 stdio MCP 桥接 | 部分支持 | 外置固定 stdio 适配器、单会话及本地 SDK 互通 [mcp-stdio-bridge.md](mcp-stdio-bridge.md) | 缺通用服务、多会话、OAuth、现代传输及生产隔离 | S4.2 |
 | K120 | A2A Agent 流量治理 | 缺失 | 无 | `P1` + `P2` + `P4` + `.rut` | S4.1 |
 
 ## 11. API 平台、商业化与组织治理（K121–K128）
