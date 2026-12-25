@@ -1,0 +1,36 @@
+func field(_ doc: Json,_ pointer: str) -> str {
+    guard let value = json.get(doc,pointer) else { nil }
+    json.string(value)
+}
+func shape(_ doc: Json,_ count: i32) -> bool {
+    json.kind(doc).or("") == "object" && json.count(doc).or(-1) == count
+}
+func connectionValid(_ reply: Json) -> bool {
+    guard json.get(reply,"/headers/proxy-connection/0") == nil && json.get(reply,"/headers/connection/1") == nil else { false }
+    guard let first = json.get(reply,"/headers/connection/0") else { true }
+    guard let value = json.string(first) else { false }
+    value.matches(re"(?i)^(close|keep-alive)$")
+}
+func event(_ raw: str) -> Json {
+    guard let doc = json.parse(raw) else { nil }
+    guard shape(doc,1) && field(doc,"/id").or("").matches(re"^[0-9]{1,4}$") else { nil }
+    doc
+}
+func sendSolace(_ doc: Json) -> bool {
+    guard let body = json(doc) else { false }
+    guard let headers = json.parse("{\"Content-Type\":\"application/json\",\"Solace-Delivery-Mode\":\"persistent\"}") else { false }
+    guard let msg = json.value({method:"POST",headers:headers,body:body}) else { false }
+    let pending = httpCall(env("SOL"),msg,500)
+    guard let reply = pending else { false }
+    guard json.bool(json.get(reply,"/ok").or(reply)).or(false) && json.int(json.get(reply,"/status").or(reply)).or(0) == 200 else { false }
+    connectionValid(reply) && json.get(reply,"/headers/content-encoding/0") == nil && field(reply,"/body").or("bad") == ""
+}
+@requestBodyLimit(max: 2kb)
+route POST "/send" {
+    guard req.path == "/send" && req.headerCount("Content-Encoding") == 0 && req.uniqueHeader("Content-Type").or("") == "application/json" else { return 415 }
+    guard let doc = event(req.body) else { return 422 }
+    let delivered = sendSolace(doc)
+    guard delivered else { return 502 }
+    return 204
+}
+route "/" { return 404 }
