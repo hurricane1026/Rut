@@ -208,7 +208,7 @@ K080 的[固定公开状态 Redis 示例](redis-availability-cache.md)仅缓存�
 | 编号 | TODO 条目 | 当前状态 | 已有代码 / 文档证据 | 缺口与所需原语 | 目标 Batch |
 |---|---|---|---|---|---|
 | K121 | 调用者、凭证与分组管理 | 部分支持 | 静态编译期 Consumer/Group 辅助函数 | 动态注册表（`P4`）+ 控制面 CRUD（`P5`） | S3.1 / S4.2 |
-| K122 | API 文档发布、开发者门户 | 缺失 | 无 | 纯 Rut HTTP 服务生成 SSR HTML/CSS（`P2`/`P5`） | S4.2 |
+| K122 | API 文档发布、开发者门户 | 部分支持 | 固定公开门户与 OpenAPI 快照，见 [developer portal](developer-portal.md) | 通用 OpenAPI 导入、账号和动态门户未提供 | S4.2 |
 | K123 | 开发者应用注册、API 申请与审批 | 缺失 | 无 | 依赖控制面持久化与门户服务（`P4`/`P5`） | S4.2 |
 | K124 | 按客户订阅权益放行 | 部分支持 | 固定 HTTPS 权益查询及 Consumer 绑定与时效门控，见 [订阅门控](consumer-subscription.md) | 通用订阅管理与任意路由策略未提供 | S4.2 |
 | K125 | API 调用量和 AI Token 用量计费 | 缺失 | 无 | `P1`（`fire` 上报 Lago 等）+ 精确账本定义 | S4.2 |

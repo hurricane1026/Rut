@@ -5547,3 +5547,10 @@ The [Consul discovery example](../examples/consul-discovery.rut) selects from
 two fixed verified HTTPS endpoints using a bounded Consul health response. Its
 [contract](consul-discovery.md) defines checks, trust and failure behavior.
 This adds no language syntax.
+
+### Fixed public developer portal
+
+The [developer portal example](../examples/developer-portal.rut) serves a
+static HTML page, its bounded OpenAPI document and one public report route.
+The [contract](developer-portal.md) explains source generation and limits.
+This adds no language syntax.
