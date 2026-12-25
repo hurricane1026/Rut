@@ -20,6 +20,10 @@ consteval bool completion_contract_matches() {
         constexpr unsigned kEventCount = std::to_underlying(IoEventType::Count);
         for (unsigned i = 0; i <= kEventCount; ++i) {
             const auto event = static_cast<IoEventType>(i);
+            if (event == IoEventType::L4Ready || event == IoEventType::L4Cancel) {
+                if (yield_kind_matches_event(wait, event)) return false;
+                continue;
+            }
             const auto tag = yield_kind_from_event(event);
             const auto completion = jit::yield_contract(tag, 1);
             if (tag == YieldKind::Any || completion.secondary != YieldArm::None) return false;

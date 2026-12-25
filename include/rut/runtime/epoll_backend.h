@@ -152,6 +152,30 @@ struct EpollBackend {
     core::Expected<void, Error> init_state_storage(u32 capacity);
     void destroy_state_storage();
 
+    // Allocated only for an explicit L4 owner. Each fd has one kernel one-shot
+    // registration and two independently identified logical watches.
+    static constexpr i64 kL4Slots = 512;
+    struct L4Watch {
+        IoWatchId id = 0;
+        IoWatchGeneration generation = 0;
+        bool armed = false;
+    };
+    struct L4Fd {
+        SocketFd fd = -1;
+        IoWatchGeneration epoch = 0;
+        L4Watch read;
+        L4Watch write;
+    };
+    MappedArray<L4Fd> l4_fds;
+    bool l4_enabled = false;
+    [[nodiscard]] bool enable_l4();
+    [[nodiscard]] bool l4_arm(int fd,
+                              IoWatchId watch_id,
+                              IoWatchGeneration generation,
+                              IoL4Mask mask);
+    [[nodiscard]] bool l4_cancel(int fd, IoWatchId watch_id, IoWatchGeneration generation);
+    [[nodiscard]] bool l4_install(i64 slot);
+
     // --- Interface methods ---
 
     // Initialize epoll and timerfd for this shard.

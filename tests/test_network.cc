@@ -43416,6 +43416,8 @@ TEST(state_invariant, jit_event_helpers_map_runtime_events) {
             case IoEventType::ResponseReadTimer:
             case IoEventType::RelayRead:
             case IoEventType::RelayWrite:
+            case IoEventType::L4Ready:
+            case IoEventType::L4Cancel:
             case IoEventType::Count:
                 break;
         }

@@ -518,6 +518,8 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
             case IoEventType::ResponseReadTimer:
             case IoEventType::RelayRead:
             case IoEventType::RelayWrite:
+            case IoEventType::L4Ready:
+            case IoEventType::L4Cancel:
             case IoEventType::Count:
                 break;
         }
@@ -1121,6 +1123,8 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
             case IoEventType::RelayWrite:
                 break;
             case IoEventType::ResponseReadTimer:
+            case IoEventType::L4Ready:
+            case IoEventType::L4Cancel:
             case IoEventType::Count:
                 break;
         }

@@ -830,6 +830,26 @@ public:
             return count;
         }
 
+        RUT_CALLABLE_WHEN(consumed)
+        RUT_SET_TYPESTATE(unconsumed)
+        [[nodiscard]] IoUringBackend::EventCount wait_l4(bool can_block, u64 deadline_ns) {
+            if (ready) RUT_TRAP("overwriting io_uring batch");
+            count = loop.backend.wait_l4_owned(
+                access, events, kMaxEventsPerWait, can_block, deadline_ns);
+            ready = true;
+            return count;
+        }
+
+        template <typename Dispatch>
+        RUT_CALLABLE_WHEN(unconsumed)
+        RUT_SET_TYPESTATE(consumed) void dispatch_l4(Dispatch&& dispatch) {
+            if (!ready || loop.backend.failure_code()) RUT_TRAP("invalid io_uring L4 batch");
+            ready = false;
+            checked_index_range<kMaxEventsPerWait> slots;
+            if (!decltype(slots)::try_make(count, &slots)) RUT_TRAP("invalid L4 batch count");
+            for (const auto i : slots) dispatch(i.at(events));
+        }
+
         RUT_CALLABLE_WHEN(unconsumed)
         RUT_SET_TYPESTATE(consumed)
         void discard_failed() {
@@ -9930,6 +9950,8 @@ private:
                     }
                 }
                 break;
+            case IoEventType::L4Ready:
+            case IoEventType::L4Cancel:
             case IoEventType::Count:
                 break;
         }

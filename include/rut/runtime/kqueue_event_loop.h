@@ -1057,6 +1057,8 @@ public:
             case IoEventType::RelayRead:
             case IoEventType::RelayWrite:
             case IoEventType::ResponseReadTimer:
+            case IoEventType::L4Ready:
+            case IoEventType::L4Cancel:
             case IoEventType::Count:
                 // Relay splice is an io_uring-only optimization. kqueue
                 // remains on the ordinary copy path; the timer/count cases
