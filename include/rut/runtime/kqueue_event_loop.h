@@ -346,6 +346,7 @@ public:
         if (const RouteConfig* cur = pinned_config_ptr(config_ptr)) cur->refresh_jwks(shard_id);
         if (!control) return;
         control->adopt_consumers();
+        control->acknowledge_tls_barrier();
         auto* cfg = control->pending_config.exchange(nullptr, std::memory_order_acq_rel);
         u64 tracked_ticket = 0;
         if (!cfg) cfg = control->claim_tracked(&tracked_ticket);

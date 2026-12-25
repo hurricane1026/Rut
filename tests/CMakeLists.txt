@@ -804,6 +804,15 @@ endif()
 
 add_executable(tls_identity_fixture tls_identity_fixture.cc)
 target_link_libraries(tls_identity_fixture rut_runtime)
+
+add_executable(test_tls_identity_barrier test_tls_identity_barrier.cc)
+target_link_libraries(test_tls_identity_barrier PRIVATE rut_runtime)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME test_tls_identity_barrier
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_tls_identity_barrier.py
+            $<TARGET_FILE:tls_identity_fixture> $<TARGET_FILE:test_tls_identity_barrier>)
+    set_tests_properties(test_tls_identity_barrier PROPERTIES LABELS "unit;tls" TIMEOUT 30)
+endif()
 if(Python3_Interpreter_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT)
     foreach(identity_backend epoll io_uring)
         add_test(NAME test_tls_identity_file_${identity_backend}
@@ -811,6 +820,17 @@ if(Python3_Interpreter_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENAB
                 --server $<TARGET_FILE:rut> --helper $<TARGET_FILE:tls_identity_fixture>
                 --backend ${identity_backend})
         set_tests_properties(test_tls_identity_file_${identity_backend} PROPERTIES
+            LABELS "integration;tls" TIMEOUT 180 SKIP_RETURN_CODE 77)
+    endforeach()
+endif()
+
+if(Python3_Interpreter_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT)
+    foreach(identity_backend epoll io_uring)
+        add_test(NAME test_tls_identity_reload_${identity_backend}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_tls_identity_reload.py
+                --server $<TARGET_FILE:rut> --helper $<TARGET_FILE:tls_identity_fixture>
+                --backend ${identity_backend})
+        set_tests_properties(test_tls_identity_reload_${identity_backend} PROPERTIES
             LABELS "integration;tls" TIMEOUT 180 SKIP_RETURN_CODE 77)
     endforeach()
 endif()
