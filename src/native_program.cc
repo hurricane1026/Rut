@@ -797,6 +797,8 @@ void NativeProgram::destroy() {
     }
     for (::safecpp::range_int<0> i; i < route_count.value(); ++i) {
         const auto& route = c.routes[i.index()];
+        if (!forward_post_to_put_route_valid(route))
+            return fail("invalid native method rewrite route");
         if (!route.ws_terminate) {
             if (route.ws_open_handler || route.ws_close_handler)
                 return fail("invalid native WebSocket lifecycle route");
@@ -912,7 +914,7 @@ void NativeProgram::destroy() {
         for (const auto i : routes) {
             const auto& route = i.at(c.routes);
             if (route.action != RouteAction::JitHandler || !route.fn || route.needs_jwe ||
-                route.needs_password_gateway || route.needs_req_body ||
+                route.forward_post_to_put || route.needs_password_gateway || route.needs_req_body ||
                 route.h2_buffer_forward_body || route.rate_limit.count || route.throttle_down_bps ||
                 route.request_body_limit || route.http_cache_ttl || route.compress.enabled() ||
                 route.ws_terminate || route.ws_frame_handler || route.ws_open_handler ||

@@ -47,7 +47,7 @@
 | K013 | Host 多域名、路径、请求方法路由 | 部分支持 | `@host("...") route`、ART 分段前缀、`:param`、方法匹配、`RouteTable::lookup` 精确/通配/全局回退 | 缺可选 `host:` 字段迁移与完整兼容优先序 | S3.2 |
 | K014 | 请求头、查询条件与表达式路由 | 部分支持 | [离线生成器](header-query-routing.md)支持最多 512 个唯一 header/query 精确组合，生成普通 `.rut` 并分发至最多 4 个静态目标 | 缺通用表达式、通配、优先级覆盖和热更新 API；选择器不构成身份授权（`P3`/`P4`） | S1.3 / S3.1 |
 | K015 | API 多版本共存 | 部分支持 | 静态路径前缀路由全局最多 128 条，另可配置 16 个独立定时器；例如 16 版本 × 8 资源 | 其他配置上限独立，缺动态版本管理和任意规模路由（`P4`） | S1.2 |
-| K016 | URL 前缀剥离、Host/URI 重写 | 部分支持 | `set_path` 替换完整 target（含 query），`req.set("Host", ...)` 改写 Host，参见 `examples/catalog-rewrite.rut` | 缺动态 `req.setMethod` | S1.2 |
+| K016 | URL 前缀剥离、Host/URI 重写 | 部分支持 | `set_path` 替换完整 target（含 query），`req.set("Host", ...)` 改写 Host，参见 `examples/catalog-rewrite.rut`；固定 POST 到 PUT 使用 `set_method: "PUT"` | 缺动态 `req.setMethod` | S1.2 |
 | K017 | 多实例与加权负载均衡 | 部分支持 | `.roundRobin`/`.leastRequests`、静态权重与禁用目标（[kong-upstream-weights.md](kong-upstream-weights.md)） | 缺可编程 `forward(backend: idx)`（`P5`）+ 解除后端数量上限（`P4`） | S1.2 / S3.2 |
 | K018 | 根据客户端或请求属性进行哈希、保持后端选择 | 部分支持 | 显式 `.consistentHash` 与加权 rendezvous（[consistent-hash-design.md](consistent-hash-design.md)） | 完整 Kong Ketama 等价性与自定义动态路由需 `P5` | S3.2 |
 | K019 | 主动健康检查、被动失败检测、故障摘除与恢复 | 部分支持 | `epoll`/`io_uring`/`kqueue` 均支持主动探测（[kong-active-health.md](kong-active-health.md)）与被动阈值 | 缺 HTTPS 探活完整策略、控制面与 `.rut` 熔断写（`P5`） | S3.2 |

@@ -36,6 +36,7 @@ ebpf::RoutePlan classify(const rir::Function& fn, const rir::Module& module, boo
         return plan;
     };
     if (tls) return reject(Reason::Tls);
+    if (fn.forward_post_to_put) return reject(Reason::UserComputation);
     if (fn.rate_limit.count || fn.throttle_down_bps || fn.request_body_limit || fn.http_cache_ttl)
         return reject(Reason::Metering);
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> b; b.to<unsigned>() < fn.block_count; ++b) {
