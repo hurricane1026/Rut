@@ -1,6 +1,7 @@
 // Per-shard independent control system tests.
 #include "es256_fixture.h"
 #include "rs256_fixture.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/runtime/consumer_file.h"
 #include "rut/runtime/consumer_registry.h"
 #include "rut/runtime/mapped_array.h"
@@ -2102,7 +2103,7 @@ void tracked_poll_install(rut::test::TestCase* _tc) {
     CHECK_FALSE(control.queue_tracked(after, 1));
     loop->poll_command();
     CHECK(active.config_ptr() == before);
-    const i32 fd = UpstreamPool::create_socket();
+    const auto fd = UpstreamPool::create_socket();
     REQUIRE(fd >= 0);
     REQUIRE(pool->put_idle(fd, 1, 0, 0));
     REQUIRE(control.queue_tracked(after, 1));
@@ -2141,11 +2142,13 @@ TEST_F(ShardF, tracked_requires_spawn_and_blocks_legacy_until_consumed) {
     auto* cfg = &configs.data()[0];
     auto* invalid = &configs.data()[1];
     REQUIRE(invalid->add_timer(
-        "t", 1, 1000, [](void*, jit::HandlerCtx*, const u8*, u32, void*) -> u64 { return 0; }, 5));
+        "t", 1, 1000, [](void*, jit::HandlerCtx*, const u8*, auto, void*) -> u64 { return 0; }, 5));
     CHECK_FALSE(self.shard.queue_tracked_config(cfg, 1, 1));
     // stop before spawn makes run skip its polling loop deterministically.
     self.shard.stop();
     REQUIRE(self.shard.spawn(false).has_value());
+    CHECK_FALSE(self.shard.queue_tracked_config(cfg, -1, 1));
+    CHECK_FALSE(self.shard.queue_tracked_config(cfg, i64{UINT32_MAX} + 1, 1));
     CHECK_FALSE(self.shard.queue_tracked_config(nullptr, 1, 1));
     CHECK_FALSE(self.shard.queue_tracked_config(invalid, 1, 1));
     self.shard.control.pending_config.store(cfg, std::memory_order_release);
@@ -2168,7 +2171,8 @@ TEST_F(ShardF, tracked_real_spawn_installs_and_retains_result) {
     auto* cfg = configs.data();
     REQUIRE(self.shard.spawn(false).has_value());
     const bool queued = self.shard.queue_tracked_config(cfg, 1, 1);
-    for (i32 attempt = 0; attempt < 300; ++attempt) {
+    for (const auto attempt : checked_index_range<300>::constant<300>()) {
+        (void)attempt;
         if (self.shard.control.tracked_phase(1) == TrackedConfigPhase::Installed) break;
         struct timespec delay = {0, 10000000L};
         nanosleep(&delay, nullptr);
