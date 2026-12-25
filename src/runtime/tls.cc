@@ -652,7 +652,7 @@ SSL* new_tls_server_ssl(TlsServerContext* ctx) {
     return active ? SSL_new(active) : nullptr;
 }
 
-core::Expected<SSL*, Error> create_tls_server_ssl(TlsServerContext* ctx, i32 fd) {
+core::Expected<SSL*, Error> create_tls_server_ssl(TlsServerContext* ctx, int fd) {
     if (!ctx) return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
     SSL* ssl = new_tls_server_ssl(ctx);
     if (!ssl) return core::make_unexpected(Error::make(EIO, Error::Source::Socket));
