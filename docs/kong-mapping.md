@@ -221,7 +221,7 @@ K080 的[固定公开状态 Redis 示例](redis-availability-cache.md)仅缓存�
 | 编号 | TODO 条目 | 当前状态 | 已有代码 / 文档证据 | 缺口与所需原语 | 目标 Batch |
 |---|---|---|---|---|---|
 | K129 | 管理 API 动态更新路由、上游与插件 | 缺失 | 底层仅有 RCU `CompiledConfig` 交换机制 | 暴露 RCU 编译/校验/发布/回滚 API（`P5`） | S4.2 |
-| K130 | 声明式配置与版本管理（DB-less/decK） | 缺失 | `.rut` 本身即声明式代码 | 补齐版本快照、diff 与回滚（`P5`） | S4.2 |
+| K130 | 声明式配置与版本管理（DB-less/decK） | 部分支持 | [本地配置快照](config-snapshots.md) | 单文件可信快照、差异摘要与下次启动回滚，动态控制面及 decK 仍缺失 | S4.2 |
 | K131 | 控制面/数据面分离（Hybrid） | 部分支持 | `rut` 支持预编译产物与热加载基础 | 控制面下发配置/产物到数据面推送协议（`P5`） | S4.2 |
 | K132 | 容器与 Kubernetes 部署 | 部分支持 | 单二进制低内存，无运行时外置依赖 | 补齐标准容器镜像与健康/优雅退出规范 | S4.2 |
 | K133 | Kubernetes Ingress、Gateway API | 缺失 | 无 | 基于 `P1`（`httpCall` watch）+ `P5`（RCU 发布）的 `.rut` 控制器 | S4.2 |
