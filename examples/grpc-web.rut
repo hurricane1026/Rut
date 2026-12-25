@@ -1,0 +1,10 @@
+// Dedicated listener: run with --h2, TLS and --grpc-web-unary /example.Echo/Unary.
+upstream echo {
+    host: "127.0.0.1"
+    port: 50051
+    protocol: .http2
+}
+
+route POST "/example.Echo/Unary" {
+    return forward(echo, load_balance: .roundRobin)
+}

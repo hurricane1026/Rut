@@ -4633,6 +4633,117 @@ TEST(grpc_proxy, rejected_response_data_returns_connection_credit) {
     run(1, true);
 }
 
+TEST(grpc_proxy, grpc_web_interleaved_responses_replenish_shared_receive_window) {
+    GrpcDriveFixture loop;
+    REQUIRE(loop.pool_ready);
+    Connection upstream;
+    upstream.reset();
+    Http2Conn h;
+    h.init_client();
+    h.peer_settings_seen = true;
+    h.grpc.upstream = true;
+    loop.bind_h2(upstream, &h);
+
+    auto& first = loop.allocate_exchange();
+    auto& second = loop.allocate_exchange();
+    first.upstream = second.upstream = loop.conn_handle_of(upstream);
+    first.upstream_stream = 1;
+    second.upstream_stream = 3;
+    first.grpc_web = second.grpc_web = true;
+    auto* first_stream = h.open_stream(first.upstream_stream);
+    auto* second_stream = h.open_stream(second.upstream_stream);
+    REQUIRE(first_stream != nullptr);
+    REQUIRE(second_stream != nullptr);
+    first_stream->state = Http2StreamState::HalfClosedLocal;
+    second_stream->state = Http2StreamState::HalfClosedLocal;
+    first_stream->got_headers = true;
+    second_stream->got_headers = true;
+    h.conn_recv_window = 4096;
+    first_stream->recv_window = 4096;
+    second_stream->recv_window = 4096;
+    first_stream->manual_window = true;
+    second_stream->manual_window = true;
+    REQUIRE(grpc_attach(h, &first));
+    REQUIRE(grpc_attach(h, &second));
+
+    GrpcClientDispatch<GrpcDriveFixture> dispatch{&loop, loop.conn_handle_of(upstream)};
+    h.on_data = &grpc_response_data<GrpcDriveFixture>;
+    constexpr i64 kChunkLength = 2048;
+    u8 payload[kChunkLength];
+    u8 input[kFrameHeaderSize + kChunkLength];
+    u8 output[256];
+    for (const auto i : checked_index_range<kChunkLength>::constant<kChunkLength>())
+        i.at(payload) = 'x';
+    range_constant<0>().at(payload) = 0;
+    range_constant<1>().at(payload) = 0;
+    range_constant<2>().at(payload) = 0;
+    range_constant<3>().at(payload) = 0x0f;
+    range_constant<4>().at(payload) = 0xfb;
+
+    bool saw_connection_window_update = false;
+    for (const auto i : checked_index_range<4>::constant<4>()) {
+        const Http2WireStreamId stream_id = i.value() % 2 == 0 ? 1 : 3;
+        const i64 input_len =
+            http2_write_data(input, sizeof(input), stream_id, payload, kChunkLength, false);
+        REQUIRE_GT(input_len, 0);
+        i64 output_len = 0;
+        REQUIRE_FALSE(
+            h.process(input, input_len, output, sizeof(output), &output_len, &dispatch).close);
+        test::Http2TestFrames frames(output, output_len);
+        while (frames.has_remaining()) {
+            Http2FrameHeader frame{};
+            const u8* frame_payload = nullptr;
+            REQUIRE(frames.next(frame, frame_payload));
+            if (frame.type == u8(Http2FrameType::WindowUpdate) && frame.stream_id == 0)
+                saw_connection_window_update = true;
+        }
+    }
+
+    const u8 padded_payload[] = {2, 'p', 0, 0};
+    Http2FrameHeader padded_frame{};
+    padded_frame.length = range_constant<sizeof(padded_payload)>();
+    padded_frame.type = u8(Http2FrameType::Data);
+    padded_frame.flags = http2_flag::kPadded;
+    padded_frame.stream_id = second.upstream_stream;
+    const auto padded_header_len = write_frame_header(input, padded_frame);
+    REQUIRE_GT(padded_header_len, 0);
+    __builtin_memcpy(input + padded_header_len.value(), padded_payload, sizeof(padded_payload));
+    i64 padded_output_len = 0;
+    REQUIRE_FALSE(h.process(input,
+                            padded_header_len.value() + sizeof(padded_payload),
+                            output,
+                            sizeof(output),
+                            &padded_output_len,
+                            &dispatch)
+                      .close);
+    test::Http2TestFrames padded_frames(output, padded_output_len);
+    while (padded_frames.has_remaining()) {
+        Http2FrameHeader frame{};
+        const u8* frame_payload = nullptr;
+        REQUIRE(padded_frames.next(frame, frame_payload));
+        if (frame.type == u8(Http2FrameType::WindowUpdate) && frame.stream_id == 0)
+            saw_connection_window_update = true;
+    }
+
+    CHECK(saw_connection_window_update);
+    CHECK_EQ(first.download_len, 2 * kChunkLength);
+    CHECK_EQ(second.download_len, 2 * kChunkLength + 1);
+    CHECK_EQ(first.response_bytes, 2 * kChunkLength);
+    CHECK_EQ(second.response_bytes, 2 * kChunkLength + 1);
+    CHECK_EQ(first_stream->recv_unconsumed, 0);
+    CHECK_EQ(second_stream->recv_unconsumed, 0);
+    CHECK_FALSE(h.recv_credit_failed);
+
+    const hpack::Header status[] = {{{"grpc-status", 11}, {"0", 1}}};
+    const i64 credited_before_finish = h.conn_recv_credit;
+    grpc_web_finish(&loop, h, first, status, 1);
+    CHECK_GT(first.web_result_len, 0);
+    CHECK_EQ(first.download_len, 0);
+    CHECK_EQ(h.conn_recv_credit, credited_before_finish);
+    grpc_detach_upstream_exchange(&loop, h, second);
+    CHECK_EQ(h.conn_recv_credit, credited_before_finish);
+}
+
 TEST(grpc_proxy, encoded_terminal_response_releases_stream_slot_for_queued_rpc) {
     GrpcDriveFixture loop;
     Connection upstream;

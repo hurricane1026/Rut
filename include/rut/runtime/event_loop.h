@@ -340,6 +340,7 @@ public:
     // Set once after the kernel listener has been bound and before shard
     // threads accept connections. It is copied into each allocated connection.
     ListenerContext listener_context{};
+    const char* grpc_web_path = nullptr;
     ConnHandle grpc_upstreams = ConnHandle::invalid();
     bool connect_retry_scan_pending = false;
     bool response_body_idle_expiries_pending = false;

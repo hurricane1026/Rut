@@ -206,6 +206,37 @@ static bool str_eq(const char* a, const char* b) {
     return *a == *b;
 }
 
+static bool valid_grpc_web_path(const char* path) {
+    if (!path || *path++ != '/') return false;
+    bool segment = false;
+    bool dot = false;
+    for (range_int<0, 254> i; *path && *path != '/';) {
+        const char c = *path++;
+        if (c == '.') {
+            if (!segment) return false;
+            dot = true;
+            segment = false;
+        } else if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' ||
+                   (segment && c >= '0' && c <= '9')) {
+            segment = true;
+        } else
+            return false;
+        if (!i.try_set((i + range_constant<1>()).value())) return false;
+    }
+    if (!dot || !segment || *path++ != '/') return false;
+    segment = false;
+    for (range_int<0, 254> i; *path;) {
+        const char c = *path++;
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' ||
+            (segment && c >= '0' && c <= '9'))
+            segment = true;
+        else
+            return false;
+        if (!i.try_set((i + range_constant<1>()).value())) return false;
+    }
+    return segment;
+}
+
 static bool starts_with_dash_dash(const char* s) {
     return s[0] != '\0' && s[0] == '-' && s[1] == '-';
 }
@@ -547,6 +578,7 @@ template <typename EventLoopType>
                                                  u32 upstream_pool_capacity,
                                                  i32 upstream_max_requests,
                                                  TlsServerContext* tls_server,
+                                                 const char* grpc_web_path,
                                                  bool allow_io_uring_fallback,
                                                  const char* access_log_path,
                                                  bool access_log_compress,
@@ -696,6 +728,7 @@ template <typename EventLoopType>
             shard.loop->upstream_cc = &upstream_cc;
         }
         shard.loop->listener_context = bound_listener_context;
+        shard.loop->grpc_web_path = grpc_web_path;
 
         // Hand the compiled routes to the shard. Read-only and shared by
         // every shard (share-nothing applies to mutable per-request
@@ -1324,6 +1357,7 @@ int main(int argc, char** argv) {
     // Advertise HTTP/2 over ALPN. Opt-in for now: h2 serves static/return-status
     // routes; JIT-handler and proxy routes answer 503 over h2 (follow-up).
     bool offer_h2 = false;
+    const char* grpc_web_path = nullptr;
     // Serve an aggregated Prometheus exposition at GET /metrics on the data
     // listener. Opt-in (internal metrics shouldn't be public by default).
     bool serve_metrics = false;
@@ -1676,6 +1710,13 @@ int main(int argc, char** argv) {
                 }
                 i = next;
                 jwt_signing_key_id = argv[i.index()];
+            } else if (str_eq(argv[i.index()], "--grpc-web-unary")) {
+                if (grpc_web_path || next >= argc || !valid_grpc_web_path(argv[next.index()])) {
+                    write_str("--grpc-web-unary requires one valid /package.Service/Method path\n");
+                    return 1;
+                }
+                i = next;
+                grpc_web_path = argv[i.index()];
             } else if (str_eq(argv[i.index()], "--tls-cert")) {
                 if (next >= argc || starts_with_dash_dash(argv[next.index()])) {
                     write_str("--tls-cert requires a path argument\n");
@@ -1749,6 +1790,7 @@ int main(int argc, char** argv) {
         if (next_argument(i) >= argc) {
             if (str_eq(argv[i.index()], "--compile") || str_eq(argv[i.index()], "--shards") ||
                 str_eq(argv[i.index()], "--drain") || str_eq(argv[i.index()], "--pool-prealloc") ||
+                str_eq(argv[i.index()], "--grpc-web-unary") ||
                 str_eq(argv[i.index()], "--tls-cert") || str_eq(argv[i.index()], "--tls-key") ||
                 str_eq(argv[i.index()], "--jwt-signing-key-file") ||
                 str_eq(argv[i.index()], "--jwt-signing-key-id") ||
@@ -1787,7 +1829,7 @@ int main(int argc, char** argv) {
             return 1;
         }
         if (tls_cert_path || tls_key_path || tls_client_ca_path || tls_client_crl_path ||
-            tls_client_crl_verify_issuer || offer_h2) {
+            tls_client_crl_verify_issuer || offer_h2 || grpc_web_path) {
             write_str(
                 "eBPF plan diagnostics use source listener metadata; TLS/h2 CLI options are "
                 "unsupported\n");
@@ -1866,6 +1908,10 @@ int main(int argc, char** argv) {
         signing_id = {jwt_signing_key_id, size};
     }
 
+    if (grpc_web_path && (!tls_cert_path || !tls_key_path || !offer_h2)) {
+        write_str("--grpc-web-unary requires TLS and --h2\n");
+        return 1;
+    }
     if ((tls_cert_path && !tls_key_path) || (!tls_cert_path && tls_key_path)) {
         write_str("--tls-cert and --tls-key must be provided together\n");
         return 1;
@@ -2194,6 +2240,7 @@ int main(int argc, char** argv) {
                                           upstream_pool_capacity,
                                           upstream_max_requests,
                                           tls_server.get(),
+                                          grpc_web_path,
                                           false,
                                           access_log_path,
                                           access_log_compress,
@@ -2231,6 +2278,7 @@ int main(int argc, char** argv) {
             upstream_pool_capacity,
             upstream_max_requests,
             tls_server.get(),
+            grpc_web_path,
             tls_server != nullptr && backend_selection == BackendSelection::Auto,
             access_log_path,
             access_log_compress,
@@ -2257,6 +2305,7 @@ int main(int argc, char** argv) {
                                                  upstream_pool_capacity,
                                                  upstream_max_requests,
                                                  tls_server.get(),
+                                                 grpc_web_path,
                                                  false,
                                                  access_log_path,
                                                  access_log_compress,
@@ -2283,6 +2332,7 @@ int main(int argc, char** argv) {
                                              upstream_pool_capacity,
                                              upstream_max_requests,
                                              tls_server.get(),
+                                             grpc_web_path,
                                              false,
                                              access_log_path,
                                              access_log_compress,

@@ -337,3 +337,50 @@ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8080/   # 200
 
 For what is and isn't implemented across the language and runtime, see
 `docs/core-capabilities.md`.
+
+### Binary gRPC-Web unary bridge
+
+A dedicated TLS HTTP/2 listener can translate one fixed gRPC-Web unary method
+into native gRPC over h2c. For the existing Echo service in
+[examples/grpc](../examples/grpc/README.md), start its plaintext server and run the gateway.
+
+```sh
+build/src/rut 8080 examples/grpc-web.rut --h2 --tls-cert /path/to/cert.pem \
+  --tls-key /path/to/key.pem --grpc-web-unary /example.Echo/Unary
+```
+
+Use a certificate trusted by the browser and a dedicated single-site listener.
+The process-wide option selects one exact `/package.Service/Method` path and
+may be configured only once. Both segments must be nonempty and valid. The
+route must synchronously forward to a fixed `.http2` h2c upstream with one IPv4
+backend. The bridge uses a fixed 30-second timeout. Host scopes and request
+header mutations are unsupported. Normal route authorization still applies. Only POST with one uncompressed binary
+`application/grpc-web` or `application/grpc-web+proto` message is supported. The protobuf message limit is 4096 bytes. The bridge constructs a native request
+and does not forward browser credentials or arbitrary metadata upstream. It
+rejects request trailers, compression, `grpc-timeout`, path/body rewrites,
+async forwarding, invalid framing and unsupported content types. It does not
+provide HTTP/1, gRPC-Web text/base64, cross-origin preflight, streaming or
+multiple messages. Deploy the page and RPC at the same HTTPS origin.
+
+For a same-origin page, this browser-console example sends the protobuf
+`Message { text: "hi" }` from `echo.proto`. The response consists of a binary
+message frame followed by a `0x80` trailer frame. Inspect `grpc-status` before
+using a response message.
+
+```js
+const message = new Uint8Array([0x0a, 0x02, 0x68, 0x69]);
+const request = new Uint8Array(5 + message.length);
+new DataView(request.buffer).setUint32(1, message.length);
+request.set(message, 5);
+const response = await fetch('/example.Echo/Unary', {
+  method: 'POST', headers: {'content-type': 'application/grpc-web+proto'},
+  body: request
+});
+const bytes = new Uint8Array(await response.arrayBuffer());
+console.log(response.status, bytes);
+```
+
+Before an upstream exchange is established, resource failures may return HTTP
+503. Once established, upstream timeout, unavailability, malformed replies and
+resource limits are reported as binary gRPC-Web status trailers (4, 14, 13 and
+8 respectively). A failure after response publication may reset the stream.

@@ -197,6 +197,7 @@ struct RUT_POOLED_OBJECT Http2Conn {
     i64 pending_content_length;
     bool pending_has_content_length;
     bool pending_buffer_body;
+    bool pending_grpc_web;
     bool pending_request_forwardable;
     bool pending_prepared_forward;
     bool pending_overflow;  // body exceeded kBodySynthCap → respond 413

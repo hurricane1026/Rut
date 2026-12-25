@@ -19,6 +19,7 @@
 #include "rut/runtime/connection.h"
 #include "rut/runtime/format_integer.h"
 #include "rut/runtime/grpc_protocol.h"
+#include "rut/runtime/grpc_web.h"
 #include "rut/runtime/http2_conn.h"
 #include "rut/runtime/http_admission_permit.h"
 #include "rut/runtime/http_cache_connection.h"
@@ -257,6 +258,9 @@ template <typename Loop>
 template <typename Loop>
 [[nodiscard]] bool grpc_start_synth(
     H2Dispatch<Loop>&, Http2WireStreamId, const RouteConfig*, u16, const u8*, i64, bool);
+template <typename Loop>
+[[nodiscard]] bool grpc_web_start_synth(
+    H2Dispatch<Loop>&, Http2WireStreamId, const RouteConfig*, u16, const u8*, i64, const u8*, i64);
 template <typename Loop>
 [[nodiscard]] i64 grpc_pump_downstream(Loop*, Connection&, u8*, i64);
 template <typename Loop>
@@ -864,6 +868,7 @@ inline void h2_clear_pending(Http2Conn& h2) {
     h2.pending_content_length = 0;
     h2.pending_has_content_length = false;
     h2.pending_buffer_body = false;
+    h2.pending_grpc_web = false;
     h2.pending_request_forwardable = false;
     h2.pending_prepared_forward = false;
     h2.pending_overflow = false;
@@ -1731,7 +1736,9 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
                     bool request_forwardable,
                     bool is_head = false,
                     const ParsedRequest* open_request = nullptr,
-                    bool body_buffered_for_forward = false) {
+                    bool body_buffered_for_forward = false,
+                    bool grpc_web = false,
+                    i64 grpc_web_body_len = 0) {
     range_int<0, UINT32_MAX + 1LL> bounded_synth;
     if (!bounded_synth.try_set(synth_len)) {
         h2_emit_status(d, stream_id, 500);
@@ -1848,6 +1855,10 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
         h2_emit_status(d, stream_id, 400);
         return;
     }
+    if (grpc_web && kOutcome.kind == JitDispatchOutcome::Kind::TimerYield) {
+        h2_emit_status(d, stream_id, 400);
+        return;
+    }
     if (kOutcome.kind == JitDispatchOutcome::Kind::TimerYield) {
         if (!h2_suspend_timer(d,
                               stream_id,
@@ -1904,6 +1915,56 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
         }
         if (!request_forwardable) {
             h2_emit_status(d, stream_id, 400);
+            return;
+        }
+        if (grpc_web) {
+            if (conn->req_path_overridden || conn->req_body_overridden ||
+                conn->req_body_override_failed || conn->target_transform_recorded ||
+                conn->req_header_override_count != 0 || conn->req_header_override_overflow ||
+                conn->resp_header_mutation_count != 0 || conn->resp_header_mutation_overflow ||
+                conn->resp_header_mutation_pending_count != 0 ||
+                conn->resp_header_mutation_pending_overflow || cfg == nullptr ||
+                cfg->host_scope_count != 0 || kOutcome.upstream_id >= cfg->upstream_count ||
+                !cfg->upstreams[kOutcome.upstream_id].http2 ||
+                cfg->upstreams[kOutcome.upstream_id].tls.enabled ||
+                cfg->upstreams[kOutcome.upstream_id].addr_count != 1 || grpc_web_body_len < 0 ||
+                grpc_web_body_len > synth_len) {
+                h2_emit_status(d, stream_id, 400);
+                return;
+            }
+            range_int<0, __int128_t{Http2Conn::kBodySynthCap} + 1> body_length;
+            if (!body_length.try_set(grpc_web_body_len)) {
+                h2_emit_status(d, stream_id, 400);
+                return;
+            }
+            const auto body_start = bounded_synth - body_length;
+            range_int<0, __int128_t{Http2Conn::kBodySynthCap} + 1> start;
+            if (!start.try_set(body_start.value())) {
+                h2_emit_status(d, stream_id, 400);
+                return;
+            }
+            GrpcWebFrame frame;
+            const auto result =
+                grpc_web_parse_request(synth + start.index(), grpc_web_body_len, &frame);
+            if (result != GrpcWebError::None) {
+                h2_emit_status(d,
+                               stream_id,
+                               result == GrpcWebError::Oversized    ? 413
+                               : result == GrpcWebError::Compressed ? 415
+                                                                    : 400);
+                return;
+            }
+            if (!grpc_web_start_synth(d,
+                                      stream_id,
+                                      cfg,
+                                      kOutcome.upstream_id,
+                                      synth,
+                                      synth_len,
+                                      synth + start.index(),
+                                      grpc_web_body_len))
+                h2_emit_status(d, stream_id, h2_forward_failure_status(*h2, stream_id));
+            else
+                retain_leases = true;
             return;
         }
         const bool stable = conn->resp_header_mutation_count == 0 ||
@@ -2171,8 +2232,10 @@ void h2_finish_body(H2Dispatch<Loop>& d, Http2WireStreamId stream_id) {
     const bool kIsHead = h2->pending_is_head;
     const RouteEntry* route = h2->resolve_pending_route();
     const jit::HandlerFn kJitFn = h2->pending_jit_fn;
+    const bool kGrpcWeb = h2->pending_grpc_web;
+    const i64 kGrpcWebBodyLen = h2->pending_body_len;
     const bool kBufferedForForward =
-        route && route->h2_buffer_forward_body && h2->pending_buffer_body;
+        kGrpcWeb || (route && route->h2_buffer_forward_body && h2->pending_buffer_body);
     const bool kRequestBodyFollowed = h2->pending_body_len != 0;
     const bool kRequestForwardable = h2->pending_request_forwardable;
     const H2CompressSnapshot kPendingCompress = h2->pending_compress;
@@ -2207,7 +2270,9 @@ void h2_finish_body(H2Dispatch<Loop>& d, Http2WireStreamId stream_id) {
                    kRequestForwardable,
                    kIsHead,
                    nullptr,
-                   kBufferedForForward);
+                   kBufferedForForward,
+                   kGrpcWeb,
+                   kGrpcWebBodyLen);
 }
 
 // Resolve a completed header block (END_HEADERS) to a response. end_stream is
@@ -2303,6 +2368,74 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
             return;
         }
         h2_emit_status(d, stream_id, 400);
+        return;
+    }
+    bool incoming_web = false;
+    bool grpc_web = false;
+    if constexpr (requires { d.loop->grpc_web_path; }) {
+        const char* configured = d.loop->grpc_web_path;
+        if (configured) {
+            range_int<0, __int128_t{Http2Conn::kMaxHeadersPerReq} + 1> header_count;
+            if (!header_count.try_set(nheaders)) {
+                h2_admission.dismiss();
+                h2_emit_status(d, stream_id, 400);
+                return;
+            }
+            for (range_int<0, __int128_t{Http2Conn::kMaxHeadersPerReq} + 1> i;
+                 i < header_count.value();) {
+                const auto& header = headers[i.index()];
+                if (grpc_header_name(header.name, {"content-type", 12}) &&
+                    header.value.len.value() >= 20 &&
+                    http_header_name_eq_ci(header.value.ptr, 20, "application/grpc-web", 20))
+                    incoming_web = true;
+                if (!i.try_set((i + range_constant<1>()).value())) break;
+            }
+        }
+        if (configured && req.method == HttpMethod::POST && req.path.ptr &&
+            req.path.len.value() == static_cast<i64>(__builtin_strlen(configured)) &&
+            __builtin_memcmp(req.path.ptr, configured, __builtin_strlen(configured)) == 0) {
+            bool web_type = false;
+            bool unsupported = false;
+            range_int<0, __int128_t{Http2Conn::kMaxHeadersPerReq} + 1> count;
+            if (!count.try_set(nheaders)) {
+                h2_admission.dismiss();
+                h2_emit_status(d, stream_id, 400);
+                return;
+            }
+            range_int<0, __int128_t{Http2Conn::kMaxHeadersPerReq} + 1> types;
+            for (range_int<0, __int128_t{Http2Conn::kMaxHeadersPerReq} + 1> i; i < count.value();) {
+                const auto& header = headers[i.index()];
+                if (grpc_header_name(header.name, {"content-type", 12})) {
+                    if (!types.try_set((types + range_constant<1>()).value())) {
+                        unsupported = true;
+                        break;
+                    }
+                    if (grpc_web_content_type(header.value)) web_type = true;
+                }
+                if (grpc_header_name(header.name, {"grpc-encoding", 13}) ||
+                    grpc_header_name(header.name, {"content-encoding", 16}) ||
+                    grpc_header_name(header.name, {"grpc-timeout", 12}))
+                    unsupported = true;
+                if (!i.try_set((i + range_constant<1>()).value())) break;
+            }
+            if (incoming_web || !grpc_request(req)) {
+                if (!web_type || types != 1 || unsupported) {
+                    h2_admission.dismiss();
+                    h2_emit_status(d, stream_id, 415);
+                    return;
+                }
+                if (end_stream) {
+                    h2_admission.dismiss();
+                    h2_emit_status(d, stream_id, 400);
+                    return;
+                }
+                grpc_web = true;
+            }
+        }
+    }
+    if (incoming_web && !grpc_web) {
+        h2_admission.dismiss();
+        h2_emit_status(d, stream_id, 415);
         return;
     }
     const bool kWebsocket = protocol.len.value() != 0;
@@ -2531,6 +2664,10 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
         conn->negotiated_encoding = neg.encoding;
         conn->negotiated_identity_acceptable = neg.identity_acceptable;
     }
+    if (grpc_web && route->action == RouteAction::Proxy) {
+        h2_emit_status(d, stream_id, 400);
+        return;
+    }
     switch (route->action) {
         case RouteAction::Static:
             if (!end_stream && req.has_content_length) {
@@ -2560,7 +2697,7 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
             // when the handler does not read req.body. Such handlers still
             // avoid buffering DATA; requests without a declared length retain
             // the immediate body-agnostic dispatch path below.
-            const bool buffer_forward_body = h2_should_buffer_forward_body(*route, req);
+            const bool buffer_forward_body = grpc_web || h2_should_buffer_forward_body(*route, req);
             if (!end_stream && (route->needs_req_body || buffer_forward_body ||
                                 (req.has_content_length && !grpc_request(req)))) {
                 if (!h2_defer_until_data_end(
@@ -2577,6 +2714,7 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
                         param_count,
                         200))
                     return;
+                h2_ptr->pending_grpc_web = grpc_web;
                 return;
             }
             // No body dependency to wait for — invoke now.
@@ -2733,6 +2871,8 @@ void h2_on_data_cb(void* ctx,
     } else {
         c.pending_body_len = (kLimit - remaining).value();
     }
+    if (c.pending_grpc_web && c.pending_body_len > kGrpcWebMaxPayload + 5)
+        c.pending_overflow = true;
     if (c.pending_buffer_body) {
         using BodyLength = range_int<0, __int128_t{Http2Conn::kBodySynthCap} + 1>;
         BodyLength offset;
@@ -2759,6 +2899,23 @@ void h2_on_data_cb(void* ctx,
 // cancelled. The timer/upstream are armed only AFTER process() returns, so at RST
 // time there is no in-flight I/O to undo; the config epoch pinned for the suspend
 // is released by the post-process path once async_stream is clear.
+template <typename Loop>
+void h2_on_trailers_cb(void* ctx,
+                       Http2Conn& c,
+                       Http2WireStreamId stream_id,
+                       const hpack::Header* hs,
+                       i64 n,
+                       bool end) {
+    auto* d = static_cast<H2Dispatch<Loop>*>(ctx);
+    if (c.pending_stream == stream_id && c.pending_grpc_web) {
+        h2_clear_pending(c);
+        if (Connection* conn = d->conn()) conn->release_gauge_leases_for_stream(stream_id);
+        h2_emit_status(*d, stream_id, 400);
+        return;
+    }
+    grpc_request_trailers<Loop>(ctx, c, stream_id, hs, n, end);
+}
+
 inline void h2_on_reset_cb(void* /*ctx*/,
                            Http2Conn& c,
                            Http2WireStreamId stream_id,
@@ -3013,7 +3170,7 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
     ScopedH2Dispatch<Loop, Connection> dispatch_guard(loop,
                                                       conn,
                                                       &h2_on_headers_cb<Loop>,
-                                                      &grpc_request_trailers<Loop>,
+                                                      &h2_on_trailers_cb<Loop>,
                                                       &h2_on_data_cb<Loop>,
                                                       &h2_on_reset_dispatch_cb<Loop>);
     // Pin the RCU config epoch BEFORE snapshotting and matching the config, so a
