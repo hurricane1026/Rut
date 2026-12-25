@@ -5404,3 +5404,10 @@ The [AI redaction example](../examples/ai-redaction.rut) composes existing
 regex replacement and the AI proxy helpers around one verified HTTPS provider.
 The [profile](ai-redaction.md) defines its narrow heuristic and failure limits.
 This adds no language syntax.
+
+### Fixed AI topic guard
+
+The [AI topic guard example](../examples/ai-topic-guard.rut) composes the
+existing HTTPS client and AI proxy helpers with a trusted external classifier.
+Its [contract](ai-topic-guard.md) defines binding, failure behavior and limits.
+This adds no language syntax.
