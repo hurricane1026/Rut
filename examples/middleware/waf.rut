@@ -1,0 +1,15 @@
+// The configured policy endpoint receives only this raw request body.
+func request(_ body: str) -> Json {
+    guard let headers = json.parse("{\"Content-Type\":\"application/json\"}") else { nil }
+    json.value({method: "POST", headers: headers, body: body})
+}
+
+// Transport success alone does not authorize the request.
+func status(_ reply: Json) -> i32 {
+    guard json.bool(json.get(reply, "/ok").or(reply)).or(false) &&
+        json.int(json.get(reply, "/status").or(reply)).or(0) == 200 else { 503 }
+    let decision = json.string(json.get(reply, "/body").or(reply)).or("")
+    if decision == "allow" { 200 } else {
+        if decision == "deny" { 403 } else { 503 }
+    }
+}
