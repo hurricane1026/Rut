@@ -15,22 +15,24 @@ constexpr int kPeers = 128;
 constexpr int kBuffer = 16384;
 constexpr int kWatches = 2 + kPeers * 2;
 constexpr u64 kSecond = 1000000ULL;
+using SocketFd = decltype(socket(AF_INET, SOCK_DGRAM, 0));  // RUT_32BIT: ABI POSIX socket fd.
 using PeerSlot = range_int<0, kPeers>;
 using PeerLookup = range_int<-1, kPeers>;
 using Direction = range_int<0, 2>;
 using WatchId = range_int<0, kWatches>;
 using PeerWatchId = range_int<2, kWatches>;
 
-u64 deadline(u64 now, u64 delay) {
+[[nodiscard]] u64 deadline(u64 now, u64 delay) {
     u64 result = 0;
-    return __builtin_add_overflow(now, delay, &result) ? UINT64_MAX : result;
+    if (add_overflow(now, delay, &result)) return UINT64_MAX;
+    return result;
 }
-u64 now_us() {
+[[nodiscard]] u64 now_us() {
     const i64 now = monotonic_us_i64();
-    return now > 0 ? static_cast<u64>(now) : 0;
+    return range_int{now}.max(range_constant<0>()).to_u64();
 }
 struct Watch {
-    int fd = -1;
+    SocketFd fd = -1;
     IoWatchGeneration generation = 0;
     bool armed = false;
     bool cancelling = false;
@@ -43,7 +45,7 @@ struct Packet {
 };
 struct Peer {
     sockaddr_in address{};
-    int fd = -1;
+    SocketFd fd = -1;
     u64 progress = 0;
     Packet upstream;
     Packet downstream;
@@ -54,31 +56,32 @@ struct Peer {
 };
 
 template <typename Backend>
-i64 harvest(Backend& backend, IoEvent* events, u64 now);
+[[nodiscard]] i64 harvest(Backend& backend, IoEvent* events, u64 now);
 template <>
-i64 harvest(EpollBackend& backend, IoEvent* events, u64) {
+[[nodiscard]] i64 harvest(EpollBackend& backend, IoEvent* events, u64) {
     return backend.wait(events, 128, nullptr, 0, 100);
 }
 template <>
-i64 harvest(IoUringBackend& backend, IoEvent* events, u64 now) {
+[[nodiscard]] i64 harvest(IoUringBackend& backend, IoEvent* events, u64 now) {
     u64 ns = 0;
-    if (__builtin_mul_overflow(deadline(now, kSecond / 10), u64{1000}, &ns)) ns = UINT64_MAX;
+    if (mul_overflow(deadline(now, kSecond / 10), u64{1000}, &ns))
+        return backend.wait_l4(events, 128, true, UINT64_MAX);
     return backend.wait_l4(events, 128, true, ns);
 }
 template <typename Backend>
-bool backend_failed(Backend&) {
+[[nodiscard]] bool backend_failed(Backend&) {
     return false;
 }
 template <>
-bool backend_failed(IoUringBackend& backend) {
+[[nodiscard]] bool backend_failed(IoUringBackend& backend) {
     return backend.failure_code() != 0;
 }
 template <typename Backend>
-bool permanent_arm_failure(Backend&) {
+[[nodiscard]] bool permanent_arm_failure(Backend&) {
     return false;
 }
 template <>
-bool permanent_arm_failure(EpollBackend&) {
+[[nodiscard]] bool permanent_arm_failure(EpollBackend&) {
     return true;
 }
 template <typename Backend>
@@ -90,13 +93,16 @@ void teardown(IoUringBackend& backend) {
     backend.shutdown_l4_force();
 }
 
-void count_drop(i64& count) {
-    if (count < INT64_MAX) ++count;
+[[nodiscard]] bool count_drop(i64* count) {
+    i64 next = 0;
+    if (add_overflow(*count, 1, &next)) return false;
+    *count = next;
+    return true;
 }
 
 // The caller supplies a nonblocking datagram socket. MSG_TRUNC reports an
 // entire discarded datagram, including the case where its prefix filled us.
-ssize_t receive(int fd, char* data, sockaddr_in* address, bool* truncated) {
+[[nodiscard]] ssize_t receive(int fd, char* data, sockaddr_in* address, bool* truncated) {
     iovec vector{data, kBuffer};
     msghdr message{};
     message.msg_iov = &vector;
@@ -108,7 +114,7 @@ ssize_t receive(int fd, char* data, sockaddr_in* address, bool* truncated) {
     const ssize_t n = recvmsg(fd, &message, MSG_TRUNC);
     *truncated =
         n >= 0 &&
-        ((message.msg_flags & MSG_TRUNC) != 0 || n > kBuffer ||
+        (((message.msg_flags / MSG_TRUNC) % 2) != 0 || n > kBuffer ||
          (address && (message.msg_namelen < sizeof(*address) || address->sin_family != AF_INET)));
     return n;
 }
@@ -120,19 +126,19 @@ class Proxy {
     Watch watches_[kWatches]{};
     sockaddr_in target_{};
     char scratch_[kBuffer]{};
-    int listener_ = -1;
-    int cursor_ = 0;
+    SocketFd listener_ = -1;
+    range_int<0, kPeers> cursor_ = range_int<0, kPeers>::constant<0>();
     i64 dropped_ = 0;
     bool listener_read_ready_ = false;
     bool listener_write_ready_ = true;
     bool stopping_ = false;
     bool failed_ = false;
 
-    Peer& peer(PeerSlot slot) { return peers_.data()[slot.index()]; }
-    static auto id(PeerSlot slot, Direction direction) {
+    [[nodiscard]] Peer& peer(PeerSlot slot) { return peers_.data()[slot.index()]; }
+    [[nodiscard]] static auto id(PeerSlot slot, Direction direction) {
         return slot.scaled_by<2>() + direction + range_constant<2>();
     }
-    bool arm(WatchId id_value, int fd, IoL4Mask mask) {
+    [[nodiscard]] bool arm(WatchId id_value, SocketFd fd, IoL4Mask mask) {
         Watch& w = watches_[id_value.index()];
         if (w.armed || w.cancelling) return true;
         IoWatchGeneration next = 0;
@@ -169,7 +175,7 @@ class Proxy {
         if (p.fd >= 0) close(p.fd);
         p = Peer{};
     }
-    PeerLookup find_or_create(const sockaddr_in& address, u64 now) {
+    [[nodiscard]] PeerLookup find_or_create(const sockaddr_in& address, u64 now) {
         PeerLookup free_slot = PeerLookup::constant<-1>();
         for (const auto index : checked_index_range<kPeers>::constant<kPeers>()) {
             Peer& p = peer(index);
@@ -207,21 +213,21 @@ class Proxy {
             return;
         }
         if (truncated) {
-            count_drop(dropped_);
+            if (!count_drop(&dropped_)) return;
             return;
         }
         range_int<0, kBuffer + 1> length;
         if (!length.try_set(n)) RUT_TRAP("invalid UDP length");
         const PeerLookup slot = find_or_create(address, now);
         if (slot < 0) {
-            count_drop(dropped_);
+            if (!count_drop(&dropped_)) return;
             return;
         }
         PeerSlot peer_slot;
         if (!peer_slot.try_set(slot.value())) RUT_TRAP("invalid UDP peer");
         Peer& p = peer(peer_slot);
         if (p.upstream.occupied) {
-            count_drop(dropped_);
+            if (!count_drop(&dropped_)) return;
             return;
         }
         memcpy(p.upstream.data, scratch_, length.to_u64());
@@ -238,13 +244,13 @@ class Proxy {
             return;
         }
         if (truncated) {
-            count_drop(dropped_);
+            if (!count_drop(&dropped_)) return;
             return;
         }
         range_int<0, kBuffer + 1> length;
         if (!length.try_set(n)) RUT_TRAP("invalid UDP length");
         if (p.downstream.occupied) {
-            count_drop(dropped_);
+            if (!count_drop(&dropped_)) return;
             return;
         }
         memcpy(p.downstream.data, scratch_, length.to_u64());
@@ -266,7 +272,7 @@ class Proxy {
     void send_downstream(u64 now) {
         if (!listener_write_ready_) return;
         range_int<0, kPeers> index;
-        if (!index.try_set(cursor_)) RUT_TRAP("invalid UDP cursor");
+        if (!index.try_set(cursor_.value())) RUT_TRAP("invalid UDP cursor");
         for ([[maybe_unused]] const auto step : checked_index_range<kPeers>::constant<kPeers>()) {
             Peer& p = peer(index);
             if (index.value() == kPeers - 1)
@@ -274,7 +280,7 @@ class Proxy {
             else if (!index.try_set((index + range_constant<1>()).value()))
                 RUT_TRAP("UDP cursor");
             if (!p.active || p.retiring || !p.downstream.occupied) continue;
-            cursor_ = index.to<int>();
+            cursor_ = index;
             range_int<0, kBuffer + 1> length;
             if (!length.try_set(p.downstream.size)) RUT_TRAP("invalid UDP reply length");
             const ssize_t n = sendto(listener_,
@@ -347,11 +353,11 @@ class Proxy {
     }
 
 public:
-    int run(int listener,
-            const sockaddr_in& target,
-            bool use_uring,
-            volatile sig_atomic_t* stop,
-            void (*ready)(int, bool)) {
+    [[nodiscard]] int run(SocketFd listener,
+                          const sockaddr_in& target,
+                          bool use_uring,
+                          volatile sig_atomic_t* stop,
+                          void (*ready)(int, bool)) {
         listener_ = listener;
         target_ = target;
         if (!peers_.init(kPeers) || !backend_.init(0, -1, 256) || !backend_.enable_l4()) {
@@ -399,15 +405,17 @@ public:
                     continue;
                 }
                 if (p.downstream.occupied) replies = true;
-                arm(id(index, Direction::constant<0>()), p.fd, kL4Read);
-                if (p.upstream.occupied) arm(id(index, Direction::constant<1>()), p.fd, kL4Write);
+                if (!arm(id(index, Direction::constant<0>()), p.fd, kL4Read) && failed_) break;
+                if (p.upstream.occupied &&
+                    !arm(id(index, Direction::constant<1>()), p.fd, kL4Write) && failed_)
+                    break;
             }
             if (!stopping_) {
                 if (replies) {
                     send_downstream(now);
-                    arm(WatchId::constant<1>(), listener_, kL4Write);
+                    if (!arm(WatchId::constant<1>(), listener_, kL4Write) && failed_) break;
                 }
-                arm(WatchId::constant<0>(), listener_, kL4Read);
+                if (!arm(WatchId::constant<0>(), listener_, kL4Read) && failed_) break;
             }
             if (stopping_ && !occupied && !watches_[WatchId::constant<0>().index()].armed &&
                 !watches_[WatchId::constant<0>().index()].cancelling &&
@@ -446,11 +454,11 @@ public:
 };
 }  // namespace
 
-int run_udp_proxy(int listener_fd,
-                  const sockaddr_in& target,
-                  bool use_uring,
-                  volatile sig_atomic_t* stop,
-                  void (*ready)(int, bool)) {
+[[nodiscard]] int run_udp_proxy(int listener_fd,
+                                const sockaddr_in& target,
+                                bool use_uring,
+                                volatile sig_atomic_t* stop,
+                                void (*ready)(int, bool)) {
     if (use_uring) {
         Proxy<IoUringBackend> proxy;
         return proxy.run(listener_fd, target, true, stop, ready);

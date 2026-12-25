@@ -331,7 +331,7 @@ static void stop_tcp_proxy(int) {
     return target_is_local;
 }
 
-static int run_tcp_proxy_cli(int argc, char** argv, bool udp) {
+[[nodiscard]] static int run_tcp_proxy_cli(int argc, char** argv, bool udp) {
     udp_proxy_mode = udp;
     using Index = range_int<1, __int128_t{INT_MAX} + 1>;
     const auto next = [](Index i) -> Index {
