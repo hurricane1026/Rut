@@ -263,6 +263,7 @@ struct AstExpr {
     struct FieldInit {
         Str name{};
         AstExpr* value = nullptr;
+        bool is_duration_literal = false;
     };
 
     AstExprKind kind = AstExprKind::BoolLit;

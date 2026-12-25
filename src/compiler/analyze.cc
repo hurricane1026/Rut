@@ -31,6 +31,7 @@
 #include "rut/runtime/http_call.h"
 #include "rut/runtime/json.h"
 #include "rut/runtime/jwt_sign_config.h"
+#include "rut/runtime/lru_table.h"
 #include "rut/runtime/net_client.h"
 #include "rut/runtime/password.h"
 #include "rut/runtime/regex_capture.h"
@@ -4501,6 +4502,25 @@ static bool hir_contains_fallible_has_value(const HirExpr* expr) {
                                                      const HirLocal* locals,
                                                      i64 local_count,
                                                      i64 depth);
+[[nodiscard]] static bool hir_contains_lru(const HirExpr& expr, i64 depth = 0) {
+    range_int<0, 64> bounded_depth;
+    if (!bounded_depth.try_set(depth)) return true;
+    if (expr.kind == HirExprKind::LruGet || expr.kind == HirExprKind::LruSet ||
+        expr.kind == HirExprKind::LruRemove)
+        return true;
+    const i64 next = (bounded_depth + range_constant<1>()).value();
+    if (expr.lhs && hir_contains_lru(*expr.lhs, next)) return true;
+    if (expr.rhs && hir_contains_lru(*expr.rhs, next)) return true;
+    range_int<0, kI64ExclusiveEnd> args, fields;
+    if (!args.try_set(expr.args.len) || !fields.try_set(expr.field_inits.len)) return true;
+    for (range_int<0, kI64ExclusiveEnd> i; i < args.value(); ++i)
+        if (expr.args[i.index()] && hir_contains_lru(*expr.args[i.index()], next)) return true;
+    for (range_int<0, kI64ExclusiveEnd> i; i < fields.value(); ++i)
+        if (expr.field_inits[i.index()].value &&
+            hir_contains_lru(*expr.field_inits[i.index()].value, next))
+            return true;
+    return false;
+}
 static FrontendResult<HirExpr> analyze_expr(const AstExpr& expr,
                                             HirRoute* route,
                                             const HirModule& mod,
@@ -7468,6 +7488,62 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
             out.rhs = &route->exprs.back();
             return out;
         }
+        range_int<0, HirModule::kMaxLrus + 1> lru_count;
+        if (!lru_count.try_set(mod.lrus.len))
+            return frontend_error(FrontendError::TooManyItems, expr.span);
+        for (range_int<0, HirModule::kMaxLrus + 1> li; li < lru_count.value(); ++li) {
+            const auto& decl = mod.lrus[li.index()];
+            if (!decl.name.eq(expr.lhs->name)) continue;
+            if (route->is_timer || route->is_ws_callback || route->is_ws_terminate ||
+                route->has_explicit_wait)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    expr.span,
+                    lit_str("LRU is unavailable in timer, wait and WebSocket contexts"));
+            const bool is_get = expr.name.eq(lit_str("get"));
+            const bool is_set = expr.name.eq(lit_str("set"));
+            const bool is_remove = expr.name.eq(lit_str("remove"));
+            if ((!is_get && !is_set && !is_remove) || expr.args.len != (is_set ? 2u : 1u) ||
+                !expr.args[0] || (is_set && !expr.args[1]))
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      expr.span,
+                                      lit_str("invalid LRU method or arguments"));
+            auto key = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
+            if (!key) return core::make_unexpected(key.error());
+            if (key->type != HirTypeKind::Str || key->may_nil || key->may_error)
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      expr.span,
+                                      lit_str("LRU key must be a non-optional str"));
+            HirExpr out{};
+            out.span = expr.span;
+            out.cache_index = li.to<decltype(out.cache_index)>();
+            if (!route->exprs.push(key.value()))
+                return frontend_error(FrontendError::OutOfMemory, expr.span);
+            out.lhs = &route->exprs.back();
+            if (is_get) {
+                out.kind = HirExprKind::LruGet;
+                out.type = HirTypeKind::Str;
+                out.may_nil = true;
+                return out;
+            }
+            if (is_remove) {
+                out.kind = HirExprKind::LruRemove;
+                out.type = HirTypeKind::Bool;
+                return out;
+            }
+            auto value = analyze_expr(*expr.args[1], route, mod, locals, local_count, binding);
+            if (!value) return core::make_unexpected(value.error());
+            if (value->type != HirTypeKind::Str || value->may_nil || value->may_error)
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      expr.span,
+                                      lit_str("LRU value must be a non-optional str"));
+            if (!route->exprs.push(value.value()))
+                return frontend_error(FrontendError::OutOfMemory, expr.span);
+            out.rhs = &route->exprs.back();
+            out.kind = HirExprKind::LruSet;
+            out.type = HirTypeKind::Bool;
+            return out;
+        }
         i64 hash_index = -1;
         using HashCount = range_int<0, HirModule::kMaxHashes + 1>;
         using HashSlot = range_int<0, HirModule::kMaxHashes>;
@@ -9641,7 +9717,8 @@ template <typename Predicate>
     return hir_expr_matches_bounded(value, [](HirExprKind kind) {
         return kind == HirExprKind::HashSet || kind == HirExprKind::HashDelete ||
                kind == HirExprKind::GaugeAcquire || kind == HirExprKind::SetAdd ||
-               kind == HirExprKind::SetRemove;
+               kind == HirExprKind::SetRemove || kind == HirExprKind::LruGet ||
+               kind == HirExprKind::LruSet || kind == HirExprKind::LruRemove;
     });
 }
 
@@ -9652,12 +9729,13 @@ template <typename Predicate>
                kind == HirExprKind::GaugeGet || kind == HirExprKind::GaugeAcquire ||
                kind == HirExprKind::GaugeCapacity || kind == HirExprKind::SetContains ||
                kind == HirExprKind::SetAdd || kind == HirExprKind::SetRemove ||
-               kind == HirExprKind::SetCount;
+               kind == HirExprKind::SetCount || kind == HirExprKind::LruGet ||
+               kind == HirExprKind::LruSet || kind == HirExprKind::LruRemove;
     });
 }
 
 [[nodiscard]] static bool module_has_named_state(const HirModule& mod) {
-    return mod.hashes.len != 0 || mod.gauges.len != 0 || mod.sets.len != 0;
+    return mod.hashes.len != 0 || mod.gauges.len != 0 || mod.sets.len != 0 || mod.lrus.len != 0;
 }
 
 [[nodiscard]] static bool hir_contains_non_bindable_guard_op(const HirExpr& value) {
@@ -10827,8 +10905,9 @@ static FrontendResult<void> collect_function_response_effects(HirFunction* fn,
         if (kind == HirExprKind::CacheSet || kind == HirExprKind::HashSet ||
             kind == HirExprKind::HashDelete || kind == HirExprKind::GaugeAcquire ||
             kind == HirExprKind::SetAdd || kind == HirExprKind::SetRemove ||
-            kind == HirExprKind::ReqSetHeader || kind == HirExprKind::ReqAddHeader ||
-            kind == HirExprKind::ReqRemoveHeader) {
+            kind == HirExprKind::LruGet || kind == HirExprKind::LruSet ||
+            kind == HirExprKind::LruRemove || kind == HirExprKind::ReqSetHeader ||
+            kind == HirExprKind::ReqAddHeader || kind == HirExprKind::ReqRemoveHeader) {
             fn->has_non_response_statement_effect = true;
             continue;
         }
@@ -23196,6 +23275,7 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                     value->kind == HirExprKind::HashDelete ||
                     value->kind == HirExprKind::GaugeAcquire ||
                     value->kind == HirExprKind::SetAdd || value->kind == HirExprKind::SetRemove ||
+                    value->kind == HirExprKind::LruSet || value->kind == HirExprKind::LruRemove ||
                     value->kind == HirExprKind::ReqSetHeader ||
                     value->kind == HirExprKind::ReqAddHeader ||
                     value->kind == HirExprKind::ReqRemoveHeader;
@@ -29695,7 +29775,9 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
             expr.kind == HirExprKind::GaugeGet || expr.kind == HirExprKind::GaugeAcquire ||
             expr.kind == HirExprKind::GaugeCapacity || expr.kind == HirExprKind::SetContains ||
             expr.kind == HirExprKind::SetAdd || expr.kind == HirExprKind::SetRemove ||
-            expr.kind == HirExprKind::SetCount || expr.kind == HirExprKind::RespHeader)
+            expr.kind == HirExprKind::SetCount || expr.kind == HirExprKind::LruGet ||
+            expr.kind == HirExprKind::LruSet || expr.kind == HirExprKind::LruRemove ||
+            expr.kind == HirExprKind::RespHeader)
             return true;
         if (expr.lhs != nullptr && self(self, *expr.lhs)) return true;
         if (expr.rhs != nullptr && self(self, *expr.rhs)) return true;
@@ -30124,6 +30206,64 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                     return frontend_error(
                         FrontendError::UnsupportedSyntax, item.state.span, kCacheDupNameDetail);
             }
+        }
+        range_int<0, HirModule::kMaxLrus + 1> lru_count;
+        if (!lru_count.try_set(mod.lrus.len))
+            return frontend_error(FrontendError::TooManyItems, item.state.span);
+        for (range_int<0, HirModule::kMaxLrus + 1> j; j < lru_count.value(); ++j)
+            if (mod.lrus[j.index()].name.eq(item.state.name))
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax, item.state.span, kCacheDupNameDetail);
+        if (init->name.eq(lit_str("LRU"))) {
+            if (init->type_args.len != 2 || init->type_args[0].namespace_name.len.value() != 0 ||
+                init->type_args[1].namespace_name.len.value() != 0 ||
+                !init->type_args[0].name.eq(lit_str("str")) ||
+                !init->type_args[1].name.eq(lit_str("str")))
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      item.state.span,
+                                      lit_str("LRU requires str, str type arguments"));
+            LruSpec spec{0, 0, HashTable::kDefaultMaxKeyBytes, 4096};
+            bool capacity = false, ttl = false, key = false, value = false;
+            range_int<0, kI64ExclusiveEnd> lru_field_count;
+            if (!lru_field_count.try_set(init->field_inits.len))
+                return frontend_error(FrontendError::TooManyItems, item.state.span);
+            for (range_int<0, kI64ExclusiveEnd> j; j < lru_field_count.value(); ++j) {
+                const auto& f = init->field_inits[j.index()];
+                if (!f.value || f.value->kind != AstExprKind::IntLit)
+                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                          item.state.span,
+                                          lit_str("invalid LRU parameter"));
+                if (f.name.eq(lit_str("capacity")) && !capacity) {
+                    capacity = true;
+                    spec.capacity = f.value->int_value;
+                } else if (f.name.eq(lit_str("ttl")) && !ttl && f.is_duration_literal) {
+                    ttl = true;
+                    spec.ttl_us = f.value->int_value;
+                } else if (f.name.eq(lit_str("maxKeyBytes")) && !key) {
+                    key = true;
+                    spec.max_key_bytes = f.value->int_value;
+                } else if (f.name.eq(lit_str("maxValueBytes")) && !value) {
+                    value = true;
+                    spec.max_value_bytes = f.value->int_value;
+                } else {
+                    return frontend_error(FrontendError::UnsupportedSyntax,
+                                          item.state.span,
+                                          lit_str("unknown or duplicate LRU parameter"));
+                }
+            }
+            if (!capacity || !ttl || !LruTable::validate_spec(spec))
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      item.state.span,
+                                      lit_str("invalid LRU capacity, TTL or byte budget"));
+            HirLruDecl decl{item.state.span,
+                            item.state.name,
+                            spec.capacity,
+                            spec.ttl_us,
+                            spec.max_key_bytes,
+                            spec.max_value_bytes};
+            if (!mod.lrus.push(decl))
+                return frontend_error(FrontendError::TooManyItems, item.state.span);
+            continue;
         }
         if (init->name.eq({"Cache", 5})) {
             // This slice supports exactly Cache<IP, i64>.
@@ -31398,8 +31538,9 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
     // remapped alongside imported functions.
     for (u32 ii = 0; ii < imported_modules.len; ii++) {
         const auto& imp = imported_modules[ii];
-        if (imp.module != nullptr && (imp.module->caches.len > 0 || imp.module->hashes.len > 0 ||
-                                      imp.module->gauges.len > 0 || imp.module->sets.len > 0))
+        if (imp.module != nullptr &&
+            (imp.module->caches.len > 0 || imp.module->hashes.len > 0 ||
+             imp.module->gauges.len > 0 || imp.module->sets.len > 0 || imp.module->lrus.len > 0))
             return frontend_error(FrontendError::UnsupportedSyntax, imp.span, kCacheImportDetail);
     }
 
@@ -33926,6 +34067,18 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
         }
     }
 
+    range_int<0, HirModule::kMaxLrus + 1> lru_count;
+    if (!lru_count.try_set(mod.lrus.len)) return frontend_error(FrontendError::TooManyItems, {});
+    for (range_int<0, HirModule::kMaxLrus + 1> li; li < lru_count.value(); ++li) {
+        const Str name = mod.lrus[li.index()].name;
+        const bool reserved = name.eq(lit_str("bitwise")) || name.eq(lit_str("time")) ||
+                              name.eq(lit_str("req")) || name.eq(lit_str("resp"));
+        if (reserved || user_bound_ident_name(mod, nullptr, 0, nullptr, name))
+            return frontend_error(FrontendError::UnsupportedSyntax,
+                                  mod.lrus[li.index()].span,
+                                  kCacheNameCollisionDetail);
+    }
+
     u32 timer_count = 0;
     range_int<0, HirModule::kMaxRoutes + 1> http_route_count;
     for (u32 i = 0; i < file.items.len; i++) {
@@ -34618,7 +34771,8 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                 if (value->kind != HirExprKind::CacheSet && value->kind != HirExprKind::HashSet &&
                     value->kind != HirExprKind::HashDelete &&
                     value->kind != HirExprKind::GaugeAcquire &&
-                    value->kind != HirExprKind::SetAdd && value->kind != HirExprKind::SetRemove)
+                    value->kind != HirExprKind::SetAdd && value->kind != HirExprKind::SetRemove &&
+                    value->kind != HirExprKind::LruSet && value->kind != HirExprKind::LruRemove)
                     return frontend_error(
                         FrontendError::UnsupportedSyntax, stmt.span, kCacheStmtDetail);
                 // Reuse the local-materialization pipeline via a synthetic,
@@ -36531,6 +36685,25 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
             if (found != nullptr)
                 return frontend_error(
                     FrontendError::UnsupportedSyntax, found->span, blocked_detail(*found));
+        }
+
+        if (mod.lrus.len != 0 && (route.waits.len != 0 || route.is_timer || route.is_ws_terminate ||
+                                  route.is_ws_callback)) {
+            range_int<0, kI64ExclusiveEnd> expr_count, local_count;
+            if (!expr_count.try_set(route.exprs.len) || !local_count.try_set(route.locals.len))
+                return frontend_error(FrontendError::TooManyItems, route_decl.span);
+            for (range_int<0, kI64ExclusiveEnd> i; i < expr_count.value(); ++i)
+                if (hir_contains_lru(route.exprs[i.index()]))
+                    return frontend_error(
+                        FrontendError::UnsupportedSyntax,
+                        route.exprs[i.index()].span,
+                        lit_str("LRU is unavailable in timer, wait and WebSocket contexts"));
+            for (range_int<0, kI64ExclusiveEnd> i; i < local_count.value(); ++i)
+                if (hir_contains_lru(route.locals[i.index()].init))
+                    return frontend_error(
+                        FrontendError::UnsupportedSyntax,
+                        route.locals[i.index()].span,
+                        lit_str("LRU is unavailable in timer, wait and WebSocket contexts"));
         }
 
         if (route.is_timer) {

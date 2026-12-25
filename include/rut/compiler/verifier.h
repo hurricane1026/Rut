@@ -71,6 +71,7 @@ enum class VerifyIssueCode : u8 {
     InvalidIntegerParse,
     InvalidIntegerOperation,
     InvalidCacheNotification,
+    InvalidLruOperation,
 };
 
 struct VerifyIssue {
@@ -270,6 +271,30 @@ inline bool valid_integer_parse(const Function& fn, const Instruction& inst) {
            result->kind == TypeKind::Optional && !result->struct_def && result->inner &&
            result->inner->kind == (op == json::Op::ParseInt64 ? TypeKind::I64 : TypeKind::I32) &&
            !result->inner->inner && !result->inner->struct_def;
+}
+
+[[nodiscard]] inline bool valid_lru_instruction(const Function& fn, const Instruction& inst) {
+    if (inst.op != Opcode::LruGet && inst.op != Opcode::LruSet && inst.op != Opcode::LruRemove)
+        return true;
+    const auto exact = [&](ValueId id, TypeKind kind) {
+        if (id == kNoValue || id.id >= fn.value_count || !fn.values) return false;
+        const Type* type = fn.values[id.id].type;
+        return type && type->kind == kind && !type->inner && !type->struct_def;
+    };
+    const bool get = inst.op == Opcode::LruGet;
+    const bool set = inst.op == Opcode::LruSet;
+    const Type* result = inst.result != kNoValue && inst.result.id < fn.value_count && fn.values
+                             ? fn.values[inst.result.id].type
+                             : nullptr;
+    const bool valid_result = get ? result && result->kind == TypeKind::Optional && result->inner &&
+                                        result->inner->kind == TypeKind::Str &&
+                                        !result->inner->inner && !result->inner->struct_def &&
+                                        !result->struct_def
+                                  : exact(inst.result, TypeKind::Bool);
+    return !fn.is_timer && fn.yield_count == 0 && !inst.extra_operands &&
+           inst.operand_count == (set ? 2u : 1u) && valid_result &&
+           exact(inst.operands[0], TypeKind::Str) &&
+           (!set || exact(inst.operands[1], TypeKind::Str)) && inst.imm.i32_val >= 0;
 }
 
 inline bool valid_string_instruction(const Function& fn, const Instruction& inst) {
@@ -1727,6 +1752,8 @@ inline const char* verify_issue_code_name(VerifyIssueCode code) {
             return "InvalidJwtClaimsLifetime";
         case VerifyIssueCode::InvalidCacheNotification:
             return "InvalidCacheNotification";
+        case VerifyIssueCode::InvalidLruOperation:
+            return "InvalidLruOperation";
         case VerifyIssueCode::InvalidPhi:
             return "InvalidPhi";
         case VerifyIssueCode::InvalidWsOutput:

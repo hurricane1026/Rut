@@ -7,6 +7,13 @@
 
 namespace rut {
 
+struct LruSpec {
+    i64 capacity = 0;
+    i64 ttl_us = 0;
+    i64 max_key_bytes = 0;
+    i64 max_value_bytes = 0;
+};
+
 // Single-owner byte cache. HashTable moves slots on deletion, so its values
 // are stable node numbers. Each node owns a second key copy for eviction.
 class LruTable {
@@ -20,20 +27,12 @@ public:
 
     [[nodiscard]] bool init(
         i64 capacity, i64 max_key_bytes, i64 max_value_bytes, i64 ttl_us, u64 seed) {
-        if (storage_.initialized()) return false;
-        const auto index_bytes =
-            HashTable::compute_mapped_bytes(HashKeyKind::Str, capacity, max_key_bytes);
-        Id count;
-        HashTable::KeyBytesLimit keys;
-        ValueBytes values;
-        if (index_bytes == 0 || ttl_us <= 0 || !count.try_set(capacity) ||
-            !keys.try_set(max_key_bytes) || max_value_bytes <= 0 ||
-            !values.try_set(max_value_bytes))
-            return false;
-        const auto stride = align_up<alignof(Node)>(range_constant<sizeof(Node)>() + keys + values);
-        const auto bytes = count * stride;
         HashTable::MappedBytes mapped;
-        if (index_bytes + bytes > HashTable::kMaxMappedBytes || !mapped.try_set(bytes.value()))
+        HashTable::MappedBytes stride;
+        ValueBytes values;
+        if (storage_.initialized() ||
+            !validate_spec({capacity, ttl_us, max_key_bytes, max_value_bytes}, &mapped, &stride) ||
+            !values.try_set(max_value_bytes))
             return false;
         if (!index_.init(HashKeyKind::Str, capacity, max_key_bytes, seed)) return false;
         if (!storage_.init_lazy(mapped.to<decltype(storage_.size())>())) {
@@ -44,6 +43,12 @@ public:
         value_limit_ = values;
         ttl_us_ = ttl_us;
         return true;
+    }
+
+    [[nodiscard]] static bool validate_spec(const LruSpec& spec) {
+        HashTable::MappedBytes mapped;
+        HashTable::MappedBytes stride;
+        return validate_spec(spec, &mapped, &stride);
     }
 
     void destroy() {
@@ -165,6 +170,24 @@ private:
     Id free_ = kNone;
     i64 last_us_ = 0;
     i64 ttl_us_ = 0;
+
+    [[nodiscard]] static bool validate_spec(const LruSpec& spec,
+                                            HashTable::MappedBytes* mapped,
+                                            HashTable::MappedBytes* stride_out) {
+        const auto index_bytes =
+            HashTable::compute_mapped_bytes(HashKeyKind::Str, spec.capacity, spec.max_key_bytes);
+        Id count;
+        HashTable::KeyBytesLimit keys;
+        ValueBytes values;
+        if (index_bytes == 0 || spec.ttl_us <= 0 || !count.try_set(spec.capacity) ||
+            !keys.try_set(spec.max_key_bytes) || spec.max_value_bytes <= 0 ||
+            !values.try_set(spec.max_value_bytes))
+            return false;
+        const auto stride = align_up<alignof(Node)>(range_constant<sizeof(Node)>() + keys + values);
+        const auto bytes = count * stride;
+        return index_bytes + bytes <= HashTable::kMaxMappedBytes &&
+               mapped->try_set(bytes.value()) && stride_out->try_set(stride.value());
+    }
 
     [[nodiscard]] bool valid(const char* key, i64 len, i64 now_us) const {
         return storage_.initialized() && now_us >= last_us_ && len >= 0 &&

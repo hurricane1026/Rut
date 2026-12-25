@@ -1,0 +1,31 @@
+// A bounded, shard-local cache of synthetic values. A miss is expected.
+listen :8080
+
+let recent = LRU<str, str>(capacity: 2, ttl: 1h, maxKeyBytes: 8, maxValueBytes: 8)
+let brief = LRU<str, str>(capacity: 1, ttl: 1s, maxKeyBytes: 8, maxValueBytes: 8)
+
+func sample(_ key: str) -> str => recent.get(key).or("")
+
+route GET "/a" { guard recent.set("a", "A") else { return 500 } return 201 }
+route GET "/b" { guard recent.set("b", "B") else { return 500 } return 201 }
+route GET "/c" { guard recent.set("c", "C") else { return 500 } return 201 }
+route GET "/branch" {
+    if req.path == "/never" && recent.get("a") != nil { return 500 } else { return 204 }
+}
+route GET "/getA" { if let value = recent.get("a") { return 200 } else { return 404 } }
+route GET "/getB" { if let value = recent.get("b") { return 200 } else { return 404 } }
+route GET "/inline" { if sample("a") == "A" { return 200 } else { return 404 } }
+route GET "/snapshot" {
+    if let old = recent.get("a") {
+        let updated = recent.set("a", "Z")
+        if updated && old == "A" { return 200 } else { return 500 }
+    } else { return 404 }
+}
+route GET "/oversized" {
+    if recent.set("oversized-key", "value") { return 500 } else { return 413 }
+}
+route GET "/brief" {
+    guard brief.set("x", "X") else { return 500 }
+    if let value = brief.get("x") { return 201 } else { return 500 }
+}
+route GET "/briefGet" { if let value = brief.get("x") { return 200 } else { return 404 } }

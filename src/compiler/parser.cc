@@ -1476,13 +1476,35 @@ struct Parser {
                         if (!field_name) return core::make_unexpected(field_name.error());
                         auto colon = expect(TokenType::Colon);
                         if (!colon) return core::make_unexpected(colon.error());
-                        auto field_value = parse_call_arg();
+                        const bool lru_duration =
+                            init.name.eq(lit_str("LRU")) && init.type_args.len == 2 &&
+                            init.type_args[0].namespace_name.len.value() == 0 &&
+                            init.type_args[1].namespace_name.len.value() == 0 &&
+                            init.type_args[0].name.eq(lit_str("str")) &&
+                            init.type_args[1].name.eq(lit_str("str")) &&
+                            field_name.value()->text.eq(lit_str("ttl")) &&
+                            cur().type == TokenType::DurLit;
+                        auto field_value = [&]() -> FrontendResult<AstExpr> {
+                            if (lru_duration) {
+                                const Token duration = cur();
+                                advance();
+                                auto ms = parse_wait_duration(duration);
+                                if (!ms) return core::make_unexpected(ms.error());
+                                AstExpr value{};
+                                value.kind = AstExprKind::IntLit;
+                                value.int_value = ms.value().scaled_by<1000>().to<i64>();
+                                value.span = span_from(duration);
+                                return value;
+                            }
+                            return parse_call_arg();
+                        }();
                         if (!field_value) return core::make_unexpected(field_value.error());
                         auto field_value_ptr = alloc_expr(field_value.value());
                         if (!field_value_ptr) return core::make_unexpected(field_value_ptr.error());
                         AstExpr::FieldInit field_init{};
                         field_init.name = field_name.value()->text;
                         field_init.value = field_value_ptr.value();
+                        field_init.is_duration_literal = lru_duration;
                         if (!init.field_inits.push(field_init))
                             return frontend_error(FrontendError::TooManyItems, field_value->span);
                         if (take(TokenType::RParen)) break;

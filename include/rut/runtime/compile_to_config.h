@@ -1021,6 +1021,22 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
             return false;
     }
 
+    if (cfg.lru_instance_count != 0) return false;
+    range_int<0, RouteConfig::kMaxLruInstances + 1> lru_count;
+    if (!lru_count.try_set(mod.lru_instance_count)) return false;
+    for (range_int<0, RouteConfig::kMaxLruInstances + 1> i; i < lru_count.value(); ++i) {
+        range_int<0, RouteConfig::kMaxLruInstances> slot;
+        if (!slot.try_set(i.value())) return false;
+        const auto& lru = slot.at(mod.lru_instances);
+        if (!cfg.add_lru_instance(lru.name.ptr,
+                                  lru.name.len.value(),
+                                  lru.capacity,
+                                  lru.ttl_us,
+                                  lru.max_key_bytes,
+                                  lru.max_value_bytes))
+            return false;
+    }
+
     // Target-transform metadata is copied last.  Every operation above can
     // still fail; keeping this final means a failed population never leaves
     // partially published transform metadata in the destination config.

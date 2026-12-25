@@ -4642,6 +4642,85 @@ route GET "/x" {
     rir.destroy();
 }
 
+static i64 count_rir_op_for_test(const rir::Function& fn, rir::Opcode op);
+
+TEST(frontend, lru_declaration_and_operations_reach_rir) {
+    constexpr const char* src = R"rut(
+let cache = LRU<str, str>(capacity: 2, ttl: 5s, maxKeyBytes: 32, maxValueBytes: 64)
+route GET "/" {
+    cache.set("a", "b")
+    let value = cache.get("a").or("fallback")
+    cache.remove("a")
+    return 200
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    REQUIRE_EQ(hir->lrus.len, 1u);
+    CHECK_EQ(hir->lrus[0].ttl_us, 5000000);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    CHECK_EQ(rir.module.lru_instance_count, 1);
+    CHECK(function_has_op(rir.module.functions[0], rir::Opcode::LruSet));
+    CHECK_EQ(count_rir_op_for_test(rir.module.functions[0], rir::Opcode::LruGet), 1);
+    CHECK(function_has_op(rir.module.functions[0], rir::Opcode::LruRemove));
+    rir.destroy();
+}
+
+TEST(frontend, lru_rejects_invalid_declarations_and_methods) {
+    const char* cases[] = {
+        R"rut(let c = LRU<str, i64>(capacity: 2, ttl: 1s)
+route GET "/" { return 200 })rut",
+        R"rut(let c = LRU<str, str>(capacity: 2, ttl: 0ms)
+route GET "/" { return 200 })rut",
+        R"rut(let c = LRU<str, str>(capacity: 2, ttl: 10)
+route GET "/" { return 200 })rut",
+        R"rut(let c = LRU<str, str>(capacity: 2, ttl: 1s, maxValueBytes: 16385)
+route GET "/" { return 200 })rut",
+        R"rut(let c = LRU<str, str>(capacity: 2, ttl: 1s, capacity: 3)
+route GET "/" { return 200 })rut",
+        R"rut(let c = LRU<str, str>(capacity: 2, ttl: 1s)
+route GET "/" { c.set("a", 3) return 200 })rut",
+    };
+    for (const char* source : cases) {
+        auto lexed = lex(lit(source));
+        REQUIRE(lexed);
+        auto ast = parse_file_heap(lexed.value());
+        if (!ast) continue;
+        auto hir = analyze_file_heap(ast.value());
+        CHECK_FALSE(hir.has_value());
+    }
+}
+
+TEST(frontend, lru_rejects_wait_timer_and_websocket_contexts) {
+    const char* cases[] = {
+        R"rut(let c = LRU<str, str>(capacity: 2, ttl: 1s)
+route GET "/" { let x = c.get("a") wait(1ms) return 200 })rut",
+        R"rut(let c = LRU<str, str>(capacity: 2, ttl: 1s)
+timer tick, every: 1s { c.set("a", "b") return 200 })rut",
+        R"rut(let c = LRU<str, str>(capacity: 2, ttl: 1s)
+upstream ws
+route GET "/ws" { return websocket(ws) { message in let x = c.get("a") message.forward() } })rut",
+    };
+    for (const char* source : cases) {
+        auto lexed = lex(lit(source));
+        REQUIRE(lexed);
+        auto ast = parse_file_heap(lexed.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE_FALSE(hir.has_value());
+        CHECK(
+            hir.error().detail.eq(lit("LRU is unavailable in timer, wait and WebSocket contexts")));
+    }
+}
+
 static i64 count_rir_op_for_test(const rir::Function& fn, rir::Opcode op) {
     checked_index_range<UINT32_MAX> blocks;
     if (!checked_index_range<UINT32_MAX>::try_make(fn.block_count, &blocks)) return -1;
@@ -4658,6 +4737,31 @@ static i64 count_rir_op_for_test(const rir::Function& fn, rir::Opcode op) {
         }
     }
     return count.value();
+}
+
+TEST(frontend, lru_lookup_has_one_lexical_carrier) {
+    const char* source = R"rut(
+let c = LRU<str, str>(capacity: 2, ttl: 1s)
+route GET "/" {
+    if let value = c.get("a") {
+        let alias = value
+        if alias == "b" { return 200 } else { return 404 }
+    } else { return 404 }
+}
+)rut";
+    auto lexed = lex(lit(source));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    CHECK_EQ(count_rir_op_for_test(rir.module.functions[0], rir::Opcode::LruGet), 1);
+    rir.destroy();
 }
 
 TEST(frontend, hash_guard_and_loop_effects_have_single_lexical_carriers) {

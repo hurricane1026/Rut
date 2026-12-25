@@ -1,3 +1,4 @@
+#include "fixtures/lru_short_circuit.h"
 #include "fixtures/ws_bool_select.h"
 #include "fixtures/ws_borrowed_binary.h"
 #include "fixtures/ws_cache_context.h"
@@ -248,6 +249,66 @@ static StrictLocalResponsePolicySpec synthetic_no_content_policy(Str content_typ
 
 static u64 sentinel_timer_handler(void*, jit::HandlerCtx*, const u8*, u32, void*) {
     return jit::HandlerResult::make_status(200).pack();
+}
+
+TEST(serve_loader, lru_runs_with_pinned_jit_config_and_reload) {
+    const char* source = R"rut(
+let c = LRU<str, str>(capacity: 2, ttl: 1s, maxKeyBytes: 8, maxValueBytes: 8)
+route GET "/set" { guard c.set("a", "b") else { return 500 } return 201 }
+route GET "/get" { if let value = c.get("a") { if value == "b" { return 200 } else { return 500 } } else { return 404 } }
+)rut";
+    const std::string path = write_file("/tmp/rut_serve_loader_lru", "app.rut", source);
+    auto first = rut::make_mapped<LoadedProgram>();
+    auto second = rut::make_mapped<LoadedProgram>();
+    REQUIRE(first && second);
+    ScopedLoadedProgramResources first_cleanup(*first), second_cleanup(*second);
+    LoadError error;
+    REQUIRE(load_rut_program(path.c_str(), *first, error));
+    CHECK_EQ(first->config.lru_instance_count, 1u);
+    activate_rut_program(*first);
+    auto conn = rut::make_mapped<ConnectionBase>();
+    REQUIRE(conn);
+    conn->request_config.set_borrowed(&first->config);
+    SlicePool pool;
+    REQUIRE(pool.init(8, 0, 0, 2));
+    SliceArena arena;
+    REQUIRE(arena.init(&pool));
+    jit::HandlerCtx ctx{};
+    const char request[] = "GET / HTTP/1.1\r\nHost: test\r\n\r\n";
+    auto invoke_route = [&](const RouteEntry& route) {
+        return jit::HandlerResult::unpack(route.fn(conn.get(),
+                                                   &ctx,
+                                                   reinterpret_cast<const u8*>(request),
+                                                   sizeof(request) - 1,
+                                                   &arena))
+            .status_code;
+    };
+    REQUIRE_EQ(first->config.route_count, 2u);
+    CHECK_EQ(invoke_route(first->config.routes[1]), 404u);
+    CHECK_EQ(invoke_route(first->config.routes[0]), 201u);
+    CHECK_EQ(invoke_route(first->config.routes[1]), 200u);
+    activate_rut_program(*first);
+    CHECK_EQ(invoke_route(first->config.routes[1]), 200u);
+    REQUIRE(load_rut_program(path.c_str(), *second, error));
+    CHECK_EQ(invoke_route(first->config.routes[1]), 200u);
+    activate_rut_program(*second);
+    CHECK_EQ(invoke_route(first->config.routes[1]), 404u);
+    conn->request_config.set_borrowed(&second->config);
+    CHECK_EQ(invoke_route(second->config.routes[1]), 404u);
+    arena.destroy();
+    pool.destroy();
+}
+
+TEST(serve_loader, lru_short_circuit_does_not_promote) {
+    const std::string path = write_file(
+        "/tmp/rut_serve_loader_lru_short_circuit", "app.rut", test::lru_short_circuit::kSource);
+    auto owner = make_mapped<LoadedProgram>();
+    REQUIRE(owner);
+    ScopedLoadedProgramResources cleanup(*owner);
+    LoadError error;
+    REQUIRE(load_rut_program(path.c_str(), *owner, error));
+    activate_rut_program(*owner);
+    test::lru_short_circuit::check(_tc, owner->config);
 }
 
 TEST(serve_loader, large_response_body_borrows_the_pinned_module_storage) {

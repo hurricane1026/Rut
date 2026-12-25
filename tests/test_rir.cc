@@ -86,6 +86,38 @@ struct TestContext {
     void destroy() { arena.destroy(); }
 };
 
+TEST(RirVerifier, LruRejectsMalformedDescriptorsAndInstructions) {
+    TestContext tc;
+    REQUIRE(tc.init());
+    Builder b;
+    b.init(&tc.mod);
+    auto* fn = V(b.create_function(lit("lru"), lit("/"), 'G'));
+    auto entry = V(b.create_block(fn, lit("entry")));
+    b.set_insert_point(fn, entry);
+    auto key = V(b.emit_const_str(lit("a")));
+    V(b.emit_lru(Opcode::LruGet, 0, key, kNoValue));
+    VOK(b.emit_ret_status(200));
+    tc.mod.lru_instance_count = 1;
+    tc.mod.lru_instances[0] = {lit("cache"), 2, 100, 8, 8};
+    REQUIRE(verify_module(tc.mod).ok);
+    auto& operation = fn->entry()->insts[1];
+    operation.imm.i32_val = 1;
+    CHECK_EQ(verify_module(tc.mod).issue.code, VerifyIssueCode::InvalidLruOperation);
+    operation.imm.i32_val = 0;
+    operation.operand_count = 0;
+    CHECK_EQ(verify_module(tc.mod).issue.code, VerifyIssueCode::InvalidLruOperation);
+    operation.operand_count = 1;
+    tc.mod.lru_instances[0].ttl_us = 0;
+    CHECK_EQ(verify_module(tc.mod).issue.code, VerifyIssueCode::InvalidLruOperation);
+    tc.mod.lru_instances[0].ttl_us = 100;
+    tc.mod.lru_instances[1] = tc.mod.lru_instances[0];
+    tc.mod.lru_instance_count = 2;
+    CHECK_EQ(verify_module(tc.mod).issue.code, VerifyIssueCode::InvalidLruOperation);
+    tc.mod.lru_instance_count = 9;
+    CHECK_EQ(verify_module(tc.mod).issue.code, VerifyIssueCode::InvalidLruOperation);
+    tc.destroy();
+}
+
 TEST(RirVerifier, Fnv32AndFnv64VerifyOperandAndResultTypes) {
     for (i64 op = 0; op < 2; ++op) {
         TestContext tc;

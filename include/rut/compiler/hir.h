@@ -307,6 +307,9 @@ enum class HirExprKind : u8 {
     CacheSet,
     // Hash<K, i64> strict non-evicting state ops (eBPF BPF_MAP_TYPE_HASH model).
     // cache_index selects the declared instance in HirModule::hashes.
+    LruGet,
+    LruSet,
+    LruRemove,
     HashGet,
     HashSet,
     HashDelete,
@@ -730,7 +733,9 @@ struct HirExpr {
         value.kind == HirExprKind::HashCount || value.kind == HirExprKind::GaugeGet ||
         value.kind == HirExprKind::GaugeAcquire || value.kind == HirExprKind::GaugeCapacity ||
         value.kind == HirExprKind::SetContains || value.kind == HirExprKind::SetAdd ||
-        value.kind == HirExprKind::SetRemove || value.kind == HirExprKind::SetCount)
+        value.kind == HirExprKind::SetRemove || value.kind == HirExprKind::SetCount ||
+        value.kind == HirExprKind::LruGet || value.kind == HirExprKind::LruSet ||
+        value.kind == HirExprKind::LruRemove)
         return true;
     if (value.kind == HirExprKind::BoundValue) return false;
     if (value.lhs && hir_requires_ordered_evaluation(*value.lhs, depth + 1)) return true;
@@ -2064,6 +2069,15 @@ struct HirSetDecl {
     i64 capacity = 0;
 };
 
+struct HirLruDecl {
+    Span span{};
+    Str name{};
+    i64 capacity = 0;
+    i64 ttl_us = 0;
+    i64 max_key_bytes = 0;
+    i64 max_value_bytes = 0;
+};
+
 // One analyzer-synthesized function name. HIR stores function names as
 // non-owning Str views, so this node owns the bytes for the module's lifetime.
 struct HirGeneratedName {
@@ -2128,6 +2142,7 @@ struct HirModule {
     static constexpr i64 kMaxHashes = 8;
     static constexpr i64 kMaxGauges = 8;
     static constexpr i64 kMaxSets = 8;
+    static constexpr i64 kMaxLrus = 8;
 
     FixedVec<HirUpstream, kMaxUpstreams> upstreams;
     FixedVec<ForwardResponsePolicySpec, kMaxResponsePolicies> response_policies;
@@ -2147,6 +2162,7 @@ struct HirModule {
     FixedVec<HirHashDecl, kMaxHashes> hashes;
     FixedVec<HirGaugeDecl, kMaxGauges> gauges;
     FixedVec<HirSetDecl, kMaxSets> sets;
+    FixedVec<HirLruDecl, kMaxLrus> lrus;
     FixedVec<HirImport, kMaxImports> imports;
     FixedVec<HirAlias, kMaxAliases> aliases;
     std::deque<AstTypeRef> type_ref_storage;
@@ -2184,6 +2200,7 @@ struct HirModule {
           hashes(other.hashes),
           gauges(other.gauges),
           sets(other.sets),
+          lrus(other.lrus),
           imports(other.imports),
           aliases(other.aliases),
           type_ref_storage(other.type_ref_storage),
@@ -2232,6 +2249,7 @@ struct HirModule {
         hashes = other.hashes;
         gauges = other.gauges;
         sets = other.sets;
+        lrus = other.lrus;
         imports = other.imports;
         aliases = other.aliases;
         type_ref_storage = other.type_ref_storage;

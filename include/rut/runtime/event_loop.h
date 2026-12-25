@@ -27,6 +27,7 @@
 #include "rut/runtime/jit_dispatch.h"  // jit::HandlerCtx for fire_due_timers
 #include "rut/runtime/listener_context.h"
 #include "rut/runtime/live_dns.h"
+#include "rut/runtime/lru_reclaim.h"
 #include "rut/runtime/mapped_array.h"
 #include "rut/runtime/metrics.h"
 #include "rut/runtime/pool_handle.h"
@@ -1260,6 +1261,7 @@ public:
     // change and does NOT double-reset (reset happens exactly once per swap).
     // Runs before request dispatch on both backends.
     bool arm_health_on_config_change() {
+        lru_reclaim_retired();
         const RouteConfig* cfg = pinned_config_ptr(self().config_ptr);
         if (cfg == health_armed_config.config_ptr() &&
             (cfg == nullptr || cfg->http_cache_identity == health_armed_identity))

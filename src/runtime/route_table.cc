@@ -20,6 +20,7 @@
 #include "rut/runtime/error.h"
 #include "rut/runtime/es256_policy.h"
 #include "rut/runtime/http_cache.h"
+#include "rut/runtime/lru_table.h"
 #include "rut/runtime/route_method.h"
 #include "rut/runtime/route_params.h"
 #include "rut/runtime/route_select.h"
@@ -323,6 +324,58 @@ bool RouteConfig::refresh_timer_generation() {
     e.capacity = slots.to<NativeMetadataSize>();
     e.kind = kind;
     set_instance_count = (slot + range_constant<1>()).to<NativeMetadataSize>();
+    return true;
+}
+
+bool RouteConfig::validate_lru_instances() const {
+    range_int<0, kMaxLruInstances + 1> count;
+    if (!count.try_set(lru_instance_count)) return false;
+    for (range_int<0, kMaxLruInstances + 1> i; i < count.value(); ++i) {
+        const auto& e = lru_instances[i.index()];
+        range_int<1, sizeof(LruInstanceEntry::name)> length;
+        if (!length.try_set(e.name_len) || e.name[length.index()] != '\0' ||
+            strnlen(e.name, length.to_u64()) != length.to_u64() ||
+            !LruTable::validate_spec({e.capacity, e.ttl_us, e.max_key_bytes, e.max_value_bytes}))
+            return false;
+        for (range_int<0, kMaxLruInstances + 1> j; j < i.value(); ++j) {
+            const auto& other = lru_instances[j.index()];
+            if (other.name_len == e.name_len && memcmp(other.name, e.name, length.to_u64()) == 0)
+                return false;
+        }
+    }
+    return true;
+}
+
+bool RouteConfig::add_lru_instance(const char* name,
+                                   i64 name_len,
+                                   i64 capacity,
+                                   i64 ttl_us,
+                                   i64 max_key_bytes,
+                                   i64 max_value_bytes) {
+    range_int<0, kMaxLruInstances> slot;
+    range_int<1, sizeof(LruInstanceEntry::name)> length;
+    range_int<0, __int128_t{UINT32_MAX} + 1> slots, key_bytes, value_bytes;
+    if (!slots.try_set(capacity) || !key_bytes.try_set(max_key_bytes) ||
+        !value_bytes.try_set(max_value_bytes) || !validate_lru_instances() ||
+        !slot.try_set(lru_instance_count) || !name || !length.try_set(name_len) ||
+        strnlen(name, length.to_u64()) != length.to_u64() ||
+        !LruTable::validate_spec({capacity, ttl_us, max_key_bytes, max_value_bytes}))
+        return false;
+    for (range_int<0, kMaxLruInstances> i; i < slot.value(); ++i) {
+        const auto& e = i.at(lru_instances);
+        if (e.name_len == length.to<NativeMetadataSize>() &&
+            memcmp(e.name, name, length.to_u64()) == 0)
+            return false;
+    }
+    auto& e = slot.at(lru_instances);
+    memcpy(e.name, name, length.to_u64());
+    e.name[length.index()] = '\0';
+    e.name_len = length.to<NativeMetadataSize>();
+    e.capacity = slots.to<NativeMetadataSize>();
+    e.ttl_us = ttl_us;
+    e.max_key_bytes = key_bytes.to<NativeMetadataSize>();
+    e.max_value_bytes = value_bytes.to<NativeMetadataSize>();
+    lru_instance_count = (slot + range_constant<1>()).to<NativeMetadataSize>();
     return true;
 }
 

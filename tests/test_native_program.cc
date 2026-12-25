@@ -3,6 +3,7 @@
 #include "fixtures/integer_literals.h"
 #include "fixtures/ip_parse.h"
 #include "fixtures/jwt_lifetime.h"
+#include "fixtures/lru_short_circuit.h"
 #include "fixtures/password_loop.h"
 #include "fixtures/query_all.h"
 #include "fixtures/signed_request.h"
@@ -43,6 +44,7 @@
 #include "rut/runtime/collected_values.h"
 #include "rut/runtime/connection_base.h"
 #include "rut/runtime/ebpf_plan.h"
+#include "rut/runtime/lru_registry.h"
 #include "rut/runtime/mapped_array.h"
 #include "rut/runtime/password_gateway.h"
 #include "rut/runtime/slice_pool.h"
@@ -59,14 +61,213 @@
 #include <unistd.h>
 
 using namespace rut;
-TEST(native_program, combined_timer_and_rate_layout_uses_version_47) {
-    CHECK_EQ(native::kVersion, 47u);
+TEST(native_program, lru_metadata_and_activation_ownership) {
+    auto first = rut::make_mapped<RouteConfig>();
+    auto second = rut::make_mapped<RouteConfig>();
+    REQUIRE(first && second);
+    CHECK_FALSE(first->add_lru_instance("", 0, 1, 1, 1, 1));
+    CHECK_FALSE(first->add_lru_instance("a", 1, 1, 0, 1, 1));
+    CHECK_FALSE(first->add_lru_instance("a", 1, 1, 1, 0, 1));
+    CHECK_FALSE(first->add_lru_instance("a", 1, 1, 1, 1, 16385));
+    REQUIRE(first->add_lru_instance("a", 1, 2, 10, 4, 8));
+    CHECK_FALSE(first->add_lru_instance("a", 1, 2, 10, 4, 8));
+    CHECK_FALSE(first->add_lru_instance("b", 1, 2097152, 10, 4096, 16384));
+    REQUIRE(second->add_lru_instance("a", 1, 2, 10, 4, 8));
+    const LruSpec spec{2, 10, 4, 8};
+    int owner1 = 0, owner2 = 0;
+    lru_registry_publish_config(*first, &owner1);
+    u64 first_generation = 0, second_generation = 0;
+    REQUIRE(lru_registry_lookup(*first, 0, "a", 1, spec, &first_generation));
+    CHECK_FALSE(lru_registry_lookup(*second, 0, "a", 1, spec, &second_generation));
+    lru_registry_publish_config(*second, &owner2);
+    CHECK_FALSE(lru_registry_unpublish_if_owner(&owner1));
+    CHECK_FALSE(lru_registry_lookup(*first, 0, "a", 1, spec, &first_generation));
+    REQUIRE(lru_registry_lookup(*second, 0, "a", 1, spec, &second_generation));
+    CHECK_NE(first_generation, second_generation);
+    CHECK_FALSE(lru_registry_lookup(*second, 0, "b", 1, spec, &second_generation));
+    CHECK(lru_registry_unpublish_if_owner(&owner2));
+    second->lru_instances[0].name[1] = 'x';
+    CHECK_FALSE(second->validate_lru_instances());
+    second->lru_instances[0].name[1] = 0;
+    second->lru_instances[0].ttl_us = 0;
+    CHECK_FALSE(second->validate_lru_instances());
+    second->lru_instances[0].ttl_us = 10;
+    second->lru_instances[1] = second->lru_instances[0];
+    second->lru_instance_count = 2;
+    CHECK_FALSE(second->validate_lru_instances());
+    second->lru_instance_count = 9;
+    CHECK_FALSE(second->validate_lru_instances());
+}
+
+TEST(native_program, lru_helpers_copy_expire_and_isolate_shards_and_reload) {
+    auto config = rut::make_mapped<RouteConfig>();
+    auto next = rut::make_mapped<RouteConfig>();
+    auto conn = rut::make_mapped<ConnectionBase>();
+    REQUIRE(config && next && conn);
+    REQUIRE(config->add_lru_instance("cache", 5, 1, 10, 8, 8));
+    REQUIRE(next->add_lru_instance("cache", 5, 1, 10, 8, 8));
+    conn->request_config.set_borrowed(config.get());
+    int owner = 0, next_owner = 0;
+    lru_registry_publish_config(*config, &owner);
+    SlicePool pool;
+    REQUIRE(pool.init(4, 0, 0, 2));
+    SliceArena arena;
+    REQUIRE(arena.init(&pool));
+    u64 clock = 10;
+    const u64* previous_clock = rut_helper_time_set_virtual_clock(&clock);
+    const auto previous_shard = rut_helper_cache_select_local_shard(0);
+    auto set = [&](const char* key, i64 key_len, const char* value, i64 value_len) {
+        return rut_helper_lru_set(
+            conn.get(), 0, "cache", 5, 1, 10, 8, 8, key, key_len, value, value_len);
+    };
+    u8 has = 0;
+    const char* out = nullptr;
+    i64 length = 0;
+    auto get = [&](const char* key, i64 key_len, void* destination) {
+        rut_helper_lru_get(
+            conn.get(), destination, 0, "cache", 5, 1, 10, 8, 8, key, key_len, &has, &out, &length);
+    };
+    const char binary[] = {'x', '\0', 'y'};
+    REQUIRE(set("a", 1, binary, 3));
+    CHECK_EQ(rut_helper_lru_local_table_count(), 1);
+    get("a", 1, &arena);
+    REQUIRE(has);
+    REQUIRE_EQ(length, 3);
+    const char* saved = out;
+    lru_registry_publish_config(*config, &owner);
+    CHECK_EQ(rut_helper_lru_local_table_count(), 1);
+    get("a", 1, &arena);
+    CHECK(has);
+    REQUIRE(set("b", 1, "z", 1));
+    CHECK_EQ(memcmp(saved, binary, 3), 0);
+    get("a", 1, &arena);
+    CHECK_FALSE(has);
+    REQUIRE(set(binary, 3, "z", 1));
+    get(binary, 3, &arena);
+    CHECK(has);
+    CHECK_EQ(length, 1);
+    CHECK(rut_helper_lru_remove(conn.get(), 0, "cache", 5, 1, 10, 8, 8, binary, 3));
+    get(binary, 3, &arena);
+    CHECK_FALSE(has);
+    REQUIRE(set("", 0, "", 0));
+    get("", 0, nullptr);
+    CHECK(has);
+    CHECK(out != nullptr);
+    CHECK_EQ(length, 0);
+    rut_helper_cache_select_local_shard(1);
+    get("", 0, &arena);
+    CHECK_FALSE(has);
+    REQUIRE(set("a", 1, "v", 1));
+    clock = 20;
+    get("a", 1, &arena);
+    CHECK_FALSE(has);
+    clock = 21;
+    REQUIRE(set("a", 1, "v", 1));
+    lru_registry_publish_config(*next, &next_owner);
+    CHECK_EQ(rut_helper_lru_local_table_count(), 0);
+    get("a", 1, &arena);
+    CHECK_FALSE(has);
+    conn->request_config.set_borrowed(next.get());
+    get("a", 1, &arena);
+    CHECK_FALSE(has);
+    CHECK_FALSE(lru_registry_unpublish_if_owner(&owner));
+    CHECK(lru_registry_unpublish_if_owner(&next_owner));
+    rut_helper_cache_select_local_shard(previous_shard);
+    rut_helper_time_set_virtual_clock(previous_clock);
+    rut_helper_cache_reset_local_state();
+    arena.destroy();
+    pool.destroy();
+}
+
+TEST(native_program, lru_get_allocation_failure_does_not_promote) {
+    auto config = rut::make_mapped<RouteConfig>();
+    auto conn = rut::make_mapped<ConnectionBase>();
+    REQUIRE(config && conn);
+    REQUIRE(config->add_lru_instance("cache", 5, 2, 100, 8, 8));
+    conn->request_config.set_borrowed(config.get());
+    int owner = 0;
+    lru_registry_publish_config(*config, &owner);
+    SlicePool exhausted_pool;
+    REQUIRE(exhausted_pool.init(1, 0, 0, 0));
+    SliceArena exhausted;
+    REQUIRE(exhausted.init(&exhausted_pool));
+    while (exhausted.alloc(512) != nullptr) {
+    }
+    while (exhausted.alloc(1) != nullptr) {
+    }
+    SlicePool pool;
+    REQUIRE(pool.init(4, 0, 0, 1));
+    SliceArena arena;
+    REQUIRE(arena.init(&pool));
+    u64 clock = 10;
+    const u64* previous_clock = rut_helper_time_set_virtual_clock(&clock);
+    auto set = [&](const char* key) {
+        return rut_helper_lru_set(conn.get(), 0, "cache", 5, 2, 100, 8, 8, key, 1, "v", 1);
+    };
+    u8 has = 0;
+    const char* out = nullptr;
+    i64 length = 0;
+    auto get = [&](const char* key, SliceArena* destination) {
+        rut_helper_lru_get(
+            conn.get(), destination, 0, "cache", 5, 2, 100, 8, 8, key, 1, &has, &out, &length);
+    };
+    REQUIRE(set("a"));
+    REQUIRE(set("b"));
+    get("a", &exhausted);
+    CHECK_FALSE(has);
+    REQUIRE(set("c"));
+    get("a", &arena);
+    CHECK_FALSE(has);
+    get("b", &arena);
+    CHECK(has);
+    CHECK(lru_registry_unpublish_if_owner(&owner));
+    rut_helper_time_set_virtual_clock(previous_clock);
+    rut_helper_cache_reset_local_state();
+    exhausted.destroy();
+    exhausted_pool.destroy();
+    arena.destroy();
+    pool.destroy();
+}
+
+TEST(native_program, lru_reclaims_retired_shards_when_adopted) {
+    auto config = rut::make_mapped<RouteConfig>();
+    auto empty = rut::make_mapped<RouteConfig>();
+    auto conn = rut::make_mapped<ConnectionBase>();
+    REQUIRE(config && empty && conn);
+    REQUIRE(config->add_lru_instance("cache", 5, 1, 100, 8, 8));
+    conn->request_config.set_borrowed(config.get());
+    auto* state = rut_helper_cache_create_local_state();
+    REQUIRE(state);
+    auto* previous_state = rut_helper_cache_select_local_state(state);
+    const auto previous_shard = rut_helper_cache_select_local_shard(0);
+    int owner = 0, next_owner = 0;
+    lru_registry_publish_config(*config, &owner);
+    REQUIRE(rut_helper_lru_set(conn.get(), 0, "cache", 5, 1, 100, 8, 8, "a", 1, "v", 1));
+    rut_helper_cache_select_local_shard(1);
+    REQUIRE(rut_helper_lru_set(conn.get(), 0, "cache", 5, 1, 100, 8, 8, "a", 1, "v", 1));
+    CHECK_EQ(rut_helper_lru_local_table_count(), 2);
+    // Activation on a different selected state cannot reclaim this one.
+    rut_helper_cache_select_local_state(previous_state);
+    lru_registry_publish_config(*empty, &next_owner);
+    rut_helper_cache_select_local_state(state);
+    CHECK_EQ(rut_helper_lru_local_table_count(), 2);
+    lru_reclaim_retired();  // Same hook used by the shard's config-adoption loop.
+    CHECK_EQ(rut_helper_lru_local_table_count(), 0);
+    CHECK(lru_registry_unpublish_if_owner(&next_owner));
+    rut_helper_cache_select_local_shard(previous_shard);
+    rut_helper_cache_select_local_state(previous_state);
+    rut_helper_cache_destroy_local_state(state);
+}
+
+TEST(native_program, lru_layout_uses_version_48) {
+    CHECK_EQ(native::kVersion, 48u);
     CHECK_EQ(__builtin_offsetof(native::Header, route_count), 28u);
     CHECK_EQ(sizeof(native::Header::route_count), 4u);
     CHECK_NE(43u, native::kVersion);
     CHECK_NE(44u, native::kVersion);
     CHECK_NE(45u, native::kVersion);
     CHECK_NE(46u, native::kVersion);
+    CHECK_NE(47u, native::kVersion);
 }
 
 // native_program.cc rejects stream.version != native::kVersion before loading.
@@ -161,6 +362,64 @@ bool load(Source& source, NativeProgram& p, u8 opt = 2) {
     return ok;
 }
 }  // namespace
+
+TEST(native_program, lru_round_trips_through_native_codegen_and_reload) {
+    constexpr const char* source_text = R"rut(
+let c = LRU<str, str>(capacity: 2, ttl: 1s, maxKeyBytes: 8, maxValueBytes: 8)
+route GET "/set" { guard c.set("a", "b") else { return 500 } return 201 }
+route GET "/get" { if let value = c.get("a") { if value == "b" { return 200 } else { return 500 } } else { return 404 } }
+)rut";
+    Source source;
+    REQUIRE(source.append(source_text));
+    Program first;
+    REQUIRE(first.p);
+    REQUIRE(load(source, *first.p));
+    CHECK_EQ(first.p->config.lru_instance_count, 1u);
+    activate_native_program(*first.p);
+    auto conn = rut::make_mapped<ConnectionBase>();
+    REQUIRE(conn);
+    conn->request_config.set_borrowed(&first.p->config);
+    SlicePool pool;
+    REQUIRE(pool.init(8, 0, 0, 2));
+    SliceArena arena;
+    REQUIRE(arena.init(&pool));
+    jit::HandlerCtx ctx{};
+    const char request[] = "GET / HTTP/1.1\r\nHost: test\r\n\r\n";
+    auto invoke_route = [&](const RouteEntry& route) {
+        return jit::HandlerResult::unpack(route.fn(conn.get(),
+                                                   &ctx,
+                                                   reinterpret_cast<const u8*>(request),
+                                                   sizeof(request) - 1,
+                                                   &arena))
+            .status_code;
+    };
+    REQUIRE_EQ(first.p->config.route_count, 2u);
+    CHECK_EQ(invoke_route(first.p->config.routes[1]), 404u);
+    CHECK_EQ(invoke_route(first.p->config.routes[0]), 201u);
+    CHECK_EQ(invoke_route(first.p->config.routes[1]), 200u);
+    activate_native_program(*first.p);
+    CHECK_EQ(invoke_route(first.p->config.routes[1]), 200u);
+    Program second;
+    REQUIRE(second.p);
+    REQUIRE(load(source, *second.p));
+    CHECK_EQ(invoke_route(first.p->config.routes[1]), 200u);
+    activate_native_program(*second.p);
+    CHECK_EQ(invoke_route(first.p->config.routes[1]), 404u);
+    conn->request_config.set_borrowed(&second.p->config);
+    CHECK_EQ(invoke_route(second.p->config.routes[1]), 404u);
+    arena.destroy();
+    pool.destroy();
+}
+
+TEST(native_program, lru_short_circuit_does_not_promote) {
+    Source source;
+    REQUIRE(source.append(test::lru_short_circuit::kSource));
+    Program owner;
+    REQUIRE(owner.p);
+    REQUIRE(load(source, *owner.p));
+    activate_native_program(*owner.p);
+    test::lru_short_circuit::check(_tc, owner.p->config);
+}
 
 TEST(native_program, rate_limit_wide_fields_round_trip_through_native_config) {
     Source source;
