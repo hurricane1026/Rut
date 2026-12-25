@@ -6188,6 +6188,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter
                 --server $<TARGET_FILE:rut> --testdata ${RUT_TLS_TESTDATA_DIR} --backend ${backend})
         set_tests_properties(test_http_call_${backend} PROPERTIES
             LABELS "integration" TIMEOUT 60 SKIP_RETURN_CODE 77)
+        foreach(rules_opt 0 2)
+            add_test(NAME test_dynamic_request_rules_${backend}_opt${rules_opt}
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_dynamic_request_rules.py
+                    --server $<TARGET_FILE:rut> --testdata ${RUT_TLS_TESTDATA_DIR}
+                    --backend ${backend} --opt ${rules_opt})
+            set_tests_properties(test_dynamic_request_rules_${backend}_opt${rules_opt} PROPERTIES
+                LABELS "integration;network;kong-core" TIMEOUT 90 SKIP_RETURN_CODE 77)
+        endforeach()
         add_test(NAME test_ratelimit_sliding_${backend}
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_ratelimit_sliding.py
                 --server $<TARGET_FILE:rut> --backend ${backend})
