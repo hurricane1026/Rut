@@ -260,9 +260,12 @@ static volatile sig_atomic_t tcp_proxy_stop = 0;
 static char tcp_proxy_host[INET_ADDRSTRLEN]{};
 static u16 tcp_proxy_port = 0;
 static bool udp_proxy_mode = false;
+static bool mqtt_proxy_mode = false;
 
 static void tcp_proxy_ready(int, bool use_uring) {
-    write_str(udp_proxy_mode ? "UDP proxy listening on " : "TCP proxy listening on ");
+    write_str(mqtt_proxy_mode  ? "MQTT proxy listening on "
+              : udp_proxy_mode ? "UDP proxy listening on "
+                               : "TCP proxy listening on ");
     write_str(tcp_proxy_host);
     write_str(":");
     write_u32(tcp_proxy_port);
@@ -328,8 +331,18 @@ static bool tcp_endpoint_loops(const sockaddr_in& listener, const sockaddr_in& t
     return target_is_local;
 }
 
-static int run_tcp_proxy_cli(int argc, char** argv, bool udp) {
+static bool valid_mqtt_id(const char* id) {
+    const auto length = strnlen(id, 24);
+    if (length == 0 || length > 23) return false;
+    for (const char* p = id; *p; ++p)
+        if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9')))
+            return false;
+    return true;
+}
+
+static int run_tcp_proxy_cli(int argc, char** argv, bool udp, bool mqtt) {
     udp_proxy_mode = udp;
+    mqtt_proxy_mode = mqtt;
     using Index = range_int<1, __int128_t{INT_MAX} + 1>;
     const auto next = [](Index i) -> Index {
         range_int<1, INT_MAX> body;
@@ -338,25 +351,55 @@ static int run_tcp_proxy_cli(int argc, char** argv, bool udp) {
     };
     const char* listen_text = nullptr;
     const char* target_text = nullptr;
+    const char* id1 = nullptr;
+    const char* id2 = nullptr;
+    const char* target2_text = nullptr;
     bool backend_seen = false;
     bool force_uring = false;
     bool force_epoll = false;
     for (auto i = Index::constant<1>(); i < argc; i = next(i)) {
-        if (str_eq(argv[i.index()], udp ? "--udp-proxy" : "--tcp-proxy") && !listen_text) {
+        if (str_eq(argv[i.index()],
+                   mqtt  ? "--mqtt-proxy"
+                   : udp ? "--udp-proxy"
+                         : "--tcp-proxy") &&
+            !listen_text) {
             i = next(i);
             if (i >= argc) {
-                write_str(udp ? "--udp-proxy requires two IPv4:port endpoints\n"
-                              : "--tcp-proxy requires two IPv4:port endpoints\n");
+                write_str(mqtt  ? "--mqtt-proxy requires LISTEN ID1 TARGET1 ID2 TARGET2\n"
+                          : udp ? "--udp-proxy requires two IPv4:port endpoints\n"
+                                : "--tcp-proxy requires two IPv4:port endpoints\n");
                 return 1;
             }
             listen_text = argv[i.index()];
             i = next(i);
             if (i >= argc) {
-                write_str(udp ? "--udp-proxy requires two IPv4:port endpoints\n"
-                              : "--tcp-proxy requires two IPv4:port endpoints\n");
+                write_str(mqtt  ? "--mqtt-proxy requires LISTEN ID1 TARGET1 ID2 TARGET2\n"
+                          : udp ? "--udp-proxy requires two IPv4:port endpoints\n"
+                                : "--tcp-proxy requires two IPv4:port endpoints\n");
                 return 1;
             }
-            target_text = argv[i.index()];
+            if (mqtt) {
+                id1 = argv[i.index()];
+                i = next(i);
+                if (i >= argc) {
+                    write_str("--mqtt-proxy requires LISTEN ID1 TARGET1 ID2 TARGET2\n");
+                    return 1;
+                }
+                target_text = argv[i.index()];
+                i = next(i);
+                if (i >= argc) {
+                    write_str("--mqtt-proxy requires LISTEN ID1 TARGET1 ID2 TARGET2\n");
+                    return 1;
+                }
+                id2 = argv[i.index()];
+                i = next(i);
+                if (i >= argc) {
+                    write_str("--mqtt-proxy requires LISTEN ID1 TARGET1 ID2 TARGET2\n");
+                    return 1;
+                }
+                target2_text = argv[i.index()];
+            } else
+                target_text = argv[i.index()];
         } else if (str_eq(argv[i.index()], "--backend") && !backend_seen) {
             i = next(i);
             if (i >= argc) {
@@ -371,19 +414,32 @@ static int run_tcp_proxy_cli(int argc, char** argv, bool udp) {
             }
             backend_seen = true;
         } else {
-            write_str(udp ? "--udp-proxy cannot be mixed with other options or arguments\n"
-                          : "--tcp-proxy cannot be mixed with other options or arguments\n");
+            write_str(mqtt  ? "--mqtt-proxy cannot be mixed with other options or arguments\n"
+                      : udp ? "--udp-proxy cannot be mixed with other options or arguments\n"
+                            : "--tcp-proxy cannot be mixed with other options or arguments\n");
             return 1;
         }
     }
     sockaddr_in listener{};
     sockaddr_in target{};
+    MqttRoute routes[2]{};
+    if (mqtt && (!id1 || !id2 || !target2_text || !valid_mqtt_id(id1) || !valid_mqtt_id(id2) ||
+                 str_eq(id1, id2) || !parse_tcp_endpoint(target2_text, routes[1].target, false))) {
+        write_str("invalid MQTT proxy routes\n");
+        return 1;
+    }
     if (!listen_text || !target_text || !parse_tcp_endpoint(listen_text, listener, true) ||
         !parse_tcp_endpoint(target_text, target, false) || (udp && listener.sin_addr.s_addr == 0) ||
-        tcp_endpoint_loops(listener, target)) {
+        tcp_endpoint_loops(listener, target) ||
+        (mqtt && tcp_endpoint_loops(listener, routes[1].target))) {
         write_str(udp ? "invalid UDP proxy endpoints or self-loop\n"
                       : "invalid TCP proxy endpoints or self-loop\n");
         return 1;
+    }
+    if (mqtt) {
+        routes[0].client_id = id1;
+        routes[0].target = target;
+        routes[1].client_id = id2;
     }
     const bool use_uring = !force_epoll && detect_io_uring();
     if (force_uring && !use_uring) {
@@ -406,7 +462,8 @@ static int run_tcp_proxy_cli(int argc, char** argv, bool udp) {
     }
     socklen_t size = sizeof(listener);
     if (getsockname(fd, reinterpret_cast<sockaddr*>(&listener), &size) < 0 ||
-        size != sizeof(listener) || tcp_endpoint_loops(listener, target)) {
+        size != sizeof(listener) || tcp_endpoint_loops(listener, target) ||
+        (mqtt && tcp_endpoint_loops(listener, routes[1].target))) {
         write_str(udp ? "UDP proxy listener invalid or self-loop\n"
                       : "TCP proxy listener invalid or self-loop\n");
         close(fd);
@@ -427,6 +484,7 @@ static int run_tcp_proxy_cli(int argc, char** argv, bool udp) {
         return 1;
     }
     tcp_proxy_port = ntohs(listener.sin_port);
+    if (mqtt) return rut::run_mqtt_proxy(fd, routes, use_uring, &tcp_proxy_stop, tcp_proxy_ready);
     if (udp) return rut::run_udp_proxy(fd, target, use_uring, &tcp_proxy_stop, tcp_proxy_ready);
     return rut::run_tcp_proxy(fd, target, use_uring, &tcp_proxy_stop, tcp_proxy_ready);
 }
@@ -1471,11 +1529,15 @@ int main(int argc, char** argv) {
     // L4 proxy modes are isolated processes; reject HTTP options in their parser.
     using ModeArgumentIndex = range_int<1, __int128_t{INT_MAX} + 1>;
     for (auto i = ModeArgumentIndex::constant<1>(); i < argc;) {
-        if (str_eq(argv[i.index()], "--tcp-proxy") || str_eq(argv[i.index()], "--udp-proxy")) {
+        if (str_eq(argv[i.index()], "--tcp-proxy") || str_eq(argv[i.index()], "--udp-proxy") ||
+            str_eq(argv[i.index()], "--mqtt-proxy")) {
 #ifdef __linux__
-            return run_tcp_proxy_cli(argc, argv, str_eq(argv[i.index()], "--udp-proxy"));
+            return run_tcp_proxy_cli(argc,
+                                     argv,
+                                     str_eq(argv[i.index()], "--udp-proxy"),
+                                     str_eq(argv[i.index()], "--mqtt-proxy"));
 #else
-            write_str("--tcp-proxy and --udp-proxy require Linux\n");
+            write_str("--tcp-proxy, --udp-proxy and --mqtt-proxy require Linux\n");
             return 1;
 #endif
         }

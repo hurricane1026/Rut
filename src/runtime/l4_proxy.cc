@@ -5,6 +5,7 @@
 #include "rut/runtime/mapped_array.h"
 
 #include <errno.h>
+#include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -40,6 +41,8 @@ struct Session {
     int fd[2] = {-1, -1};
     Direction flow[2];
     u64 progress = 0;
+    u64 accepted = 0;
+    bool preface = false;
     bool active = false;
     bool connecting = false;
     bool retiring = false;
@@ -94,6 +97,7 @@ class Proxy {
     MappedArray<Session> sessions_;
     Watch watches_[kWatches]{};
     sockaddr_in target_{};
+    const MqttRoute* routes_ = nullptr;
     int listener_ = -1;
     bool failed_ = false;
     bool draining_ = false;
@@ -158,6 +162,95 @@ class Proxy {
             if (s.fd[side.index()] >= 0) close(s.fd[side.index()]);
         s = Session{};
     }
+    void connect_target(int slot, const sockaddr_in& target, u64 now) {
+        Session& s = session(slot);
+        s.progress = now;
+        s.fd[1] = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+        if (s.fd[1] < 0) {
+            retire(slot);
+            return;
+        }
+        if (connect(s.fd[1], reinterpret_cast<const sockaddr*>(&target), sizeof(target)) == 0)
+            s.connecting = false;
+        else if (errno == EINPROGRESS)
+            s.connecting = true;
+        else
+            retire(slot);
+    }
+    // -2 means incomplete, -1 invalid; otherwise the selected route index.
+    int classify(const Direction& f) const {
+        const auto* b = reinterpret_cast<const unsigned char*>(f.bytes);
+        if (f.end >= 1 && b[0] != 0x10) return -1;
+        if (f.end >= 2 && (b[1] < 13 || b[1] > 35)) return -1;
+        constexpr unsigned char fixed[] = {0, 4, 'M', 'Q', 'T', 'T', 4, 2};
+        for (const auto i : checked_index_range<8>::constant<8>()) {
+            const auto offset = i + range_constant<2>();
+            if (f.end > offset.value() && b[offset.index()] != i.at(fixed)) return -1;
+        }
+        if (f.end >= 13 && b[12] != 0) return -1;
+        if (f.end < 14) return -2;
+        range_int<1, 24> length;
+        if (!length.try_set(b[13]) || b[1] != (range_constant<12>() + length).value()) return -1;
+        if (f.end < (range_constant<14>() + length).value()) return -2;
+        for (const auto i : checked_index_range<23>::constant<23>()) {
+            if (i.value() >= length.value()) break;
+            const unsigned char c = b[(i + range_constant<14>()).index()];
+            if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')))
+                return -1;
+        }
+        for (const auto i : checked_index_range<2>::constant<2>()) {
+            const char* name = routes_[i.index()].client_id;
+            if (name && strnlen(name, 24) == length.to_u64() &&
+                memcmp(name, b + 14, length.to_u64()) == 0)
+                return i.to<int>();
+        }
+        return -1;
+    }
+    void advance_preface(int slot, u64 now) {
+        Session& s = session(slot);
+        Direction& f = s.flow[0];
+        if (now >= deadline(s.accepted, 3 * kSecond)) {
+            retire(slot);
+            return;
+        }
+        if (f.read_ready) {
+            f.read_ready = false;
+            range_int<0, kBuffer> end;
+            if (!end.try_set(f.end)) {
+                retire(slot);
+                return;
+            }
+            const auto space = range_constant<kBuffer>() - end;
+            const ssize_t n = recv(s.fd[0], f.bytes + end.index(), space.to_u64(), 0);
+            if (n == 0) {
+                retire(slot);
+                return;
+            }
+            if (n < 0) {
+                if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) retire(slot);
+            } else {
+                range_int<1, kBuffer + 1> received;
+                range_int<0, kBuffer + 1> new_end;
+                if (!received.try_set(n) || n > space.value() ||
+                    !new_end.try_set((end + received).value()))
+                    RUT_TRAP("invalid MQTT preface");
+                f.end = new_end.value();
+                const int selected = classify(f);
+                if (selected == -1) {
+                    retire(slot);
+                    return;
+                }
+                if (selected >= 0) {
+                    s.preface = false;
+                    range_int<0, 2> route;
+                    if (!route.try_set(selected)) RUT_TRAP("invalid MQTT route");
+                    connect_target(slot, routes_[route.index()].target, now);
+                    return;
+                }
+            }
+        }
+        if (!s.retiring) arm(id(slot, 0, 0), s.fd[0], kL4Read);
+    }
     void accept_ready(u64 now) {
         for ([[maybe_unused]] const auto budget : checked_index_range<32>::constant<32>()) {
             int slot = -1;
@@ -199,17 +292,11 @@ class Proxy {
             s.active = true;
             s.fd[0] = fd;
             s.progress = now;
-            s.fd[1] = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-            if (s.fd[1] < 0) {
-                retire(slot);
-                continue;
-            }
-            if (connect(s.fd[1], reinterpret_cast<const sockaddr*>(&target_), sizeof(target_)) == 0)
-                s.connecting = false;
-            else if (errno == EINPROGRESS)
-                s.connecting = true;
+            s.accepted = now;
+            if (routes_)
+                s.preface = true;
             else
-                retire(slot);
+                connect_target(slot, target_, now);
         }
     }
     void advance(int slot, u64 now) {
@@ -217,6 +304,14 @@ class Proxy {
         if (s.retiring) {
             cleanup(slot);
             return;
+        }
+        if (s.preface) {
+            advance_preface(slot, now);
+            if (s.retiring) {
+                cleanup(slot);
+                return;
+            }
+            if (s.preface) return;
         }
         if (now >= deadline(s.progress, s.connecting ? 3 * kSecond : 60 * kSecond)) {
             retire(slot);
@@ -348,9 +443,11 @@ public:
             const sockaddr_in& target,
             volatile sig_atomic_t* stop,
             bool use_uring,
-            void (*ready)(int, bool)) {
+            void (*ready)(int, bool),
+            const MqttRoute* routes = nullptr) {
         listener_ = listener;
         target_ = target;
+        routes_ = routes;
         if (!sessions_.init(kConnections) || !backend_.init(0, -1, 256) || !backend_.enable_l4()) {
             backend_.shutdown();
             close(listener_);
@@ -434,5 +531,22 @@ int run_tcp_proxy(int listener_fd,
     }
     Proxy<EpollBackend> proxy;
     return proxy.run(listener_fd, target, stop, use_uring, ready);
+}
+int run_mqtt_proxy(int listener_fd,
+                   const MqttRoute* routes,
+                   bool use_uring,
+                   volatile sig_atomic_t* stop,
+                   void (*ready)(int, bool)) {
+    if (!routes) {
+        close(listener_fd);
+        return 1;
+    }
+    const sockaddr_in unused{};
+    if (use_uring) {
+        Proxy<IoUringBackend> proxy;
+        return proxy.run(listener_fd, unused, stop, true, ready, routes);
+    }
+    Proxy<EpollBackend> proxy;
+    return proxy.run(listener_fd, unused, stop, false, ready, routes);
 }
 }  // namespace rut
