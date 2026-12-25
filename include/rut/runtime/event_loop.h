@@ -2016,6 +2016,7 @@ public:
         const auto capacity = checked_connection_count(connection_capacity, connection_capacity);
         if (c.id >= connection_capacity || &conns[c.id] != &c)
             RUT_TRAP("connection does not belong to this event loop");
+        c.release_gauge_leases();
         c.json_arena.destroy();
         u32 cid = c.id;
         const bool gen_exhausted = conn_generations.release(cid);

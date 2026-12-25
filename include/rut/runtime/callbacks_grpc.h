@@ -370,6 +370,8 @@ void grpc_release(Loop* loop, GrpcExchange* x, bool cancel) {
     grpc_observe(loop, *x);
     const ConnHandle up_handle = x->upstream;
     Connection* down = grpc_resolve_conn(loop, x->downstream);
+    if (down && x->downstream_stream != 0)
+        down->release_gauge_leases_for_stream(x->downstream_stream);
     Connection* up = grpc_resolve_conn(loop, up_handle);
     if (Http2Conn* down_h2 = down ? grpc_resolve_h2(loop, *down) : nullptr) {
         grpc_discard_receive_data(*down_h2, x->downstream_stream, x->upload_len);

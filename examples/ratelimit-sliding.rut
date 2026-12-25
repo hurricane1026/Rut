@@ -1,0 +1,29 @@
+// Admit at most two requests per client IPv4 address per shard in the exact
+// sliding interval (now - 60 seconds, now]. Each slot holds a full monotonic
+// timestamp in microseconds. -1 means empty, so time zero is a valid hit.
+//
+// Keep both capacities equal. An unseen IP enters A before B, so B's keys
+// are always a subset of A's. Neither table frees idle keys or evicts them.
+// Use a bounded client population. A full table rejects new IPs with 503.
+let hitsA = Hash<IP, i64>(capacity: 4096)
+let hitsB = Hash<IP, i64>(capacity: 4096)
+
+route GET "/search" {
+    let a = hitsA.get(req.remoteAddr).or(-1)
+    let b = hitsB.get(req.remoteAddr).or(-1)
+    let now = time.nowMicros()
+    guard now >= 0 && now >= max(a, b) else { return 503 }
+    let oldest = min(a, b)
+    let cutoff = now - 60000000
+    guard !cutoff.overflow else { return 503 }
+    guard oldest < 0 || oldest <= cutoff.value else { return 429 }
+
+    // Replace only the older timestamp, leaving the other hit intact.
+    if a <= b {
+        guard hitsA.set(req.remoteAddr, now) else { return 503 }
+        return 200
+    } else {
+        guard hitsB.set(req.remoteAddr, now) else { return 503 }
+        return 200
+    }
+}

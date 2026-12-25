@@ -7,8 +7,10 @@
 #include "rut/native_artifact.h"
 #include "rut/runtime/access_log.h"
 #include "rut/runtime/cache_table.h"
+#include "rut/runtime/cidr_set.h"
 #include "rut/runtime/dns.h"
 #include "rut/runtime/ebpf_plan.h"
+#include "rut/runtime/gauge_table.h"
 #include "rut/runtime/hash_table.h"
 #include "rut/runtime/response_body_files.h"
 #include "rut/runtime/slice_pool.h"
@@ -248,6 +250,8 @@ bool compiler_path(char* path, u32 cap) {
 void NativeProgram::destroy() {
     cache_registry_unpublish_if_owner(this);
     [[maybe_unused]] const bool hash_unpublished = hash_registry_unpublish_if_owner(this);
+    [[maybe_unused]] const bool gauge_unpublished = gauge_registry_unpublish_if_owner(this);
+    [[maybe_unused]] const bool set_unpublished = cidr_set_registry_unpublish_if_owner(this);
     regex_handles.destroy();
     close_response_body_files(config);
     if (library) dlclose(library);
@@ -645,6 +649,10 @@ bool load_native_program(const char* source,
         c.cache_instance_count > c.kMaxCacheInstances ||
         range_int{c.hash_instance_count}.value() >
             range_constant<RouteConfig::kMaxHashInstances>().value() ||
+        range_int{c.gauge_instance_count}.value() >
+            range_constant<RouteConfig::kMaxGaugeInstances>().value() ||
+        range_int{c.set_instance_count}.value() >
+            range_constant<RouteConfig::kMaxSetInstances>().value() ||
         c.response_body_count > c.kMaxResponseBodies ||
         c.header_pool_used > c.kMaxHeaderPoolEntries ||
         c.response_policy_count > c.kMaxResponsePolicies ||
@@ -947,5 +955,32 @@ void activate_native_program(const NativeProgram& p) {
         slot.at(hmax_kbs) = e.max_key_bytes;
     }
     hash_registry_publish(hcaps, hids, hkinds, hmax_kbs, hash_count.value(), &p);
+    range_int<0, RouteConfig::kMaxGaugeInstances + 1> gauge_count;
+    if (!gauge_count.try_set(p.config.gauge_instance_count)) return;
+    i64 gcaps[RouteConfig::kMaxGaugeInstances]{};
+    u64 gids[RouteConfig::kMaxGaugeInstances]{};
+    for (range_int<0, RouteConfig::kMaxGaugeInstances + 1> i; i.value() < gauge_count.value();
+         ++i) {
+        range_int<0, RouteConfig::kMaxGaugeInstances> slot;
+        if (!slot.try_set(i.value())) break;
+        const auto& e = slot.at(p.config.gauge_instances);
+        slot.at(gcaps) = e.capacity;
+        slot.at(gids) = gauge_instance_identity(e.name, e.name_len);
+    }
+    gauge_registry_publish(gcaps, gids, gauge_count.value(), &p);
+    i64 scaps[RouteConfig::kMaxSetInstances]{};
+    u64 sids[RouteConfig::kMaxSetInstances]{};
+    CidrSetKind skinds[RouteConfig::kMaxSetInstances]{};
+    range_int<0, RouteConfig::kMaxSetInstances + 1> set_count;
+    if (!set_count.try_set(p.config.set_instance_count)) return;
+    for (range_int<0, RouteConfig::kMaxSetInstances + 1> i; i < set_count.value(); ++i) {
+        range_int<0, RouteConfig::kMaxSetInstances> slot;
+        if (!slot.try_set(i.value())) break;
+        const auto& e = slot.at(p.config.set_instances);
+        slot.at(scaps) = e.capacity;
+        slot.at(sids) = cidr_set_instance_identity(e.name, e.name_len);
+        slot.at(skinds) = cidr_set_kind_from_u8(e.kind);
+    }
+    cidr_set_registry_publish(scaps, sids, skinds, set_count.value(), &p);
 }
 }  // namespace rut

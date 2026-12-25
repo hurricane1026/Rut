@@ -1,0 +1,38 @@
+// Admit at most two requests per fixed minute AND three per fixed hour per
+// client IPv4 address on one shard. Both windows align to the monotonic clock.
+// Use a bounded client population. Rollover reuses a client's slot but never
+// frees it. Once full, the table rejects new clients with 503.
+let dualHits = Hash<IP, i64>(capacity: 4096)
+
+func windowCount(_ previous: i64, _ current: i64, _ field: i64) -> i64 {
+    if previous == current { bitwise.and(field, 4095) } else { 0 }
+}
+
+route GET "/search" {
+    let now = time.nowMicros()
+    guard now >= 0 else { return 503 }
+    let minute = now / 60000000
+    guard !minute.overflow else { return 503 }
+    let hour = minute.value / 60
+    guard !hour.overflow else { return 503 }
+
+    // Bits 62..24 hold the minute of the last accepted request. Even
+    // INT64_MAX / 60000000 fits in 39 bits, leaving the sign bit clear.
+    // Bits 23..12 count accepted requests this hour, bits 11..0 this minute.
+    let packed = dualHits.get(req.remoteAddr).or(0)
+    let lastMinute = bitwise.shiftRight(packed, 24)
+    let lastHour = lastMinute / 60
+    guard !lastHour.overflow else { return 503 }
+    let perMinute = windowCount(lastMinute, minute.value, packed)
+    let perHour = windowCount(lastHour.value, hour.value, bitwise.shiftRight(packed, 12))
+    guard perMinute < 2 && perHour < 3 else { return 429 }
+
+    // Commit both counters together only after both limits pass.
+    let nextMinute = perMinute + 1
+    guard !nextMinute.overflow else { return 503 }
+    let nextHour = perHour + 1
+    guard !nextHour.overflow else { return 503 }
+    let counts = bitwise.or(bitwise.shiftLeft(nextHour.value, 12), nextMinute.value)
+    guard dualHits.set(req.remoteAddr, bitwise.or(bitwise.shiftLeft(minute.value, 24), counts)) else { return 503 }
+    return 200
+}

@@ -33,10 +33,12 @@
 #include "rut/runtime/arena.h"
 #include "rut/runtime/cache_table.h"
 #include "rut/runtime/callbacks_h2.h"
+#include "rut/runtime/cidr_set.h"
 #include "rut/runtime/collected_values.h"
 #include "rut/runtime/compile_to_config.h"
 #include "rut/runtime/connection.h"
 #include "rut/runtime/crypto_c.h"
+#include "rut/runtime/gauge_table.h"
 #include "rut/runtime/hash_table.h"
 #include "rut/runtime/http_call.h"
 #include "rut/runtime/jit_dispatch.h"
@@ -55,6 +57,7 @@
 #include <filesystem>
 #include <fstream>
 
+#include <arpa/inet.h>
 #include <llvm-c/Core.h>
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
@@ -5544,6 +5547,605 @@ route GET "/any_once" {
     CHECK_EQ(r.status_code, 200);
 
     CHECK(hash_registry_unpublish_if_owner(&owner));
+    engine.shutdown();
+    rir.destroy();
+}
+
+TEST(jit, frontend_gauge_acquire_and_connection_release_executes) {
+    const auto src = R"rut(
+let inflight = Gauge(capacity: 4)
+
+route GET "/acq" {
+    guard inflight.acquire(1, 2) else { return 503 }
+    let n = inflight.get(1).or(0)
+    if n == 1 { return 201 } else { return 202 }
+}
+
+route GET "/val" {
+    guard let n = inflight.get(1) else { return 500 }
+    if n == 0 { return 200 } else { return 202 }
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+
+    auto acq_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+    auto val_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_1"));
+    REQUIRE(acq_fn != nullptr);
+    REQUIRE(val_fn != nullptr);
+
+    const i64 caps[1] = {4};
+    const u64 idents[1] = {gauge_instance_identity("inflight", 8)};
+    const int owner = 1;
+    gauge_registry_publish(caps, idents, 1, &owner);
+
+    Connection c1;
+    c1.reset();
+    Connection c2;
+    c2.reset();
+    Connection c3;
+    c3.reset();
+
+    // c1 acquires slot 1 -> count becomes 1 (201).
+    CHECK_EQ(HandlerResult::unpack(acq_fn(&c1, nullptr, nullptr, 0, nullptr)).status_code, 201);
+    CHECK_EQ(c1.gauge_lease_count, 1);
+    // c2 acquires slot 1 -> count becomes 2 (202).
+    CHECK_EQ(HandlerResult::unpack(acq_fn(&c2, nullptr, nullptr, 0, nullptr)).status_code, 202);
+    // c3 hits limit 2 -> rejected (503) with no lease recorded.
+    CHECK_EQ(HandlerResult::unpack(acq_fn(&c3, nullptr, nullptr, 0, nullptr)).status_code, 503);
+    CHECK_EQ(c3.gauge_lease_count, 0);
+
+    // Releasing c1 and c2 via reset() brings count back to 0 (200) and is idempotent.
+    c1.reset();
+    c1.reset();
+    c2.reset();
+    CHECK_EQ(HandlerResult::unpack(val_fn(&c3, nullptr, nullptr, 0, nullptr)).status_code, 200);
+
+    // c3 can now acquire slot 1 cleanly.
+    CHECK_EQ(HandlerResult::unpack(acq_fn(&c3, nullptr, nullptr, 0, nullptr)).status_code, 201);
+    c3.reset();
+    CHECK_EQ(HandlerResult::unpack(val_fn(&c3, nullptr, nullptr, 0, nullptr)).status_code, 200);
+
+    CHECK(gauge_registry_unpublish_if_owner(&owner));
+    engine.shutdown();
+    rir.destroy();
+}
+
+TEST(jit, frontend_gauge_tuple_binding_evaluates_once) {
+    const auto src = R"rut(
+let g = Gauge(capacity: 4)
+
+route GET "/tuple" {
+    let saved = (g.acquire(0, 1), true)
+    guard saved.0 else { return 503 }
+    guard saved.0 else { return 502 }
+    let snap = (g.get(0).or(0), g.capacity)
+    guard snap.0 == 1 else { return 501 }
+    guard snap.1 == 4 else { return 504 }
+    return 200
+}
+
+route GET "/check" {
+    guard let n = g.get(0) else { return 500 }
+    if n == 1 { return 201 } else { if n == 0 { return 200 } else { return 202 } }
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+
+    auto tuple_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+    auto check_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_1"));
+    REQUIRE(tuple_fn != nullptr);
+    REQUIRE(check_fn != nullptr);
+
+    const i64 caps[1] = {4};
+    const u64 idents[1] = {gauge_instance_identity("g", 1)};
+    const int owner = 1;
+    gauge_registry_publish(caps, idents, 1, &owner);
+
+    Connection c1;
+    c1.reset();
+    Connection c2;
+    c2.reset();
+
+    // If g.acquire(0, 1) were duplicated when saved.0 is read twice, the
+    // second evaluation would fail against limit 1 and return 503.
+    CHECK_EQ(HandlerResult::unpack(tuple_fn(&c1, nullptr, nullptr, 0, nullptr)).status_code, 200);
+    CHECK_EQ(c1.gauge_lease_count, 1);
+    CHECK_EQ(HandlerResult::unpack(check_fn(&c2, nullptr, nullptr, 0, nullptr)).status_code, 201);
+    CHECK_EQ(HandlerResult::unpack(tuple_fn(&c2, nullptr, nullptr, 0, nullptr)).status_code, 503);
+    CHECK_EQ(c2.gauge_lease_count, 0);
+
+    c1.reset();
+    CHECK_EQ(HandlerResult::unpack(check_fn(&c2, nullptr, nullptr, 0, nullptr)).status_code, 200);
+
+    CHECK(gauge_registry_unpublish_if_owner(&owner));
+    engine.shutdown();
+    rir.destroy();
+}
+
+TEST(jit, frontend_gauge_helper_lexical_mutation) {
+    const auto src = R"rut(
+let g = Gauge(capacity: 4)
+
+func touch() -> str {
+    let ignored = g.acquire(0, 1)
+    "ok"
+}
+
+route GET "/helper" {
+    let s = touch()
+    if s == "ok" && g.get(0).or(0) == 1 { return 200 } else { return 500 }
+}
+
+route GET "/check" {
+    guard let n = g.get(0) else { return 500 }
+    if n == 0 { return 200 } else { return 201 }
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+
+    auto helper_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+    auto check_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_1"));
+    REQUIRE(helper_fn != nullptr);
+    REQUIRE(check_fn != nullptr);
+
+    const i64 caps[1] = {4};
+    const u64 idents[1] = {gauge_instance_identity("g", 1)};
+    const int owner = 1;
+    gauge_registry_publish(caps, idents, 1, &owner);
+
+    Connection c1;
+    c1.reset();
+    Connection c2;
+    c2.reset();
+
+    // Helper's unused let binding must retain and execute g.acquire(0, 1).
+    CHECK_EQ(HandlerResult::unpack(helper_fn(&c1, nullptr, nullptr, 0, nullptr)).status_code, 200);
+    CHECK_EQ(c1.gauge_lease_count, 1);
+    CHECK_EQ(HandlerResult::unpack(check_fn(&c2, nullptr, nullptr, 0, nullptr)).status_code, 201);
+
+    c1.reset();
+    CHECK_EQ(HandlerResult::unpack(check_fn(&c2, nullptr, nullptr, 0, nullptr)).status_code, 200);
+
+    CHECK(gauge_registry_unpublish_if_owner(&owner));
+    engine.shutdown();
+    rir.destroy();
+}
+
+TEST(jit, gauge_registry_reorder_resize_and_readd_preserve_lease_identity) {
+    const u64 id_a = gauge_instance_identity("gauge-a", 7);
+    const u64 id_b = gauge_instance_identity("gauge-b", 7);
+    const u64 id_c = gauge_instance_identity("gauge-c", 7);
+    const int owner = 11;
+    const i64 initial_caps[] = {4, 4};
+    const u64 initial_ids[] = {id_a, id_b};
+    gauge_registry_publish(initial_caps, initial_ids, 2, &owner);
+
+    const auto get = [&](i64 hint, u64 identity) {
+        u8 has = 0;
+        i64 value = -1;
+        rut_helper_gauge_get_bound(hint, identity, 0, &has, &value);
+        CHECK_EQ(has, 1u);
+        return value;
+    };
+    Connection lease_a;
+    lease_a.reset();
+    Connection lease_b;
+    lease_b.reset();
+    Connection rejected_a;
+    rejected_a.reset();
+    CHECK_EQ(rut_helper_gauge_acquire_bound(&lease_a, 0, id_a, 0, 1), 1u);
+    CHECK_EQ(rut_helper_gauge_acquire_bound(&lease_b, 1, id_b, 0, 1), 1u);
+    CHECK_EQ(get(0, id_a), 1);
+    CHECK_EQ(get(1, id_b), 1);
+
+    const i64 reordered_caps[] = {4, 8, 4};
+    const u64 reordered_ids[] = {id_b, id_c, id_a};
+    gauge_registry_publish(reordered_caps, reordered_ids, 3, &owner);
+    CHECK_EQ(get(0, id_a), 1);  // stale ordinal hint resolves to A's new ordinal
+    CHECK_EQ(get(2, id_a), 1);  // current ordinal hint shares the same table
+    CHECK_EQ(get(1, id_b), 1);
+    CHECK_EQ(rut_helper_gauge_acquire_bound(&rejected_a, 0, id_a, 0, 1), 0u);
+    CHECK_EQ(rejected_a.gauge_lease_count, 0);
+    lease_a.reset();
+    CHECK_EQ(get(2, id_a), 0);
+    Connection lease_a_again;
+    lease_a_again.reset();
+    CHECK_EQ(rut_helper_gauge_acquire_bound(&lease_a_again, 0, id_a, 0, 1), 1u);
+    CHECK_EQ(get(2, id_a), 1);
+
+    const i64 resized_caps[] = {4, 8, 5};
+    gauge_registry_publish(resized_caps, reordered_ids, 3, &owner);
+    Connection lease_after_resize;
+    lease_after_resize.reset();
+    CHECK_EQ(rut_helper_gauge_acquire_bound(&lease_after_resize, 2, id_a, 0, 1), 1u);
+    lease_a_again.reset();
+    CHECK_EQ(get(0, id_a), 1);  // an old birth cannot release the resized table
+    lease_after_resize.reset();
+
+    Connection lease_before_remove;
+    lease_before_remove.reset();
+    CHECK_EQ(rut_helper_gauge_acquire_bound(&lease_before_remove, 2, id_a, 0, 1), 1u);
+    const i64 only_b_caps[] = {4};
+    const u64 only_b_ids[] = {id_b};
+    gauge_registry_publish(only_b_caps, only_b_ids, 1, &owner);
+    const i64 readded_caps[] = {4, 4};
+    const u64 readded_ids[] = {id_b, id_a};
+    gauge_registry_publish(readded_caps, readded_ids, 2, &owner);
+    Connection lease_after_readd;
+    lease_after_readd.reset();
+    CHECK_EQ(rut_helper_gauge_acquire_bound(&lease_after_readd, 0, id_a, 0, 1), 1u);
+    lease_before_remove.reset();
+    CHECK_EQ(get(1, id_a), 1);  // removal/re-add creates an isolated table birth
+
+    lease_after_readd.reset();
+    lease_b.reset();
+
+    const i64 full_caps[GaugeRegistry::kMaxInstances] = {1, 1, 1, 1, 1, 1, 1, 1};
+    const u64 full_ids[GaugeRegistry::kMaxInstances] = {
+        gauge_instance_identity("full-0", 6),
+        gauge_instance_identity("full-1", 6),
+        gauge_instance_identity("full-2", 6),
+        gauge_instance_identity("full-3", 6),
+        gauge_instance_identity("full-4", 6),
+        gauge_instance_identity("full-5", 6),
+        gauge_instance_identity("full-6", 6),
+        gauge_instance_identity("full-7", 6),
+    };
+    gauge_registry_publish(full_caps, full_ids, GaugeRegistry::kMaxInstances, &owner);
+    CHECK_EQ(get(7, full_ids[7]), 0);  // unmatched old tables scan all eight entries safely
+    CHECK(gauge_registry_unpublish_if_owner(&owner));
+}
+
+TEST(jit, frontend_set_cidr_and_ip_executes) {
+    const auto src = R"rut(
+let deny = Set<CIDR>(capacity: 2)
+
+route POST "/add" {
+    let cidr = req.header("X-Cidr").or("")
+    guard deny.add(cidr) else { return 503 }
+    return 201
+}
+
+route DELETE "/del" {
+    let cidr = req.header("X-Cidr").or("")
+    if deny.remove(cidr) { return 200 } else { return 404 }
+}
+
+route GET "/check" {
+    if deny.contains(req.remoteAddr) { return 403 } else { return 200 }
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+
+    auto add_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+    auto del_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_1"));
+    auto chk_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_2"));
+    REQUIRE(add_fn != nullptr);
+    REQUIRE(del_fn != nullptr);
+    REQUIRE(chk_fn != nullptr);
+
+    const i64 caps[1] = {2};
+    const u64 idents[1] = {cidr_set_instance_identity("deny", 4)};
+    const CidrSetKind kinds[1] = {CidrSetKind::Cidr};
+    const int owner = 1;
+    cidr_set_registry_publish(caps, idents, kinds, 1, &owner);
+
+    auto call_hdr = [](HandlerFn fn, const char* cidr, i64 peer) -> i64 {
+        char req_buf[128];
+        const int n =
+            ::snprintf(req_buf, sizeof(req_buf), "POST /add HTTP/1.1\r\nX-Cidr: %s\r\n\r\n", cidr);
+        Connection conn;
+        conn.reset();
+        range_int<0, 0x1'0000'0000LL> peer_r;
+        if (peer_r.try_set(peer)) conn.peer_addr = peer_r.to<decltype(conn.peer_addr)>();
+        return HandlerResult::unpack(
+                   fn(&conn, nullptr, reinterpret_cast<const u8*>(req_buf), n, nullptr))
+            .status_code;
+    };
+
+    const i64 ip_10 = 0x0302010ALL;   // 10.1.2.3 in network byte order
+    const i64 ip_192 = 0x0501A8C0LL;  // 192.168.1.5 in network byte order
+    CHECK_EQ(call_hdr(chk_fn, "", ip_10), 200);
+    CHECK_EQ(call_hdr(add_fn, "10.0.0.0/8", ip_10), 201);
+    CHECK_EQ(call_hdr(chk_fn, "", ip_10), 403);
+    CHECK_EQ(call_hdr(chk_fn, "", ip_192), 200);
+    CHECK_EQ(call_hdr(add_fn, "192.168.1.0/24", ip_192), 201);
+    CHECK_EQ(call_hdr(chk_fn, "", ip_192), 403);
+    CHECK_EQ(call_hdr(add_fn, "172.16.0.0/12", ip_10), 503);  // full
+    CHECK_EQ(call_hdr(del_fn, "10.0.0.0/8", ip_10), 200);
+    CHECK_EQ(call_hdr(chk_fn, "", ip_10), 200);
+    CHECK_EQ(call_hdr(add_fn, "172.16.0.0/12", ip_10), 201);
+
+    CHECK(cidr_set_registry_unpublish_if_owner(&owner));
+    engine.shutdown();
+    rir.destroy();
+}
+
+TEST(jit, frontend_set_conditional_helper_preserves_branch_order) {
+    const auto src = R"rut(
+let deny = Set<CIDR>(capacity: 2)
+
+func maybe_add(ok: bool, cidr: str) -> bool {
+    if ok { deny.add(cidr) } else { false }
+}
+
+route POST "/maybe" {
+    let flag = req.header("X-Add").or("0")
+    let cidr = req.header("X-Cidr").or("")
+    let added = maybe_add(flag == "1", cidr)
+    if added { return 201 } else { return 200 }
+}
+
+route GET "/check" {
+    if deny.contains(req.remoteAddr) { return 403 } else { return 200 }
+}
+
+route GET "/count" {
+    let n = deny.count
+    if n == 0 { return 200 } else { if n == 1 { return 201 } else { return 500 } }
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+
+    auto maybe_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+    auto chk_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_1"));
+    auto cnt_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_2"));
+    REQUIRE(maybe_fn != nullptr);
+    REQUIRE(chk_fn != nullptr);
+    REQUIRE(cnt_fn != nullptr);
+
+    const i64 caps[1] = {2};
+    const u64 idents[1] = {cidr_set_instance_identity("deny", 4)};
+    const CidrSetKind kinds[1] = {CidrSetKind::Cidr};
+    const int owner = 1;
+    cidr_set_registry_publish(caps, idents, kinds, 1, &owner);
+
+    auto call = [](HandlerFn fn, const char* add_flag, const char* cidr, i64 peer) -> i64 {
+        char req_buf[160];
+        const int n = ::snprintf(req_buf,
+                                 sizeof(req_buf),
+                                 "POST /maybe HTTP/1.1\r\nX-Add: %s\r\nX-Cidr: %s\r\n\r\n",
+                                 add_flag,
+                                 cidr);
+        Connection conn;
+        conn.reset();
+        range_int<0, 0x1'0000'0000LL> peer_r;
+        if (peer_r.try_set(peer)) conn.peer_addr = peer_r.to<decltype(conn.peer_addr)>();
+        return HandlerResult::unpack(
+                   fn(&conn, nullptr, reinterpret_cast<const u8*>(req_buf), n, nullptr))
+            .status_code;
+    };
+
+    const i64 ip_10 = 0x0302010ALL;  // 10.1.2.3 in network byte order
+    CHECK_EQ(call(maybe_fn, "0", "10.0.0.0/8", ip_10), 200);
+    CHECK_EQ(call(chk_fn, "0", "", ip_10), 200);
+    CHECK_EQ(call(cnt_fn, "0", "", ip_10), 200);
+
+    CHECK_EQ(call(maybe_fn, "1", "10.0.0.0/8", ip_10), 201);
+    CHECK_EQ(call(chk_fn, "0", "", ip_10), 403);
+    CHECK_EQ(call(cnt_fn, "0", "", ip_10), 201);
+
+    CHECK(cidr_set_registry_unpublish_if_owner(&owner));
+    engine.shutdown();
+    rir.destroy();
+}
+
+TEST(jit, cidr_set_reload_preserves_matching_tables_and_resets_new_births) {
+    const int owner = 17;
+    const u64 id_cidr = cidr_set_instance_identity("reload-cidr", 11);
+    const u64 id_ip = cidr_set_instance_identity("reload-ip", 9);
+    const u64 id_inserted = cidr_set_instance_identity("reload-inserted", 15);
+    const i64 initial_caps[] = {4, 4};
+    const u64 initial_ids[] = {id_cidr, id_ip};
+    const CidrSetKind initial_kinds[] = {CidrSetKind::Cidr, CidrSetKind::IP};
+    cidr_set_registry_publish(initial_caps, initial_ids, initial_kinds, 2, &owner);
+
+    const u64 ip_10 = htonl(0x0A010203u);
+    const u64 ip_192 = htonl(0xC0A80105u);
+    const u64 ip_8 = htonl(0x08080808u);
+    const u64 ip_10_gateway = htonl(0x0A000001u);
+    CHECK_EQ(rut_helper_set_add_cidr_bound(0, id_cidr, "10.0.0.0/8", 10), 1u);
+    CHECK_EQ(rut_helper_set_add_ip_bound(1, id_ip, ip_192), 1u);
+    CHECK_EQ(rut_helper_set_count_bound(0, id_cidr), 1);
+    CHECK_EQ(rut_helper_set_count_bound(1, id_ip), 1);
+
+    // Reorder both live sets and insert a new one. Old ordinal hints and current
+    // ordinal hints must resolve to the same tables without losing trie state.
+    const i64 reordered_caps[] = {4, 2, 4};
+    const u64 reordered_ids[] = {id_ip, id_inserted, id_cidr};
+    const CidrSetKind reordered_kinds[] = {CidrSetKind::IP, CidrSetKind::IP, CidrSetKind::Cidr};
+    cidr_set_registry_publish(reordered_caps, reordered_ids, reordered_kinds, 3, &owner);
+    CHECK_EQ(rut_helper_set_contains_ip_bound(0, id_cidr, ip_10), 1u);
+    CHECK_EQ(rut_helper_set_contains_ip_bound(2, id_cidr, ip_10), 1u);
+    CHECK_EQ(rut_helper_set_count_bound(0, id_cidr), 1);
+    CHECK_EQ(rut_helper_set_contains_ip_bound(1, id_ip, ip_192), 1u);
+    CHECK_EQ(rut_helper_set_contains_ip_bound(0, id_ip, ip_192), 1u);
+    CHECK_EQ(rut_helper_set_count_bound(0, id_ip), 1);
+    CHECK_EQ(rut_helper_set_add_ip_bound(1, id_inserted, ip_8), 1u);
+
+    CHECK_EQ(rut_helper_set_add_cidr_bound(0, id_cidr, "192.168.0.0/16", 14), 1u);
+    CHECK_EQ(rut_helper_set_remove_cidr_bound(2, id_cidr, "10.0.0.0/8", 10), 1u);
+    CHECK_EQ(rut_helper_set_count_bound(2, id_cidr), 1);
+    CHECK_EQ(rut_helper_set_add_ip_bound(0, id_ip, ip_10_gateway), 1u);
+    CHECK_EQ(rut_helper_set_remove_ip_bound(1, id_ip, ip_192), 1u);
+    CHECK_EQ(rut_helper_set_count_bound(1, id_ip), 1);
+
+    // Same name with a different kind or capacity has a fresh birth and empty table.
+    const i64 kind_change_caps[] = {4};
+    const u64 kind_change_ids[] = {id_cidr};
+    const CidrSetKind kind_change_kinds[] = {CidrSetKind::IP};
+    cidr_set_registry_publish(kind_change_caps, kind_change_ids, kind_change_kinds, 1, &owner);
+    CHECK_EQ(rut_helper_set_count_bound(0, id_cidr), 0);
+    CHECK_EQ(rut_helper_set_add_ip_bound(0, id_cidr, ip_10), 1u);
+    const i64 capacity_change_caps[] = {5};
+    cidr_set_registry_publish(capacity_change_caps, kind_change_ids, kind_change_kinds, 1, &owner);
+    CHECK_EQ(rut_helper_set_count_bound(0, id_cidr), 0);
+    CHECK_EQ(rut_helper_set_add_ip_bound(0, id_cidr, ip_10), 1u);
+
+    // Remove and re-add with no intervening table lookup: the old birth cannot return.
+    cidr_set_registry_publish(nullptr, nullptr, nullptr, 0, nullptr);
+    cidr_set_registry_publish(capacity_change_caps, kind_change_ids, kind_change_kinds, 1, &owner);
+    CHECK_EQ(rut_helper_set_count_bound(0, id_cidr), 0);
+    CHECK_EQ(rut_helper_set_add_ip_bound(0, id_cidr, ip_10), 1u);
+
+    // An eight-entry publication with no matching identity must destroy the old table once.
+    const i64 full_caps[CidrSetRegistry::kMaxInstances] = {1, 1, 1, 1, 1, 1, 1, 1};
+    const char* full_names[CidrSetRegistry::kMaxInstances] = {"reload-full-0",
+                                                              "reload-full-1",
+                                                              "reload-full-2",
+                                                              "reload-full-3",
+                                                              "reload-full-4",
+                                                              "reload-full-5",
+                                                              "reload-full-6",
+                                                              "reload-full-7"};
+    u64 full_ids[CidrSetRegistry::kMaxInstances] = {};
+    CidrSetKind full_kinds[CidrSetRegistry::kMaxInstances] = {};
+    for (range_int<0, CidrSetRegistry::kMaxInstances + 1> i; i < CidrSetRegistry::kMaxInstances;
+         ++i) {
+        range_int<0, CidrSetRegistry::kMaxInstances> slot;
+        if (!slot.try_set(i.value())) break;
+        slot.at(full_ids) = cidr_set_instance_identity(full_names[slot.index()], 13);
+        slot.at(full_kinds) = CidrSetKind::IP;
+    }
+    cidr_set_registry_publish(
+        full_caps, full_ids, full_kinds, CidrSetRegistry::kMaxInstances, &owner);
+    CHECK_EQ(rut_helper_set_count_bound(0, full_ids[0]), 0);
+    CHECK_EQ(rut_helper_set_add_ip_bound(0, full_ids[0], ip_8), 1u);
+    CHECK_EQ(rut_helper_set_count_bound(0, full_ids[0]), 1);
+    CHECK(cidr_set_registry_unpublish_if_owner(&owner));
+}
+
+TEST(jit, frontend_set_helper_lexical_mutation) {
+    const auto src = R"rut(
+let deny = Set<CIDR>(capacity: 2)
+
+func touch() -> str {
+    let ignored = deny.add("10.0.0.0/8")
+    "ok"
+}
+
+route GET "/touch" {
+    let tag = touch()
+    if tag == "ok" && deny.contains(req.remoteAddr) { return 403 } else { return 200 }
+}
+
+route GET "/count" {
+    let n = deny.count
+    if n == 1 { return 201 } else { return 500 }
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    auto cg = codegen(rir.module);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+
+    auto touch_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+    auto cnt_fn = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_1"));
+    REQUIRE(touch_fn != nullptr);
+    REQUIRE(cnt_fn != nullptr);
+
+    const i64 caps[1] = {2};
+    const u64 idents[1] = {cidr_set_instance_identity("deny", 4)};
+    const CidrSetKind kinds[1] = {CidrSetKind::Cidr};
+    const int owner = 1;
+    cidr_set_registry_publish(caps, idents, kinds, 1, &owner);
+
+    auto call = [](HandlerFn fn, i64 peer) -> i64 {
+        Connection conn;
+        conn.reset();
+        range_int<0, 0x1'0000'0000LL> peer_r;
+        if (peer_r.try_set(peer)) conn.peer_addr = peer_r.to<decltype(conn.peer_addr)>();
+        return HandlerResult::unpack(fn(&conn, nullptr, nullptr, 0, nullptr)).status_code;
+    };
+
+    const i64 ip_10 = 0x0302010ALL;   // 10.1.2.3 in network byte order
+    const i64 ip_192 = 0x0501A8C0LL;  // 192.168.1.5 in network byte order
+    CHECK_EQ(call(touch_fn, ip_10), 403);
+    CHECK_EQ(call(touch_fn, ip_192), 200);
+    CHECK_EQ(call(cnt_fn, ip_10), 201);
+
+    CHECK(cidr_set_registry_unpublish_if_owner(&owner));
     engine.shutdown();
     rir.destroy();
 }

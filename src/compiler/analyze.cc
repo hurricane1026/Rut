@@ -19,12 +19,14 @@
 #include "rut/compiler/node_pool.h"
 #include "rut/compiler/parser.h"
 #include "rut/compiler/recursion_depth.h"
+#include "rut/runtime/cidr_set.h"
 #include "rut/runtime/consistent_hash.h"
 #include "rut/runtime/consumer_registry.h"
 #include "rut/runtime/dns.h"
 #include "rut/runtime/es256_policy.h"
 #include "rut/runtime/format_integer.h"
 #include "rut/runtime/forward_auth.h"
+#include "rut/runtime/gauge_table.h"
 #include "rut/runtime/hash.h"
 #include "rut/runtime/hash_table.h"
 #include "rut/runtime/http_call.h"
@@ -7704,6 +7706,125 @@ static FrontendResult<HirExpr> analyze_method_call_expr(
             out.type = HirTypeKind::Bool;
             return out;
         }
+        i64 gauge_index = -1;
+        range_int<0, HirModule::kMaxGauges + 1> gauge_count;
+        if (gauge_count.try_set(mod.gauges.len)) {
+            for (range_int<0, HirModule::kMaxGauges + 1> gi; gi.value() < gauge_count.value();
+                 ++gi) {
+                if (mod.gauges[gi.index()].name.eq(expr.lhs->name)) {
+                    gauge_index = gi.value();
+                    break;
+                }
+            }
+        }
+        if (gauge_index >= 0) {
+            const bool is_get = expr.name.eq({"get", 3});
+            const bool is_acq = expr.name.eq({"acquire", 7});
+            if (!is_get && !is_acq)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    expr.span,
+                    lit_str("Gauge supports get(slot), acquire(slot, limit), and .capacity"));
+            const i64 expected_args = is_acq ? 2 : 1;
+            if (range_int{expr.args.len}.value() != expected_args || expr.args[0] == nullptr ||
+                (is_acq && expr.args[1] == nullptr))
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      expr.span,
+                                      lit_str("Gauge method called with invalid argument count"));
+            auto slot = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
+            if (!slot) return core::make_unexpected(slot.error());
+            if (slot->bare_integer || slot->type == HirTypeKind::Int) {
+                auto conversion = convert_integer(*slot, HirTypeKind::I64, *route);
+                if (!conversion) return core::make_unexpected(conversion.error());
+            }
+            if (slot->type != HirTypeKind::I64 || slot->may_nil || slot->may_error)
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      expr.span,
+                                      lit_str("Gauge slot index must be a non-optional i64"));
+            HirExpr out{};
+            out.span = expr.span;
+            out.cache_index = range_int{gauge_index}
+                                  .max(range_constant<0>())
+                                  .min(range_constant<HirModule::kMaxGauges>())
+                                  .to<decltype(out.cache_index)>();
+            if (!route->exprs.push(slot.value()))
+                return frontend_error(FrontendError::OutOfMemory, expr.span);
+            out.lhs = &route->exprs.back();
+            if (is_get) {
+                out.kind = HirExprKind::GaugeGet;
+                out.type = HirTypeKind::I64;
+                out.may_nil = true;
+                return out;
+            }
+            auto limit = analyze_expr(*expr.args[1], route, mod, locals, local_count, binding);
+            if (!limit) return core::make_unexpected(limit.error());
+            if (limit->bare_integer || limit->type == HirTypeKind::Int) {
+                auto conversion = convert_integer(*limit, HirTypeKind::I64, *route);
+                if (!conversion) return core::make_unexpected(conversion.error());
+            }
+            if (limit->type != HirTypeKind::I64 || limit->may_nil || limit->may_error)
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      expr.span,
+                                      lit_str("Gauge.acquire limit must be a non-optional i64"));
+            if (!route->exprs.push(limit.value()))
+                return frontend_error(FrontendError::OutOfMemory, expr.span);
+            out.rhs = &route->exprs.back();
+            out.kind = HirExprKind::GaugeAcquire;
+            out.type = HirTypeKind::Bool;
+            return out;
+        }
+        range_int<0, HirModule::kMaxSets + 1> set_count;
+        range_int<0, HirModule::kMaxSets> set_slot;
+        bool found_set = false;
+        if (set_count.try_set(mod.sets.len)) {
+            for (range_int<0, HirModule::kMaxSets + 1> si; si < set_count.value(); ++si) {
+                range_int<0, HirModule::kMaxSets> slot;
+                if (!slot.try_set(si.value())) break;
+                if (mod.sets[slot.index()].name.eq(expr.lhs->name)) {
+                    set_slot = slot;
+                    found_set = true;
+                    break;
+                }
+            }
+        }
+        if (found_set) {
+            const auto& decl = mod.sets[set_slot.index()];
+            const bool is_contains = expr.name.eq({"contains", 8});
+            const bool is_add = expr.name.eq({"add", 3});
+            const bool is_remove = expr.name.eq({"remove", 6});
+            if (!is_contains && !is_add && !is_remove)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    expr.span,
+                    lit_str("Set<IP | CIDR> supports contains(ip), add(elem), remove(elem), and "
+                            ".count"));
+            if (expr.args.len != 1u || expr.args[0] == nullptr)
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      expr.span,
+                                      lit_str("Set method requires exactly 1 argument"));
+            auto elem = analyze_expr(*expr.args[0], route, mod, locals, local_count, binding);
+            if (!elem) return core::make_unexpected(elem.error());
+            const HirTypeKind expected_type =
+                is_contains
+                    ? HirTypeKind::IP
+                    : (decl.kind == cidr_set_kind_to_u8(CidrSetKind::Cidr) ? HirTypeKind::Str
+                                                                           : HirTypeKind::IP);
+            if (elem->type != expected_type || elem->may_nil || elem->may_error)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    expr.span,
+                    lit_str("Set argument type does not match Set<IP | CIDR> method signature"));
+            HirExpr out{};
+            out.span = expr.span;
+            out.cache_index = set_slot.to<decltype(out.cache_index)>();
+            if (!route->exprs.push(elem.value()))
+                return frontend_error(FrontendError::OutOfMemory, expr.span);
+            out.lhs = &route->exprs.back();
+            out.kind = is_contains ? HirExprKind::SetContains
+                                   : (is_add ? HirExprKind::SetAdd : HirExprKind::SetRemove);
+            out.type = HirTypeKind::Bool;
+            return out;
+        }
     }
 
     // Builtin `time` namespace — nowMicros() and nowUnix(). Same shadowing rule as
@@ -9710,15 +9831,25 @@ template <typename Predicate>
 
 [[nodiscard]] static bool hir_contains_hash_mutation(const HirExpr& value) {
     return hir_expr_matches_bounded(value, [](HirExprKind kind) {
-        return kind == HirExprKind::HashSet || kind == HirExprKind::HashDelete;
+        return kind == HirExprKind::HashSet || kind == HirExprKind::HashDelete ||
+               kind == HirExprKind::GaugeAcquire || kind == HirExprKind::SetAdd ||
+               kind == HirExprKind::SetRemove;
     });
 }
 
 [[nodiscard]] static bool hir_contains_hash_op(const HirExpr& value) {
     return hir_expr_matches_bounded(value, [](HirExprKind kind) {
         return kind == HirExprKind::HashGet || kind == HirExprKind::HashSet ||
-               kind == HirExprKind::HashDelete || kind == HirExprKind::HashCount;
+               kind == HirExprKind::HashDelete || kind == HirExprKind::HashCount ||
+               kind == HirExprKind::GaugeGet || kind == HirExprKind::GaugeAcquire ||
+               kind == HirExprKind::GaugeCapacity || kind == HirExprKind::SetContains ||
+               kind == HirExprKind::SetAdd || kind == HirExprKind::SetRemove ||
+               kind == HirExprKind::SetCount;
     });
+}
+
+[[nodiscard]] static bool module_has_named_state(const HirModule& mod) {
+    return mod.hashes.len != 0 || mod.gauges.len != 0 || mod.sets.len != 0;
 }
 
 [[nodiscard]] static bool hir_contains_non_bindable_guard_op(const HirExpr& value) {
@@ -9747,18 +9878,19 @@ template <typename Predicate>
     // embedded guard and the lifted guard.
     const bool lexical_checked = fn.lexical_body_index < fn.exprs.len &&
                                  hir_has_checked_arithmetic(fn.exprs[fn.lexical_body_index]);
-    const bool lexical_hash_effect = mod.hashes.len != 0 && fn.lexical_body_index < fn.exprs.len &&
-                                     hir_contains_hash_mutation(fn.exprs[fn.lexical_body_index]);
+    const bool lexical_state_effect = module_has_named_state(mod) &&
+                                      fn.lexical_body_index < fn.exprs.len &&
+                                      hir_contains_hash_mutation(fn.exprs[fn.lexical_body_index]);
     const bool lexical_respond = fn.respond_guards.len == 0 &&
                                  fn.lexical_body_index < fn.exprs.len &&
                                  function_has_embedded_respond_guard(fn);
-    if (fn.respond_guards.len != 0 && !force_lexical && !lexical_checked && !lexical_hash_effect)
+    if (fn.respond_guards.len != 0 && !force_lexical && !lexical_checked && !lexical_state_effect)
         return fn.body;
     // The normalized value body can discard an unused binding initializer.
     // Inspect the retained lexical body when deciding whether this helper has
-    // resumable or Hash-mutation effects, so dead result values do not erase
+    // resumable or named state mutation effects, so dead result values do not erase
     // the operation.
-    const bool kLexical = force_lexical || lexical_checked || lexical_hash_effect ||
+    const bool kLexical = force_lexical || lexical_checked || lexical_state_effect ||
                           lexical_respond || uses_lexical_values(route) ||
                           hir_has_resumable_call(fn.body) ||
                           (fn.respond_guards.len == 0 && hir_has_checked_arithmetic(fn.body)) ||
@@ -10951,8 +11083,10 @@ static FrontendResult<void> collect_function_response_effects(HirFunction* fn,
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> li; li < scratch.locals.len; ++li) {
         const auto kind = scratch.locals[li.index()].init.kind;
         if (kind == HirExprKind::CacheSet || kind == HirExprKind::HashSet ||
-            kind == HirExprKind::HashDelete || kind == HirExprKind::ReqSetHeader ||
-            kind == HirExprKind::ReqAddHeader || kind == HirExprKind::ReqRemoveHeader) {
+            kind == HirExprKind::HashDelete || kind == HirExprKind::GaugeAcquire ||
+            kind == HirExprKind::SetAdd || kind == HirExprKind::SetRemove ||
+            kind == HirExprKind::ReqSetHeader || kind == HirExprKind::ReqAddHeader ||
+            kind == HirExprKind::ReqRemoveHeader) {
             fn->has_non_response_statement_effect = true;
             continue;
         }
@@ -12737,21 +12871,21 @@ static bool ast_contains_loop_control(const AstStatement& stmt) {
 // Function declarations retain their existing HTTP control/effect representation.
 // Message calls reuse the same analyzer with real lexical initializers, then
 // normalize the result into the function's owning pool (never retain AST views).
-[[nodiscard]] static bool scratch_has_only_named_hash_effects(const HirRoute& scratch,
-                                                              bool has_hashes) {
-    if (!has_hashes) return false;
-    bool saw_hash = false;
+[[nodiscard]] static bool scratch_has_only_named_state_effects(const HirRoute& scratch,
+                                                               bool has_hash_or_gauges) {
+    if (!has_hash_or_gauges) return false;
+    bool saw_state = false;
     range_int<0, kI64ExclusiveEnd> local_count;
     if (!local_count.try_set(scratch.locals.len)) return false;
     for (range_int<0, kI64ExclusiveEnd> li; li < local_count.value(); ++li) {
         const auto& local = scratch.locals[li.index()];
         if (hir_contains_non_hash_statement_effect(local.init)) return false;
-        if (has_hashes && hir_contains_hash_mutation(local.init)) {
+        if (has_hash_or_gauges && hir_contains_hash_mutation(local.init)) {
             if (local.name.len.value() == 0) return false;
-            saw_hash = true;
+            saw_state = true;
         }
     }
-    return saw_hash;
+    return saw_state;
 }
 
 [[nodiscard]] static FrontendResult<void> build_lexical_function_body(
@@ -12760,9 +12894,9 @@ static bool ast_contains_loop_control(const AstStatement& stmt) {
     const HirModule& mod,
     const HirLocal* params,
     range_int<0, __int128_t{UINT32_MAX} + 1> error_variant_index,
-    bool allow_lexical_hash_effects = false) {
+    bool allow_lexical_state_effects = false) {
     fn.lexical_body_index = 0xffffffffu;
-    if (fn.has_non_response_statement_effect && !allow_lexical_hash_effects) return {};
+    if (fn.has_non_response_statement_effect && !allow_lexical_state_effects) return {};
     auto scratch = make_mapped<HirRoute>();
     if (!scratch) return frontend_error(FrontendError::OutOfMemory);
     scratch->is_helper_scratch = true;
@@ -16319,6 +16453,46 @@ static FrontendResult<HirExpr> analyze_expr_impl(const AstExpr& expr,
                 count_expr.span = expr.span;
                 count_expr.cache_index = slot.to<decltype(count_expr.cache_index)>();
                 return count_expr;
+            }
+            range_int<0, HirModule::kMaxGauges + 1> gauge_count;
+            if (gauge_count.try_set(mod.gauges.len)) {
+                for (range_int<0, HirModule::kMaxGauges + 1> gi; gi.value() < gauge_count.value();
+                     ++gi) {
+                    if (!mod.gauges[gi.index()].name.eq(expr.lhs->name)) continue;
+                    if (!expr.name.eq({"capacity", 8}))
+                        return frontend_error(
+                            FrontendError::UnsupportedSyntax,
+                            expr.span,
+                            lit_str("Gauge supports only the .capacity property"));
+                    HirExpr cap_expr{};
+                    cap_expr.kind = HirExprKind::GaugeCapacity;
+                    cap_expr.type = HirTypeKind::I64;
+                    cap_expr.span = expr.span;
+                    cap_expr.cache_index = range_int{gi}
+                                               .max(range_constant<0>())
+                                               .min(range_constant<HirModule::kMaxGauges>())
+                                               .to<decltype(cap_expr.cache_index)>();
+                    return cap_expr;
+                }
+            }
+            range_int<0, HirModule::kMaxSets + 1> set_count;
+            if (set_count.try_set(mod.sets.len)) {
+                for (range_int<0, HirModule::kMaxSets + 1> si; si < set_count.value(); ++si) {
+                    range_int<0, HirModule::kMaxSets> slot;
+                    if (!slot.try_set(si.value())) break;
+                    if (!mod.sets[slot.index()].name.eq(expr.lhs->name)) continue;
+                    if (!expr.name.eq({"count", 5}))
+                        return frontend_error(
+                            FrontendError::UnsupportedSyntax,
+                            expr.span,
+                            lit_str("Set<IP | CIDR> supports only the .count property"));
+                    HirExpr count_expr{};
+                    count_expr.kind = HirExprKind::SetCount;
+                    count_expr.type = HirTypeKind::I64;
+                    count_expr.span = expr.span;
+                    count_expr.cache_index = slot.to<decltype(count_expr.cache_index)>();
+                    return count_expr;
+                }
             }
         }
         if (expr.name.eq({"value", 5}) || expr.name.eq({"overflow", 8})) {
@@ -23458,15 +23632,17 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                         FrontendError::UnsupportedSyntax,
                         inner.span,
                         req_mutation_syntax ? kReqHeaderMutationOrderDetail : kCacheStmtDetail);
-                const bool supported_effect = value->kind == HirExprKind::TimerSchedule ||
-                                              value->kind == HirExprKind::TimerHandleCancel ||
-                                              value->kind == HirExprKind::TimerHandleReschedule ||
-                                              value->kind == HirExprKind::CacheSet ||
-                                              value->kind == HirExprKind::HashSet ||
-                                              value->kind == HirExprKind::HashDelete ||
-                                              value->kind == HirExprKind::ReqSetHeader ||
-                                              value->kind == HirExprKind::ReqAddHeader ||
-                                              value->kind == HirExprKind::ReqRemoveHeader;
+                const bool supported_effect =
+                    value->kind == HirExprKind::TimerSchedule ||
+                    value->kind == HirExprKind::TimerHandleCancel ||
+                    value->kind == HirExprKind::TimerHandleReschedule ||
+                    value->kind == HirExprKind::CacheSet || value->kind == HirExprKind::HashSet ||
+                    value->kind == HirExprKind::HashDelete ||
+                    value->kind == HirExprKind::GaugeAcquire ||
+                    value->kind == HirExprKind::SetAdd || value->kind == HirExprKind::SetRemove ||
+                    value->kind == HirExprKind::ReqSetHeader ||
+                    value->kind == HirExprKind::ReqAddHeader ||
+                    value->kind == HirExprKind::ReqRemoveHeader;
                 if (route->guards.len > guards_before_set || !supported_effect)
                     return frontend_error(
                         FrontendError::UnsupportedSyntax, inner.span, kCacheStmtDetail);
@@ -23809,7 +23985,7 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                 if (!typed) return core::make_unexpected(typed.error());
                 body->lexical_checked_locals |= hir_has_checked_arithmetic(init.value());
                 body->lexical_checked_locals |=
-                    mod.hashes.len != 0 && hir_contains_hash_op(init.value());
+                    module_has_named_state(mod) && hir_contains_hash_op(init.value());
                 local.type = init->type;
                 local.has_int_range = init->has_int_range;
                 local.int_range = init->int_range;
@@ -24133,7 +24309,7 @@ static FrontendResult<void> analyze_control_stmt(const AstStatement& stmt,
         const bool simple_terminators =
             simple_branch(*stmt.then_stmt) && simple_branch(*stmt.else_stmt);
         if (stmt.bind_value) {
-            if (mod.hashes.len != 0 && !simple_terminators) {
+            if (module_has_named_state(mod) && !simple_terminators) {
                 auto bound = analyze_expr(stmt.expr, route, mod, locals, local_count, binding);
                 if (!bound) return core::make_unexpected(bound.error());
                 const HirExpr original_bound = bound.value();
@@ -30109,7 +30285,10 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
             expr.kind == HirExprKind::CacheGet || expr.kind == HirExprKind::CacheSet ||
             expr.kind == HirExprKind::HashGet || expr.kind == HirExprKind::HashSet ||
             expr.kind == HirExprKind::HashDelete || expr.kind == HirExprKind::HashCount ||
-            expr.kind == HirExprKind::RespHeader)
+            expr.kind == HirExprKind::GaugeGet || expr.kind == HirExprKind::GaugeAcquire ||
+            expr.kind == HirExprKind::GaugeCapacity || expr.kind == HirExprKind::SetContains ||
+            expr.kind == HirExprKind::SetAdd || expr.kind == HirExprKind::SetRemove ||
+            expr.kind == HirExprKind::SetCount || expr.kind == HirExprKind::RespHeader)
             return true;
         if (expr.lhs != nullptr && self(self, *expr.lhs)) return true;
         if (expr.rhs != nullptr && self(self, *expr.rhs)) return true;
@@ -30531,6 +30710,24 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                 return frontend_error(
                     FrontendError::UnsupportedSyntax, item.state.span, kCacheDupNameDetail);
         }
+        range_int<0, HirModule::kMaxGauges + 1> gauge_count;
+        if (gauge_count.try_set(mod.gauges.len)) {
+            for (range_int<0, HirModule::kMaxGauges + 1> j; j.value() < gauge_count.value(); ++j) {
+                if (mod.gauges[j.index()].name.eq(item.state.name))
+                    return frontend_error(
+                        FrontendError::UnsupportedSyntax, item.state.span, kCacheDupNameDetail);
+            }
+        }
+        range_int<0, HirModule::kMaxSets + 1> set_count;
+        if (set_count.try_set(mod.sets.len)) {
+            for (range_int<0, HirModule::kMaxSets + 1> j; j < set_count.value(); ++j) {
+                range_int<0, HirModule::kMaxSets> slot;
+                if (!slot.try_set(j.value())) break;
+                if (mod.sets[slot.index()].name.eq(item.state.name))
+                    return frontend_error(
+                        FrontendError::UnsupportedSyntax, item.state.span, kCacheDupNameDetail);
+            }
+        }
         if (init->name.eq({"Cache", 5})) {
             // This slice supports exactly Cache<IP, i64>.
             const bool args_ok = init->type_args.len == 2 &&
@@ -30630,6 +30827,61 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
             decl.capacity = capacity_val;
             decl.max_key_bytes = max_key_bytes_val;
             if (!mod.hashes.push(decl))
+                return frontend_error(FrontendError::TooManyItems, item.state.span);
+            continue;
+        }
+        if (init->name.eq({"Gauge", 5})) {
+            if (init->type_args.len != 0)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    item.state.span,
+                    lit_str("Gauge does not take type arguments; use Gauge(capacity: N)"));
+            if (init->field_inits.len != 1 || !init->field_inits[0].name.eq({"capacity", 8}) ||
+                init->field_inits[0].value == nullptr ||
+                init->field_inits[0].value->kind != AstExprKind::IntLit ||
+                init->field_inits[0].value->int_value <= 0 ||
+                init->field_inits[0].value->int_value > GaugeTable::kMaxCapacity)
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      item.state.span,
+                                      lit_str("Gauge requires capacity: 1..65536"));
+            HirGaugeDecl decl{};
+            decl.span = item.state.span;
+            decl.name = item.state.name;
+            decl.capacity = init->field_inits[0].value->int_value;
+            if (!mod.gauges.push(decl))
+                return frontend_error(FrontendError::TooManyItems, item.state.span);
+            continue;
+        }
+        if (init->name.eq({"Set", 3})) {
+            if (init->type_args.len != 1 || init->type_args[0].namespace_name.len.value() != 0)
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax,
+                    item.state.span,
+                    lit_str("Set state declaration requires Set<IP> or Set<CIDR>"));
+            CidrSetKind set_kind = CidrSetKind::IP;
+            if (init->type_args[0].name.eq({"IP", 2})) {
+                set_kind = CidrSetKind::IP;
+            } else if (init->type_args[0].name.eq({"CIDR", 4})) {
+                set_kind = CidrSetKind::Cidr;
+            } else {
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      item.state.span,
+                                      lit_str("Set element type must be IP or CIDR"));
+            }
+            if (init->field_inits.len != 1 || !init->field_inits[0].name.eq({"capacity", 8}) ||
+                init->field_inits[0].value == nullptr ||
+                init->field_inits[0].value->kind != AstExprKind::IntLit ||
+                init->field_inits[0].value->int_value <= 0 ||
+                init->field_inits[0].value->int_value > CidrSetTable::kMaxCapacity)
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      item.state.span,
+                                      lit_str("Set requires capacity: 1..262144"));
+            HirSetDecl decl{};
+            decl.span = item.state.span;
+            decl.name = item.state.name;
+            decl.kind = cidr_set_kind_to_u8(set_kind);
+            decl.capacity = init->field_inits[0].value->int_value;
+            if (!mod.sets.push(decl))
                 return frontend_error(FrontendError::TooManyItems, item.state.span);
             continue;
         }
@@ -31775,14 +32027,16 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
             return frontend_error(FrontendError::TooManyItems, item.using_decl.span);
     }
 
-    // Imported modules must not declare state: their function bodies carry
-    // state instance indices assigned against the SOURCE module's state lists,
-    // and nothing remaps them into this module — a copied helper would read
-    // an unrelated table (or none) at the same index. Reject until imported
-    // state declarations are merged and remapped alongside imported functions.
+    // Imported modules must not declare state (Cache, Hash, Gauge, or Set):
+    // their function bodies carry state instance indices assigned against the
+    // SOURCE module's state lists, and nothing remaps them into this module — a
+    // copied helper would read or mutate an unrelated state container (or none)
+    // at the same index. Reject until imported state declarations are merged and
+    // remapped alongside imported functions.
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> ii; ii < imported_modules.len; ++ii) {
         const auto& imp = imported_modules[ii.index()];
-        if (imp.module != nullptr && (imp.module->caches.len > 0 || imp.module->hashes.len > 0))
+        if (imp.module != nullptr && (imp.module->caches.len > 0 || imp.module->hashes.len > 0 ||
+                                      imp.module->gauges.len > 0 || imp.module->sets.len > 0))
             return frontend_error(FrontendError::UnsupportedSyntax, imp.span, kCacheImportDetail);
     }
 
@@ -32525,7 +32779,7 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
             mod,
             param_locals,
             range_int{scratch->error_variant_index},
-            scratch_has_only_named_hash_effects(*scratch, mod.hashes.len != 0));
+            scratch_has_only_named_state_effects(*scratch, module_has_named_state(mod)));
     };
 
     auto resolve_impl_target_for_header =
@@ -34283,7 +34537,7 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
             mod,
             param_locals,
             range_int{scratch.error_variant_index},
-            scratch_has_only_named_hash_effects(scratch, mod.hashes.len != 0));
+            scratch_has_only_named_state_effects(scratch, module_has_named_state(mod)));
         if (!lexical) return core::make_unexpected(lexical.error());
     }
 
@@ -34423,6 +34677,33 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   mod.hashes[slot.index()].span,
                                   kCacheNameCollisionDetail);
+    }
+    range_int<0, HirModule::kMaxGauges + 1> gauge_decl_count;
+    if (gauge_decl_count.try_set(mod.gauges.len)) {
+        for (range_int<0, HirModule::kMaxGauges + 1> gi; gi.value() < gauge_decl_count.value();
+             ++gi) {
+            const Str name = mod.gauges[gi.index()].name;
+            const bool reserved = name.eq({"bitwise", 7}) || name.eq({"time", 4}) ||
+                                  name.eq({"req", 3}) || name.eq({"resp", 4});
+            if (reserved || user_bound_ident_name(mod, nullptr, 0, nullptr, name))
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      mod.gauges[gi.index()].span,
+                                      kCacheNameCollisionDetail);
+        }
+    }
+    range_int<0, HirModule::kMaxSets + 1> set_count;
+    if (set_count.try_set(mod.sets.len)) {
+        for (range_int<0, HirModule::kMaxSets + 1> si; si < set_count.value(); ++si) {
+            range_int<0, HirModule::kMaxSets> slot;
+            if (!slot.try_set(si.value())) break;
+            const auto& set_decl = mod.sets[slot.index()];
+            const Str name = set_decl.name;
+            const bool reserved = name.eq({"bitwise", 7}) || name.eq({"time", 4}) ||
+                                  name.eq({"req", 3}) || name.eq({"resp", 4});
+            if (reserved || user_bound_ident_name(mod, nullptr, 0, nullptr, name))
+                return frontend_error(
+                    FrontendError::UnsupportedSyntax, set_decl.span, kCacheNameCollisionDetail);
+        }
     }
 
     range_int<0, __int128_t{HirModule::kMaxTimers} + 1> timer_count;
@@ -35121,7 +35402,9 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                     return frontend_error(
                         FrontendError::UnsupportedSyntax, stmt.span, kCacheStmtDetail);
                 if (value->kind != HirExprKind::CacheSet && value->kind != HirExprKind::HashSet &&
-                    value->kind != HirExprKind::HashDelete)
+                    value->kind != HirExprKind::HashDelete &&
+                    value->kind != HirExprKind::GaugeAcquire &&
+                    value->kind != HirExprKind::SetAdd && value->kind != HirExprKind::SetRemove)
                     return frontend_error(
                         FrontendError::UnsupportedSyntax, stmt.span, kCacheStmtDetail);
                 // Reuse the local-materialization pipeline via a synthetic,
@@ -35842,7 +36125,7 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                 if (!bound) return core::make_unexpected(bound.error());
                 if (stmt.bind_value && (bound->may_nil || bound->may_error) &&
                     bound->kind != HirExprKind::LocalRef &&
-                    bound->kind != HirExprKind::BoundValue && mod.hashes.len != 0 &&
+                    bound->kind != HirExprKind::BoundValue && module_has_named_state(mod) &&
                     hir_contains_hash_op(bound.value()) &&
                     !hir_contains_non_bindable_guard_op(bound.value())) {
                     // Capture fresh Hash guard initializers once so the presence

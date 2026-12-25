@@ -743,6 +743,7 @@ public:
         const auto capacity = checked_connection_count(connection_capacity, connection_capacity);
         if (c.health_probe_guard_inherited) release_health_probe_guard(c);
         close_response_splice_pipe(c);
+        c.release_gauge_leases();
         c.json_arena.destroy();
         u32 cid = c.id;
         const bool gen_exhausted = conn_generations.release(cid);

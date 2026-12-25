@@ -13,7 +13,9 @@
 #include "rut/compiler/verifier.h"
 #include "rut/jit/handler_abi.h"
 #include "rut/runtime/cache_table.h"
+#include "rut/runtime/cidr_set.h"
 #include "rut/runtime/format_integer.h"
+#include "rut/runtime/gauge_table.h"
 #include "rut/runtime/hash.h"
 #include "rut/runtime/hash_table.h"
 #include "rut/runtime/json.h"
@@ -170,6 +172,15 @@ struct Ctx {
     LLVMValueRef fn_hash_set_str;
     LLVMValueRef fn_hash_del_str;
     LLVMValueRef fn_hash_count;
+    LLVMValueRef fn_gauge_get;
+    LLVMValueRef fn_gauge_acquire;
+    LLVMValueRef fn_gauge_capacity;
+    LLVMValueRef fn_set_contains_ip;
+    LLVMValueRef fn_set_add_ip;
+    LLVMValueRef fn_set_remove_ip;
+    LLVMValueRef fn_set_add_cidr;
+    LLVMValueRef fn_set_remove_cidr;
+    LLVMValueRef fn_set_count;
     LLVMValueRef fn_time_now_micros;
     LLVMValueRef fn_parse_prime;
     LLVMValueRef fn_parse_unprime;
@@ -766,6 +777,87 @@ struct Ctx {
             fn_hash_count = LLVMAddFunction(llvm_mod, "rut_helper_hash_count_bound", ft);
         }
         return fn_hash_count;
+    }
+
+    [[nodiscard]] LLVMValueRef get_gauge_get() {
+        if (!fn_gauge_get) {
+            LLVMTypeRef params[] = {i64_ty, i64_ty, i64_ty, ptr_ty, ptr_ty};
+            LLVMTypeRef ft = LLVMFunctionType(void_ty, params, 5, 0);
+            fn_gauge_get = LLVMAddFunction(llvm_mod, "rut_helper_gauge_get_bound", ft);
+        }
+        return fn_gauge_get;
+    }
+
+    [[nodiscard]] LLVMValueRef get_gauge_acquire() {
+        if (!fn_gauge_acquire) {
+            LLVMTypeRef params[] = {ptr_ty, i64_ty, i64_ty, i64_ty, i64_ty};
+            LLVMTypeRef ft = LLVMFunctionType(i8_ty, params, 5, 0);
+            fn_gauge_acquire = LLVMAddFunction(llvm_mod, "rut_helper_gauge_acquire_bound", ft);
+        }
+        return fn_gauge_acquire;
+    }
+
+    [[nodiscard]] LLVMValueRef get_gauge_capacity() {
+        if (!fn_gauge_capacity) {
+            LLVMTypeRef params[] = {i64_ty, i64_ty};
+            LLVMTypeRef ft = LLVMFunctionType(i64_ty, params, 2, 0);
+            fn_gauge_capacity = LLVMAddFunction(llvm_mod, "rut_helper_gauge_capacity_bound", ft);
+        }
+        return fn_gauge_capacity;
+    }
+
+    [[nodiscard]] LLVMValueRef get_set_contains_ip() {
+        if (!fn_set_contains_ip) {
+            LLVMTypeRef params[] = {i64_ty, i64_ty, i64_ty};
+            LLVMTypeRef ft = LLVMFunctionType(i8_ty, params, 3, 0);
+            fn_set_contains_ip = LLVMAddFunction(llvm_mod, "rut_helper_set_contains_ip_bound", ft);
+        }
+        return fn_set_contains_ip;
+    }
+
+    [[nodiscard]] LLVMValueRef get_set_add_ip() {
+        if (!fn_set_add_ip) {
+            LLVMTypeRef params[] = {i64_ty, i64_ty, i64_ty};
+            LLVMTypeRef ft = LLVMFunctionType(i8_ty, params, 3, 0);
+            fn_set_add_ip = LLVMAddFunction(llvm_mod, "rut_helper_set_add_ip_bound", ft);
+        }
+        return fn_set_add_ip;
+    }
+
+    [[nodiscard]] LLVMValueRef get_set_remove_ip() {
+        if (!fn_set_remove_ip) {
+            LLVMTypeRef params[] = {i64_ty, i64_ty, i64_ty};
+            LLVMTypeRef ft = LLVMFunctionType(i8_ty, params, 3, 0);
+            fn_set_remove_ip = LLVMAddFunction(llvm_mod, "rut_helper_set_remove_ip_bound", ft);
+        }
+        return fn_set_remove_ip;
+    }
+
+    [[nodiscard]] LLVMValueRef get_set_add_cidr() {
+        if (!fn_set_add_cidr) {
+            LLVMTypeRef params[] = {i64_ty, i64_ty, ptr_ty, i64_ty};
+            LLVMTypeRef ft = LLVMFunctionType(i8_ty, params, 4, 0);
+            fn_set_add_cidr = LLVMAddFunction(llvm_mod, "rut_helper_set_add_cidr_bound", ft);
+        }
+        return fn_set_add_cidr;
+    }
+
+    [[nodiscard]] LLVMValueRef get_set_remove_cidr() {
+        if (!fn_set_remove_cidr) {
+            LLVMTypeRef params[] = {i64_ty, i64_ty, ptr_ty, i64_ty};
+            LLVMTypeRef ft = LLVMFunctionType(i8_ty, params, 4, 0);
+            fn_set_remove_cidr = LLVMAddFunction(llvm_mod, "rut_helper_set_remove_cidr_bound", ft);
+        }
+        return fn_set_remove_cidr;
+    }
+
+    [[nodiscard]] LLVMValueRef get_set_count() {
+        if (!fn_set_count) {
+            LLVMTypeRef params[] = {i64_ty, i64_ty};
+            LLVMTypeRef ft = LLVMFunctionType(i64_ty, params, 2, 0);
+            fn_set_count = LLVMAddFunction(llvm_mod, "rut_helper_set_count_bound", ft);
+        }
+        return fn_set_count;
     }
 
     LLVMValueRef get_cache_notify() {
@@ -5479,6 +5571,181 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             break;
         }
 
+        // ── Gauge state (exact indexed in-flight concurrency counter) ──
+        case rir::Opcode::GaugeGet: {
+            range_int<0, rir::Module::kMaxGaugeInstances> gauge_index;
+            if (!gauge_index.try_set(inst.imm.i32_val)) RUT_TRAP("invalid gauge instance");
+            const auto& gi = c.source_module->gauge_instances[gauge_index.index()];
+            LLVMValueRef instance = LLVMConstInt(c.i64_ty, gauge_index.to_u64(), 0);
+            LLVMValueRef identity = LLVMConstInt(
+                c.i64_ty, gauge_instance_identity(gi.name.ptr, gi.name.len.value()), 0);
+            LLVMValueRef slot = c.get_value(inst.operands[0]);
+            LLVMValueRef out_has = LLVMBuildAlloca(c.builder, c.i8_ty, "gauge.has");
+            LLVMValueRef out_val = LLVMBuildAlloca(c.builder, c.i64_ty, "gauge.val");
+            LLVMValueRef args[] = {instance, identity, slot, out_has, out_val};
+            LLVMBuildCall2(c.builder,
+                           LLVMGlobalGetValueType(c.get_gauge_get()),
+                           c.get_gauge_get(),
+                           args,
+                           5,
+                           "");
+            LLVMValueRef h = LLVMBuildLoad2(c.builder, c.i8_ty, out_has, "gauge.h");
+            LLVMValueRef v = LLVMBuildLoad2(c.builder, c.i64_ty, out_val, "gauge.v");
+            LLVMTypeRef opt_ty = c.map_type(c.cur_fn->values[inst.result.id].type);
+            LLVMValueRef opt = LLVMGetUndef(opt_ty);
+            opt = LLVMBuildInsertValue(c.builder, opt, h, 0, "gauge.opt.has");
+            opt = LLVMBuildInsertValue(c.builder, opt, v, 1, "gauge.opt.val");
+            c.set_value(inst.result, opt);
+            break;
+        }
+        case rir::Opcode::GaugeAcquire: {
+            range_int<0, rir::Module::kMaxGaugeInstances> gauge_index;
+            if (!gauge_index.try_set(inst.imm.i32_val)) RUT_TRAP("invalid gauge instance");
+            const auto& gi = c.source_module->gauge_instances[gauge_index.index()];
+            LLVMValueRef instance = LLVMConstInt(c.i64_ty, gauge_index.to_u64(), 0);
+            LLVMValueRef identity = LLVMConstInt(
+                c.i64_ty, gauge_instance_identity(gi.name.ptr, gi.name.len.value()), 0);
+            LLVMValueRef slot = c.get_value(inst.operands[0]);
+            LLVMValueRef limit = c.get_value(inst.operands[1]);
+            LLVMValueRef args[] = {c.param_conn, instance, identity, slot, limit};
+            LLVMValueRef ok_u8 = LLVMBuildCall2(c.builder,
+                                                LLVMGlobalGetValueType(c.get_gauge_acquire()),
+                                                c.get_gauge_acquire(),
+                                                args,
+                                                5,
+                                                "gauge.acq.ok");
+            c.set_value(
+                inst.result,
+                LLVMBuildICmp(
+                    c.builder, LLVMIntNE, ok_u8, LLVMConstInt(c.i8_ty, 0, 0), "gauge.acq.b"));
+            break;
+        }
+        case rir::Opcode::GaugeCapacity: {
+            range_int<0, rir::Module::kMaxGaugeInstances> gauge_index;
+            if (!gauge_index.try_set(inst.imm.i32_val)) RUT_TRAP("invalid gauge instance");
+            const auto& gi = c.source_module->gauge_instances[gauge_index.index()];
+            LLVMValueRef instance = LLVMConstInt(c.i64_ty, gauge_index.to_u64(), 0);
+            LLVMValueRef identity = LLVMConstInt(
+                c.i64_ty, gauge_instance_identity(gi.name.ptr, gi.name.len.value()), 0);
+            LLVMValueRef args[] = {instance, identity};
+            LLVMValueRef cap = LLVMBuildCall2(c.builder,
+                                              LLVMGlobalGetValueType(c.get_gauge_capacity()),
+                                              c.get_gauge_capacity(),
+                                              args,
+                                              2,
+                                              "gauge.cap");
+            c.set_value(inst.result, cap);
+            break;
+        }
+
+        // ── Set<IP> / Set<CIDR> state (exact IPv4 LPM radix trie) ──
+        case rir::Opcode::SetContains: {
+            range_int<0, rir::Module::kMaxSetInstances> set_index;
+            if (!set_index.try_set(inst.imm.i32_val)) RUT_TRAP("invalid set instance");
+            const auto& si = c.source_module->set_instances[set_index.index()];
+            LLVMValueRef instance = LLVMConstInt(c.i64_ty, set_index.to_u64(), 0);
+            LLVMValueRef identity = LLVMConstInt(
+                c.i64_ty, cidr_set_instance_identity(si.name.ptr, si.name.len.value()), 0);
+            LLVMValueRef ip64 =
+                LLVMBuildZExt(c.builder, c.get_value(inst.operands[0]), c.i64_ty, "set.ip");
+            LLVMValueRef args[] = {instance, identity, ip64};
+            LLVMValueRef ok_u8 = LLVMBuildCall2(c.builder,
+                                                LLVMGlobalGetValueType(c.get_set_contains_ip()),
+                                                c.get_set_contains_ip(),
+                                                args,
+                                                3,
+                                                "set.has.ok");
+            c.set_value(inst.result,
+                        LLVMBuildICmp(
+                            c.builder, LLVMIntNE, ok_u8, LLVMConstInt(c.i8_ty, 0, 0), "set.has.b"));
+            break;
+        }
+        case rir::Opcode::SetAdd: {
+            range_int<0, rir::Module::kMaxSetInstances> set_index;
+            if (!set_index.try_set(inst.imm.i32_val)) RUT_TRAP("invalid set instance");
+            const auto& si = c.source_module->set_instances[set_index.index()];
+            LLVMValueRef instance = LLVMConstInt(c.i64_ty, set_index.to_u64(), 0);
+            LLVMValueRef identity = LLVMConstInt(
+                c.i64_ty, cidr_set_instance_identity(si.name.ptr, si.name.len.value()), 0);
+            LLVMValueRef elem = c.get_value(inst.operands[0]);
+            LLVMValueRef ok_u8 = nullptr;
+            if (si.kind == cidr_set_kind_to_u8(CidrSetKind::Cidr)) {
+                LLVMValueRef ptr = LLVMBuildExtractValue(c.builder, elem, 0, "set.cptr");
+                LLVMValueRef len = LLVMBuildExtractValue(c.builder, elem, 1, "set.clen");
+                LLVMValueRef args[] = {instance, identity, ptr, len};
+                ok_u8 = LLVMBuildCall2(c.builder,
+                                       LLVMGlobalGetValueType(c.get_set_add_cidr()),
+                                       c.get_set_add_cidr(),
+                                       args,
+                                       4,
+                                       "set.add.ok");
+            } else {
+                LLVMValueRef ip64 = LLVMBuildZExt(c.builder, elem, c.i64_ty, "set.ip");
+                LLVMValueRef args[] = {instance, identity, ip64};
+                ok_u8 = LLVMBuildCall2(c.builder,
+                                       LLVMGlobalGetValueType(c.get_set_add_ip()),
+                                       c.get_set_add_ip(),
+                                       args,
+                                       3,
+                                       "set.add.ok");
+            }
+            c.set_value(inst.result,
+                        LLVMBuildICmp(
+                            c.builder, LLVMIntNE, ok_u8, LLVMConstInt(c.i8_ty, 0, 0), "set.add.b"));
+            break;
+        }
+        case rir::Opcode::SetRemove: {
+            range_int<0, rir::Module::kMaxSetInstances> set_index;
+            if (!set_index.try_set(inst.imm.i32_val)) RUT_TRAP("invalid set instance");
+            const auto& si = c.source_module->set_instances[set_index.index()];
+            LLVMValueRef instance = LLVMConstInt(c.i64_ty, set_index.to_u64(), 0);
+            LLVMValueRef identity = LLVMConstInt(
+                c.i64_ty, cidr_set_instance_identity(si.name.ptr, si.name.len.value()), 0);
+            LLVMValueRef elem = c.get_value(inst.operands[0]);
+            LLVMValueRef ok_u8 = nullptr;
+            if (si.kind == cidr_set_kind_to_u8(CidrSetKind::Cidr)) {
+                LLVMValueRef ptr = LLVMBuildExtractValue(c.builder, elem, 0, "set.cptr");
+                LLVMValueRef len = LLVMBuildExtractValue(c.builder, elem, 1, "set.clen");
+                LLVMValueRef args[] = {instance, identity, ptr, len};
+                ok_u8 = LLVMBuildCall2(c.builder,
+                                       LLVMGlobalGetValueType(c.get_set_remove_cidr()),
+                                       c.get_set_remove_cidr(),
+                                       args,
+                                       4,
+                                       "set.rem.ok");
+            } else {
+                LLVMValueRef ip64 = LLVMBuildZExt(c.builder, elem, c.i64_ty, "set.ip");
+                LLVMValueRef args[] = {instance, identity, ip64};
+                ok_u8 = LLVMBuildCall2(c.builder,
+                                       LLVMGlobalGetValueType(c.get_set_remove_ip()),
+                                       c.get_set_remove_ip(),
+                                       args,
+                                       3,
+                                       "set.rem.ok");
+            }
+            c.set_value(inst.result,
+                        LLVMBuildICmp(
+                            c.builder, LLVMIntNE, ok_u8, LLVMConstInt(c.i8_ty, 0, 0), "set.rem.b"));
+            break;
+        }
+        case rir::Opcode::SetCount: {
+            range_int<0, rir::Module::kMaxSetInstances> set_index;
+            if (!set_index.try_set(inst.imm.i32_val)) RUT_TRAP("invalid set instance");
+            const auto& si = c.source_module->set_instances[set_index.index()];
+            LLVMValueRef instance = LLVMConstInt(c.i64_ty, set_index.to_u64(), 0);
+            LLVMValueRef identity = LLVMConstInt(
+                c.i64_ty, cidr_set_instance_identity(si.name.ptr, si.name.len.value()), 0);
+            LLVMValueRef args[] = {instance, identity};
+            LLVMValueRef cnt = LLVMBuildCall2(c.builder,
+                                              LLVMGlobalGetValueType(c.get_set_count()),
+                                              c.get_set_count(),
+                                              args,
+                                              2,
+                                              "set.count");
+            c.set_value(inst.result, cnt);
+            break;
+        }
+
         case rir::Opcode::CacheNotify: {
             range_int<0, rir::Module::kMaxCacheInstances> cache_index;
             if (!cache_index.try_set(inst.imm.i32_val)) RUT_TRAP("invalid cache instance");
@@ -6937,6 +7204,27 @@ static CodegenResult codegen_impl(const rir::Module& rir_mod,
                         hi.key_kind > 2u)
                         return {nullptr, nullptr, false};
                 }
+                if (inst.op == rir::Opcode::GaugeGet || inst.op == rir::Opcode::GaugeAcquire ||
+                    inst.op == rir::Opcode::GaugeCapacity) {
+                    range_int<0, rir::Module::kMaxGaugeInstances> gauge_index;
+                    if (!gauge_index.try_set(inst.imm.i32_val) ||
+                        gauge_index >= rir_mod.gauge_instance_count)
+                        return {nullptr, nullptr, false};
+                    const auto& gi = rir_mod.gauge_instances[gauge_index.index()];
+                    if (!gi.name.ptr || gi.name.len.value() == 0 || gi.name.len.value() > 31)
+                        return {nullptr, nullptr, false};
+                }
+                if (inst.op == rir::Opcode::SetContains || inst.op == rir::Opcode::SetAdd ||
+                    inst.op == rir::Opcode::SetRemove || inst.op == rir::Opcode::SetCount) {
+                    range_int<0, rir::Module::kMaxSetInstances> set_index;
+                    if (!set_index.try_set(inst.imm.i32_val) ||
+                        set_index >= rir_mod.set_instance_count)
+                        return {nullptr, nullptr, false};
+                    const auto& si = rir_mod.set_instances[set_index.index()];
+                    if (!si.name.ptr || si.name.len.value() == 0 || si.name.len.value() > 31 ||
+                        si.kind > 1u)
+                        return {nullptr, nullptr, false};
+                }
                 // Neither HTTP inputs nor HTTP mutation/response effects belong
                 // to an application-message invocation, including hidden helper
                 // accesses. Context slots are compiler storage, not HTTP values.
@@ -7185,6 +7473,15 @@ static CodegenResult codegen_impl(const rir::Module& rir_mod,
     c.fn_hash_set_str = nullptr;
     c.fn_hash_del_str = nullptr;
     c.fn_hash_count = nullptr;
+    c.fn_gauge_get = nullptr;
+    c.fn_gauge_acquire = nullptr;
+    c.fn_gauge_capacity = nullptr;
+    c.fn_set_contains_ip = nullptr;
+    c.fn_set_add_ip = nullptr;
+    c.fn_set_remove_ip = nullptr;
+    c.fn_set_add_cidr = nullptr;
+    c.fn_set_remove_cidr = nullptr;
+    c.fn_set_count = nullptr;
     c.fn_time_now_micros = nullptr;
     c.fn_parse_prime = nullptr;
     c.fn_parse_unprime = nullptr;
