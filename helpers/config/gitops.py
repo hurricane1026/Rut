@@ -42,8 +42,11 @@ def checkout_source(directory, relative):
                               dir_fd=directory_fd)
             os.close(directory_fd)
             directory_fd = next_fd
+        # Checkout files may be owned by another user. O_NOATIME then fails
+        # with EPERM even when the file is readable, so ordinary source reads
+        # intentionally allow atime updates.
         fd = os.open(path.parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC |
-                     os.O_NONBLOCK | os.O_NOATIME, dir_fd=directory_fd)
+                     os.O_NONBLOCK, dir_fd=directory_fd)
         try:
             data = checked_read(fd, MAX_SOURCE)
         finally:
