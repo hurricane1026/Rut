@@ -1384,6 +1384,13 @@ is unchanged; the existing H2 WebSocket bridge keeps its separate transport.
 Files are loaded for each new TLS session, and its context outlives its SSL
 object. HTTP/2 TLS/configuration-file failures retain gRPC UNAVAILABLE.
 
+The [H1 source integration test](../tests/test_h1_tls_source.py) verifies on
+both Linux backends that repeated requests on one downstream connection use
+separate upstream TLS connections, including consecutive GETs, with upstream
+keepalive pool sizes zero and eight. An origin `Connection: close` response and
+a hostname-mismatch failure also require fresh connections. These observations
+do not claim reuse of an authenticated HTTPS upstream connection.
+
 ### Runtime forwarding targets
 
 `forward(upstream, load_balance: .roundRobin, set_path: target)` accepts an
