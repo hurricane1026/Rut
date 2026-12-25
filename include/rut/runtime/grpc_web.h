@@ -56,16 +56,16 @@ inline GrpcWebError grpc_web_parse_request(const u8* data, i64 length, GrpcWebFr
     if (data[0] & 0x80) return GrpcWebError::ClientTrailer;
     if (data[0] & 1) return GrpcWebError::Compressed;
     if (data[0] != 0) return GrpcWebError::InvalidFlag;
-    const u32 size = (static_cast<u32>(data[1]) << 24) | (static_cast<u32>(data[2]) << 16) |
-                     (static_cast<u32>(data[3]) << 8) | static_cast<u32>(data[4]);
-    if (size > kGrpcWebMaxPayload) return GrpcWebError::Oversized;
+    const u64 wire_size = (static_cast<u64>(data[1]) << 24) | (static_cast<u64>(data[2]) << 16) |
+                          (static_cast<u64>(data[3]) << 8) | static_cast<u64>(data[4]);
+    if (wire_size > static_cast<u64>(kGrpcWebMaxPayload)) return GrpcWebError::Oversized;
     range_int<0, kGrpcWebMaxPayload + 1> bounded_size;
-    if (!bounded_size.try_set(size)) return GrpcWebError::Oversized;
+    if (!bounded_size.try_set(wire_size)) return GrpcWebError::Oversized;
     const auto total = bounded_size + range_constant<5>();
     if (length < total.value()) return GrpcWebError::ShortFrame;
     if (length > total.value()) return GrpcWebError::MultipleFrames;
     frame->payload = data + 5;
-    frame->length = size;
+    frame->length = bounded_size.value();
     return GrpcWebError::None;
 }
 
