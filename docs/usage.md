@@ -58,6 +58,27 @@ SIGINT and SIGTERM immediately begin cancellation and reclaim peers. The proxy
 allows at most one second to collect cancellation completions before backend
 teardown.
 
+## MQTT client ID routing (Linux)
+
+Run a dedicated single-shard process with two fixed client ID routes.
+
+```bash
+build/src/rut --mqtt-proxy 127.0.0.1:1883 device1 127.0.0.1:1884 device2 127.0.0.1:1885 --backend epoll
+```
+
+Each distinct ID has 1 to 23 ASCII letters or digits. Endpoints are numeric
+IPv4 addresses, target ports are nonzero, and obvious local self-loops are
+rejected. The listener accepts port `0` and reports the chosen port when ready.
+The backend may be `epoll`, `io_uring`, or `auto`. This mode cannot be combined
+with TCP, UDP, `.rut`, HTTP, TLS or other server options.
+
+The classifier accepts plaintext MQTT 3.1.1 CONNECT with Clean Session and no
+Will, username or password. A complete valid CONNECT must arrive within three
+seconds. Unknown IDs and invalid or incomplete CONNECT packets are closed
+without contacting either target. The selected broker receives the original
+CONNECT and subsequent bytes unchanged. Client IDs are routing keys, not
+proof of identity. This is not a general MQTT router or a `.rut` module.
+
 ## The execution model (read this first)
 
 The `rut` server loads a `.rut` file at startup. Compilation runs in the
