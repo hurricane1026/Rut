@@ -170,7 +170,7 @@ K059/K063 的[固定服务共享入场配额示例](redis-service-quota.md)使�
 | K099 | 请求写入 Kafka | 缺失 | 无 | `P3`（动态 `tcp`）+ `.rut` 二进制编解码 Kafka 客户端 | S4.2 |
 | K100 | HTTP 消费 Kafka | 缺失 | 无 | 同 K099 + `P2`（构造响应） | S4.2 |
 | K101 | Confluent/Solace 生产、消费与日志 | 缺失 | 无 | HTTP API 走 `P1`；原生协议走 S4.2 `.rut` 模块 | S4.2 |
-| K102 | Kafka 协议代理与 SASL 等参数 | 缺失 | 无 | 依赖 L4 入口（`P5`）+ `.rut` 字节解析 | S4.2 |
+| K102 | Kafka 协议代理与 SASL 等参数 | 部分支持 | 单 broker 固定 TCP 透明代理，参见 [配置与验证](kafka-proxy.md) | 缺多 broker 路由、地址重写和 SASL 终止 | S4.2 |
 
 ## 10. AI、LLM、MCP 与 Agent（K103–K120）
 

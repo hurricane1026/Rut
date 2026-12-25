@@ -6637,6 +6637,16 @@ endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     foreach(backend IN ITEMS epoll io_uring)
+        add_test(NAME test_kafka_proxy_${backend}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_kafka_proxy.py
+                    $<TARGET_FILE:rut> ${backend})
+        set_tests_properties(test_kafka_proxy_${backend} PROPERTIES
+            LABELS "integration;network" TIMEOUT 90 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+        add_test(NAME test_kafka_proxy_live_${backend}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_kafka_proxy.py
+                    $<TARGET_FILE:rut> ${backend} --live)
+        set_tests_properties(test_kafka_proxy_live_${backend} PROPERTIES
+            LABELS "integration;network;docker" TIMEOUT 300 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
         add_test(NAME test_cli_tcp_proxy_${backend}
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_cli_tcp_proxy.py
                     $<TARGET_FILE:rut> ${backend})
