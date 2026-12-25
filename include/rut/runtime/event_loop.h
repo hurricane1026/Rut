@@ -2009,6 +2009,8 @@ public:
         if (c.id >= connection_capacity || &conns[c.id] != &c)
             RUT_TRAP("connection does not belong to this event loop");
         c.release_gauge_leases();
+        c.req_path_canon = {};
+        c.h1_routing_path.release(pool);
         c.json_arena.destroy();
         u32 cid = c.id;
         const bool gen_exhausted = conn_generations.release(cid);

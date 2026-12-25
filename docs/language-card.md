@@ -874,6 +874,10 @@ declarations and the method-omitted form `route "pattern"`, which matches all
 HTTP methods. Literal routes match a complete segment prefix: `/api` matches
 `/api` and `/api/x`, but not `/apifoo`; `/` supplies the fallback. This applies
 to both scalar and JIT dispatch. Query strings do not affect this selection.
+For HTTP/1, routing and deferred rematches retain the complete admitted path
+within the request receive-buffer bound. Longer paths use connection-owned
+storage. If it is unavailable, the connection closes before route dispatch.
+The access-log path snapshot retains its existing separate size limit.
 There is no `ANY` route keyword; write the omitted-method form.
 The grouped `route { ... }` surface (middleware pattern
 bindings, host/path groups, method unions, typed captures, expression entries,

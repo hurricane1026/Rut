@@ -603,6 +603,8 @@ public:
 
     void free_conn_impl(Connection& c) {
         const auto capacity = checked_connection_count(kMaxConns, kMaxConns);
+        c.req_path_canon = {};
+        c.h1_routing_path.release(pool);
         if (c.health_probe_guard_inherited) release_health_probe_guard(c);
         u32 cid = c.id;
         const bool gen_exhausted = conn_generations.release(cid);

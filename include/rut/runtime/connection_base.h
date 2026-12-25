@@ -2178,12 +2178,14 @@ struct RUT_POOLED_OBJECT ConnectionBase {
     }
     Str routing_host() const { return {routing_host_bytes, routing_host_length}; }
     char req_path[kMaxReqPathLen];
-    // View into req_path covering the canonical-for-routing path slice
+    // Long HTTP/1 routing paths own a slice independent of the receive buffer.
+    SliceSlot h1_routing_path{};
+    // View into req_path or h1_routing_path covering the canonical path slice
     // (leading '/' stripped, trailing '/' run trimmed, bytes after first
     // '?' or '#' excluded). Populated by capture_request_metadata as a
-    // free byproduct of the URI SIMD scan; read by dispatch via
-    // RouteConfig::match_canonical to avoid a redundant canon pass on
-    // the hot path. Valid only for the current request — reset() clears.
+    // free byproduct of the URI SIMD scan. After HTTP/1 admission, dispatch
+    // retains the full view in h1_routing_path if the snapshot was truncated.
+    // Valid only for the current request — reset() clears.
     Str req_path_canon;
 
     // Proxy timing/name for access log.
@@ -2501,6 +2503,7 @@ struct RUT_POOLED_OBJECT ConnectionBase {
     void (*on_close)(void*, ConnectionBase&);
 
     void reset() {
+        if (!h1_routing_path.empty()) RUT_TRAP("Connection reset with live HTTP/1 routing path");
         // Loop retirement must release this CPU-only slice before slot reuse.
         if (!ws_handshake_slice.empty() || ws_handshake_phase != WsHandshakePhase::None)
             RUT_TRAP("Connection %u reset before releasing its WebSocket handshake slice", id);
