@@ -3951,7 +3951,15 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
     // The previous request's CPU-only routing storage outlives receive-buffer
     // rewrites and all deferred rematches. Retire it at this request boundary.
     conn.req_path_canon = {};
-    if constexpr (requires { conn.h1_routing_path.release(loop->pool); })
+    if constexpr (requires { loop->h1_routing_path_pool(); }) {
+        if (SlicePool* pool = loop->h1_routing_path_pool())
+            conn.h1_routing_path.release(*pool);
+        else if (!conn.h1_routing_path.empty()) {
+            if (h1_admission) h1_admission.dismiss();
+            loop->close_conn(conn);
+            return;
+        }
+    } else if constexpr (requires { conn.h1_routing_path.release(loop->pool); })
         conn.h1_routing_path.release(loop->pool);
     else if (!conn.h1_routing_path.empty()) {
         if (h1_admission) h1_admission.dismiss();
@@ -4198,7 +4206,9 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
     // Logs retain the small req_path snapshot. Routing and later rematches use
     // the complete canonical path, independently of receive-buffer rewrites.
     bool retained = false;
-    if constexpr (requires { loop->pool.alloc_lease(); })
+    if constexpr (requires { loop->h1_routing_path_pool(); })
+        retained = retain_h1_routing_path(conn, pre_req.path_canon, loop->h1_routing_path_pool());
+    else if constexpr (requires { loop->pool.alloc_lease(); })
         retained = retain_h1_routing_path(conn, pre_req.path_canon, &loop->pool);
     else
         retained = retain_h1_routing_path(conn, pre_req.path_canon, nullptr);

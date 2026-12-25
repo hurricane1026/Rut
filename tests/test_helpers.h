@@ -70,6 +70,7 @@ inline void bind_test_receive_buffer(ConnectionBase& conn, u8* data, Size bytes)
 // ---- Mock event loop (64 conns, for unit tests) ----
 
 struct SmallLoop : EventLoopCRTP<SmallLoop> {
+    SlicePool* h1_route_pool_ = nullptr;
     MockBackend backend;
     TimerWheel timer;
     u32 shard_id = 0;
@@ -92,6 +93,8 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
     i64 external_h2_gen[kMaxExternalH2]{};
     u32 free_stack[kMaxConns];
     u32 free_top = 0;
+
+    [[nodiscard]] SlicePool* h1_routing_path_pool() const { return h1_route_pool_; }
 
     ~SmallLoop() { conn_generations.destroy(); }
 
@@ -344,6 +347,11 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
     void free_conn_impl(Connection& c) {
         u32 cid = c.id;
         timer.remove(&c);
+        c.req_path_canon = {};
+        if (SlicePool* route_pool = h1_routing_path_pool())
+            c.h1_routing_path.release(*route_pool);
+        else if (!c.h1_routing_path.empty())
+            RUT_TRAP("SmallLoop missing HTTP/1 routing path pool");
         // MockBackend::kAsyncIo == false: sync backend, free immediately.
         free_ws_terminate_bufs(c);
         SliceLease handshake_slice = c.ws_handshake_slice.take();
