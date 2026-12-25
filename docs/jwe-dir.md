@@ -1,0 +1,52 @@
+# Internal JWE Compact decryption profile
+
+This profile is a synchronous C++ runtime facility for a fixed direct-key JWE
+Compact representation. It is not exposed to Rut programs, the compiler, JIT,
+native artifacts or the command line. It provides no key provisioning or key
+rotation interface. Its key must come from trusted caller-controlled storage;
+keep key material and plaintext out of logs and public responses.
+
+The accepted protected header is exactly the UTF-8 byte sequence
+`{"alg":"dir","enc":"A256GCM"}`, encoded canonically as
+`eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0`. Other semantically equivalent JSON
+representations are outside this profile. The Compact input has exactly five
+segments and an empty encrypted-key segment. Only canonical unpadded base64url
+is accepted. The IV is 12 bytes and the authentication tag is 16 bytes. The
+ciphertext and plaintext limit is 4096 bytes; empty plaintext is supported.
+There is no `kid`, compression, critical extension, external AAD, multiple
+recipient, JSON serialization, alternate algorithm or dynamic key selection.
+
+A separately provisioned 32-byte key is used with the existing pinned static
+crypto library. The original encoded protected-header segment is the
+additional authenticated data. The sender must ensure nonce uniqueness for
+each key. Successful authenticated decryption alone does not establish a JWT
+signature, issuer, audience, authorization, freshness, or replay protection.
+Apply those checks independently where required.
+
+The runtime caller owns the output buffer and must respect the API's aliasing,
+capacity, context lifetime and thread ownership rules. Initialize the key context
+on the actual shard thread that uses it. A context must not be shared across
+threads or used reentrantly. Explicit clear and destruction erase its state.
+An authentication or
+format failure returns failure with length zero and does not publish plaintext
+to the caller's buffer. An authenticated empty plaintext is a successful
+zero-length result. Sensitive scratch and key state are cleared by the runtime;
+the caller remains responsible for clearing any successful plaintext it owns.
+
+## Standards and evidence
+
+This deliberately narrow representation follows the direct-key AES-256-GCM
+profile of [RFC 7516](https://www.rfc-editor.org/rfc/rfc7516.html) and
+[RFC 7518](https://www.rfc-editor.org/rfc/rfc7518.html). Exact header bytes are
+an additional local restriction, so this does not claim general JWE Compact
+interoperability. The RFC 7516 Appendix A.1 example uses RSA-OAEP and is not an
+accepted compact token for this profile. RFC 7520 section 5.6 uses A128GCM and
+is also outside the accepted profile.
+
+An independently generated fixed dir/A256GCM fixture was checked using Python
+cryptography and Node AES-GCM before this implementation. That fixture is test
+material, not a deployable key. Runtime tests and allocation behavior require
+separate verification; the independent fixture alone does not establish a
+complete implementation or provider interoperability. No claim of zero
+request-time allocation is made until per-thread library initialization and
+allocation tests establish it.
