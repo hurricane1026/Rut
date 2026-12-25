@@ -51,4 +51,3 @@ func status(_ reply: Json, _ subject: str, _ feature: str) -> i32 {
         field(doc, "/subject").or("") == subject && field(doc, "/feature").or("") == feature else { 503 }
     windowStatus(doc)
 }
-
