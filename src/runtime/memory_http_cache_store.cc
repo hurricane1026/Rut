@@ -10,9 +10,10 @@ bool MemoryHttpCacheStore::matches(const Entry& entry, KeyView key) {
 }
 bool MemoryHttpCacheStore::find(KeyView key, Record& record) const {
     if (!key.bytes || key.len > kMaxKey) return false;
-    const auto start = bounded_remainder<kMaxCapacity / kWays>(
-                           key.hash & ((capacity_ - range_constant<1>()).to_u64() >> 2u))
-                           .scaled_by<kWays>();
+    const auto start =
+        bounded_remainder<kMaxCapacity / kWays>(
+            key.hash & (capacity_ - range_constant<1>()).divided_by<kWays>().to_u64())
+            .scaled_by<kWays>();
     constexpr auto kBucketWidth = range_int<kWays, __int128_t{kWays} + 1>::constant<kWays>();
     const u32 kStart = start.to<u32>();
     const u32 kEnd = (start + kBucketWidth).to<u32>();
@@ -35,9 +36,10 @@ bool MemoryHttpCacheStore::find(KeyView key, Record& record) const {
         return {};
     u64 next_generation = 0;
     if (add_overflow(generation_, u64{1}, &next_generation)) return {};
-    const auto start = bounded_remainder<kMaxCapacity / kWays>(
-                           key.hash & ((capacity_ - range_constant<1>()).to_u64() >> 2u))
-                           .scaled_by<kWays>();
+    const auto start =
+        bounded_remainder<kMaxCapacity / kWays>(
+            key.hash & (capacity_ - range_constant<1>()).divided_by<kWays>().to_u64())
+            .scaled_by<kWays>();
     constexpr auto kBucketWidth = range_int<kWays, __int128_t{kWays} + 1>::constant<kWays>();
     const u32 kStart = start.to<u32>();
     const u32 kEnd = (start + kBucketWidth).to<u32>();
