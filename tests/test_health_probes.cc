@@ -2048,7 +2048,7 @@ static bool body_idle_loopback_pair(i32 pair[2]) {
 }
 
 template <typename Loop>
-void body_idle_same_batch_progress(rut::test::TestCase* _tc, bool timeout_first) {
+void body_idle_same_batch_progress(rut::test::TestCase* _tc, bool timeout_first, bool chunked) {
     ProbeRig<Loop> rig;
     REQUIRE(rig.init());
     rig.owner.config->upstreams[0].response_body_idle_timeout_seconds = 1;
@@ -2072,8 +2072,16 @@ void body_idle_same_batch_progress(rut::test::TestCase* _tc, bool timeout_first)
     c->req_start_us = monotonic_us();
     c->request_upload_complete = true;
     c->req_method = static_cast<u8>(LogHttpMethod::Get);
-    c->resp_body_mode = BodyMode::ContentLength;
+    c->resp_body_mode = chunked ? BodyMode::Chunked : BodyMode::ContentLength;
     c->resp_body_remaining = 2;
+    if (chunked) {
+        c->resp_chunk_parser.reset();
+        const u8 prefix[] = {'2', '\r', '\n'};
+        i64 consumed = 0, start = 0, size = 0;
+        REQUIRE(c->resp_chunk_parser.feed(prefix, sizeof(prefix), &consumed, &start, &size) ==
+                ChunkStatus::NeedMore);
+        CHECK(c->resp_chunk_parser.state == ChunkedParser::State::Data);
+    }
     c->proxy_resp_started = true;
     ReceiveSliceFixture::slot(c->upstream_recv_slice) =
         SliceSlot::from_raw(rig.loop->pool.alloc(), SlicePool::kSliceSize);
@@ -2117,12 +2125,82 @@ void body_idle_same_batch_progress(rut::test::TestCase* _tc, bool timeout_first)
 }
 
 TEST(body_idle, epoll_same_batch_progress) {
-    body_idle_same_batch_progress<EpollEventLoop>(_tc, true);
-    body_idle_same_batch_progress<EpollEventLoop>(_tc, false);
+    for (bool chunked : {false, true}) {
+        body_idle_same_batch_progress<EpollEventLoop>(_tc, true, chunked);
+        body_idle_same_batch_progress<EpollEventLoop>(_tc, false, chunked);
+    }
 }
 TEST(body_idle, iouring_same_batch_progress) {
-    body_idle_same_batch_progress<IoUringEventLoop>(_tc, true);
-    body_idle_same_batch_progress<IoUringEventLoop>(_tc, false);
+    for (bool chunked : {false, true}) {
+        body_idle_same_batch_progress<IoUringEventLoop>(_tc, true, chunked);
+        body_idle_same_batch_progress<IoUringEventLoop>(_tc, false, chunked);
+    }
+}
+
+template <typename Loop>
+void chunked_body_idle_expiry(rut::test::TestCase* _tc, bool stale) {
+    ProbeRig<Loop> rig;
+    REQUIRE(rig.init());
+    rig.owner.config->upstreams[0].response_body_idle_timeout_seconds = 1;
+    int upstream[2]{-1, -1}, downstream[2]{-1, -1};
+    REQUIRE(body_idle_loopback_pair(upstream));
+    REQUIRE(body_idle_loopback_pair(downstream));
+    Socket origin;
+    origin.fd = upstream[1];
+    Socket client;
+    client.fd = downstream[1];
+    Connection* c = rig.loop->alloc_conn();
+    REQUIRE(c);
+    c->fd = downstream[0];
+    c->upstream_fd = upstream[0];
+    c->protocol = ConnProtocol::Http11;
+    c->state = ConnState::Proxying;
+    c->request_config.set_borrowed(rig.active.config_ptr());
+    c->upstream_idx = 0;
+    c->upstream_attempts = 1;
+    c->req_start_us = monotonic_us();
+    c->request_upload_complete = true;
+    c->req_method = std::to_underlying(LogHttpMethod::Get);
+    c->resp_body_mode = BodyMode::Chunked;
+    c->resp_chunk_parser.reset();
+    c->resp_chunk_parser.state = ChunkedParser::State::Complete;
+    c->proxy_resp_started = true;
+    ReceiveSliceFixture::slot(c->upstream_recv_slice) =
+        SliceSlot::from_raw(rig.loop->pool.alloc(), SlicePool::kSliceSize);
+    REQUIRE(c->upstream_recv_slice.data());
+    c->upstream_recv_buf.bind(c->upstream_recv_slice.data(), SlicePool::kSliceSize);
+    c->set_slots(nullptr, nullptr, &on_response_body_recvd<Loop>, nullptr);
+    rig.loop->epoch_enter();
+    if constexpr (requires { rig.loop->backend.active_upstream_episode[c->id]; })
+        rig.loop->backend.active_upstream_episode[c->id] = c->upstream_episode;
+    rig.loop->arm_response_body_idle(*c);
+    CHECK_FALSE(c->response_body_idle_armed);
+    c->resp_chunk_parser.reset();
+    REQUIRE(rig.loop->submit_recv_upstream(*c));
+    REQUIRE(c->response_body_idle_armed);
+    if (stale) {
+        c->response_body_idle_episode = 0;
+        REQUIRE(c->response_body_idle_episode != c->upstream_episode);
+    }
+    rig.loop->timer.remove(c);
+    rig.loop->timer.add(c, 0);
+    const IoEvent tick{0, 1, 0, 0, IoEventType::Timeout, 0};
+    rig.loop->dispatch_batch(&tick, 1);
+    if (stale) {
+        CHECK(c->fd >= 0);
+        CHECK_FALSE(c->response_body_idle_expiry_pending);
+    } else {
+        CHECK(c->fd < 0);
+    }
+}
+
+TEST(body_idle, epoll_chunked_expiry_and_stale_episode) {
+    chunked_body_idle_expiry<EpollEventLoop>(_tc, false);
+    chunked_body_idle_expiry<EpollEventLoop>(_tc, true);
+}
+TEST(body_idle, iouring_chunked_expiry_and_stale_episode) {
+    chunked_body_idle_expiry<IoUringEventLoop>(_tc, false);
+    chunked_body_idle_expiry<IoUringEventLoop>(_tc, true);
 }
 
 TEST(health_probe, epoll_unhealthy_cadence_rotates_upstreams_under_small_budget) {

@@ -146,13 +146,16 @@ public:
         const RouteConfig* cfg = c.request_config.config_ptr();
         if (!cfg || c.upstream_idx >= cfg->upstream_count) return false;
         const auto& up = cfg->upstreams[c.upstream_idx];
+        const bool body_incomplete =
+            (c.resp_body_mode == BodyMode::ContentLength && c.resp_body_remaining != 0) ||
+            (c.resp_body_mode == BodyMode::Chunked &&
+             c.resp_chunk_parser.state != ChunkedParser::State::Complete);
         return up.response_body_idle_timeout_seconds != 0 && !up.tls.enabled && !up.http2 &&
                !c.tls_active && !c.h1_tls_upstream && c.protocol == ConnProtocol::Http11 && !c.h2 &&
                c.response_policy_id == 0 && c.failure_policy_id == 0 &&
-               c.timeout_failure_policy_id == 0 && c.resp_body_mode == BodyMode::ContentLength &&
-               c.resp_body_remaining != 0 && c.throttle_down_bps == 0 && c.http_cache_ttl == 0 &&
-               c.http_cache_mutation_host == 0 && !c.req_wants_upgrade && !c.is_ws_tunnel &&
-               !c.is_ws_terminate_route && !c.is_ws_terminate &&
+               c.timeout_failure_policy_id == 0 && body_incomplete && c.throttle_down_bps == 0 &&
+               c.http_cache_ttl == 0 && c.http_cache_mutation_host == 0 && !c.req_wants_upgrade &&
+               !c.is_ws_tunnel && !c.is_ws_terminate_route && !c.is_ws_terminate &&
                c.response_read_deadline_owner_is_neutral() && c.request_upload_complete &&
                !c.upstream_request_incomplete && c.req_body_mode == BodyMode::None &&
                c.req_body_remaining == 0 && !c.req_client_has_content_length &&
@@ -171,9 +174,9 @@ public:
         if ((c.response_body_idle_armed || c.response_body_idle_expiry_pending) &&
             c.response_body_idle_episode == c.upstream_episode)
             return;
-        if (!response_body_idle_configured(c) || c.resp_body_mode != BodyMode::ContentLength ||
-            c.resp_body_remaining == 0 || c.on_upstream_recv != &on_response_body_recvd<Derived> ||
-            c.on_send || c.upstream_fd < 0 || c.fd < 0)
+        if (!response_body_idle_configured(c) ||
+            c.on_upstream_recv != &on_response_body_recvd<Derived> || c.on_send ||
+            c.upstream_fd < 0 || c.fd < 0)
             return;
         c.response_body_idle_episode = c.upstream_episode;
         c.response_body_idle_armed = true;

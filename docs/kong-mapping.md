@@ -33,7 +33,7 @@
 | K004 | HTTP/JSON 到 gRPC 转码 | 部分支持 | 有界且可配置边界的 JSON 与原生 gRPC；可组合固定出站调用、handler-local `var` 与有界循环 | 缺响应体编排与完整 `.rut` 转码模块（`P1`–`P3`） | S4.1 |
 | K005 | WebSocket 长连接代理 | 已支持 | `websocket(up)` 透传与 [websocket-terminate.md](websocket-terminate.md) | 高阶帧改写见 K006 | — |
 | K006 | WebSocket 逐消息大小限制与内容校验 | 部分支持 | 分片检查（`WsForward`/`WsClose`/`WsMessageField`）与 `message.forward(text)`、`message.forward(bytes)` 消息级替换 | 缺主动帧注入与大消息流式校验（`P2`） | S4.1 |
-| K007 | SSE、流式接口 | 部分支持 | 透明 `forward` 可流式透传 | 缺流式分块钩子、背压与取消控制（`P2`） | S4.1 |
+| K007 | SSE、流式接口 | 部分支持 | 明文 HTTP/1 的 `forward` 透传分块响应，并可选上游读取空闲超时；下游阻塞时暂停计时 | 缺 SSE 事件解析、改写、主动心跳和脚本级取消钩子；该空闲超时不覆盖 TLS、HTTP/2 或 close-delimited 响应（`P2`） | S4.1 |
 | K008 | TCP/UDP 四层代理 | 缺失 | 仅 L7 入口；出站已有固定端点 [net-clients.md](net-clients.md) | 修订 L7-only 范围，补 L4 TCP/UDP 入口（`P5`） | S4.2 |
 | K009 | TLS 终止、SNI 分流及 TLS 透传 | 部分支持 | 下游单 `TlsServerContext`（[tls.h](../include/rut/runtime/tls.h)） | 缺 SNI 多证书（`P5`）与 L4 SNI 透传（`P5`） | S3.2 / S4.2 |
 | K010 | HTTP/3/QUIC | 待评估 | 无 | 需独立评估底座与无 stdlib/静态加密约束（`P5`） | S4.2 |
