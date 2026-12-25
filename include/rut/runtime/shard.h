@@ -687,7 +687,7 @@ private:
             (void)sched_setaffinity(0, sizeof(cpuset), &cpuset);
         }
 #endif
-        bind_local_http_cache(&self->http_cache[0]);
+        bind_local_http_cache(self->http_cache.data());
         self->control.adopt_consumers();
         self->loop->run();
         set_shard_consumers(nullptr);
