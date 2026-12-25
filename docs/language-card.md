@@ -5352,3 +5352,9 @@ The [rewrite example](../examples/ai-rewrite.rut) validates a closed translation
 request, calls the fixed chat adapter, and constructs a fresh business request
 from its checked answer. See [the contract](ai-rewrite.md). This uses existing
 Rut helpers and HTTPS calls; it does not mutate or forward the original request.
+
+### Fixed AI response rewrite profile
+
+The [article example](../examples/ai-response-rewrite.rut) validates a fixed
+public article source response, requests a summary from the fixed chat adapter,
+and returns a fresh response. See [the contract](ai-response-rewrite.md).

@@ -1,0 +1,28 @@
+import "middleware/ai_proxy.rut"
+import "middleware/ai_response_rewrite.rut"
+
+route GET "/articles/:id" {
+    let id = req.params.id
+    guard id.matches(re"^[A-Za-z0-9_-]{1,32}$") && req.path == "/articles/" + id else { return 400 }
+    guard let request = ai_response_rewrite.sourceRequest(id) else { return 503 }
+    let pendingSource = httpCall(env("ARTICLE_ENDPOINT"), request, 1000)
+    guard let source = pendingSource else { return 502 }
+    guard let text = articleText(source, id) else { return 502 }
+    guard let message = ai_proxy.requestFor("chat", ai_response_rewrite.prompt(text)) else { return 503 }
+    let pendingModel = httpCall(env("CHAT_ENDPOINT"), message, 1000)
+    guard let model = pendingModel else { return 502 }
+    let answer = ai_proxy.checkedAnswer("chat", model)
+    guard let summary = answer else { return 502 }
+    let encoded = ai_response_rewrite.responseBody(id, summary)
+    guard let body = encoded else { return 502 }
+    return response(200, body: body, headers: {"Content-Type": "application/json", "Cache-Control": "no-store"})
+}
+route "/" { return 404 }
+
+func articleText(_ source: Json, _ id: str) -> str {
+    guard let document = ai_proxy.result(source) else { nil }
+    guard ai_proxy.shape(document, 2) && ai_proxy.field(document, "/id").or("") == id else { nil }
+    guard let text = ai_proxy.field(document, "/text") else { nil }
+    guard Bytes(text).count > 0 && Bytes(text).count <= 400 else { nil }
+    text
+}
