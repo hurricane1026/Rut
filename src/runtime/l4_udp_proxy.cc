@@ -323,12 +323,16 @@ class Proxy {
             return;
         }
         const auto offset = watch_id - range_constant<2>();
-        const int slot = static_cast<int>(offset.value() / 2);
-        Peer& p = peer(slot);
+        range_int<0, kPeers> slot;
+        if (!slot.try_set(bounded_quotient<2>(offset.to_u64()).value())) {
+            failed_ = true;
+            return;
+        }
+        Peer& p = peer(slot.to<int>());
         if (!p.active || p.retiring) return;
         if (e.result < 0)
             p.retiring = true;
-        else if (offset.value() % 2 == 0)
+        else if (bounded_remainder<2>(offset.to_u64()).value() == 0)
             p.read_ready = true;
         else
             p.write_ready = true;
