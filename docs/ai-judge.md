@@ -10,7 +10,13 @@ The gateway first calls the fixed verified HTTPS `CHAT_ENDPOINT` using the
 `chat` provider from the [AI proxy profile](ai-proxy.md). The candidate answer
 must pass the existing strict provider response checks, be nonempty and at most
 512 UTF-8 bytes, and follow the same whitespace and control-character rules as
-the prompt. A failed or invalid provider response returns 502 before evaluation.
+the prompt. Each text must also fit within 1800 bytes after it is encoded as a
+JSON string, serialized, then encoded as a JSON string and serialized again.
+The fixed evaluator envelope uses 371 bytes, so two strings at this limit keep
+the complete request to 3971 bytes. The existing 4096-byte full-request check
+remains in place. An oversized prompt returns 422 before the provider call; an
+oversized answer returns 502 before evaluation. A failed or invalid provider
+response also returns 502 before evaluation.
 
 The gateway constructs a Rut compact JSON object with `prompt` first and
 `answer` second, then computes its SHA-256 as lowercase hex. JSON strings use

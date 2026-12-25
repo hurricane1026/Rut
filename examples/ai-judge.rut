@@ -8,13 +8,20 @@ func jsonPost(_ doc: Json) -> Json {
 func usable(_ text: str, _ limit: i32) -> bool {
     Bytes(text).count <= limit && text.trim() != "" && text.matches(re"^[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+$")
 }
+func evaluatorTextFits(_ text: str) -> bool {
+    guard let once = json.value(text) else { false }
+    guard let firstSerialized = json(once) else { false }
+    guard let nested = json.value(firstSerialized) else { false }
+    guard let wire = json(nested) else { false }
+    Bytes(wire).count <= 1800
+}
 func generate(_ text: str) -> str {
     guard let msg = ai_proxy.requestFor("chat",text) else { nil }
     let pending = httpCall(env("CHAT_ENDPOINT"),msg,1000)
     guard let reply = pending else { nil }
     let checked = ai_proxy.checkedAnswer("chat",reply)
     guard let output = checked else { nil }
-    guard usable(output,512) else { nil }
+    guard usable(output,512) && evaluatorTextFits(output) else { nil }
     output
 }
 func evaluation(_ text: str, _ answer: str, _ key: str) -> Json {
@@ -53,7 +60,7 @@ func publish(_ answer: str, _ value: i32) -> str {
 func prompt(_ doc: Json) -> str {
     guard ai_proxy.shape(doc,1) else { nil }
     guard let text = ai_proxy.field(doc,"/prompt") else { nil }
-    guard usable(text,512) else { nil }
+    guard usable(text,512) && evaluatorTextFits(text) else { nil }
     text
 }
 @requestBodyLimit(max: 2kb)

@@ -34,6 +34,10 @@ def rut_json_string(value):
     return ''.join(parts) + '"'
 
 
+def double_json_string_size(value):
+    return len(rut_json_string(rut_json_string(value)).encode())
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--server', required=True)
@@ -191,6 +195,17 @@ def main():
             send({'prompt': state['prompt']}, 200, ['/chat', '/aux'], h2)
             state.update(prompt='ü' * 256, answer='é' * 256)
             send({'prompt': state['prompt']}, 200, ['/chat', '/aux'], h2)
+            edge_text = 'xy' + '\n' * 256
+            assert len(edge_text.encode()) <= 512
+            assert double_json_string_size(edge_text) == 1800
+            state.update(prompt=edge_text, answer=edge_text)
+            send({'prompt': state['prompt']}, 200, ['/chat', '/aux'], h2)
+            state.update(prompt='xyz' + '\n' * 256)
+            assert double_json_string_size(state['prompt']) == 1801
+            send({'prompt': state['prompt']}, 422, [], h2)
+            state.update(prompt='prompt "\\ café\n', answer='xxxx' + '\n' * 256)
+            assert double_json_string_size(state['answer']) > 1800
+            send({'prompt': state['prompt']}, 502, ['/chat'], h2)
             state.update(prompt='prompt "hello"', answer='candidate answer')
             for mode in ('wrong', 'rubric', 'extra', 'missing', 'unstructured', 'duplicate',
                          'long', 'judge-model', 'error', 'type', 'encoding', 'connection',
@@ -201,7 +216,7 @@ def main():
                 state['mode'] = mode
                 send({'prompt': state['prompt']}, 502, ['/chat'], h2)
             state['mode'] = 'score'
-            for text in ('x' * 513, '\0', ' ', '', 'a\x7fb'):
+            for text in ('x' * 513, 'x' + '\n' * 511, '\0', ' ', '', 'a\x7fb'):
                 send({'prompt': text}, 422, [], h2)
             for raw, status in [(b'{', 400), (b'{"prompt":"x","prompt":"y"}', 400),
                                 (b'{"prompt":7}', 422), (b'{"prompt":"x","model":"chat"}', 422)]:
