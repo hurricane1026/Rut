@@ -6623,3 +6623,18 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter
             LABELS "integration;network;docker" TIMEOUT 300 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
     endforeach()
 endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT)
+    foreach(backend IN ITEMS epoll io_uring)
+        add_test(NAME test_mcp_stdio_bridge_${backend}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_mcp_stdio_bridge.py
+                --server $<TARGET_FILE:rut> --backend ${backend})
+        set_tests_properties(test_mcp_stdio_bridge_${backend} PROPERTIES
+            LABELS "integration;network" RUN_SERIAL TRUE TIMEOUT 120 SKIP_RETURN_CODE 77)
+        add_test(NAME test_mcp_stdio_bridge_sdk_${backend}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_mcp_stdio_bridge.py
+                --server $<TARGET_FILE:rut> --backend ${backend} --sdk)
+        set_tests_properties(test_mcp_stdio_bridge_sdk_${backend} PROPERTIES
+            LABELS "integration;network" RUN_SERIAL TRUE TIMEOUT 120 SKIP_RETURN_CODE 77)
+    endforeach()
+endif()
