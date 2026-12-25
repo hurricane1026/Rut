@@ -163,7 +163,7 @@
 | 编号 | TODO 条目 | 当前状态 | 已有代码 / 文档证据 | 缺口与所需原语 | 目标 Batch |
 |---|---|---|---|---|---|
 | K096 | HTTP 触发 AWS Lambda、Azure Functions、OpenWhisk | 缺失 | 无 | `P1`（`httpCall`）+ `P2` + `.rut` SigV4/HMAC 客户端 | S4.2 |
-| K097 | OpenFunction | 缺失 | 无 | 同 K096 | S4.2 |
+| K097 | OpenFunction | 部分支持 | 固定 HTTPS GET 函数调用，见 [OpenFunction](openfunction.md) | 动态函数路由和通用请求适配未提供 | S4.2 |
 | K098 | 前置/后置自定义函数（Pre/Post Function） | 部分支持 | Rut 本身即编译为原生代码的网关语言；支持 `chain before/after`（头） | 补齐 `P1`–`P2` 后即原生完全覆盖 | S2.3 |
 | K099 | 请求写入 Kafka | 缺失 | 无 | `P3`（动态 `tcp`）+ `.rut` 二进制编解码 Kafka 客户端 | S4.2 |
 | K100 | HTTP 消费 Kafka | 缺失 | 无 | 同 K099 + `P2`（构造响应） | S4.2 |
