@@ -9735,7 +9735,7 @@ template <typename Predicate>
 }
 
 [[nodiscard]] static bool module_has_named_state(const HirModule& mod) {
-    return mod.hashes.len != 0 || mod.gauges.len != 0 || mod.sets.len != 0;
+    return mod.hashes.len != 0 || mod.gauges.len != 0 || mod.sets.len != 0 || mod.lrus.len != 0;
 }
 
 [[nodiscard]] static bool hir_contains_non_bindable_guard_op(const HirExpr& value) {

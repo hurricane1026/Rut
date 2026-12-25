@@ -7732,11 +7732,8 @@ template <typename Predicate>
                    node.kind == MirValueKind::GaugeCapacity ||
                    node.kind == MirValueKind::SetContains || node.kind == MirValueKind::SetAdd ||
                    node.kind == MirValueKind::SetRemove || node.kind == MirValueKind::SetCount ||
-            return node.kind == MirValueKind::LruGet || node.kind == MirValueKind::LruSet ||
-                   node.kind == MirValueKind::LruRemove || node.kind == MirValueKind::CacheGet ||
-                   node.kind == MirValueKind::CacheSet || node.kind == MirValueKind::HashGet ||
-                   node.kind == MirValueKind::HashSet || node.kind == MirValueKind::HashDelete ||
-                   node.kind == MirValueKind::HashCount ||
+                   node.kind == MirValueKind::LruGet || node.kind == MirValueKind::LruSet ||
+                   node.kind == MirValueKind::LruRemove ||
                    (kEventWait &&
                     (node.kind == MirValueKind::Uuid || node.kind == MirValueKind::HashDigest));
         };
@@ -7748,11 +7745,9 @@ template <typename Predicate>
                    node.kind == MirValueKind::GaugeGet || node.kind == MirValueKind::GaugeAcquire ||
                    node.kind == MirValueKind::GaugeCapacity ||
                    node.kind == MirValueKind::SetContains || node.kind == MirValueKind::SetAdd ||
-                   node.kind == MirValueKind::SetRemove || node.kind == MirValueKind::SetCount;
-            return node.kind == MirValueKind::LruGet || node.kind == MirValueKind::LruSet ||
-                   node.kind == MirValueKind::LruRemove || node.kind == MirValueKind::HashGet ||
-                   node.kind == MirValueKind::HashSet || node.kind == MirValueKind::HashDelete ||
-                   node.kind == MirValueKind::HashCount;
+                   node.kind == MirValueKind::SetRemove || node.kind == MirValueKind::SetCount ||
+                   node.kind == MirValueKind::LruGet || node.kind == MirValueKind::LruSet ||
+                   node.kind == MirValueKind::LruRemove;
         };
         for (const auto kSlot : error_local_slots) {
             const auto& init = mir.functions[i].locals.data[kSlot.index()].init;

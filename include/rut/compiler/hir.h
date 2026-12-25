@@ -2078,8 +2078,6 @@ struct HirLruDecl {
     i64 max_value_bytes = 0;
 };
 
-};
-
 // One analyzer-synthesized function name. HIR stores function names as
 // non-owning Str views, so this node owns the bytes for the module's lifetime.
 struct HirGeneratedName {

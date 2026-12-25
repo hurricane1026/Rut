@@ -324,6 +324,9 @@ bool RouteConfig::refresh_timer_generation() {
     e.capacity = slots.to<NativeMetadataSize>();
     e.kind = kind;
     set_instance_count = (slot + range_constant<1>()).to<NativeMetadataSize>();
+    return true;
+}
+
 bool RouteConfig::validate_lru_instances() const {
     range_int<0, kMaxLruInstances + 1> count;
     if (!count.try_set(lru_instance_count)) return false;
