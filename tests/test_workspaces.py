@@ -11,6 +11,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 
 from auth_h2_fixture import request
 
@@ -57,8 +58,27 @@ def main():
             config(name, 'apply', ids[(name, 'one')], '--expect-id', 'none', '--expect-revision', '0')
         manifest.write_text(json.dumps({'version': 1, 'workspaces': entries}))
         manifest.chmod(0o600)
+        catalog = root / 'catalog.json'
+        observations = []
+        catalog_entries = []
+        for environment, cluster, mode in (('dev', 'east', 'match'), ('prod', 'east', 'drift'),
+                                            ('prod', 'west', 'stale'), ('prod', 'missing', 'unknown'),
+                                            ('test', 'future', 'future'), ('test', 'invalid', 'invalid')):
+            path = root / (environment + '-' + cluster + '.json')
+            if mode != 'unknown':
+                path.write_text(json.dumps({'id': ids[('red', 'one')] if mode != 'drift' else 'a' * 64,
+                                            'observedAt': int(time.time()) + (600 if mode == 'future' else -600 if mode == 'stale' else 0)}))
+                if mode == 'invalid':
+                    path.write_text('invalid')
+                path.chmod(0o600)
+            observations.append(path)
+            catalog_entries.append({'team': 'red', 'workspace': 'red', 'environment': environment,
+                                    'cluster': cluster, 'apiId': 'orders', 'apiVersion': 'v1',
+                                    'observation': str(path)})
+        catalog.write_text(json.dumps({'version': 1, 'maxAgeSeconds': 300, 'entries': catalog_entries}))
+        catalog.chmod(0o600)
         base = [sys.executable, args.workspace_cli, '--manifest', str(manifest),
-                '--compiler', args.compiler, '--socket', str(socket_path)]
+                '--compiler', args.compiler, '--socket', str(socket_path), '--catalog', str(catalog)]
         process = subprocess.Popen(base, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'))
         servers = []
@@ -71,7 +91,7 @@ def main():
                     conn.settimeout(4)
                     conn.connect(str(socket_path))
                     conn.sendall(json.dumps(doc).encode())
-                    return json.loads(conn.recv(4096))
+                    return json.loads(conn.recv(32768))
 
             def show(workspace, team=None):
                 return send({'action': 'show', 'workspace': workspace, 'team': team or workspace,
@@ -83,6 +103,19 @@ def main():
                              'expectedId': head['id'], 'expectedRevision': head['revision']})
 
             red, blue = show('red'), show('blue')
+            query = {'action': 'catalog', 'workspace': 'red', 'team': 'red', 'requestId': 'catalog01'}
+            response = send(query)
+            assert response['status'] == 'ok'
+            rows = response['entries']
+            assert [row['state'] for row in rows] == ['match', 'drift', 'unknown', 'stale', 'unknown', 'unknown']
+            assert rows[0]['observedId'] == ids[('red', 'one')] and type(rows[0]['observedAt']) is int
+            assert rows[2]['observedId'] is None and rows[2]['observedAt'] is None
+            assert rows[3]['observedId'] == ids[('red', 'one')] and type(rows[3]['observedAt']) is int
+            assert all(row['observedId'] is None and row['observedAt'] is None for row in rows[4:])
+            assert all(row['apiId'] == 'orders' and row['desiredRevision'] == 1 for row in rows)
+            assert str(root) not in json.dumps(response)
+            assert send(dict(query, team='blue'))['status'] == 'denied'
+            assert send(dict(query, workspace='unknown'))['status'] == 'denied'
             assert red == {'status': 'ok', 'id': ids[('red', 'one')], 'revision': 1}
             assert blue == {'status': 'ok', 'id': ids[('blue', 'one')], 'revision': 1}
             assert show('red', 'blue')['status'] == 'denied'
@@ -196,8 +229,13 @@ def main():
         reject(linked)
         hardlink.unlink()
         manifest.write_text(json.dumps({'version': 1, 'workspaces': entries}))
+        catalog.write_text(json.dumps({'version': 1, 'maxAgeSeconds': 300,
+                                       'entries': catalog_entries + [catalog_entries[0]]}))
+        assert subprocess.run(base, capture_output=True, timeout=5).returncode == 1
+        catalog.write_text(json.dumps({'version': 1, 'maxAgeSeconds': 300, 'entries': catalog_entries}))
         inside = root / 'red' / 'store' / 'manager.sock'
-        overlapping_socket = base[:-1] + [str(inside)]
+        overlapping_socket = base.copy()
+        overlapping_socket[overlapping_socket.index('--socket') + 1] = str(inside)
         assert subprocess.run(overlapping_socket, capture_output=True, timeout=5).returncode == 1
         assert not inside.exists()
         print('workspace authorization, isolation and runtime startup passed')
