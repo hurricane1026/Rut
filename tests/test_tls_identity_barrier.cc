@@ -94,7 +94,11 @@ static void bridge_handshake(TlsEngine& engine, const char* cert, int version) {
         tls_engine_set_output(engine, out, sizeof(out));
         REQUIRE(tls_engine_handshake(engine) != TlsOp::Error);
         auto count = tls_engine_output_len(engine);
-        if (count) REQUIRE(BIO_write(read_bio, out, static_cast<int>(count)) == count);
+        if (count) {
+            range_int<0, 16385> bounded_count;
+            REQUIRE(bounded_count.try_set(count));
+            REQUIRE(BIO_write(read_bio, out, bounded_count.to<int>()) == count);
+        }
     } while (!(cd && engine.handshake_done) &&
              attempt.try_set((attempt + range_constant<1>()).value()));
     REQUIRE(cd && engine.handshake_done);
@@ -105,7 +109,9 @@ static void bridge_handshake(TlsEngine& engine, const char* cert, int version) {
     REQUIRE(tls_engine_write(engine, reinterpret_cast<const u8*>("pong"), 4, &status) == 4);
     REQUIRE(engine.deferred_session_tickets == 0);
     auto count = tls_engine_output_len(engine);
-    REQUIRE(BIO_write(read_bio, out, static_cast<int>(count)) == count);
+    range_int<0, 16385> bounded_count;
+    REQUIRE(bounded_count.try_set(count));
+    REQUIRE(BIO_write(read_bio, out, bounded_count.to<int>()) == count);
     char buf[4];
     REQUIRE(SSL_read(peer, buf, sizeof(buf)) == 4 && memcmp(buf, "pong", 4) == 0);
     SSL_free(peer);
