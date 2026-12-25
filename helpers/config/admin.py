@@ -136,11 +136,12 @@ def parse_request(wire):
 
 
 class Admin:
-    def __init__(self, store, policy, audit, team):
+    def __init__(self, store, policy, audit, team, workspace=None):
         self.store = store
         self.policy = policy
         self.audit = audit
         self.team = team
+        self.workspace = workspace
         self.healthy = True
 
     def record(self, row, phase, status):
@@ -156,6 +157,8 @@ class Admin:
     def handle(self, uid, wire, truncated=False):
         common = {'uid': uid, 'eventId': uuid.uuid4().hex, 'requestId': uuid.uuid4().hex, 'team': None,
                   'action': None, 'expectedRevision': None, 'expectedId': None, 'target': None}
+        if self.workspace is not None:
+            common['workspace'] = self.workspace
 
         def finish(status, **fields):
             if not self.record(common, 'result', status):
