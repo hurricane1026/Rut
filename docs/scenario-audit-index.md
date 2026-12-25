@@ -183,6 +183,6 @@
 - **K009 TLS 终止 / SNI / 透传 — 部分证据。** [TLS 实现](../src/runtime/tls.cc)包含客户端验证及 SNI 设置，[集成测试](../tests/test_integration.cc)包含 TLS 握手和 HTTP/2 ALPN。上游客户端 SNI 不能证明下游 SNI 路由或 TLS 透传；后两项及证书轮换仍需单独审计和验收。
 
 - **K005 WebSocket 代理 — 部分实现，未完成竞品验收。** Rut 提供 `return websocket(chat)` 透明代理入口（[语言卡](language-card.md)）；[集成测试](../tests/test_integration.cc)包含 WebSocket 连接与分片往返。还需固定 Nginx/Envoy 版本并比较握手、超时、背压、半关闭和扩展等行为，不能据此声明完整兼容。
-- **K006 消息检查 — 部分实现，未完成竞品验收。** 终止模式支持 `forward`、`drop`、`close` 和分片重组；[实现](../include/rut/runtime/callbacks_impl.h) 将消息上限约束在一个 slice 内，[测试](../tests/test_ws_terminate.cc)覆盖跨帧 UTF-8、控制帧和总大小限制。[#937](https://github.com/hurricane1026/Rut/pull/937) 已合并；大消息、压缩内容检查和完整竞品差分仍待处理。
+- **K006 消息检查 — 部分实现，未完成竞品验收。** 终止模式支持 `forward`、`drop`、`close`、分片重组和解码后文本增量 UTF-8 校验；消息仍完整缓冲后才调用 handler，最大 262130 字节，并支持压缩输入。见 [WebSocket 终止模式](websocket-terminate.md) 与 [测试](../tests/test_ws_terminate.cc)。主动注帧、流式业务回调和完整竞品差分仍待处理。
 
 每项完成前应补：版本化竞品证据、`.rut` 可运行示例、当前实现和测试链接、正常及失败/取消/回收路径、所需后端和协议矩阵。外部服务或授权约束要单独记录。
