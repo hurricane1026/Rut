@@ -1028,6 +1028,13 @@ target_include_directories(test_http_parser PRIVATE
 add_test(NAME test_http_parser COMMAND test_http_parser)
 set_tests_properties(test_http_parser PROPERTIES LABELS "unit")
 
+add_executable(test_h1_routing_path test_h1_routing_path.cc)
+target_link_libraries(test_h1_routing_path rut_runtime)
+target_include_directories(test_h1_routing_path PRIVATE
+    ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/testing ${CMAKE_CURRENT_SOURCE_DIR})
+add_test(NAME test_h1_routing_path COMMAND test_h1_routing_path)
+set_tests_properties(test_h1_routing_path PROPERTIES LABELS "unit;network")
+
 add_executable(test_http2 test_http2.cc)
 target_link_libraries(test_http2 rut_runtime)
 target_include_directories(test_http2 PRIVATE
@@ -6538,6 +6545,11 @@ endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter_FOUND)
     foreach(weighted_backend epoll io_uring)
+        add_test(NAME test_h1_long_route_${weighted_backend}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_h1_long_route.py
+                --server $<TARGET_FILE:rut> --backend ${weighted_backend})
+        set_tests_properties(test_h1_long_route_${weighted_backend} PROPERTIES
+            LABELS "integration;network;routing" TIMEOUT 90 SKIP_RETURN_CODE 77)
         add_test(NAME test_passive_health_${weighted_backend}
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_passive_health.py
                 --server $<TARGET_FILE:rut> --backend ${weighted_backend})
