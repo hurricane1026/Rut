@@ -5307,3 +5307,10 @@ HTTPS POST access-check. A successful response must bind its identity to the
 verified token. Sharing the Wolf signing key grants token-signing authority;
 clientIP is omitted, so Wolf cannot audit the original client. This does not add
 Rut syntax or a Wolf runtime library. See [the contract](wolf-authorization.md).
+
+### Fixed Azure Functions adapter
+
+The [Azure Functions example](../examples/azure-function.rut) sends one
+bounded lookup to a fixed verified HTTPS function endpoint. Its
+[contract](azure-function.md) defines validation, secret handling and limits.
+This adds no language syntax.
