@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""Real TCP relay smoke and lifecycle tests, using only Python's stdlib."""
+from pathlib import Path
+import re
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+
+def receive_all(sock):
+    parts = []
+    while True:
+        data = sock.recv(16384)
+        if not data:
+            return b''.join(parts)
+        parts.append(data)
+
+
+def main():
+    binary, backend = sys.argv[1:]
+    for args in [('--tcp-proxy',), ('--tcp-proxy', 'localhost:0', '127.0.0.1:1234'),
+                 ('--tcp-proxy', '127.0.0.1:0', '127.0.0.1:0'),
+                 ('--tcp-proxy', '127.0.0.1:1234', '127.0.0.1:1234'),
+                 ('--tcp-proxy', '127.0.0.1:0', '127.0.0.1:1234', '--h2'),
+                 ('--tcp-proxy', '127.0.0.1:0', '127.0.0.1:1234', '--backend', 'epoll', '--shards', '1')]:
+        result = subprocess.run([binary, *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=10)
+        assert result.returncode != 0, (args, result.stdout)
+    listener = socket.socket()
+    listener.bind(('127.0.0.1', 0))
+    listener.listen(8)
+    listener.settimeout(10)
+    errors = []
+    payload = bytes(range(256)) * 2048
+
+    def server():
+        try:
+            for index in range(6):
+                conn, _ = listener.accept()
+                with conn:
+                    conn.settimeout(15)
+                    conn.sendall(b'hello\x00\xff')
+                    if index == 3:
+                        conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+                    elif index == 5:
+                        receive_all(conn)
+                    elif index == 1:
+                        conn.shutdown(socket.SHUT_WR)
+                        assert receive_all(conn) == payload
+                    else:
+                        time.sleep(.1)
+                        assert receive_all(conn) == payload
+                        conn.sendall(payload)
+                        conn.shutdown(socket.SHUT_WR)
+        except BaseException as exc:
+            errors.append(exc)
+
+    thread = threading.Thread(target=server, daemon=True)
+    thread.start()
+    with tempfile.TemporaryDirectory(prefix='rut-tcp-proxy-') as tmp:
+        log_path = Path(tmp) / 'log'
+        with log_path.open('w+') as log:
+            proc = subprocess.Popen([binary, '--tcp-proxy', '127.0.0.1:0',
+                                     f'127.0.0.1:{listener.getsockname()[1]}', '--backend', backend],
+                                    stdout=log, stderr=log)
+            try:
+                deadline = time.monotonic() + 20
+                while time.monotonic() < deadline:
+                    text = log_path.read_text()
+                    if proc.poll() is not None:
+                        if backend == 'io_uring' and 'io_uring is unavailable' in text:
+                            return 77
+                        raise RuntimeError(text)
+                    match = re.search(r'TCP proxy listening on 127\.0\.0\.1:(\d+)', text)
+                    if match and f'Backend: {backend}' in text:
+                        break
+                    time.sleep(.05)
+                else:
+                    raise RuntimeError('startup timeout: ' + log_path.read_text())
+                port = int(match[1])
+                for index in range(3):
+                    with socket.create_connection(('127.0.0.1', port), timeout=15) as conn:
+                        conn.settimeout(15)
+                        greeting = b''
+                        while len(greeting) < 7:
+                            part = conn.recv(7 - len(greeting))
+                            assert part, 'EOF before complete server greeting'
+                            greeting += part
+                        assert greeting == b'hello\x00\xff'
+                        if index == 1:
+                            assert conn.recv(1) == b''
+                        conn.sendall(payload)
+                        conn.shutdown(socket.SHUT_WR)
+                        assert receive_all(conn) == (b'' if index == 1 else payload)
+                with socket.create_connection(('127.0.0.1', port), timeout=10) as conn:
+                    conn.settimeout(10)
+                    try:
+                        receive_all(conn)
+                    except ConnectionResetError:
+                        pass
+                with socket.create_connection(('127.0.0.1', port), timeout=15) as conn:
+                    conn.settimeout(15)
+                    greeting = b''
+                    while len(greeting) < 7:
+                        part = conn.recv(7 - len(greeting))
+                        assert part, 'EOF before reused connection greeting'
+                        greeting += part
+                    assert greeting == b'hello\x00\xff'
+                    conn.sendall(payload)
+                    conn.shutdown(socket.SHUT_WR)
+                    assert receive_all(conn) == payload
+                active = socket.create_connection(('127.0.0.1', port), timeout=10)
+                active.settimeout(10)
+                greeting = b''
+                while len(greeting) < 7:
+                    part = active.recv(7 - len(greeting))
+                    assert part, 'EOF before active session greeting'
+                    greeting += part
+                assert greeting == b'hello\x00\xff'
+                listener.close()
+                with socket.create_connection(('127.0.0.1', port), timeout=10) as rejected:
+                    rejected.settimeout(10)
+                    try:
+                        data = receive_all(rejected)
+                    except ConnectionResetError:
+                        data = b''
+                    assert data == b'', data
+                proc.terminate()
+                active.close()
+                thread.join(15)
+                assert not thread.is_alive() and not errors, errors
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+                    raise AssertionError('proxy failed to stop')
+                listener.close()
+            assert proc.returncode == 0, log_path.read_text()
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
