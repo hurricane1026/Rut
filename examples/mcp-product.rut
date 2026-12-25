@@ -1,0 +1,64 @@
+import "middleware/mcp.rut"
+
+func listTools() -> Json {
+    mcp.fixed("{\"result\":{\"tools\":[{\"name\":\"product_lookup\",\"description\":\"Look up a public product\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\",\"pattern\":\"^[a-zA-Z0-9_-]{1,32}$\"}},\"required\":[\"id\"],\"additionalProperties\":false}}]}}")
+}
+func lookup(_ key: str) -> Json {
+    guard let args = json.value({id:key}) else { nil }
+    guard let body = json(args) else { nil }
+    guard let headers = json.parse("{\"Content-Type\":\"application/json\"}") else { nil }
+    guard let msg = json.value({method:"POST",headers:headers,body:body}) else { nil }
+    httpCall(env("PRODUCT_ENDPOINT"),msg,1000)
+}
+func productResult(_ reply: Json,_ key: str) -> Json {
+    guard let item = mcp.source(reply) else { mcp.unavailable() }
+    guard json.kind(item).or("") == "object" && json.count(item).or(-1)==2 && mcp.field(item,"/id").or("") == key else { mcp.unavailable() }
+    guard let text = mcp.field(item,"/name") else { mcp.unavailable() }
+    guard Bytes(text).count > 0 && Bytes(text).count <= 256 else { mcp.unavailable() }
+    guard let base = mcp.fixed("{\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"\"}]}}") else { nil }
+    guard let value = json.value(text) else { nil }
+    json.set(base,"/result/content/0/text",value)
+}
+func invokeTool(_ doc: Json) -> Json {
+    guard mcp.field(doc,"/params/name").or("") == "product_lookup" else { mcp.invalidParams() }
+    guard let key = mcp.argument(doc) else { mcp.invalidParams() }
+    let pending = lookup(key)
+    guard let reply = pending else { mcp.unavailable() }
+    productResult(reply,key)
+}
+func dispatch(_ method: str,_ doc: Json) -> Json {
+    if method == "initialize" { mcp.initialize(doc) } else {
+        if method == "ping" { if mcp.emptyParams(doc) { mcp.fixed("{\"result\":{}}") } else { mcp.invalidParams() } } else {
+            if method == "tools/list" { if mcp.emptyParams(doc) { listTools() } else { mcp.invalidParams() } } else {
+                if method == "tools/call" { invokeTool(doc) } else {
+                    mcp.fixed("{\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}")
+                }
+            }
+        }
+    }
+}
+func responseFor(_ method: str,_ doc: Json) -> str {
+    guard let id = json.get(doc,"/id") else { nil }
+    guard mcp.validId(id) else { nil }
+    let pending = dispatch(method,doc)
+    guard let value = pending else { nil }
+    mcp.formatReply(id,value)
+}
+route GET "/mcp" {
+    guard mcp.hostOK(req.headerCount("Host"),req.header("Host").or("")) && mcp.originOK(req.headerCount("Origin"),req.header("Origin").or("")) else { return 403 }
+    return response(405,headers:{"Allow":"POST"})
+}
+@requestBodyLimit(max: 4kb)
+route POST "/mcp" {
+    guard req.path == "/mcp" && mcp.hostOK(req.headerCount("Host"),req.header("Host").or("")) && mcp.originOK(req.headerCount("Origin"),req.header("Origin").or("")) else { return 403 }
+    guard req.uniqueHeader("Content-Type").or("").matches(re"(?i)^application/json(; *charset=utf-8)?$") && req.headerCount("Content-Encoding")==0 else { return 415 }
+    guard req.uniqueHeader("Accept").or("").matches(re"(?i)^(application/json, *text/event-stream|text/event-stream, *application/json)$") else { return 406 }
+    guard let doc = json.parse(req.body) else { return 400 }
+    guard let method = mcp.methodOf(doc) else { return 400 }
+    guard mcp.versionOK(method,req.headerCount("MCP-Protocol-Version"),req.header("MCP-Protocol-Version").or("")) else { return 400 }
+    guard method != "notifications/initialized" || json.get(doc,"/id") != nil else { return response(202,body:"",headers:{"Cache-Control":"no-store"}) }
+    let result = responseFor(method,doc)
+    guard let body = result else { return 400 }
+    return response(200,body:body,headers:{"Content-Type":"application/json","Cache-Control":"no-store"})
+}
+route "/" { return 404 }

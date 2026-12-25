@@ -1,0 +1,86 @@
+func field(_ doc: Json,_ path: str) -> str {
+    guard let f = json.get(doc,path) else { nil }
+    json.string(f)
+}
+func kind(_ doc: Json,_ path: str) -> str {
+    guard let f = json.get(doc,path) else { nil }
+    json.kind(f)
+}
+func validId(_ id: Json) -> bool {
+    if json.kind(id).or("") == "string" {
+        guard let text = json.string(id) else { false }
+        Bytes(text).count <= 128
+    } else { json.int(id) != nil }
+}
+func envelope(_ doc: Json) -> bool {
+    guard json.kind(doc).or("") == "object" && field(doc,"/jsonrpc").or("") == "2.0" else { false }
+    guard let method = field(doc,"/method") else { false }
+    guard !method.isEmpty else { false }
+    if let id = json.get(doc,"/id") {
+        guard validId(id) && method != "notifications/initialized" else { false }
+        if let params = json.get(doc,"/params") {
+            json.kind(params).or("") == "object" && json.count(doc).or(-1) == 4
+        } else { json.count(doc).or(-1) == 3 }
+    } else {
+        guard method == "notifications/initialized" else { false }
+        if let params = json.get(doc,"/params") {
+            json.kind(params).or("") == "object" && json.count(params).or(-1) == 0 && json.count(doc).or(-1) == 3
+        } else { json.count(doc).or(-1) == 2 }
+    }
+}
+func methodOf(_ doc: Json) -> str {
+    guard envelope(doc) else { nil }
+    field(doc,"/method")
+}
+func fixed(_ text: str) -> Json { json.parse(text) }
+func invalidParams() -> Json { fixed("{\"error\":{\"code\":-32602,\"message\":\"Invalid params\"}}") }
+func unavailable() -> Json { fixed("{\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"Unavailable\"}]}}") }
+func emptyParams(_ doc: Json) -> bool {
+    guard let params = json.get(doc,"/params") else { true }
+    json.kind(params).or("") == "object" && json.count(params).or(-1) == 0
+}
+func initialize(_ doc: Json) -> Json {
+    guard let params = json.get(doc,"/params") else { invalidParams() }
+    guard json.count(params).or(-1) == 3 && field(doc,"/params/protocolVersion").or("") != "" && kind(doc,"/params/capabilities").or("") == "object" else { invalidParams() }
+    guard let info = json.get(doc,"/params/clientInfo") else { invalidParams() }
+    guard json.kind(info).or("") == "object" && json.count(info).or(-1) == 2 && field(info,"/name").or("") != "" && field(info,"/version").or("") != "" else { invalidParams() }
+    fixed("{\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"catalog\",\"version\":\"1.0\"}}}")
+}
+func formatReply(_ id: Json,_ value: Json) -> str {
+    guard let version = json.value("2.0") else { nil }
+    guard let v = json.member(value,"jsonrpc",version) else { nil }
+    guard let out = json.member(v,"id",id) else { nil }
+    json(out)
+}
+func connectionValid(_ reply: Json) -> bool {
+    guard json.get(reply,"/headers/proxy-connection/0") == nil && json.get(reply,"/headers/connection/1") == nil else { false }
+    guard let conn = json.get(reply,"/headers/connection/0") else { true }
+    guard let text = json.string(conn) else { false }
+    text.matches(re"(?i)^(close|keep-alive)$")
+}
+func source(_ reply: Json) -> Json {
+    guard json.bool(json.get(reply,"/ok").or(reply)).or(false) && json.int(json.get(reply,"/status").or(reply)).or(0) == 200 else { nil }
+    guard field(reply,"/headers/content-type/0").or("").matches(re"(?i)^application/json$") && json.get(reply,"/headers/content-type/1") == nil else { nil }
+    guard json.get(reply,"/headers/content-encoding/0") == nil && connectionValid(reply) else { nil }
+    guard let body = field(reply,"/body") else { nil }
+    guard Bytes(body).count <= 4096 else { nil }
+    json.parse(body)
+}
+func argument(_ doc: Json) -> str {
+    guard let params = json.get(doc,"/params") else { nil }
+    guard json.kind(params).or("") == "object" && json.count(params).or(-1) == 2 else { nil }
+    guard let args = json.get(doc,"/params/arguments") else { nil }
+    guard json.kind(args).or("") == "object" && json.count(args).or(-1) == 1 else { nil }
+    guard let key = field(args,"/id") else { nil }
+    guard key.matches(re"^[a-zA-Z0-9_-]{1,32}$") else { nil }
+    key
+}
+func originOK(_ count: i32,_ origin: str) -> bool {
+    count == 0 || (count == 1 && origin == "https://app.example")
+}
+func hostOK(_ count: i32,_ host: str) -> bool {
+    count == 1 && host.matches(re"(?i)^(localhost|127[.]0[.]0[.]1)(:[0-9]{1,5})?$")
+}
+func versionOK(_ method: str,_ count: i32,_ version: str) -> bool {
+    (method == "initialize" && count == 0) || (count == 1 && version == "2025-06-18")
+}
