@@ -31,7 +31,8 @@ bool load_native_program(const char* source,
                          u8 opt = 2,
                          bool request_ebpf_plan = false,
                          u32 upstream_dns_server = 0,
-                         u16 upstream_dns_port = 53);
+                         u16 upstream_dns_port = 53,
+                         bool routes_only = false);
 // Diagnostic/export only; these APIs do not attach programs to business sockets.
 bool write_ebpf_plan_json(const NativeProgram& program, int fd);
 bool export_ebpf_bytecode(const NativeProgram& program,

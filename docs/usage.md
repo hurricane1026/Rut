@@ -176,6 +176,24 @@ curl -i http://127.0.0.1:8080/proxy    # -> proxied response from origin
 Stop it with `Ctrl-C` (SIGINT) or SIGTERM — it drains connections
 gracefully before exiting.
 
+For a restricted two-version route selection, supply an explicit port and an
+alternate source at startup.
+
+```bash
+./build/src/rut 8080 primary.rut --alternate-config alternate.rut &
+pid=$!
+kill -USR1 "$pid"  # select alternate
+kill -USR2 "$pid"  # restore primary
+```
+
+Both programs compile before listening. Wait for `Config installed: alternate
+ticket=N` or `Config installed: primary ticket=N` to confirm that every shard
+accepted the selection. Requests already running may finish under the previous
+configuration. The sources must be trusted and unchanged during compilation.
+Only bounded literal-return routes are admitted. Imports, upstreams, listeners,
+logging and other effects are excluded. See the [full profile and receipt
+contract](shard-config-batches.md#preloaded-two-version-selection).
+
 ### Command-line options
 
 | Argument | Meaning | Default |
@@ -183,6 +201,7 @@ gracefully before exiting.
 | `<port>` (positional) | Listen port (`0` = ephemeral) | `8080` |
 | `<path.rut>` (positional) | Program to load and serve | none (route-less) |
 | `--compile PATH` | Compile and serve a program using the managed compiler subprocess | none |
+| `--alternate-config PATH` | Preload a second restricted route-only source for signal selection (Linux/JIT, explicit port required) | none |
 | `--shards N` | Number of per-core shards; one shard binds exclusively, multiple shards share the port with `SO_REUSEPORT` on Linux | auto (CPU count) |
 | `--no-pin` | Do not pin shard threads to CPUs | pin on |
 | `--drain N` | Graceful drain window, seconds | `30` |
