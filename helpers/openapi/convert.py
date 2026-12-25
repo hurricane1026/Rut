@@ -141,7 +141,7 @@ def scalar(schema, where):
     raise Invalid(pointer(where, 'type'), 'expected string, boolean or integer')
 
 
-def object_schema(schema, where, allow_array):
+def object_schema(schema, where, allow_array, array_limit=16):
     obj(schema, where, ('type', 'properties', 'required', 'additionalProperties'))
     if schema['type'] != 'object':
         raise Invalid(pointer(where, 'type'), 'expected object')
@@ -173,11 +173,11 @@ def object_schema(schema, where, allow_array):
             if not allow_array or array_count != 0:
                 raise Invalid(child_path, 'only one object array is supported')
             obj(child, child_path, ('type', 'items', 'minItems', 'maxItems'))
-            low = integer(child['minItems'], pointer(child_path, 'minItems'), 0, 16)
-            high = integer(child['maxItems'], pointer(child_path, 'maxItems'), 0, 16)
+            low = integer(child['minItems'], pointer(child_path, 'minItems'), 0, array_limit)
+            high = integer(child['maxItems'], pointer(child_path, 'maxItems'), 0, array_limit)
             if low > high:
                 raise Invalid(pointer(child_path, 'maxItems'), 'maxItems is below minItems')
-            items = object_schema(child['items'], pointer(child_path, 'items'), False)
+            items = object_schema(child['items'], pointer(child_path, 'items'), False, array_limit)
             result.append((key, ('array', low, high, items)))
             array_count += 1
         else:
@@ -185,7 +185,7 @@ def object_schema(schema, where, allow_array):
     return result
 
 
-def validate(document):
+def validate(document, validate_response=False):
     obj(document, '', ('openapi', 'info', 'paths'))
     if document['openapi'] != '3.0.3':
         raise Invalid('/openapi', 'expected 3.0.3')
@@ -195,6 +195,8 @@ def validate(document):
     paths = document['paths']
     if type(paths) is not dict or not 1 <= len(paths) <= 2:
         raise Invalid('/paths', 'expected 1..2 static paths')
+    if validate_response and len(paths) != 1:
+        raise Invalid('/paths', 'response validation requires exactly one path')
     routes = []
     for path in sorted(paths):
         at = pointer('/paths', path)
@@ -214,18 +216,31 @@ def validate(document):
         content = obj(request['content'], content_at, ('application/json',))
         media_at = pointer(content_at, 'application/json')
         media = obj(content['application/json'], media_at, ('schema',))
-        schema = object_schema(media['schema'], pointer(media_at, 'schema'), True)
+        schema = object_schema(media['schema'], pointer(media_at, 'schema'), True,
+                               4 if validate_response else 16)
         responses_at = pointer(operation_path, 'responses')
         responses = operation['responses']
         if type(responses) is not dict or not responses:
             raise Invalid(responses_at, 'expected status descriptions')
+        if validate_response and set(responses) != {'200'}:
+            raise Invalid(responses_at, 'response validation requires only status 200')
         for code, response in responses.items():
             response_at = pointer(responses_at, code)
             if not STATUS.fullmatch(code):
                 raise Invalid(response_at, 'expected three-digit HTTP status')
-            entry = obj(response, response_at, ('description',))
+            entry = obj(response, response_at,
+                        ('description', 'content') if validate_response else ('description',))
             nonempty_string(entry['description'], pointer(response_at, 'description'))
-        routes.append((path, schema))
+        if validate_response:
+            response_at = pointer(responses_at, '200')
+            content_at = pointer(response_at, 'content')
+            content = obj(responses['200']['content'], content_at, ('application/json',))
+            media_at = pointer(content_at, 'application/json')
+            media = obj(content['application/json'], media_at, ('schema',))
+            result_schema = object_schema(media['schema'], pointer(media_at, 'schema'), True, 4)
+            routes.append((path, schema, result_schema))
+        else:
+            routes.append((path, schema))
     return routes
 
 
@@ -295,6 +310,79 @@ def generate(routes, port):
     return '\n'.join(lines)
 
 
+def emit_response_object(name, fields):
+    lines = emit_object(name, fields)
+    array = next(((key, spec) for key, spec in fields if spec[0] == 'array'), None)
+    if array is None:
+        lines += [f'func {name}Items(_ doc: Json) -> bool {{ true }}', '']
+        return lines
+    key, spec = array
+    lines += emit_object(f'{name}Item', spec[3])
+    lines += [f'func {name}ItemAt(_ items: Json, _ index: i32) -> bool {{',
+              '    guard let item = json.at(items, index) else { false }',
+              f'    {name}Item(item)', '}', '',
+              f'func {name}Items(_ doc: Json) -> bool {{',
+              f'    guard let items = json.get(doc, "/{key}") else {{ false }}',
+              '    guard let count = json.count(items) else { false }']
+    for index in range(4):
+        lines.append(f'    guard count <= {index} || {name}ItemAt(items, {index}) else {{ false }}')
+    lines += ['    true', '}', '']
+    return lines
+
+
+def generate_response(routes):
+    path, request_schema, response_schema = routes[0]
+    lines = ['// Generated from a validated OpenAPI request/response subset. Do not edit.', '']
+    lines += emit_response_object('checkRequest', request_schema)
+    lines += emit_response_object('checkResponse', response_schema)
+    lines += [
+        'func makeMessage(_ body: str) -> Json {',
+        '    guard let headers = json.parse("{\\"Content-Type\\":\\"application/json\\"}") else { nil }',
+        '    json.value({method: "POST", headers: headers, body: body})',
+        '}', '',
+        'func validConnection(_ reply: Json) -> bool {',
+        '    guard json.get(reply, "/headers/proxy-connection/0") == nil &&',
+        '        json.get(reply, "/headers/connection/1") == nil else { false }',
+        '    guard let first = json.get(reply, "/headers/connection/0") else { true }',
+        '    guard let value = json.string(first) else { false }',
+        '    value.matches(re"(?i)^(close|keep-alive)$")',
+        '}', '',
+        'func validResponseHeaders(_ reply: Json) -> bool {',
+        '    guard json.bool(json.get(reply, "/ok").or(reply)).or(false) &&',
+        '        json.int(json.get(reply, "/status").or(reply)).or(0) == 200 else { false }',
+        '    guard validConnection(reply) else { false }',
+        '    guard let first = json.get(reply, "/headers/content-type/0") else { false }',
+        '    guard json.get(reply, "/headers/content-type/1") == nil else { false }',
+        '    guard json.get(reply, "/headers/content-encoding/0") == nil else { false }',
+        '    guard let contentType = json.string(first) else { false }',
+        '    contentType.matches(re"(?i)^application/json$")',
+        '}', '',
+        'func payload(_ reply: Json) -> str {',
+        '    guard validResponseHeaders(reply) else { nil }',
+        '    guard let body = json.string(json.get(reply, "/body").or(reply)) else { nil }',
+        '    guard Bytes(body).count <= 4096 else { nil }',
+        '    guard let doc = json.parse(body) else { nil }',
+        '    guard checkResponse(doc) && checkResponseItems(doc) else { nil }',
+        '    body',
+        '}', '',
+        '@requestBodyLimit(max: 2kb)',
+        f'route POST "{path}" {{',
+        f'    guard req.pathOnly == "{path}" else {{ return 404 }}',
+        f'    guard req.path == "{path}" else {{ return 400 }}',
+        '    guard req.headerCount("Content-Type") == 1 && req.headerCount("Content-Encoding") == 0 &&',
+        '        req.header("Content-Type").or("").matches(re"(?i)^application/json$") else { return 415 }',
+        '    let body = req.body',
+        '    guard let doc = json.parse(body) else { return 400 }',
+        '    guard checkRequest(doc) && checkRequestItems(doc) else { return 422 }',
+        '    guard let message = makeMessage(body) else { return 502 }',
+        '    let pending = httpCall(env("OPENAPI_ENDPOINT"), message, 1000)',
+        '    guard let reply = pending else { return 502 }',
+        '    guard let result = payload(reply) else { return 502 }',
+        '    return response(200, body: result, headers: {"Content-Type": "application/json", "Cache-Control": "no-store"})',
+        '}', '']
+    return '\n'.join(lines)
+
+
 def publish(path, source):
     if path is None:
         sys.stdout.write(source)
@@ -318,12 +406,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('input', help='OpenAPI JSON file (at most 64 KiB)')
     parser.add_argument('-o', '--output', help='atomically replace this file after validation')
-    parser.add_argument('--upstream-port', type=int, default=9000)
+    destination = parser.add_mutually_exclusive_group()
+    destination.add_argument('--upstream-port', type=int)
+    destination.add_argument('--validate-response', action='store_true')
     args = parser.parse_args()
-    if not 1 <= args.upstream_port <= 65535:
+    if args.upstream_port is not None and not 1 <= args.upstream_port <= 65535:
         parser.error('--upstream-port must be 1..65535')
     try:
-        source = generate(validate(load(args.input)), args.upstream_port)
+        routes = validate(load(args.input), args.validate_response)
+        source = (generate_response(routes) if args.validate_response else
+                  generate(routes, args.upstream_port if args.upstream_port is not None else 9000))
         publish(args.output, source)
     except Invalid as exc:
         print(f'{args.input}:{exc.pointer}: {exc}', file=sys.stderr)
