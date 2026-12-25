@@ -58556,7 +58556,7 @@ TEST(frontend, checked_index_range_forward_preflight_block_budget) {
     for (const auto block : blocks) {
         const auto i = block.index();
         function.blocks[i] = MirBlock{};
-        if (i + 1 == MirFunction::kMaxBlocks) {
+        if (::rut::test::checked_test_sum<long>(i, 1) == MirFunction::kMaxBlocks) {
             function.blocks[i].term = terminal;
         } else {
             function.blocks[i].term.kind = MirTerminatorKind::Jump;

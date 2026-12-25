@@ -60,7 +60,7 @@ u32 format_handler_symbol(Str name, char* out, u32 out_size) {
     }
 
     i64 max_pos = 0;
-    if (kOutSize > 1) max_pos = kOutSize - 2;
+    if (kOutSize > 1) max_pos = (range_int{out_size} - range_constant<2>()).value();
     if (max_pos > 254) max_pos = 254;
     for (::safecpp::range_int<0> i; i < name.len.value() && pos < max_pos; ++i) {
         out[(pos++).index()] = name.ptr[i.index()];
@@ -4070,7 +4070,10 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                          i < type->struct_def->field_count;
                          ++i) {
                         path[depth] = LLVMConstInt(c.i32_ty, i.to<unsigned>(), 0);
-                        if (!self(self, type->struct_def->fields()[i.index()].type, depth + 1))
+                        if (!self(self,
+                                  type->struct_def->fields()[i.index()].type,
+                                  (range_int{depth}.min(range_constant<9>()) + range_constant<1>())
+                                      .to<unsigned>()))
                             return false;
                     }
                 }

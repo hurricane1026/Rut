@@ -42,9 +42,11 @@ Str trim_ows(Str value) {
 }
 
 int base64_value(char value) {
-    if (value >= 'A' && value <= 'Z') return value - 'A';
-    if (value >= 'a' && value <= 'z') return value - 'a' + 26;
-    if (value >= '0' && value <= '9') return value - '0' + 52;
+    if (value >= 'A' && value <= 'Z') return (range_int{value} - range_constant<'A'>()).to<int>();
+    if (value >= 'a' && value <= 'z')
+        return (range_int{value} - range_constant<'a'>() + range_constant<26>()).to<int>();
+    if (value >= '0' && value <= '9')
+        return (range_int{value} - range_constant<'0'>() + range_constant<52>()).to<int>();
     if (value == '+') return 62;
     if (value == '/') return 63;
     return -1;
@@ -184,7 +186,8 @@ struct CommaItems {
                                             i64 storage_capacity,
                                             i64* out_offers_len) {
     if (storage_capacity < kAcceptLength.value()) return false;
-    const i64 capacity = storage_capacity - kAcceptLength.value();
+    i64 capacity;
+    if (sub_overflow(storage_capacity, kAcceptLength.value(), &capacity)) return false;
     u8* const offers = storage + kAcceptLength.index();
     i64 cursor = 0;
     for (::safecpp::range_int<0> i; i < range_int{request.header_count}.value(); ++i) {

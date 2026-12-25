@@ -381,7 +381,9 @@ enum class H2PumpStatus : u8 { Blocked, Produced, Invalid };
     if (n > max_frame_size) n = max_frame_size;
     if (n > h2.conn_send_window) n = h2.conn_send_window;
     if (n > stream->send_window) n = stream->send_window;
-    if (n > cap - kHeader) n = cap - kHeader;
+    i64 available;
+    if (sub_overflow(cap, kHeader, &available)) return 0;
+    if (n > available) n = available;
     if (n == 0) return 0;
     range_int<0, range_int{kMaxAllowedFrameSize}.value() + 1> payload;
     u32 next_offset;
@@ -1809,7 +1811,7 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
     if (conn->target_transform_recorded &&
         (kOutcome.kind != JitDispatchOutcome::Kind::Forward || cfg == nullptr ||
          !cfg->target_transform_id_is_valid(conn->target_transform_id) ||
-         cfg->target_transforms[range_int{conn->target_transform_id}.template to<i64>() - 1].mode ==
+         cfg->target_transforms[::rut::one_based_index(conn->target_transform_id)].mode ==
              ForwardTargetTransformMode::CleanPrefix)) {
         h2_emit_status(d, stream_id, 400);
         return;
@@ -2843,12 +2845,14 @@ void on_h2_sent(void* lp, Connection& conn, IoEvent ev) {
     const i64 kSendLen = conn.send_buf.len();
     const i64 kProgress = conn.send_progress;
     const i64 kResult = ev.result;
-    if (kResult < 0 || kProgress > kSendLen || kResult > kSendLen - kProgress) {
+    i64 next;
+    if (kResult < 0 || kProgress > kSendLen || !try_sum(kProgress, kResult, &next) ||
+        next > kSendLen) {
         if (Http2Conn* h2 = resolve_h2(loop, conn)) h2_clear_outbound(*h2);
         loop->close_conn(conn);
         return;
     }
-    const i64 kNext = kProgress + kResult;
+    const i64 kNext = next;
     if (!range_int{kNext}.to(&conn.send_progress)) {
         if (Http2Conn* h2 = resolve_h2(loop, conn)) h2_clear_outbound(*h2);
         loop->close_conn(conn);

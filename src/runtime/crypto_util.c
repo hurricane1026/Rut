@@ -30,8 +30,9 @@ rut_crypto_flag_v1 rut_crypto_digest_hex_v1(rut_crypto_digest_id_v1 algorithm,
         int raw_digest_len = 0;
         __builtin_memcpy(&raw_digest_len, &length, sizeof(raw_digest_len));
         const int digest_len = raw_digest_len;
-        if (digest_len >= 0 && digest_len <= kMaxDigestSize) {
-            const int encoded_size = digest_len + digest_len;
+        int encoded_size;
+        if (digest_len >= 0 && digest_len <= kMaxDigestSize &&
+            !SAFECPP_MUL_OVERFLOW(digest_len, 2, &encoded_size)) {
             rut_crypto_size_v1 encoded_len = 0;
             __builtin_memcpy(&encoded_len, &encoded_size, sizeof(encoded_len));
             if (output && capacity >= encoded_len) {
@@ -77,9 +78,10 @@ rut_crypto_flag_v1 rut_crypto_hmac_sha256_matches_v1(const uint8_t* message,
                                                      rut_crypto_size_v1 prefix_len) {
     const int64_t prefix_size = prefix_len;
     const int64_t signature_size = signature_len;
+    int64_t expected_size;
     if ((!message && message_len) || message_len > 1024u * 1024u || !key || !key_len ||
         key_len > 4096 || !signature || prefix_size > 64 || (!prefix && prefix_size) ||
-        signature_size != prefix_size + 64)
+        SAFECPP_ADD_OVERFLOW(prefix_size, 64, &expected_size) || signature_size != expected_size)
         return 0;
     for (int64_t i = 0; i < prefix_size; rut_advance_i64(&i))
         if (signature[i] != prefix[i]) return 0;
@@ -121,12 +123,9 @@ rut_crypto_flag_v1 rut_crypto_base64_encode_v1(const uint8_t* input,
     __builtin_memcpy(&raw_input_len, &length, sizeof(raw_input_len));
     const int input_len = raw_input_len;
     if (input_len < 0 || input_len > 1024 * 1024) return 0;
-    const int groups = (input_len + 2) / 3;
-    if (groups < 0 || groups > 1024 * 1024) return 0;
-    const int groups2 = groups + groups;
-    if (groups2 < 0 || groups2 > 2 * 1024 * 1024) return 0;
-    const int needed = groups2 + groups2;
-    if (needed < 0 || needed > 4 * 1024 * 1024) return 0;
+    int padded, needed;
+    if (SAFECPP_ADD_OVERFLOW(input_len, 2, &padded) || SAFECPP_MUL_OVERFLOW(padded / 3, 4, &needed))
+        return 0;
     rut_crypto_size_v1 expected_len = 0;
     __builtin_memcpy(&expected_len, &needed, sizeof(expected_len));
     if (capacity <= expected_len) return 0;

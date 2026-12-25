@@ -194,8 +194,7 @@ static_assert(
 static_assert(direct_write_extent_contract(),
               "Direct receive violates physical write extent contract");
 
-// Independently peel the header and the new copy off the observed buffer. The
-// remaining suffix must account for every old origin byte not yet sent.
+// Independently compare buffered plus completed bytes with the header and all received bytes.
 consteval bool buffered_length_contract() {
     constexpr i64 kSizes[] = {0, 1, 2, 3, INT64_MAX - 1, INT64_MAX};
     for (const i64 kBuffered : kSizes)
@@ -211,13 +210,15 @@ consteval bool buffered_length_contract() {
                         const bool kNonnegative = wideBuffered >= 0 && wideHeader >= 0 &&
                                                   wideNew >= 0 && wideReceived >= 0 &&
                                                   wideCompleted >= 0;
-                        const bool kBounds = kNonnegative && wideCompleted <= wideReceived &&
-                                             wideBuffered <= INT64_MAX - wideCompleted &&
-                                             wideReceived <= INT64_MAX - wideNew &&
-                                             wideHeader <= INT64_MAX - wideReceived - wideNew;
+                        __int128_t buffered_total, received_total, with_header;
+                        if (!try_sum(wideBuffered, wideCompleted, &buffered_total) ||
+                            !try_sum(wideReceived, wideNew, &received_total) ||
+                            !try_sum(wideHeader, received_total, &with_header))
+                            return false;
                         const bool kMatches =
-                            kBounds && wideBuffered >= wideHeader &&
-                            wideBuffered - wideHeader == wideReceived + wideNew - wideCompleted;
+                            kNonnegative && wideCompleted <= wideReceived &&
+                            buffered_total <= INT64_MAX && with_header <= INT64_MAX &&
+                            wideBuffered >= wideHeader && buffered_total == with_header;
                         if (ResponseBodyChain::matches_buffered_length(
                                 kBuffered, kHeader, kReceived, kCompleted, kNew) != kMatches)
                             return false;
@@ -236,10 +237,11 @@ consteval bool direct_receive_body_bounds_contract() {
         for (const i64 kDeclared : kLengths)
             for (const i32 kResult : kResults) {
                 const i64 kPositiveResult = kResult;
+                __int128_t total;
                 const bool kFits = kReceived >= 0 && kDeclared >= 0 && kResult > 0 &&
                                    kReceived <= kDeclared && kReceived <= kCap &&
-                                   kPositiveResult <= kDeclared - kReceived &&
-                                   kPositiveResult <= kCap - kReceived;
+                                   try_sum(kReceived, kPositiveResult, &total) &&
+                                   total <= kDeclared && total <= kCap;
                 if (ResponseBodyChain::direct_receive_fits_body(kReceived, kDeclared, kResult) !=
                     kFits)
                     return false;
@@ -261,16 +263,17 @@ consteval bool direct_receive_room_contract() {
             continue;
         }
         const i64 room = kRoom;
-        if (kReceived > INT64_MAX - room || kReceived + room != kCap + 1 || kRoom > INT32_MAX)
-            return false;
+        i64 end;
+        if (!try_sum(kReceived, room, &end) || end != kCap + 1 || kRoom > INT32_MAX) return false;
         range_int<0, __int128_t{INT32_MAX} + 1> probe_range;
         if (!probe_range.try_set(room)) return false;
         const i32 kProbe = probe_range.template to<i32>();
         if (ResponseBodyChain::direct_receive_fits_body(kReceived, INT64_MAX, kProbe)) return false;
         if (kProbe > 1) {
             range_int<0, __int128_t{INT32_MAX} + 1> smaller;
-            if (!smaller.try_set(kProbe - 1) || !ResponseBodyChain::direct_receive_fits_body(
-                                                    kReceived, kCap, smaller.template to<i32>()))
+            if (!smaller.try_set((probe_range - range_constant<1>()).value()) ||
+                !ResponseBodyChain::direct_receive_fits_body(
+                    kReceived, kCap, smaller.template to<int>()))
                 return false;
         }
     }

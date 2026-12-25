@@ -40,9 +40,9 @@ namespace {
            term.forward_timeout_failure_policy_id != 0 &&
            term.forward_timeout_failure_policy_id <= module.failure_policies.len &&
            fixed_upload_head_timeout_policies_valid(
-               module.response_policies[term.forward_response_policy_id - 1],
-               module.failure_policies[term.forward_failure_policy_id - 1],
-               module.failure_policies[term.forward_timeout_failure_policy_id - 1]);
+               module.response_policies[one_based_index(term.forward_response_policy_id)],
+               module.failure_policies[one_based_index(term.forward_failure_policy_id)],
+               module.failure_policies[one_based_index(term.forward_timeout_failure_policy_id)]);
 }
 
 static bool complete_content_length_request_policy_is_admitted_for_term(u8 route_method,
@@ -5285,7 +5285,8 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
     if (term.kind == MirTerminatorKind::Redirect) {
         if (term.commit_response_mutations || term.redirect_policy_id == 0 ||
             term.redirect_policy_id > mir.redirect_policies.len ||
-            !redirect_policy_spec_valid(mir.redirect_policies[term.redirect_policy_id - 1]))
+            !redirect_policy_spec_valid(
+                mir.redirect_policies[one_based_index(term.redirect_policy_id)]))
             return frontend_error(FrontendError::UnsupportedSyntax, term.span);
         if (!b.emit_ret_redirect(term.redirect_policy_id, {term.span.line, term.span.col}))
             return frontend_error(FrontendError::OutOfMemory, term.span);
@@ -5326,9 +5327,10 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
                 term.forward_failure_policy_id > b.mod->failure_policy_count ||
                 term.forward_timeout_failure_policy_id > b.mod->failure_policy_count ||
                 !complete_content_length_buffering_policies_valid(
-                    b.mod->response_policies[term.forward_response_policy_id - 1],
-                    b.mod->failure_policies[term.forward_failure_policy_id - 1],
-                    b.mod->failure_policies[term.forward_timeout_failure_policy_id - 1]))
+                    b.mod->response_policies[one_based_index(term.forward_response_policy_id)],
+                    b.mod->failure_policies[one_based_index(term.forward_failure_policy_id)],
+                    b.mod->failure_policies[one_based_index(
+                        term.forward_timeout_failure_policy_id)]))
                 return frontend_error(FrontendError::UnsupportedSyntax, term.span);
         }
         if (term.forward_load_balance.policy == LoadBalancePolicy::ConsistentHash) {
@@ -5444,12 +5446,12 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
                 return frontend_error(FrontendError::UnsupportedSyntax, term.span);
             if (term.forward_failure_policy_id != 0 &&
                 !forward_failure_policy_spec_valid(
-                    b.mod->failure_policies[term.forward_failure_policy_id - 1]))
+                    b.mod->failure_policies[one_based_index(term.forward_failure_policy_id)]))
                 return frontend_error(FrontendError::UnsupportedSyntax, term.span);
             if (term.forward_timeout_failure_policy_id != 0 &&
                 (term.forward_response_policy_id == 0 || term.forward_failure_policy_id == 0 ||
-                 !forward_timeout_failure_policy_spec_valid(
-                     b.mod->failure_policies[term.forward_timeout_failure_policy_id - 1])))
+                 !forward_timeout_failure_policy_spec_valid(b.mod->failure_policies[one_based_index(
+                     term.forward_timeout_failure_policy_id)])))
                 return frontend_error(FrontendError::UnsupportedSyntax, term.span);
             u16 bundle_id = 0;
             for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < b.mod->policy_bundle_count; ++i) {
@@ -5766,9 +5768,10 @@ void FrontendRirModule::destroy() {
                      term.forward_timeout_failure_policy_id != 0 &&
                      term.forward_timeout_failure_policy_id <= module.failure_policies.len &&
                      complete_content_length_buffering_policies_valid(
-                         module.response_policies[term.forward_response_policy_id - 1],
-                         module.failure_policies[term.forward_failure_policy_id - 1],
-                         module.failure_policies[term.forward_timeout_failure_policy_id - 1])));
+                         module.response_policies[one_based_index(term.forward_response_policy_id)],
+                         module.failure_policies[one_based_index(term.forward_failure_policy_id)],
+                         module.failure_policies[one_based_index(
+                             term.forward_timeout_failure_policy_id)])));
         };
         const bool exact_head =
             head_framing &&
@@ -5818,15 +5821,15 @@ void FrontendRirModule::destroy() {
         forward.forward_timeout_failure_policy_id != 0 &&
         forward.forward_timeout_failure_policy_id <= module.failure_policies.len &&
         response_policy_spec_valid(
-            module.response_policies[forward.forward_response_policy_id - 1]) &&
+            module.response_policies[one_based_index(forward.forward_response_policy_id)]) &&
         forward_failure_policy_spec_valid(
-            module.failure_policies[forward.forward_failure_policy_id - 1]) &&
+            module.failure_policies[one_based_index(forward.forward_failure_policy_id)]) &&
         forward_timeout_failure_policy_spec_valid(
-            module.failure_policies[forward.forward_timeout_failure_policy_id - 1]) &&
+            module.failure_policies[one_based_index(forward.forward_timeout_failure_policy_id)]) &&
         complete_content_length_buffering_policies_valid(
-            module.response_policies[forward.forward_response_policy_id - 1],
-            module.failure_policies[forward.forward_failure_policy_id - 1],
-            module.failure_policies[forward.forward_timeout_failure_policy_id - 1]);
+            module.response_policies[one_based_index(forward.forward_response_policy_id)],
+            module.failure_policies[one_based_index(forward.forward_failure_policy_id)],
+            module.failure_policies[one_based_index(forward.forward_timeout_failure_policy_id)]);
     return entry.effects.len == 0 && function.blocks[1].effects.len == 0 &&
            function.blocks[2].effects.len == 0 && entry.term.kind == MirTerminatorKind::Branch &&
            entry.term.then_block == 1 && entry.term.else_block == 2 && owned &&
@@ -5847,7 +5850,8 @@ void FrontendRirModule::destroy() {
            redirect.forward_response_buffering == ForwardResponseBufferingMode::None &&
            !redirect.has_forward_target_transform && redirect.redirect_policy_id != 0 &&
            redirect.redirect_policy_id <= module.redirect_policies.len &&
-           redirect_policy_spec_valid(module.redirect_policies[redirect.redirect_policy_id - 1]) &&
+           redirect_policy_spec_valid(
+               module.redirect_policies[one_based_index(redirect.redirect_policy_id)]) &&
            &forward == timeout_term && forward.kind == MirTerminatorKind::ForwardUpstream &&
            forward.source_kind == MirTerminatorSourceKind::Literal &&
            forward.local_ref_index == 0xffffffffu && forward.status_code == 0 &&
@@ -8907,10 +8911,12 @@ template <typename Predicate>
                             ? b.emit_select(
                                   neg_start.value(), pos_end.value(), false_v.value(), loc)
                             : rir::Result<rir::ValueId>{};
+                    const i64 neg_max_span = term.use_cmp ? -(rir::kMaxVerifiedLoopBound - 1)
+                                                          : -rir::kMaxVerifiedLoopBound;
                     auto neg_limit =
-                        is_int ? b.emit_integer(rir::TypeKind::Int, -max_span, loc)
+                        is_int ? b.emit_integer(rir::TypeKind::Int, neg_max_span, loc)
                         : is_i64
-                            ? b.emit_const_i64(-max_span, loc)
+                            ? b.emit_const_i64(neg_max_span, loc)
                             : (term.use_cmp
                                    ? b.emit_const_i32(
                                          range_constant<-(rir::kMaxVerifiedLoopBound - 1)>()

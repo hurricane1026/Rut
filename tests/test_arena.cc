@@ -1378,7 +1378,9 @@ TEST(response_body_chain, bulk_overwrite_keeps_committed_payload_exact) {
     REQUIRE(pool.init(8, 0, SlicePool::kMaxCachedSlices, 4).has_value());
     ResponseBodyChain chain;
     REQUIRE(chain.reserve_tail(pool, 0));
-    CHECK_EQ(chain.write_avail(pool), pool.bulk_buffer_size() - ResponseBodyChain::header_size());
+    CHECK_EQ(chain.write_avail(pool),
+             ::rut::test::checked_test_difference<unsigned int>(pool.bulk_buffer_size(),
+                                                                ResponseBodyChain::header_size()));
     u8* bytes = chain.write_ptr(pool);
     __builtin_memset(bytes, 0x5A, 200u * 1024u);
     REQUIRE(chain.record_direct_write(bytes, 200u * 1024u, pool));

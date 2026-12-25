@@ -509,9 +509,11 @@ public:
     [[nodiscard]] static bool try_add_response_read_positive_bytes(i64 current,
                                                                    i32 positive,
                                                                    i64* next) {
-        if (next == nullptr || current < 0 || positive <= 0 || positive > INT64_MAX - current)
+        i64 total;
+        if (next == nullptr || current < 0 || positive <= 0 ||
+            add_overflow(current, positive, &total))
             return false;
-        *next = current + positive;
+        *next = total;
         return true;
     }
 
@@ -890,7 +892,7 @@ public:
                 const i64 delay_ms = this->background_timer_wait_ms(10);
                 range_int<0, __int128_t{UINT32_MAX} + 1> bounded_delay;
                 if (bounded_delay.try_set(delay_ms)) {
-                    struct timespec pause = {0, bounded_delay.template to<long>() * 1'000'000};
+                    struct timespec pause = {0, bounded_delay.scaled_by<1'000'000>().to<long>()};
                     while (clock_nanosleep(CLOCK_MONOTONIC, 0, &pause, &pause) == EINTR) {
                     }
                 }
@@ -1289,12 +1291,10 @@ private:
                 if (c.http1_prebuilt_deadline_config.pinned() &&
                     c.http1_prebuilt_deadline_config.config_ptr()->policy_bundle_id_is_valid(
                         c.http1_prebuilt_deadline_bundle_id)) {
-                    copied_buffering =
-                        c.http1_prebuilt_deadline_config.config_ptr()
-                            ->policy_bundles[range_int{c.http1_prebuilt_deadline_bundle_id}
-                                                 .template to<i64>() -
-                                             1]
-                            .response_buffering;
+                    copied_buffering = c.http1_prebuilt_deadline_config.config_ptr()
+                                           ->policy_bundles[::rut::one_based_index(
+                                               c.http1_prebuilt_deadline_bundle_id)]
+                                           .response_buffering;
                 }
                 if (!http1_pipeline_request_generation_prebuilt_is_stable(
                         c,
@@ -1349,8 +1349,7 @@ private:
             return false;
         const auto& bundle =
             c.request_config.config_ptr()
-                ->policy_bundles[range_int{c.http1_prebuilt_deadline_bundle_id}.template to<i64>() -
-                                 1];
+                ->policy_bundles[::rut::one_based_index(c.http1_prebuilt_deadline_bundle_id)];
         const bool bodyless_get_retained_policy =
             c.http1_prebuilt_deadline_profile ==
                 ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero &&
@@ -1389,13 +1388,12 @@ private:
             return false;
         const auto& response =
             c.request_config.config_ptr()
-                ->response_policies[range_int{c.response_policy_id}.template to<i64>() - 1];
-        const auto& failure =
-            c.request_config.config_ptr()
-                ->failure_policies[range_int{c.failure_policy_id}.template to<i64>() - 1];
+                ->response_policies[::rut::one_based_index(c.response_policy_id)];
+        const auto& failure = c.request_config.config_ptr()
+                                  ->failure_policies[::rut::one_based_index(c.failure_policy_id)];
         const auto& timeout =
             c.request_config.config_ptr()
-                ->failure_policies[range_int{c.timeout_failure_policy_id}.template to<i64>() - 1];
+                ->failure_policies[::rut::one_based_index(c.timeout_failure_policy_id)];
         if (c.http1_prebuilt_response_layout == Http1PrebuiltResponseLayout::HeaderOnlyHead) {
             if (!response_read_deadline_profile_suppresses_head(
                     c.http1_prebuilt_deadline_profile) ||
@@ -1798,8 +1796,8 @@ private:
                 // boundary, while any retry snapshot/pipeline stash remains in
                 // send_buf until both rendezvous owners drain. A live Send has
                 // not reached that callback and belongs to RetrySendBuf instead.
-                const i64 stored = range_int{c.retry_req_send_len}.template to<i64>() +
-                                   range_int{c.pipeline_stash_len}.template to<i64>();
+                const i64 stored =
+                    (range_int{c.retry_req_send_len} + range_int{c.pipeline_stash_len}).value();
                 const bool materialized_get =
                     c.http1_prebuilt_deadline_profile ==
                         ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero &&
@@ -1818,9 +1816,8 @@ private:
                                 c.http1_prebuilt_deadline_config.config_ptr()
                                     ->policy_bundle_id_is_valid(c.http1_prebuilt_deadline_bundle_id)
                             ? c.http1_prebuilt_deadline_config.config_ptr()
-                                  ->policy_bundles[range_int{c.http1_prebuilt_deadline_bundle_id}
-                                                       .template to<i64>() -
-                                                   1]
+                                  ->policy_bundles[::rut::one_based_index(
+                                      c.http1_prebuilt_deadline_bundle_id)]
                                   .response_buffering
                             : ForwardResponseBufferingMode::None,
                         c.http1_prebuilt_deadline_bundle_id,
@@ -1841,10 +1838,8 @@ private:
                                          ->policy_bundle_id_is_valid(
                                              c.http1_prebuilt_deadline_bundle_id)
                                  ? c.http1_prebuilt_deadline_config.config_ptr()
-                                       ->policy_bundles[range_int{
-                                                            c.http1_prebuilt_deadline_bundle_id}
-                                                            .template to<i64>() -
-                                                        1]
+                                       ->policy_bundles[::rut::one_based_index(
+                                           c.http1_prebuilt_deadline_bundle_id)]
                                        .response_buffering
                                  : ForwardResponseBufferingMode::None,
                              c.http1_prebuilt_deadline_bundle_id,
@@ -2180,8 +2175,7 @@ public:
             return false;
         const u16 owner_index = response_read_batch_event_owner[response_read_batch_event_index];
         if (owner_index == 0 || owner_index > response_read_batch_owner_count) return false;
-        const auto& owner =
-            response_read_batch_owners[range_int{owner_index}.template to<i64>() - 1];
+        const auto& owner = response_read_batch_owners[::rut::one_based_index(owner_index)];
         return owner.valid && owner.conn_id == c.id &&
                owner.deadline_generation == deadline_generation && owner.profile == profile &&
                owner.method == method && owner.upstream_episode == upstream_episode &&
@@ -2203,8 +2197,7 @@ public:
             return false;
         const u16 owner_index = response_read_batch_event_owner[response_read_batch_event_index];
         if (owner_index == 0 || owner_index > response_read_batch_owner_count) return false;
-        const auto& owner =
-            response_read_batch_owners[range_int{owner_index}.template to<i64>() - 1];
+        const auto& owner = response_read_batch_owners[::rut::one_based_index(owner_index)];
         return owner.valid && owner.conn_id == c.id &&
                owner.deadline_generation == c.response_read_deadline_generation &&
                owner.profile == c.response_read_deadline_profile &&
@@ -2233,8 +2226,7 @@ public:
             return false;
         const auto& bundle =
             c.request_config.config_ptr()
-                ->policy_bundles[range_int{c.http1_prebuilt_deadline_bundle_id}.template to<i64>() -
-                                 1];
+                ->policy_bundles[::rut::one_based_index(c.http1_prebuilt_deadline_bundle_id)];
         const u8 expected_wait =
             kHttp1WaitHeaderSend |
             (c.upstream_retirement_active ? kHttp1WaitUpstreamRetirement : u8{});
@@ -2347,8 +2339,7 @@ public:
                  c,
                  c.http1_prebuilt_deadline_upload,
                  c.http1_prebuilt_deadline_config.config_ptr()
-                     ->policy_bundles
-                         [range_int{c.http1_prebuilt_deadline_bundle_id}.template to<i64>() - 1]
+                     ->policy_bundles[::rut::one_based_index(c.http1_prebuilt_deadline_bundle_id)]
                      .response_buffering,
                  c.http1_prebuilt_deadline_profile));
         const bool tls_read_timeout = c.tls_active && prebuilt_http11_tls_read_timeout_is_stable(c);
@@ -3153,9 +3144,8 @@ public:
                          c,
                          c.http1_prebuilt_deadline_upload,
                          c.http1_prebuilt_deadline_config.config_ptr()
-                             ->policy_bundles[range_int{c.http1_prebuilt_deadline_bundle_id}
-                                                  .template to<i64>() -
-                                              1]
+                             ->policy_bundles[::rut::one_based_index(
+                                 c.http1_prebuilt_deadline_bundle_id)]
                              .response_buffering,
                          c.http1_prebuilt_deadline_profile));
                 if (!valid || (!explicit_close && !normalize_prebuilt_http1_request_buffer(c))) {
@@ -3969,8 +3959,7 @@ public:
     bool tls_ciphertext_send_is_current(const Connection& c) const {
         if (!tls_ciphertext_send_raw_state_matches(c)) return false;
         const auto& send = backend.send_state.progress(c.id);
-        return range_int{send.offset}.template to<i64>() +
-                   range_int{send.remaining}.template to<i64>() ==
+        return (range_int{send.offset} + range_int{send.remaining}).value() ==
                range_int{c.tls_out_inflight_len}.template to<i64>();
     }
 
@@ -4613,10 +4602,11 @@ public:
                 (queued - range_constant<1>()).to<decltype(deferred_relay_read_count)>();
             for (::safecpp::range_int<0, UINT32_MAX + 1LL> j; j < deferred_relay_read_count; ++j) {
                 deferred_relay_read_ids[j.index()] =
-                    deferred_relay_read_ids[range_int{j.to<unsigned>()}.template to<i64>() + 1];
+                    deferred_relay_read_ids[(range_int{j.to<unsigned>()} + range_constant<1>())
+                                                .index()];
                 deferred_relay_read_episodes[j.index()] =
-                    deferred_relay_read_episodes[range_int{j.to<unsigned>()}.template to<i64>() +
-                                                 1];
+                    deferred_relay_read_episodes[(range_int{j.to<unsigned>()} + range_constant<1>())
+                                                     .index()];
             }
             if (kId >= slots_initialized) continue;
             Connection& c = conns[kId];
@@ -4685,9 +4675,9 @@ public:
                  j < deferred_relay_read_count;
                  ++j) {
                 deferred_relay_read_ids[j.index()] =
-                    deferred_relay_read_ids[range_int{j}.template to<i64>() + 1];
+                    deferred_relay_read_ids[(range_int{j} + range_constant<1>()).index()];
                 deferred_relay_read_episodes[j.index()] =
-                    deferred_relay_read_episodes[range_int{j}.template to<i64>() + 1];
+                    deferred_relay_read_episodes[(range_int{j} + range_constant<1>()).index()];
             }
         }
     }
@@ -5214,7 +5204,7 @@ public:
             c.response_read_deadline_progress_bytes != 0 || cfg == nullptr ||
             !cfg->policy_bundle_id_is_valid(bundle_id))
             return false;
-        const auto& bundle = cfg->policy_bundles[range_int{bundle_id}.template to<i64>() - 1];
+        const auto& bundle = cfg->policy_bundles[::rut::one_based_index(bundle_id)];
         if (!response_read_timeout_seconds_valid(bundle.response_read_timeout_seconds) ||
             bundle.response_read_timeout_seconds != c.response_read_deadline_seconds ||
             bundle.response_policy_id != c.response_policy_id ||
@@ -5577,7 +5567,7 @@ public:
             !valid_upstream_episode(c.upstream_episode) || c.upstream_episode_quarantined ||
             cfg == nullptr || !cfg->policy_bundle_id_is_valid(bundle_id))
             return false;
-        const auto& bundle = cfg->policy_bundles[range_int{bundle_id}.template to<i64>() - 1];
+        const auto& bundle = cfg->policy_bundles[::rut::one_based_index(bundle_id)];
         if (!response_read_timeout_seconds_valid(bundle.response_read_timeout_seconds) ||
             bundle.response_read_timeout_seconds != c.response_read_deadline_seconds ||
             bundle.response_policy_id != c.response_policy_id ||
@@ -5663,7 +5653,7 @@ public:
              ++probes) {
             const u16 index = response_read_batch_owner_index[slot];
             if (index == 0) return 0;
-            if (response_read_batch_owners[range_int{index}.template to<i64>() - 1].conn_id == cid)
+            if (response_read_batch_owners[::rut::one_based_index(index)].conn_id == cid)
                 return index;
             slot = wrap_seq<RingSeqTag>(slot).next().raw() & kResponseReadOwnerIndexMask;
         }
@@ -5678,8 +5668,7 @@ public:
         response_read_batch_owner_count = next.to<decltype(response_read_batch_owner_count)>();
         const u16 index = next.to<u16>();
         if (response_read_batch_owner_index_active) {
-            const u32 cid =
-                response_read_batch_owners[range_int{index}.template to<i64>() - 1].conn_id;
+            const auto cid = position.at(response_read_batch_owners).conn_id;
             const auto hash = (ModularBits{cid} * ModularBits{2654435761u}).bits();
             u32 slot = hash & kResponseReadOwnerIndexMask;
             while (response_read_batch_owner_index[slot] != 0)
@@ -5715,7 +5704,7 @@ public:
 
     u16 find_or_add_precise_timer_batch_owner(u32 cid) {
         if (const u16 index = find_response_read_batch_owner(cid)) {
-            auto& owner = response_read_batch_owners[range_int{index}.template to<i64>() - 1];
+            auto& owner = response_read_batch_owners[::rut::one_based_index(index)];
             const Connection& c = conns[cid];
             if (!c.response_read_timer_owner_is_valid()) {
                 owner.valid = false;
@@ -5771,7 +5760,7 @@ public:
     u16 find_or_add_bounded_terminal_custody_owner(u32 cid) {
         if (cid >= slots_initialized) return 0;
         if (const u16 index = find_response_read_batch_owner(cid)) {
-            auto& owner = response_read_batch_owners[range_int{index}.template to<i64>() - 1];
+            auto& owner = response_read_batch_owners[::rut::one_based_index(index)];
             if (!owner.bounded_terminal_custody) {
                 const Connection& c = conns[cid];
                 owner.bounded_terminal_custody = true;
@@ -5858,7 +5847,7 @@ public:
             return false;
         const auto index = response_read_batch_event_owner[response_read_batch_event_index];
         if (!index || index > response_read_batch_owner_count) return false;
-        const auto& owner = response_read_batch_owners[range_int{index}.template to<i64>() - 1];
+        const auto& owner = response_read_batch_owners[::rut::one_based_index(index)];
         return owner.valid && owner.clean_eof && owner.conn_id == conn.id &&
                owner.upstream_episode == ev.upstream_episode;
     }
@@ -6005,7 +5994,7 @@ public:
             if (response_read_batch_event_owner[i.index()] == 0xffffu) continue;
             const u16 owner_index = find_response_read_batch_owner(ev.conn_id);
             if (owner_index == 0) continue;
-            auto& owner = response_read_batch_owners[range_int{owner_index}.template to<i64>() - 1];
+            auto& owner = response_read_batch_owners[::rut::one_based_index(owner_index)];
             if (owner.bounded_terminal_prospective) continue;
             if (owner.bounded_terminal_custody && ev.type != IoEventType::ResponseReadTimer) {
                 response_read_batch_event_owner[i.index()] = owner_index;
@@ -6201,9 +6190,11 @@ public:
                                 ResponseReadDeadlinePostCommitPhase::Buffering
                         ? c.response_read_deadline_post_commit_raw_header_end
                         : 0;
+                i64 pending;
                 if (completed < 0 || received < completed || header_prefix < 0 ||
                     pre_batch_bytes < header_prefix ||
-                    pre_batch_bytes - header_prefix != received - completed ||
+                    !try_difference(received, completed, &pending) ||
+                    !nonnegative_interval_has_size(header_prefix, pre_batch_bytes, pending) ||
                     c.response_read_deadline_progress_generation != owner.deadline_generation ||
                     c.response_read_deadline_progress_episode != owner.upstream_episode ||
                     c.response_read_deadline_progress_bytes !=
@@ -6513,8 +6504,7 @@ public:
             const u16 owner_index =
                 response_read_batch_event_owner[response_read_batch_event_index];
             if (owner_index != 0 && owner_index <= response_read_batch_owner_count)
-                batch_owner =
-                    &response_read_batch_owners[range_int{owner_index}.template to<i64>() - 1];
+                batch_owner = &response_read_batch_owners[::rut::one_based_index(owner_index)];
         }
         const bool same_batch_clean_eof =
             batch_owner != nullptr && batch_owner->valid && batch_owner->conn_id == c.id &&
@@ -6566,7 +6556,7 @@ public:
         const i64 received = c.response_read_deadline_post_commit_origin_received;
         const i64 buffered_len = c.buffered_response_len();
         if (header <= 0 || received < 0 || header > buffered_len ||
-            received != buffered_len - header)
+            !nonnegative_interval_has_size(header, buffered_len, received))
             return false;
         CompleteContentLengthResponseClassification raw_classification{};
         if (!complete_content_length_raw_origin_matches_pinned(
@@ -6589,7 +6579,8 @@ public:
         const i64 end = owner.expected_copy_end;
         if (!owner.post_commit_at_start)
             return owner.saw_positive && first >= 0 && positive >= 0 && end >= first &&
-                   first <= header && positive == end - first && end == buffered_len;
+                   first <= header && nonnegative_interval_has_size(first, end, positive) &&
+                   end == buffered_len;
 
         if (c.response_read_deadline_progress_generation != owner.deadline_generation ||
             c.response_read_deadline_progress_episode != owner.upstream_episode ||
@@ -6599,8 +6590,8 @@ public:
             return owner.positive_bytes == 0 && owner.first_copy_begin == 0 &&
                    owner.expected_copy_end == 0;
         return first >= 0 && positive >= 0 && end >= first && positive <= received &&
-               positive <= buffered_len && positive == end - first && end == buffered_len &&
-               first == buffered_len - positive;
+               positive <= buffered_len && nonnegative_interval_has_size(first, end, positive) &&
+               end == buffered_len && nonnegative_interval_has_size(positive, buffered_len, first);
     }
 
     [[nodiscard]] bool complete_content_length_expiry_owner_is_valid(
@@ -6632,7 +6623,7 @@ public:
         const i64 received = c.response_read_deadline_post_commit_origin_received;
         const i64 buffered_len = c.buffered_response_len();
         if (header <= 0 || received < 0 || header > buffered_len ||
-            received != buffered_len - header)
+            !nonnegative_interval_has_size(header, buffered_len, received))
             return false;
         CompleteContentLengthResponseClassification raw_classification{};
         if (!complete_content_length_raw_origin_matches_pinned(
@@ -6657,12 +6648,13 @@ public:
                                      owner.expected_copy_end != 0) ||
              owner.saw_positive &&
                  (first < 0 || positive < 0 || end < first || positive > received ||
-                  positive > buffered_len || positive != end - first || end != buffered_len ||
-                  first != buffered_len - positive)))
+                  positive > buffered_len || !nonnegative_interval_has_size(first, end, positive) ||
+                  end != buffered_len ||
+                  !nonnegative_interval_has_size(positive, buffered_len, first))))
             return false;
         if (!owner.post_commit_at_start &&
             (!owner.saw_positive || first < 0 || positive < 0 || end < first || first > header ||
-             positive != end - first || end != buffered_len))
+             !nonnegative_interval_has_size(first, end, positive) || end != buffered_len))
             return false;
         if (c.response_read_timer_last_progress_ns == 0 ||
             response_read_timer_remaining_ms(
@@ -7913,10 +7905,9 @@ private:
             response_read_batch_event_index = i.to<unsigned>();
             const u16 owner_index = response_read_batch_event_owner[i.index()];
             if (owner_index != 0 && owner_index <= response_read_batch_owner_count &&
-                response_read_batch_owners[range_int{owner_index}.template to<i64>() - 1]
+                response_read_batch_owners[::rut::one_based_index(owner_index)]
                     .bounded_terminal_prospective) {
-                auto& owner =
-                    response_read_batch_owners[range_int{owner_index}.template to<i64>() - 1];
+                auto& owner = response_read_batch_owners[::rut::one_based_index(owner_index)];
                 Connection& c = conns[owner.conn_id];
                 const IoEvent& ev = events[i.index()];
                 if (ev.type == IoEventType::ResponseReadTimer) {
@@ -8935,7 +8926,8 @@ public:
                     return false;
             }
             // The time budget is checked after the node, so every tick makes progress.
-            const u64 flush_cost = range_int{idle_trim_nranges}.to_u64() * kIdleTrimFlushNsPerRange;
+            const u64 flush_cost =
+                range_int{idle_trim_nranges}.scaled_by<kIdleTrimFlushNsPerRange>().to_u64();
             u64 projected_deadline = 0;
             if (add_overflow(monotonic_ns(), flush_cost, &projected_deadline) ||
                 projected_deadline >= deadline_ns)
@@ -9520,12 +9512,10 @@ private:
                         const bool valid_bounded_terminal_custody =
                             custody_owner_index != 0 &&
                             custody_owner_index <= response_read_batch_owner_count &&
-                            response_read_batch_owners
-                                [range_int{custody_owner_index}.template to<i64>() - 1]
-                                    .bounded_terminal_custody &&
-                            response_read_batch_owners
-                                [range_int{custody_owner_index}.template to<i64>() - 1]
-                                    .valid &&
+                            response_read_batch_owners[::rut::one_based_index(custody_owner_index)]
+                                .bounded_terminal_custody &&
+                            response_read_batch_owners[::rut::one_based_index(custody_owner_index)]
+                                .valid &&
                             ev.result > 0 && ev.copy_witness == IoEventCopyWitness::Full;
                         const bool deadline_surplus =
                             ev.result > 0 &&
@@ -9686,8 +9676,8 @@ private:
                         const u16 owner_index =
                             response_read_batch_event_owner[response_read_batch_event_index];
                         if (owner_index != 0 && owner_index <= response_read_batch_owner_count) {
-                            const auto& owner = response_read_batch_owners
-                                [range_int{owner_index}.template to<i64>() - 1];
+                            const auto& owner =
+                                response_read_batch_owners[::rut::one_based_index(owner_index)];
                             if (owner.bounded_terminal_custody) break;
                             if (!owner.valid) break;
                             const bool retained_initial_clean_eof =

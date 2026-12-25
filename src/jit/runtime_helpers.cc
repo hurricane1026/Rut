@@ -1077,12 +1077,11 @@ extern "C" [[nodiscard]] u64 rut_helper_http_fanout(ConnectionBase* connection,
     }
     if (!frame->race_active()) {
         range_int<INT64_MIN, 17> started;
-        if (!started.try_set(frame->http_calls_started) ||
-            started.value() + checked_count.value() > 16) {
+        if (!started.try_set(frame->http_calls_started) || (started + checked_count).value() > 16) {
             publish_all_status(-3);
             return 0;
         }
-        frame->http_calls_started = started.value() + checked_count.value();
+        frame->http_calls_started = (started + checked_count).value();
     }
     HttpsEndpoint endpoints[HttpCallWorker::kMaxBatchArms]{};
     Str reqs[HttpCallWorker::kMaxBatchArms]{};
@@ -1538,8 +1537,12 @@ void rut_helper_req_remove_header(void* conn, const char* name, JitHeaderNameLen
     for (::safecpp::range_int<0> j; j < name_len; ++j) {
         u8 a = byte_value(h.ptr[j.index()]);
         u8 b = byte_value(name[j.index()]);
-        if (a >= 'A' && a <= 'Z') a += 'a' - 'A';
-        if (b >= 'A' && b <= 'Z') b += 'a' - 'A';
+        range_int<'A', 'Z' + 1> upper_a;
+        if (upper_a.try_set(range_int{a}.value()))
+            a = (upper_a + range_constant<'a' - 'A'>()).to<decltype(a)>();
+        range_int<'A', 'Z' + 1> upper_b;
+        if (upper_b.try_set(range_int{b}.value()))
+            b = (upper_b + range_constant<'a' - 'A'>()).to<decltype(b)>();
         if (a != b) return false;
     }
     return true;
@@ -3228,7 +3231,7 @@ extern "C" void rut_helper_random_bytes(
     if (!message_size.try_set(message_len) || !key_size.try_set(key_len) ||
         !prefix_size.try_set(prefix_len) || !signature_size.try_set(signature_len) ||
         (message_len && !message) || !key || !signature || (prefix_len && !prefix) ||
-        signature_size.value() != prefix_size.value() + 64)
+        signature_size.value() != (prefix_size + range_constant<64>()).value())
         return 0;
     return rut_crypto_hmac_sha256_matches_v1(reinterpret_cast<const u8*>(message),
                                              message_size.to<u32>(),
@@ -3987,7 +3990,10 @@ void* rut_helper_regex_deserialize(const char* bytes, u64 length) {
     if (bytes && length >= kCaptureRegexMarkerLength &&
         __builtin_memcmp(bytes, kCaptureRegexMarker, kCaptureRegexMarkerLength) == 0) {
         range_int<1, 1025> checked_len;
-        if (!checked_len.try_set(length - kCaptureRegexMarkerLength)) return nullptr;
+        u64 payload;
+        if (!try_difference(length, kCaptureRegexMarkerLength, &payload) ||
+            !checked_len.try_set(payload))
+            return nullptr;
         return rut_helper_regex_capture_compile(bytes + kCaptureRegexMarkerLength,
                                                 checked_len.to<unsigned int>());
     }
@@ -4245,7 +4251,8 @@ namespace {
             RUT_TRAP("Base64URL input length invariant violated");
     }
     // A canonical unpadded base64url tail has its unused low bits cleared.
-    if (bits != 0 && (acc & ((1u << bits.to_u64()) - 1u)) != 0) return false;
+    unsigned mask;
+    if (sub_overflow(1u << bits.to_u64(), 1u, &mask) || (acc & mask) != 0) return false;
     return true;
 }
 

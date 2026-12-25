@@ -57,8 +57,8 @@ template void expire_connect_attempt<IoUringEventLoop>(IoUringEventLoop*, Connec
 bool h2_apply_forward_request_overrides(Connection& conn, const RouteConfig* config) {
     if (conn.target_transform_recorded &&
         (config == nullptr || !config->target_transform_id_is_valid(conn.target_transform_id) ||
-         config->target_transforms[range_int{conn.target_transform_id}.template to<i64>() - 1]
-                 .mode == ForwardTargetTransformMode::CleanPrefix ||
+         config->target_transforms[::rut::one_based_index(conn.target_transform_id)].mode ==
+             ForwardTargetTransformMode::CleanPrefix ||
          !materialize_request_target_transform(conn, *config)))
         return false;
     return rewrite_request_line_path(conn) && apply_request_header_overrides(conn);
@@ -456,8 +456,10 @@ void capture_request_metadata(Connection& conn) {
                 if (canon_off >= copy_len) {
                     canon_off = copy_len;
                     canon_len = 0;
-                } else if (canon_len > copy_len - canon_off) {
-                    canon_len = copy_len - canon_off;
+                } else {
+                    const auto available =
+                        (range_int{copy_len}.max(range_constant<0>()) - offset).value();
+                    if (canon_len > available) canon_len = available;
                 }
                 conn.req_path_canon = Str{conn.req_path + canon_off, canon_len};
             }
@@ -1353,7 +1355,8 @@ u32 consume_upstream_sent(Connection& conn) {
         return 0;
     }
     range_int<0> remaining;
-    if (!remaining.try_set(kTotal - kSent)) {
+    i64 left;
+    if (!try_difference(kTotal, kSent, &left) || !remaining.try_set(left)) {
         conn.upstream_recv_buf.reset();
         return 0;
     }

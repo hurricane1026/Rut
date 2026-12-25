@@ -213,7 +213,8 @@ TEST(access_log_startup, forged_absent_and_present_source_specs_fail_closed) {
     CHECK(forged_publication.error() == AccessLogStartupResolutionError::InvalidSourceSpec);
 
     inputs.source = source_spec("/tmp/source-access.log");
-    inputs.source.path[inputs.source.path_len + 1u] = 'x';
+    inputs.source.path[::rut::test::checked_test_sum<unsigned int>(inputs.source.path_len, 1u)] =
+        'x';
     auto forged_tail = resolve_access_log_startup(inputs);
     REQUIRE_FALSE(forged_tail);
     CHECK(forged_tail.error() == AccessLogStartupResolutionError::InvalidSourceSpec);
@@ -309,7 +310,7 @@ TEST(access_log_startup, source_opener_rejects_non_regular_and_path_failures_wit
     }
 
     AccessLogSinkSpec invalid = source_spec(regular);
-    invalid.path[invalid.path_len + 1u] = 'x';
+    invalid.path[::rut::test::checked_test_sum<unsigned int>(invalid.path_len, 1u)] = 'x';
     auto invalid_result = open_source_access_log(invalid);
     REQUIRE_FALSE(invalid_result);
     CHECK(invalid_result.error().kind == SourceAccessLogOpenErrorKind::InvalidSpec);

@@ -151,7 +151,8 @@ TEST(io_uring_ring_sizes, powers_of_two_with_cq_at_least_sq) {
         CHECK_GE(s.cq_entries, s.sq_entries);
         CHECK_LE(s.cq_entries, kMaxIoUringCqEntries);
         // Never below twice the capacity until the kernel limit binds.
-        if (cap <= kMaxIoUringCqEntries / 2) CHECK_GE(s.cq_entries, 2 * cap);
+        if (cap <= kMaxIoUringCqEntries / 2)
+            CHECK_GE(s.cq_entries, ::rut::test::checked_test_product<unsigned int>(2, cap));
     }
 }
 

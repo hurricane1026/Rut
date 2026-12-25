@@ -15,7 +15,9 @@ Str view(const char* value) {
 }
 bool contains(Str haystack, Str needle) {
     if (!haystack.ptr || !needle.ptr || needle.len.value() > haystack.len.value()) return false;
-    for (::safecpp::range_int<0> i; i <= haystack.len.value() - needle.len.value(); ++i)
+    for (::safecpp::range_int<0> i;
+         i <= ::rut::test::checked_test_difference<long>(haystack.len.value(), needle.len.value());
+         ++i)
         if (memcmp(haystack.ptr + i.value(), needle.ptr, needle.len.value()) == 0) return true;
     return false;
 }

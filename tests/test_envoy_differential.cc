@@ -622,7 +622,7 @@ bool find_header(const std::string& headers, const std::string& name, std::strin
                     return std::tolower(static_cast<unsigned char>(a)) ==
                            std::tolower(static_cast<unsigned char>(b));
                 })) {
-                std::string v = line.substr(colon + 1);
+                std::string v = line.substr(::rut::test::checked_test_sum<unsigned long>(colon, 1));
                 size_t a = v.find_first_not_of(" \t");
                 size_t b = v.find_last_not_of(" \t");
                 *value = a == std::string::npos
@@ -1170,9 +1170,12 @@ bool decode_wire_literal(const std::string& wrapped, std::string* out) {
         return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
     };
     auto hex_val = [](char c) -> int {
-        if (c >= '0' && c <= '9') return c - '0';
-        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-        return c - 'A' + 10;
+        if (c >= '0' && c <= '9') return ::rut::test::checked_test_difference<int>(c, '0');
+        if (c >= 'a' && c <= 'f')
+            return ::rut::test::checked_test_sum<int>(
+                ::rut::test::checked_test_difference<int>(c, 'a'), 10);
+        return ::rut::test::checked_test_sum<int>(::rut::test::checked_test_difference<int>(c, 'A'),
+                                                  10);
     };
     while (i < wrapped.size()) {
         if (wrapped[i] != '"') return false;
@@ -1610,7 +1613,8 @@ private:
         // 0 in production, so this is a no-op there.
         if (test_accept_loop_hold_ms_ > 0) {
             struct timespec ts{test_accept_loop_hold_ms_ / 1000,
-                               static_cast<long>(test_accept_loop_hold_ms_ % 1000) * 1'000'000};
+                               ::rut::test::checked_test_product<long>(
+                                   test_accept_loop_hold_ms_ % 1000, 1'000'000)};
             nanosleep(&ts, nullptr);
         }
         while (!stopping_.load()) {
@@ -1696,7 +1700,9 @@ private:
                 line_end == std::string::npos ? headers : headers.substr(0, line_end);
             const size_t sp1 = request_line.find(' ');
             const size_t sp2 =
-                sp1 == std::string::npos ? std::string::npos : request_line.find(' ', sp1 + 1);
+                sp1 == std::string::npos
+                    ? std::string::npos
+                    : request_line.find(' ', ::rut::test::checked_test_sum<unsigned long>(sp1, 1));
             const std::string target =
                 (sp1 == std::string::npos || sp2 == std::string::npos)
                     ? std::string{}
@@ -2389,7 +2395,8 @@ int count_listeners_on_port(const std::string& tcp_table, uint16_t port, uid_t u
         if (row_uid != uid_str) continue;
         const size_t colon = local_address.rfind(':');
         if (colon == std::string::npos) continue;
-        std::string local_port = local_address.substr(colon + 1);
+        std::string local_port =
+            local_address.substr(::rut::test::checked_test_sum<unsigned long>(colon, 1));
         std::string local_addr = local_address.substr(0, colon);
         std::transform(
             local_port.begin(), local_port.end(), local_port.begin(), [](unsigned char c) {
@@ -2521,7 +2528,8 @@ bool wait_ready_and_confirm_ownership(uint16_t port,
     if (!wait_ready(port, envoy, timeout_ms, error)) return false;
 
     // Cheap first step: a child that already exited never owned `port`.
-    struct timespec grace{grace_ms / 1000, static_cast<long>(grace_ms % 1000) * 1'000'000};
+    struct timespec grace{grace_ms / 1000,
+                          ::rut::test::checked_test_product<long>(grace_ms % 1000, 1'000'000)};
     nanosleep(&grace, nullptr);
     if (envoy.pid > 0) {
         int status = 0;
@@ -4001,7 +4009,7 @@ std::string normalize_date_for_compare(const std::string& raw,
                 return std::tolower(static_cast<unsigned char>(a)) == b;
             }))
             continue;
-        std::string value = line.substr(colon + 1);
+        std::string value = line.substr(::rut::test::checked_test_sum<unsigned long>(colon, 1));
         const size_t a = value.find_first_not_of(" \t");
         const size_t b = value.find_last_not_of(" \t");
         const std::string trimmed =
@@ -4051,7 +4059,8 @@ std::string normalize_date_for_compare(const std::string& raw,
             const std::string suffix =
                 a == std::string::npos ? ""
                                        : value.substr(rut::test::checked_test_sum<size_t>(b, 1u));
-            std::string new_line = line.substr(0, colon + 1);
+            std::string new_line =
+                line.substr(0, ::rut::test::checked_test_sum<unsigned long>(colon, 1));
             new_line += prefix;
             new_line += "<normalized-date>";
             new_line += suffix;

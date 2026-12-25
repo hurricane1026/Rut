@@ -133,9 +133,9 @@ static bool response_read_deadline_request_policy_is_admitted_for_term(const Mir
            term.forward_timeout_failure_policy_id != 0 &&
            term.forward_timeout_failure_policy_id <= module.failure_policies.len &&
            fixed_upload_head_timeout_policies_valid(
-               module.response_policies[term.forward_response_policy_id - 1],
-               module.failure_policies[term.forward_failure_policy_id - 1],
-               module.failure_policies[term.forward_timeout_failure_policy_id - 1]);
+               module.response_policies[one_based_index(term.forward_response_policy_id)],
+               module.failure_policies[one_based_index(term.forward_failure_policy_id)],
+               module.failure_policies[one_based_index(term.forward_timeout_failure_policy_id)]);
 }
 
 static bool complete_content_length_request_policy_is_admitted_for_term(const MirFunction& function,
@@ -237,9 +237,10 @@ static bool forward_preflight_metadata_valid(const MirModule& module, const MirF
                      term.forward_timeout_failure_policy_id != 0 &&
                      term.forward_timeout_failure_policy_id <= module.failure_policies.len &&
                      complete_content_length_buffering_policies_valid(
-                         module.response_policies[term.forward_response_policy_id - 1],
-                         module.failure_policies[term.forward_failure_policy_id - 1],
-                         module.failure_policies[term.forward_timeout_failure_policy_id - 1])));
+                         module.response_policies[one_based_index(term.forward_response_policy_id)],
+                         module.failure_policies[one_based_index(term.forward_failure_policy_id)],
+                         module.failure_policies[one_based_index(
+                             term.forward_timeout_failure_policy_id)])));
         };
         const auto& after_host = then_block.term;
         const auto& legacy = else_block.term;
@@ -310,7 +311,8 @@ static bool forward_preflight_metadata_valid(const MirModule& module, const MirF
         redirect.forward_response_buffering == ForwardResponseBufferingMode::None &&
         !redirect.has_forward_target_transform && redirect.redirect_policy_id != 0 &&
         redirect.redirect_policy_id <= module.redirect_policies.len &&
-        redirect_policy_spec_valid(module.redirect_policies[redirect.redirect_policy_id - 1]);
+        redirect_policy_spec_valid(
+            module.redirect_policies[one_based_index(redirect.redirect_policy_id)]);
     const auto& forward = else_block.term;
     const bool policy_bundle_valid =
         forward.forward_response_policy_id != 0 &&
@@ -320,15 +322,15 @@ static bool forward_preflight_metadata_valid(const MirModule& module, const MirF
         forward.forward_timeout_failure_policy_id != 0 &&
         forward.forward_timeout_failure_policy_id <= module.failure_policies.len &&
         response_policy_spec_valid(
-            module.response_policies[forward.forward_response_policy_id - 1]) &&
+            module.response_policies[one_based_index(forward.forward_response_policy_id)]) &&
         forward_failure_policy_spec_valid(
-            module.failure_policies[forward.forward_failure_policy_id - 1]) &&
+            module.failure_policies[one_based_index(forward.forward_failure_policy_id)]) &&
         forward_timeout_failure_policy_spec_valid(
-            module.failure_policies[forward.forward_timeout_failure_policy_id - 1]) &&
+            module.failure_policies[one_based_index(forward.forward_timeout_failure_policy_id)]) &&
         complete_content_length_buffering_policies_valid(
-            module.response_policies[forward.forward_response_policy_id - 1],
-            module.failure_policies[forward.forward_failure_policy_id - 1],
-            module.failure_policies[forward.forward_timeout_failure_policy_id - 1]);
+            module.response_policies[one_based_index(forward.forward_response_policy_id)],
+            module.failure_policies[one_based_index(forward.forward_failure_policy_id)],
+            module.failure_policies[one_based_index(forward.forward_timeout_failure_policy_id)]);
     const bool forward_valid =
         forward.kind == MirTerminatorKind::ForwardUpstream &&
         forward.source_kind == MirTerminatorSourceKind::Literal &&
@@ -2416,7 +2418,7 @@ struct BlockPlan {
                 (term.redirect_policy_id == 0 ||
                  term.redirect_policy_id > module.redirect_policies.len ||
                  !redirect_policy_spec_valid(
-                     module.redirect_policies[term.redirect_policy_id - 1])))
+                     module.redirect_policies[one_based_index(term.redirect_policy_id)])))
                 invalid_redirect_policy = true;
             out->span = term.span;
             out->status_code = term.status_code;
@@ -2921,7 +2923,7 @@ struct BlockPlan {
                 return {};
             };
             if (phase > 0) {
-                const auto& guard = arm.guards[phase - 1];
+                const auto& guard = arm.guards[one_based_index(phase)];
                 auto result = append_expr(
                     guard.success_bind_expr_index, guard.success_bind_ref_index, guard.span);
                 if (!result) return core::make_unexpected(result.error());
@@ -5984,9 +5986,9 @@ struct BlockPlan {
                                               [HirForLoopMatchArm::kMaxPreludeGuards]{};
             u32 body_match_prelude_guard_fail_index[HirForLoopMatch::kMaxMatchArms]
                                                    [HirForLoopMatchArm::kMaxPreludeGuards]{};
-            decltype(body_match_extra_test_index[0] +
-                     0) body_match_arm_local_index[HirForLoopMatch::kMaxMatchArms]
-                                                  [HirForLoopMatchArm::kMaxLocals]{};
+            decltype(+body_match_extra_test_index[0])
+                body_match_arm_local_index[HirForLoopMatch::kMaxMatchArms]
+                                          [HirForLoopMatchArm::kMaxLocals]{};
             bool body_match_arm_local_needs_block[HirForLoopMatch::kMaxMatchArms]
                                                  [HirForLoopMatchArm::kMaxLocals]{};
             u32 body_match_case_index[HirForLoopMatch::kMaxMatchArms]{};

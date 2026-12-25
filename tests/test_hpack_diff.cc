@@ -229,12 +229,12 @@ TEST(hpack_diff, fuzz_both_directions) {
     KV kvs[8];
 
     for ([[maybe_unused]] const auto iter : ::safecpp::checked_index_range<500>::constant<500>()) {
-        const u32 nh = 1 + (rnd() % 6);
+        const auto nh = test::checked_test_sum(1u, rnd() % 6);
         u32 sp = 0;
         bool fit = true;
         for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < nh; ++i) {
-            const u32 nl = 1 + (rnd() % 16);
-            const u32 vl = 1 + (rnd() % 48);
+            const auto nl = test::checked_test_sum(1u, rnd() % 16);
+            const auto vl = test::checked_test_sum(1u, rnd() % 48);
             auto end = sp;
             if (!try_add_to(&end, nl) || !try_add_to(&end, vl) || !try_add_to(&end, 2u) ||
                 end > sizeof(src)) {

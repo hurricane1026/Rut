@@ -80,9 +80,14 @@ int main() {
             for (auto& e : entries) {
                 uint64_t value = rng() >> 1;
                 if (set.to<unsigned>() == 0) value %= 1000;
-                if (set.to<unsigned>() == 1) value = 10000000 + value % 2137483648ULL;
+                if (set.to<unsigned>() == 1)
+                    value = (::rut::range_constant<10000000>() +
+                             ::rut::bounded_remainder<2137483648ULL>(value))
+                                .to_u64();
                 if (set.to<unsigned>() == 2)
-                    value = 1000000000000000ULL + value % 9222372036854775808ULL;
+                    value = (::rut::range_constant<1000000000000000ULL>() +
+                             ::rut::bounded_remainder<9222372036854775808ULL>(value))
+                                .to_u64();
                 if (set.to<unsigned>() == 3) {
                     const auto digits =
                         rut::bounded_remainder<19>(rng()) + rut::range_constant<1>();

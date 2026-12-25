@@ -67,10 +67,15 @@ struct WideIntegerBits {
         constexpr __int128 kWordScale = pow2(64u);
         const auto magnitude = bounded_remainder<kHighSignBit>(high);
         const __int128 kHi = magnitude.value();
-        if (high < kHighSignBit) return (kHi * kWordScale) + kLo;
+        __int128 upper;
+        if (!try_product(kHi, kWordScale, &upper)) RUT_TRAP("wide integer upper word overflow");
         constexpr __int128 kInt128Half = pow2(62u) * kWordScale;
         constexpr __int128 kInt128Min = -kInt128Half - kInt128Half;
-        return (kInt128Min + (kHi * kWordScale)) + kLo;
+        if (high >= kHighSignBit && !try_sum(kInt128Min, upper, &upper))
+            RUT_TRAP("wide integer sign adjustment overflow");
+        __int128 result;
+        if (!try_sum(upper, kLo, &result)) RUT_TRAP("wide integer lower word overflow");
+        return result;
     }
 };
 
@@ -390,8 +395,14 @@ struct IntervalArithResult {
                 if (b.hi == kInt128Min) {
                     non_wrapping = a.lo > kInt128Min;
                 } else {
-                    const __int128 min_abs_div = b.lo > 0 ? b.lo : -b.hi;
-                    non_wrapping = a.lo > -min_abs_div && a.hi < min_abs_div;
+                    __int128 min_abs_div;
+                    if (b.lo > 0)
+                        min_abs_div = b.lo;
+                    else if (sub_overflow(__int128{0}, b.hi, &min_abs_div))
+                        return out;
+                    __int128 negative_min;
+                    if (sub_overflow(__int128{0}, min_abs_div, &negative_min)) return out;
+                    non_wrapping = a.lo > negative_min && a.hi < min_abs_div;
                 }
                 if (non_wrapping) {
                     out.lo = a.lo;
@@ -404,11 +415,15 @@ struct IntervalArithResult {
             if (b.lo == kInt128Min) {
                 max_rem = kInt128Max;
             } else {
-                const __int128 abs_lo = b.lo < 0 ? -b.lo : b.lo;
-                const __int128 abs_hi = b.hi < 0 ? -b.hi : b.hi;
-                max_rem = (abs_lo > abs_hi ? abs_lo : abs_hi) - 1;
+                __int128 abs_lo = b.lo, abs_hi = b.hi;
+                if ((b.lo < 0 && !try_difference(__int128{0}, b.lo, &abs_lo)) ||
+                    (b.hi < 0 && !try_difference(__int128{0}, b.hi, &abs_hi)) ||
+                    sub_overflow(abs_lo > abs_hi ? abs_lo : abs_hi, __int128{1}, &max_rem))
+                    return out;
             }
-            out.lo = a.lo >= 0 ? __int128{0} : (a.lo > -max_rem ? a.lo : -max_rem);
+            __int128 negative_max_rem;
+            if (sub_overflow(__int128{0}, max_rem, &negative_max_rem)) return out;
+            out.lo = a.lo >= 0 ? __int128{0} : (a.lo > negative_max_rem ? a.lo : negative_max_rem);
             out.hi = a.hi <= 0 ? __int128{0} : (a.hi < max_rem ? a.hi : max_rem);
             out.ok = true;
             return out;

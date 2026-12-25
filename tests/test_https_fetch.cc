@@ -484,7 +484,7 @@ static void remote_rotation(test::TestCase* _tc) {
         "%.*s,\"remoteJwks\":{\"address\":\"127.0.0.1\",\"port\":%u,\"serverName\":\"localhost\","
         "\"ca\":\"%s\",\"path\":\"/"
         "keys\",\"refreshSeconds\":1,\"maxAgeSeconds\":2,\"timeoutSeconds\":5}}",
-        test::format_precision(first.policy.len.value() - 1),
+        test::format_precision(::rut::test::checked_test_difference(first.policy.len.value(), 1)),
         first.policy.ptr,
         origin.port,
         RUT_TESTDATA_DIR "/localhost_cert.pem");
@@ -626,14 +626,17 @@ static Str replace_once(Str input, Str from, Str to, char* output, u32 capacity)
         }
     }
     if (!found) return {};
-    const auto size = test::checked_test_sum(input.len.value() - from.len.value(), to.len.value());
+    const auto size = test::checked_test_sum(
+        ::rut::test::checked_test_difference<long>(input.len.value(), from.len.value()),
+        to.len.value());
     if (size > capacity) return {};
     __builtin_memcpy(output, input.ptr, position);
     __builtin_memcpy(output + position, to.ptr, to.len.value());
-    __builtin_memcpy(
-        output + position + to.len.value(),
-        input.ptr + position + from.len.value(),
-        test::checked_test_difference<size_t>(input.len.value() - position, from.len.value()));
+    __builtin_memcpy(output + position + to.len.value(),
+                     input.ptr + position + from.len.value(),
+                     test::checked_test_difference<size_t>(
+                         ::rut::test::checked_test_difference<long>(input.len.value(), position),
+                         from.len.value()));
     return {output, size};
 }
 
@@ -797,12 +800,13 @@ TEST(https_fetch, es256_refresh_rejects_invalid_selected_key_material) {
     // would otherwise make the selected key appear usable.
     for (const char* field : fields) {
         char bytes[4096];
-        const int size = snprintf(bytes,
-                                  sizeof(bytes),
-                                  "%.*s,%s}]}",
-                                  test::format_precision(jwks.len.value() - 3),
-                                  jwks.ptr,
-                                  field);
+        const int size = snprintf(
+            bytes,
+            sizeof(bytes),
+            "%.*s,%s}]}",
+            test::format_precision(::rut::test::checked_test_difference<long>(jwks.len.value(), 3)),
+            jwks.ptr,
+            field);
         REQUIRE(size > 0 && static_cast<u32>(size) < sizeof(bytes));
         Es256KeySet keys;
         CHECK_EQ(policy.prepare_refresh({bytes, static_cast<u32>(size)}, keys),
@@ -849,7 +853,8 @@ static void remote_configuration(test::TestCase* _tc) {
         const int length = snprintf(bytes,
                                     sizeof(bytes),
                                     "%.*s,\"remoteJwks\":%s}",
-                                    test::format_precision(fixture.policy.len.value() - 1),
+                                    test::format_precision(::rut::test::checked_test_difference(
+                                        fixture.policy.len.value(), 1)),
                                     fixture.policy.ptr,
                                     options[i.index()]);
         REQUIRE(length > 0 && static_cast<u32>(length) < sizeof(bytes));
@@ -878,7 +883,7 @@ static void failed_remote_activation(test::TestCase* _tc) {
         "%.*s,\"remoteJwks\":{\"address\":\"127.0.0.1\",\"port\":443,\"serverName\":\"localhost\","
         "\"ca\":\"/missing/rut-test-ca.pem\",\"path\":\"/"
         "keys\",\"refreshSeconds\":1,\"maxAgeSeconds\":2,\"timeoutSeconds\":5}}",
-        test::format_precision(fixture.policy.len.value() - 1),
+        test::format_precision(::rut::test::checked_test_difference(fixture.policy.len.value(), 1)),
         fixture.policy.ptr);
     REQUIRE(size > 0 && static_cast<u32>(size) < sizeof(bytes));
     const Str policy{bytes, static_cast<u32>(size)};
@@ -914,17 +919,17 @@ static void failed_dns_tls_activation(test::TestCase* _tc) {
     Fixture fixture;
     REQUIRE(fixture.init());
     char bytes[8192];
-    const int size =
-        snprintf(bytes,
-                 sizeof(bytes),
-                 "%.*s,\"remoteJwks\":{\"address\":\"127.0.0.1\",\"port\":443,"
-                 "\"serverName\":\"localhost\",\"ca\":\"ca.pem\",\"path\":\"/keys\","
-                 "\"refreshSeconds\":1,\"maxAgeSeconds\":2,\"timeoutSeconds\":5,"
-                 "\"dnsTransport\":\"tls\",\"dnsAddress\":\"127.0.0.1\","
-                 "\"allowedAddresses\":[\"127.0.0.1\"],\"dnsTlsPort\":853,"
-                 "\"dnsTlsServerName\":\"localhost\",\"dnsTlsCa\":\"/missing/rut-test-ca.pem\"}}",
-                 test::format_precision(fixture.policy.len.value() - 1),
-                 fixture.policy.ptr);
+    const int size = snprintf(
+        bytes,
+        sizeof(bytes),
+        "%.*s,\"remoteJwks\":{\"address\":\"127.0.0.1\",\"port\":443,"
+        "\"serverName\":\"localhost\",\"ca\":\"ca.pem\",\"path\":\"/keys\","
+        "\"refreshSeconds\":1,\"maxAgeSeconds\":2,\"timeoutSeconds\":5,"
+        "\"dnsTransport\":\"tls\",\"dnsAddress\":\"127.0.0.1\","
+        "\"allowedAddresses\":[\"127.0.0.1\"],\"dnsTlsPort\":853,"
+        "\"dnsTlsServerName\":\"localhost\",\"dnsTlsCa\":\"/missing/rut-test-ca.pem\"}}",
+        test::format_precision(::rut::test::checked_test_difference(fixture.policy.len.value(), 1)),
+        fixture.policy.ptr);
     REQUIRE(size > 0 && static_cast<u32>(size) < sizeof(bytes));
     const Str policy{bytes, static_cast<u32>(size)};
     Policies policies;

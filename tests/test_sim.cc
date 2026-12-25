@@ -452,7 +452,7 @@ TEST(sim_gap, extract_upstream_name_no_null) {
     // Fill upstream_name with 32 non-null bytes
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < sizeof(entry.upstream_name); ++i)
         entry.upstream_name[i.index()] =
-            ::rut::test::checked_test_integer<char>('a' + i.to<unsigned>() % 26);
+            ::rut::test::checked_test_sum<char>('a', i.to<unsigned>() % 26);
     entry.raw_header_len = 0;
 
     SimResult result{};

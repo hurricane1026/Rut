@@ -2316,11 +2316,13 @@ static bool parse_cidr_range(const std::string& text,
                              bool require_network_address,
                              IPv4Range& range) {
     const size_t slash = text.find('/');
-    if (slash == std::string::npos || slash == 0 || slash + 1 == text.size() ||
-        text.find('/', slash + 1) != std::string::npos)
+    if (slash == std::string::npos || slash == 0 ||
+        ::rut::test::checked_test_sum<unsigned long>(slash, 1) == text.size() ||
+        text.find('/', ::rut::test::checked_test_sum<unsigned long>(slash, 1)) != std::string::npos)
         return false;
     const std::string address_text = text.substr(0, slash);
-    const std::string prefix_text = text.substr(slash + 1);
+    const std::string prefix_text =
+        text.substr(::rut::test::checked_test_sum<unsigned long>(slash, 1));
     if (prefix_text.size() > 1 && prefix_text[0] == '0') return false;
     for (const char character : prefix_text)
         if (character < '0' || character > '9') return false;
@@ -2674,8 +2676,12 @@ static bool container_netns_inode(const std::string& holder, ino_t& inode) {
         return false;
     const std::string text = trim(result.output);
     const size_t left = text.find('[');
-    const size_t right = text.find(']', left == std::string::npos ? left : left + 1);
-    if (left == std::string::npos || right == std::string::npos || right <= left + 1) return false;
+    const size_t right = text.find(
+        ']',
+        left == std::string::npos ? left : ::rut::test::checked_test_sum<unsigned long>(left, 1));
+    if (left == std::string::npos || right == std::string::npos ||
+        right <= ::rut::test::checked_test_sum<unsigned long>(left, 1))
+        return false;
     char* end = nullptr;
     const std::string value_text =
         text.substr(rut::test::checked_test_sum<size_t>(left, 1u),
@@ -3438,7 +3444,9 @@ static bool proc_tcp_port_absent(const std::string& table,
         std::string local_endpoint;
         if (!(fields >> index >> local_endpoint)) continue;
         const size_t colon = local_endpoint.rfind(':');
-        if (colon != std::string::npos && local_endpoint.substr(colon + 1u) == port_hex.str() &&
+        if (colon != std::string::npos &&
+            local_endpoint.substr(::rut::test::checked_test_sum<unsigned long>(colon, 1u)) ==
+                port_hex.str() &&
             !docker_embedded_dns_endpoint(local_endpoint.substr(0, colon))) {
             if (occupant != nullptr) *occupant = line;
             return false;
@@ -6478,9 +6486,13 @@ static bool validate_mount_inspect_record(const std::string& record,
                                           ParsedMountInspect& parsed,
                                           std::string& error) {
     const size_t first = record.find('#');
-    const size_t second = first == std::string::npos ? first : record.find('#', first + 1);
+    const size_t second =
+        first == std::string::npos
+            ? first
+            : record.find('#', ::rut::test::checked_test_sum<unsigned long>(first, 1));
     if (first == std::string::npos || second == std::string::npos ||
-        record.find('#', second + 1) != std::string::npos) {
+        record.find('#', ::rut::test::checked_test_sum<unsigned long>(second, 1)) !=
+            std::string::npos) {
         error = "mount inspect envelope was malformed";
         return false;
     }
@@ -6682,8 +6694,13 @@ static bool label_exact_input_for_docker(
         return false;
     const std::string_view original(context);
     const size_t role = original.find(':');
-    const size_t type = role == original.npos ? original.npos : original.find(':', role + 1);
-    if (type == original.npos || original.find(':', type + 1) == original.npos) {
+    const size_t type =
+        role == original.npos
+            ? original.npos
+            : original.find(':', ::rut::test::checked_test_sum<unsigned long>(role, 1));
+    if (type == original.npos ||
+        original.find(':', ::rut::test::checked_test_sum<unsigned long>(type, 1)) ==
+            original.npos) {
         errno = EPROTO;
         return false;
     }
@@ -15309,7 +15326,10 @@ static bool validate_stopped_mount_record(const std::string& record,
                                           const std::string& source,
                                           std::string& error) {
     const size_t first = record.find('#');
-    const size_t second = first == std::string::npos ? first : record.find('#', first + 1u);
+    const size_t second =
+        first == std::string::npos
+            ? first
+            : record.find('#', ::rut::test::checked_test_sum<unsigned long>(first, 1u));
     std::vector<std::string> prefix;
     std::vector<ParsedMount> requested;
     std::vector<ParsedMount> realized;

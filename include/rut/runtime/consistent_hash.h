@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/checked_index_range.h"
 #include "rut/common/load_balance.h"
 #include "rut/common/range_int.h"
@@ -87,7 +88,9 @@ using ConsistentHashCost = range_int<1, range_constant<65>().scaled_by<4'294'967
         if (!hi.try_set(hi_bits) || !lo.try_set(lo_bits)) return {};
         const u64 x_u64 = (hi.to_u64() << 32u) | lo.to_u64();
         const Wide wide_x = x_u64;
-        Wide y = (wide_x * wide_x) / (Wide{1} << 63u);
+        Wide square;
+        if (::safecpp::mul_overflow(wide_x, wide_x, &square)) return {};
+        Wide y = square / (Wide{1} << 63u);
         if (y >= (Wide{1} << 64u)) {
             y /= 2;
             fraction |= bit;
@@ -95,7 +98,7 @@ using ConsistentHashCost = range_int<1, range_constant<65>().scaled_by<4'294'967
         x = y;
     }
     const auto whole = leading_zeros + range_int<1, 2>::constant<1>();
-    constexpr i64 kFractionScale = u64{1} << kFractionBits;
+    constexpr i64 kFractionScale = u64{1} << range_constant<kFractionBits>().to_u64();
     const auto cost =
         whole.scaled_by<kFractionScale>() - bounded_remainder<kFractionScale>(fraction);
     return cost;

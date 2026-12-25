@@ -6909,7 +6909,7 @@ TEST(nginx_converter, rejects_forged_exact_local_return_model_inconsistencies) {
                     wrong_path.exact_local_return.path_span);
     auto short_path = parsed.value();
     REQUIRE(short_path.exact_local_return.path.try_set_len(
-        short_path.exact_local_return.path.len.value() - 1));
+        ::rut::test::checked_test_difference(short_path.exact_local_return.path.len.value(), 1)));
     expect_rejected(short_path,
                     lit_str("invalid exact local return path span"),
                     short_path.exact_local_return.path_span);
@@ -7362,7 +7362,7 @@ TEST(nginx_converter, validates_exact_local_return_before_dynamic_reads_and_late
     REQUIRE(old_parsed);
     auto old_model = old_parsed.value();
     REQUIRE(old_model.exact_local_return.path.try_set_len(
-        old_model.exact_local_return.path.len.value() - 1));
+        ::rut::test::checked_test_difference(old_model.exact_local_return.path.len.value(), 1)));
     change_fixture_field(old_model.exact_local_return.path_span.end, -1);
     expect_rejected(old_model,
                     lit_str("invalid bounded exact local return path model"),
@@ -7645,7 +7645,8 @@ TEST(nginx_converter, lowers_parsed_302_and_rejects_forged_status_provenance) {
         forged, lit_str("invalid exact absolute redirect status provenance"), status_span);
     forged = accepted;
     REQUIRE(forged.exact_absolute_redirect.response.status_lexeme.try_set_len(
-        forged.exact_absolute_redirect.response.status_lexeme.len.value() - 1));
+        ::rut::test::checked_test_difference(
+            forged.exact_absolute_redirect.response.status_lexeme.len.value(), 1)));
     expect_not_lowered(
         forged, lit_str("invalid exact absolute redirect status provenance"), status_span);
     forged = accepted;
@@ -7792,7 +7793,8 @@ TEST(nginx_converter, rejects_forged_exact_absolute_redirect_inventory) {
     expect_rejected(forged, lit_str("invalid exact absolute redirect status provenance"));
     forged = accepted;
     REQUIRE(forged.exact_absolute_redirect.response.status_lexeme.try_set_len(
-        forged.exact_absolute_redirect.response.status_lexeme.len.value() - 1));
+        ::rut::test::checked_test_difference(
+            forged.exact_absolute_redirect.response.status_lexeme.len.value(), 1)));
     expect_rejected(forged, lit_str("invalid exact absolute redirect status provenance"));
     forged = accepted;
     forged.exact_absolute_redirect.response.status_lexeme = {nullptr, 3};
@@ -7804,7 +7806,8 @@ TEST(nginx_converter, rejects_forged_exact_absolute_redirect_inventory) {
                     accepted.exact_absolute_redirect.response.target_span);
     forged = accepted;
     REQUIRE(forged.exact_absolute_redirect.response.target.try_set_len(
-        forged.exact_absolute_redirect.response.target.len.value() - 1));
+        ::rut::test::checked_test_difference(
+            forged.exact_absolute_redirect.response.target.len.value(), 1)));
     expect_rejected(forged, lit_str("invalid exact absolute redirect target provenance"));
     forged = accepted;
     forged.exact_absolute_redirect.response.target = {nullptr, 27};
@@ -7821,7 +7824,8 @@ TEST(nginx_converter, rejects_forged_exact_absolute_redirect_inventory) {
     expect_rejected(forged, lit_str("invalid exact absolute redirect authority provenance"));
     forged = accepted;
     REQUIRE(forged.exact_absolute_redirect.response.authority.try_set_len(
-        forged.exact_absolute_redirect.response.authority.len.value() - 1));
+        ::rut::test::checked_test_difference(
+            forged.exact_absolute_redirect.response.authority.len.value(), 1)));
     expect_rejected(forged, lit_str("invalid exact absolute redirect authority provenance"));
     forged = accepted;
     forged.exact_absolute_redirect.response.authority = {nullptr, 16};
@@ -7837,7 +7841,8 @@ TEST(nginx_converter, rejects_forged_exact_absolute_redirect_inventory) {
     expect_rejected(forged, lit_str("invalid exact absolute redirect target path provenance"));
     forged = accepted;
     REQUIRE(forged.exact_absolute_redirect.response.path.try_set_len(
-        forged.exact_absolute_redirect.response.path.len.value() - 1));
+        ::rut::test::checked_test_difference(
+            forged.exact_absolute_redirect.response.path.len.value(), 1)));
     expect_rejected(forged, lit_str("invalid exact absolute redirect target path provenance"));
     forged = accepted;
     forged.exact_absolute_redirect.response.path = {nullptr, 4};
@@ -12084,7 +12089,11 @@ TEST(nginx_converter, lowers_static_query_proxy_uri_to_exact_guarded_ordinary_ru
              std::string::npos);
     expected.replace(replacement_offset, sizeof(kSlashReplacement) - 1u, kQueryReplacement);
     CHECK_EQ(expected, canonical);
-    CHECK_EQ(canonical_lowered.value().len, slash_lowered.value().len + sizeof("v1/?fixed=1") - 1u);
+    CHECK_EQ(canonical_lowered.value().len,
+             ::rut::test::checked_test_difference<unsigned long>(
+                 ::rut::test::checked_test_sum<unsigned long>(slash_lowered.value().len,
+                                                              sizeof("v1/?fixed=1")),
+                 1u));
 
     // Declaration order is semantically irrelevant. Normalize only the two
     // independently chosen ports before requiring the complete generated bytes.
@@ -12553,7 +12562,7 @@ TEST(nginx_converter, validates_generic_proxy_location_before_dynamic_reads_and_
     path[1] = '%';
     expect_rejected(accepted, lit_str("invalid bounded proxy location path model"));
     path[1] = 's';
-    path[accepted.location.path.len.value() - 1u] = 'x';
+    path[::rut::test::checked_test_difference<long>(accepted.location.path.len.value(), 1u)] = 'x';
     expect_rejected(accepted, lit_str("invalid bounded proxy location path model"));
 }
 
@@ -13582,7 +13591,8 @@ TEST(nginx_parser,
 
         forged = server;
         REQUIRE(forged.exact_local_return.response.body.try_set_len(
-            forged.exact_local_return.response.body.len.value() - 1));
+            ::rut::test::checked_test_difference(
+                forged.exact_local_return.response.body.len.value(), 1)));
         CHECK_NE(forged.exact_local_return.response.body.len.value(),
                  server.exact_local_return.response.body.len.value());
         expect_rejected(forged,
@@ -14128,7 +14138,8 @@ TEST(nginx_parser,
 
         forged = server;
         REQUIRE(forged.exact_absolute_redirect.response.target.try_set_len(
-            forged.exact_absolute_redirect.response.target.len.value() - 1));
+            ::rut::test::checked_test_difference(
+                forged.exact_absolute_redirect.response.target.len.value(), 1)));
         CHECK_NE(forged.exact_absolute_redirect.response.target.len.value(),
                  server.exact_absolute_redirect.response.target.len.value());
         expect_unsupported(forged,
@@ -15321,13 +15332,13 @@ TEST(nginx_parser,
                            forged.location.path_span);
         forged = server;
         REQUIRE(forged.location.proxy_pass.uri.try_set_len(
-            forged.location.proxy_pass.uri.len.value() - 1));
+            ::rut::test::checked_test_difference(forged.location.proxy_pass.uri.len.value(), 1)));
         CHECK_NE(forged.location.proxy_pass.uri.len.value(), proxy.uri.len.value());
         expect_unsupported(
             forged, lit_str("invalid proxy location spans"), forged.location.proxy_pass.uri_span);
         forged = server;
         REQUIRE(forged.location.proxy_pass.uri.try_set_len(
-            forged.location.proxy_pass.uri.len.value() - 1));
+            ::rut::test::checked_test_difference(forged.location.proxy_pass.uri.len.value(), 1)));
         change_fixture_field(forged.location.proxy_pass.uri_span.end, -1);
         CHECK_NE(forged.location.proxy_pass.uri.len.value(), proxy.uri.len.value());
         CHECK_NE(forged.location.proxy_pass.uri_span.end, proxy.uri_span.end);
@@ -21804,18 +21815,30 @@ TEST(nginx_converter_issue270, explicit_root_timeout_is_emitted_on_all_proxy_for
                             : ForwardPreflightMode::EagerDirect);
             const auto bundle_id = function.preflight_forward_policy_bundle_id;
             REQUIRE(config.policy_bundle_id_is_valid(bundle_id));
-            CHECK_EQ(config.policy_bundles[bundle_id - 1].response_buffering, buffering);
-            CHECK_EQ(config.policy_bundles[bundle_id - 1].response_read_timeout_seconds,
+            CHECK_EQ(config.policy_bundles[::rut::test::checked_test_difference(bundle_id, 1)]
+                         .response_buffering,
+                     buffering);
+            CHECK_EQ(config.policy_bundles[::rut::test::checked_test_difference(bundle_id, 1)]
+                         .response_read_timeout_seconds,
                      directive[19] == '1' ? 1u : 63u);
             REQUIRE(config.response_policy_id_is_valid(
-                config.policy_bundles[bundle_id - 1].response_policy_id));
+                config.policy_bundles[::rut::test::checked_test_difference(bundle_id, 1)]
+                    .response_policy_id));
             REQUIRE(config.failure_policy_id_is_valid(
-                config.policy_bundles[bundle_id - 1].failure_policy_id));
+                config.policy_bundles[::rut::test::checked_test_difference(bundle_id, 1)]
+                    .failure_policy_id));
             REQUIRE(config.timeout_failure_policy_id_is_valid(
-                config.policy_bundles[bundle_id - 1].timeout_failure_policy_id));
-            const auto response_id = config.policy_bundles[bundle_id - 1].response_policy_id;
-            const auto failure_id = config.policy_bundles[bundle_id - 1].failure_policy_id;
-            const auto timeout_id = config.policy_bundles[bundle_id - 1].timeout_failure_policy_id;
+                config.policy_bundles[::rut::test::checked_test_difference(bundle_id, 1)]
+                    .timeout_failure_policy_id));
+            const auto response_id =
+                config.policy_bundles[::rut::test::checked_test_difference(bundle_id, 1)]
+                    .response_policy_id;
+            const auto failure_id =
+                config.policy_bundles[::rut::test::checked_test_difference(bundle_id, 1)]
+                    .failure_policy_id;
+            const auto timeout_id =
+                config.policy_bundles[::rut::test::checked_test_difference(bundle_id, 1)]
+                    .timeout_failure_policy_id;
             const bool suppress = i == 0;
             CHECK_EQ(
                 config.response_policies[test::checked_test_difference(response_id, 1u)].head_mode,

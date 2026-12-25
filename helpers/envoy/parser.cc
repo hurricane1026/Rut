@@ -112,7 +112,10 @@ bool route_match_byte_ok(char c) {
 
 bool prefix_shape_ok(Str text) {
     if (text.eq(lit_str("/"))) return true;
-    return text.len.value() >= 2u && text.ptr[0] == '/' && text.ptr[text.len.value() - 1u] == '/';
+    return text.len.value() >= 2u && text.ptr[0] == '/' &&
+           text.ptr[(text.len - ::rut::range_constant<1>())
+                        .max(::rut::range_constant<0>())
+                        .index()] == '/';
 }
 
 bool path_shape_ok(Str text) {
@@ -737,9 +740,10 @@ private:
         auto redirect = optional(node, kRedirect);
         if (!redirect) return core::make_unexpected(redirect.error());
 
-        const u32 present = (route_action.value() != kJsonNoNode ? 1u : 0u) +
-                            (direct_response.value() != kJsonNoNode ? 1u : 0u) +
-                            (redirect.value() != kJsonNoNode ? 1u : 0u);
+        range_int<0, 4> present{};
+        if (route_action.value() != kJsonNoNode) ++present;
+        if (direct_response.value() != kJsonNoNode) ++present;
+        if (redirect.value() != kJsonNoNode) ++present;
         if (present == 0u)
             return missing(
                 doc_.at(node).span,

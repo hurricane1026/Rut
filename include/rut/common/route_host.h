@@ -89,7 +89,7 @@ inline bool route_host_pattern_valid(Str host) {
         Str suffix{pattern.ptr + 1, kFixedLength.value()};
         range_int<1, INT64_MAX> offset;
         if (host.len.value() > suffix.len.value() &&
-            offset.try_set(host.len.value() - suffix.len.value()) &&
+            offset.try_set((host.len - suffix.len).value()) &&
             route_host_equal({host.ptr + offset.index(), suffix.len.value()}, suffix))
             return kFixedLength.value();
         return 0;

@@ -669,13 +669,13 @@ TEST(hpack_fuzz, encode_decode_roundtrip) {
 
     for ([[maybe_unused]] const auto iter :
          ::safecpp::checked_index_range<2000>::constant<2000>()) {
-        const u32 nh = 1 + (next_rng() % 8);
+        const auto nh = test::checked_test_sum(1u, next_rng() % 8);
         // Generate `nh` headers into src, recording offsets.
         u32 sp = 0;
         u32 noff[8], nlen[8], voff[8], vlen[8];
         bool fit = true;
         for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < nh; ++i) {
-            const u32 nl = 1 + (next_rng() % 20);
+            const auto nl = test::checked_test_sum(1u, next_rng() % 20);
             const u32 vl = next_rng() % 60;
             if (test::checked_test_sum(test::checked_test_sum(sp, nl), vl) > sizeof(src)) {
                 fit = false;

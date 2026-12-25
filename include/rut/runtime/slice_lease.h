@@ -199,7 +199,7 @@ struct RUT_SLOT SliceSlot {
     [[nodiscard]] i64 capacity() const {
         if (!mapped()) return byte_cap;
         if (byte_cap == INT64_MIN) return INT64_MAX;
-        return -1 - byte_cap;
+        return (range_constant<-1>() - range_int{byte_cap}).value();
     }
     [[nodiscard]] u8* data() const RUT_LIFETIMEBOUND { return data_ptr; }
     template <typename T>
@@ -216,7 +216,7 @@ struct RUT_SLOT SliceSlot {
             mmap(nullptr, length, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (region == MAP_FAILED) return false;
         data_ptr = reinterpret_cast<u8*>(region);
-        byte_cap = -1 - bytes;
+        byte_cap = (range_constant<-1>() - range_int{bytes}).value();
         return true;
     }
 

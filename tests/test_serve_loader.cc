@@ -9568,11 +9568,20 @@ TEST(serve_loader, public_fixed_upload_head_jit_reaches_normal_dispatch) {
         REQUIRE(program.config.failure_policy_id_is_valid(bundle.failure_policy_id));
         REQUIRE(
             program.config.timeout_failure_policy_id_is_valid(bundle.timeout_failure_policy_id));
-        CHECK_EQ(program.config.response_policies[bundle.response_policy_id - 1].head_mode,
+        CHECK_EQ(program.config
+                     .response_policies[::rut::test::checked_test_difference<int>(
+                         bundle.response_policy_id, 1)]
+                     .head_mode,
                  ResponsePolicyHeadMode::SuppressBody);
-        CHECK_EQ(program.config.failure_policies[bundle.failure_policy_id - 1].head_mode,
+        CHECK_EQ(program.config
+                     .failure_policies[::rut::test::checked_test_difference<int>(
+                         bundle.failure_policy_id, 1)]
+                     .head_mode,
                  FailurePolicyHeadMode::SuppressBody);
-        CHECK_EQ(program.config.failure_policies[bundle.timeout_failure_policy_id - 1].head_mode,
+        CHECK_EQ(program.config
+                     .failure_policies[::rut::test::checked_test_difference<int>(
+                         bundle.timeout_failure_policy_id, 1)]
+                     .head_mode,
                  FailurePolicyHeadMode::SuppressBody);
 
         i32 request_policy = -1;
@@ -9657,7 +9666,9 @@ TEST(serve_loader, public_fixed_upload_head_jit_reaches_normal_dispatch) {
             const u32 rewritten_head_len =
                 static_cast<u32>(content_length_after_host ? sizeof(kRewrittenHeadAfterHost) - 1u
                                                            : sizeof(kRewrittenHead) - 1u);
-            REQUIRE_EQ(conn->recv_buf.len(), rewritten_head_len + sizeof(kBody));
+            REQUIRE_EQ(
+                conn->recv_buf.len(),
+                ::rut::test::checked_test_sum<unsigned long>(rewritten_head_len, sizeof(kBody)));
             CHECK_EQ(__builtin_memcmp(conn->recv_buf.data(), rewritten_head, rewritten_head_len),
                      0);
             CHECK_EQ(

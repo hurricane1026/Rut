@@ -234,9 +234,10 @@ TEST(http2_settings, every_append_combination_preserves_length_and_canaries) {
                                              test::checked_test_product<i64>(6, entries)));
         Http2Settings parsed;
         parsed.set_defaults();
-        REQUIRE(parse_settings(output + kFrameHeaderSize,
-                               size.value() - kFrameHeaderSize,
-                               &parsed) == Http2Error::NoError);
+        REQUIRE(parse_settings(
+                    output + kFrameHeaderSize,
+                    ::rut::test::checked_test_difference<long>(size.value(), kFrameHeaderSize),
+                    &parsed) == Http2Error::NoError);
         CHECK_EQ(parsed.enable_connect_protocol, settings.enable_connect_protocol);
         CHECK_EQ(parsed.header_table_size, settings.header_table_size);
         CHECK_EQ(parsed.enable_push, settings.enable_push);

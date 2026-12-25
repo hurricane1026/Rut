@@ -28354,7 +28354,8 @@ TEST(jit, art_chunk_comparison_all_bytes_and_guard_page) {
     for (u32 length : lengths) {
         char route[66]{};
         for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < length; ++i)
-            route[i.index()] = ::rut::test::checked_test_integer<char>('a' + i.to<unsigned>() % 26);
+            route[i.index()] = ::rut::test::checked_test_integer<char>(
+                ::rut::test::checked_test_sum<unsigned int>('a', i.to<unsigned>() % 26));
         ArtTrie trie(ArtMatchMode::SegmentPrefix);
         REQUIRE(trie.insert({route, length}, kRouteMethodGet, 23));
         char symbol[64];
@@ -28765,7 +28766,7 @@ TEST(jit, json_helper_rejects_combined_depth_and_request_budget_overflow) {
         nested[i.index()] = '[';
     nested[json::kMaxDepth] = '0';
     for (::safecpp::range_int<0, __int128_t{json::kMaxDepth} + 1> i; i < json::kMaxDepth; ++i)
-        nested[json::kMaxDepth + 1 + i.to<unsigned>()] = ']';
+        nested[::rut::test::checked_test_sum<long>(json::kMaxDepth + 1, i.to<unsigned>())] = ']';
     // Both operands are valid alone; their combination is one level too deep.
     rut_helper_json(nullptr,
                     &arena,
@@ -28990,7 +28991,8 @@ TEST(jit, json_struct_producer_respects_route_local_capacity) {
         for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < local_count; ++i) {
             char declaration[] = "let v00 = 0\n";
             declaration[5] = test::checked_test_sum<char>('0', i.to<unsigned>() / 10);
-            declaration[6] = ::rut::test::checked_test_integer<char>('0' + i.to<unsigned>() % 10);
+            declaration[6] = ::rut::test::checked_test_integer<char>(
+                ::rut::test::checked_test_sum<unsigned int>('0', i.to<unsigned>() % 10));
             append(declaration, sizeof(declaration) - 1);
         }
         const char* suffix =
@@ -29001,11 +29003,17 @@ TEST(jit, json_struct_producer_respects_route_local_capacity) {
                       "return response(200, body: encoded)\n}\n") -
                    1);
         auto tokens = lex({source, length});
-        if (!tokens) return 0x100u + static_cast<u32>(tokens.error().code);
+        if (!tokens)
+            return ::rut::test::checked_test_sum<unsigned int>(
+                0x100u, std::to_underlying(tokens.error().code));
         auto ast = parse_file_heap(tokens.value());
-        if (!ast) return 0x200u + static_cast<u32>(ast.error().code);
+        if (!ast)
+            return ::rut::test::checked_test_sum<unsigned int>(
+                0x200u, std::to_underlying(ast.error().code));
         auto hir = analyze_file_heap(ast.value());
-        if (!hir) return 0x300u + static_cast<u32>(hir.error().code);
+        if (!hir)
+            return ::rut::test::checked_test_sum<unsigned int>(
+                0x300u, std::to_underlying(hir.error().code));
         return hir.value().routes[0].locals.len;
     };
     // 13 user locals + Outer/Inner producer locals + the encoded guard binding
@@ -29028,7 +29036,8 @@ TEST(jit, json_decode_source_respects_route_local_capacity) {
         for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < local_count; ++i) {
             char declaration[] = "let v00 = 0\n";
             declaration[5] = test::checked_test_sum<char>('0', i.to<unsigned>() / 10);
-            declaration[6] = ::rut::test::checked_test_integer<char>('0' + i.to<unsigned>() % 10);
+            declaration[6] = ::rut::test::checked_test_integer<char>(
+                ::rut::test::checked_test_sum<unsigned int>('0', i.to<unsigned>() % 10));
             append(declaration, sizeof(declaration) - 1);
         }
         const char* suffix =
@@ -29038,11 +29047,17 @@ TEST(jit, json_decode_source_respects_route_local_capacity) {
             "return 200\n}\n";
         append(suffix, static_cast<u32>(strlen(suffix)));
         auto tokens = lex({source, length});
-        if (!tokens) return 0x100u + static_cast<u32>(tokens.error().code);
+        if (!tokens)
+            return ::rut::test::checked_test_sum<unsigned int>(
+                0x100u, std::to_underlying(tokens.error().code));
         auto ast = parse_file_heap(tokens.value());
-        if (!ast) return 0x200u + static_cast<u32>(ast.error().code);
+        if (!ast)
+            return ::rut::test::checked_test_sum<unsigned int>(
+                0x200u, std::to_underlying(ast.error().code));
         auto hir = analyze_file_heap(ast.value());
-        if (!hir) return 0x300u + static_cast<u32>(hir.error().code);
+        if (!hir)
+            return ::rut::test::checked_test_sum<unsigned int>(
+                0x300u, std::to_underlying(hir.error().code));
         return hir.value().routes[0].locals.len;
     };
     // The non-local Json source adds one synthetic local before the decoded
@@ -29677,13 +29692,18 @@ route GET "/deny-before-allow" {
         if (tc.status == 401) {
             REQUIRE(result.next_state != 0);
             REQUIRE(result.next_state <= rir.module.header_set_count);
-            const auto& headers = rir.module.header_sets[result.next_state - 1];
+            const auto& headers =
+                rir.module
+                    .header_sets[::rut::test::checked_test_difference<int>(result.next_state, 1)];
             CHECK(headers.count == (tc.route <= 4 ? 2 : 1));
             CHECK(rir.module.header_keys[headers.offset].eq(lit("WWW-Authenticate")));
             CHECK(rir.module.header_values[headers.offset].eq(lit("Bearer")));
             if (tc.route <= 4) {
-                CHECK(rir.module.header_keys[headers.offset + 1].eq(lit("WWW-Authenticate")));
-                CHECK(rir.module.header_values[headers.offset + 1].eq(lit("Basic realm=\"rut\"")));
+                CHECK(rir.module.header_keys[::rut::test::checked_test_sum<int>(headers.offset, 1)]
+                          .eq(lit("WWW-Authenticate")));
+                CHECK(
+                    rir.module.header_values[::rut::test::checked_test_sum<int>(headers.offset, 1)]
+                        .eq(lit("Basic realm=\"rut\"")));
             }
         } else {
             // Neither authorization failures nor config failures carry a challenge.
@@ -32516,7 +32536,9 @@ TEST(jit, rotating_jwt_secrets_preserve_claims_and_pin_algorithms) {
         CHECK_EQ(result.status_code, expected);
         if (expected == 401) {
             REQUIRE(result.next_state != 0 && result.next_state <= rir.module.header_set_count);
-            const auto& set = rir.module.header_sets[result.next_state - 1];
+            const auto& set =
+                rir.module
+                    .header_sets[::rut::test::checked_test_difference<int>(result.next_state, 1)];
             REQUIRE_EQ(set.count, 1u);
             CHECK(rir.module.header_keys[set.offset].eq(lit("WWW-Authenticate")));
             CHECK(rir.module.header_values[set.offset].eq(lit("Bearer")));
@@ -32760,7 +32782,8 @@ TEST(jit, custom_header_keys_rotate_and_never_downgrade_presented_credentials) {
             CHECK_EQ(result.status_code, status);
             if (status == 401) {
                 REQUIRE(result.next_state != 0 && result.next_state <= rir.module.header_set_count);
-                const auto& set = rir.module.header_sets[result.next_state - 1];
+                const auto& set = rir.module.header_sets[::rut::test::checked_test_difference<int>(
+                    result.next_state, 1)];
                 REQUIRE_EQ(set.count, 1u);
                 CHECK(rir.module.header_keys[set.offset].eq(lit("WWW-Authenticate")));
                 CHECK(rir.module.header_values[set.offset].eq(lit("ApiKey")));
@@ -32975,7 +32998,9 @@ route GET "/strip" {
               (expected == 0 ? HandlerAction::Forward : HandlerAction::ReturnStatus));
         if (expected == 401) {
             REQUIRE(result.next_state != 0 && result.next_state <= rir.module.header_set_count);
-            const auto& set = rir.module.header_sets[result.next_state - 1];
+            const auto& set =
+                rir.module
+                    .header_sets[::rut::test::checked_test_difference<int>(result.next_state, 1)];
             REQUIRE_EQ(set.count, 1u);
             CHECK(rir.module.header_keys[set.offset].eq(lit("WWW-Authenticate")));
             CHECK(rir.module.header_values[set.offset].eq(lit("ApiKey")));
@@ -33783,12 +33808,17 @@ route GET "/disabled-alice" {
         CHECK_EQ(result.status_code, tc.status);
         if (tc.status == 401) {
             REQUIRE(result.next_state != 0 && result.next_state <= rir.module.header_set_count);
-            const auto& headers = rir.module.header_sets[result.next_state - 1];
+            const auto& headers =
+                rir.module
+                    .header_sets[::rut::test::checked_test_difference<int>(result.next_state, 1)];
             REQUIRE_EQ(headers.count, 2u);
             CHECK(rir.module.header_keys[headers.offset].eq(lit("WWW-Authenticate")));
-            CHECK(rir.module.header_keys[headers.offset + 1].eq(lit("WWW-Authenticate")));
+            CHECK(rir.module.header_keys[::rut::test::checked_test_sum<int>(headers.offset, 1)].eq(
+                lit("WWW-Authenticate")));
             CHECK(rir.module.header_values[headers.offset].eq(lit("Bearer")));
-            CHECK(rir.module.header_values[headers.offset + 1].eq(lit("Basic realm=\"rut\"")));
+            CHECK(
+                rir.module.header_values[::rut::test::checked_test_sum<int>(headers.offset, 1)].eq(
+                    lit("Basic realm=\"rut\"")));
         } else {
             CHECK_EQ(result.next_state, 0u);
         }
@@ -34279,12 +34309,16 @@ TEST(jit, hmac_i64_helper_accepts_exact_caps_and_rejects_one_past) {
     __builtin_memcpy(signature + sizeof(prefix) - 1, digest, signature_len);
     __builtin_memcpy(signature_one_past, prefix, sizeof(prefix));
     __builtin_memcpy(signature_one_past + sizeof(prefix), digest, signature_len);
+    const auto exact_signature_length =
+        ::rut::test::checked_test_sum<unsigned long>(sizeof(prefix) - 1, signature_len);
+    const auto one_past_signature_length =
+        ::rut::test::checked_test_sum<unsigned long>(sizeof(prefix), signature_len);
     CHECK_EQ(rut_helper_hmac_sha256_matches(reinterpret_cast<const char*>(message),
                                             sizeof(message) - 1,
                                             reinterpret_cast<const char*>(key),
                                             sizeof(key) - 1,
                                             reinterpret_cast<const char*>(signature),
-                                            sizeof(prefix) - 1 + signature_len,
+                                            exact_signature_length,
                                             reinterpret_cast<const char*>(prefix),
                                             sizeof(prefix) - 1),
              1u);
@@ -34293,7 +34327,7 @@ TEST(jit, hmac_i64_helper_accepts_exact_caps_and_rejects_one_past) {
                                             reinterpret_cast<const char*>(key),
                                             sizeof(key) - 1,
                                             reinterpret_cast<const char*>(signature_one_past),
-                                            sizeof(prefix) + signature_len,
+                                            one_past_signature_length,
                                             reinterpret_cast<const char*>(prefix),
                                             sizeof(prefix)),
              0u);
@@ -37094,7 +37128,9 @@ TEST(jit, basic_and_header_key_rotation_revoke_slots_and_preserve_identity) {
                 if (expected == 401) {
                     REQUIRE(result.next_state != 0);
                     REQUIRE(result.next_state <= rir.module.header_set_count);
-                    const auto& headers = rir.module.header_sets[result.next_state - 1];
+                    const auto& headers =
+                        rir.module.header_sets[::rut::test::checked_test_difference<int>(
+                            result.next_state, 1)];
                     REQUIRE(headers.count == 1);
                     CHECK(rir.module.header_keys[headers.offset].eq(lit("WWW-Authenticate")));
                     CHECK(rir.module.header_values[headers.offset].eq(
@@ -37256,11 +37292,15 @@ TEST(jit, consumer_group_union_and_deny_policies_fail_closed) {
             if (expected == 401) {
                 REQUIRE(result.next_state != 0);
                 REQUIRE(result.next_state <= rir.module.header_set_count);
-                const auto& headers = rir.module.header_sets[result.next_state - 1];
+                const auto& headers =
+                    rir.module.header_sets[::rut::test::checked_test_difference<int>(
+                        result.next_state, 1)];
                 CHECK_EQ(headers.count, 2u);
                 CHECK(rir.module.header_keys[headers.offset].eq(lit("WWW-Authenticate")));
                 CHECK(rir.module.header_values[headers.offset].eq(lit("Bearer")));
-                CHECK(rir.module.header_values[headers.offset + 1].eq(lit("Basic realm=\"rut\"")));
+                CHECK(
+                    rir.module.header_values[::rut::test::checked_test_sum<int>(headers.offset, 1)]
+                        .eq(lit("Basic realm=\"rut\"")));
             } else {
                 CHECK_EQ(result.next_state, 0u);
             }
@@ -37446,7 +37486,9 @@ TEST(jit, optional_multi_header_key_requires_absence_and_unambiguous_ownership) 
                 if (expected == 401) {
                     REQUIRE(result.next_state != 0);
                     REQUIRE(result.next_state <= rir.module.header_set_count);
-                    const auto& headers = rir.module.header_sets[result.next_state - 1];
+                    const auto& headers =
+                        rir.module.header_sets[::rut::test::checked_test_difference<int>(
+                            result.next_state, 1)];
                     CHECK_EQ(headers.count, 1u);
                     CHECK(rir.module.header_keys[headers.offset].eq(lit("WWW-Authenticate")));
                     CHECK(rir.module.header_values[headers.offset].eq(lit("ApiKey")));
@@ -37629,7 +37671,9 @@ route GET "/all" {
             CHECK_EQ(result.status_code, expected);
             if (expected == 403) {
                 REQUIRE(result.next_state > 0 && result.next_state <= rir.module.header_set_count);
-                const auto& headers = rir.module.header_sets[result.next_state - 1];
+                const auto& headers =
+                    rir.module.header_sets[::rut::test::checked_test_difference<int>(
+                        result.next_state, 1)];
                 CHECK_EQ(headers.count, 1u);
                 CHECK(rir.module.header_keys[headers.offset].eq(lit("WWW-Authenticate")));
                 CHECK(rir.module.header_values[headers.offset].eq(
@@ -37782,7 +37826,9 @@ TEST(jit, required_header_keys_reject_partial_duplicate_and_mixed_credentials) {
                     if (expected == 401) {
                         REQUIRE(result.next_state != 0);
                         REQUIRE(result.next_state <= rir.module.header_set_count);
-                        const auto& headers = rir.module.header_sets[result.next_state - 1];
+                        const auto& headers =
+                            rir.module.header_sets[::rut::test::checked_test_difference<int>(
+                                result.next_state, 1)];
                         CHECK_EQ(headers.count, 1u);
                         CHECK(rir.module.header_keys[headers.offset].eq(lit("WWW-Authenticate")));
                         CHECK(rir.module.header_values[headers.offset].eq(lit("ApiKey")));
@@ -37974,7 +38020,9 @@ route GET "/bad-policy" {
                     if (expected == 401) {
                         REQUIRE(result.next_state != 0);
                         REQUIRE(result.next_state <= rir.module.header_set_count);
-                        const auto& headers = rir.module.header_sets[result.next_state - 1];
+                        const auto& headers =
+                            rir.module.header_sets[::rut::test::checked_test_difference<int>(
+                                result.next_state, 1)];
                         CHECK_EQ(headers.count, password.owner == 0 ? 2u : 1u);
                         for (::safecpp::range_int<0, UINT32_MAX + 1LL> j; j < headers.count; ++j)
                             CHECK(rir.module
@@ -38224,7 +38272,9 @@ route GET "/key" {
         if (challenge[0]) {
             REQUIRE(result.next_state != 0);
             REQUIRE(result.next_state <= rir.module.header_set_count);
-            const auto& headers = rir.module.header_sets[result.next_state - 1];
+            const auto& headers =
+                rir.module
+                    .header_sets[::rut::test::checked_test_difference<int>(result.next_state, 1)];
             CHECK_EQ(headers.count, 1u);
             CHECK(rir.module.header_keys[headers.offset].eq(lit("WWW-Authenticate")));
             CHECK(rir.module.header_values[headers.offset].eq(lit(challenge)));
@@ -38423,7 +38473,9 @@ TEST(jit, jwt_session_rotation_validates_both_secret_slots_before_tokens) {
         if (cases[i.index()].status == 401) {
             REQUIRE(result.next_state != 0);
             REQUIRE(result.next_state <= rir.module.header_set_count);
-            const auto& headers = rir.module.header_sets[result.next_state - 1];
+            const auto& headers =
+                rir.module
+                    .header_sets[::rut::test::checked_test_difference<int>(result.next_state, 1)];
             CHECK_EQ(headers.count, 1u);
             CHECK(rir.module.header_keys[headers.offset].eq(lit("WWW-Authenticate")));
             CHECK(rir.module.header_values[headers.offset].eq(lit("Bearer")));
@@ -39042,7 +39094,9 @@ TEST(jit, request_query_all_executes_dynamic_matrix_at_both_optimization_levels)
                                               &arena));
             CHECK_EQ(result.status_code, 204u);
             const u32 capacity = item.count ? item.count : 1;
-            const u64 minimum = sizeof(CollectedValues) + capacity * sizeof(Str);
+            const u64 minimum = ::rut::test::checked_test_sum<unsigned long>(
+                sizeof(CollectedValues),
+                ::rut::test::checked_test_product<unsigned long>(capacity, sizeof(Str)));
             // All reads of the bound helper result must share one allocation.
             CHECK(arena.space_used() >= minimum);
             CHECK(arena.space_used() <= test::checked_test_sum<size_t>(
@@ -39160,7 +39214,8 @@ TEST(jit, string_find_returns_absolute_optional_offsets_without_arena_storage) {
                 REQUIRE(connection->jit_response_body_valid);
                 const u32 index = static_cast<u32>(item.expected);
                 CHECK(connection->jit_response_body.eq(
-                    {item.input.ptr + index, item.input.len.value() - index}));
+                    {item.input.ptr + index,
+                     ::rut::test::checked_test_difference<long>(item.input.len.value(), index)}));
                 if (index < item.input.len.value())
                     CHECK(connection->jit_response_body.ptr ==
                           request.data() + text_offset + index);
@@ -39215,10 +39270,14 @@ TEST(jit, string_split_executes_owned_dynamic_fields_at_both_optimization_levels
                                               &arena));
             CHECK_EQ(result.status_code, item.status);
             if (item.status == 204) {
-                const u64 minimum = sizeof(CollectedValues) + item.count * sizeof(Str);
+                const u64 minimum = ::rut::test::checked_test_sum<unsigned long>(
+                    sizeof(CollectedValues),
+                    ::rut::test::checked_test_product<unsigned long>(item.count, sizeof(Str)));
                 CHECK(arena.space_used() >= minimum);
-                CHECK(arena.space_used() <= minimum + item.input.len.value() +
-                                                test::checked_test_product(7u, item.count));
+                CHECK(arena.space_used() <= ::rut::test::checked_test_sum<unsigned long>(
+                                                ::rut::test::checked_test_sum<unsigned long>(
+                                                    minimum, item.input.len.value()),
+                                                test::checked_test_product(7u, item.count)));
             } else {
                 CHECK_EQ(arena.space_used(), 0u);
             }
@@ -39290,7 +39349,8 @@ TEST(jit, string_core_executes_owned_and_borrowed_results_at_both_optimization_l
                 range_int<1, kI64ExclusiveEnd> storage_len;
                 REQUIRE(storage_len.try_set(item.output.len.value()));
                 const u64 storage_size = storage_len.to_u64();
-                const u64 expected_storage = (storage_size + u64{7}) & ~u64{7};
+                const u64 expected_storage =
+                    (::rut::test::checked_test_sum<unsigned long>(storage_size, u64{7})) & ~u64{7};
                 CHECK_EQ(arena.space_used(), expected_storage);
             }
         }
@@ -43008,7 +43068,7 @@ route GET "/wide-wait" {
             }
         }
         CHECK(wide_big_slot >= kPersistentLocalSlotBase);
-        CHECK_EQ(compact_after_slot, wide_big_slot + 2);
+        CHECK_EQ(compact_after_slot, ::rut::test::checked_test_sum<long>(wide_big_slot, 2));
 
         auto cg = jit::codegen(rir.module);
         REQUIRE(cg.ok);

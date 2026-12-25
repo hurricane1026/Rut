@@ -73,7 +73,11 @@ int main(int argc, char** argv) {
     bool ok = rut::load_rut_program(argv[1],
                                     program,
                                     error,
-                                    static_cast<rut::jit::OptLevel>(argv[2][0] - '0'),
+                                    rut::jit::OptLevel{(rut::range_int{argv[2][0]}
+                                                            .max(rut::range_constant<'0'>())
+                                                            .min(rut::range_constant<'3'>()) -
+                                                        rut::range_constant<'0'>())
+                                                           .to<rut::u8>()},
                                     ~rut::u64{0},
                                     true,
                                     true);

@@ -190,8 +190,9 @@ rut_crypto_flag_v1 rut_crypto_digest_parts_v1(rut_crypto_digest_id_v1 algorithm,
         if (!parts[i].data && part_size) return 0;
         if (current < 0 || current > max_total) return 0;
         if (part_size < 0 || part_size > max_total) return 0;
-        const int64_t next_total = current + part_size;
-        if (next_total > max_total) return 0;
+        int64_t next_total;
+        if (SAFECPP_ADD_OVERFLOW(current, part_size, &next_total) || next_total > max_total)
+            return 0;
         total = next_total;
     }
     return rut_crypto_digest_unbounded_internal(

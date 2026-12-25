@@ -607,7 +607,9 @@ TEST(remote_jwks_metadata, cname_chain_literal_compressed_reordered_and_limits) 
     four.cname("c.example", "d.example");
     four.cname("d.example", "e.example");
     for (::safecpp::range_int<0, 5> i; i < 4; ++i)
-        four.a("e.example", ::rut::test::checked_test_integer<u8>(1 + i.to<unsigned>() % 2));
+        four.a("e.example",
+               ::rut::test::checked_test_integer<u8>(
+                   ::rut::test::checked_test_sum<unsigned int>(1, i.to<unsigned>() % 2)));
     CHECK(accepts(four, configuration, addresses));
     four.a("e.example");
     rejected(_tc, four, configuration);

@@ -731,8 +731,10 @@ TEST(harness_replay, file_adapter_preserves_summary_and_common_outcome) {
     CHECK_EQ(result.harness.semantic_events, 3u);
     CHECK_EQ(next_sequence, 3);
     CHECK_EQ(result.harness.input_bytes,
-             static_cast<u64>(entries[0].raw_header_len) + entries[1].raw_header_len +
-                 entries[2].raw_header_len);
+             ::rut::test::checked_test_sum<unsigned long>(
+                 ::rut::test::checked_test_sum<unsigned long>(entries[0].raw_header_len,
+                                                              entries[1].raw_header_len),
+                 entries[2].raw_header_len));
     CHECK(result.harness.output_bytes > 0);
     CHECK_EQ(result.harness.backend_completions, 12u);
     CHECK_EQ(result.replay.total, 3u);
@@ -1535,7 +1537,7 @@ TEST(replay_gap, upstream_name_truncation_boundary) {
     RouteConfig cfg;
     char long_name[32];
     for (::safecpp::range_int<0, 24> i; i < 23; ++i)
-        long_name[i.index()] = ::rut::test::checked_test_integer<char>('a' + i.to<unsigned>() % 26);
+        long_name[i.index()] = ::rut::test::checked_test_sum<char>('a', i.to<unsigned>() % 26);
     long_name[23] = '\0';
 
     auto up = cfg.add_upstream(long_name, 0x7F000001, 9999);

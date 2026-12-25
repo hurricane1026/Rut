@@ -8,7 +8,9 @@ inline bool grpc_header_name(Str name, Str expected) {
     if (name.len.value() != expected.len.value()) return false;
     for (::safecpp::range_int<0> i; i < name.len.value(); ++i) {
         char c = name.ptr[i.index()];
-        if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+        range_int<'A', 'Z' + 1> upper_c;
+        if (upper_c.try_set(range_int{c}.value()))
+            c = (upper_c + range_constant<'a' - 'A'>()).to<decltype(c)>();
         if (c != expected.ptr[i.index()]) return false;
     }
     return true;
@@ -18,7 +20,9 @@ inline bool grpc_content_type(Str value) {
     if (value.len.value() < prefix.len.value()) return false;
     for (::safecpp::range_int<0> i; i < prefix.len.value(); ++i) {
         char c = value.ptr[i.index()];
-        if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+        range_int<'A', 'Z' + 1> upper_c;
+        if (upper_c.try_set(range_int{c}.value()))
+            c = (upper_c + range_constant<'a' - 'A'>()).to<decltype(c)>();
         if (c != prefix.ptr[i.index()]) return false;
     }
     if (value.len.value() == prefix.len.value()) return true;

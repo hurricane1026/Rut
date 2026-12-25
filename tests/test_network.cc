@@ -342,7 +342,9 @@ TEST(listener_context, exact_expected_context_mismatches_close_new_socket) {
     ListenerContext mismatches[3] = {canonical, canonical, canonical};
     mismatches[0].address = ListenerAddress::IPv4Exact;
     mismatches[0].ipv4_host = 0x7f000002u;
-    mismatches[1].port = canonical.port == 65535u ? 65534u : canonical.port + 1u;
+    mismatches[1].port = canonical.port == 65535u
+                             ? 65534u
+                             : ::rut::test::checked_test_sum<unsigned int>(canonical.port, 1u);
     mismatches[2].transport = ListenerTransport::Tls;
     const i32 baseline_fds = count_open_fds();
     REQUIRE_GE(baseline_fds, 0);
@@ -368,7 +370,9 @@ TEST(listener_context, exact_expected_context_mismatches_close_new_socket) {
     CHECK(address_mismatch.error() == ListenerContextError::InvalidBoundAddress);
 
     ListenerSpec wrong_port = exact;
-    wrong_port.port = canonical.port == 65535u ? 65534u : canonical.port + 1u;
+    wrong_port.port = canonical.port == 65535u
+                          ? 65534u
+                          : ::rut::test::checked_test_sum<unsigned int>(canonical.port, 1u);
     auto port_mismatch = derive_listener_context(first.fd, wrong_port, wrong_port.port);
     REQUIRE_FALSE(port_mismatch);
     CHECK(port_mismatch.error() == ListenerContextError::InvalidBoundAddress);
@@ -448,7 +452,9 @@ TEST(listener_context, invalid_metadata_fails_before_socket_creation) {
     CHECK_EQ(count_open_fds(), baseline_fds);
 
     ListenerSpec mismatched_request{};
-    mismatched_request.port = occupied_port == 65535u ? 65534u : occupied_port + 1u;
+    mismatched_request.port = occupied_port == 65535u
+                                  ? 65534u
+                                  : ::rut::test::checked_test_sum<unsigned int>(occupied_port, 1u);
     auto request_result = create_listen_socket(mismatched_request, occupied_port);
     REQUIRE_FALSE(request_result);
     CHECK_EQ(request_result.error().source, Error::Source::Socket);
@@ -3534,9 +3540,12 @@ TEST(response_policy, admitted_checks_keep_roles_and_rescan_bytes_only_in_debug)
     u16 failure_id = 0;
     u16 timeout_id = 0;
     REQUIRE(add_response_policy_test_roles(config, response_id, failure_id, timeout_id));
-    const ForwardResponsePolicySpec response = config.response_policies[response_id - 1];
-    const ForwardFailurePolicySpec failure = config.failure_policies[failure_id - 1];
-    const ForwardFailurePolicySpec timeout = config.failure_policies[timeout_id - 1];
+    const ForwardResponsePolicySpec response =
+        config.response_policies[::rut::test::checked_test_difference<int>(response_id, 1)];
+    const ForwardFailurePolicySpec failure =
+        config.failure_policies[::rut::test::checked_test_difference<int>(failure_id, 1)];
+    const ForwardFailurePolicySpec timeout =
+        config.failure_policies[::rut::test::checked_test_difference<int>(timeout_id, 1)];
     CHECK(admitted_response_policy_valid(response));
     CHECK(admitted_forward_failure_policy_valid(failure));
     CHECK(admitted_forward_timeout_failure_policy_valid(timeout));
@@ -3693,17 +3702,20 @@ TEST(response_policy, none_buffering_bundle_keeps_timeout_and_head_compatibility
     u16 timeout_id = 0;
     REQUIRE(add_response_policy_test_roles(config, response_id, failure_id, timeout_id));
     const auto response_suppress = [&] {
-        auto policy = config.response_policies[response_id - 1];
+        auto policy =
+            config.response_policies[::rut::test::checked_test_difference<int>(response_id, 1)];
         policy.head_mode = ResponsePolicyHeadMode::SuppressBody;
         return config.add_response_policy(policy);
     }();
     const auto failure_suppress = [&] {
-        auto policy = config.failure_policies[failure_id - 1];
+        auto policy =
+            config.failure_policies[::rut::test::checked_test_difference<int>(failure_id, 1)];
         policy.head_mode = FailurePolicyHeadMode::SuppressBody;
         return config.add_failure_policy(policy);
     }();
     const auto timeout_suppress = [&] {
-        auto policy = config.failure_policies[timeout_id - 1];
+        auto policy =
+            config.failure_policies[::rut::test::checked_test_difference<int>(timeout_id, 1)];
         policy.head_mode = FailurePolicyHeadMode::SuppressBody;
         return config.add_failure_policy(policy);
     }();
@@ -3764,8 +3776,8 @@ TEST(response_policy, upstream_header_order_bundle_rejects_timing_buffering_and_
     u16 failure_id = 0;
     u16 timeout_id = 0;
     REQUIRE(add_response_policy_test_roles(config, response_id, failure_id, timeout_id));
-    const u16 upstream_id =
-        config.add_response_policy(make_upstream_order(config.response_policies[response_id - 1]));
+    const u16 upstream_id = config.add_response_policy(make_upstream_order(
+        config.response_policies[::rut::test::checked_test_difference<int>(response_id, 1)]));
     REQUIRE_NE(upstream_id, 0u);
 
     // Ordinary-forward-only usage (no timeout, no read timeout, no
@@ -3792,26 +3804,31 @@ TEST(response_policy, upstream_header_order_bundle_rejects_timing_buffering_and_
     u16 forged_timeout_id = 0;
     REQUIRE(add_response_policy_test_roles(
         forged, forged_response_id, forged_failure_id, forged_timeout_id));
-    const u16 forged_upstream_id = forged.add_response_policy(
-        make_upstream_order(forged.response_policies[forged_response_id - 1]));
+    const u16 forged_upstream_id = forged.add_response_policy(make_upstream_order(
+        forged
+            .response_policies[::rut::test::checked_test_difference<int>(forged_response_id, 1)]));
     REQUIRE_NE(forged_upstream_id, 0u);
     const u16 bundle_id = forged.add_policy_bundle(forged_upstream_id, forged_failure_id);
     REQUIRE_NE(bundle_id, 0u);
     CHECK(forged.policy_bundle_id_is_valid(bundle_id));
     CHECK(forged.forward_policy_tables_valid());
 
-    forged.policy_bundles[bundle_id - 1].response_read_timeout_seconds = 5;
+    forged.policy_bundles[::rut::test::checked_test_difference<int>(bundle_id, 1)]
+        .response_read_timeout_seconds = 5;
     CHECK_FALSE(forged.policy_bundle_id_is_valid(bundle_id));
     CHECK_FALSE(forged.forward_policy_tables_valid());
-    forged.policy_bundles[bundle_id - 1].response_read_timeout_seconds = 0;
+    forged.policy_bundles[::rut::test::checked_test_difference<int>(bundle_id, 1)]
+        .response_read_timeout_seconds = 0;
 
-    forged.policy_bundles[bundle_id - 1].timeout_failure_policy_id = forged_timeout_id;
+    forged.policy_bundles[::rut::test::checked_test_difference<int>(bundle_id, 1)]
+        .timeout_failure_policy_id = forged_timeout_id;
     CHECK_FALSE(forged.policy_bundle_id_is_valid(bundle_id));
     CHECK_FALSE(forged.forward_policy_tables_valid());
-    forged.policy_bundles[bundle_id - 1].timeout_failure_policy_id = 0;
+    forged.policy_bundles[::rut::test::checked_test_difference<int>(bundle_id, 1)]
+        .timeout_failure_policy_id = 0;
 
-    forged.policy_bundles[bundle_id - 1].response_buffering =
-        ForwardResponseBufferingMode::CompleteContentLength;
+    forged.policy_bundles[::rut::test::checked_test_difference<int>(bundle_id, 1)]
+        .response_buffering = ForwardResponseBufferingMode::CompleteContentLength;
     CHECK_FALSE(forged.policy_bundle_id_is_valid(bundle_id));
     CHECK_FALSE(forged.forward_policy_tables_valid());
 }
@@ -3878,7 +3895,8 @@ TEST(response_policy, failure_policy_503_bundle_rejects_response_read_timeout) {
     CHECK(forged.policy_bundle_id_is_valid(bundle_id));
     CHECK(forged.forward_policy_tables_valid());
 
-    forged.policy_bundles[bundle_id - 1].response_read_timeout_seconds = 5;
+    forged.policy_bundles[::rut::test::checked_test_difference<int>(bundle_id, 1)]
+        .response_read_timeout_seconds = 5;
     CHECK_FALSE(forged.policy_bundle_id_is_valid(bundle_id));
     CHECK_FALSE(forged.forward_policy_tables_valid());
 }
@@ -5036,7 +5054,11 @@ TEST(target_transform, h1_static_query_invalid_specs_and_capacity_fail_atomicall
     auto make_request = [](u32 total) -> std::string {
         if (total <= sizeof(kCapacityPrefix) - 1u + sizeof(kCapacityTail) - 1u) return {};
         std::string request = kCapacityPrefix;
-        request.append(total - (sizeof(kCapacityPrefix) - 1u) - (sizeof(kCapacityTail) - 1u), 'a');
+        request.append(::rut::test::checked_test_difference<unsigned long>(
+                           ::rut::test::checked_test_difference<unsigned long>(
+                               total, (sizeof(kCapacityPrefix) - 1u)),
+                           (sizeof(kCapacityTail) - 1u)),
+                       'a');
         request += kCapacityTail;
         return request;
     };
@@ -5627,7 +5649,8 @@ TEST(request_policy, preserve_host_lowercase_invalid_host_rejects_before_waiting
         const u32 header_len = static_cast<u32>(strlen(header));
         const u8 partial_body[] = {'a', 'b'};  // only 2 of the declared 5 bytes
         u8 wire[256]{};
-        REQUIRE_LE(header_len + sizeof(partial_body), sizeof(wire));
+        REQUIRE_LE(::rut::test::checked_test_sum<unsigned long>(header_len, sizeof(partial_body)),
+                   sizeof(wire));
         __builtin_memcpy(wire, header, header_len);
         __builtin_memcpy(wire + header_len, partial_body, sizeof(partial_body));
         const auto wire_len = test::checked_test_sum(header_len, sizeof(partial_body));
@@ -5727,7 +5750,8 @@ TEST(request_policy, preserve_host_lowercase_header_only_rejections_reject_befor
         const u32 header_len = static_cast<u32>(strlen(header));
         const u8 partial_body[] = {'a', 'b'};  // only 2 of the declared 5 bytes
         u8 wire[256]{};
-        REQUIRE_LE(header_len + sizeof(partial_body), sizeof(wire));
+        REQUIRE_LE(::rut::test::checked_test_sum<unsigned long>(header_len, sizeof(partial_body)),
+                   sizeof(wire));
         __builtin_memcpy(wire, header, header_len);
         __builtin_memcpy(wire + header_len, partial_body, sizeof(partial_body));
         const auto wire_len = test::checked_test_sum(header_len, sizeof(partial_body));
@@ -8568,12 +8592,13 @@ TEST(http2, timer_resume_owned_body_commits_hpack_for_next_response) {
     REQUIRE_EQ(first.type, static_cast<u8>(Http2FrameType::Headers));
     CHECK((first.flags & http2_flag::kEndStream) == 0);
     Http2FrameHeader first_data{};
-    REQUIRE_EQ(
-        parse_frame_header(conn->send_buf.data() + kFrameHeaderSize + first.length.value(),
-                           test::checked_test_difference(conn->send_buf.len(), kFrameHeaderSize) -
-                               first.length.value(),
-                           &first_data),
-        ParseStatus::Complete);
+    REQUIRE_EQ(parse_frame_header(
+                   conn->send_buf.data() + kFrameHeaderSize + first.length.value(),
+                   ::rut::test::checked_test_difference<long>(
+                       test::checked_test_difference(conn->send_buf.len(), kFrameHeaderSize),
+                       first.length.value()),
+                   &first_data),
+               ParseStatus::Complete);
     REQUIRE_EQ(first_data.type, static_cast<u8>(Http2FrameType::Data));
     CHECK_EQ(first_data.length, sizeof(kBody) - 1);
     CHECK_EQ(memcmp(conn->send_buf.data() + 2 * kFrameHeaderSize + first.length.value(),
@@ -10942,7 +10967,7 @@ TEST(http2, response_headers_body_length_is_transactional_and_nonterminal) {
     CHECK_EQ(h.stream_id, 3u);
     CHECK((h.flags & http2_flag::kEndHeaders) != 0);
     CHECK((h.flags & http2_flag::kEndStream) == 0);
-    CHECK_EQ(n, kFrameHeaderSize + h.length.value());
+    CHECK_EQ(n, ::rut::test::checked_test_sum<long>(kFrameHeaderSize, h.length.value()));
 
     hpack::DynamicTable decoded;
     decoded.init(kDefaultHeaderTableSize);
@@ -11477,7 +11502,8 @@ TEST(http2, configured_205_body_is_suppressed) {
                ParseStatus::Complete);
     CHECK_EQ(headers_frame.type, static_cast<u8>(Http2FrameType::Headers));
     CHECK((headers_frame.flags & http2_flag::kEndStream) != 0);
-    CHECK_EQ(dispatch.resp_len, kFrameHeaderSize + headers_frame.length.value());
+    CHECK_EQ(dispatch.resp_len,
+             ::rut::test::checked_test_sum<long>(kFrameHeaderSize, headers_frame.length.value()));
 }
 
 TEST(http2, flow_controlled_route_body_boundaries_and_window_resume) {
@@ -11837,7 +11863,8 @@ TEST(http2, proxy_finish_preserves_body_after_upstream_teardown) {
     REQUIRE_EQ(data_frame.type, static_cast<u8>(Http2FrameType::Data));
     CHECK((data_frame.flags & http2_flag::kEndStream) != 0);
     CHECK_EQ(data_frame.length, 9u);
-    REQUIRE_GE(conn->send_buf.len(), kFrameHeaderSize + data_frame.length.value());
+    REQUIRE_GE(conn->send_buf.len(),
+               ::rut::test::checked_test_sum<long>(kFrameHeaderSize, data_frame.length.value()));
     CHECK_EQ(memcmp(conn->send_buf.data() + kFrameHeaderSize, "proxybody", 9), 0);
     const u32 data_send_len = conn->send_buf.len();
     loop.inject_and_dispatch(make_ev(conn->id, IoEventType::Send, static_cast<i32>(data_send_len)));
@@ -12094,8 +12121,12 @@ TEST(http2, connect_fail_mutation_invalid_or_zero_count_overflow_is_500) {
             return 0;
         }
         return test::checked_test_sum<u16>(
-            (headers[0].value.ptr[0] - '0') * 100 + (headers[0].value.ptr[1] - '0') * 10,
-            (headers[0].value.ptr[2] - '0'));
+            ::rut::test::checked_test_sum<int>(
+                ::rut::test::checked_test_product<int>(
+                    (::rut::test::checked_test_difference<int>(headers[0].value.ptr[0], '0')), 100),
+                ::rut::test::checked_test_product<int>(
+                    (::rut::test::checked_test_difference<int>(headers[0].value.ptr[1], '0')), 10)),
+            (::rut::test::checked_test_difference<int>(headers[0].value.ptr[2], '0')));
     };
     CHECK_EQ(run(/*overflow=*/true, /*invalid=*/false), 500u);
     CHECK_EQ(run(/*overflow=*/false, /*invalid=*/true), 500u);
@@ -12298,14 +12329,17 @@ struct H2InitialSubmitCaptureLoop : SmallLoop {
                     saw_status_200 |= headers[i.index()].name.eq({":status", 7}) &&
                                       headers[i.index()].value.eq({"200", 3});
             }
-            const i64 data_offset = kFrameHeaderSize + frame.length.value();
+            const i64 data_offset =
+                ::rut::test::checked_test_sum<long>(kFrameHeaderSize, frame.length.value());
             Http2FrameHeader data{};
             if (data_offset <= len &&
-                parse_frame_header(buf + data_offset, len - data_offset, &data) ==
-                    ParseStatus::Complete &&
+                parse_frame_header(buf + data_offset,
+                                   ::rut::test::checked_test_difference<long>(len, data_offset),
+                                   &data) == ParseStatus::Complete &&
                 data.type == static_cast<u8>(Http2FrameType::Data) && data.stream_id == 1 &&
                 data.length == 3 && (data.flags & http2_flag::kEndStream) != 0 &&
-                len >= data_offset + kFrameHeaderSize + 3)
+                len >= ::rut::test::checked_test_sum<long>(
+                           ::rut::test::checked_test_sum<long>(data_offset, kFrameHeaderSize), 3))
                 saw_data_abc = memcmp(buf + data_offset + kFrameHeaderSize, "abc", 3) == 0;
         }
         return false;
@@ -21980,9 +22014,12 @@ TEST(route, add_route_at_capacity) {
          ++i) {
         char path[8];
         path[0] = '/';
-        path[1] = test::checked_test_integer<char>('0' + (i.to<unsigned>() / 100) % 10);
-        path[2] = test::checked_test_integer<char>('0' + (i.to<unsigned>() / 10) % 10);
-        path[3] = test::checked_test_integer<char>('0' + i.to<unsigned>() % 10);
+        path[1] = test::checked_test_integer<char>(
+            ::rut::test::checked_test_sum<unsigned int>('0', (i.to<unsigned>() / 100) % 10));
+        path[2] = test::checked_test_integer<char>(
+            ::rut::test::checked_test_sum<unsigned int>('0', (i.to<unsigned>() / 10) % 10));
+        path[3] = test::checked_test_integer<char>(
+            ::rut::test::checked_test_sum<unsigned int>('0', i.to<unsigned>() % 10));
         path[4] = '\0';
         CHECK(cfg.add_proxy(path, 0, 0));
     }
@@ -28897,9 +28934,10 @@ TEST(unmatched_local_response, envoy_header_order_survives_config_copy_and_502_s
     envoy_failure.body = lit_str("upstream connect error");
     const u16 envoy_id = config.add_failure_policy(envoy_failure);
     REQUIRE_EQ(envoy_id, 1u);
-    CHECK(config.failure_policies[envoy_id - 1].header_order ==
-          FailurePolicyHeaderOrder::LengthTypeDateServer);
-    CHECK(admitted_forward_failure_policy_valid(config.failure_policies[envoy_id - 1]));
+    CHECK(config.failure_policies[::rut::test::checked_test_difference<int>(envoy_id, 1)]
+              .header_order == FailurePolicyHeaderOrder::LengthTypeDateServer);
+    CHECK(admitted_forward_failure_policy_valid(
+        config.failure_policies[::rut::test::checked_test_difference<int>(envoy_id, 1)]));
 
     // A second, byte-identical policy dedups to the same id (spec_equal now
     // compares header_order too, so this also proves dedup didn't regress).
@@ -28919,8 +28957,8 @@ TEST(unmatched_local_response, envoy_header_order_survives_config_copy_and_502_s
     nginx_failure.body = lit_str("legacy");
     const u16 nginx_id = config.add_failure_policy(nginx_failure);
     REQUIRE_EQ(nginx_id, 2u);
-    CHECK(config.failure_policies[nginx_id - 1].header_order ==
-          FailurePolicyHeaderOrder::Synthesized);
+    CHECK(config.failure_policies[::rut::test::checked_test_difference<int>(nginx_id, 1)]
+              .header_order == FailurePolicyHeaderOrder::Synthesized);
 
     // Forcing the Envoy layout onto a 502 policy is rejected outright: it
     // never reaches the owned table (nginx's contract stays closed).
@@ -30136,7 +30174,7 @@ TEST(pipeline, proxy_stash_and_recover) {
         "GET /b HTTP/1.1\r\nHost: x\r\n\r\n";
     u32 first_len = 27;
     u32 second_len = 28;
-    u32 total_len = first_len + second_len;
+    auto total_len = ::rut::test::checked_test_sum<unsigned int>(first_len, second_len);
     conn->recv_buf.reset();
     u8* dst = conn->recv_buf.write_ptr();
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < total_len; ++i)
@@ -31341,7 +31379,7 @@ TEST(streaming, request_body_cl_multi_chunk_send_recv) {
         "partial_body";  // only 12 of 100 body bytes in initial buffer
     u32 hdr_end = 57;    // offset past \r\n\r\n
     u32 body_in_buf = 12;
-    u32 req_len = hdr_end + body_in_buf;
+    auto req_len = ::rut::test::checked_test_sum<unsigned int>(hdr_end, body_in_buf);
     u32 available = static_cast<u32>(sizeof(req) - 1);
     u32 copy_len = req_len < available ? req_len : available;
 
@@ -32564,10 +32602,10 @@ static std::string make_access_log_snapshot_target(u32 length) {
         target[1] = 'a';
         target[2] = '/';
         target[3] = '/';
-        target[length - 4u] = '?';
-        target[length - 3u] = 'x';
-        target[length - 2u] = '=';
-        target[length - 1u] = '1';
+        target[::rut::test::checked_test_difference<unsigned int>(length, 4u)] = '?';
+        target[::rut::test::checked_test_difference<unsigned int>(length, 3u)] = 'x';
+        target[::rut::test::checked_test_difference<unsigned int>(length, 2u)] = '=';
+        target[::rut::test::checked_test_difference<unsigned int>(length, 1u)] = '1';
     }
     return target;
 }
@@ -32653,7 +32691,9 @@ TEST(access_log_snapshot, bounded_capture_is_owned_and_access_disabled_does_not_
                          conn.access_log_target_snapshot.path, target.data(), target.size()),
                      0);
             if (length == kAccessLogCompleteTargetMax)
-                CHECK_EQ(conn.access_log_target_snapshot.path[length - 1u], '1');
+                CHECK_EQ(conn.access_log_target_snapshot
+                             .path[::rut::test::checked_test_difference<unsigned int>(length, 1u)],
+                         '1');
         } else {
             CHECK_EQ(conn.access_log_target_snapshot.target_state, AccessLogTargetState::OverLimit);
             CHECK_EQ(conn.access_log_target_snapshot.target_length, length);
@@ -32832,7 +32872,8 @@ TEST(access_log_snapshot, completion_publication_is_explicit_episode_owned_and_o
             CHECK_EQ(bounded.target_state, AccessLogTargetState::Complete);
             CHECK_EQ(__builtin_memcmp(bounded.path, bounded_target.data(), bounded_target.size()),
                      0);
-            CHECK_EQ(bounded.path[length - 1u], '1');
+            CHECK_EQ(bounded.path[::rut::test::checked_test_difference<unsigned int>(length, 1u)],
+                     '1');
         } else {
             CHECK_EQ(bounded.target_state, AccessLogTargetState::OverLimit);
             CHECK_EQ(bounded.path[0], '\0');
@@ -38411,8 +38452,9 @@ TEST(metadata, format_static_response_wire_format) {
                 if (!j.try_set(test::checked_test_sum(i.to_u64(), 16)))
                     test::test_arithmetic_failure();
                 while (j < len && data[j.index()] >= '0' && data[j.index()] <= '9') {
-                    cl_val = test::checked_test_sum(test::checked_test_product(cl_val, 10),
-                                                    (data[j.index()] - '0'));
+                    cl_val = test::checked_test_sum(
+                        test::checked_test_product(cl_val, 10),
+                        (::rut::test::checked_test_difference<int>(data[j.index()], '0')));
                     j++;
                 }
                 found_cl = true;
@@ -44144,7 +44186,8 @@ TEST(iouring_relay, sync_pipe_moves_exact_content_length_body) {
     REQUIRE_LE(loop->relay_pulled_bytes, sizeof(expected));
     range_int<0, __int128_t{sizeof(expected)} + 1> observed_bytes;
     REQUIRE(observed_bytes.try_set(loop->relay_pulled_bytes));
-    CHECK_EQ(conn->relay_owner.body_bytes, kSeedBodyBytes + observed_bytes.to<i64>());
+    CHECK_EQ(conn->relay_owner.body_bytes,
+             ::rut::test::checked_test_sum<long>(kSeedBodyBytes, observed_bytes.to<i64>()));
     loop->relay_budget_calls = 8;
     loop->relay_budget_bytes = 512 * 1024;
     loop->ordinary_cq_wait_limit_ns = saved_wait_limit;
@@ -46651,7 +46694,8 @@ TEST(iouring_upstream_recv, complete_buffered_direct_body_rejects_same_cqe_overr
         Connection& conn = *fixture.conn;
         conn.response_read_deadline_post_commit_phase =
             ResponseReadDeadlinePostCommitPhase::Buffering;
-        conn.response_read_deadline_post_commit_declared_body = kLen - (overrun ? 1u : 0u);
+        conn.response_read_deadline_post_commit_declared_body =
+            ::rut::test::checked_test_difference<unsigned int>(kLen, (overrun ? 1u : 0u));
         conn.response_read_deadline_post_commit_raw_header_end = 1;
         conn.response_read_deadline_post_commit_episode = conn.upstream_episode;
         REQUIRE_EQ(conn.upstream_recv_buf.write(reinterpret_cast<const u8*>("h"), 1), 1u);
@@ -48310,7 +48354,11 @@ struct RawDownstreamRecvBatch {
         if (forced_buf_id == UINT16_MAX) test::add_test_count(next_buf_id);
         if (buf_id >= kProvidedBufCount) return false;
         __builtin_memcpy(
-            guard.loop->backend.buf_base + static_cast<u64>(buf_id) * kProvidedBufSize, bytes, len);
+            guard.loop->backend.buf_base +
+                ::rut::test::checked_test_product<unsigned long>(
+                    ::rut::test::checked_test_integer<unsigned long>(buf_id), kProvidedBufSize),
+            bytes,
+            len);
         u32 cursor = tail();
         auto& cqe = guard.loop->backend.cq_entries[cursor & *guard.loop->backend.cq_ring_mask];
         cqe.user_data = encode_non_upstream_user_data({conn.id, IoEventType::Recv, 0});
@@ -49267,7 +49315,9 @@ TEST(iouring_downstream_recv_barrier, tls_ciphertext_and_upstream_classification
     static constexpr u8 kTwo[] = "up-two";
     auto append_upstream = [&](const u8* bytes, u32 len, u16 buf_id) {
         __builtin_memcpy(
-            fixture.guard.loop->backend.buf_base + static_cast<u64>(buf_id) * kProvidedBufSize,
+            fixture.guard.loop->backend.buf_base +
+                ::rut::test::checked_test_product<unsigned long>(
+                    ::rut::test::checked_test_integer<unsigned long>(buf_id), kProvidedBufSize),
             bytes,
             len);
         const u32 cursor = fixture.tail();
@@ -52269,7 +52319,7 @@ TEST(response_read_deadline_coalesced_get_phase1,
     CHECK_FALSE(response_read_deadline_coalesced_get_phase1_stash_is_stable(
         *conn, conn->response_read_deadline_upload));
     conn->retry_req_send_len = 0;
-    conn->send_buf.set_len(stash + 1u);
+    conn->send_buf.set_len(::rut::test::checked_test_sum<unsigned int>(stash, 1u));
     CHECK_FALSE(response_read_deadline_coalesced_get_phase1_stash_is_stable(
         *conn, conn->response_read_deadline_upload));
     conn->send_buf.set_len(stash);
@@ -52386,7 +52436,11 @@ TEST(response_read_deadline_coalesced_get_phase1,
         const u32 upload_len_expected = static_cast<u32>(__builtin_strlen(vector.upload));
         REQUIRE_EQ(conn->req_initial_send_len, upload_len_expected);
         CHECK_EQ(__builtin_memcmp(conn->recv_buf.data(), vector.upload, upload_len_expected), 0);
-        REQUIRE_EQ(conn->recv_buf.len(), upload_len_expected + sizeof(kSuccessor) - 1u);
+        REQUIRE_EQ(conn->recv_buf.len(),
+                   ::rut::test::checked_test_difference<unsigned long>(
+                       ::rut::test::checked_test_sum<unsigned long>(upload_len_expected,
+                                                                    sizeof(kSuccessor)),
+                       1u));
         CHECK_EQ(
             __builtin_memcmp(
                 conn->recv_buf.data() + upload_len_expected, kSuccessor, sizeof(kSuccessor) - 1u),
@@ -52913,7 +52967,9 @@ TEST(response_read_deadline_coalesced_get_phase1,
                 loop,
                 *conn,
                 {id,
-                 test::checked_test_difference<int>(request_len + sizeof(kSuccessor), 1u),
+                 test::checked_test_difference<int>(
+                     ::rut::test::checked_test_sum<unsigned long>(request_len, sizeof(kSuccessor)),
+                     1u),
                  0,
                  0,
                  IoEventType::Recv,
@@ -58280,7 +58336,10 @@ bool stage_complete_buffering_prebuilt_d2(
             parser.parse(conn.response_header_buf.data(), wire_len, &response) !=
                 ParseStatus::Complete)
             return false;
-        conn.resp_status = config->failure_policies[conn.timeout_failure_policy_id - 1].status_code;
+        conn.resp_status = config
+                               ->failure_policies[::rut::test::checked_test_difference<int>(
+                                   conn.timeout_failure_policy_id, 1)]
+                               .status_code;
     } else {
         static constexpr u8 kOrigin[] = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
         if (parser.parse(kOrigin, sizeof(kOrigin) - 1u, &response) != ParseStatus::Complete)
@@ -58387,8 +58446,10 @@ bool stage_fixed_upload_complete_buffering_timeout_d2(IoUringEventLoop* loop,
     parser.reset();
     response.reset();
     if (parser.parse(wire, wire_len, &response) != ParseStatus::Complete ||
-        response.status_code !=
-            config->failure_policies[conn.timeout_failure_policy_id - 1].status_code)
+        response.status_code != config
+                                    ->failure_policies[::rut::test::checked_test_difference<int>(
+                                        conn.timeout_failure_policy_id, 1)]
+                                    .status_code)
         return false;
     conn.http1_prebuilt_response_layout = Http1PrebuiltResponseLayout::FullContentLengthNonHead;
     conn.http1_prebuilt_response_purpose = Http1PrebuiltResponsePurpose::ResponseReadTimeout;
@@ -58451,7 +58512,8 @@ bool stage_strict_parse_failure(IoUringEventLoop* loop,
     conn->upstream_episode = out->episode;
     conn->recv_armed = true;
     conn->upstream_recv_armed = live_upstream_recv;
-    conn->pending_ops = 1u + static_cast<u32>(live_upstream_recv);
+    conn->pending_ops =
+        ::rut::test::checked_test_sum<unsigned int>(1u, ((live_upstream_recv) ? 1u : 0u));
     conn->set_slots(nullptr,
                     nullptr,
                     live_upstream_recv ? &on_upstream_response<IoUringEventLoop> : nullptr,
@@ -58532,7 +58594,10 @@ TEST(iouring_prebuilt, send_and_retirement_orderings_resume_only_at_batch_end) {
                                             true,
                                             &buffered));
         loop->dispatch(buffered);
-        CHECK_EQ(conn.recv_buf.len(), prefix_len + sizeof(kRequest2) - 1u);
+        CHECK_EQ(
+            conn.recv_buf.len(),
+            ::rut::test::checked_test_difference<unsigned long>(
+                ::rut::test::checked_test_sum<unsigned long>(prefix_len, sizeof(kRequest2)), 1u));
         CHECK_EQ(conn.timer_slot, timer_slot_before);
         CHECK_EQ(conn.timer_node.prev, timer_prev_before);
         CHECK_EQ(conn.timer_node.next, timer_next_before);
@@ -58611,7 +58676,10 @@ TEST(iouring_prebuilt, one_backend_batch_composes_header_retirement_and_late_rec
         // harvested batch is still undispatched.
         CHECK_EQ(loop->backend.send_state[conn.id].offset, conn.response_header_buf.len());
         CHECK_EQ(loop->backend.send_state[conn.id].remaining, 0u);
-        CHECK_EQ(conn.recv_buf.len(), prefix_len + sizeof(kRequest2) - 1u);
+        CHECK_EQ(
+            conn.recv_buf.len(),
+            ::rut::test::checked_test_difference<unsigned long>(
+                ::rut::test::checked_test_sum<unsigned long>(prefix_len, sizeof(kRequest2)), 1u));
         CHECK_EQ(conn.pending_ops, pending_before);
         CHECK_EQ(conn.handler_gen, 0u);
         CHECK_EQ(metrics.requests_total, 0u);
@@ -60072,7 +60140,10 @@ TEST(response_read_deadline,
     CHECK_FALSE(conn.req_body_overflow_rejected);
     CHECK(conn.req_body_lossy_successor);
     CHECK_FALSE(conn.keep_alive);
-    CHECK_EQ(conn.recv_buf.len(), request_len + sizeof(kSuccessor) - 1u);
+    CHECK_EQ(
+        conn.recv_buf.len(),
+        ::rut::test::checked_test_difference<unsigned long>(
+            ::rut::test::checked_test_sum<unsigned long>(request_len, sizeof(kSuccessor)), 1u));
     loop->backend.upstream_send_state[conn.id].offset = request_len;
     loop->backend.upstream_send_state[conn.id].remaining = 0;
     loop->dispatch(make_upstream_send_event(conn, request_len, episode, 0));
@@ -60125,7 +60196,8 @@ TEST(iouring_response_read_timer,
                  Http1PrebuiltResponseLayout::FullContentLengthNonHead);
         CHECK_EQ(conn.http1_prebuilt_body_len, sizeof(kTimeoutBody));
         CHECK_EQ(conn.http1_prebuilt_total_len,
-                 conn.http1_prebuilt_header_end + sizeof(kTimeoutBody));
+                 ::rut::test::checked_test_sum<unsigned long>(conn.http1_prebuilt_header_end,
+                                                              sizeof(kTimeoutBody)));
         CHECK(buf_has(conn.response_header_buf.data(),
                       conn.response_header_buf.len(),
                       "Connection: keep-alive\r\n"));
@@ -61847,7 +61919,8 @@ TEST(response_read_deadline, fresh_recv_arm_owns_exact_bundle_episode_and_timer_
     CHECK_EQ(conn.response_read_deadline_state, ResponseReadDeadlineState::Armed);
     CHECK_EQ(conn.response_read_deadline_upstream_episode, fixture.episode);
     CHECK(conn.upstream_recv_armed);
-    CHECK_EQ(conn.pending_ops, static_cast<u32>(conn.recv_armed) + 1u);
+    CHECK_EQ(conn.pending_ops,
+             ::rut::test::checked_test_sum<unsigned int>(((conn.recv_armed) ? 1u : 0u), 1u));
     CHECK_EQ(conn.timer_node.prev, &loop->timer.slots[5]);
     REQUIRE(conn.recv_flight.pending());
     CHECK_EQ(loop->backend.sq_entries[sq_tail & *loop->backend.sq_ring_mask].user_data,
@@ -63469,7 +63542,8 @@ TEST(iouring_timeout_policy, production_jit_forward_reaches_recv_only_timer_admi
     REQUIRE(conn->upstream_recv_armed);
     REQUIRE_EQ(conn->on_upstream_send, nullptr);
     REQUIRE_EQ(conn->on_upstream_recv, &on_upstream_response<IoUringEventLoop>);
-    REQUIRE_EQ(conn->pending_ops, static_cast<u32>(conn->recv_armed) + 1u);
+    REQUIRE_EQ(conn->pending_ops,
+               ::rut::test::checked_test_sum<unsigned int>(((conn->recv_armed) ? 1u : 0u), 1u));
     REQUIRE_EQ(loop->backend.upstream_send_state[conn->id].remaining, 0u);
     REQUIRE_EQ(conn->recv_buf.len(), 0u);
     REQUIRE_EQ(conn->upstream_recv_buf.len(), 0u);
@@ -63973,9 +64047,12 @@ TEST(response_read_deadline_fixed_upload_head_activation,
             const auto& bundle = config.policy_bundles[1];
             const auto profile = classify_response_read_deadline_profile(
                 *conn,
-                config.response_policies[bundle.response_policy_id - 1],
-                config.failure_policies[bundle.failure_policy_id - 1],
-                config.failure_policies[bundle.timeout_failure_policy_id - 1],
+                config.response_policies[::rut::test::checked_test_difference<int>(
+                    bundle.response_policy_id, 1)],
+                config.failure_policies[::rut::test::checked_test_difference<int>(
+                    bundle.failure_policy_id, 1)],
+                config.failure_policies[::rut::test::checked_test_difference<int>(
+                    bundle.timeout_failure_policy_id, 1)],
                 bundle.response_buffering,
                 conn->request_policy_id);
             CHECK_EQ(profile, ResponseReadDeadlineProfile::FixedContentLengthUploadHeaderOnlyHead);
@@ -64264,8 +64341,10 @@ TEST(response_read_deadline_fixed_upload_head_activation,
         if (complete_buffering)
             bundle.response_buffering = ForwardResponseBufferingMode::CompleteContentLength;
         if (mutate_policy)
-            config.response_policies[bundle.response_policy_id - 1].head_mode =
-                ResponsePolicyHeadMode::Reject;
+            config
+                .response_policies[::rut::test::checked_test_difference<int>(
+                    bundle.response_policy_id, 1)]
+                .head_mode = ResponsePolicyHeadMode::Reject;
         Connection* conn = loop->alloc_conn();
         REQUIRE(conn != nullptr);
         REQUIRE_EQ(conn->recv_buf.write(request, request_len), request_len);
@@ -64281,9 +64360,12 @@ TEST(response_read_deadline_fixed_upload_head_activation,
         if (response_mutation) conn->resp_header_mutation_count = 1;
         const auto profile = classify_response_read_deadline_profile(
             *conn,
-            config.response_policies[bundle.response_policy_id - 1],
-            config.failure_policies[bundle.failure_policy_id - 1],
-            config.failure_policies[bundle.timeout_failure_policy_id - 1],
+            config.response_policies[::rut::test::checked_test_difference<int>(
+                bundle.response_policy_id, 1)],
+            config.failure_policies[::rut::test::checked_test_difference<int>(
+                bundle.failure_policy_id, 1)],
+            config.failure_policies[::rut::test::checked_test_difference<int>(
+                bundle.timeout_failure_policy_id, 1)],
             bundle.response_buffering,
             conn->request_policy_id);
         CHECK_EQ(profile, ResponseReadDeadlineProfile::None);
@@ -64342,14 +64424,20 @@ TEST(response_read_deadline_fixed_upload_head_activation,
             "/one", route_method, &response_read_deadline_fixed_upload_handler, false, 2));
         auto& bundle = config.policy_bundles[1];
         if (mutation == Mutation::ResponseHead)
-            config.response_policies[bundle.response_policy_id - 1].head_mode =
-                ResponsePolicyHeadMode::Reject;
+            config
+                .response_policies[::rut::test::checked_test_difference<int>(
+                    bundle.response_policy_id, 1)]
+                .head_mode = ResponsePolicyHeadMode::Reject;
         else if (mutation == Mutation::FailureHead)
-            config.failure_policies[bundle.failure_policy_id - 1].head_mode =
-                FailurePolicyHeadMode::Reject;
+            config
+                .failure_policies[::rut::test::checked_test_difference<int>(
+                    bundle.failure_policy_id, 1)]
+                .head_mode = FailurePolicyHeadMode::Reject;
         else if (mutation == Mutation::TimeoutHead)
-            config.failure_policies[bundle.timeout_failure_policy_id - 1].head_mode =
-                FailurePolicyHeadMode::Reject;
+            config
+                .failure_policies[::rut::test::checked_test_difference<int>(
+                    bundle.timeout_failure_policy_id, 1)]
+                .head_mode = FailurePolicyHeadMode::Reject;
         Connection* conn = loop->alloc_conn();
         REQUIRE(conn != nullptr);
         REQUIRE_EQ(conn->recv_buf.write(kRequest, sizeof(kRequest) - 1u), sizeof(kRequest) - 1u);
@@ -64782,8 +64870,11 @@ TEST(response_read_deadline_fixed_upload_head_policy_id2,
         const auto& proof = conn.response_read_deadline_upload;
         CHECK_EQ(proof.request_policy_id, static_cast<u16>(kPolicy));
         CHECK_NE(proof.raw_header_end, proof.rewritten_header_end);
-        CHECK_EQ(proof.raw_total_length, proof.raw_header_end + sizeof(kBody));
-        CHECK_EQ(proof.rewritten_total_length, proof.rewritten_header_end + sizeof(kBody));
+        CHECK_EQ(proof.raw_total_length,
+                 ::rut::test::checked_test_sum<unsigned long>(proof.raw_header_end, sizeof(kBody)));
+        CHECK_EQ(proof.rewritten_total_length,
+                 ::rut::test::checked_test_sum<unsigned long>(proof.rewritten_header_end,
+                                                              sizeof(kBody)));
         CHECK_EQ(proof.expected_upload_length, proof.rewritten_total_length);
         const u32 episode = conn.upstream_episode;
         loop->dispatch(make_connect_event(conn, 0, episode, 0));
@@ -66131,12 +66222,13 @@ TEST(response_read_deadline_fixed_upload_head_unreachable,
 
     const u32 begin = conn.upstream_recv_buf.len();
     REQUIRE_EQ(conn.upstream_recv_buf.write(kLast, sizeof(kLast) - 1u), sizeof(kLast) - 1u);
-    IoEvent last =
-        response_read_copy_event(conn,
-                                 sizeof(kLast) - 1u,
-                                 true,
-                                 begin,
-                                 test::checked_test_difference<size_t>(begin + sizeof(kLast), 1u));
+    IoEvent last = response_read_copy_event(
+        conn,
+        sizeof(kLast) - 1u,
+        true,
+        begin,
+        test::checked_test_difference<size_t>(
+            ::rut::test::checked_test_sum<unsigned long>(begin, sizeof(kLast)), 1u));
     loop->dispatch_batch(&last, 1);
     REQUIRE_GE(conn.fd, 0);
     CHECK(conn.send_armed);
@@ -69684,9 +69776,12 @@ TEST(response_buffering_explicit_close, explicit_keep_alive_classifies_like_defa
             const auto& bundle = config.policy_bundles[1];
             const auto profile = classify_response_read_deadline_profile(
                 *conn,
-                config.response_policies[bundle.response_policy_id - 1],
-                config.failure_policies[bundle.failure_policy_id - 1],
-                config.failure_policies[bundle.timeout_failure_policy_id - 1],
+                config.response_policies[::rut::test::checked_test_difference<int>(
+                    bundle.response_policy_id, 1)],
+                config.failure_policies[::rut::test::checked_test_difference<int>(
+                    bundle.failure_policy_id, 1)],
+                config.failure_policies[::rut::test::checked_test_difference<int>(
+                    bundle.timeout_failure_policy_id, 1)],
                 bundle.response_buffering,
                 conn->request_policy_id);
             CHECK_EQ(profile, vector.expected);
@@ -69739,7 +69834,8 @@ TEST(response_buffering_explicit_close,
                    Http1PrebuiltResponseLayout::FullContentLengthNonHead);
         REQUIRE_EQ(conn.http1_prebuilt_body_len, sizeof(kTimeoutBody));
         REQUIRE_EQ(conn.http1_prebuilt_total_len, conn.response_header_buf.len());
-        REQUIRE_EQ(conn.http1_prebuilt_header_end + sizeof(kTimeoutBody),
+        REQUIRE_EQ(::rut::test::checked_test_sum<unsigned long>(conn.http1_prebuilt_header_end,
+                                                                sizeof(kTimeoutBody)),
                    conn.http1_prebuilt_total_len);
         CHECK_EQ(__builtin_memcmp(conn.response_header_buf.data(),
                                   "HTTP/1.1 504 Gateway Time-out\r\n",
@@ -70817,7 +70913,7 @@ TEST(response_buffering_runtime,
     CHECK_EQ(conn.response_read_deadline_state, ResponseReadDeadlineState::Armed);
 
     CHECK_EQ(conn.response_read_deadline_post_commit_origin_received,
-             first_release + sizeof(kUnreleasedTail));
+             ::rut::test::checked_test_sum<unsigned long>(first_release, sizeof(kUnreleasedTail)));
     CHECK_EQ(conn.response_read_deadline_post_commit_release_target, first_release);
     CHECK(response_read_deadline_post_commit_is_stable(conn));
     CHECK_EQ(conn.state, ConnState::Sending);
@@ -70849,7 +70945,8 @@ TEST(response_buffering_runtime,
     CHECK(conn.upstream_recv_armed);
     CHECK_FALSE(conn.upstream_send_armed);
     CHECK_EQ(conn.pending_ops,
-             static_cast<u32>(conn.recv_armed) + static_cast<u32>(conn.upstream_recv_armed));
+             ::rut::test::checked_test_sum<unsigned int>(((conn.recv_armed) ? 1u : 0u),
+                                                         ((conn.upstream_recv_armed) ? 1u : 0u)));
     CHECK_EQ(loop->backend.send_state[conn.id].remaining, 0u);
     CHECK_EQ(loop->backend.upstream_send_state[conn.id].remaining, 0u);
     CHECK_FALSE(conn.http1_boundary_deferred);
@@ -72672,7 +72769,8 @@ TEST(response_read_deadline, streaming_wide_content_length_admits_small_initial_
     conn.response_read_deadline_progress_bytes = completed + 1;
     conn.resp_body_remaining = test::checked_test_difference<i64>(
         conn.response_read_deadline_post_commit_declared_body, completed);
-    conn.resp_body_sent = conn.response_header_buf.len() + completed;
+    conn.resp_body_sent =
+        ::rut::test::checked_test_sum<long>(conn.response_header_buf.len(), completed);
     IoEvent header = exact_response_deadline_send_event(loop, conn);
     loop->dispatch_batch(&header, 1);
     REQUIRE_GE(conn.fd, 0);
@@ -79113,7 +79211,8 @@ TEST(iouring_episode, upstream_submissions_carry_episode_and_aux) {
 
     const u32 sq_mask = *backend.sq_ring_mask;
     const u64 expected[] = {
-        backend.sq_entries[(first_tail + 0) & sq_mask].user_data,
+        backend.sq_entries[(::rut::test::checked_test_sum<unsigned int>(first_tail, 0)) & sq_mask]
+            .user_data,
         backend.sq_entries[(test::checked_test_sum(first_tail, 1)) & sq_mask].user_data,
         backend.sq_entries[(test::checked_test_sum(first_tail, 2)) & sq_mask].user_data,
         backend.sq_entries[(test::checked_test_sum(first_tail, 3)) & sq_mask].user_data,
@@ -84428,7 +84527,8 @@ TEST(state_invariant, timeout_failure_policy_id_is_pinned_through_body_wait_and_
     CHECK_EQ(pending->timeout_failure_policy_id, 2u);
     REQUIRE(pending->request_config.config_ptr() != nullptr);
     CHECK_EQ(pending->request_config.config_ptr()
-                 ->failure_policies[pending->timeout_failure_policy_id - 1]
+                 ->failure_policies[::rut::test::checked_test_difference<int>(
+                     pending->timeout_failure_policy_id, 1)]
                  .status_code,
              504u);
     loop.close_conn(*pending);
@@ -90494,7 +90594,8 @@ TEST(response_headers, large_config_body_sends_from_pinned_read_only_memory) {
         u32 header_end = 0;
         header_end = find_test_http_header_end(slice, conn->send_buf.len());
         REQUIRE_GT(header_end, 0u);
-        CHECK_EQ(conn->local_response_size, header_end + sizeof(body));
+        CHECK_EQ(conn->local_response_size,
+                 ::rut::test::checked_test_sum<unsigned long>(header_end, sizeof(body)));
         REQUIRE_EQ(conn->send_buf.data(), slice);
         REQUIRE_EQ(conn->send_buf.capacity(), capacity);
         const auto prefix = test::checked_test_difference(conn->send_buf.len(), header_end);
@@ -95158,7 +95259,8 @@ TEST(consistent_hash, grpc_invalid_key_is_trailers_only_with_protocol_status) {
             CHECK_EQ(frame.type, static_cast<u8>(Http2FrameType::Headers));
             CHECK((frame.flags & (http2_flag::kEndHeaders | http2_flag::kEndStream)) ==
                   (http2_flag::kEndHeaders | http2_flag::kEndStream));
-            CHECK_EQ(dispatch.resp_len, frame.length.value() + kFrameHeaderSize);
+            CHECK_EQ(dispatch.resp_len,
+                     ::rut::test::checked_test_sum<long>(frame.length.value(), kFrameHeaderSize));
             hpack::DynamicTable decoder;
             decoder.init(kDefaultHeaderTableSize);
             hpack::Header headers[8];

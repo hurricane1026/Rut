@@ -115,7 +115,7 @@ struct ProbeRig {
     bool receive_request(Socket& peer, char* request, u32 capacity) {
         u32 used = 0;
         if (capacity == 0) return false;
-        const auto limit = capacity - 1;
+        const auto limit = ::rut::test::checked_test_difference<unsigned int>(capacity, 1);
         request[0] = '\0';
         return until([&] {
             if (peer.fd < 0)

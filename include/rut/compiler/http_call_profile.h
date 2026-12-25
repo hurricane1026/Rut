@@ -122,8 +122,8 @@ inline bool http_call_profile_valid(const Function& fn) {
             if (is_http_fanout(inst)) {
                 range_int<2, HttpCallWorker::kMaxBatchArms + 1> arms;
                 if (!arms.try_set(inst.imm.i32_val)) return false;
-                const auto next_calls = calls.value() + arms.value();
-                if (next_calls > 16 || !calls.try_set(next_calls)) return false;
+                const auto next_calls = calls + arms;
+                if (next_calls > 16 || !calls.try_set(next_calls.value())) return false;
                 if (range_int{inst.operand_count}.value() != arms.scaled_by<3>().value() ||
                     inst.result == kNoValue || inst.result.id >= fn.value_count)
                     return false;

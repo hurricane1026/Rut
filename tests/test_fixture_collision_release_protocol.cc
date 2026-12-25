@@ -1,4 +1,5 @@
 #include "../testing/posix.h"
+#include "../testing/test.h"
 #include "../testing/test_buffer.h"
 #include "fixture_collision_release_protocol.h"
 #include "safecpp/checked_index_range.h"
@@ -553,7 +554,7 @@ bool send_fragments(int fd, const std::vector<unsigned char>& bytes) {
     std::size_t offset = 0u;
     while (offset != bytes.size()) {
         const std::size_t count = std::min<std::size_t>(
-            (offset % 5u) + 1u,
+            ::rut::test::checked_test_sum<unsigned long>((offset % 5u), 1u),
             arithmetic::checked_test_difference<std::size_t>(bytes.size(), offset));
         const ssize_t sent = send(fd, bytes.data() + offset, count, MSG_NOSIGNAL);
         if (sent < 0 && errno == EINTR) continue;

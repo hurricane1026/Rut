@@ -294,7 +294,9 @@ HttpsEndpoint dns_https_endpoint(const RemoteJwks& policy) {
         }
         if (target) {
             if (capacity <= 0) return false;
-            json::Writer value{target, capacity - 1};
+            json::Writer value{
+                target,
+                (range_int{capacity}.max(range_constant<1>()) - range_constant<1>()).value()};
             if (!document.string(entry.value(), value) || !value.ok || !value.len) return false;
             for (::safecpp::range_int<0> i; i < value.len; ++i)
                 if (!target[i.index()]) return false;

@@ -112,9 +112,10 @@ struct ShardMetrics {
 
     void on_background_timer(BackgroundTimerEvent event) {
         const i64 count = background_timer_count(event);
-        if (count < INT64_MAX)
+        i64 next = count;
+        if (try_add_to(&next, 1))
             __atomic_store_n(
-                &background_timer_events[std::to_underlying(event)], count + 1, __ATOMIC_RELAXED);
+                &background_timer_events[std::to_underlying(event)], next, __ATOMIC_RELAXED);
     }
 
     // --- Connection metrics ---

@@ -39,7 +39,7 @@ constexpr i64 kMaxBufferedResponse =
 [[nodiscard]] Str trim(Str text) {
     while (text.len.value() && (*text.ptr == ' ' || *text.ptr == '\t')) {
         ++text.ptr;
-        if (!text.try_set_len(text.len.value() - 1)) return text;
+        if (!text.try_set_len((text.len - ::rut::range_constant<1>()).value())) return text;
     }
     range_int<1, kI64ExclusiveEnd> text_len;
     while (text_len.try_set(text.len.value())) {
@@ -227,7 +227,8 @@ using HttpDateSeconds = range_int<0, 1ULL << 40u>;
     const bool kLeap =
         year.value() % 4 == 0 && (year.value() % 100 != 0 || year.value() % 400 == 0);
     if (day.value() == 0 ||
-        day.value() > range_int{kDays[month.index()]}.to<i64>() + (month == 1 && kLeap))
+        day.value() >
+            (range_int{kDays[month.index()]} + range_int{u8{month == 1 && kLeap}}).value())
         return false;
 
     constexpr range_int<0, 1> kZero{};
@@ -270,7 +271,7 @@ struct ResponseInfo {
         response.content_length < 0 ||
         range_int{parser.header_end}.value() > kMaxBufferedResponse ||
         response.content_length >
-            kMaxBufferedResponse - range_int{parser.header_end}.template to<i64>())
+            (range_constant<kMaxBufferedResponse>() - range_int{parser.header_end}).value())
         return false;
     info.header_end = parser.header_end;
     Controls policy;
@@ -537,7 +538,7 @@ bool HttpCachePolicy::prepare_record(
     ResponseInfo info;
     if (!response_info(response, length, fill.ttl, wall_us, kElapsed, info) ||
         range_int{info.header_end}.value() > length || info.parsed.content_length < 0 ||
-        info.parsed.content_length != length - range_int{info.header_end}.template to<i64>())
+        info.parsed.content_length != (response_length - range_int{info.header_end}).value())
         return false;
     const u64 kRemainingUs = info.remaining_us;
     u64 max_remaining = 0;
@@ -563,7 +564,8 @@ u64 http_cache_config_identity() {
     range_int<1, kMaxWholeSeconds + 1> seconds;
     range_int<0, 1'000'000'000> nanos;
     if (!seconds.try_set(now.tv_sec) || !nanos.try_set(now.tv_nsec)) return 0;
-    const u64 whole = seconds.to_u64() * kMicrosPerSecond;
+    u64 whole;
+    if (mul_overflow(seconds.to_u64(), kMicrosPerSecond, &whole)) return 0;
     const u64 fractional = nanos.divided_by<1000>().to_u64();
     u64 result;
     if (add_overflow(whole, fractional, &result)) return 0;

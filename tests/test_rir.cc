@@ -4337,8 +4337,10 @@ TEST(RirBuilder, RollbackAdmitsPositiveNativeCountsIncludingMax) {
         fn.value_count = count;
         block.inst_count = count;
         b.rollback_emit({nullptr, {0}});
-        CHECK_EQ(fn.value_count, count ? count - 1 : 0);
-        CHECK_EQ(block.inst_count, count ? count - 1 : 0);
+        CHECK_EQ(fn.value_count,
+                 count ? ::rut::test::checked_test_difference<unsigned int>(count, 1) : 0);
+        CHECK_EQ(block.inst_count,
+                 count ? ::rut::test::checked_test_difference<unsigned int>(count, 1) : 0);
         fn.value_count = count;
         b.rollback_emit({nullptr, kNoValue});
         CHECK_EQ(fn.value_count, count);

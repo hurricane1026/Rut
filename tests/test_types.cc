@@ -15,6 +15,20 @@
 #include <unistd.h>
 
 using namespace rut;
+
+static_assert([] {
+    i64 value = INT64_MAX;
+    if (try_sum(value, 1, &value) || value != INT64_MAX) return false;
+    if (try_product(value, 2, &value) || value != INT64_MAX) return false;
+    if (!try_difference(value, INT64_MAX, &value) || value != 0) return false;
+    if (!try_sum(value, INT64_MIN, &value) || value != INT64_MIN) return false;
+    if (try_difference(value, 1, &value) || value != INT64_MIN) return false;
+    if (try_product(value, -1, &value) || value != INT64_MIN) return false;
+    u8 narrow = 7;
+    if (try_sum(255, 1, &narrow) || narrow != 7) return false;
+    return try_product(narrow, 3, &narrow) && narrow == 21;
+}());
+
 template <typename T, unsigned Shift>
 constexpr bool supports_wrapping_shift =
     requires(ModularBits<T> value) { value.template shift_left<Shift>(); };

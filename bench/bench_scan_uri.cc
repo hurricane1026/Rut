@@ -70,7 +70,7 @@ void make_buffer(u8* buf, i64 buf_size, i64 uri_len, bool with_qf) {
         buf[i.index()] = (range_int<'a', 'a' + 1>{} + bounded_remainder<26>(i.value())).to<u8>();
     }
     if (with_qf && uri_len > 8) {
-        buf[uri_len - 4] = '?';
+        buf[(range_int{uri_len}.max(range_constant<4>()) - range_constant<4>()).index()] = '?';
     }
     buf[uri_len] = ' ';
     static constexpr char kTail[] =

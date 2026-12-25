@@ -188,12 +188,12 @@ const char* setup(Resources& resources,
     if (prefix && (!artifact(prefix,
                              bounded ? "body-parser" : "parser",
                              selected_parser,
-                             parser_count * sizeof(bpf_insn),
+                             ::rut::range_int{parser_count}.scaled_by<sizeof(bpf_insn)>().to_u64(),
                              false) ||
                    !artifact(prefix,
                              bounded ? "body-verdict" : "verdict",
                              selected_verdict,
-                             verdict_count * sizeof(bpf_insn),
+                             ::rut::range_int{verdict_count}.scaled_by<sizeof(bpf_insn)>().to_u64(),
                              false)))
         return "artifact_read";
     // The prototype accepts only the fixed tunnel or fixed-budget templates.
@@ -203,10 +203,10 @@ const char* setup(Resources& resources,
     body_templates(expected_body_parser, expected_body_verdict);
     if (memcmp(selected_parser,
                bounded ? expected_body_parser : expected_parser,
-               parser_count * sizeof(bpf_insn)) != 0 ||
+               ::rut::range_int{parser_count}.scaled_by<sizeof(bpf_insn)>().to_u64()) != 0 ||
         memcmp(selected_verdict,
                bounded ? expected_body_verdict : expected_verdict,
-               verdict_count * sizeof(bpf_insn)) != 0) {
+               ::rut::range_int{verdict_count}.scaled_by<sizeof(bpf_insn)>().to_u64()) != 0) {
         errno = EINVAL;
         return "artifact_validate";
     }
@@ -489,7 +489,9 @@ int main(int argc, char** argv) {
         u8* body = queued + sizeof(kOriginal) - 1;
         for (auto i : checked_index_range<4096>::constant<4096>())
             body[i.index()] = bounded_remainder<251>(i.to_u64()).to<u8>();
-        if (!send_all(front.client, queued, sizeof(kOriginal) - 1 + (prequeued ? 4096 : 0)) ||
+        if (!send_all(front.client,
+                      queued,
+                      (prequeued ? sizeof(kOriginal) - 1 + 4096 : sizeof(kOriginal) - 1)) ||
             recv(front.relay, received, sizeof(kOriginal) - 1, MSG_WAITALL) !=
                 sizeof(kOriginal) - 1 ||
             memcmp(received, kOriginal, sizeof(kOriginal) - 1) != 0 ||

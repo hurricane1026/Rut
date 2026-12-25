@@ -1,5 +1,6 @@
 #include "fixture_worker_protocol.h"
 
+#include "../testing/test.h"
 #include "fixture_wire.h"
 #include "rut/common/range_int.h"
 #include "safecpp/checked_index_range.h"
@@ -364,9 +365,13 @@ bool token_from_hex(const char* text, Token& token) {
     if (text == nullptr || strlen(text) != 2 * kTokenBytes) return false;
     for (auto& byte : token.bytes) {
         const auto nibble = [](char c) -> int {
-            if (c >= '0' && c <= '9') return c - '0';
-            if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-            if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+            if (c >= '0' && c <= '9') return ::rut::test::checked_test_difference<int>(c, '0');
+            if (c >= 'a' && c <= 'f')
+                return ::rut::test::checked_test_sum<int>(
+                    ::rut::test::checked_test_difference<int>(c, 'a'), 10);
+            if (c >= 'A' && c <= 'F')
+                return ::rut::test::checked_test_sum<int>(
+                    ::rut::test::checked_test_difference<int>(c, 'A'), 10);
             return -1;
         };
         range_int<0, 16> high;

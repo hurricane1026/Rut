@@ -1040,7 +1040,7 @@ bool RouteConfig::add_verified_jit_handler(const char* path,
     if (forward_preflight_mode_can_own_runtime_deadline(forward_preflight_mode) &&
         (!policy_bundle_id_is_valid(preflight_forward_policy_bundle_id) ||
          !response_read_timeout_seconds_valid(
-             policy_bundles[range_int{preflight_forward_policy_bundle_id}.template to<i64>() - 1]
+             policy_bundles[::rut::one_based_index(preflight_forward_policy_bundle_id)]
                  .response_read_timeout_seconds)))
         return false;
     if (!is_routable_path(path)) return false;
@@ -1052,18 +1052,18 @@ bool RouteConfig::add_verified_jit_handler(const char* path,
         (needs_req_body || method_key == kRouteMethodAny ||
          !complete_content_length_route_method_is_admitted(method_key) ||
          !forward_response_buffering_uses_content_length_machinery(
-             policy_bundles[range_int{preflight_forward_policy_bundle_id}.template to<i64>() - 1]
+             policy_bundles[::rut::one_based_index(preflight_forward_policy_bundle_id)]
                  .response_buffering)))
         return false;
     if (forward_preflight_mode == ForwardPreflightMode::AfterRequestFramingSelection &&
         (needs_req_body ||
          ((method_key != kRouteMethodHead && method_key != kRouteMethodGet) ||
           (method_key == kRouteMethodHead &&
-           policy_bundles[range_int{preflight_forward_policy_bundle_id}.template to<i64>() - 1]
+           policy_bundles[::rut::one_based_index(preflight_forward_policy_bundle_id)]
                    .response_buffering != ForwardResponseBufferingMode::None) ||
           (method_key == kRouteMethodGet &&
            !forward_response_buffering_uses_content_length_machinery(
-               policy_bundles[range_int{preflight_forward_policy_bundle_id}.template to<i64>() - 1]
+               policy_bundles[::rut::one_based_index(preflight_forward_policy_bundle_id)]
                    .response_buffering)))))
         return false;
     auto& r = index.at(routes);
@@ -1341,7 +1341,7 @@ u16 RouteConfig::add_policy_bundle(u16 response_policy_id,
         // RouteConfig directly (bypassing RIR compilation) cannot publish
         // a bundle the deadline/buffering helpers assume never exists.
         (response_policy_id != 0 &&
-         response_policies[range_int{response_policy_id}.template to<i64>() - 1].header_order ==
+         response_policies[::rut::one_based_index(response_policy_id)].header_order ==
              ResponsePolicyHeaderOrder::Upstream &&
          (response_read_timeout_seconds != 0 ||
           response_buffering != ForwardResponseBufferingMode::None ||
@@ -1353,7 +1353,7 @@ u16 RouteConfig::add_policy_bundle(u16 response_policy_id,
         // be 502 and closes the downstream connection on mismatch, so
         // repeat that invariant here too.
         (failure_policy_id != 0 &&
-         failure_policies[range_int{failure_policy_id}.template to<i64>() - 1].header_order ==
+         failure_policies[::rut::one_based_index(failure_policy_id)].header_order ==
              FailurePolicyHeaderOrder::LengthTypeDateServer &&
          response_read_timeout_seconds != 0))
         return 0;
@@ -1362,14 +1362,14 @@ u16 RouteConfig::add_policy_bundle(u16 response_policy_id,
             !timeout_failure_policy_id_is_valid(timeout_failure_policy_id))
             return 0;
         const bool response_suppress =
-            response_policies[range_int{response_policy_id}.template to<i64>() - 1].head_mode ==
+            response_policies[::rut::one_based_index(response_policy_id)].head_mode ==
             ResponsePolicyHeadMode::SuppressBody;
         const bool failure_suppress =
-            failure_policies[range_int{failure_policy_id}.template to<i64>() - 1].head_mode ==
+            failure_policies[::rut::one_based_index(failure_policy_id)].head_mode ==
             FailurePolicyHeadMode::SuppressBody;
         const bool timeout_suppress =
-            failure_policies[range_int{timeout_failure_policy_id}.template to<i64>() - 1]
-                .head_mode == FailurePolicyHeadMode::SuppressBody;
+            failure_policies[::rut::one_based_index(timeout_failure_policy_id)].head_mode ==
+            FailurePolicyHeadMode::SuppressBody;
         if (response_suppress != failure_suppress || failure_suppress != timeout_suppress) return 0;
     }
     if (response_buffering != ForwardResponseBufferingMode::None &&
@@ -1377,9 +1377,9 @@ u16 RouteConfig::add_policy_bundle(u16 response_policy_id,
          !response_read_timeout_seconds_valid(response_read_timeout_seconds) ||
          response_policy_id == 0 || failure_policy_id == 0 || timeout_failure_policy_id == 0 ||
          !complete_content_length_buffering_policies_valid(
-             response_policies[range_int{response_policy_id}.template to<i64>() - 1],
-             failure_policies[range_int{failure_policy_id}.template to<i64>() - 1],
-             failure_policies[range_int{timeout_failure_policy_id}.template to<i64>() - 1])))
+             response_policies[::rut::one_based_index(response_policy_id)],
+             failure_policies[::rut::one_based_index(failure_policy_id)],
+             failure_policies[::rut::one_based_index(timeout_failure_policy_id)])))
         return 0;
     range_int<0, __int128_t{kMaxForwardPolicyBundles} + 1> count;
     if (!count.try_set(policy_bundle_count)) return 0;

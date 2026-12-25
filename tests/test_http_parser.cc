@@ -1039,12 +1039,12 @@ TEST(Combinatorial, MethodVersionHeaders) {
                 test::append_test_byte(buf, pos) =
                     test::checked_test_sum<u8>('A', h.to<unsigned>() / 26);
                 test::append_test_byte(buf, pos) =
-                    test::checked_test_integer<u8>('A' + (h.to<unsigned>() % 26));
+                    test::checked_test_sum<u8>('A', (h.to<unsigned>() % 26));
                 test::append_test_byte(buf, pos) = ':';
                 test::append_test_byte(buf, pos) = ' ';
                 test::append_test_byte(buf, pos) = 'v';
                 test::append_test_byte(buf, pos) =
-                    test::checked_test_integer<u8>('0' + (h.to<unsigned>() % 10));
+                    test::checked_test_sum<u8>('0', (h.to<unsigned>() % 10));
                 test::append_test_byte(buf, pos) = '\r';
                 test::append_test_byte(buf, pos) = '\n';
             }
@@ -1584,8 +1584,7 @@ TEST(Edge, MaxHeaders) {
         test::append_test_byte(buf, pos) = '-';
         test::append_test_byte(buf, pos) = 'H';
         test::append_test_byte(buf, pos) = test::checked_test_sum<u8>('0', i.to<unsigned>() / 10);
-        test::append_test_byte(buf, pos) =
-            test::checked_test_integer<u8>('0' + (i.to<unsigned>() % 10));
+        test::append_test_byte(buf, pos) = test::checked_test_sum<u8>('0', (i.to<unsigned>() % 10));
         test::append_test_byte(buf, pos) = ':';
         test::append_test_byte(buf, pos) = ' ';
         test::append_test_byte(buf, pos) = 'v';
@@ -1614,8 +1613,7 @@ TEST(Edge, TooManyHeaders) {
         test::append_test_byte(buf, pos) = '-';
         test::append_test_byte(buf, pos) = 'H';
         test::append_test_byte(buf, pos) = test::checked_test_sum<u8>('0', i.to<unsigned>() / 10);
-        test::append_test_byte(buf, pos) =
-            test::checked_test_integer<u8>('0' + (i.to<unsigned>() % 10));
+        test::append_test_byte(buf, pos) = test::checked_test_sum<u8>('0', (i.to<unsigned>() % 10));
         test::append_test_byte(buf, pos) = ':';
         test::append_test_byte(buf, pos) = ' ';
         test::append_test_byte(buf, pos) = 'v';
@@ -2424,8 +2422,7 @@ TEST(NginxHeaders, LargeNumberOfHeaders) {
         test::append_test_byte(buf, pos) = 'X';
         test::append_test_byte(buf, pos) = '-';
         test::append_test_byte(buf, pos) = test::checked_test_sum<u8>('A', i.to<unsigned>() / 26);
-        test::append_test_byte(buf, pos) =
-            test::checked_test_integer<u8>('A' + (i.to<unsigned>() % 26));
+        test::append_test_byte(buf, pos) = test::checked_test_sum<u8>('A', (i.to<unsigned>() % 26));
         const char val[] = ": some-value-here\r\n";
         test::append_test_bytes(buf, pos, val, sizeof(val) - 1);
     }
@@ -3421,7 +3418,7 @@ TEST(HeaderValueEdge, VeryLongValue) {
     const char prefix[] = "GET / HTTP/1.1\r\nX-Big: ";
     test::append_test_bytes(buf, pos, prefix, sizeof(prefix) - 1);
     for (::safecpp::range_int<0, 1001> i; i < 1000; ++i)
-        test::append_test_byte(buf, pos) = test::checked_test_integer<u8>('a' + (i.to_u64() % 26));
+        test::append_test_byte(buf, pos) = test::checked_test_sum<u8>('a', (i.to_u64() % 26));
     const char suffix[] = "\r\n\r\n";
     test::append_test_bytes(buf, pos, suffix, sizeof(suffix) - 1);
 
@@ -3579,7 +3576,7 @@ TEST(URIChars, LongQueryString) {
     const char prefix[] = "GET /search?q=";
     test::append_test_bytes(buf, pos, prefix, sizeof(prefix) - 1);
     for (::safecpp::range_int<0, 201> i; i < 200; ++i)
-        test::append_test_byte(buf, pos) = test::checked_test_integer<u8>('a' + (i.to_u64() % 26));
+        test::append_test_byte(buf, pos) = test::checked_test_sum<u8>('a', (i.to_u64() % 26));
     const char suffix[] = "&page=1 HTTP/1.1\r\n\r\n";
     test::append_test_bytes(buf, pos, suffix, sizeof(suffix) - 1);
 
@@ -3603,8 +3600,7 @@ TEST(HeaderCount, Exactly63) {
         test::append_test_byte(buf, pos) = 'X';
         test::append_test_byte(buf, pos) = '-';
         test::append_test_byte(buf, pos) = test::checked_test_sum<u8>('A', i.to<unsigned>() / 26);
-        test::append_test_byte(buf, pos) =
-            test::checked_test_integer<u8>('A' + (i.to<unsigned>() % 26));
+        test::append_test_byte(buf, pos) = test::checked_test_sum<u8>('A', (i.to<unsigned>() % 26));
         const char val[] = ": v\r\n";
         test::append_test_bytes(buf, pos, val, sizeof(val) - 1);
     }
@@ -3627,8 +3623,7 @@ TEST(HeaderCount, Exactly64) {
         test::append_test_byte(buf, pos) = 'X';
         test::append_test_byte(buf, pos) = '-';
         test::append_test_byte(buf, pos) = test::checked_test_sum<u8>('A', i.to<unsigned>() / 26);
-        test::append_test_byte(buf, pos) =
-            test::checked_test_integer<u8>('A' + (i.to<unsigned>() % 26));
+        test::append_test_byte(buf, pos) = test::checked_test_sum<u8>('A', (i.to<unsigned>() % 26));
         const char val[] = ": v\r\n";
         test::append_test_bytes(buf, pos, val, sizeof(val) - 1);
     }
@@ -3651,8 +3646,7 @@ TEST(HeaderCount, Exactly65Rejected) {
         test::append_test_byte(buf, pos) = 'X';
         test::append_test_byte(buf, pos) = '-';
         test::append_test_byte(buf, pos) = test::checked_test_sum<u8>('A', i.to<unsigned>() / 26);
-        test::append_test_byte(buf, pos) =
-            test::checked_test_integer<u8>('A' + (i.to<unsigned>() % 26));
+        test::append_test_byte(buf, pos) = test::checked_test_sum<u8>('A', (i.to<unsigned>() % 26));
         const char val[] = ": v\r\n";
         test::append_test_bytes(buf, pos, val, sizeof(val) - 1);
     }

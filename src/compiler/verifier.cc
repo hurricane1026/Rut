@@ -1129,11 +1129,12 @@ VerifyResult verify_module_impl(const Module& mod,
         const u8 seconds = bundle.response_read_timeout_seconds;
         if ((bundle.response_policy_id != 0 &&
              (bundle.response_policy_id > mod.response_policy_count ||
-              !response_policy_spec_valid(mod.response_policies[bundle.response_policy_id - 1]))) ||
+              !response_policy_spec_valid(
+                  mod.response_policies[one_based_index(bundle.response_policy_id)]))) ||
             (bundle.failure_policy_id != 0 &&
              (bundle.failure_policy_id > mod.failure_policy_count ||
               !forward_failure_policy_spec_valid(
-                  mod.failure_policies[bundle.failure_policy_id - 1]))) ||
+                  mod.failure_policies[one_based_index(bundle.failure_policy_id)]))) ||
             (seconds != 0 && !response_read_timeout_seconds_valid(seconds)) ||
             !forward_response_buffering_mode_valid(bundle.response_buffering) ||
             (seconds == 0 && bundle.failure_policy_id == 0) ||
@@ -1145,7 +1146,7 @@ VerifyResult verify_module_impl(const Module& mod,
             // bundle the deadline/buffering helpers assume never exists.
             (bundle.response_policy_id != 0 &&
              bundle.response_policy_id <= mod.response_policy_count &&
-             mod.response_policies[bundle.response_policy_id - 1].header_order ==
+             mod.response_policies[one_based_index(bundle.response_policy_id)].header_order ==
                  ResponsePolicyHeaderOrder::Upstream &&
              (seconds != 0 || bundle.response_buffering != ForwardResponseBufferingMode::None ||
               bundle.timeout_failure_policy_id != 0)) ||
@@ -1162,7 +1163,7 @@ VerifyResult verify_module_impl(const Module& mod,
             // populate_verified_route_config.
             (bundle.failure_policy_id != 0 &&
              bundle.failure_policy_id <= mod.failure_policy_count &&
-             mod.failure_policies[bundle.failure_policy_id - 1].header_order ==
+             mod.failure_policies[one_based_index(bundle.failure_policy_id)].header_order ==
                  FailurePolicyHeaderOrder::LengthTypeDateServer &&
              seconds != 0))
             return verify_fail(summary, VerifyIssueCode::InvalidForwardPreflight, 0);
@@ -1172,24 +1173,24 @@ VerifyResult verify_module_impl(const Module& mod,
              bundle.failure_policy_id == 0 || bundle.timeout_failure_policy_id == 0 ||
              bundle.timeout_failure_policy_id > mod.failure_policy_count ||
              !complete_content_length_buffering_policies_valid(
-                 mod.response_policies[bundle.response_policy_id - 1],
-                 mod.failure_policies[bundle.failure_policy_id - 1],
-                 mod.failure_policies[bundle.timeout_failure_policy_id - 1])))
+                 mod.response_policies[one_based_index(bundle.response_policy_id)],
+                 mod.failure_policies[one_based_index(bundle.failure_policy_id)],
+                 mod.failure_policies[one_based_index(bundle.timeout_failure_policy_id)])))
             return verify_fail(summary, VerifyIssueCode::InvalidForwardPreflight, 0);
         if (bundle.timeout_failure_policy_id != 0) {
             if (bundle.response_policy_id == 0 || bundle.failure_policy_id == 0 ||
                 bundle.timeout_failure_policy_id > mod.failure_policy_count ||
                 !forward_timeout_failure_policy_spec_valid(
-                    mod.failure_policies[bundle.timeout_failure_policy_id - 1]))
+                    mod.failure_policies[one_based_index(bundle.timeout_failure_policy_id)]))
                 return verify_fail(summary, VerifyIssueCode::InvalidForwardPreflight, 0);
             const bool response_suppress =
-                mod.response_policies[bundle.response_policy_id - 1].head_mode ==
+                mod.response_policies[one_based_index(bundle.response_policy_id)].head_mode ==
                 ResponsePolicyHeadMode::SuppressBody;
             const bool failure_suppress =
-                mod.failure_policies[bundle.failure_policy_id - 1].head_mode ==
+                mod.failure_policies[one_based_index(bundle.failure_policy_id)].head_mode ==
                 FailurePolicyHeadMode::SuppressBody;
             const bool timeout_suppress =
-                mod.failure_policies[bundle.timeout_failure_policy_id - 1].head_mode ==
+                mod.failure_policies[one_based_index(bundle.timeout_failure_policy_id)].head_mode ==
                 FailurePolicyHeadMode::SuppressBody;
             if (response_suppress != failure_suppress || failure_suppress != timeout_suppress)
                 return verify_fail(summary, VerifyIssueCode::InvalidForwardPreflight, 0);
@@ -1368,9 +1369,10 @@ VerifyResult verify_module_impl(const Module& mod,
                     policy_bundle.timeout_failure_policy_id != 0 &&
                     policy_bundle.timeout_failure_policy_id <= mod.failure_policy_count &&
                     fixed_upload_head_timeout_policies_valid(
-                        mod.response_policies[policy_bundle.response_policy_id - 1],
-                        mod.failure_policies[policy_bundle.failure_policy_id - 1],
-                        mod.failure_policies[policy_bundle.timeout_failure_policy_id - 1]);
+                        mod.response_policies[one_based_index(policy_bundle.response_policy_id)],
+                        mod.failure_policies[one_based_index(policy_bundle.failure_policy_id)],
+                        mod.failure_policies[one_based_index(
+                            policy_bundle.timeout_failure_policy_id)]);
                 if (!response_read_deadline_request_policy_is_admitted(request_policy_id) &&
                     !fixed_upload_head_policy &&
                     !(forward_response_buffering_uses_content_length_machinery(
@@ -1505,10 +1507,12 @@ VerifyResult verify_module_impl(const Module& mod,
                          preflight_bundle.failure_policy_id != 0 &&
                          preflight_bundle.timeout_failure_policy_id != 0 &&
                          complete_content_length_buffering_policies_valid(
-                             mod.response_policies[preflight_bundle.response_policy_id - 1],
-                             mod.failure_policies[preflight_bundle.failure_policy_id - 1],
-                             mod.failure_policies[preflight_bundle.timeout_failure_policy_id -
-                                                  1])));
+                             mod.response_policies[one_based_index(
+                                 preflight_bundle.response_policy_id)],
+                             mod.failure_policies[one_based_index(
+                                 preflight_bundle.failure_policy_id)],
+                             mod.failure_policies[one_based_index(
+                                 preflight_bundle.timeout_failure_policy_id)])));
             };
             const bool exact_head =
                 head_framing &&

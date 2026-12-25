@@ -438,7 +438,7 @@ Str strip_trailing_slash(Str prefix) {
     // Non-root node text is genuinely borrowed from the source (PR8 lowers
     // real path/prefix bytes), so no such guarantee applies there.
     if (prefix.len.value() == 1u) return lit_str("/");
-    return prefix.slice(0, prefix.len.value() - 1u);
+    return prefix.slice(0, (prefix.len - ::rut::range_constant<1>()).value());
 }
 
 // Is `p` located under node `N` (`N == p`, or `N` is a segment-boundary
@@ -1039,7 +1039,9 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
             const bool shape_ok =
                 (prefix.len.value() == 1u && prefix.ptr != nullptr && prefix.ptr[0] == '/') ||
                 (prefix.len.value() >= 2u && prefix.ptr != nullptr && prefix.ptr[0] == '/' &&
-                 prefix.ptr[prefix.len.value() - 1u] == '/');
+                 prefix.ptr[(prefix.len - ::rut::range_constant<1>())
+                                .max(::rut::range_constant<0>())
+                                .index()] == '/');
             if (!shape_ok)
                 return invalid(match.span,
                                lit_str("route match prefix must be \"/\" or start and end with "

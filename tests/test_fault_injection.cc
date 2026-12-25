@@ -259,7 +259,8 @@ TEST(syscall_fault, clock_gettime_fixed_time_can_match_all_clock_ids) {
     SyscallFaultConfig fault_config;
     fault_config.clock_gettime_fixed = true;
     fault_config.clock_gettime_sec = static_cast<time_t>(fixed_us / 1000000ULL);
-    fault_config.clock_gettime_nsec = static_cast<long>((fixed_us % 1000000ULL) * 1000ULL);
+    fault_config.clock_gettime_nsec =
+        ::rut::test::checked_test_product<long>(fixed_us % 1000000ULL, 1000ULL);
 
     ScopedSyscallFault fault(fault_config);
     CHECK_EQ(realtime_us(), fixed_us);
@@ -396,7 +397,8 @@ TEST(syscall_fault, monotonic_us_clamps_first_success_after_clock_error) {
     fault_config.clock_gettime_fixed = true;
     fault_config.clock_gettime_sec =
         test::checked_test_sum<i64>(last_monotonic / 1000000ULL, 10ULL);
-    fault_config.clock_gettime_nsec = static_cast<long>((last_monotonic % 1000000ULL) * 1000ULL);
+    fault_config.clock_gettime_nsec =
+        ::rut::test::checked_test_product<long>(last_monotonic % 1000000ULL, 1000ULL);
 
     ScopedSyscallFault fault(fault_config);
     const u64 failure_value = monotonic_us();

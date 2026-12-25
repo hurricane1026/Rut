@@ -1211,7 +1211,8 @@ void grpc_on_upstream_sent(void* lp, Connection& conn, IoEvent ev) {
     const i64 progress = conn.send_progress;
     const i64 length = conn.send_buf.len();
     const i64 sent = ev.result;
-    if (sent <= 0 || progress > length || sent > length - progress || !h2) {
+    i64 next;
+    if (sent <= 0 || progress > length || !try_sum(progress, sent, &next) || next > length || !h2) {
         if (h2) grpc_record_session_failure(loop, conn, monotonic_us());
         loop->close_conn(conn);
         return;
@@ -1225,7 +1226,6 @@ void grpc_on_upstream_sent(void* lp, Connection& conn, IoEvent ev) {
         }
         h2->grpc.tls_verified = true;
     }
-    const i64 next = progress + sent;
     if (!range_int{next}.to(&conn.send_progress)) {
         loop->close_conn(conn);
         return;

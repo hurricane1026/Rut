@@ -2257,7 +2257,7 @@ TEST(capture_gap, truncation_flag_set) {
 
     // Fill with data larger than 8KB
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < big_size; ++i)
-        big_recv[i.index()] = ::rut::test::checked_test_integer<u8>('A' + (i.to<unsigned>() % 26));
+        big_recv[i.index()] = ::rut::test::checked_test_sum<u8>('A', (i.to<unsigned>() % 26));
     conn.recv_buf.commit(big_size);
     conn.req_header_end = big_size;  // pretend headers are huge
 
@@ -2342,7 +2342,7 @@ TEST(capture_gap, upstream_name_max_length) {
     // Fill upstream_name to max (23 chars + null = 24 bytes)
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < Connection::kMaxUpstreamNameLen - 1; ++i)
         conn.upstream_name[i.index()] =
-            ::rut::test::checked_test_integer<char>('a' + (i.to<unsigned>() % 26));
+            ::rut::test::checked_test_sum<char>('a', (i.to<unsigned>() % 26));
     conn.upstream_name[Connection::kMaxUpstreamNameLen - 1] = '\0';
 
     // Simulate the copy loop from on_request_complete

@@ -1,5 +1,6 @@
 #include "fixture_executable_exec_handoff.h"
 
+#include "../testing/test.h"
 #include "rut/common/checked_arithmetic.h"
 #include "safecpp/checked_index_range.h"
 #include <algorithm>
@@ -299,10 +300,10 @@ bool ExecutableExecHandoffLease::validate_status_custody(bool allow_retired_writ
                                false,
                                diagnostic))
         return false;
-    const unsigned int writers_present =
-        static_cast<unsigned int>(status_writer_fd_ >= 0) +
-        static_cast<unsigned int>(status_writer_authority_one_fd_ >= 0) +
-        static_cast<unsigned int>(status_writer_authority_two_fd_ >= 0);
+    const unsigned int writers_present = ::rut::test::checked_test_sum<unsigned int>(
+        ::rut::test::checked_test_sum<unsigned int>(
+            (status_writer_fd_ >= 0 ? 1u : 0u), (status_writer_authority_one_fd_ >= 0 ? 1u : 0u)),
+        (status_writer_authority_two_fd_ >= 0 ? 1u : 0u));
     if (writers_present == 0 && allow_retired_writer) return true;
     return validate_status_triad(status_writer_fd_,
                                  status_writer_authority_one_fd_,
@@ -852,8 +853,9 @@ void ExecutableExecHandoffLease::destructor_cleanup() {
     const bool xa = same_ofd(getpid(), getpid(), executable_fd_, authority_one_fd_);
     const bool xb = same_ofd(getpid(), getpid(), executable_fd_, authority_two_fd_);
     const bool ab = same_ofd(getpid(), getpid(), authority_one_fd_, authority_two_fd_);
-    const unsigned agreements =
-        static_cast<unsigned>(xa) + static_cast<unsigned>(xb) + static_cast<unsigned>(ab);
+    const unsigned agreements = ::rut::test::checked_test_sum<unsigned int>(
+        ::rut::test::checked_test_sum<unsigned int>((xa ? 1u : 0u), (xb ? 1u : 0u)),
+        (ab ? 1u : 0u));
     if (agreements != 1u && agreements != 3u) return;
     Diagnostic ignored;
     if (agreements == 3u) {

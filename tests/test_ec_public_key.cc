@@ -38,9 +38,13 @@ Str bytes(const unsigned char (&data)[N]) {
 }
 
 Str combine(char* output, u32 capacity, Str first, Str second, Str third = {}) {
-    if (first.len.value() > capacity || second.len.value() > capacity - first.len.value() ||
+    if (first.len.value() > capacity ||
+        second.len.value() >
+            ::rut::test::checked_test_difference<long>(capacity, first.len.value()) ||
         third.len.value() >
-            test::checked_test_difference<i64>(capacity - first.len.value(), second.len.value()))
+            test::checked_test_difference<i64>(
+                ::rut::test::checked_test_difference<long>(capacity, first.len.value()),
+                second.len.value()))
         return {};
     __builtin_memcpy(output, first.ptr, first.len.value());
     __builtin_memcpy(output + first.len.value(), second.ptr, second.len.value());
@@ -137,7 +141,10 @@ TEST(ec_public_key, wrong_curve_algorithm_private_or_malformed_coordinates_rejec
     for (Str suffix : additions) {
         EcP256PublicKey key;
         const Str text =
-            combine(changed, sizeof(changed), {kEs256Jwk.ptr, kEs256Jwk.len.value() - 1}, suffix);
+            combine(changed,
+                    sizeof(changed),
+                    {kEs256Jwk.ptr, ::rut::test::checked_test_difference(kEs256Jwk.len.value(), 1)},
+                    suffix);
         CHECK(!key.load_es256_jwk(text));
         CHECK(!key.valid());
     }
@@ -212,10 +219,11 @@ TEST(ec_public_key, first_request_and_adversarial_signatures_allocate_nothing) {
 TEST(ec_public_key, approved_subset_is_copied_exact_and_rolls_back_on_failure) {
     char jwks[2048];
     char entry[1024];
-    const Str keyed = combine(entry,
-                              sizeof(entry),
-                              {kEs256Jwk.ptr, kEs256Jwk.len.value() - 1},
-                              lit_str(R"(,"kid":"approved"})"));
+    const Str keyed =
+        combine(entry,
+                sizeof(entry),
+                {kEs256Jwk.ptr, ::rut::test::checked_test_difference(kEs256Jwk.len.value(), 1)},
+                lit_str(R"(,"kid":"approved"})"));
     const Str document = combine(jwks,
                                  sizeof(jwks),
                                  lit_str(R"({"keys":[)"),

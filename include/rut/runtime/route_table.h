@@ -1048,10 +1048,10 @@ public:
             if (id == 0) continue;
             if (id > strict_local_response_policy_count) return false;
             if (slot == range_constant<kRouteMethodHead>().value() &&
-                strict_local_response_policies[range_int{id}.template to<i64>() - 1].head_mode !=
+                strict_local_response_policies[::rut::one_based_index(id)].head_mode !=
                     StrictLocalResponseHeadMode::SuppressBody)
                 return false;
-            referenced[range_int{id}.template to<i64>() - 1] = true;
+            referenced[::rut::one_based_index(id)] = true;
         }
         for (::safecpp::range_int<0> slot;
              slot < range_constant<kStrictLocalResponseMethodSlots>().value();
@@ -1059,16 +1059,16 @@ public:
             const u16 id = unmatched_policy_ids[slot.index()];
             if (id == 0) continue;
             if (id > strict_local_response_policy_count) return false;
-            referenced[range_int{id}.template to<i64>() - 1] = true;
+            referenced[::rut::one_based_index(id)] = true;
         }
         const u16 any_id = unmatched_policy_ids[kRouteMethodAny];
         if (any_id != 0 &&
-            strict_local_response_policies[range_int{any_id}.template to<i64>() - 1].head_mode !=
+            strict_local_response_policies[::rut::one_based_index(any_id)].head_mode !=
                 StrictLocalResponseHeadMode::SuppressBody)
             return false;
         const u16 head_id = unmatched_policy_ids[kRouteMethodHead];
         if (head_id != 0 &&
-            strict_local_response_policies[range_int{head_id}.template to<i64>() - 1].head_mode !=
+            strict_local_response_policies[::rut::one_based_index(head_id)].head_mode !=
                 StrictLocalResponseHeadMode::SuppressBody)
             return false;
         for (::safecpp::range_int<0> i; i < exact_count.value(); ++i) {
@@ -1079,7 +1079,7 @@ public:
             const u32 slot = route_method_slot_from_key(binding.method);
             if (slot == kRouteMethodSlotInvalid) return false;
             if ((slot == kRouteMethodAny || slot == kRouteMethodHead) &&
-                strict_local_response_policies[range_int{binding.policy_id}.template to<i64>() - 1]
+                strict_local_response_policies[::rut::one_based_index(binding.policy_id)]
                         .head_mode != StrictLocalResponseHeadMode::SuppressBody)
                 return false;
             for (::safecpp::range_int<0> prior; prior < i.value(); ++prior) {
@@ -1089,7 +1089,7 @@ public:
                     __builtin_memcmp(binding.path, other.path, binding.path_len) == 0)
                     return false;
             }
-            referenced[range_int{binding.policy_id}.template to<i64>() - 1] = true;
+            referenced[::rut::one_based_index(binding.policy_id)] = true;
         }
         for (::safecpp::range_int<0> i; i < range_int{strict_local_response_policy_count}.value();
              ++i)
@@ -1285,7 +1285,7 @@ public:
             strict_local_response_policy_count > kMaxStrictLocalResponsePolicies ||
             strict_local_response_bytes_used > kStrictLocalResponseBytesPoolBytes)
             return false;
-        const auto& policy = strict_local_response_policies[range_int{id}.template to<i64>() - 1];
+        const auto& policy = strict_local_response_policies[::rut::one_based_index(id)];
         return strict_local_response_bytes_owned(policy.reason) &&
                strict_local_response_bytes_owned(policy.content_type) &&
                strict_local_response_bytes_owned(policy.server) &&
@@ -1350,8 +1350,8 @@ private:
                 if (!bounded_slot.try_set(slot.value())) return false;
                 const u16 source_id = pre_route_ids[bounded_slot.index()];
                 if (source_id != 0 &&
-                    !target.set_pre_route_policy_id(
-                        bounded_slot.to<u8>(), remap[range_int{source_id}.template to<i64>() - 1]))
+                    !target.set_pre_route_policy_id(bounded_slot.to<u8>(),
+                                                    remap[::rut::one_based_index(source_id)]))
                     return false;
             }
             for (::safecpp::range_int<0> slot;
@@ -1361,15 +1361,14 @@ private:
                 if (!bounded_slot.try_set(slot.value())) return false;
                 const u16 source_id = method_policy_ids[bounded_slot.index()];
                 if (source_id != 0 &&
-                    !target.set_unmatched_policy_id(
-                        bounded_slot.to<u8>(), remap[range_int{source_id}.template to<i64>() - 1]))
+                    !target.set_unmatched_policy_id(bounded_slot.to<u8>(),
+                                                    remap[::rut::one_based_index(source_id)]))
                     return false;
             }
             for (::safecpp::range_int<0> i; i < range_int{exact_binding_count}.value(); ++i) {
                 const u16 source_id = exact_bindings[i.index()].policy_id;
                 if (!target.append_exact_strict_local_response_binding(
-                        exact_bindings[i.index()],
-                        remap[range_int{source_id}.template to<i64>() - 1]))
+                        exact_bindings[i.index()], remap[::rut::one_based_index(source_id)]))
                     return false;
             }
             return target.strict_local_response_table_is_valid();
@@ -1450,15 +1449,14 @@ public:
                 if (!bounded_slot.try_set(slot.value())) return false;
                 const u16 source_id = method_policy_ids[bounded_slot.index()];
                 if (source_id == 0) continue;
-                if (!target.set_unmatched_policy_id(
-                        bounded_slot.to<u8>(), remap[range_int{source_id}.template to<i64>() - 1]))
+                if (!target.set_unmatched_policy_id(bounded_slot.to<u8>(),
+                                                    remap[::rut::one_based_index(source_id)]))
                     return false;
             }
             for (::safecpp::range_int<0> i; i < range_int{exact_binding_count}.value(); ++i) {
                 const u16 source_id = exact_bindings[i.index()].policy_id;
                 if (!target.append_exact_strict_local_response_binding(
-                        exact_bindings[i.index()],
-                        remap[range_int{source_id}.template to<i64>() - 1]))
+                        exact_bindings[i.index()], remap[::rut::one_based_index(source_id)]))
                     return false;
             }
             return target.strict_local_response_table_is_valid();
@@ -1793,8 +1791,7 @@ public:
 
     bool response_policy_id_is_valid(u16 id) const {
         return id != 0 && id <= response_policy_count &&
-               admitted_response_policy_valid(
-                   response_policies[range_int{id}.template to<i64>() - 1]);
+               admitted_response_policy_valid(response_policies[::rut::one_based_index(id)]);
     }
 
     u16 add_failure_policy(const ForwardFailurePolicySpec& policy);
@@ -1809,15 +1806,14 @@ public:
     bool failure_policy_id_is_valid(u16 id) const {
         return failure_policy_count <= kMaxForwardFailurePolicies && id != 0 &&
                id <= failure_policy_count &&
-               admitted_forward_failure_policy_valid(
-                   failure_policies[range_int{id}.template to<i64>() - 1]);
+               admitted_forward_failure_policy_valid(failure_policies[::rut::one_based_index(id)]);
     }
 
     bool timeout_failure_policy_id_is_valid(u16 id) const {
         return failure_policy_count <= kMaxForwardFailurePolicies && id != 0 &&
                id <= failure_policy_count &&
                admitted_forward_timeout_failure_policy_valid(
-                   failure_policies[range_int{id}.template to<i64>() - 1]);
+                   failure_policies[::rut::one_based_index(id)]);
     }
 
     // Full validation of every forward policy table, run once when a config is
@@ -1832,7 +1828,7 @@ public:
     bool policy_bundle_id_is_valid(u16 id) const {
         if (policy_bundle_count > kMaxForwardPolicyBundles || id == 0 || id > policy_bundle_count)
             return false;
-        const auto& b = policy_bundles[range_int{id}.template to<i64>() - 1];
+        const auto& b = policy_bundles[::rut::one_based_index(id)];
         if ((b.response_policy_id != 0 && !response_policy_id_is_valid(b.response_policy_id)) ||
             (b.failure_policy_id != 0 && !failure_policy_id_is_valid(b.failure_policy_id)) ||
             (b.response_read_timeout_seconds != 0 &&
@@ -1848,8 +1844,8 @@ public:
         // violated, but a config should never publish one in the first
         // place.
         if (b.response_policy_id != 0 &&
-            response_policies[range_int{b.response_policy_id}.template to<i64>() - 1]
-                    .header_order == ResponsePolicyHeaderOrder::Upstream &&
+            response_policies[::rut::one_based_index(b.response_policy_id)].header_order ==
+                ResponsePolicyHeaderOrder::Upstream &&
             (b.response_read_timeout_seconds != 0 ||
              b.response_buffering != ForwardResponseBufferingMode::None ||
              b.timeout_failure_policy_id != 0))
@@ -1861,7 +1857,7 @@ public:
         // policy's status to be 502 and closes the downstream connection on
         // mismatch, so this trust boundary must reject the same combination.
         if (b.failure_policy_id != 0 &&
-            failure_policies[range_int{b.failure_policy_id}.template to<i64>() - 1].header_order ==
+            failure_policies[::rut::one_based_index(b.failure_policy_id)].header_order ==
                 FailurePolicyHeaderOrder::LengthTypeDateServer &&
             b.response_read_timeout_seconds != 0)
             return false;
@@ -1872,12 +1868,10 @@ public:
                 b.timeout_failure_policy_id == 0 ||
                 !timeout_failure_policy_id_is_valid(b.timeout_failure_policy_id))
                 return false;
-            const auto& response =
-                response_policies[range_int{b.response_policy_id}.template to<i64>() - 1];
-            const auto& failure =
-                failure_policies[range_int{b.failure_policy_id}.template to<i64>() - 1];
+            const auto& response = response_policies[::rut::one_based_index(b.response_policy_id)];
+            const auto& failure = failure_policies[::rut::one_based_index(b.failure_policy_id)];
             const auto& timeout =
-                failure_policies[range_int{b.timeout_failure_policy_id}.template to<i64>() - 1];
+                failure_policies[::rut::one_based_index(b.timeout_failure_policy_id)];
             // The entry checks above already validated all three complete policy shapes.
             // The buffering role only needs these tuple fields; all Reject modes also satisfy
             // the suppress-body equality check in the legacy None path below.
@@ -1893,14 +1887,14 @@ public:
             !timeout_failure_policy_id_is_valid(b.timeout_failure_policy_id))
             return false;
         const bool response_suppress =
-            response_policies[range_int{b.response_policy_id}.template to<i64>() - 1].head_mode ==
+            response_policies[::rut::one_based_index(b.response_policy_id)].head_mode ==
             ResponsePolicyHeadMode::SuppressBody;
         const bool failure_suppress =
-            failure_policies[range_int{b.failure_policy_id}.template to<i64>() - 1].head_mode ==
+            failure_policies[::rut::one_based_index(b.failure_policy_id)].head_mode ==
             FailurePolicyHeadMode::SuppressBody;
         const bool timeout_suppress =
-            failure_policies[range_int{b.timeout_failure_policy_id}.template to<i64>() - 1]
-                .head_mode == FailurePolicyHeadMode::SuppressBody;
+            failure_policies[::rut::one_based_index(b.timeout_failure_policy_id)].head_mode ==
+            FailurePolicyHeadMode::SuppressBody;
         return response_suppress == failure_suppress && failure_suppress == timeout_suppress;
     }
 
@@ -1910,8 +1904,7 @@ public:
 
     bool target_transform_id_is_valid(u16 id) const {
         return forward_target_transform_id_is_valid(id, target_transform_count) &&
-               forward_target_transform_spec_valid(
-                   target_transforms[range_int{id}.template to<i64>() - 1]);
+               forward_target_transform_spec_valid(target_transforms[::rut::one_based_index(id)]);
     }
 
     // Register foundation-only redirect metadata. Strings are copied into
@@ -1946,9 +1939,8 @@ public:
         return redirect_policy_count <= kMaxRedirectPolicies &&
                redirect_policy_bytes_used <= kRedirectPolicyBytesPoolBytes && id != 0 &&
                id <= redirect_policy_count &&
-               redirect_policy_strings_are_owned(
-                   redirect_policies[range_int{id}.template to<i64>() - 1]) &&
-               redirect_policy_spec_valid(redirect_policies[range_int{id}.template to<i64>() - 1]);
+               redirect_policy_strings_are_owned(redirect_policies[::rut::one_based_index(id)]) &&
+               redirect_policy_spec_valid(redirect_policies[::rut::one_based_index(id)]);
     }
 
     // Add an upstream target. Returns its index, or error if at capacity.
@@ -2710,7 +2702,7 @@ inline bool route_requires_response_read_timeout_preflight_close(const RouteEntr
         return true;
     const u16 id = route->preflight_forward_policy_bundle_id;
     if (config == nullptr || !config->policy_bundle_id_is_valid(id)) return true;
-    const auto& bundle = config->policy_bundles[range_int{id}.template to<i64>() - 1];
+    const auto& bundle = config->policy_bundles[::rut::one_based_index(id)];
     // A forged route marker that points at a legacy zero-duration bundle is
     // invalid too. Both valid metadata and every invalid shape use the same
     // zero-byte close boundary.

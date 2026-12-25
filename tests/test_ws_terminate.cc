@@ -1036,10 +1036,11 @@ TEST(ws_terminate, json_number_text_binding_and_rewrite_fail_closed) {
                                                   lit_str("/n"),
                                                   {kToken.ptr, 1},
                                                   WsJsonStringMatch::Prefix));
+        const auto last = ::rut::test::checked_test_difference(kToken.len.value(), 1);
         CHECK(ws_json_number_text_matches_at_path(reinterpret_cast<const u8*>(payload),
-                                                  static_cast<u32>(payload_len),
+                                                  payload_len,
                                                   lit_str("/n"),
-                                                  {kToken.ptr + kToken.len.value() - 1, 1},
+                                                  {kToken.ptr + last, 1},
                                                   WsJsonStringMatch::Suffix));
         CHECK(ws_json_number_text_matches_at_path(reinterpret_cast<const u8*>(payload),
                                                   static_cast<u32>(payload_len),

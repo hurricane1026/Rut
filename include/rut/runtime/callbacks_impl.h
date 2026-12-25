@@ -544,7 +544,7 @@ inline u32 select_forward_backend(const RouteConfig* cfg,
     }
     if (strict && !upstream_capacity_available(target, uid, now)) return count;
     auto& state = cfg->backend_selection[shard];
-    const i64 site_index = range_int{spec.site}.value() - 1;
+    const i64 site_index = (range_int{spec.site} - range_constant<1>()).value();
     auto& cursor = state.cursor[site_index];
     const auto& weights = cfg->upstreams[uid].weights;
     detail::BackendRotation rotation;
@@ -5597,8 +5597,8 @@ void handle_jit_outcome(Loop* loop,
             const bool segmented_body =
                 has_body && outcome.status_code >= 200 && outcome.status_code != 204 &&
                 outcome.status_code != 205 && outcome.status_code != 304 &&
-                cfg->response_bodies[range_int{outcome.response_body_idx}.template to<i64>() - 1]
-                        .len > RouteConfig::kResponseBodyPoolBytes;
+                cfg->response_bodies[::rut::one_based_index(outcome.response_body_idx)].len >
+                    RouteConfig::kResponseBodyPoolBytes;
             bool direct_file_body = false;
             // io_uring can send a sealed memfd after the header completes. Keep
             // the segmented formatter header-only for every large body; this
@@ -5608,8 +5608,7 @@ void handle_jit_outcome(Loop* loop,
                           }) {
                 if (segmented_body && !is_head && !conn.tls_active) {
                     const auto& body =
-                        cfg->response_bodies
-                            [range_int{outcome.response_body_idx}.template to<i64>() - 1];
+                        cfg->response_bodies[::rut::one_based_index(outcome.response_body_idx)];
                     direct_file_body = body.data != nullptr && body.file_fd() >= 0;
                 }
             }
@@ -5653,8 +5652,7 @@ void handle_jit_outcome(Loop* loop,
                 bool body_is_fallback = false;
                 if (has_body) {
                     const auto& body =
-                        cfg->response_bodies
-                            [range_int{outcome.response_body_idx}.template to<i64>() - 1];
+                        cfg->response_bodies[::rut::one_based_index(outcome.response_body_idx)];
                     body_data = body.data;
                     body_len = body.len;
                 } else if (body_idx_invalid || !has_header_set) {
@@ -5687,8 +5685,7 @@ void handle_jit_outcome(Loop* loop,
                     ordinary_local_response_version(conn));
             } else if (has_body) {
                 const auto& body =
-                    cfg->response_bodies[range_int{outcome.response_body_idx}.template to<i64>() -
-                                         1];
+                    cfg->response_bodies[::rut::one_based_index(outcome.response_body_idx)];
                 response_formatted = format_h1_response_with_optional_compression(
                     conn,
                     outcome.status_code,
@@ -5711,8 +5708,7 @@ void handle_jit_outcome(Loop* loop,
             }
             if (segmented_body && response_formatted && !is_head) {
                 const auto& body =
-                    cfg->response_bodies[range_int{outcome.response_body_idx}.template to<i64>() -
-                                         1];
+                    cfg->response_bodies[::rut::one_based_index(outcome.response_body_idx)];
                 const auto body_length = range_int{body.len};
                 const auto writable = range_int{direct_file_body ? 0 : conn.send_buf.write_avail()};
                 const auto prefix = body_length.min(writable);
@@ -5755,9 +5751,7 @@ void handle_jit_outcome(Loop* loop,
                 return;
             }
             conn.resp_status =
-                config
-                    ->redirect_policies[range_int{outcome.redirect_policy_id}.template to<i64>() -
-                                        1]
+                config->redirect_policies[::rut::one_based_index(outcome.redirect_policy_id)]
                     .status_code;
             conn.keep_alive = false;
             release_completed_jit_json(conn);
@@ -6115,8 +6109,7 @@ void handle_jit_outcome(Loop* loop,
                     return;
                 }
                 const auto& bundle =
-                    config->policy_bundles[range_int{outcome.policy_bundle_id}.template to<i64>() -
-                                           1];
+                    config->policy_bundles[::rut::one_based_index(outcome.policy_bundle_id)];
                 forward_response_policy_id = bundle.response_policy_id;
                 forward_failure_policy_id = bundle.failure_policy_id;
                 forward_timeout_failure_policy_id = bundle.timeout_failure_policy_id;
@@ -6152,12 +6145,11 @@ void handle_jit_outcome(Loop* loop,
                     config->timeout_failure_policy_id_is_valid(forward_timeout_failure_policy_id)) {
                     outcome_profile = classify_response_read_deadline_profile(
                         conn,
-                        config->response_policies
-                            [range_int{forward_response_policy_id}.template to<i64>() - 1],
-                        config->failure_policies
-                            [range_int{forward_failure_policy_id}.template to<i64>() - 1],
-                        config->failure_policies
-                            [range_int{forward_timeout_failure_policy_id}.template to<i64>() - 1],
+                        config
+                            ->response_policies[::rut::one_based_index(forward_response_policy_id)],
+                        config->failure_policies[::rut::one_based_index(forward_failure_policy_id)],
+                        config->failure_policies[::rut::one_based_index(
+                            forward_timeout_failure_policy_id)],
                         forward_response_buffering,
                         outcome.request_policy_id);
                 }
@@ -8194,8 +8186,8 @@ void respond_request_body_overflow(Loop* loop, Connection& conn) {
     // successor was lost in the overflowing CQE.
     if (initial_request_send_owner<Loop>(conn) && conn.req_body_mode == BodyMode::ContentLength &&
         conn.req_content_length != 0 && conn.req_header_end <= conn.recv_buf.len() &&
-        conn.req_content_length <= range_int{conn.recv_buf.len()}.template to<i64>() -
-                                       range_int{conn.req_header_end}.template to<i64>()) {
+        conn.req_content_length <=
+            (range_int{conn.recv_buf.len()} - range_int{conn.req_header_end}).value()) {
         // The initial upstream send still owns completion. Keep the buffered
         // current-request bytes available for that send and discard any lossy
         // successor after its completion; do not publish upload completion yet.
@@ -11405,8 +11397,7 @@ void h2_proxy_finish(Loop* loop,
     // invalidation bookkeeping here for unsafe cache-fill requests.
     http_cache_observe_status(conn, resp.status_code);
     if (!is_head) {
-        const i64 total_len =
-            range_int{hdr_end}.template to<i64>() + range_int{body_len}.template to<i64>();
+        const i64 total_len = (range_int{hdr_end} + range_int{body_len}).value();
         if (total_len < 0 ||
             total_len > range_int{conn.upstream_recv_buf.len()}.template to<i64>()) {
             h2_proxy_fail(loop, conn, 502);
@@ -12211,8 +12202,7 @@ void pump_response_read_deadline_body(Loop* loop, Connection& conn) {
     if (study_gather && !conn.tls_active && conn.response_body_tail.head &&
         conn.response_body_tail.head->next && conn.upstream_recv_buf.len() == 0) {
         const auto* next = conn.response_body_tail.head->next.get();
-        const i64 next_len =
-            range_int{next->len}.template to<i64>() - range_int{next->offset}.template to<i64>();
+        const i64 next_len = (range_int{next->len} - range_int{next->offset}).value();
         constexpr i64 kGatherNodeMin = 32768;
         constexpr i64 kGatherBudget = 524288;
         if (next_len >= kGatherNodeMin) {
@@ -12231,15 +12221,15 @@ void pump_response_read_deadline_body(Loop* loop, Connection& conn) {
             conn.on_send == &on_complete_response_sent<Loop>;
         const i64 combined_header_len = conn.response_header_buf.len();
         const i64 combined_body_len = conn.response_read_deadline_post_commit_declared_body;
+        i64 published_total;
         const bool response_body_sent_valid =
             combined_header_len >= 0 && publish_body >= 0 &&
-            combined_header_len <= INT64_MAX - publish_body &&
-            conn.resp_body_sent == combined_header_len + publish_body;
+            try_sum(combined_header_len, publish_body, &published_total) &&
+            conn.resp_body_sent == published_total;
         i64 combined_total = 0;
         const bool kCombinedTotalValid =
             combined_header_len >= 0 && combined_body_len >= 0 &&
-            combined_header_len <= INT64_MAX - combined_body_len &&
-            (combined_total = combined_header_len + combined_body_len, true);
+            try_sum(combined_header_len, combined_body_len, &combined_total);
         const bool combined_terminal_valid =
             combined_body_len != 0 && kCombinedTotalValid && complete_buffering &&
             conn.state == ConnState::Sending && conn.req_start_us != 0 && !conn.epoch_held &&
@@ -14357,16 +14347,16 @@ inline bool forward_policy_head_modes_compatible(const RouteConfig& config,
                                                  u16 timeout_failure_policy_id) {
     const bool response_suppress =
         response_policy_id != 0 &&
-        config.response_policies[range_int{response_policy_id}.template to<i64>() - 1].head_mode ==
+        config.response_policies[::rut::one_based_index(response_policy_id)].head_mode ==
             ResponsePolicyHeadMode::SuppressBody;
     const bool failure_suppress =
         failure_policy_id != 0 &&
-        config.failure_policies[range_int{failure_policy_id}.template to<i64>() - 1].head_mode ==
+        config.failure_policies[::rut::one_based_index(failure_policy_id)].head_mode ==
             FailurePolicyHeadMode::SuppressBody;
     const bool timeout_failure_suppress =
         timeout_failure_policy_id != 0 &&
-        config.failure_policies[range_int{timeout_failure_policy_id}.template to<i64>() - 1]
-                .head_mode == FailurePolicyHeadMode::SuppressBody;
+        config.failure_policies[::rut::one_based_index(timeout_failure_policy_id)].head_mode ==
+            FailurePolicyHeadMode::SuppressBody;
     if (timeout_failure_policy_id != 0 && (response_policy_id == 0 || failure_policy_id == 0 ||
                                            timeout_failure_suppress != failure_suppress))
         return false;
@@ -14827,8 +14817,8 @@ inline ResponseReadDeadlineProfile classify_response_read_deadline_profile(
         fixed_upload_head.header_end == conn.req_header_end &&
         range_int{fixed_upload_head.content_length}.value() == conn.req_content_length &&
         conn.req_initial_send_len == range_int{conn.recv_buf.len()}.value() &&
-        conn.req_body_remaining == range_int{fixed_upload_head.total_length}.template to<i64>() -
-                                       range_int{conn.recv_buf.len()}.template to<i64>())
+        conn.req_body_remaining ==
+            (range_int{fixed_upload_head.total_length} - range_int{conn.recv_buf.len()}).value())
         return ResponseReadDeadlineProfile::FixedContentLengthUploadHeaderOnlyHead;
 
     // A bounded fixed-upload profile keeps the complete request private until
@@ -14859,8 +14849,8 @@ inline ResponseReadDeadlineProfile classify_response_read_deadline_profile(
         fixed_upload.header_end == conn.req_header_end &&
         range_int{fixed_upload.content_length}.value() == conn.req_content_length &&
         conn.req_initial_send_len == range_int{conn.recv_buf.len()}.value() &&
-        conn.req_body_remaining == range_int{fixed_upload.total_length}.template to<i64>() -
-                                       range_int{conn.recv_buf.len()}.template to<i64>())
+        conn.req_body_remaining ==
+            (range_int{fixed_upload.total_length} - range_int{conn.recv_buf.len()}).value())
         return ResponseReadDeadlineProfile::FixedContentLengthUploadNonHeadContentLengthZero;
 
     // The second admitted profile is deliberately a raw, bodyless HTTP/1.1
@@ -15211,8 +15201,7 @@ bool handle_configured_strict_local_response_in_scope(
         method_key >= kStrictLocalResponseMethodSlots)
         return fail_closed();
 
-    const auto& policy =
-        config->strict_local_response_policies[range_int{policy_id}.template to<i64>() - 1];
+    const auto& policy = config->strict_local_response_policies[::rut::one_based_index(policy_id)];
     const bool is_head = method == LogHttpMethod::Head;
     if ((is_head && policy.head_mode != StrictLocalResponseHeadMode::SuppressBody) ||
         (!is_head && policy.head_mode != StrictLocalResponseHeadMode::Reject &&
@@ -15272,7 +15261,7 @@ inline bool build_failure_policy_response(const Connection& conn,
         return false;
     return build_failure_policy_response_from_spec(
         conn,
-        config.failure_policies[range_int{conn.failure_policy_id}.template to<i64>() - 1],
+        config.failure_policies[::rut::one_based_index(conn.failure_policy_id)],
         suppress_body,
         out,
         out_cap,
@@ -15291,7 +15280,7 @@ inline bool build_timeout_failure_policy_response(const Connection& conn,
         return false;
     return build_failure_policy_response_from_spec(
         conn,
-        config.failure_policies[range_int{conn.timeout_failure_policy_id}.template to<i64>() - 1],
+        config.failure_policies[::rut::one_based_index(conn.timeout_failure_policy_id)],
         suppress_body,
         out,
         out_cap,
@@ -15311,8 +15300,7 @@ inline bool fixed_upload_head_preconnect_failure_response_is_stable(
         response == nullptr || response_len == 0 ||
         !config.failure_policy_id_is_valid(conn.failure_policy_id))
         return false;
-    const auto& policy =
-        config.failure_policies[range_int{conn.failure_policy_id}.template to<i64>() - 1];
+    const auto& policy = config.failure_policies[::rut::one_based_index(conn.failure_policy_id)];
     HttpResponseParser parser;
     ParsedResponse parsed;
     parser.reset();
@@ -15439,7 +15427,7 @@ inline bool validated_preconnect_failure_owner_is_stable(Loop* loop,
                 conn.req_method, conn.response_read_deadline_route_method) ||
             !config->policy_bundle_id_is_valid(bundle_id))
             return false;
-        const auto& bundle = config->policy_bundles[range_int{bundle_id}.template to<i64>() - 1];
+        const auto& bundle = config->policy_bundles[::rut::one_based_index(bundle_id)];
         if (!response_read_timeout_seconds_valid(bundle.response_read_timeout_seconds) ||
             bundle.response_read_timeout_seconds != conn.response_read_deadline_seconds ||
             bundle.response_buffering != conn.response_read_deadline_buffering ||
@@ -15453,13 +15441,11 @@ inline bool validated_preconnect_failure_owner_is_stable(Loop* loop,
                 conn, conn.response_read_deadline_upload))
             return false;
         const auto& response =
-            config->response_policies[range_int{bundle.response_policy_id}.template to<i64>() - 1];
+            config->response_policies[::rut::one_based_index(bundle.response_policy_id)];
         const auto& failure =
-            config->failure_policies[range_int{bundle.failure_policy_id}.template to<i64>() - 1];
+            config->failure_policies[::rut::one_based_index(bundle.failure_policy_id)];
         const auto& timeout =
-            config
-                ->failure_policies[range_int{bundle.timeout_failure_policy_id}.template to<i64>() -
-                                   1];
+            config->failure_policies[::rut::one_based_index(bundle.timeout_failure_policy_id)];
         if (!admitted_response_policy_valid(response) ||
             !admitted_forward_failure_policy_valid(failure) ||
             !admitted_forward_timeout_failure_policy_valid(timeout) ||
@@ -15552,12 +15538,12 @@ inline bool validated_preconnect_failure_owner_is_stable(Loop* loop,
                 proof.request_policy_id != conn.request_policy_id || proof.raw_header_end == 0 ||
                 proof.raw_content_length == 0 ||
                 range_int{proof.raw_total_length}.template to<i64>() !=
-                    range_int{proof.raw_header_end}.template to<i64>() +
-                        range_int{proof.raw_content_length}.template to<i64>() ||
+                    (range_int{proof.raw_header_end} + range_int{proof.raw_content_length})
+                        .value() ||
                 proof.rewritten_header_end == 0 ||
                 range_int{proof.rewritten_total_length}.template to<i64>() !=
-                    range_int{proof.rewritten_header_end}.template to<i64>() +
-                        range_int{proof.raw_content_length}.template to<i64>() ||
+                    (range_int{proof.rewritten_header_end} + range_int{proof.raw_content_length})
+                        .value() ||
                 proof.expected_upload_length != proof.rewritten_total_length ||
                 proof.upload_episode != 0 || proof.downstream_close ||
                 (fixed_upload_head
@@ -15725,10 +15711,9 @@ inline void respond_validated_preconnect_failure(Loop* loop,
     // failure_policy_id: the client received that policy's status (e.g. the
     // Envoy 503 connect-failure layout), so bookkeeping must match it rather
     // than assume the legacy 502 shape.
-    const u16 policy_status =
-        conn.request_config.config_ptr()
-            ->failure_policies[range_int{conn.failure_policy_id}.template to<i64>() - 1]
-            .status_code;
+    const u16 policy_status = conn.request_config.config_ptr()
+                                  ->failure_policies[::rut::one_based_index(conn.failure_policy_id)]
+                                  .status_code;
     conn.clear_slots();
     conn.upstream_abandoned = true;
     conn.upstream_keep_alive = false;
@@ -15834,10 +15819,9 @@ inline void respond_validated_connect_completion_failure(Loop* loop,
     // failure_policy_id: the client received that policy's status (e.g. the
     // Envoy 503 connect-failure layout), so bookkeeping must match it rather
     // than assume the legacy 502 shape.
-    const u16 policy_status =
-        conn.request_config.config_ptr()
-            ->failure_policies[range_int{conn.failure_policy_id}.template to<i64>() - 1]
-            .status_code;
+    const u16 policy_status = conn.request_config.config_ptr()
+                                  ->failure_policies[::rut::one_based_index(conn.failure_policy_id)]
+                                  .status_code;
     conn.clear_slots();
     conn.upstream_abandoned = true;
     conn.upstream_keep_alive = false;
@@ -15963,10 +15947,9 @@ inline void respond_upstream_connect_failure(Loop* loop,
             // The client received whatever status the selected policy
             // serialized (e.g. a 503 Envoy connect-failure layout); bookkeeping
             // must match the wire response, not the legacy 502 fallback.
-            policy_status =
-                conn.request_config.config_ptr()
-                    ->failure_policies[range_int{conn.failure_policy_id}.template to<i64>() - 1]
-                    .status_code;
+            policy_status = conn.request_config.config_ptr()
+                                ->failure_policies[::rut::one_based_index(conn.failure_policy_id)]
+                                .status_code;
         }
     }
     if (!serialized) {
@@ -16779,8 +16762,7 @@ inline bool build_strict_response_headers(
     bool draining = false) {
     if (conn.response_policy_id == 0 || conn.response_policy_id > config.response_policy_count)
         return false;
-    const auto& policy =
-        config.response_policies[range_int{conn.response_policy_id}.template to<i64>() - 1];
+    const auto& policy = config.response_policies[::rut::one_based_index(conn.response_policy_id)];
     if (policy.header_order == ResponsePolicyHeaderOrder::Upstream)
         return build_upstream_order_response_headers(conn, config, resp, purpose, draining);
     const bool strict_no_body_metadata =
@@ -16951,9 +16933,9 @@ inline bool configured_forward_failure_status_line_witness(const u8* data,
     const u8 d0 = data[9], d1 = data[10], d2 = data[11];
     if (d0 < '0' || d0 > '9' || d1 < '0' || d1 > '9' || d2 < '0' || d2 > '9') return false;
     range_int<0, 10> hundreds, tens, ones;
-    if (!hundreds.try_set(range_int{d0}.template to<i64>() - '0') ||
-        !tens.try_set(range_int{d1}.template to<i64>() - '0') ||
-        !ones.try_set(range_int{d2}.template to<i64>() - '0'))
+    if (!hundreds.try_set((range_int{d0} - range_constant<'0'>()).value()) ||
+        !tens.try_set((range_int{d1} - range_constant<'0'>()).value()) ||
+        !ones.try_set((range_int{d2} - range_constant<'0'>()).value()))
         return false;
     const u16 status = (hundreds.template scaled_by<100>() + tens.template scaled_by<10>() + ones)
                            .template to<u16>();
@@ -17064,9 +17046,8 @@ inline bool try_prebuilt_fixed_upload_head_configured_failure(
                 terminal_response.content_length_count == 1 &&
                 terminal_response.has_content_length && !terminal_response.chunked &&
                 terminal_parser.header_end <= conn.upstream_recv_buf.len() &&
-                range_int{conn.upstream_recv_buf.len()}.template to<i64>() -
-                        range_int{terminal_parser.header_end}.template to<i64>() >
-                    terminal_response.content_length)
+                (range_int{conn.upstream_recv_buf.len()} - range_int{terminal_parser.header_end})
+                        .value() > terminal_response.content_length)
                 return false;
         }
 
@@ -17121,7 +17102,7 @@ inline bool try_prebuilt_fixed_upload_head_configured_failure(
             return false;
         }
 
-        const auto& bundle = config->policy_bundles[range_int{bundle_id}.template to<i64>() - 1];
+        const auto& bundle = config->policy_bundles[::rut::one_based_index(bundle_id)];
         if (bundle.response_buffering != buffering ||
             bundle.response_policy_id != conn.response_policy_id ||
             bundle.failure_policy_id != conn.failure_policy_id ||
@@ -17130,7 +17111,7 @@ inline bool try_prebuilt_fixed_upload_head_configured_failure(
             return false;
         }
         const auto& failure =
-            config->failure_policies[range_int{conn.failure_policy_id}.template to<i64>() - 1];
+            config->failure_policies[::rut::one_based_index(conn.failure_policy_id)];
         if (failure.version != ForwardFailurePolicyVersion::Http11 ||
             failure.status_code != kStatusBadGateway ||
             failure.connection != ForwardFailurePolicyConnection::Request ||
@@ -17240,10 +17221,10 @@ inline bool try_prebuilt_strict_parse_failure(Loop* loop, Connection& conn) {
 
         const auto& response =
             conn.request_config.config_ptr()
-                ->response_policies[range_int{conn.response_policy_id}.template to<i64>() - 1];
+                ->response_policies[::rut::one_based_index(conn.response_policy_id)];
         const auto& failure =
             conn.request_config.config_ptr()
-                ->failure_policies[range_int{conn.failure_policy_id}.template to<i64>() - 1];
+                ->failure_policies[::rut::one_based_index(conn.failure_policy_id)];
         if (response.version != ResponsePolicyVersion::Http11 ||
             response.framing != ResponsePolicyFraming::ContentLength ||
             response.connection != ResponsePolicyConnection::Request ||
@@ -17675,14 +17656,14 @@ parse_next_response:
             config->response_policy_id_is_valid(conn.response_policy_id) &&
             config->failure_policy_id_is_valid(conn.failure_policy_id) &&
             config->timeout_failure_policy_id_is_valid(conn.timeout_failure_policy_id) &&
-            config->policy_bundles[range_int{explicit_bundle_id}.template to<i64>() - 1]
-                    .response_policy_id == conn.response_policy_id &&
-            config->policy_bundles[range_int{explicit_bundle_id}.template to<i64>() - 1]
-                    .failure_policy_id == conn.failure_policy_id &&
-            config->policy_bundles[range_int{explicit_bundle_id}.template to<i64>() - 1]
+            config->policy_bundles[::rut::one_based_index(explicit_bundle_id)].response_policy_id ==
+                conn.response_policy_id &&
+            config->policy_bundles[::rut::one_based_index(explicit_bundle_id)].failure_policy_id ==
+                conn.failure_policy_id &&
+            config->policy_bundles[::rut::one_based_index(explicit_bundle_id)]
                     .timeout_failure_policy_id == conn.timeout_failure_policy_id &&
-            config->policy_bundles[range_int{explicit_bundle_id}.template to<i64>() - 1]
-                    .response_buffering == explicit_buffering &&
+            config->policy_bundles[::rut::one_based_index(explicit_bundle_id)].response_buffering ==
+                explicit_buffering &&
             (!forward_response_buffering_uses_content_length_machinery(explicit_buffering) ||
              (complete_content_length_route_method_is_admitted(explicit_route_method) &&
               (complete_content_length_request_policy_is_admitted(conn.request_policy_id) ||
@@ -17693,7 +17674,7 @@ parse_next_response:
                     std::to_underlying(RequestPolicyId::Http11FixedTrimSpPreserveHtab))) &&
               explicit_upload.request_policy_id == conn.request_policy_id)) &&
             response_read_timeout_seconds_valid(
-                config->policy_bundles[range_int{explicit_bundle_id}.template to<i64>() - 1]
+                config->policy_bundles[::rut::one_based_index(explicit_bundle_id)]
                     .response_read_timeout_seconds) &&
             explicit_method == conn.req_method &&
             (fixed_upload
@@ -17720,14 +17701,13 @@ parse_next_response:
                                   explicit_buffering))
                  : response_read_deadline_non_head_method_admitted(explicit_method)) &&
             response_read_deadline_route_method_matches(explicit_method, explicit_route_method) &&
-            config->response_policies[range_int{conn.response_policy_id}.template to<i64>() - 1]
-                    .head_mode == (fixed_upload_head ? ResponsePolicyHeadMode::SuppressBody
-                                                     : ResponsePolicyHeadMode::Reject) &&
-            config->failure_policies[range_int{conn.failure_policy_id}.template to<i64>() - 1]
-                    .head_mode == (fixed_upload_head ? FailurePolicyHeadMode::SuppressBody
-                                                     : FailurePolicyHeadMode::Reject) &&
-            config->failure_policies[range_int{conn.timeout_failure_policy_id}.template to<i64>() -
-                                     1]
+            config->response_policies[::rut::one_based_index(conn.response_policy_id)].head_mode ==
+                (fixed_upload_head ? ResponsePolicyHeadMode::SuppressBody
+                                   : ResponsePolicyHeadMode::Reject) &&
+            config->failure_policies[::rut::one_based_index(conn.failure_policy_id)].head_mode ==
+                (fixed_upload_head ? FailurePolicyHeadMode::SuppressBody
+                                   : FailurePolicyHeadMode::Reject) &&
+            config->failure_policies[::rut::one_based_index(conn.timeout_failure_policy_id)]
                     .head_mode == (fixed_upload_head ? FailurePolicyHeadMode::SuppressBody
                                                      : FailurePolicyHeadMode::Reject);
         const bool strict_common =
@@ -18214,8 +18194,7 @@ parse_next_response:
             conn.resp_header_mutation_pending_overflow || conn.resp_header_mutation_overflow ||
             !conn.request_config.config_ptr() || !strict_response_upload_ready(conn) ||
             (conn.upstream_recv_buf.len() > resp_parser.header_end &&
-             range_int{conn.upstream_recv_buf.len()}.template to<i64>() -
-                     range_int{resp_parser.header_end}.template to<i64>() >
+             (range_int{conn.upstream_recv_buf.len()} - range_int{resp_parser.header_end}).value() >
                  resp.content_length) ||
             !build_strict_response_headers(conn,
                                            *conn.request_config.config_ptr(),
@@ -18227,8 +18206,7 @@ parse_next_response:
         }
         if (conn.response_policy_suppress_body &&
             (conn.upstream_recv_buf.len() < resp_parser.header_end ||
-             range_int{conn.upstream_recv_buf.len()}.template to<i64>() -
-                     range_int{resp_parser.header_end}.template to<i64>() >
+             (range_int{conn.upstream_recv_buf.len()} - range_int{resp_parser.header_end}).value() >
                  resp.content_length)) {
             // A coalesced body may be absent or shorter than the advertised
             // representation; it is discarded below. Bytes beyond the exact

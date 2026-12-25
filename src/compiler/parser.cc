@@ -10,6 +10,7 @@
 #include "rut/common/types.h"  // RUT_ENABLE_WEBSOCKET gate for the websocket() builder
 #include "rut/common/upstream_health.h"
 #include "rut/compiler/ast.h"
+#include "rut/compiler/recursion_depth.h"
 #include "rut/runtime/http_parser.h"
 #include "rut/runtime/route_method.h"
 #include "rut/runtime/timer_wheel.h"
@@ -255,9 +256,14 @@ struct Parser {
     using HexDigit = range_int<0, 16>;
 
     [[nodiscard]] static bool decode_hex_digit(char c, HexDigit* out) {
-        if (c >= '0' && c <= '9') return out->try_set(c - '0');
-        if (c >= 'a' && c <= 'f') return out->try_set(c - 'a' + 10);
-        if (c >= 'A' && c <= 'F') return out->try_set(c - 'A' + 10);
+        if (c >= '0' && c <= '9')
+            return out->try_set((range_int{c} - range_constant<'0'>()).value());
+        if (c >= 'a' && c <= 'f')
+            return out->try_set(
+                (range_int{c} - range_constant<'a'>() + range_constant<10>()).value());
+        if (c >= 'A' && c <= 'F')
+            return out->try_set(
+                (range_int{c} - range_constant<'A'>() + range_constant<10>()).value());
         return false;
     }
 
@@ -814,7 +820,7 @@ struct Parser {
         stmt.expr = condition.value();
         auto lbrace = expect(TokenType::LBrace);
         if (!lbrace) return core::make_unexpected(lbrace.error());
-        auto body = parse_ws_message_body(*lbrace.value(), depth + 1);
+        auto body = parse_ws_message_body(*lbrace.value(), next_recursion_depth(depth));
         if (!body) return core::make_unexpected(body.error());
         auto then_ptr = alloc_stmt(body.value());
         if (!then_ptr) return core::make_unexpected(then_ptr.error());
@@ -823,13 +829,14 @@ struct Parser {
         if (take(TokenType::KwElse)) {
             AstStatement other{};
             if (const Token* next_if = take(TokenType::KwIf)) {
-                auto branch = parse_ws_message_if(*next_if, depth + 1);
+                auto branch = parse_ws_message_if(*next_if, next_recursion_depth(depth));
                 if (!branch) return core::make_unexpected(branch.error());
                 other = branch.value();
             } else {
                 auto else_brace = expect(TokenType::LBrace);
                 if (!else_brace) return core::make_unexpected(else_brace.error());
-                auto branch = parse_ws_message_body(*else_brace.value(), depth + 1);
+                auto branch =
+                    parse_ws_message_body(*else_brace.value(), next_recursion_depth(depth));
                 if (!branch) return core::make_unexpected(branch.error());
                 other = branch.value();
             }
@@ -852,16 +859,18 @@ struct Parser {
         if (stmt.kind == AstStmtKind::Expr)
             return stmt.expr.kind == AstExprKind::MethodCall && stmt.expr.name.eq(lit_str("close"));
         if (stmt.kind == AstStmtKind::Block)
-            return stmt.block_stmts.len && ws_lifecycle_exits(*stmt.block_stmts.back(), depth + 1);
+            return stmt.block_stmts.len &&
+                   ws_lifecycle_exits(*stmt.block_stmts.back(), next_recursion_depth(depth));
         if (stmt.kind == AstStmtKind::If)
             return stmt.then_stmt && stmt.else_stmt &&
-                   ws_lifecycle_exits(*stmt.then_stmt, depth + 1) &&
-                   ws_lifecycle_exits(*stmt.else_stmt, depth + 1);
+                   ws_lifecycle_exits(*stmt.then_stmt, next_recursion_depth(depth)) &&
+                   ws_lifecycle_exits(*stmt.else_stmt, next_recursion_depth(depth));
         if (stmt.kind == AstStmtKind::Match) {
             if (!stmt.match_arms.len) return false;
             for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < stmt.match_arms.len; ++i)
                 if (!stmt.match_arms[i.index()].stmt ||
-                    !ws_lifecycle_exits(*stmt.match_arms[i.index()].stmt, depth + 1))
+                    !ws_lifecycle_exits(*stmt.match_arms[i.index()].stmt,
+                                        next_recursion_depth(depth)))
                     return false;
             return true;
         }
@@ -1546,13 +1555,16 @@ struct Parser {
                     slot.kind = AstExprKind::TupleSlot;
                     slot.lhs = lhs_ptr.value();
                     range_int<0, 10> first_digit;
-                    if (!first_digit.try_set(slot_token.text.ptr[0] - '0'))
+                    if (!first_digit.try_set(
+                            (range_int{slot_token.text.ptr[0]} - range_constant<'0'>()).value()))
                         return frontend_error(
                             FrontendError::InvalidInteger, span_from(slot_token), slot_token.text);
                     slot.int_value = first_digit.value();
                     if (slot_token.text.len.value() == 2) {
                         range_int<0, 10> last_digit;
-                        if (!last_digit.try_set(slot_token.text.ptr[1] - '0'))
+                        if (!last_digit.try_set(
+                                (range_int{slot_token.text.ptr[1]} - range_constant<'0'>())
+                                    .value()))
                             return frontend_error(FrontendError::InvalidInteger,
                                                   span_from(slot_token),
                                                   slot_token.text);
@@ -5387,7 +5399,7 @@ struct Parser {
         if (depth > 32) return frontend_error(FrontendError::TooManyItems, span_from(cur()));
         if (const Token* lparen = take(TokenType::LParen)) {
             const NestedDelimiterGuard kNested(this);
-            auto inner = parse_range_bound_expr(depth + 1);
+            auto inner = parse_range_bound_expr(next_recursion_depth(depth));
             if (!inner) return core::make_unexpected(inner.error());
             auto rparen = expect(TokenType::RParen);
             if (!rparen) return core::make_unexpected(rparen.error());
@@ -5412,7 +5424,7 @@ struct Parser {
     [[nodiscard]] FrontendResult<AstExpr> parse_range_bound_unary_expr(i64 depth = 0) {
         if (depth > 32) return frontend_error(FrontendError::TooManyItems, span_from(cur()));
         if (const Token* plus = take(TokenType::Plus)) {
-            auto operand = parse_range_bound_unary_expr(depth + 1);
+            auto operand = parse_range_bound_unary_expr(next_recursion_depth(depth));
             if (!operand) return core::make_unexpected(operand.error());
             operand->span.start = plus->start;
             operand->span.line = plus->line;
@@ -5421,7 +5433,7 @@ struct Parser {
         }
         if (const Token* minus = take(TokenType::Minus)) {
             if (cur().type == TokenType::IntLit) return parse_fused_negative_int_lit(*minus);
-            auto operand = parse_range_bound_unary_expr(depth + 1);
+            auto operand = parse_range_bound_unary_expr(next_recursion_depth(depth));
             if (!operand) return core::make_unexpected(operand.error());
             AstExpr zero{};
             zero.kind = AstExprKind::IntLit;
@@ -6200,7 +6212,8 @@ struct Parser {
         StrLength i;
         for (; i < t.len.value(); i++) {
             range_int<0, 10> digit;
-            if (!digit.try_set(t.ptr[i.index()] - '0')) break;
+            if (!digit.try_set((range_int{t.ptr[i.index()]} - range_constant<'0'>()).value()))
+                break;
             if (!digits.try_set((digits.scaled_by<10>() + digit).value())) return 0;
         }
         const Str kUnit = t.slice(i.value(), t.len.value());

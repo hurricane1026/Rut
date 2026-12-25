@@ -200,7 +200,10 @@ VerifyResult build_handler_protocol_model(const VerifyHandlerAutomaton& automato
                  validate_arms = arm.try_set((arm + range_constant<1>()).value())) {
                 const auto kMask = arm.at(binding.arms).arm_mask;
                 const u64 mask_bits = kMask;
-                if (!mask_bits || (mask_bits & (mask_bits - 1u)) || (covered & kMask))
+                range_int<1, 256> positive_mask;
+                if (!positive_mask.try_set(mask_bits) ||
+                    (mask_bits & (positive_mask - range_constant<1>()).to_u64()) ||
+                    (covered & kMask))
                     return verify_fail(summary,
                                        VerifyIssueCode::ConcurrentProtocolFailure,
                                        function_index,

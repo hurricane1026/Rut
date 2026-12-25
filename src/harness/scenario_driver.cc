@@ -145,7 +145,8 @@ bool account_terminal_output(const HarnessSpec& spec,
         u32 body_len = 0;
         bool fallback_body = false;
         if (has_body) {
-            const auto& body = config->response_bodies[terminal.upstream_id - 1];
+            const auto& body =
+                config->response_bodies[::rut::one_based_index(terminal.upstream_id)];
             body_data = body.data;
             body_len = body.len;
         } else if (terminal.upstream_id != 0 || !has_header_set) {
@@ -165,7 +166,7 @@ bool account_terminal_output(const HarnessSpec& spec,
                                               fallback_body,
                                               suppress_default_content_type);
     } else if (has_body) {
-        const auto& body = config->response_bodies[terminal.upstream_id - 1];
+        const auto& body = config->response_bodies[::rut::one_based_index(terminal.upstream_id)];
         format_response_with_body(
             connection, terminal.status_code, body.data, body.len, connection.keep_alive);
     } else {
@@ -309,10 +310,10 @@ ScenarioResult drive_scenario(const ScenarioSpec& scenario, const HarnessSpec& h
     path_length.at(connection.connection.req_path) = '\0';
     connection.connection.req_path_canon =
         canonicalize_request({connection.connection.req_path, path_length.value()});
-    connection.connection.req_method =
-        routing_method >= kRouteMethodGet && routing_method <= kRouteMethodTrace
-            ? routing_method - 1
-            : std::to_underlying(LogHttpMethod::Other);
+    range_int<kRouteMethodGet, kRouteMethodTrace + 1> method;
+    connection.connection.req_method = method.try_set(routing_method)
+                                           ? (method - range_constant<1>()).to<u8>()
+                                           : std::to_underlying(LogHttpMethod::Other);
     connection.connection.downstream_req_size = scenario.request_len;
     connection.connection.req_size = scenario.request_len;
     connection.connection.keep_alive = scenario.request_len == 0 || parsed_request.keep_alive;

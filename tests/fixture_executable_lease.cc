@@ -1,5 +1,6 @@
 #include "fixture_executable_lease.h"
 
+#include "../testing/test.h"
 #include "rut/common/checked_arithmetic.h"
 #include "safecpp/checked_index_range.h"
 #include <array>
@@ -394,9 +395,10 @@ bool ExecutableLease::authorize_cleanup(bool require_cloexec,
             original_members[second] = true;
         }
     }
-    const unsigned member_count = static_cast<unsigned>(original_members[0]) +
-                                  static_cast<unsigned>(original_members[1]) +
-                                  static_cast<unsigned>(original_members[2]);
+    const unsigned member_count = ::rut::test::checked_test_sum<unsigned int>(
+        ::rut::test::checked_test_sum<unsigned int>((original_members[0] ? 1u : 0u),
+                                                    (original_members[1] ? 1u : 0u)),
+        (original_members[2] ? 1u : 0u));
     if (member_count < 2u) {
         fail(diagnostic, FailurePhase::Kcmp, EINVAL);
         original_members = {};

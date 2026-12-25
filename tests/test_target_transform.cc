@@ -845,7 +845,8 @@ TEST(response_policy_counts, active_fields_preflight_and_unused_slots_stay_uncha
         const auto bytes = range_int{hidden} + range_constant<1>();
         config.response_policy_count = 0;
         config.response_policies[0].hide_headers[7] = lit_str("untouched");
-        config.response_policy_bytes_used = RouteConfig::kResponsePolicyBytesPoolBytes - hidden;
+        config.response_policy_bytes_used = ::rut::test::checked_test_difference<unsigned int>(
+            RouteConfig::kResponsePolicyBytesPoolBytes, hidden);
         __builtin_memset(
             config.response_policy_bytes + RouteConfig::kResponsePolicyBytesPoolBytes - 9, 'z', 9);
         CHECK_EQ(config.add_response_policy(policy), 0u);

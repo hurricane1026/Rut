@@ -13,6 +13,32 @@ using ::safecpp::try_add_to;
 using ::safecpp::try_subtract_from;
 using ::safecpp::WrapSeq;
 
+// Publish an exact result only on success, including when out aliases an input.
+// Callback code can then handle failure without exposing wrapped output bits.
+template <typename Left, typename Right, typename Result>
+[[nodiscard]] constexpr bool try_sum(Left left, Right right, Result* out) {
+    Result value;
+    if (add_overflow(left, right, &value)) return false;
+    *out = value;
+    return true;
+}
+
+template <typename Left, typename Right, typename Result>
+[[nodiscard]] constexpr bool try_difference(Left left, Right right, Result* out) {
+    Result value;
+    if (sub_overflow(left, right, &value)) return false;
+    *out = value;
+    return true;
+}
+
+template <typename Left, typename Right, typename Result>
+[[nodiscard]] constexpr bool try_product(Left left, Right right, Result* out) {
+    Result value;
+    if (mul_overflow(left, right, &value)) return false;
+    *out = value;
+    return true;
+}
+
 namespace detail {
 
 using ::safecpp::detail::ModularAccess;

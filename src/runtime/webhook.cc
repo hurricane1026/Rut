@@ -11,9 +11,11 @@
 namespace rut {
 namespace {
 int base64_value(char c) {
-    if (c >= 'A' && c <= 'Z') return c - 'A';
-    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
-    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c >= 'A' && c <= 'Z') return (range_int{c} - range_constant<'A'>()).to<int>();
+    if (c >= 'a' && c <= 'z')
+        return (range_int{c} - range_constant<'a'>() + range_constant<26>()).to<int>();
+    if (c >= '0' && c <= '9')
+        return (range_int{c} - range_constant<'0'>() + range_constant<52>()).to<int>();
     if (c == '+') return 62;
     if (c == '/') return 63;
     return -1;
@@ -47,8 +49,10 @@ int base64_value(char c) {
     if (!parse_integer64(timestamp, &parsed_seconds) || !seconds.try_set(parsed_seconds))
         return false;
     const i64 delta = (seconds - now).value();
-    const i64 tolerance = tolerance_seconds;
-    if (delta < -tolerance || delta > tolerance) return false;
+    range_int<0, 301> tolerance;
+    if (!tolerance.try_set(tolerance_seconds) ||
+        delta < (range_constant<0>() - tolerance).value() || delta > tolerance.value())
+        return false;
 
     const Str parts[] = {id, lit_str("."), timestamp, lit_str("."), body};
     u8 digest[32];

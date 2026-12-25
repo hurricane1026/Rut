@@ -202,7 +202,7 @@ TEST(jwt_rs256, authenticated_profile_rejections_and_bounds) {
     token[valid.len.index()] = '=';
     REQUIRE(valid.try_set_len(test::checked_test_sum<i64>(valid.len.value(), 1)));
     CHECK(!jwt_rs256_decode(verifier, doc, valid, output, sizeof(output), &length));
-    token[valid.len.value() - 1] = '.';
+    token[::rut::test::checked_test_difference(valid.len.value(), 1)] = '.';
     CHECK(!jwt_rs256_decode(verifier, doc, valid, output, sizeof(output), &length));
     static char claims[8193];
     claims[0] = '{';
@@ -396,8 +396,8 @@ TEST(jwt_rs256, validates_signed_claims_before_publication) {
     }
     for (::safecpp::range_int<0> index; index < signed_token.len.value(); ++index)
         invalid_token[index.index()] = token[index.index()];
-    invalid_token[signed_token.len.value() - 1] =
-        token[signed_token.len.value() - 1] == 'A' ? 'B' : 'A';
+    invalid_token[::rut::test::checked_test_difference(signed_token.len.value(), 1)] =
+        token[::rut::test::checked_test_difference(signed_token.len.value(), 1)] == 'A' ? 'B' : 'A';
     rejected({invalid_token, signed_token.len.value()}, issuer, audience, 100);
     length = 99;
     CHECK(!jwt_rs256_validate(
@@ -1117,7 +1117,8 @@ TEST(jwt_rs256, revocation_requires_verified_ids_and_strict_issued_after_before_
         char claims[1024];
         json::Writer writer{claims};
         writer.text(lit_str(R"({"sub":"alice","iss":"issuer","aud":"gateway","exp":200,)"));
-        writer.text({cases[i.index()].ptr + 1, cases[i.index()].len.value() - 1});
+        writer.text({cases[i.index()].ptr + 1,
+                     ::rut::test::checked_test_difference(cases[i.index()].len.value(), 1)});
         const Str signed_token = token_for(fixture.current.rsa,
                                            lit_str(R"({"alg":"RS256","kid":"current"})"),
                                            {claims, writer.len},
@@ -1184,7 +1185,7 @@ TEST(jwt_rs256, revocation_configuration_rejects_malformed_duplicate_and_oversiz
             if (i.to<unsigned>()) writer.put(',');
             writer.put('"');
             writer.put(test::checked_test_sum<char>('A', i.to<unsigned>() / 26));
-            writer.put(::rut::test::checked_test_integer<char>('a' + i.to<unsigned>() % 26));
+            writer.put(::rut::test::checked_test_sum<char>('a', i.to<unsigned>() % 26));
             writer.put('"');
         }
         writer.put(']');

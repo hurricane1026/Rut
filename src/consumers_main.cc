@@ -156,9 +156,8 @@ bool output_target(const char* path, OutputTarget& target, struct stat& director
     if (!length || length >= sizeof(parent)) return false;
     const char* slash = strrchr(path, '/');
     const char* name = slash ? slash + 1 : path;
-    const size_t name_length = strlen(name);
-    if (!name_length || name_length >= sizeof(target.basename) || strcmp(name, ".") == 0 ||
-        strcmp(name, "..") == 0)
+    range_int<1, sizeof(target.basename)> name_length;
+    if (!name_length.try_set(strlen(name)) || strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
         return false;
     if (slash) {
         range_int<1, sizeof(parent)> prefix = range_constant<1>();
@@ -177,7 +176,7 @@ bool output_target(const char* path, OutputTarget& target, struct stat& director
         !S_ISDIR(directory_stat.st_mode) || directory_stat.st_uid != geteuid() ||
         (directory_stat.st_mode & 0022u) != 0)
         return false;
-    __builtin_memcpy(target.basename, name, name_length + 1);
+    __builtin_memcpy(target.basename, name, (name_length + range_constant<1>()).to_u64());
     return true;
 }
 

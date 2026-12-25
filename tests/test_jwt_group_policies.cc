@@ -107,7 +107,8 @@ Text num(u32 n) {
 Text base64url(const unsigned char* p, u32 n) {
     Text out;
     if (n > static_cast<u32>(INT_MAX) - 2) return Text::invalid();
-    const auto kRequired = test::checked_test_product<size_t>(4, ((n + 2) / 3));
+    const auto kRequired = test::checked_test_product<size_t>(
+        4, ((::rut::test::checked_test_sum<unsigned int>(n, 2)) / 3));
     if (test::checked_test_sum(kRequired, 1) > sizeof(out.value)) return Text::invalid();
     const int kEncoded =
         EVP_EncodeBlock(reinterpret_cast<unsigned char*>(out.value), p, static_cast<int>(n));
@@ -484,7 +485,8 @@ TEST(jwt_group_policies, jit_authenticates_before_group_union_and_intersection) 
                 kResult.next_state > 0 && kResult.next_state <= rir.module.header_set_count;
             CHECK(kValid);
             if (kValid) {
-                const auto& set = rir.module.header_sets[kResult.next_state - 1];
+                const auto& set = rir.module.header_sets[::rut::test::checked_test_difference<int>(
+                    kResult.next_state, 1)];
                 CHECK_EQ(set.count, 1u);
                 CHECK(rir.module.header_keys[set.offset].eq(lit_str("WWW-Authenticate")));
                 CHECK(rir.module.header_values[set.offset].eq(
@@ -544,7 +546,9 @@ TEST(jwt_group_policies, native_policies_survive_source_and_module_removal) {
                 kResult.next_state > 0 && kResult.next_state <= config.response_header_set_count;
             CHECK(kValid);
             if (kValid) {
-                const auto& set = config.response_header_sets[kResult.next_state - 1];
+                const auto& set =
+                    config.response_header_sets[::rut::test::checked_test_difference<int>(
+                        kResult.next_state, 1)];
                 CHECK_EQ(set.count, 1u);
                 const auto& key = config.header_keys[set.offset];
                 const auto& value = config.header_values[set.offset];

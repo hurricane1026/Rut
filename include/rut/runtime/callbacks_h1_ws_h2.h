@@ -91,17 +91,20 @@ void h1ws_h2_sent(void* lp, Connection& c, IoEvent ev) {
     const i64 progress = c.send_progress;
     const i64 length = c.send_buf.len();
     const i64 sent = ev.result;
-    if (sent <= 0 || progress > length || sent > length - progress) {
+    i64 next;
+    if (sent <= 0 || progress > length || !try_sum(progress, sent, &next) || next > length) {
         loop->close_conn(c);
         return;
     }
-    const i64 next = progress + sent;
     if (!range_int{next}.to(&c.send_progress)) {
         loop->close_conn(c);
         return;
     }
     if (next < length) {
-        if (!client_send(loop, c, c.send_buf.data() + next, length - next)) loop->close_conn(c);
+        i64 remaining;
+        if (!try_difference(length, next, &remaining) ||
+            !client_send(loop, c, c.send_buf.data() + next, remaining))
+            loop->close_conn(c);
         return;
     }
     c.on_send = nullptr;

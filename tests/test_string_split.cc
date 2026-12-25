@@ -59,11 +59,14 @@ TEST(string_split, matches_a_nonoverlapping_reference_on_repetitive_inputs) {
         char text[80];
         char separator[16];
         const u32 kLength = kNext() % sizeof(text);
-        const u32 kSeparatorLength = 1 + kNext() % sizeof(separator);
+        const auto kSeparatorLength =
+            ::rut::test::checked_test_sum(1u, kNext() % sizeof(separator));
         for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < kLength; ++i)
-            text[i.index()] = ::rut::test::checked_test_integer<char>('a' + kNext() % 3);
+            text[i.index()] = ::rut::test::checked_test_integer<char>(
+                ::rut::test::checked_test_sum<unsigned int>('a', kNext() % 3));
         for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < kSeparatorLength; ++i)
-            separator[i.index()] = ::rut::test::checked_test_integer<char>('a' + kNext() % 3);
+            separator[i.index()] = ::rut::test::checked_test_integer<char>(
+                ::rut::test::checked_test_sum<unsigned int>('a', kNext() % 3));
         FixedVec<Str, 81> expected;
         u32 start = 0;
         u32 offset = 0;

@@ -22,6 +22,11 @@ static constexpr char kTraceBody[] =
     "</body>\\r\\n"
     "</html>\\r\\n";
 
+[[nodiscard]] constexpr bool address_extent_fits(uintptr_t base, u64 length) {
+    uintptr_t end;
+    return !add_overflow(base, length, &end);
+}
+
 using SourceOffset = range_int<0, __int128_t{UINT32_MAX} + 1>;
 
 // Publish only a successor that fits the stored source offset.
@@ -173,7 +178,8 @@ constexpr bool span_position_is_coherent(const Span& outer, const Span& inner) {
 bool source_position_is_coherent(uintptr_t source_base,
                                  const Span& source_span,
                                  const Span& inner_span) {
-    if (!span_contains(source_span, inner_span) || source_base > UINTPTR_MAX - inner_span.start)
+    if (!span_contains(source_span, inner_span) ||
+        !address_extent_fits(source_base, inner_span.start))
         return false;
     range_int<0, __int128_t{UINT32_MAX} + 1> line, col;
     if (!line.try_set(source_span.line) || !col.try_set(source_span.col)) return false;
@@ -285,7 +291,9 @@ bool no_uri_proxy_endpoint_matches(uintptr_t source_base,
                                    u32 end,
                                    const ProxyPass& proxy) {
     static constexpr char kHttpPrefix[] = "http://";
-    if (end <= start || end - start <= sizeof(kHttpPrefix) - 1u ||
+    if (end <= start ||
+        (range_int{end} - range_int{start}).value() <=
+            range_constant<sizeof(kHttpPrefix) - 1u>().value() ||
         !eq({trusted_source_at(source_base, start), sizeof(kHttpPrefix) - 1u},
             kHttpPrefix,
             sizeof(kHttpPrefix) - 1u))
@@ -352,7 +360,7 @@ bool proxy_buffering_has_inventory(const ProxyBuffering& buffering) {
         (metadata && (!span_contains(server.span, buffering.span) ||
                       !span_contains(server.span, buffering.value_span))))
         return unsupported(model_span(server), lit_str("invalid proxy_buffering source bounds"));
-    if (source_base > UINTPTR_MAX - server.span.end ||
+    if (!address_extent_fits(source_base, server.span.end) ||
         !source_borrow_is_coherent(listener.value, listener.value_span, source_base) ||
         !source_borrow_is_coherent(location.path, location.path_span, source_base) ||
         !span_position_is_coherent(server.span, location.span) ||
@@ -522,7 +530,7 @@ bool proxy_buffering_has_inventory(const ProxyBuffering& buffering) {
     uintptr_t source_base{};
     if (sub_overflow(path_address, location.path_span.start, &source_base))
         return unsupported(location.path_span, lit_str("invalid proxy_pass source provenance"));
-    if (source_base > UINTPTR_MAX - server.span.end ||
+    if (!address_extent_fits(source_base, server.span.end) ||
         !source_borrow_is_coherent(location.path, location.path_span, source_base))
         return unsupported(location.path_span, lit_str("invalid proxy_pass source provenance"));
 
@@ -730,14 +738,14 @@ bool exact_api_root_empty_query_source_is_coherent(uintptr_t source_base,
         listener.value.len.value() !=
             (range_int{listener.value_span.end} - range_int{listener.value_span.start}).value() ||
         value_address < listener.value_span.start ||
-        value_address > UINTPTR_MAX - listener.value.len.to_u64())
+        !address_extent_fits(value_address, listener.value.len.to_u64()))
         return unsupported(listener.value_span, lit_str("invalid listen source provenance"));
 
     uintptr_t source_base{};
     if (sub_overflow(value_address, listener.value_span.start, &source_base))
         return unsupported(listener.value_span, lit_str("invalid listen source provenance"));
     const Location& location = server.location;
-    if (source_base > UINTPTR_MAX - server.span.end ||
+    if (!address_extent_fits(source_base, server.span.end) ||
         !source_borrow_is_coherent(listener.value, listener.value_span, source_base) ||
         !source_borrow_is_coherent(location.path, location.path_span, source_base) ||
         !source_position_is_coherent(source_base, server.span, listener.span) ||
@@ -826,7 +834,7 @@ bool basic_borrow_address_is_safe(Str text, const Span& span) {
         (range_int{span.end} - range_int{span.start}) != text.len.value())
         return false;
     const uintptr_t address = reinterpret_cast<uintptr_t>(text.ptr);
-    return address >= span.start && address <= UINTPTR_MAX - text.len.to_u64();
+    return address >= span.start && address_extent_fits(address, text.len.to_u64());
 }
 
 [[nodiscard]] FrontendResult<ProxyLocationProfile> validate_proxy_location(const Server& server) {
@@ -905,7 +913,7 @@ bool basic_borrow_address_is_safe(Str text, const Span& span) {
     uintptr_t source_base{};
     if (sub_overflow(path_address, location.path_span.start, &source_base))
         return unsupported(location.path_span, lit_str("invalid proxy_pass source provenance"));
-    if (source_base > UINTPTR_MAX - server.span.end ||
+    if (!address_extent_fits(source_base, server.span.end) ||
         !source_borrow_is_coherent(location.path, location.path_span, source_base))
         return unsupported(location.path_span, lit_str("invalid proxy_pass source provenance"));
     if (!source_borrow_is_coherent(proxy.uri, proxy.uri_span, source_base))
@@ -1133,10 +1141,10 @@ bool exact_local_return_path_is_clean(Str path);
     if (sub_overflow(path_address, location.path_span.start, &path_source_base))
         return unsupported(location.path_span,
                            lit_str("invalid exact no-content return path provenance"));
-    if (fallback_source_base > UINTPTR_MAX - server.span.end)
+    if (!address_extent_fits(fallback_source_base, server.span.end))
         return unsupported(fallback.path_span,
                            lit_str("invalid exact no-content return fallback provenance"));
-    if (path_source_base > UINTPTR_MAX - server.span.end)
+    if (!address_extent_fits(path_source_base, server.span.end))
         return unsupported(location.path_span,
                            lit_str("invalid exact no-content return path provenance"));
     if (fallback_source_base != path_source_base)
@@ -1404,13 +1412,13 @@ bool exact_local_return_path_is_clean(Str path) {
     if (sub_overflow(body_address, response.body_span.start, &body_source_base))
         return unsupported(response.body_span,
                            lit_str("invalid exact local return body provenance"));
-    if (fallback_source_base > UINTPTR_MAX - server.span.end)
+    if (!address_extent_fits(fallback_source_base, server.span.end))
         return unsupported(fallback.path_span,
                            lit_str("invalid exact local return fallback provenance"));
-    if (path_source_base > UINTPTR_MAX - server.span.end)
+    if (!address_extent_fits(path_source_base, server.span.end))
         return unsupported(location.path_span,
                            lit_str("invalid exact local return path provenance"));
-    if (body_source_base > UINTPTR_MAX - server.span.end)
+    if (!address_extent_fits(body_source_base, server.span.end))
         return unsupported(response.body_span,
                            lit_str("invalid exact local return body provenance"));
 
@@ -1622,7 +1630,7 @@ bool proxy_read_timeout_source_is_coherent(uintptr_t source_base, const ProxyRea
     // Pointer/length/span/arithmetic gates precede every dynamic byte read.
     const uintptr_t name_address = reinterpret_cast<uintptr_t>(header.name.ptr);
     if (header.name.ptr == nullptr || header.name.len.value() < 3 || header.name.len.value() > 46 ||
-        name_address > UINTPTR_MAX - header.name.len.to_u64())
+        !address_extent_fits(name_address, header.name.len.to_u64()))
         return unsupported(fallback, lit_str("invalid proxy_hide_header name model"));
     range_int<3, 47> name_length;
     if (!name_length.try_set(header.name.len.value()))
@@ -1641,7 +1649,7 @@ bool proxy_read_timeout_source_is_coherent(uintptr_t source_base, const ProxyRea
         !is_valid_span(header.span) || !is_valid_span(header.name_span) ||
         !span_position_is_coherent(location.span, header.span) ||
         !span_position_is_coherent(header.span, header.name_span) ||
-        range_int{header.span.end}.to<i64>() - range_int{header.span.start}.to<i64>() <
+        (range_int{header.span.end} - range_int{header.span.start}).value() <
             (range_constant<19>() + name_length).value() ||
         (range_int{header.name_span.end} - range_int{header.name_span.start}) !=
             header.name.len.value() ||
@@ -1687,12 +1695,12 @@ bool proxy_read_timeout_source_is_coherent(uintptr_t source_base, const ProxyRea
     const uintptr_t listener_address = reinterpret_cast<uintptr_t>(listener.value.ptr);
     if (listener.value.ptr == nullptr || !is_valid_span(listener.value_span) ||
         listener_address < listener.value_span.start ||
-        listener_address > UINTPTR_MAX - listener.value.len.to_u64())
+        !address_extent_fits(listener_address, listener.value.len.to_u64()))
         return unsupported(fallback, lit_str("invalid proxy_hide_header source provenance"));
     uintptr_t source_base{};
     if (sub_overflow(listener_address, listener.value_span.start, &source_base))
         return unsupported(fallback, lit_str("invalid proxy_hide_header source provenance"));
-    if (source_base > UINTPTR_MAX - server.span.end ||
+    if (!address_extent_fits(source_base, server.span.end) ||
         !source_borrow_is_coherent(listener.value, listener.value_span, source_base) ||
         !source_borrow_is_coherent(location.path, location.path_span, source_base) ||
         !source_borrow_is_coherent(header.name, header.name_span, source_base) ||
@@ -2695,7 +2703,8 @@ FrontendResult<RutSource> lower_to_rut(const Server& server) {
     }
 
     const Str location_path = server.location.path;
-    const Str route_path = location_path.slice(0, location_path.len.value() - 1u);
+    const Str route_path =
+        location_path.slice(0, (location_path.len - ::rut::range_constant<1>()).value());
     if (!put("route \"") || !writer.put(route_path) || !put("\" {\n") ||
         !put("    if req.method == GET && req.pathOnly == \"") || !writer.put(route_path) ||
         !put("\" {\n") ||
@@ -2740,7 +2749,7 @@ FrontendResult<RutSource> lower_to_rut(const Server& server) {
 FrontendResult<HttpProfileRutSource> lower_to_rut(const HttpProfile& profile) {
     const uintptr_t source_address = reinterpret_cast<uintptr_t>(profile.source.ptr);
     if (profile.source.ptr == nullptr || profile.source.len.value() == 0 ||
-        source_address > UINTPTR_MAX - profile.source.len.to_u64())
+        !address_extent_fits(source_address, profile.source.len.to_u64()))
         return unsupported(profile.span, lit_str("invalid readable http profile source"));
 
     // The documented readable/stable root view is the only supplied borrow we
@@ -2796,7 +2805,7 @@ FrontendResult<HttpProfileRutSource> lower_to_rut(const HttpProfile& profile) {
 FrontendResult<HttpProfileRutSource> lower_to_rut(const NginxHttpConfig& config) {
     const uintptr_t source_address = reinterpret_cast<uintptr_t>(config.source.ptr);
     if (config.source.ptr == nullptr || config.source.len.value() == 0 ||
-        source_address > UINTPTR_MAX - config.source.len.to_u64())
+        !address_extent_fits(source_address, config.source.len.to_u64()))
         return unsupported(config.span, lit_str("invalid readable nginx config source"));
 
     auto reparsed = parse_nginx_http_config(config.source);

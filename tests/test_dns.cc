@@ -248,10 +248,12 @@ TEST(dns, parser_binds_id_question_and_owner_and_rejects_bad_compression) {
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> truncated; truncated < len; ++truncated)
         CHECK(dns_answer(packet, truncated.to<unsigned>(), "cache.example", 123, result) !=
               DnsAnswer::Addresses);
-    packet[n + 6] = 0x80;  // RFC 2181: TTL with its high bit set is zero.
+    packet[::rut::test::checked_test_sum<unsigned int>(n, 6)] =
+        0x80;  // RFC 2181: TTL with its high bit set is zero.
     CHECK(dns_answer(packet, len, "cache.example", 123, result) == DnsAnswer::Addresses);
     CHECK_EQ(result.ttl, 0u);
-    packet[n + 1] = static_cast<u8>(n);  // self-pointer
+    packet[::rut::test::checked_test_sum<unsigned int>(n, 1)] =
+        test::checked_test_integer<u8>(n);  // self-pointer
     CHECK(dns_answer(packet, len, "cache.example", 123, result) == DnsAnswer::Invalid);
 }
 TEST(dns, parser_cname_reordering_ttl_and_unrelated_glue) {

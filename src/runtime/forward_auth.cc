@@ -100,7 +100,8 @@ bool ForwardAuthPolicy::load(Str configuration) {
         } else
             return false;
         if ((seen & bit) || cap <= 0) return false;
-        json::Writer value{out, cap - 1};
+        json::Writer value{out,
+                           (range_int{cap}.max(range_constant<1>()) - range_constant<1>()).value()};
         if (!document.string(n.value(), value) || !value.ok || !value.len) return false;
         for (::safecpp::range_int<0> i; i < value.len; ++i)
             if (out[i.index()] == 0) return false;

@@ -730,7 +730,7 @@ void tls_process(Self* loop, Connection& c) {
         IoEvent pev = {};
         pev.conn_id = c.id;
         pev.type = IoEventType::Recv;
-        if (!range_int{range_int{c.recv_buf.len()}.value() - kBefore}.to(&pev.result)) {
+        if (!try_difference(c.recv_buf.len(), kBefore, &pev.result)) {
             loop->close_conn(c);
             return;
         }

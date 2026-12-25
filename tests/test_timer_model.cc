@@ -61,13 +61,13 @@ void replay(rut::test::TestCase* _tc, u32 sequence, u32 depth, u32 start) {
         if (action == 0) {
             tick();
         } else if (action <= 2) {
-            u32 i = action - 1;
+            auto i = ::rut::test::checked_test_difference(action, 1);
             wheel.remove(&owners[i]);
             armed[i] = false;
             CHECK(owners[i].timer_node.empty());
         } else {
-            u32 i = (action - 3) / 3;
-            u32 delay_index = (action - 3) % 3;
+            auto i = (::rut::test::checked_test_difference(action, 3)) / 3;
+            auto delay_index = (::rut::test::checked_test_difference(action, 3)) % 3;
             u32 delay = delay_index == 2 ? 63 : delay_index;
             owners[i].idle_trim_examined = true;
             if (armed[i])

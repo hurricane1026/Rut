@@ -1,5 +1,6 @@
 #include "fixture_identity_bundle.h"
 
+#include "../testing/test.h"
 #include "fixture_wire.h"
 #include "rut/common/checked_index_range.h"
 #include "rut/common/modular_int.h"
@@ -206,7 +207,8 @@ static bool parse_dropped_status(const std::string& text,
             key != "CapAmb")
             continue;
         std::vector<std::string> tokens;
-        if (!exact_tokens(line.substr(colon + 1), tokens)) {
+        if (!exact_tokens(line.substr(::rut::test::checked_test_sum<unsigned long>(colon, 1)),
+                          tokens)) {
             error = "dropped status field tokenization failed";
             return false;
         }

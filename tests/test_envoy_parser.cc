@@ -656,8 +656,11 @@ TEST(envoy_parser, rejects_unknown_fields_at_their_key) {
             text, FrontendError::UnsupportedSyntax, "unsupported field", c.to);
         // The diagnostic points at the key, not the enclosing object.
         const std::string line = line_at(text, span.line);
-        CHECK_MSG(span.col >= 1u && span.col - 1u < line.size() && line[span.col - 1u] == '"',
-                  c.to);
+        CHECK_MSG(
+            span.col >= 1u &&
+                ::rut::test::checked_test_difference<unsigned int>(span.col, 1u) < line.size() &&
+                line[::rut::test::checked_test_difference<unsigned int>(span.col, 1u)] == '"',
+            c.to);
     }
 }
 

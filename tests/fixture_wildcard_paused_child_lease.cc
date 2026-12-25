@@ -1,5 +1,6 @@
 #include "fixture_wildcard_paused_child_lease.h"
 
+#include "../testing/test.h"
 #include "rut/common/checked_arithmetic.h"
 #include "safecpp/checked_index_range.h"
 #include <algorithm>
@@ -484,7 +485,7 @@ void child_main(int ready_fd,
     }
     if (delay_ms != 0) {
         timespec delay{static_cast<time_t>(delay_ms / 1000u),
-                       static_cast<long>((delay_ms % 1000u) * 1000000u)};
+                       ::rut::test::checked_test_product<long>(delay_ms % 1000u, 1000000u)};
         while (nanosleep(&delay, &delay) != 0 && errno == EINTR) {
         }
     }
@@ -497,8 +498,9 @@ void child_main(int ready_fd,
         _exit(121);
     }
     if (post_ready_delay_ms != 0) {
-        timespec delay{static_cast<time_t>(post_ready_delay_ms / 1000u),
-                       static_cast<long>((post_ready_delay_ms % 1000u) * 1000000u)};
+        timespec delay{
+            ::rut::test::checked_test_integer<time_t>(post_ready_delay_ms / 1000u),
+            ::rut::test::checked_test_product<long>(post_ready_delay_ms % 1000u, 1000000u)};
         while (nanosleep(&delay, &delay) != 0 && errno == EINTR) {
         }
     }
@@ -512,8 +514,9 @@ void child_main(int ready_fd,
     }
     if (close(release_fd) != 0 && prepared) _exit(129);
     if (release == kRelease && post_release_delay_ms != 0) {
-        timespec delay{static_cast<time_t>(post_release_delay_ms / 1000u),
-                       static_cast<long>((post_release_delay_ms % 1000u) * 1000000u)};
+        timespec delay{
+            ::rut::test::checked_test_integer<time_t>(post_release_delay_ms / 1000u),
+            ::rut::test::checked_test_product<long>(post_release_delay_ms % 1000u, 1000000u)};
         while (nanosleep(&delay, &delay) != 0 && errno == EINTR) {
         }
     }
@@ -788,7 +791,9 @@ bool PausedChildLease::create_impl(std::chrono::steady_clock::time_point deadlin
             }
             const auto& expected = plan->child_use_receipt_->expected_arguments_;
             const std::size_t expected_argv0_size =
-                expected.argc == 0 || expected.offsets[1] == 0 ? 0 : expected.offsets[1] - 1;
+                expected.argc == 0 || expected.offsets[1] == 0
+                    ? 0
+                    : ::rut::test::checked_test_difference<int>(expected.offsets[1], 1);
             const std::string_view canonical_argv0(expected.arena.data(), expected_argv0_size);
             if (canonical_argv0.empty() || canonical_argv0.front() != '/' ||
                 !validate_bounded_exec_arguments(expected, canonical_argv0) ||
@@ -1632,8 +1637,9 @@ bool PausedChildLease::cleanup(std::chrono::steady_clock::time_point deadline,
         owned_sigkill_sent_ = true;
         if (settlement_) settlement_->sigkill_sent = true;
         if (post_sigkill_delay_ms_ != 0) {
-            timespec delay{static_cast<time_t>(post_sigkill_delay_ms_ / 1000u),
-                           static_cast<long>((post_sigkill_delay_ms_ % 1000u) * 1000000u)};
+            timespec delay{
+                ::rut::test::checked_test_integer<time_t>(post_sigkill_delay_ms_ / 1000u),
+                ::rut::test::checked_test_product<long>(post_sigkill_delay_ms_ % 1000u, 1000000u)};
             while (nanosleep(&delay, &delay) != 0 && errno == EINTR) {
             }
         }

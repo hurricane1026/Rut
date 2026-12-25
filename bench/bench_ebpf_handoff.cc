@@ -435,11 +435,15 @@ int main(int argc, char** argv) {
         if (!load_export(export_prefix,
                          "packet-verdict.bpf",
                          emitted.verdict,
-                         emitted.verdict_count * sizeof(ebpf::Instruction)) ||
+                         ::rut::range_int{emitted.verdict_count}
+                             .scaled_by<sizeof(ebpf::Instruction)>()
+                             .to_u64()) ||
             !load_export(export_prefix,
                          "handoff-commit.bpf",
                          emitted.commit,
-                         emitted.commit_count * sizeof(ebpf::Instruction))) {
+                         ::rut::range_int{emitted.commit_count}
+                             .scaled_by<sizeof(ebpf::Instruction)>()
+                             .to_u64())) {
             fprintf(stderr, "invalid handoff export files\n");
             return 2;
         }

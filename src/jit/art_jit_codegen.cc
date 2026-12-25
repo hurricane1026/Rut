@@ -339,7 +339,7 @@ void emit_node_dispatch(EmitCtx& c, ArtChildRef node_ref, u32 depth) {
                 if (slot1 == 0) continue;
                 range_int<0, kMaxKeys> key_byte;
                 if (!key_byte.try_set(b.value())) continue;
-                if (!append_key(key_byte, n.children[slot1 - 1])) {
+                if (!append_key(key_byte, n.children[::rut::one_based_index(slot1)])) {
                     c.failed = true;
                     LLVMBuildBr(c.builder, c.return_best_bb);
                     return;

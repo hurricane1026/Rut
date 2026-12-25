@@ -104,7 +104,7 @@ TEST(string_ops, literal_replacement_matches_independent_nonoverlapping_referenc
          ::safecpp::checked_index_range<4096>::constant<4096>()) {
         char text[96], old[12], replacement[12], expected[1200];
         const u32 size = next() % sizeof(text);
-        const u32 old_size = 1 + next() % sizeof(old);
+        const auto old_size = ::rut::test::checked_test_sum(1u, next() % sizeof(old));
         const u32 new_size = next() % sizeof(replacement);
         for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < size; ++i)
             text[i.index()] = ::rut::test::checked_test_integer<char>(next() % 4);
@@ -159,7 +159,8 @@ TEST(string_ops, literal_replacement_handles_maximum_needle_and_output) {
     Str output;
     REQUIRE(transform_string(
         &arena, {text, sizeof(text)}, {needle, sizeof(needle)}, replacement, 2, &output));
-    REQUIRE_EQ(output.len.value(), kLeading + replacement.len.value());
+    REQUIRE_EQ(output.len.value(),
+               ::rut::test::checked_test_sum<unsigned long>(kLeading, replacement.len.value()));
     CHECK_EQ(memcmp(output.ptr, text, kLeading), 0);
     CHECK(Str(output.ptr + kLeading, replacement.len).eq(replacement));
     REQUIRE(transform_string(

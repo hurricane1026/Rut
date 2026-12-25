@@ -18,6 +18,7 @@
 #include "rut/compiler/lexer.h"
 #include "rut/compiler/node_pool.h"
 #include "rut/compiler/parser.h"
+#include "rut/compiler/recursion_depth.h"
 #include "rut/runtime/consistent_hash.h"
 #include "rut/runtime/consumer_registry.h"
 #include "rut/runtime/dns.h"
@@ -344,13 +345,15 @@ static Str stash_owned_string(std::deque<std::string>& store, const std::string&
 }
 
 #if RUT_VALIDATE_REGEX_WITH_VECTORSCAN
-static bool validate_regex_literal(Str pattern, std::string* error) {
+[[nodiscard]] static bool validate_regex_literal(Str pattern, std::string* error) {
     if (pattern.ptr == nullptr) return false;
     range_int<0, kI64ExclusiveEnd> pattern_range;
     if (!pattern_range.try_set(pattern.len.value())) return false;
     const size_t pattern_len = pattern_range.to_u64();
     std::string wrapped;
-    wrapped.reserve(pattern_len + size_t{7});
+    size_t reserve_length;
+    if (add_overflow(pattern_len, size_t{7}, &reserve_length)) return false;
+    wrapped.reserve(reserve_length);
     wrapped.append("^(?:", 4);
     wrapped.append(pattern.ptr, pattern_len);
     wrapped.append(")$", 2);
@@ -2424,9 +2427,9 @@ static FrontendResult<Str> make_impl_function_name(HirGeneratedNames*& store,
         case AstExprKind::WideIntLit:
             return expr->wide_value.value();
         case AstExprKind::Add: {
-            auto lhs = eval_const_int_expr(expr->lhs, expr->span, depth + 1);
+            auto lhs = eval_const_int_expr(expr->lhs, expr->span, next_recursion_depth(depth));
             if (!lhs) return core::make_unexpected(lhs.error());
-            auto rhs = eval_const_int_expr(expr->rhs, expr->span, depth + 1);
+            auto rhs = eval_const_int_expr(expr->rhs, expr->span, next_recursion_depth(depth));
             if (!rhs) return core::make_unexpected(rhs.error());
             __int128 out = 0;
             if (add_overflow(lhs.value(), rhs.value(), &out))
@@ -2437,9 +2440,9 @@ static FrontendResult<Str> make_impl_function_name(HirGeneratedNames*& store,
             return out;
         }
         case AstExprKind::Sub: {
-            auto lhs = eval_const_int_expr(expr->lhs, expr->span, depth + 1);
+            auto lhs = eval_const_int_expr(expr->lhs, expr->span, next_recursion_depth(depth));
             if (!lhs) return core::make_unexpected(lhs.error());
-            auto rhs = eval_const_int_expr(expr->rhs, expr->span, depth + 1);
+            auto rhs = eval_const_int_expr(expr->rhs, expr->span, next_recursion_depth(depth));
             if (!rhs) return core::make_unexpected(rhs.error());
             __int128 out = 0;
             if (sub_overflow(lhs.value(), rhs.value(), &out))
@@ -2450,9 +2453,9 @@ static FrontendResult<Str> make_impl_function_name(HirGeneratedNames*& store,
             return out;
         }
         case AstExprKind::Mul: {
-            auto lhs = eval_const_int_expr(expr->lhs, expr->span, depth + 1);
+            auto lhs = eval_const_int_expr(expr->lhs, expr->span, next_recursion_depth(depth));
             if (!lhs) return core::make_unexpected(lhs.error());
-            auto rhs = eval_const_int_expr(expr->rhs, expr->span, depth + 1);
+            auto rhs = eval_const_int_expr(expr->rhs, expr->span, next_recursion_depth(depth));
             if (!rhs) return core::make_unexpected(rhs.error());
             __int128 out = 0;
             if (mul_overflow(lhs.value(), rhs.value(), &out))
@@ -5149,7 +5152,8 @@ template <typename T>
     const bool kWide = bits == 128;
     range_int<1, 65> width;
     if (!kWide && !width.try_set(bits)) RUT_TRAP("invalid wrapping integer width");
-    const __uint128_t mask = kWide ? ~__uint128_t{0} : (__uint128_t{1} << width.to_u64()) - 1u;
+    const __uint128_t mask =
+        kWide ? ~__uint128_t{0} : ~__uint128_t{0} >> (range_constant<128>() - width).to_u64();
     __uint128_t a{};
     __uint128_t b{};
     __builtin_memcpy(&a, &lhs, sizeof(a));
@@ -5458,15 +5462,18 @@ static void checked_arith_value_range(const HirModule* mod,
         expr.kind != HirExprKind::LocalRef) {
         if (!expr.checked_arithmetic_safe || expr.args.len < 1 || expr.args[0] == nullptr)
             return {};
-        return integer_range(*expr.args[0], locals, local_count, depth + 1, binding);
+        return integer_range(
+            *expr.args[0], locals, local_count, next_recursion_depth(depth), binding);
     }
     if (expr.checked_arithmetic && expr.tuple_len == 2 && expr.args.len >= 2 &&
         expr.args[0] != nullptr && expr.args[1] != nullptr) {
         const HirTypeKind value_type = expr.tuple_types[0];
         const bool value_has_int_range = expr.has_int_range;
         const IntRange value_int_range = expr.int_range;
-        const auto lhs = integer_range(*expr.args[0], locals, local_count, depth + 1, binding);
-        const auto rhs = integer_range(*expr.args[1], locals, local_count, depth + 1, binding);
+        const auto lhs =
+            integer_range(*expr.args[0], locals, local_count, next_recursion_depth(depth), binding);
+        const auto rhs =
+            integer_range(*expr.args[1], locals, local_count, next_recursion_depth(depth), binding);
         const HirExprKind kind = expr.int_value == 0   ? HirExprKind::Add
                                  : expr.int_value == 1 ? HirExprKind::Sub
                                  : expr.int_value == 2 ? HirExprKind::Mul
@@ -5491,8 +5498,10 @@ static void checked_arith_value_range(const HirModule* mod,
             result.known = true;
             return result;
         case HirExprKind::BoundValue:
-            return expr.lhs ? integer_range(*expr.lhs, locals, local_count, depth + 1, binding)
-                            : IntegerRange{};
+            return expr.lhs
+                       ? integer_range(
+                             *expr.lhs, locals, local_count, next_recursion_depth(depth), binding)
+                       : IntegerRange{};
         case HirExprKind::TupleSlot: {
             if (expr.int_value != 0 || expr.lhs == nullptr) return result;
             if (expr.lhs->kind == HirExprKind::LocalRef) {
@@ -5508,14 +5517,16 @@ static void checked_arith_value_range(const HirModule* mod,
                     }
                 }
             }
-            const auto inner = integer_range(*expr.lhs, locals, local_count, depth + 1, binding);
+            const auto inner =
+                integer_range(*expr.lhs, locals, local_count, next_recursion_depth(depth), binding);
             if (!inner.known) return result;
             return result.known ? interval_intersect(inner, result) : inner;
         }
         case HirExprKind::IntegerCast:
         case HirExprKind::WidenI64: {
             if (!expr.lhs) return {};
-            auto source = integer_range(*expr.lhs, locals, local_count, depth + 1, binding);
+            auto source =
+                integer_range(*expr.lhs, locals, local_count, next_recursion_depth(depth), binding);
             if (!integer_bits(expr.lhs->type)) return {};
             if (!source.known)
                 source = integer_type_range(
@@ -5530,8 +5541,10 @@ static void checked_arith_value_range(const HirModule* mod,
         case HirExprKind::Div:
         case HirExprKind::Mod: {
             if (expr.wrapping_arithmetic || !expr.lhs || !expr.rhs) return result;
-            const auto lhs = integer_range(*expr.lhs, locals, local_count, depth + 1, binding);
-            const auto rhs = integer_range(*expr.rhs, locals, local_count, depth + 1, binding);
+            const auto lhs =
+                integer_range(*expr.lhs, locals, local_count, next_recursion_depth(depth), binding);
+            const auto rhs =
+                integer_range(*expr.rhs, locals, local_count, next_recursion_depth(depth), binding);
             IntervalArithOp op = IntervalArithOp::Add;
             if (!hir_arith_to_interval_op(expr.kind, &op)) return result;
             const auto arith_res = compute_interval_arith(op, lhs, rhs);
@@ -5548,8 +5561,10 @@ static void checked_arith_value_range(const HirModule* mod,
         case HirExprKind::MinInt:
         case HirExprKind::MaxInt: {
             if (!expr.lhs || !expr.rhs) return result;
-            const auto lhs = integer_range(*expr.lhs, locals, local_count, depth + 1, binding);
-            const auto rhs = integer_range(*expr.rhs, locals, local_count, depth + 1, binding);
+            const auto lhs =
+                integer_range(*expr.lhs, locals, local_count, next_recursion_depth(depth), binding);
+            const auto rhs =
+                integer_range(*expr.rhs, locals, local_count, next_recursion_depth(depth), binding);
             if (!lhs.known || !rhs.known) return result;
             const __int128 lo = expr.kind == HirExprKind::MinInt
                                     ? (lhs.lo < rhs.lo ? lhs.lo : rhs.lo)
@@ -5562,9 +5577,10 @@ static void checked_arith_value_range(const HirModule* mod,
         }
         case HirExprKind::IfElse: {
             if (!expr.rhs || expr.args.len < 1 || !expr.args[0]) return result;
-            const auto then_iv = integer_range(*expr.rhs, locals, local_count, depth + 1, binding);
-            const auto else_iv =
-                integer_range(*expr.args[0], locals, local_count, depth + 1, binding);
+            const auto then_iv =
+                integer_range(*expr.rhs, locals, local_count, next_recursion_depth(depth), binding);
+            const auto else_iv = integer_range(
+                *expr.args[0], locals, local_count, next_recursion_depth(depth), binding);
             const auto merged = interval_union(then_iv, else_iv);
             if (!merged.known) return result;
             return result.known ? interval_intersect(merged, result) : merged;
@@ -5580,8 +5596,11 @@ static void checked_arith_value_range(const HirModule* mod,
                         return {local.integer_range_lo, local.integer_range_hi, true};
                     if (local.type == HirTypeKind::Tuple && local.init.checked_arithmetic) {
                         if (local.init.checked_arithmetic_safe) {
-                            const auto init =
-                                integer_range(local.init, locals, local_count, depth + 1, binding);
+                            const auto init = integer_range(local.init,
+                                                            locals,
+                                                            local_count,
+                                                            next_recursion_depth(depth),
+                                                            binding);
                             if (init.known) return init;
                             return integer_type_range(local.init.tuple_types[0],
                                                       local.init.has_int_range,
@@ -5597,8 +5616,8 @@ static void checked_arith_value_range(const HirModule* mod,
                     if (local.init.kind == HirExprKind::LocalRef &&
                         local.init.local_index == local.ref_index)
                         return result;
-                    const auto init =
-                        integer_range(local.init, locals, local_count, depth + 1, binding);
+                    const auto init = integer_range(
+                        local.init, locals, local_count, next_recursion_depth(depth), binding);
                     if (!init.known) return result;
                     return result.known ? interval_intersect(init, result) : init;
                 }
@@ -5626,8 +5645,8 @@ static void checked_arith_value_range(const HirModule* mod,
             if (source && source->kind == HirExprKind::TryIntegerCast) {
                 const auto dst_iv = interval_from_range(resolved_int_range(*source));
                 if (source->lhs) {
-                    const auto src_iv =
-                        integer_range(*source->lhs, locals, local_count, depth + 1, binding);
+                    const auto src_iv = integer_range(
+                        *source->lhs, locals, local_count, next_recursion_depth(depth), binding);
                     if (src_iv.known) {
                         const auto narrowed = interval_intersect(src_iv, dst_iv);
                         if (narrowed.known) return narrowed;
@@ -5682,7 +5701,7 @@ static void checked_arith_value_range(const HirModule* mod,
             if (subject->kind != HirExprKind::VariantCase ||
                 subject->case_index != binding->case_index || subject->lhs == nullptr)
                 return {};
-            return integer_range(*subject->lhs, locals, local_count, depth + 1);
+            return integer_range(*subject->lhs, locals, local_count, next_recursion_depth(depth));
         }
         default:
             return result;
@@ -5757,12 +5776,16 @@ static void install_arithmetic_facts(
         condition.args.len == 1 && condition.args[0]) {
         const auto& fallback = *condition.args[0];
         if (truth && fallback.kind == HirExprKind::BoolLit && !fallback.bool_value) {
-            install_arithmetic_facts(*condition.lhs, true, locals, local_count, depth + 1);
-            install_arithmetic_facts(*condition.rhs, true, locals, local_count, depth + 1);
+            install_arithmetic_facts(
+                *condition.lhs, true, locals, local_count, next_recursion_depth(depth));
+            install_arithmetic_facts(
+                *condition.rhs, true, locals, local_count, next_recursion_depth(depth));
         } else if (!truth && condition.rhs->kind == HirExprKind::BoolLit &&
                    condition.rhs->bool_value) {
-            install_arithmetic_facts(*condition.lhs, false, locals, local_count, depth + 1);
-            install_arithmetic_facts(fallback, false, locals, local_count, depth + 1);
+            install_arithmetic_facts(
+                *condition.lhs, false, locals, local_count, next_recursion_depth(depth));
+            install_arithmetic_facts(
+                fallback, false, locals, local_count, next_recursion_depth(depth));
         }
         return;
     }
@@ -5791,13 +5814,19 @@ static void install_arithmetic_facts(
         !condition.lhs || !condition.rhs)
         return;
     if (kind == HirExprKind::Eq && condition.rhs->kind == HirExprKind::BoolLit) {
-        install_arithmetic_facts(
-            *condition.lhs, truth == condition.rhs->bool_value, locals, local_count, depth + 1);
+        install_arithmetic_facts(*condition.lhs,
+                                 truth == condition.rhs->bool_value,
+                                 locals,
+                                 local_count,
+                                 next_recursion_depth(depth));
         return;
     }
     if (kind == HirExprKind::Eq && condition.lhs->kind == HirExprKind::BoolLit) {
-        install_arithmetic_facts(
-            *condition.rhs, truth == condition.lhs->bool_value, locals, local_count, depth + 1);
+        install_arithmetic_facts(*condition.rhs,
+                                 truth == condition.lhs->bool_value,
+                                 locals,
+                                 local_count,
+                                 next_recursion_depth(depth));
         return;
     }
 
@@ -5974,7 +6003,8 @@ static FrontendResult<HirExpr> analyze_arith_expr(const AstExpr& expr,
         if (!embedded) return core::make_unexpected(embedded.error());
         if (lhs->kind == HirExprKind::StrLit && rhs->kind == HirExprKind::StrLit) {
             if (rhs->str_value.len.value() > 262144 ||
-                lhs->str_value.len.value() > 262144 - rhs->str_value.len.value())
+                lhs->str_value.len.value() >
+                    (range_constant<262144>() - rhs->str_value.len).value())
                 return frontend_error(FrontendError::UnsupportedSyntax,
                                       expr.span,
                                       lit_str("String concatenation exceeds its byte budget"));
@@ -6654,27 +6684,37 @@ static u32 next_local_ref_index(const HirRoute* route, const HirLocal* locals, u
         return true;
     }
     if (expr.kind == HirExprKind::LetIn) {
-        if (expr.lhs != nullptr && hir_has_unbound_value(*expr.lhs, owned, depth + 1)) return true;
+        if (expr.lhs != nullptr &&
+            hir_has_unbound_value(*expr.lhs, owned, next_recursion_depth(depth)))
+            return true;
         const ExprValueBinding scoped{expr.lhs, nullptr, owned};
-        return expr.rhs != nullptr && hir_has_unbound_value(*expr.rhs, &scoped, depth + 1);
+        return expr.rhs != nullptr &&
+               hir_has_unbound_value(*expr.rhs, &scoped, next_recursion_depth(depth));
     }
     if (expr.kind == HirExprKind::CollectBytes) {
-        if (expr.lhs != nullptr && hir_has_unbound_value(*expr.lhs, owned, depth + 1)) return true;
-        if (expr.rhs != nullptr && hir_has_unbound_value(*expr.rhs, owned, depth + 1)) return true;
+        if (expr.lhs != nullptr &&
+            hir_has_unbound_value(*expr.lhs, owned, next_recursion_depth(depth)))
+            return true;
+        if (expr.rhs != nullptr &&
+            hir_has_unbound_value(*expr.rhs, owned, next_recursion_depth(depth)))
+            return true;
         const ExprValueBinding input_binding{expr.lhs, nullptr, owned};
         const ExprValueBinding state_binding{expr.rhs, nullptr, &input_binding};
         return expr.args.len != 0 && expr.args[0] != nullptr &&
-               hir_has_unbound_value(*expr.args[0], &state_binding, depth + 1);
+               hir_has_unbound_value(*expr.args[0], &state_binding, next_recursion_depth(depth));
     }
-    if (expr.lhs != nullptr && hir_has_unbound_value(*expr.lhs, owned, depth + 1)) return true;
-    if (expr.rhs != nullptr && hir_has_unbound_value(*expr.rhs, owned, depth + 1)) return true;
+    if (expr.lhs != nullptr && hir_has_unbound_value(*expr.lhs, owned, next_recursion_depth(depth)))
+        return true;
+    if (expr.rhs != nullptr && hir_has_unbound_value(*expr.rhs, owned, next_recursion_depth(depth)))
+        return true;
     for (::safecpp::range_int<0> i; i < range_int{expr.args.len}.value(); ++i)
         if (expr.args[i.index()] != nullptr &&
-            hir_has_unbound_value(*expr.args[i.index()], owned, depth + 1))
+            hir_has_unbound_value(*expr.args[i.index()], owned, next_recursion_depth(depth)))
             return true;
     for (::safecpp::range_int<0> i; i < range_int{expr.field_inits.len}.value(); ++i)
         if (expr.field_inits[i.index()].value != nullptr &&
-            hir_has_unbound_value(*expr.field_inits[i.index()].value, owned, depth + 1))
+            hir_has_unbound_value(
+                *expr.field_inits[i.index()].value, owned, next_recursion_depth(depth)))
             return true;
     return false;
 }
@@ -6782,8 +6822,11 @@ static u32 next_local_ref_index(const HirRoute* route, const HirLocal* locals, u
             if (!route->exprs.push(base))
                 return frontend_error(FrontendError::OutOfMemory, value.span);
             projected.lhs = &route->exprs.back();
-            auto child = analyze_json_hir_value(
-                projected, route, mod, depth + 1, keep_lexical || bound_initializer != nullptr);
+            auto child = analyze_json_hir_value(projected,
+                                                route,
+                                                mod,
+                                                next_recursion_depth(depth),
+                                                keep_lexical || bound_initializer != nullptr);
             if (!child) return child;
             HirExpr key{};
             key.kind = HirExprKind::StrLit;
@@ -9053,7 +9096,7 @@ static const HirExpr* find_error_field_init(const HirExpr& expr, Str field_name)
                                          route,
                                          locals,
                                          local_count,
-                                         depth + 1,
+                                         next_recursion_depth(depth),
                                          keep_constructor);
     }
     if (base.kind != HirExprKind::Error)
@@ -9497,14 +9540,18 @@ static FrontendResult<HirExpr> ws_lifecycle_sequence(HirRoute& owner,
          value.kind == HirExprKind::Mul || value.kind == HirExprKind::Div ||
          value.kind == HirExprKind::Mod || value.kind == HirExprKind::IntegerCast))
         return true;
-    if (value.lhs && hir_has_checked_arithmetic(*value.lhs, depth + 1)) return true;
-    if (value.rhs && hir_has_checked_arithmetic(*value.rhs, depth + 1)) return true;
+    if (value.lhs && hir_has_checked_arithmetic(*value.lhs, next_recursion_depth(depth)))
+        return true;
+    if (value.rhs && hir_has_checked_arithmetic(*value.rhs, next_recursion_depth(depth)))
+        return true;
     for (::safecpp::range_int<0> i; i < range_int{value.args.len}.value(); ++i)
-        if (value.args[i.index()] && hir_has_checked_arithmetic(*value.args[i.index()], depth + 1))
+        if (value.args[i.index()] &&
+            hir_has_checked_arithmetic(*value.args[i.index()], next_recursion_depth(depth)))
             return true;
     for (::safecpp::range_int<0> i; i < range_int{value.field_inits.len}.value(); ++i)
         if (value.field_inits[i.index()].value &&
-            hir_has_checked_arithmetic(*value.field_inits[i.index()].value, depth + 1))
+            hir_has_checked_arithmetic(*value.field_inits[i.index()].value,
+                                       next_recursion_depth(depth)))
             return true;
     return false;
 }
@@ -9514,20 +9561,24 @@ static FrontendResult<HirExpr> ws_lifecycle_sequence(HirRoute& owner,
     if (value.type != HirTypeKind::Tuple) return false;
     if (value.checked_arithmetic) return true;
     if (value.kind == HirExprKind::LetIn || value.kind == HirExprKind::RespondGuardThen)
-        return value.rhs && hir_contains_checked_carrier(*value.rhs, depth + 1);
+        return value.rhs && hir_contains_checked_carrier(*value.rhs, next_recursion_depth(depth));
     if (value.kind == HirExprKind::IfElse)
-        return (value.rhs && hir_contains_checked_carrier(*value.rhs, depth + 1)) ||
+        return (value.rhs &&
+                hir_contains_checked_carrier(*value.rhs, next_recursion_depth(depth))) ||
                (value.args.len && value.args[0] &&
-                hir_contains_checked_carrier(*value.args[0], depth + 1));
-    if (value.lhs && hir_contains_checked_carrier(*value.lhs, depth + 1)) return true;
-    if (value.rhs && hir_contains_checked_carrier(*value.rhs, depth + 1)) return true;
+                hir_contains_checked_carrier(*value.args[0], next_recursion_depth(depth)));
+    if (value.lhs && hir_contains_checked_carrier(*value.lhs, next_recursion_depth(depth)))
+        return true;
+    if (value.rhs && hir_contains_checked_carrier(*value.rhs, next_recursion_depth(depth)))
+        return true;
     for (::safecpp::range_int<0> i; i < range_int{value.args.len}.value(); ++i)
         if (value.args[i.index()] &&
-            hir_contains_checked_carrier(*value.args[i.index()], depth + 1))
+            hir_contains_checked_carrier(*value.args[i.index()], next_recursion_depth(depth)))
             return true;
     for (::safecpp::range_int<0> i; i < range_int{value.field_inits.len}.value(); ++i)
         if (value.field_inits[i.index()].value &&
-            hir_contains_checked_carrier(*value.field_inits[i.index()].value, depth + 1))
+            hir_contains_checked_carrier(*value.field_inits[i.index()].value,
+                                         next_recursion_depth(depth)))
             return true;
     return false;
 }
@@ -10467,7 +10518,7 @@ struct LexicalCallArguments {
         if (const_eval_expr(*out.lhs, nullptr, 0, &lhs, 0) && lhs.type == HirTypeKind::Str &&
             const_eval_expr(*out.rhs, nullptr, 0, &rhs, 0) && rhs.type == HirTypeKind::Str) {
             if (rhs.str_value.len.value() > 262144 ||
-                lhs.str_value.len.value() > 262144 - rhs.str_value.len.value())
+                lhs.str_value.len.value() > (range_constant<262144>() - rhs.str_value.len).value())
                 return frontend_error(FrontendError::UnsupportedSyntax,
                                       expr.span,
                                       lit_str("String concatenation exceeds its byte budget"));
@@ -10581,8 +10632,12 @@ static bool normalization_uses_outer_binding(const HirExpr& expr,
     if (expr.kind == HirExprKind::LocalRef) {
         if (expr.local_index >= local_count) return true;
         if (expr.local_index < param_count) return false;
-        if (normalize_local_independent(
-                cache, expr.local_index, locals, local_count, param_count, depth + 1))
+        if (normalize_local_independent(cache,
+                                        expr.local_index,
+                                        locals,
+                                        local_count,
+                                        param_count,
+                                        next_recursion_depth(depth)))
             return false;
         return normalization_uses_outer_binding(locals[expr.local_index].init,
                                                 owned,
@@ -10591,36 +10646,76 @@ static bool normalization_uses_outer_binding(const HirExpr& expr,
                                                 local_count,
                                                 param_count,
                                                 visits,
-                                                depth + 1);
+                                                next_recursion_depth(depth));
     }
     if (expr.kind == HirExprKind::LetIn) {
         if (!expr.lhs || !expr.rhs) return true;
-        if (normalization_uses_outer_binding(
-                *expr.lhs, owned, cache, locals, local_count, param_count, visits, depth + 1))
+        if (normalization_uses_outer_binding(*expr.lhs,
+                                             owned,
+                                             cache,
+                                             locals,
+                                             local_count,
+                                             param_count,
+                                             visits,
+                                             next_recursion_depth(depth)))
             return true;
         const ExprValueBinding kInner{expr.lhs, nullptr, owned};
-        return normalization_uses_outer_binding(
-            *expr.rhs, &kInner, cache, locals, local_count, param_count, visits, depth + 1);
+        return normalization_uses_outer_binding(*expr.rhs,
+                                                &kInner,
+                                                cache,
+                                                locals,
+                                                local_count,
+                                                param_count,
+                                                visits,
+                                                next_recursion_depth(depth));
     }
     if (expr.kind == HirExprKind::CollectBytes) {
         if (!expr.lhs || !expr.rhs || expr.args.len != 1 || !expr.args[0]) return true;
-        if (normalization_uses_outer_binding(
-                *expr.lhs, owned, cache, locals, local_count, param_count, visits, depth + 1) ||
-            normalization_uses_outer_binding(
-                *expr.rhs, owned, cache, locals, local_count, param_count, visits, depth + 1))
+        if (normalization_uses_outer_binding(*expr.lhs,
+                                             owned,
+                                             cache,
+                                             locals,
+                                             local_count,
+                                             param_count,
+                                             visits,
+                                             next_recursion_depth(depth)) ||
+            normalization_uses_outer_binding(*expr.rhs,
+                                             owned,
+                                             cache,
+                                             locals,
+                                             local_count,
+                                             param_count,
+                                             visits,
+                                             next_recursion_depth(depth)))
             return true;
         const ExprValueBinding kInput{expr.lhs, nullptr, owned};
         const ExprValueBinding kState{expr.rhs, nullptr, &kInput};
-        return normalization_uses_outer_binding(
-            *expr.args[0], &kState, cache, locals, local_count, param_count, visits, depth + 1);
+        return normalization_uses_outer_binding(*expr.args[0],
+                                                &kState,
+                                                cache,
+                                                locals,
+                                                local_count,
+                                                param_count,
+                                                visits,
+                                                next_recursion_depth(depth));
     }
-    if (expr.lhs &&
-        normalization_uses_outer_binding(
-            *expr.lhs, owned, cache, locals, local_count, param_count, visits, depth + 1))
+    if (expr.lhs && normalization_uses_outer_binding(*expr.lhs,
+                                                     owned,
+                                                     cache,
+                                                     locals,
+                                                     local_count,
+                                                     param_count,
+                                                     visits,
+                                                     next_recursion_depth(depth)))
         return true;
-    if (expr.rhs &&
-        normalization_uses_outer_binding(
-            *expr.rhs, owned, cache, locals, local_count, param_count, visits, depth + 1))
+    if (expr.rhs && normalization_uses_outer_binding(*expr.rhs,
+                                                     owned,
+                                                     cache,
+                                                     locals,
+                                                     local_count,
+                                                     param_count,
+                                                     visits,
+                                                     next_recursion_depth(depth)))
         return true;
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < expr.args.len; ++i)
         if (expr.args[i.index()] && normalization_uses_outer_binding(*expr.args[i.index()],
@@ -10630,7 +10725,7 @@ static bool normalization_uses_outer_binding(const HirExpr& expr,
                                                                      local_count,
                                                                      param_count,
                                                                      visits,
-                                                                     depth + 1))
+                                                                     next_recursion_depth(depth)))
             return true;
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < expr.field_inits.len; ++i)
         if (expr.field_inits[i.index()].value &&
@@ -10641,7 +10736,7 @@ static bool normalization_uses_outer_binding(const HirExpr& expr,
                                              local_count,
                                              param_count,
                                              visits,
-                                             depth + 1))
+                                             next_recursion_depth(depth)))
             return true;
     return false;
 }
@@ -10657,8 +10752,14 @@ static bool normalize_local_independent(NormalizeLocalCache& cache,
     if (cache.checking[index]) return false;
     cache.checking[index] = true;
     u32 visits = 0;
-    const bool kIndependent = !normalization_uses_outer_binding(
-        locals[index].init, nullptr, cache, locals, local_count, param_count, visits, depth + 1);
+    const bool kIndependent = !normalization_uses_outer_binding(locals[index].init,
+                                                                nullptr,
+                                                                cache,
+                                                                locals,
+                                                                local_count,
+                                                                param_count,
+                                                                visits,
+                                                                next_recursion_depth(depth));
     cache.checking[index] = false;
     cache.checked[index] = true;
     cache.independent[index] = kIndependent;
@@ -12765,22 +12866,24 @@ static const HirExpr* ws_general_disallowed_value(const HirExpr& expr,
         !ws_projection_receiver_valid(expr, phase))
         return &expr;
     if (expr.lhs != nullptr)
-        if (const HirExpr* bad =
-                ws_general_disallowed_value(*expr.lhs, depth + 1, validate_receivers, phase))
+        if (const HirExpr* bad = ws_general_disallowed_value(
+                *expr.lhs, next_recursion_depth(depth), validate_receivers, phase))
             return bad;
     if (expr.rhs != nullptr)
-        if (const HirExpr* bad =
-                ws_general_disallowed_value(*expr.rhs, depth + 1, validate_receivers, phase))
+        if (const HirExpr* bad = ws_general_disallowed_value(
+                *expr.rhs, next_recursion_depth(depth), validate_receivers, phase))
             return bad;
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < expr.args.len; ++i)
         if (expr.args[i.index()] != nullptr)
             if (const HirExpr* bad = ws_general_disallowed_value(
-                    *expr.args[i.index()], depth + 1, validate_receivers, phase))
+                    *expr.args[i.index()], next_recursion_depth(depth), validate_receivers, phase))
                 return bad;
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < expr.field_inits.len; ++i)
         if (expr.field_inits[i.index()].value != nullptr)
-            if (const HirExpr* bad = ws_general_disallowed_value(
-                    *expr.field_inits[i.index()].value, depth + 1, validate_receivers, phase))
+            if (const HirExpr* bad = ws_general_disallowed_value(*expr.field_inits[i.index()].value,
+                                                                 next_recursion_depth(depth),
+                                                                 validate_receivers,
+                                                                 phase))
                 return bad;
     return nullptr;
 }
@@ -12794,38 +12897,39 @@ static bool ws_infallible_binding(const HirExpr& expr, u32 depth = 0) {
     if (expr.kind == HirExprKind::LocalRef)
         return expr.local_index == 0 && expr.type == HirTypeKind::WebSocketMessage;
     if (expr.kind == HirExprKind::WsMessageField || expr.kind == HirExprKind::BytesCount)
-        return expr.lhs && ws_infallible_binding(*expr.lhs, depth + 1);
+        return expr.lhs && ws_infallible_binding(*expr.lhs, next_recursion_depth(depth));
     if (expr.kind == HirExprKind::IfElse) {
         // Boolean helpers may choose between any supported infallible predicates.
         // Fallible work remains excluded from ordinary eager-let substitution.
         return !is_ws_borrowed_type(expr.type) && expr.lhs && expr.rhs && expr.args.len == 1 &&
-               expr.args[0] && ws_infallible_binding(*expr.lhs, depth + 1) &&
-               ws_infallible_binding(*expr.rhs, depth + 1) &&
-               ws_infallible_binding(*expr.args[0], depth + 1);
+               expr.args[0] && ws_infallible_binding(*expr.lhs, next_recursion_depth(depth)) &&
+               ws_infallible_binding(*expr.rhs, next_recursion_depth(depth)) &&
+               ws_infallible_binding(*expr.args[0], next_recursion_depth(depth));
     }
     if (expr.kind == HirExprKind::IntegerCast && expr.lhs) {
         if (expr.has_int_range || expr.lhs->has_int_range) {
             return range_is_subset(resolved_int_range(*expr.lhs), resolved_int_range(expr)) &&
-                   ws_infallible_binding(*expr.lhs, depth + 1);
+                   ws_infallible_binding(*expr.lhs, next_recursion_depth(depth));
         }
         const auto from = expr.lhs->type, to = expr.type;
         const bool lossless = (unsigned_integer(from) == unsigned_integer(to) &&
                                integer_bits(from) <= integer_bits(to)) ||
                               (!unsigned_integer(to) && integer_bits(from) < integer_bits(to));
-        return lossless && ws_infallible_binding(*expr.lhs, depth + 1);
+        return lossless && ws_infallible_binding(*expr.lhs, next_recursion_depth(depth));
     }
     if (expr.kind == HirExprKind::WidenI64)
-        return expr.lhs && ws_infallible_binding(*expr.lhs, depth + 1);
+        return expr.lhs && ws_infallible_binding(*expr.lhs, next_recursion_depth(depth));
     if (expr.kind == HirExprKind::BitAnd || expr.kind == HirExprKind::BitOr ||
         expr.kind == HirExprKind::BitXor || expr.kind == HirExprKind::BitShl ||
         expr.kind == HirExprKind::BitShr || expr.kind == HirExprKind::MaxInt ||
         expr.kind == HirExprKind::MinInt)
-        return expr.lhs && expr.rhs && ws_infallible_binding(*expr.lhs, depth + 1) &&
-               ws_infallible_binding(*expr.rhs, depth + 1);
+        return expr.lhs && expr.rhs &&
+               ws_infallible_binding(*expr.lhs, next_recursion_depth(depth)) &&
+               ws_infallible_binding(*expr.rhs, next_recursion_depth(depth));
     return (expr.kind == HirExprKind::Eq || expr.kind == HirExprKind::Lt ||
             expr.kind == HirExprKind::Gt || expr.kind == HirExprKind::Or) &&
-           expr.lhs && expr.rhs && ws_infallible_binding(*expr.lhs, depth + 1) &&
-           ws_infallible_binding(*expr.rhs, depth + 1);
+           expr.lhs && expr.rhs && ws_infallible_binding(*expr.lhs, next_recursion_depth(depth)) &&
+           ws_infallible_binding(*expr.rhs, next_recursion_depth(depth));
 }
 
 static FrontendResult<bool> ws_is_message_receiver(const AstExpr& call,
@@ -12982,7 +13086,7 @@ static FrontendResult<Str> ws_json_append_path(Str source,
                                                Span span,
                                                const HirModule& mod) {
     if (source.len.value() > json::kMaxBytes ||
-        path.len.value() > json::kMaxBytes - source.len.value())
+        path.len.value() > (range_constant<json::kMaxBytes>() - source.len).value())
         return frontend_error(FrontendError::UnsupportedSyntax,
                               span,
                               lit_str("combined message JSON pointer exceeds 8192 bytes"));
@@ -13030,7 +13134,7 @@ static FrontendResult<void> analyze_message_text_parts(const AstExpr& expr,
                                                documents,
                                                scope,
                                                nodes,
-                                               depth + 1);
+                                               next_recursion_depth(depth));
         if (!left) return left;
         return analyze_message_text_parts(*expr.rhs,
                                           route,
@@ -13042,7 +13146,7 @@ static FrontendResult<void> analyze_message_text_parts(const AstExpr& expr,
                                           documents,
                                           scope,
                                           nodes,
-                                          depth + 1);
+                                          next_recursion_depth(depth));
     }
     if (ws_is_message_field(expr, {"text", 4}, route.ws_handler.parameter_name)) {
         if (rewrite.source != HirWsTextSource::Literal)
@@ -13358,7 +13462,7 @@ static FrontendResult<WsLenGuard> analyze_message_guard_cond(const AstExpr& cond
                     if (needle->len.value() == 0)
                         matched = true;
                     else if (needle->len.value() <= kText.len.value()) {
-                        const i64 kLast = kText.len.value() - needle->len.value();
+                        const i64 kLast = (kText.len - needle->len).value();
                         const i64 kFirst = cond.name.eq(lit_str("hasSuffix")) ? kLast : 0;
                         const i64 kEnd = cond.name.eq(lit_str("contains")) ? kLast : kFirst;
                         range_int<0, INT64_MAX> end;
@@ -14759,20 +14863,23 @@ static bool ws_optional_has_choices(const HirExpr& value, u32 depth = 0, bool re
     if (depth >= HirWsHandler::kMaxConditionNodes) return true;
     if (value.kind == HirExprKind::Or) return true;
     if (value.kind == HirExprKind::ValueOf || value.kind == HirExprKind::HasValue)
-        return value.lhs && ws_optional_has_choices(*value.lhs, depth + 1, true);
+        return value.lhs && ws_optional_has_choices(*value.lhs, next_recursion_depth(depth), true);
     if (value.kind == HirExprKind::IfElse && value.rhs && value.args.len == 1 && value.args[0]) {
         if (result && value.rhs->kind != HirExprKind::Nil &&
             value.args[0]->kind != HirExprKind::Nil)
             return true;
-        if (value.lhs && ws_optional_has_choices(*value.lhs, depth + 1, false)) return true;
-        return ws_optional_has_choices(*value.rhs, depth + 1, result) ||
-               ws_optional_has_choices(*value.args[0], depth + 1, result);
+        if (value.lhs && ws_optional_has_choices(*value.lhs, next_recursion_depth(depth), false))
+            return true;
+        return ws_optional_has_choices(*value.rhs, next_recursion_depth(depth), result) ||
+               ws_optional_has_choices(*value.args[0], next_recursion_depth(depth), result);
     }
-    if (value.lhs && ws_optional_has_choices(*value.lhs, depth + 1, false)) return true;
-    if (value.rhs && ws_optional_has_choices(*value.rhs, depth + 1, false)) return true;
+    if (value.lhs && ws_optional_has_choices(*value.lhs, next_recursion_depth(depth), false))
+        return true;
+    if (value.rhs && ws_optional_has_choices(*value.rhs, next_recursion_depth(depth), false))
+        return true;
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < value.args.len; ++i)
         if (value.args[i.index()] &&
-            ws_optional_has_choices(*value.args[i.index()], depth + 1, false))
+            ws_optional_has_choices(*value.args[i.index()], next_recursion_depth(depth), false))
             return true;
     return false;
 }
@@ -14857,7 +14964,7 @@ static FrontendResult<WsOptionalTarget> lower_ws_optional_choices(const HirExpr&
         if (!choice.args.push(&fallback.value()))
             return frontend_error(FrontendError::TooManyItems, value.span);
         return lower_ws_optional_choices(
-            choice, route, mod, proofs, failures, success, context, depth + 1);
+            choice, route, mod, proofs, failures, success, context, next_recursion_depth(depth));
     }
     if (value.kind == HirExprKind::IfElse && value.lhs && value.rhs && value.args.len == 1 &&
         value.args[0]) {
@@ -14882,7 +14989,7 @@ static FrontendResult<WsOptionalTarget> lower_ws_optional_choices(const HirExpr&
                            failures,
                            success,
                            context,
-                           depth + 1};
+                           next_recursion_depth(depth)};
             const auto kContinue = [](const WsJsonBinding& binding,
                                       void* opaque) -> FrontendResult<WsOptionalTarget> {
                 auto& next = *static_cast<Continuation*>(opaque);
@@ -14901,11 +15008,23 @@ static FrontendResult<WsOptionalTarget> lower_ws_optional_choices(const HirExpr&
                 return result;
             };
             WsOptionalEdges missing{};
-            auto selected = lower_ws_optional_choices(
-                *value.lhs->lhs, route, mod, proofs, missing, kContinue, &continuation, depth + 1);
+            auto selected = lower_ws_optional_choices(*value.lhs->lhs,
+                                                      route,
+                                                      mod,
+                                                      proofs,
+                                                      missing,
+                                                      kContinue,
+                                                      &continuation,
+                                                      next_recursion_depth(depth));
             if (!selected) return core::make_unexpected(selected.error());
-            auto other = lower_ws_optional_choices(
-                *value.args[0], route, mod, proofs, failures, success, context, depth + 1);
+            auto other = lower_ws_optional_choices(*value.args[0],
+                                                   route,
+                                                   mod,
+                                                   proofs,
+                                                   failures,
+                                                   success,
+                                                   context,
+                                                   next_recursion_depth(depth));
             if (!other) return core::make_unexpected(other.error());
             auto linked = ws_optional_patch(missing, other.value(), route, value.span);
             if (!linked) return core::make_unexpected(linked.error());
@@ -14913,14 +15032,30 @@ static FrontendResult<WsOptionalTarget> lower_ws_optional_choices(const HirExpr&
         }
         auto resolved = ws_resolve_value_proofs(*value.lhs, proofs);
         if (!resolved) return core::make_unexpected(resolved.error());
-        auto condition = lower_ws_typed_condition(
-            resolved.value(), WsVerdict::Drop, route.ws_handler, false, false, depth + 1);
+        auto condition = lower_ws_typed_condition(resolved.value(),
+                                                  WsVerdict::Drop,
+                                                  route.ws_handler,
+                                                  false,
+                                                  false,
+                                                  next_recursion_depth(depth));
         if (!condition) return core::make_unexpected(condition.error());
-        auto yes = lower_ws_optional_choices(
-            *value.rhs, route, mod, proofs, failures, success, context, depth + 1);
+        auto yes = lower_ws_optional_choices(*value.rhs,
+                                             route,
+                                             mod,
+                                             proofs,
+                                             failures,
+                                             success,
+                                             context,
+                                             next_recursion_depth(depth));
         if (!yes) return core::make_unexpected(yes.error());
-        auto no = lower_ws_optional_choices(
-            *value.args[0], route, mod, proofs, failures, success, context, depth + 1);
+        auto no = lower_ws_optional_choices(*value.args[0],
+                                            route,
+                                            mod,
+                                            proofs,
+                                            failures,
+                                            success,
+                                            context,
+                                            next_recursion_depth(depth));
         if (!no) return core::make_unexpected(no.error());
         auto linked =
             ws_optional_connect({condition.value(), true}, yes.value(), route, value.span);
@@ -20135,7 +20270,10 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                 return false;
             const auto& fields = mod.structs[struct_index].fields;
             for (::safecpp::range_int<0> i; i < range_int{fields.len}.value(); ++i)
-                if (!self(self, fields[i.index()].type, fields[i.index()].struct_index, depth + 1))
+                if (!self(self,
+                          fields[i.index()].type,
+                          fields[i.index()].struct_index,
+                          next_recursion_depth(depth)))
                     return false;
             return true;
         };
@@ -20228,14 +20366,15 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
                 if (!lossless) return false;
             }
             if (value.kind == HirExprKind::BoundValue) return true;
-            if (value.lhs && !self(self, *value.lhs, depth + 1)) return false;
-            if (value.rhs && !self(self, *value.rhs, depth + 1)) return false;
+            if (value.lhs && !self(self, *value.lhs, next_recursion_depth(depth))) return false;
+            if (value.rhs && !self(self, *value.rhs, next_recursion_depth(depth))) return false;
             for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < value.args.len; ++i)
-                if (value.args[i.index()] && !self(self, *value.args[i.index()], depth + 1))
+                if (value.args[i.index()] &&
+                    !self(self, *value.args[i.index()], next_recursion_depth(depth)))
                     return false;
             for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < value.field_inits.len; ++i)
                 if (value.field_inits[i.index()].value &&
-                    !self(self, *value.field_inits[i.index()].value, depth + 1))
+                    !self(self, *value.field_inits[i.index()].value, next_recursion_depth(depth)))
                     return false;
             return true;
         };
@@ -21543,7 +21682,8 @@ static FrontendResult<HirTerminator> analyze_term(const AstStatement& stmt,
     if (stmt.kind == AstStmtKind::Redirect) {
         if (!stmt.has_redirect_policy || stmt.redirect_policy_id == 0 ||
             stmt.redirect_policy_id > mod.redirect_policies.len ||
-            !redirect_policy_spec_valid(mod.redirect_policies[stmt.redirect_policy_id - 1]))
+            !redirect_policy_spec_valid(
+                mod.redirect_policies[one_based_index(stmt.redirect_policy_id)]))
             return frontend_error(
                 FrontendError::UnsupportedSyntax, stmt.span, lit_str("invalid redirect policy"));
         if (stmt.response_headers.len != 0 || stmt.forward_set_path.len.value() != 0 ||
@@ -21586,7 +21726,7 @@ static FrontendResult<HirTerminator> analyze_term(const AstStatement& stmt,
             stmt.forward_response_policy_id > mod.response_policies.len)
             return frontend_error(
                 FrontendError::UnsupportedSyntax, stmt.span, lit_str("invalid response policy"));
-        response_policy = &mod.response_policies[stmt.forward_response_policy_id - 1];
+        response_policy = &mod.response_policies[one_based_index(stmt.forward_response_policy_id)];
         if (!response_policy_spec_valid(*response_policy))
             return frontend_error(
                 FrontendError::UnsupportedSyntax, stmt.span, lit_str("invalid response policy"));
@@ -21606,7 +21746,7 @@ static FrontendResult<HirTerminator> analyze_term(const AstStatement& stmt,
             stmt.forward_failure_policy_id > mod.failure_policies.len)
             return frontend_error(
                 FrontendError::UnsupportedSyntax, stmt.span, lit_str("invalid failure policy"));
-        failure_policy = &mod.failure_policies[stmt.forward_failure_policy_id - 1];
+        failure_policy = &mod.failure_policies[one_based_index(stmt.forward_failure_policy_id)];
         if (!forward_failure_policy_spec_valid(*failure_policy))
             return frontend_error(
                 FrontendError::UnsupportedSyntax, stmt.span, lit_str("invalid failure policy"));
@@ -21633,7 +21773,8 @@ static FrontendResult<HirTerminator> analyze_term(const AstStatement& stmt,
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   stmt.span,
                                   lit_str("invalid timeout failure policy bundle"));
-        timeout_failure_policy = &mod.failure_policies[stmt.forward_timeout_failure_policy_id - 1];
+        timeout_failure_policy =
+            &mod.failure_policies[one_based_index(stmt.forward_timeout_failure_policy_id)];
         if (!forward_timeout_failure_policy_spec_valid(*timeout_failure_policy))
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   stmt.span,
@@ -21811,10 +21952,12 @@ static FrontendResult<HirTerminator> analyze_term(const AstStatement& stmt,
             }
             // Bound values have already been evaluated by their lexical owner.
             if (e.kind == HirExprKind::BoundValue || e.kind == HirExprKind::LocalRef) return true;
-            if (e.lhs && !self(self, *e.lhs, depth + 1)) return false;
-            if (e.rhs && !self(self, *e.rhs, depth + 1)) return false;
+            if (e.lhs && !self(self, *e.lhs, next_recursion_depth(depth))) return false;
+            if (e.rhs && !self(self, *e.rhs, next_recursion_depth(depth))) return false;
             for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < e.args.len; ++i)
-                if (e.args[i.index()] && !self(self, *e.args[i.index()], depth + 1)) return false;
+                if (e.args[i.index()] &&
+                    !self(self, *e.args[i.index()], next_recursion_depth(depth)))
+                    return false;
             return true;
         };
         if (!pure(pure, key.value(), 0) ||
@@ -21956,20 +22099,23 @@ static bool expr_reads_any_local(const HirExpr& expr, const HirLocal* locals, u3
         }
     }
     if (expr.lhs != nullptr &&
-        hir_expr_reads_mutable_local(*expr.lhs, locals, local_count, depth + 1))
+        hir_expr_reads_mutable_local(*expr.lhs, locals, local_count, next_recursion_depth(depth)))
         return true;
     if (expr.rhs != nullptr &&
-        hir_expr_reads_mutable_local(*expr.rhs, locals, local_count, depth + 1))
+        hir_expr_reads_mutable_local(*expr.rhs, locals, local_count, next_recursion_depth(depth)))
         return true;
     for (::safecpp::range_int<0> ai; ai < range_int{expr.args.len}.value(); ++ai) {
         if (expr.args[ai.index()] != nullptr &&
-            hir_expr_reads_mutable_local(*expr.args[ai.index()], locals, local_count, depth + 1))
+            hir_expr_reads_mutable_local(
+                *expr.args[ai.index()], locals, local_count, next_recursion_depth(depth)))
             return true;
     }
     for (::safecpp::range_int<0> fi; fi < range_int{expr.field_inits.len}.value(); ++fi) {
         if (expr.field_inits[fi.index()].value != nullptr &&
-            hir_expr_reads_mutable_local(
-                *expr.field_inits[fi.index()].value, locals, local_count, depth + 1))
+            hir_expr_reads_mutable_local(*expr.field_inits[fi.index()].value,
+                                         locals,
+                                         local_count,
+                                         next_recursion_depth(depth)))
             return true;
     }
     return false;
@@ -22512,14 +22658,15 @@ static FrontendResult<HirExpr> build_guard_cond_from_analyzed(const HirExpr& ana
                 value.kind == HirExprKind::RegexReplace)
                 return true;
             if (value.kind == HirExprKind::StringSplit) return true;
-            if (value.lhs && self(self, *value.lhs, depth + 1)) return true;
-            if (value.rhs && self(self, *value.rhs, depth + 1)) return true;
+            if (value.lhs && self(self, *value.lhs, next_recursion_depth(depth))) return true;
+            if (value.rhs && self(self, *value.rhs, next_recursion_depth(depth))) return true;
             for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < value.args.len; ++i)
-                if (value.args[i.index()] && self(self, *value.args[i.index()], depth + 1))
+                if (value.args[i.index()] &&
+                    self(self, *value.args[i.index()], next_recursion_depth(depth)))
                     return true;
             for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < value.field_inits.len; ++i)
                 if (value.field_inits[i.index()].value &&
-                    self(self, *value.field_inits[i.index()].value, depth + 1))
+                    self(self, *value.field_inits[i.index()].value, next_recursion_depth(depth)))
                     return true;
             return false;
         };
@@ -22534,14 +22681,16 @@ static FrontendResult<HirExpr> build_guard_cond_from_analyzed(const HirExpr& ana
                 if (value.kind == HirExprKind::LocalRef || value.kind == HirExprKind::BoundValue)
                     return false;
                 if (value.kind == HirExprKind::ReqQueryAll) return true;
-                if (value.lhs && self(self, *value.lhs, depth + 1)) return true;
-                if (value.rhs && self(self, *value.rhs, depth + 1)) return true;
+                if (value.lhs && self(self, *value.lhs, next_recursion_depth(depth))) return true;
+                if (value.rhs && self(self, *value.rhs, next_recursion_depth(depth))) return true;
                 for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < value.args.len; ++i)
-                    if (value.args[i.index()] && self(self, *value.args[i.index()], depth + 1))
+                    if (value.args[i.index()] &&
+                        self(self, *value.args[i.index()], next_recursion_depth(depth)))
                         return true;
                 for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < value.field_inits.len; ++i)
                     if (value.field_inits[i.index()].value &&
-                        self(self, *value.field_inits[i.index()].value, depth + 1))
+                        self(
+                            self, *value.field_inits[i.index()].value, next_recursion_depth(depth)))
                         return true;
                 return false;
             };
@@ -22971,7 +23120,7 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                                                decision_locals.data,
                                                decision_locals.len,
                                                child_binding_ptr,
-                                               decision_depth + 1);
+                                               next_recursion_depth(decision_depth));
             if (!body) return core::make_unexpected(body.error());
         }
         if (!seen_wildcard) {
@@ -23323,7 +23472,7 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                         FrontendError::UnsupportedSyntax, inner.span, kCacheStmtDetail);
                 if (!route->exprs.push(value.value()))
                     return frontend_error(FrontendError::OutOfMemory, inner.span);
-                if (!arm->effect_expr_indices.push(range_int{route->exprs.len}.value() - 1))
+                if (!arm->effect_expr_indices.push(one_based_index(route->exprs.len)))
                     return frontend_error(FrontendError::TooManyItems, inner.span);
                 continue;
             }
@@ -23518,7 +23667,7 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                                                             branch_locals,
                                                             branch_local_count,
                                                             binding,
-                                                            decision_depth + 1);
+                                                            next_recursion_depth(decision_depth));
                     if (!dead_body) return core::make_unexpected(dead_body.error());
                     route->locals.len = saved_locals;
                     route->terminal_decisions.len = saved_decisions;
@@ -23539,7 +23688,7 @@ static FrontendResult<HirExpr> analyze_guard_cond(const AstExpr& expr,
                                                    branch_locals,
                                                    branch_local_count,
                                                    binding,
-                                                   decision_depth + 1);
+                                                   next_recursion_depth(decision_depth));
                 if (!body) return core::make_unexpected(body.error());
                 if (child->body_kind == HirMatchArm::BodyKind::Decision) {
                     DecisionIndex nested_index;
@@ -30129,7 +30278,8 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
             !concrete_ast_method_matches(item.pre_route.method,
                                          bounded_remainder<256>(slot).to<u8>()))
             return frontend_error(FrontendError::UnsupportedSyntax, item.pre_route.span);
-        const auto& policy = file.strict_local_response_policies[item.pre_route.policy_id - 1];
+        const auto& policy =
+            file.strict_local_response_policies[one_based_index(item.pre_route.policy_id)];
         if (slot == kRouteMethodHead &&
             policy.head_mode != StrictLocalResponseHeadMode::SuppressBody)
             return frontend_error(FrontendError::UnsupportedSyntax, item.pre_route.span);
@@ -30148,7 +30298,8 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
             item.unmatched.policy_id != file.unmatched_policy_ids[slot] ||
             item.unmatched.method_is_any != (slot == kRouteMethodAny))
             return frontend_error(FrontendError::UnsupportedSyntax, item.unmatched.span);
-        const auto& policy = file.strict_local_response_policies[item.unmatched.policy_id - 1];
+        const auto& policy =
+            file.strict_local_response_policies[one_based_index(item.unmatched.policy_id)];
         if ((slot == kRouteMethodAny || slot == kRouteMethodHead) &&
             policy.head_mode != StrictLocalResponseHeadMode::SuppressBody)
             return frontend_error(FrontendError::UnsupportedSyntax, item.unmatched.span);
@@ -36193,9 +36344,10 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                        term.forward_timeout_failure_policy_id != 0 &&
                        term.forward_timeout_failure_policy_id <= mod.failure_policies.len &&
                        fixed_upload_head_timeout_policies_valid(
-                           mod.response_policies[term.forward_response_policy_id - 1],
-                           mod.failure_policies[term.forward_failure_policy_id - 1],
-                           mod.failure_policies[term.forward_timeout_failure_policy_id - 1]);
+                           mod.response_policies[one_based_index(term.forward_response_policy_id)],
+                           mod.failure_policies[one_based_index(term.forward_failure_policy_id)],
+                           mod.failure_policies[one_based_index(
+                               term.forward_timeout_failure_policy_id)]);
             };
             auto canonical_forward = [&](const HirTerminator& term) {
                 return term.kind == HirTerminatorKind::ForwardUpstream &&
@@ -36235,7 +36387,7 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                        !term.has_forward_target_transform && term.redirect_policy_id != 0 &&
                        term.redirect_policy_id <= mod.redirect_policies.len &&
                        redirect_policy_spec_valid(
-                           mod.redirect_policies[term.redirect_policy_id - 1]);
+                           mod.redirect_policies[one_based_index(term.redirect_policy_id)]);
             };
             const bool structural_common =
                 route.locals.len == 0 && route.guards.len == 0 && route.waits.len == 0 &&
@@ -36314,10 +36466,12 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                                   term.forward_timeout_failure_policy_id <=
                                       mod.failure_policies.len &&
                                   complete_content_length_buffering_policies_valid(
-                                      mod.response_policies[term.forward_response_policy_id - 1],
-                                      mod.failure_policies[term.forward_failure_policy_id - 1],
-                                      mod.failure_policies[term.forward_timeout_failure_policy_id -
-                                                           1]));
+                                      mod.response_policies[one_based_index(
+                                          term.forward_response_policy_id)],
+                                      mod.failure_policies[one_based_index(
+                                          term.forward_failure_policy_id)],
+                                      mod.failure_policies[one_based_index(
+                                          term.forward_timeout_failure_policy_id)]));
             };
             auto same_framing_bundle = [](const HirTerminator& lhs, const HirTerminator& rhs) {
                 return lhs.upstream_index == rhs.upstream_index &&

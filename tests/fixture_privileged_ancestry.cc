@@ -1,5 +1,6 @@
 #include "fixture_privileged_ancestry.h"
 
+#include "../testing/test.h"
 #include "fixture_worker_protocol.h"
 #include "rut/common/checked_arithmetic.h"
 #include "safecpp/checked_index_range.h"
@@ -165,7 +166,8 @@ bool parse_retained_anchor_status(const std::string& text, RetainedAnchorEvidenc
         if (!is_uid && !is_gid) continue;
         bool& present = is_uid ? have_uid : have_gid;
         if (present) return false;
-        std::istringstream values(line.substr(colon + 1));
+        std::istringstream values(
+            line.substr(::rut::test::checked_test_sum<unsigned long>(colon, 1)));
         std::array<unsigned long long, 4> ids{};
         for (auto& id : ids)
             if (!(values >> id)) return false;

@@ -742,9 +742,10 @@ bool load_native_program(const char* source,
     const auto* symbols = reinterpret_cast<const native::Symbol*>(symbol_data);
     auto field_valid = [&](u32 field) {
         return field <= sizeof(c) - sizeof(void*) &&
-               (field + sizeof(void*) <= routes_size.to_u64() ||
+               ((range_int{field} + range_constant<sizeof(void*)>()).to_u64() <=
+                    routes_size.to_u64() ||
                 (field >= native::metadata_offset(c) &&
-                 field + sizeof(void*) <=
+                 (range_int{field} + range_constant<sizeof(void*)>()).to_u64() <=
                      (range_int{native::metadata_offset(c)} + range_int{h.metadata_size})
                          .to_u64()));
     };
@@ -789,8 +790,9 @@ bool load_native_program(const char* source,
         const auto& r = regexes[i.index()];
         const auto database_offset = r.database_offset;
         const auto blob_size = h.size;
+        decltype(h.size) remaining;
         if (!memchr(r.symbol, '\0', sizeof(r.symbol)) || database_offset >= blob_size ||
-            r.database_size > blob_size - database_offset)
+            !try_difference(blob_size, database_offset, &remaining) || r.database_size > remaining)
             return fail("invalid native regex record");
         auto** slot = static_cast<void**>(dlsym(out.library, r.symbol));
         if (!slot) return fail("missing native regex slot");

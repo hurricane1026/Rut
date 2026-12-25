@@ -39,9 +39,12 @@ static bool slice_is_in_use(const SlicePool& pool, const u8* ptr) {
     if (!ptr || !pool.base || !pool.in_use_map || pool.count == 0) return false;
     const u64 base = reinterpret_cast<u64>(pool.base);
     const u64 address = reinterpret_cast<u64>(ptr);
-    const u64 bytes = static_cast<u64>(pool.count) * SlicePool::kSliceSize;
-    if (address < base || address - base >= bytes) return false;
-    const u64 offset = address - base;
+    const u64 bytes =
+        ::rut::test::checked_test_product<unsigned long>(pool.count, SlicePool::kSliceSize);
+    if (address < base ||
+        ::rut::test::checked_test_difference<unsigned long>(address, base) >= bytes)
+        return false;
+    const u64 offset = ::rut::test::checked_test_difference<unsigned long>(address, base);
     if (offset % SlicePool::kSliceSize != 0) return false;
     return pool.in_use_map[offset / SlicePool::kSliceSize] != 0;
 }
@@ -267,7 +270,8 @@ TEST(json_network, large_http2_dynamic_body_survives_flow_control) {
         REQUIRE_EQ(response[3], static_cast<u8>(Http2FrameType::Data));
         const u32 frame_len = (static_cast<u32>(response[0]) << 16) |
                               (static_cast<u32>(response[1]) << 8) | response[2];
-        REQUIRE_EQ(written, kFrameHeaderSize + frame_len);
+        REQUIRE_EQ(written,
+                   ::rut::test::checked_test_sum<unsigned int>(kFrameHeaderSize, frame_len));
         REQUIRE(test::checked_test_sum(received_len, frame_len) <= kBodySize);
         __builtin_memcpy(received.data() + received_len, response + kFrameHeaderSize, frame_len);
         test::add_test_count(received_len, frame_len);
@@ -301,7 +305,7 @@ route POST "/echo" {
     constexpr u32 kBodySize = 9 * 1024;
     std::string body(kBodySize, '\0');
     for (::safecpp::range_int<0, __int128_t{kBodySize} + 1> i; i < kBodySize; ++i)
-        body[i.index()] = ::rut::test::checked_test_integer<char>('a' + (i.to<unsigned>() % 23));
+        body[i.index()] = ::rut::test::checked_test_sum<char>('a', (i.to<unsigned>() % 23));
     std::string request =
         "POST /echo HTTP/1.1\r\nHost: test\r\nContent-Length: " + std::to_string(kBodySize) +
         "\r\n\r\n" + body;
@@ -630,7 +634,8 @@ route GET "/custom" {
         REQUIRE_EQ(parse_frame_header(wire, dispatch.resp_len, &frame), ParseStatus::Complete);
         REQUIRE_EQ(frame.type, static_cast<u8>(Http2FrameType::Headers));
         REQUIRE((frame.flags & http2_flag::kEndHeaders) != 0);
-        REQUIRE_EQ(kFrameHeaderSize + frame.length.value(), dispatch.resp_len);
+        REQUIRE_EQ(::rut::test::checked_test_sum<long>(kFrameHeaderSize, frame.length.value()),
+                   dispatch.resp_len);
         hpack::DynamicTable decoder{};
         decoder.init(kDefaultHeaderTableSize);
         hpack::Header headers[16]{};
@@ -1248,7 +1253,8 @@ route POST "/validate" {
 
     char tampered[kMaxJwtHs256TokenBytes];
     __builtin_memcpy(tampered, h1_token.ptr, h1_token.len.value());
-    tampered[h1_token.len.value() - 1] = tampered[h1_token.len.value() - 1] == 'A' ? 'B' : 'A';
+    tampered[::rut::test::checked_test_difference(h1_token.len.value(), 1)] =
+        tampered[::rut::test::checked_test_difference(h1_token.len.value(), 1)] == 'A' ? 'B' : 'A';
     verify_token({tampered, h1_token.len.value()}, verify_arena, 401);
 
     char signing_key[32];
@@ -2165,7 +2171,8 @@ route GET "/rs256" {
         run(fixture.sign(header, claims, token), item.status);
     }
     good = fixture.sign(test::Rs256Fixture::header, test::Rs256Fixture::claims, token);
-    token[good.len.value() - 4] = token[good.len.value() - 4] == 'a' ? 'b' : 'a';
+    token[::rut::test::checked_test_difference(good.len.value(), 4)] =
+        token[::rut::test::checked_test_difference(good.len.value(), 4)] == 'a' ? 'b' : 'a';
     run(good, 401);
     run(lit_str("not-a-jwt"), 401);
     good = fixture.sign(test::Rs256Fixture::header, test::Rs256Fixture::claims, token);
@@ -2244,7 +2251,8 @@ static u16 signed_request_h2_status(const u8* data, u32 len, u32 stream_id) {
         if (parse_frame_header(data + pos, test::checked_test_difference(len, pos), &frame) !=
             ParseStatus::Complete)
             return 0;
-        const i64 total = kFrameHeaderSize + frame.length.value();
+        const i64 total =
+            ::rut::test::checked_test_sum<long>(kFrameHeaderSize, frame.length.value());
         if (total > test::checked_test_difference(len, pos)) return 0;
         if (frame.type == static_cast<u8>(Http2FrameType::Headers) &&
             frame.stream_id == stream_id) {
@@ -2265,9 +2273,17 @@ static u16 signed_request_h2_status(const u8* data, u32 len, u32 stream_id) {
                     headers[i.index()].value.len.value() != 3)
                     continue;
                 return test::checked_test_difference<u16>(
-                    (headers[i.index()].value.ptr[0] - '0') * 100 +
-                        (headers[i.index()].value.ptr[1] - '0') * 10 +
-                        headers[i.index()].value.ptr[2],
+                    ::rut::test::checked_test_sum<int>(
+                        ::rut::test::checked_test_sum<int>(
+                            ::rut::test::checked_test_product<int>(
+                                (::rut::test::checked_test_difference<int>(
+                                    headers[i.index()].value.ptr[0], '0')),
+                                100),
+                            ::rut::test::checked_test_product<int>(
+                                (::rut::test::checked_test_difference<int>(
+                                    headers[i.index()].value.ptr[1], '0')),
+                                10)),
+                        headers[i.index()].value.ptr[2]),
                     '0');
             }
             return 0;
@@ -2847,8 +2863,9 @@ route GET "/" {
         {R"(,"jti":"Revoked","iat":51)", 200},
     };
     for (const auto& item : cases) {
-        std::string claims(test::Rs256Fixture::claims.ptr,
-                           test::Rs256Fixture::claims.len.value() - 1);
+        std::string claims(
+            test::Rs256Fixture::claims.ptr,
+            ::rut::test::checked_test_difference(test::Rs256Fixture::claims.len.value(), 1));
         claims += item.extra;
         claims += '}';
         char token[4096];

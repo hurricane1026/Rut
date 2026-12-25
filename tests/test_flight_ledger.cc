@@ -836,7 +836,8 @@ TEST(flight_ledger, owned_wait_discards_untagged_operations_before_copy_or_accou
     CHECK_EQ(backend.failure_code(), 0);
     CHECK_EQ(__atomic_load_n(backend.cq_head, __ATOMIC_ACQUIRE),
              __atomic_load_n(backend.cq_tail, __ATOMIC_ACQUIRE));
-    CHECK_EQ(__atomic_load_n(&backend.buf_ring->tail, __ATOMIC_ACQUIRE), returned + 2);
+    CHECK_EQ(__atomic_load_n(&backend.buf_ring->tail, __ATOMIC_ACQUIRE),
+             ::rut::test::checked_test_sum<int>(returned, 2));
     CHECK_EQ(__atomic_load_n(backend.sq_tail, __ATOMIC_ACQUIRE), sq_tail);
     CHECK_EQ(conn->recv_buf.len(), 0);
     CHECK_EQ(conn->upstream_recv_buf.len(), 0);
@@ -917,7 +918,8 @@ TEST(flight_ledger, recv_generation_rejects_stale_bytes_and_terminals_across_reu
     REQUIRE_EQ(FlightLedgerFixture::harvest(*loop, events, 2), 1u);
     CHECK_EQ(events[0].non_upstream_generation, 2u);
     CHECK_EQ(events[0].aux, 0u);
-    CHECK_EQ(__atomic_load_n(&backend.buf_ring->tail, __ATOMIC_ACQUIRE), returned + 2);
+    CHECK_EQ(__atomic_load_n(&backend.buf_ring->tail, __ATOMIC_ACQUIRE),
+             ::rut::test::checked_test_sum<int>(returned, 2));
     REQUIRE_EQ(reused->recv_buf.len(), 1);
     CHECK_EQ(reused->recv_buf.data()[0], 'b');
     reused->fd = -1;
@@ -1565,12 +1567,14 @@ TEST(flight_ledger, upstream_multishot_receive_fences_copy_and_rearm) {
     CHECK_EQ(events[2].result, -ENOBUFS);
     CHECK_FALSE(events[0].has_buf || events[1].has_buf || events[2].has_buf);
     CHECK_EQ(conn->upstream_recv_buf.len(), 2u);
-    CHECK_EQ(__atomic_load_n(&backend.buf_ring->tail, __ATOMIC_ACQUIRE), before + 6u);
+    CHECK_EQ(__atomic_load_n(&backend.buf_ring->tail, __ATOMIC_ACQUIRE),
+             ::rut::test::checked_test_sum<unsigned int>(before, 6u));
     inject(second, 0, 0);
     REQUIRE_EQ(FlightLedgerFixture::harvest(*loop, events, 4), 1u);
     CHECK_EQ(events[0].upstream_generation, 2u);
     CHECK_EQ(conn->upstream_recv_buf.len(), 2u);
-    CHECK_EQ(__atomic_load_n(&backend.buf_ring->tail, __ATOMIC_ACQUIRE), before + 6u);
+    CHECK_EQ(__atomic_load_n(&backend.buf_ring->tail, __ATOMIC_ACQUIRE),
+             ::rut::test::checked_test_sum<unsigned int>(before, 6u));
     loop->dispatch(events[0]);
     loop->dispatch(events[0]);
     CHECK_EQ(conn->pending_ops, 0u);

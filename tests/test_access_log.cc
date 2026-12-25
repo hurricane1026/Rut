@@ -1037,7 +1037,7 @@ TEST(batch, many_entries_text) {
     ring.init();
     u32 count = 200;
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i)
-        ring.push(make_entry(test::checked_test_integer<u16>(200 + (i.to<unsigned>() % 5)),
+        ring.push(make_entry(test::checked_test_sum<u16>(200, (i.to<unsigned>() % 5)),
                              test::checked_test_product(i.to<unsigned>(), 10),
                              0,
                              "/batch"));
@@ -1093,11 +1093,10 @@ TEST(batch, flushes_when_batch_overflows) {
     for (::safecpp::range_int<0, __int128_t{AccessLogRing::kCapacity} + 1> i;
          i < AccessLogRing::kCapacity;
          ++i) {
-        AccessLogEntry entry =
-            make_entry(test::checked_test_integer<u16>(200 + (i.to<unsigned>() % 5)),
-                       test::checked_test_sum(i.to<unsigned>(), 1000),
-                       7,
-                       long_path);
+        AccessLogEntry entry = make_entry(test::checked_test_sum<u16>(200, (i.to<unsigned>() % 5)),
+                                          test::checked_test_sum(i.to<unsigned>(), 1000),
+                                          7,
+                                          long_path);
         ::safecpp::range_int<0, sizeof(entry.upstream)> j;
         while (upstream[j.index()] && j < sizeof(entry.upstream) - 1) {
             entry.upstream[j.index()] = upstream[j.index()];
@@ -1403,7 +1402,7 @@ TEST(zstd, stop_completes_frame_under_backpressure) {
     ring.init();
     // Push enough entries to generate meaningful compressed output.
     for (::safecpp::range_int<0, 101> i; i < 100; ++i)
-        ring.push(make_entry(test::checked_test_integer<u16>(200 + (i.to<unsigned>() % 5)),
+        ring.push(make_entry(test::checked_test_sum<u16>(200, (i.to<unsigned>() % 5)),
                              test::checked_test_product(i.to<unsigned>(), 10),
                              0,
                              "/api/backpressure"));

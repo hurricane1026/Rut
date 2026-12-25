@@ -739,10 +739,13 @@ public:
     }
 
     [[nodiscard]] bool append_overflow(Connection& conn, i64 prefix, i64 total) const {
-        if (!contains(total) || prefix < 0 || prefix > total) return false;
+        i64 remaining;
+        if (!contains(total) || prefix < 0 || prefix > total ||
+            sub_overflow(total, prefix, &remaining))
+            return false;
         return conn.response_body_tail.append(*ring.response_pool,
                                               ring.provided_buffer_data(id) + prefix,
-                                              total - prefix,
+                                              remaining,
                                               conn.buffered_response_bulk_after());
     }
 };

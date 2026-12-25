@@ -2945,7 +2945,9 @@ TEST(http2_conn, write_head_headers_with_representation_length_is_transactional)
     Http2FrameHeader h;
     REQUIRE(parse_frame_header(out, n, &h) == ParseStatus::Complete);
     CHECK_EQ(h.type, static_cast<u8>(Http2FrameType::Headers));
-    CHECK_EQ(n, kFrameHeaderSize + h.length.value());  // no trailing DATA frame
+    CHECK_EQ(n,
+             ::rut::test::checked_test_sum<long>(kFrameHeaderSize,
+                                                 h.length.value()));  // no trailing DATA frame
     CHECK((h.flags & http2_flag::kEndHeaders) != 0);
     CHECK((h.flags & http2_flag::kEndStream) != 0);
 
@@ -3021,7 +3023,7 @@ TEST(http2_conn, streaming_response_headers_encode_int64_max_length) {
     REQUIRE(length > 0);
     Http2FrameHeader frame;
     REQUIRE(parse_frame_header(output, length, &frame) == ParseStatus::Complete);
-    CHECK_EQ(length, kFrameHeaderSize + frame.length.value());
+    CHECK_EQ(length, ::rut::test::checked_test_sum<long>(kFrameHeaderSize, frame.length.value()));
     CHECK_FALSE(frame.flags & http2_flag::kEndStream);
     hpack::DynamicTable decoder;
     decoder.init(4096);
@@ -3061,7 +3063,7 @@ TEST(http2_conn, write_response_rejects_oversized_headers) {
         names[i.index()][0] = 'x';
         names[i.index()][1] = '-';
         names[i.index()][2] = test::checked_test_sum<char>('a', i.to<unsigned>() / 10);
-        names[i.index()][3] = ::rut::test::checked_test_integer<char>('a' + i.to<unsigned>() % 10);
+        names[i.index()][3] = ::rut::test::checked_test_sum<char>('a', i.to<unsigned>() % 10);
         hdrs[i.index()].name = Str{names[i.index()], 4};
         hdrs[i.index()].value = Str{val, sizeof(val)};
     }

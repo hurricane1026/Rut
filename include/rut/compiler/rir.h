@@ -15,6 +15,7 @@
 #include "rut/common/wait_limits.h"
 #include "rut/common/ws_message.h"
 #include "rut/compiler/integer_type.h"
+#include "rut/compiler/recursion_depth.h"
 #include "rut/runtime/arena.h"
 #include "rut/runtime/http_compress.h"
 #include "safecpp/checked_index_range.h"
@@ -194,7 +195,7 @@ inline bool collected_element_layout(const Type* type, CollectedElementLayout* o
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < type->struct_def->field_count; ++i) {
         CollectedElementLayout field{};
         if (!collected_element_layout(
-                type->struct_def->fields()[i.index()].type, &field, depth + 1))
+                type->struct_def->fields()[i.index()].type, &field, next_recursion_depth(depth)))
             return false;
         range_int<0, 513> width, field_width;
         range_int<0, 17> strings, field_strings;
@@ -548,7 +549,9 @@ struct Instruction {
     // Access operand by index, handling inline vs overflow.
     ValueId operand(u32 i) const {
         if (i < kMaxInlineOperands) return operands[i];
-        return extra_operands[i - kMaxInlineOperands];
+        return extra_operands[(range_int{i}.max(range_constant<kMaxInlineOperands>()) -
+                               range_constant<kMaxInlineOperands>())
+                                  .index()];
     }
 
     // Is this a yield (I/O suspend point → state machine boundary)?

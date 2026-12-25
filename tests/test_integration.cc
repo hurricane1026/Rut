@@ -7970,7 +7970,9 @@ static u32 resident_conn_pages_past(IoUringEventLoop& loop, u32 used) {
 // ~511 neighbouring pages resident, which says nothing about the code under
 // test. Opt the array out before any slot is touched. Call right after init.
 static void disable_conn_hugepages(IoUringEventLoop& loop) {
-    const u64 bytes = static_cast<u64>(loop.connection_capacity) * sizeof(Connection);
+    const u64 bytes = ::rut::test::checked_test_product<unsigned long>(
+        ::rut::test::checked_test_integer<unsigned long>(loop.connection_capacity),
+        sizeof(Connection));
     (void)madvise(loop.conns.data(), static_cast<size_t>(bytes), MADV_NOHUGEPAGE);
 }
 
@@ -9062,8 +9064,8 @@ TEST(connection, verified_client_fingerprint_copies_for_h2_and_clears_on_reset) 
     downstream.tls_client_cert_sha256_valid = true;
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < sizeof(downstream.tls_client_cert_sha256);
          ++i)
-        downstream.tls_client_cert_sha256[i.index()] =
-            ::rut::test::checked_test_integer<char>('a' + (i.to<unsigned>() % 6));
+        downstream.tls_client_cert_sha256[i.index()] = ::rut::test::checked_test_integer<char>(
+            ::rut::test::checked_test_sum<unsigned int>('a', (i.to<unsigned>() % 6)));
     stream.copy_downstream_transport_state_from(downstream);
     CHECK(stream.tls_client_cert_sha256_valid);
     CHECK_EQ(memcmp(stream.tls_client_cert_sha256,
@@ -22029,8 +22031,13 @@ TEST(websocket_terminate_mock, json_number_text_output_is_owned_until_pending_se
     const u32 header_len =
         ws_write_header(frame, WsOpcode::Binary, true, false, nullptr, sizeof(json_payload) - 1);
     memcpy(frame + header_len, json_payload, sizeof(json_payload) - 1);
-    REQUIRE_EQ(conn->recv_buf.write(frame, header_len + sizeof(json_payload) - 1),
-               header_len + sizeof(json_payload) - 1);
+    REQUIRE_EQ(
+        conn->recv_buf.write(
+            frame,
+            ::rut::test::checked_test_difference<unsigned long>(
+                ::rut::test::checked_test_sum<unsigned long>(header_len, sizeof(json_payload)), 1)),
+        ::rut::test::checked_test_difference<unsigned long>(
+            ::rut::test::checked_test_sum<unsigned long>(header_len, sizeof(json_payload)), 1));
 
     REQUIRE(ws_try_send_client_to_upstream(&loop, *conn));
     const MockOp* send = loop.backend.last_op(MockOp::Send);
@@ -22086,8 +22093,13 @@ TEST(websocket_terminate_mock, json_stringify_output_is_owned_until_pending_send
     const u32 header_len =
         ws_write_header(frame, WsOpcode::Binary, true, false, nullptr, sizeof(json_payload) - 1);
     memcpy(frame + header_len, json_payload, sizeof(json_payload) - 1);
-    REQUIRE_EQ(conn->recv_buf.write(frame, header_len + sizeof(json_payload) - 1),
-               header_len + sizeof(json_payload) - 1);
+    REQUIRE_EQ(
+        conn->recv_buf.write(
+            frame,
+            ::rut::test::checked_test_difference<unsigned long>(
+                ::rut::test::checked_test_sum<unsigned long>(header_len, sizeof(json_payload)), 1)),
+        ::rut::test::checked_test_difference<unsigned long>(
+            ::rut::test::checked_test_sum<unsigned long>(header_len, sizeof(json_payload)), 1));
 
     REQUIRE(ws_try_send_client_to_upstream(&loop, *conn));
     const MockOp* send = loop.backend.last_op(MockOp::Send);
@@ -22145,8 +22157,13 @@ TEST(websocket_terminate_mock, json_rewrite_output_is_owned_until_pending_send_c
     const u32 header_len =
         ws_write_header(frame, WsOpcode::Binary, true, false, nullptr, sizeof(json_payload) - 1);
     memcpy(frame + header_len, json_payload, sizeof(json_payload) - 1);
-    REQUIRE_EQ(conn->recv_buf.write(frame, header_len + sizeof(json_payload) - 1),
-               header_len + sizeof(json_payload) - 1);
+    REQUIRE_EQ(
+        conn->recv_buf.write(
+            frame,
+            ::rut::test::checked_test_difference<unsigned long>(
+                ::rut::test::checked_test_sum<unsigned long>(header_len, sizeof(json_payload)), 1)),
+        ::rut::test::checked_test_difference<unsigned long>(
+            ::rut::test::checked_test_sum<unsigned long>(header_len, sizeof(json_payload)), 1));
 
     REQUIRE(ws_try_send_client_to_upstream(&loop, *conn));
     const MockOp* send = loop.backend.last_op(MockOp::Send);
@@ -23016,7 +23033,11 @@ static void check_fixed_ws_rewrite_round_trip(rut::test::TestCase* _tc,
             }
             CHECK(h.opcode == WsOpcode::Text);
             const unsigned original_size = message.to<unsigned>() == 0 ? 2u : 1u;
-            REQUIRE_EQ(h.payload_len, sizeof(replacement) + (affix ? original_size + 2 : 0));
+            REQUIRE_EQ(
+                h.payload_len,
+                ::rut::test::checked_test_sum<unsigned long>(
+                    sizeof(replacement),
+                    (affix ? ::rut::test::checked_test_sum<unsigned int>(original_size, 2) : 0)));
             CHECK(memcmp(received + h.header_len,
                          branch && message.to<unsigned>() != 0 ? second : replacement,
                          sizeof(replacement)) == 0);
@@ -23025,7 +23046,7 @@ static void check_fixed_ws_rewrite_round_trip(rut::test::TestCase* _tc,
                 for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < original_size; ++i)
                     CHECK_EQ(added[i.index()], ::rut::test::checked_test_integer<u8>('x'));
                 CHECK_EQ(added[original_size], static_cast<u8>('!'));
-                CHECK_EQ(added[original_size + 1], 0u);
+                CHECK_EQ(added[::rut::test::checked_test_sum<unsigned int>(original_size, 1)], 0u);
             }
             const auto consumed = test::checked_test_sum<i64>(h.header_len, h.payload_len);
             memmove(received, received + consumed, test::checked_test_difference(have, consumed));
@@ -24331,8 +24352,8 @@ TEST(route, add_response_header_set_rejects_when_kv_array_full) {
     for (::safecpp::range_int<0, 33> i; i < 32; ++i) {
         overflow_bufs[i.index()][0] = 'Z';
         overflow_bufs[i.index()][1] = test::checked_test_sum<char>('A', (i.to<unsigned>() / 10));
-        overflow_bufs[i.index()][2] =
-            ::rut::test::checked_test_integer<char>('0' + (i.to<unsigned>() % 10));
+        overflow_bufs[i.index()][2] = ::rut::test::checked_test_integer<char>(
+            ::rut::test::checked_test_sum<unsigned int>('0', (i.to<unsigned>() % 10)));
         over_keys[i.index()] = overflow_bufs[i.index()];
         over_key_lens[i.index()] = 3;
         over_vals[i.index()] = "v";
@@ -24718,12 +24739,22 @@ TEST(route, dsl_response_headers_real_socket) {
         u32 val_lens[16];
         REQUIRE(ref.count <= 16u);
         for (::safecpp::range_int<0, 65536> j; j < ref.count; ++j) {
-            keys[j.index()] = rir.module.header_keys[ref.offset + j.to<unsigned short>()].ptr;
-            key_lens[j.index()] =
-                rir.module.header_keys[ref.offset + j.to<unsigned short>()].len.value();
-            vals[j.index()] = rir.module.header_values[ref.offset + j.to<unsigned short>()].ptr;
-            val_lens[j.index()] =
-                rir.module.header_values[ref.offset + j.to<unsigned short>()].len.value();
+            keys[j.index()] = rir.module
+                                  .header_keys[::rut::test::checked_test_sum<int>(
+                                      ref.offset, j.to<unsigned short>())]
+                                  .ptr;
+            key_lens[j.index()] = rir.module
+                                      .header_keys[::rut::test::checked_test_sum<int>(
+                                          ref.offset, j.to<unsigned short>())]
+                                      .len.value();
+            vals[j.index()] = rir.module
+                                  .header_values[::rut::test::checked_test_sum<int>(
+                                      ref.offset, j.to<unsigned short>())]
+                                  .ptr;
+            val_lens[j.index()] = rir.module
+                                      .header_values[::rut::test::checked_test_sum<int>(
+                                          ref.offset, j.to<unsigned short>())]
+                                      .len.value();
         }
         const u16 idx = cfg.add_response_header_set(keys, key_lens, vals, val_lens, ref.count);
         REQUIRE_EQ(idx, test::checked_test_sum<u16>(i.to<unsigned>(), 1));
@@ -24822,12 +24853,22 @@ route GET "/old" {
     u32 val_lens[4];
     REQUIRE(ref.count <= 4u);
     for (::safecpp::range_int<0, 65536> j; j < ref.count; ++j) {
-        keys[j.index()] = rir.module.header_keys[ref.offset + j.to<unsigned short>()].ptr;
+        keys[j.index()] =
+            rir.module
+                .header_keys[::rut::test::checked_test_sum<int>(ref.offset, j.to<unsigned short>())]
+                .ptr;
         key_lens[j.index()] =
-            rir.module.header_keys[ref.offset + j.to<unsigned short>()].len.value();
-        vals[j.index()] = rir.module.header_values[ref.offset + j.to<unsigned short>()].ptr;
-        val_lens[j.index()] =
-            rir.module.header_values[ref.offset + j.to<unsigned short>()].len.value();
+            rir.module
+                .header_keys[::rut::test::checked_test_sum<int>(ref.offset, j.to<unsigned short>())]
+                .len.value();
+        vals[j.index()] = rir.module
+                              .header_values[::rut::test::checked_test_sum<int>(
+                                  ref.offset, j.to<unsigned short>())]
+                              .ptr;
+        val_lens[j.index()] = rir.module
+                                  .header_values[::rut::test::checked_test_sum<int>(
+                                      ref.offset, j.to<unsigned short>())]
+                                  .len.value();
     }
     REQUIRE_EQ(cfg.add_response_header_set(keys, key_lens, vals, val_lens, ref.count), 1u);
     REQUIRE(cfg.add_jit_handler("/old", 'G', handler_fn));
@@ -24867,10 +24908,14 @@ route GET "/old" {
     // Substring-containment alone wouldn't catch a stray body payload
     // appended after the terminator.
     REQUIRE_GE(response.len.value(), 4u);
-    CHECK_EQ(response.ptr[response.len.value() - 4], '\r');
-    CHECK_EQ(response.ptr[response.len.value() - 3], '\n');
-    CHECK_EQ(response.ptr[response.len.value() - 2], '\r');
-    CHECK_EQ(response.ptr[response.len.value() - 1], '\n');
+    CHECK_EQ(response.ptr[::rut::test::checked_test_difference<long>(response.len.value(), 4)],
+             '\r');
+    CHECK_EQ(response.ptr[::rut::test::checked_test_difference<long>(response.len.value(), 3)],
+             '\n');
+    CHECK_EQ(response.ptr[::rut::test::checked_test_difference<long>(response.len.value(), 2)],
+             '\r');
+    CHECK_EQ(response.ptr[::rut::test::checked_test_difference<long>(response.len.value(), 1)],
+             '\n');
 
     close(c);
     lt.stop();
@@ -27897,7 +27942,11 @@ struct WireRequest {
                 test::add_test_count(hex);
             const auto data_start = test::checked_test_sum(test::checked_test_sum(pos, hex), 2);
             if (off > data_start)
-                test::add_test_count(body, (off - data_start) > pay ? pay : (off - data_start));
+                test::add_test_count(
+                    body,
+                    (::rut::test::checked_test_difference<unsigned int>(off, data_start)) > pay
+                        ? pay
+                        : (::rut::test::checked_test_difference<unsigned int>(off, data_start)));
             pos = test::checked_test_sum(test::checked_test_sum(data_start, pay), 2);
             test::subtract_test_count(left, pay);
         }
@@ -27994,7 +28043,12 @@ Reply read_reply(i32 fd, i32 ms) {
             if (body_off != 0) {
                 if (r.total >= 12 && buf[9] >= '0' && buf[9] <= '9')
                     r.status = test::checked_test_sum<decltype(r.status)>(
-                        (buf[9] - '0') * 100 + (buf[10] - '0') * 10, (buf[11] - '0'));
+                        ::rut::test::checked_test_sum<int>(
+                            ::rut::test::checked_test_product<int>(
+                                (::rut::test::checked_test_difference<int>(buf[9], '0')), 100),
+                            ::rut::test::checked_test_product<int>(
+                                (::rut::test::checked_test_difference<int>(buf[10], '0')), 10)),
+                        (::rut::test::checked_test_difference<int>(buf[11], '0')));
                 r.conn_close = buf_contains(buf, body_off, "Connection: close", 17);
                 for (::safecpp::range_int<0> k; test::checked_test_sum(k.value(), 2) < body_off;
                      ++k) {
@@ -28388,7 +28442,12 @@ TEST(proxy_iouring_request_body, tls_upload) {
         u32 status = 0;
         if (n >= 12)
             status = test::checked_test_sum<decltype(status)>(
-                (buf[9] - '0') * 100 + (buf[10] - '0') * 10, (buf[11] - '0'));
+                ::rut::test::checked_test_sum<int>(
+                    ::rut::test::checked_test_product<int>(
+                        (::rut::test::checked_test_difference<int>(buf[9], '0')), 100),
+                    ::rut::test::checked_test_product<int>(
+                        (::rut::test::checked_test_difference<int>(buf[10], '0')), 10)),
+                (::rut::test::checked_test_difference<int>(buf[11], '0')));
         SSL_free(ssl);
         close(fd);
         // The stopgap ceiling on TLS sits in tls_in_buf (ciphertext; ~33 KB of body
@@ -28899,7 +28958,8 @@ struct EchoHeaderServer {
                         for (::safecpp::range_int<0, UINT32_MAX + 1LL> j; j < hlen; ++j) {
                             char c = req[test::checked_test_sum(ls, j.to<unsigned>())];
                             if (c >= 'A' && c <= 'Z')
-                                c = test::checked_test_sum<char>(c - 'A', 'a');
+                                c = test::checked_test_sum<char>(
+                                    ::rut::test::checked_test_difference<int>(c, 'A'), 'a');
                             if (c != s->echo_header[j.index()]) {
                                 match = false;
                                 break;
@@ -29467,9 +29527,11 @@ struct RecordingUpstream {
     bool setup(u16 requested_port = 0) {
         thread_alive.store(false, std::memory_order_release);
         listener_failed.store(false, std::memory_order_release);
-        const u32 first_response_modes = static_cast<u32>(gate_first_response_close) +
-                                         static_cast<u32>(wait_first_response_for_peer_close) +
-                                         static_cast<u32>(stall_first_response_for_peer_close);
+        const auto first_response_modes = ::rut::test::checked_test_sum<unsigned int>(
+            ::rut::test::checked_test_sum<unsigned int>(
+                ((gate_first_response_close) ? 1u : 0u),
+                ((wait_first_response_for_peer_close) ? 1u : 0u)),
+            ((stall_first_response_for_peer_close) ? 1u : 0u));
         if (first_response_modes > 1) return false;
         auto lfd = create_listen_socket(requested_port);
         if (!lfd.has_value()) return false;
@@ -30990,8 +31052,11 @@ static bool normalize_public_date(char* data, u32 length) {
     const auto is_digit = [](char c) { return c >= '0' && c <= '9'; };
     const auto two_digits = [&](u32 offset) {
         return is_digit(date[offset]) && is_digit(date[test::checked_test_sum(offset, 1)])
-                   ? test::checked_test_sum<i64>((date[offset] - '0') * 10,
-                                                 (date[test::checked_test_sum(offset, 1)] - '0'))
+                   ? test::checked_test_sum<i64>(
+                         ::rut::test::checked_test_product<int>(
+                             (::rut::test::checked_test_difference<int>(date[offset], '0')), 10),
+                         (::rut::test::checked_test_difference<int>(
+                             date[test::checked_test_sum(offset, 1)], '0')))
                    : i64{100};
     };
     if (!token_is_one_of(date, kWeekdays, sizeof(kWeekdays) / sizeof(kWeekdays[0])) ||
@@ -31053,8 +31118,11 @@ static bool normalize_lowercase_date(char* data, u32 length) {
     const auto is_digit = [](char c) { return c >= '0' && c <= '9'; };
     const auto two_digits = [&](u32 offset) {
         return is_digit(date[offset]) && is_digit(date[test::checked_test_sum(offset, 1)])
-                   ? test::checked_test_sum<i64>((date[offset] - '0') * 10,
-                                                 (date[test::checked_test_sum(offset, 1)] - '0'))
+                   ? test::checked_test_sum<i64>(
+                         ::rut::test::checked_test_product<int>(
+                             (::rut::test::checked_test_difference<int>(date[offset], '0')), 10),
+                         (::rut::test::checked_test_difference<int>(
+                             date[test::checked_test_sum(offset, 1)], '0')))
                    : i64{100};
     };
     if (!token_is_one_of(date, kWeekdays, sizeof(kWeekdays) / sizeof(kWeekdays[0])) ||
@@ -34333,7 +34401,10 @@ TEST(shard, serves_http2_jit_target_transform_after_timer_resume_fails_closed) {
     // one leave in h2_resume_jit_handler's local-400 branch. Omitting that
     // resume leave leaves an odd delta, so require a monotonic even delta.
     CHECK_GE(epoch_after, epoch_before);
-    const u64 epoch_delta = epoch_after >= epoch_before ? epoch_after - epoch_before : 0;
+    const u64 epoch_delta =
+        epoch_after >= epoch_before
+            ? ::rut::test::checked_test_difference<unsigned long>(epoch_after, epoch_before)
+            : 0;
     CHECK_GE(epoch_delta, 2u);
     CHECK_EQ(epoch_delta % 2u, 0u);
     usleep(100000);
@@ -35296,7 +35367,8 @@ static bool validate_public_complete_access_target_66(const AccessLogEntry* entr
     const std::string exact = " GET " + std::string(kPublicAccessTarget66) + " 204 ";
     const size_t exact_offset = text.find(exact);
     return exact_offset != std::string::npos &&
-           text.find(exact, exact_offset + 1u) == std::string::npos &&
+           text.find(exact, ::rut::test::checked_test_sum<unsigned long>(exact_offset, 1u)) ==
+               std::string::npos &&
            text.find("<request-target-") == std::string::npos;
 }
 
@@ -36761,7 +36833,7 @@ TEST(route, request_policy_buffers_fixed_content_length_body) {
                                         "POST /api?q=body HTTP/1.1\r\nHost: client.example\r\n"
                                         "Content-Length: 6\r\nX-Test: yes\r\n\r\n");
     REQUIRE_GT(coalesced_head, 0);
-    REQUIRE_LT(static_cast<u32>(coalesced_head) + sizeof(coalesced_body),
+    REQUIRE_LT(test::checked_test_sum<size_t>(coalesced_head, sizeof(coalesced_body)),
                static_cast<u32>(sizeof(coalesced)));
     memcpy(coalesced + coalesced_head, coalesced_body, sizeof(coalesced_body));
     i32 client = connect_to(proxy.port);
@@ -37243,7 +37315,8 @@ TEST(route, failure_policy_connect_error_serializes_binary_body_and_releases_slo
             if (body_start == 0) {
                 body_start = find_test_http_header_end(out, total);
             }
-            if (body_start != 0 && total >= body_start + sizeof(body))
+            if (body_start != 0 &&
+                total >= ::rut::test::checked_test_sum<unsigned long>(body_start, sizeof(body)))
                 return static_cast<i32>(total);
         }
         return static_cast<i32>(total);
@@ -44280,7 +44353,10 @@ TEST(route, ordinary_source_validated_failure_late_successor_iouring) {
                 REQUIRE_LE(fragment_len,
                            test::checked_test_difference<size_t>(sizeof(kRequestTwo) - 1u,
                                                                  raw_request_len));
-                const u8* bytes = backend.buf_base + static_cast<u64>(buf_id) * kProvidedBufSize;
+                const u8* bytes =
+                    backend.buf_base +
+                    ::rut::test::checked_test_product<unsigned long>(
+                        ::rut::test::checked_test_integer<unsigned long>(buf_id), kProvidedBufSize);
                 REQUIRE_EQ(memcmp(bytes, kRequestTwo + raw_request_len, fragment_len), 0);
                 memcpy(raw_request + raw_request_len, bytes, fragment_len);
                 test::add_test_count(raw_request_len, fragment_len);
@@ -44955,7 +45031,10 @@ TEST(route, ordinary_source_validated_failure_late_strict_successor_iouring) {
                 REQUIRE_LE(fragment_len,
                            test::checked_test_difference<size_t>(sizeof(kRequestTwo) - 1u,
                                                                  raw_request_len));
-                const u8* bytes = backend.buf_base + static_cast<u64>(buf_id) * kProvidedBufSize;
+                const u8* bytes =
+                    backend.buf_base +
+                    ::rut::test::checked_test_product<unsigned long>(
+                        ::rut::test::checked_test_integer<unsigned long>(buf_id), kProvidedBufSize);
                 REQUIRE_EQ(memcmp(bytes, kRequestTwo + raw_request_len, fragment_len), 0);
                 memcpy(raw_request + raw_request_len, bytes, fragment_len);
                 test::add_test_count(raw_request_len, fragment_len);
@@ -49413,8 +49492,9 @@ TEST(
     REQUIRE_LT(expected_request_one_head_len, static_cast<int>(sizeof(expected_request_one_head)));
     REQUIRE_EQ(backend.request_history_header_len[0],
                static_cast<u32>(expected_request_one_head_len));
-    REQUIRE_EQ(backend.request_history_len[0],
-               static_cast<u32>(expected_request_one_head_len) + sizeof(kRequestBodyOne));
+    REQUIRE_EQ(
+        backend.request_history_len[0],
+        test::checked_test_sum<size_t>(expected_request_one_head_len, sizeof(kRequestBodyOne)));
     CHECK_EQ(
         memcmp(
             backend.request_history[0], expected_request_one_head, expected_request_one_head_len),
@@ -49447,8 +49527,9 @@ TEST(
     REQUIRE_LT(expected_request_two_head_len, static_cast<int>(sizeof(expected_request_two_head)));
     REQUIRE_EQ(backend.request_history_header_len[1],
                static_cast<u32>(expected_request_two_head_len));
-    REQUIRE_EQ(backend.request_history_len[1],
-               static_cast<u32>(expected_request_two_head_len) + sizeof(kRequestBodyTwo));
+    REQUIRE_EQ(
+        backend.request_history_len[1],
+        test::checked_test_sum<size_t>(expected_request_two_head_len, sizeof(kRequestBodyTwo)));
     CHECK_EQ(
         memcmp(
             backend.request_history[1], expected_request_two_head, expected_request_two_head_len),
@@ -50719,7 +50800,7 @@ TEST(
     REQUIRE_LT(expected_request_head_len, static_cast<int>(sizeof(expected_request_head)));
     REQUIRE_EQ(backend.request_history_header_len[0], static_cast<u32>(expected_request_head_len));
     REQUIRE_EQ(backend.request_history_len[0],
-               static_cast<u32>(expected_request_head_len) + sizeof(kRequestBody));
+               test::checked_test_sum<size_t>(expected_request_head_len, sizeof(kRequestBody)));
     CHECK_EQ(memcmp(backend.request_history[0],
                     expected_request_head,
                     static_cast<u32>(expected_request_head_len)),
@@ -51705,7 +51786,8 @@ TEST(
 
     std::vector<char> prefix(kPrefixLen);
     for (::safecpp::range_int<0, __int128_t{kPrefixLen} + 1> i; i < kPrefixLen; ++i)
-        prefix[i.index()] = ::rut::test::checked_test_integer<char>('a' + (i.to<unsigned>() % 26));
+        prefix[i.index()] = ::rut::test::checked_test_integer<char>(
+            ::rut::test::checked_test_sum<unsigned int>('a', (i.to<unsigned>() % 26)));
 
     const std::string origin_header =
         "HTTP/1.1 200 OK\r\n"
@@ -51861,7 +51943,8 @@ TEST(
 
     std::vector<char> prefix(kPrefixLen);
     for (::safecpp::range_int<0, __int128_t{kPrefixLen} + 1> i; i < kPrefixLen; ++i)
-        prefix[i.index()] = ::rut::test::checked_test_integer<char>('a' + (i.to<unsigned>() % 26));
+        prefix[i.index()] = ::rut::test::checked_test_integer<char>(
+            ::rut::test::checked_test_sum<unsigned int>('a', (i.to<unsigned>() % 26)));
     const std::string origin_header =
         "HTTP/1.1 200 OK\r\n"
         "Server: origin\r\n"
@@ -54878,7 +54961,8 @@ TEST(
                                        "Content-Type: application/octet-stream\r\n\r\n",
                                        backend.port);
     REQUIRE_GT(expected_header_len, 0);
-    REQUIRE_LT(static_cast<u32>(expected_header_len) + sizeof(kBody), sizeof(expected_request));
+    REQUIRE_LT(test::checked_test_sum<size_t>(expected_header_len, sizeof(kBody)),
+               sizeof(expected_request));
     __builtin_memcpy(expected_request + expected_header_len, kBody, sizeof(kBody));
     const auto expected_request_len =
         test::checked_test_sum<size_t>(expected_header_len, sizeof(kBody));
@@ -54998,7 +55082,8 @@ TEST(
                                    "Content-Type: application/octet-stream\r\n\r\n",
                                    backend.port);
     REQUIRE_GT(expected_header_len, 0);
-    REQUIRE_LT(static_cast<u32>(expected_header_len) + sizeof(kBody), sizeof(expected_request));
+    REQUIRE_LT(test::checked_test_sum<size_t>(expected_header_len, sizeof(kBody)),
+               sizeof(expected_request));
     __builtin_memcpy(expected_request + expected_header_len, kBody, sizeof(kBody));
     const auto expected_request2_len =
         test::checked_test_sum<size_t>(expected_header_len, sizeof(kBody));
@@ -55268,7 +55353,8 @@ TEST(
                                        "Content-Type: application/octet-stream\r\n\r\n",
                                        backend.port);
     REQUIRE_GT(expected_header_len, 0);
-    REQUIRE_LT(static_cast<u32>(expected_header_len) + sizeof(kBody), sizeof(expected_request));
+    REQUIRE_LT(test::checked_test_sum<size_t>(expected_header_len, sizeof(kBody)),
+               sizeof(expected_request));
     __builtin_memcpy(expected_request + expected_header_len, kBody, sizeof(kBody));
     const auto expected_request_len =
         test::checked_test_sum<size_t>(expected_header_len, sizeof(kBody));
@@ -55490,7 +55576,8 @@ TEST(
                                    "Content-Type: application/octet-stream\r\n\r\n",
                                    backend.port);
     REQUIRE_GT(expected_header_len, 0);
-    REQUIRE_LT(static_cast<u32>(expected_header_len) + sizeof(kBody), sizeof(expected_request));
+    REQUIRE_LT(test::checked_test_sum<size_t>(expected_header_len, sizeof(kBody)),
+               sizeof(expected_request));
     __builtin_memcpy(expected_request + expected_header_len, kBody, sizeof(kBody));
     const auto expected_request2_len =
         test::checked_test_sum<size_t>(expected_header_len, sizeof(kBody));
@@ -55740,7 +55827,8 @@ TEST(
                                        "Content-Type: application/octet-stream\r\n\r\n",
                                        backend.port);
     REQUIRE_GT(expected_header_len, 0);
-    REQUIRE_LT(static_cast<u32>(expected_header_len) + sizeof(kBody), sizeof(expected_request));
+    REQUIRE_LT(test::checked_test_sum<size_t>(expected_header_len, sizeof(kBody)),
+               sizeof(expected_request));
     __builtin_memcpy(expected_request + expected_header_len, kBody, sizeof(kBody));
     const auto expected_request_len =
         test::checked_test_sum<size_t>(expected_header_len, sizeof(kBody));
@@ -55823,7 +55911,8 @@ TEST(
                                    "Content-Type: application/octet-stream\r\n\r\n",
                                    backend.port);
     REQUIRE_GT(expected_header_len, 0);
-    REQUIRE_LT(static_cast<u32>(expected_header_len) + sizeof(kBody), sizeof(expected_request));
+    REQUIRE_LT(test::checked_test_sum<size_t>(expected_header_len, sizeof(kBody)),
+               sizeof(expected_request));
     __builtin_memcpy(expected_request + expected_header_len, kBody, sizeof(kBody));
     const auto expected_request2_len =
         test::checked_test_sum<size_t>(expected_header_len, sizeof(kBody));

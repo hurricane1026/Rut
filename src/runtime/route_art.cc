@@ -479,7 +479,7 @@ bool ArtTrie::insert(Str path, u8 method_char, u16 route_idx) {
                         rollback();
                         return false;
                     }
-                    const i64 slot = range_int{slot1}.value() - 1;
+                    const i64 slot = (range_int{slot1} - range_constant<1>()).value();
                     tail_ref = add_child(tail_ref, key.to<u8>(), n.children[slot]);
                     if (tail_ref == kArtInvalidChildRef) {
                         rollback();

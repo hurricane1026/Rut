@@ -3,6 +3,7 @@
 #include "rut/common/checked_index_range.h"
 #include "rut/compiler/concurrency_verifier.h"
 #include "safecpp/checked_index_range.h"
+#include "test.h"
 
 #include <stdio.h>
 
@@ -46,7 +47,7 @@ inline int export_concurrency_reference(const verify::Model& model, verify::Limi
         const auto& action = model.actions[i.index()];
         printf("%s[actor |-> %u, source |-> %u, target |-> %u, fair |-> %u, needs |-> ",
                i.to<unsigned>() ? ",\n" : "",
-               action.actor + 1,
+               checked_test_sum<unsigned>(action.actor, 1),
                action.from,
                action.to,
                action.fairness);

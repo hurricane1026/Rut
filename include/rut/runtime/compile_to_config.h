@@ -91,7 +91,7 @@ inline bool redirect_references_valid(const rir::Module& mod) {
                 const i64 id = inst.imm.i32_val;
                 if (inst.operand_count != 0 || id <= 0 ||
                     id > range_int{mod.redirect_policy_count}.value() ||
-                    !redirect_policy_spec_valid(mod.redirect_policies[id - 1]))
+                    !redirect_policy_spec_valid(mod.redirect_policies[::rut::one_based_index(id)]))
                     return false;
             }
         }
@@ -222,8 +222,8 @@ inline bool strict_local_response_activation_matches_expected(const RouteConfig&
     auto mapped_policy_equal = [&](u16 actual_id, u16 wanted_id) {
         if (actual_id == 0 || wanted_id == 0) return actual_id == wanted_id;
         return strict_local_response_policy_spec_equal(
-            cfg.strict_local_response_policies[actual_id - 1],
-            expected.strict_local_response_policies[wanted_id - 1]);
+            cfg.strict_local_response_policies[::rut::one_based_index(actual_id)],
+            expected.strict_local_response_policies[::rut::one_based_index(wanted_id)]);
     };
     for (::safecpp::range_int<0, __int128_t{kStrictLocalResponseMethodSlots} + 1> slot;
          slot < kStrictLocalResponseMethodSlots;
@@ -568,10 +568,11 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
         if ((bundle.failure_policy_id != 0 &&
              (bundle.failure_policy_id > mod.failure_policy_count ||
               !forward_failure_policy_spec_valid(
-                  mod.failure_policies[bundle.failure_policy_id - 1]))) ||
+                  mod.failure_policies[::rut::one_based_index(bundle.failure_policy_id)]))) ||
             (bundle.response_policy_id != 0 &&
              (bundle.response_policy_id > mod.response_policy_count ||
-              !response_policy_spec_valid(mod.response_policies[bundle.response_policy_id - 1]))) ||
+              !response_policy_spec_valid(
+                  mod.response_policies[::rut::one_based_index(bundle.response_policy_id)]))) ||
             (bundle.response_read_timeout_seconds != 0 &&
              !response_read_timeout_seconds_valid(bundle.response_read_timeout_seconds)) ||
             !forward_response_buffering_mode_valid(bundle.response_buffering) ||
@@ -582,8 +583,8 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
             // rejection here in case a hand-built module skipped analyze.
             (bundle.response_policy_id != 0 &&
              bundle.response_policy_id <= mod.response_policy_count &&
-             mod.response_policies[bundle.response_policy_id - 1].header_order ==
-                 ResponsePolicyHeaderOrder::Upstream &&
+             mod.response_policies[::rut::one_based_index(bundle.response_policy_id)]
+                     .header_order == ResponsePolicyHeaderOrder::Upstream &&
              (bundle.response_read_timeout_seconds != 0 ||
               bundle.response_buffering != ForwardResponseBufferingMode::None ||
               bundle.timeout_failure_policy_id != 0)) ||
@@ -597,7 +598,7 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
             // analyze.
             (bundle.failure_policy_id != 0 &&
              bundle.failure_policy_id <= mod.failure_policy_count &&
-             mod.failure_policies[bundle.failure_policy_id - 1].header_order ==
+             mod.failure_policies[::rut::one_based_index(bundle.failure_policy_id)].header_order ==
                  FailurePolicyHeaderOrder::LengthTypeDateServer &&
              bundle.response_read_timeout_seconds != 0))
             return false;
@@ -608,25 +609,25 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
              bundle.timeout_failure_policy_id == 0 ||
              bundle.timeout_failure_policy_id > mod.failure_policy_count ||
              !complete_content_length_buffering_policies_valid(
-                 mod.response_policies[bundle.response_policy_id - 1],
-                 mod.failure_policies[bundle.failure_policy_id - 1],
-                 mod.failure_policies[bundle.timeout_failure_policy_id - 1])))
+                 mod.response_policies[::rut::one_based_index(bundle.response_policy_id)],
+                 mod.failure_policies[::rut::one_based_index(bundle.failure_policy_id)],
+                 mod.failure_policies[::rut::one_based_index(bundle.timeout_failure_policy_id)])))
             return false;
         if (bundle.timeout_failure_policy_id != 0) {
             if (bundle.response_policy_id == 0 || bundle.failure_policy_id == 0 ||
                 bundle.timeout_failure_policy_id > mod.failure_policy_count ||
                 !forward_timeout_failure_policy_spec_valid(
-                    mod.failure_policies[bundle.timeout_failure_policy_id - 1]))
+                    mod.failure_policies[::rut::one_based_index(bundle.timeout_failure_policy_id)]))
                 return false;
             const bool response_suppress =
-                mod.response_policies[bundle.response_policy_id - 1].head_mode ==
-                ResponsePolicyHeadMode::SuppressBody;
+                mod.response_policies[::rut::one_based_index(bundle.response_policy_id)]
+                    .head_mode == ResponsePolicyHeadMode::SuppressBody;
             const bool failure_suppress =
-                mod.failure_policies[bundle.failure_policy_id - 1].head_mode ==
+                mod.failure_policies[::rut::one_based_index(bundle.failure_policy_id)].head_mode ==
                 FailurePolicyHeadMode::SuppressBody;
             const bool timeout_suppress =
-                mod.failure_policies[bundle.timeout_failure_policy_id - 1].head_mode ==
-                FailurePolicyHeadMode::SuppressBody;
+                mod.failure_policies[::rut::one_based_index(bundle.timeout_failure_policy_id)]
+                    .head_mode == FailurePolicyHeadMode::SuppressBody;
             if (response_suppress != failure_suppress || failure_suppress != timeout_suppress)
                 return false;
         }

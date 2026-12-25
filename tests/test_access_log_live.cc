@@ -18,7 +18,7 @@ AccessLogEntry live_entry(u64 sequence) {
     entry.resp_size = test::checked_test_product<decltype(entry.resp_size)>(sequence, 3u);
     entry.upstream_us = test::checked_test_product<decltype(entry.upstream_us)>(sequence, 5u);
     entry.addr = static_cast<u32>(sequence ^ 0x0100007fu);
-    entry.status = static_cast<u16>(200u + sequence % 300u);
+    entry.status = ::rut::test::checked_test_sum<decltype(entry.status)>(200u, sequence % 300u);
     entry.method = static_cast<u8>(sequence % 10u);
     entry.shard_id = static_cast<u8>(sequence % 64u);
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < sizeof(entry.path); ++i)

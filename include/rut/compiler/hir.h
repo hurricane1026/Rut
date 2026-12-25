@@ -21,6 +21,7 @@
 #include "rut/compiler/diagnostic.h"
 #include "rut/compiler/integer_type.h"
 #include "rut/compiler/node_pool.h"
+#include "rut/compiler/recursion_depth.h"
 #include "rut/runtime/arena.h"
 #include "rut/runtime/json.h"
 #include "safecpp/checked_index_range.h"
@@ -722,15 +723,18 @@ struct HirExpr {
         value.kind == HirExprKind::HashCount)
         return true;
     if (value.kind == HirExprKind::BoundValue) return false;
-    if (value.lhs && hir_requires_ordered_evaluation(*value.lhs, depth + 1)) return true;
-    if (value.rhs && hir_requires_ordered_evaluation(*value.rhs, depth + 1)) return true;
+    if (value.lhs && hir_requires_ordered_evaluation(*value.lhs, next_recursion_depth(depth)))
+        return true;
+    if (value.rhs && hir_requires_ordered_evaluation(*value.rhs, next_recursion_depth(depth)))
+        return true;
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < value.args.len; ++i)
         if (value.args[i.index()] &&
-            hir_requires_ordered_evaluation(*value.args[i.index()], depth + 1))
+            hir_requires_ordered_evaluation(*value.args[i.index()], next_recursion_depth(depth)))
             return true;
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < value.field_inits.len; ++i)
         if (value.field_inits[i.index()].value &&
-            hir_requires_ordered_evaluation(*value.field_inits[i.index()].value, depth + 1))
+            hir_requires_ordered_evaluation(*value.field_inits[i.index()].value,
+                                            next_recursion_depth(depth)))
             return true;
     return false;
 }
@@ -738,15 +742,18 @@ struct HirExpr {
 [[nodiscard]] inline bool hir_contains_respond_guard_then(const HirExpr& value, i64 depth = 0) {
     if (depth > 128) return true;
     if (value.kind == HirExprKind::RespondGuardThen) return true;
-    if (value.lhs && hir_contains_respond_guard_then(*value.lhs, depth + 1)) return true;
-    if (value.rhs && hir_contains_respond_guard_then(*value.rhs, depth + 1)) return true;
+    if (value.lhs && hir_contains_respond_guard_then(*value.lhs, next_recursion_depth(depth)))
+        return true;
+    if (value.rhs && hir_contains_respond_guard_then(*value.rhs, next_recursion_depth(depth)))
+        return true;
     for (::safecpp::range_int<0> i; i < range_int{value.args.len}.value(); ++i)
         if (value.args[i.index()] &&
-            hir_contains_respond_guard_then(*value.args[i.index()], depth + 1))
+            hir_contains_respond_guard_then(*value.args[i.index()], next_recursion_depth(depth)))
             return true;
     for (::safecpp::range_int<0> i; i < range_int{value.field_inits.len}.value(); ++i)
         if (value.field_inits[i.index()].value &&
-            hir_contains_respond_guard_then(*value.field_inits[i.index()].value, depth + 1))
+            hir_contains_respond_guard_then(*value.field_inits[i.index()].value,
+                                            next_recursion_depth(depth)))
             return true;
     return false;
 }

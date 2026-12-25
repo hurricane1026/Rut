@@ -918,7 +918,8 @@ static ProcFailureProbe probe_proc(pid_t pid) {
         while (std::getline(lines, line)) {
             const size_t colon = line.find(':');
             if (colon == std::string::npos) continue;
-            std::istringstream value(line.substr(colon + 1));
+            std::istringstream value(
+                line.substr(::rut::test::checked_test_sum<unsigned long>(colon, 1)));
             if (line.rfind("Uid:", 0) == 0) {
                 unsigned long ignored = 0;
                 uid = static_cast<bool>(value >> ignored);
@@ -1903,7 +1904,9 @@ static bool valid_wildcard_settlement(const WildcardAttemptSettlementV1& settlem
         case WildcardAttemptSettlementKind::MutationSettled:
             return settlement.mode != WildcardAttemptMode::Canonical &&
                    settlement.terminal_phase == wildcard_rejection_checkpoint(settlement.mode) &&
-                   settlement.sequence == wildcard_phase_sequence(settlement.terminal_phase) + 1u;
+                   settlement.sequence ==
+                       ::rut::test::checked_test_sum<unsigned long>(
+                           wildcard_phase_sequence(settlement.terminal_phase), 1u);
     }
     return false;
 }
@@ -1936,7 +1939,8 @@ static bool decode_wildcard_settlement(const std::vector<unsigned char>& payload
         case static_cast<u64>(WildcardAttemptSettlementKind::MutationSettled):
             valid = fields[2] != static_cast<u64>(WildcardAttemptMode::Canonical) &&
                     fields[4] == wildcard_rejection_checkpoint_value(fields[2]) &&
-                    fields[5] == wildcard_phase_sequence_value(fields[4]) + 1u;
+                    fields[5] == ::rut::test::checked_test_sum<unsigned long>(
+                                     wildcard_phase_sequence_value(fields[4]), 1u);
             break;
     }
     if (!valid) return false;
@@ -2719,6 +2723,19 @@ static ExactCustodyPeek peek_exact_custody(int fd, bool peer_hup) {
     return peer_hup ? ExactCustodyPeek::Eof : ExactCustodyPeek::Record;
 }
 
+struct CustodyRightsSize {
+    size_t bytes;
+    size_t length;
+    size_t space;
+};
+
+static constexpr CustodyRightsSize custody_rights_size(bool has_pidfd) {
+    constexpr size_t kPair = 2 * sizeof(int);
+    constexpr size_t kTriple = 3 * sizeof(int);
+    return has_pidfd ? CustodyRightsSize{kTriple, CMSG_LEN(kTriple), CMSG_SPACE(kTriple)}
+                     : CustodyRightsSize{kPair, CMSG_LEN(kPair), CMSG_SPACE(kPair)};
+}
+
 static bool send_exact_custody(int fd,
                                const Token& token,
                                const ExactCustodyRecord& record,
@@ -2726,7 +2743,7 @@ static bool send_exact_custody(int fd,
                                std::chrono::steady_clock::time_point deadline) {
     const std::vector<unsigned char> wire = encode_exact_custody(record, token);
     std::array<int, 3> fds{rights.guard, rights.pidfd, rights.directory};
-    const std::size_t count = record.has_pidfd != 0u ? 3u : 2u;
+    const auto sizes = custody_rights_size(record.has_pidfd != 0u);
     if (record.has_pidfd == 0u) fds[1] = rights.directory;
     if (fd < 0 || rights.guard < 0 || rights.directory < 0 ||
         (record.has_pidfd != 0u && rights.pidfd < 0) || !wait_fd(fd, POLLOUT, deadline))
@@ -2737,12 +2754,12 @@ static bool send_exact_custody(int fd,
     message.msg_iov = &vector;
     message.msg_iovlen = 1;
     message.msg_control = control.data();
-    message.msg_controllen = CMSG_SPACE(count * sizeof(int));
+    message.msg_controllen = sizes.space;
     cmsghdr* header = CMSG_FIRSTHDR(&message);
     header->cmsg_level = SOL_SOCKET;
     header->cmsg_type = SCM_RIGHTS;
-    header->cmsg_len = CMSG_LEN(count * sizeof(int));
-    memcpy(CMSG_DATA(header), fds.data(), count * sizeof(int));
+    header->cmsg_len = sizes.length;
+    memcpy(CMSG_DATA(header), fds.data(), sizes.bytes);
     ssize_t sent;
     do {
         sent = sendmsg(fd, &message, MSG_NOSIGNAL);
@@ -2792,9 +2809,9 @@ static bool receive_exact_custody(int fd,
         else if (header->cmsg_type == SCM_CREDENTIALS && credentials_header == nullptr)
             credentials_header = header;
     }
-    const std::size_t expected_count = record.has_pidfd != 0u ? 3u : 2u;
+    const auto sizes = custody_rights_size(record.has_pidfd != 0u);
     if (header_count != 2u || rights_header == nullptr || credentials_header == nullptr ||
-        rights_header->cmsg_len != CMSG_LEN(expected_count * sizeof(int)) ||
+        rights_header->cmsg_len != sizes.length ||
         credentials_header->cmsg_len != CMSG_LEN(sizeof(struct ucred))) {
         close_rights_in_message(message);
         return false;
@@ -2807,7 +2824,7 @@ static bool receive_exact_custody(int fd,
         return false;
     }
     std::array<int, 3> fds{-1, -1, -1};
-    memcpy(fds.data(), CMSG_DATA(rights_header), expected_count * sizeof(int));
+    memcpy(fds.data(), CMSG_DATA(rights_header), sizes.bytes);
     rights.guard = fds[0];
     rights.pidfd = record.has_pidfd != 0u ? fds[1] : -1;
     rights.directory = record.has_pidfd != 0u ? fds[2] : fds[1];
@@ -5927,7 +5944,8 @@ static bool normalize_http_date_wire(const std::string& wire,
     const std::string marker = "\r\nDate: ";
     const std::size_t date_start = wire.find(marker);
     if (date_start == std::string::npos ||
-        wire.find(marker, date_start + 1u) != std::string::npos) {
+        wire.find(marker, ::rut::test::checked_test_sum<unsigned long>(date_start, 1u)) !=
+            std::string::npos) {
         error = "HTTP Date wire framing was not unique";
         return false;
     }
@@ -9924,8 +9942,8 @@ static bool retained_anchor_self_check(std::string& error) {
         if (caller == 0) return static_cast<uid_t>(1);
         if (caller == 1) return static_cast<uid_t>(2);
         if (caller == std::numeric_limits<uid_t>::max())
-            return static_cast<uid_t>(caller - static_cast<uid_t>(1));
-        return static_cast<uid_t>(caller + static_cast<uid_t>(1));
+            return ::rut::test::checked_test_difference<uid_t>(caller, 1u);
+        return ::rut::test::checked_test_sum<uid_t>(caller, 1u);
     };
     const auto rejects_uid_slot = [&](size_t slot) {
         RetainedAnchorEvidence changed = retained_sudo;
@@ -10680,7 +10698,8 @@ static bool read_bundle_status_evidence(const identity_bundle::RoleBundle& role,
     while (std::getline(lines, line)) {
         const size_t colon = line.find(':');
         if (colon == std::string::npos) continue;
-        std::istringstream value(line.substr(colon + 1));
+        std::istringstream value(
+            line.substr(::rut::test::checked_test_sum<unsigned long>(colon, 1)));
         if (line.rfind("NoNewPrivs:", 0) == 0) {
             int parsed = -1;
             if (!(value >> parsed) || (parsed != 0 && parsed != 1)) return false;
@@ -13626,11 +13645,11 @@ static bool wildcard_attempt_codec_self_check(std::string& error) {
                               checkpoint,
                               wildcard_phase_sequence(checkpoint));
         WildcardAttemptDecisionV1 decoded_decision;
-        const WildcardAttemptSettlementV1 settlement =
-            wildcard_settlement(mode,
-                                WildcardAttemptSettlementKind::MutationSettled,
-                                checkpoint,
-                                wildcard_phase_sequence(checkpoint) + 1u);
+        const WildcardAttemptSettlementV1 settlement = wildcard_settlement(
+            mode,
+            WildcardAttemptSettlementKind::MutationSettled,
+            checkpoint,
+            ::rut::test::checked_test_sum<unsigned long>(wildcard_phase_sequence(checkpoint), 1u));
         WildcardAttemptSettlementV1 decoded_settlement;
         if (!decode_wildcard_decision(encode_wildcard_decision(rejection), decoded_decision) ||
             !decode_wildcard_settlement(encode_wildcard_settlement(settlement),
@@ -13920,7 +13939,8 @@ static bool drive_wildcard_mutation(WildcardAttemptStateMachine& machine,
            machine.settle(wildcard_settlement(mode,
                                               WildcardAttemptSettlementKind::MutationSettled,
                                               checkpoint,
-                                              wildcard_phase_sequence(checkpoint) + 1u,
+                                              ::rut::test::checked_test_sum<unsigned long>(
+                                                  wildcard_phase_sequence(checkpoint), 1u),
                                               transaction_id)) &&
            machine.mutation_rejected();
 }
@@ -13972,7 +13992,8 @@ static bool wildcard_attempt_state_self_check(std::string& error) {
             wildcard_settlement(terminal_mutation_mode,
                                 WildcardAttemptSettlementKind::MutationSettled,
                                 terminal_mutation_phase,
-                                wildcard_phase_sequence(terminal_mutation_phase) + 1u)) ||
+                                ::rut::test::checked_test_sum<unsigned long>(
+                                    wildcard_phase_sequence(terminal_mutation_phase), 1u))) ||
         !mutation_replay.failed() || mutation_replay.complete() ||
         mutation_replay.mutation_rejected()) {
         error = "valid replay after mutation rejection did not poison terminal state";
@@ -13984,7 +14005,8 @@ static bool wildcard_attempt_state_self_check(std::string& error) {
             wildcard_settlement(terminal_mutation_mode,
                                 WildcardAttemptSettlementKind::MutationSettled,
                                 terminal_mutation_phase,
-                                wildcard_phase_sequence(terminal_mutation_phase) + 1u,
+                                ::rut::test::checked_test_sum<unsigned long>(
+                                    wildcard_phase_sequence(terminal_mutation_phase), 1u),
                                 0x378u)) ||
         !mutation_wrong_binding.failed() || mutation_wrong_binding.complete() ||
         mutation_wrong_binding.mutation_rejected()) {

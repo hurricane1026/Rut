@@ -107,7 +107,9 @@ inline bool ipv4_in_cidr(u32 ip_net, Str cidr) {
     if (!bounded_prefix.try_set(prefix)) return false;
     const auto shift = range_constant<32>() - bounded_prefix;
     constexpr decltype(net_ip_net) kOne = 1;
-    const auto mask = ~((kOne << shift.to<decltype(net_ip_net)>()) - kOne);
+    decltype(net_ip_net) host_mask;
+    if (!try_difference(kOne << shift.to<decltype(net_ip_net)>(), kOne, &host_mask)) return false;
+    const auto mask = ~host_mask;
     return (ip_host & mask) == (net_host & mask);
 }
 }  // namespace rut

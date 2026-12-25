@@ -6018,7 +6018,8 @@ TEST(load_balance, grpc_dispatch_balances_independent_rpcs_and_releases_on_close
                                 {{":authority", 10}, {"x", 1}},
                                 {{"content-type", 12}, {"application/grpc", 16}}};
     for (::safecpp::range_int<0, 5> i; i < 4; ++i) {
-        const unsigned sid = 2u * i.to<unsigned short>() + 1u;
+        const unsigned sid = ::rut::test::checked_test_sum<unsigned int>(
+            ::rut::test::checked_test_product<unsigned int>(2u, i.to<unsigned short>()), 1u);
         REQUIRE(down_h2->open_stream(sid) != nullptr);
         down->forward_load_balance = {
             test::checked_test_sum<u16>(i.to<unsigned short>(), 1u),
@@ -6105,7 +6106,8 @@ TEST(load_balance, consistent_hash_grpc_rpc_affinity_ignores_active_counts_and_r
     const u32 selected = select_forward_backend(cfg.get(), 0, hash, 0, 2, 0, 0);
     REQUIRE(selected < 2);
     for (::safecpp::range_int<0, 5> i; i < 4; ++i) {
-        const unsigned sid = 2u * i.to<unsigned short>() + 1u;
+        const unsigned sid = ::rut::test::checked_test_sum<unsigned int>(
+            ::rut::test::checked_test_product<unsigned int>(2u, i.to<unsigned short>()), 1u);
         REQUIRE(down_h2->open_stream(sid) != nullptr);
         down->forward_load_balance = hash;
         down->forward_load_balance.site = test::checked_test_sum<u16>(i.to<unsigned short>(), 1u);

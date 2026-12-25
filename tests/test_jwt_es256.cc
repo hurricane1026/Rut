@@ -148,7 +148,8 @@ TEST(jwt_es256, shard_activation_configuration_ownership_and_revocation) {
     REQUIRE(fixture.init());
     char policy_bytes[4096];
     json::Writer text{policy_bytes};
-    text.text({fixture.policy.ptr, fixture.policy.len.value() - 1});
+    text.text(
+        {fixture.policy.ptr, ::rut::test::checked_test_difference(fixture.policy.len.value(), 1)});
     text.text(lit_str(R"(,"revokedJtis":["revoked"],"issuedAfter":100})"));
     REQUIRE(text.ok);
     const Str policy{policy_bytes, text.len};
@@ -172,7 +173,9 @@ TEST(jwt_es256, shard_activation_configuration_ownership_and_revocation) {
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < sizeof(tails) / sizeof(tails[0]); ++i) {
         char claim_bytes[1024];
         json::Writer claims{claim_bytes, sizeof(claim_bytes)};
-        claims.text({test::Es256Fixture::claims.ptr, test::Es256Fixture::claims.len.value() - 1});
+        claims.text(
+            {test::Es256Fixture::claims.ptr,
+             ::rut::test::checked_test_difference(test::Es256Fixture::claims.len.value(), 1)});
         claims.text(tails[i.index()]);
         REQUIRE(claims.ok);
         signed_token = fixture.sign(test::Es256Fixture::header, {claim_bytes, claims.len}, token);
@@ -192,7 +195,8 @@ TEST(jwt_es256, shard_activation_configuration_ownership_and_revocation) {
         2, policy, document, signed_token, 1700000000, payload, sizeof(payload), &length));
     Es256Policy invalid;
     json::Writer remote{policy_bytes};
-    remote.text({fixture.policy.ptr, fixture.policy.len.value() - 1});
+    remote.text(
+        {fixture.policy.ptr, ::rut::test::checked_test_difference(fixture.policy.len.value(), 1)});
     remote.text(lit_str(R"(,"remoteJwks":{}})"));
     CHECK(!invalid.load({policy_bytes, remote.len}));
 }
@@ -204,7 +208,8 @@ int main(int argc, char** argv) {
         if (!fixture.init()) return 1;
         char output[16384], policy[4096], token[4096];
         json::Writer trust{policy, sizeof(policy)};
-        trust.text({fixture.policy.ptr, fixture.policy.len.value() - 1});
+        trust.text({fixture.policy.ptr,
+                    ::rut::test::checked_test_difference(fixture.policy.len.value(), 1)});
         trust.text(
             lit_str(R"(,"revokedJtis":["revoked"],"issuedAfter":100,"requiredType":"at+jwt"})"));
         json::Writer result{output, sizeof(output)};
@@ -264,7 +269,8 @@ int main(int argc, char** argv) {
 
 static Str policy_with_type_options(test::Es256Fixture& fixture, Str options, char* bytes) {
     json::Writer writer{bytes, Es256Policy::kMaxText};
-    writer.text({fixture.policy.ptr, fixture.policy.len.value() - 1});
+    writer.text(
+        {fixture.policy.ptr, ::rut::test::checked_test_difference(fixture.policy.len.value(), 1)});
     writer.text(options);
     writer.put('}');
     return writer.ok ? Str{bytes, writer.len} : Str{};

@@ -112,7 +112,7 @@ bool get_shape_vector(Str target, Str kid, Str signature) {
 i64 make_ows_auth(char* output, i64 capacity, i64 desired_length) {
     const i64 base_length = kGetAuth.len.value();
     if (!output || desired_length < base_length || desired_length > capacity) return 0;
-    const i64 extra = desired_length - base_length;
+    const i64 extra = test::checked_test_difference(desired_length, base_length);
     i64 length = 0;
     bool inserted = false;
     for (::safecpp::range_int<0> i; i < base_length; ++i) {

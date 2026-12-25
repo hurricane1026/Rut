@@ -37,9 +37,11 @@ bool decode_base64url(Str input, char* output, u32 capacity, u32& length) {
         if (c >= 'A' && c <= 'Z')
             value = test::checked_test_difference<decltype(value)>(c, 'A');
         else if (c >= 'a' && c <= 'z')
-            value = test::checked_test_sum<decltype(value)>(c - 'a', 26);
+            value = test::checked_test_sum<decltype(value)>(
+                ::rut::test::checked_test_difference<int>(c, 'a'), 26);
         else if (c >= '0' && c <= '9')
-            value = test::checked_test_sum<decltype(value)>(c - '0', 52);
+            value = test::checked_test_sum<decltype(value)>(
+                ::rut::test::checked_test_difference<int>(c, '0'), 52);
         else if (c == '-')
             value = 62;
         else if (c == '_')
@@ -85,10 +87,13 @@ bool authenticate(Str token, Str key, char* payload, u32 capacity, u32& payload_
         return false;
     char signature[32];
     u32 signature_len = 0;
-    if (!decode_base64url({token.ptr + second + 1, token.len.value() - second - 1},
-                          signature,
-                          sizeof(signature),
-                          signature_len) ||
+    if (!decode_base64url(
+            {token.ptr + second + 1,
+             ::rut::test::checked_test_difference<long>(
+                 ::rut::test::checked_test_difference<long>(token.len.value(), second), 1)},
+            signature,
+            sizeof(signature),
+            signature_len) ||
         signature_len != sizeof(signature))
         return false;
     u8 expected[32];

@@ -332,8 +332,7 @@ constexpr const char kReqWait[] = "GET /wait HTTP/1.1\r\nHost: x\r\n\r\n";
 // Register the routes every real-loop test uses.
 bool add_routes(TrimRig& r) {
     for (::safecpp::range_int<0, __int128_t{kBigBodyLen} + 1> i; i < kBigBodyLen; ++i)
-        g_big_body[i.index()] =
-            ::rut::test::checked_test_integer<char>('a' + (i.to<unsigned>() % 23));
+        g_big_body[i.index()] = ::rut::test::checked_test_sum<char>('a', (i.to<unsigned>() % 23));
     return r.cfg.add_static("/a", kRouteMethodGet, 200) &&
            r.cfg.add_static("/b", kRouteMethodGet, 204) &&
            r.cfg.add_response_body_view(g_big_body, kBigBodyLen) == 1u &&
@@ -879,7 +878,9 @@ TEST(iouring_idle_trim, wheel_cursor_wraps_and_each_idle_period_trims_once) {
             r.tick();
         CHECK_EQ(r.loop->idle_trim_conns,
                  ::rut::test::checked_test_integer<u64>(period.to<unsigned>()));
-        CHECK_EQ(r.loop->idle_trim_madvise, 2ull * period.to<unsigned>());
+        CHECK_EQ(
+            r.loop->idle_trim_madvise,
+            ::rut::test::checked_test_product<unsigned long long>(2ull, period.to<unsigned>()));
         c->recv_slice.data()[0] = 1;  // dirty again, as a served request would
         c->send_slice.data()[0] = 1;
         r.loop->timer.refresh(c, r.loop->keepalive_timeout);  // ...and re-arm

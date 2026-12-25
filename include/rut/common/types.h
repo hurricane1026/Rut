@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/range_int.h"
 #include "rut/common/trap.h"
 #include "safecpp/checked_index_range.h"
@@ -88,7 +89,8 @@ struct Str {
         // so a malformed parser span cannot create an out-of-bounds address.
         if (ptr == nullptr || start < 0 || end < start || end > len.value()) return {};
         Str result;
-        if (!try_make(ptr + start, end - start, &result)) return {};
+        i64 length;
+        if (sub_overflow(end, start, &length) || !try_make(ptr + start, length, &result)) return {};
         return result;
     }
 };

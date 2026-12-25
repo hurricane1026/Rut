@@ -3306,7 +3306,8 @@ route GET "/" {
 )rut"));
     char revoked_bytes[8192];
     json::Writer revoked{revoked_bytes};
-    revoked.text({fixture.policy.ptr, fixture.policy.len.value() - 1});
+    revoked.text(
+        {fixture.policy.ptr, ::rut::test::checked_test_difference(fixture.policy.len.value(), 1)});
     revoked.text(lit_str(R"(,"revokedJtis":["revoked"],"issuedAfter":50})"));
     REQUIRE(revoked.ok);
     source_text.text(lit_str(R"rut(route GET "/revocation" {
@@ -3318,7 +3319,8 @@ route GET "/" {
 )rut"));
     char typed_bytes[8192];
     json::Writer typed{typed_bytes};
-    typed.text({fixture.policy.ptr, fixture.policy.len.value() - 1});
+    typed.text(
+        {fixture.policy.ptr, ::rut::test::checked_test_difference(fixture.policy.len.value(), 1)});
     typed.text(lit_str(R"(,"requiredType":"at+jwt"})"));
     REQUIRE(typed.ok);
     source_text.text(lit_str(R"rut(route GET "/typed" {
@@ -3375,7 +3377,8 @@ route GET "/" {
     CHECK_EQ(run(), 401u);
     REQUIRE(config.activate_rs256(2));
     CHECK_EQ(run(), 200u);
-    token[signed_token.len.value() - 4] = token[signed_token.len.value() - 4] == 'a' ? 'b' : 'a';
+    token[::rut::test::checked_test_difference(signed_token.len.value(), 4)] =
+        token[::rut::test::checked_test_difference(signed_token.len.value(), 4)] == 'a' ? 'b' : 'a';
     CHECK_EQ(run(), 401u);
     signed_token = fixture.sign(test::Rs256Fixture::header, member_claims, token);
     CHECK_EQ(run(), 200u);
@@ -3393,7 +3396,8 @@ route GET "/" {
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < sizeof(extras) / sizeof(extras[0]); ++i) {
         char claims_bytes[1024];
         json::Writer claims{claims_bytes, sizeof(claims_bytes)};
-        claims.text({member_claims.ptr, member_claims.len.value() - 1});
+        claims.text({member_claims.ptr,
+                     ::rut::test::checked_test_difference(member_claims.len.value(), 1)});
         claims.text(extras[i.index()]);
         claims.put('}');
         REQUIRE(claims.ok);
@@ -3481,7 +3485,8 @@ route GET "/" {
 )rut"));
     char revoked_bytes[8192];
     json::Writer revoked{revoked_bytes};
-    revoked.text({fixture.policy.ptr, fixture.policy.len.value() - 1});
+    revoked.text(
+        {fixture.policy.ptr, ::rut::test::checked_test_difference(fixture.policy.len.value(), 1)});
     revoked.text(lit_str(R"(,"revokedJtis":["revoked"],"issuedAfter":50})"));
     REQUIRE(revoked.ok);
     source_text.text(lit_str(R"rut(route GET "/revocation" {
@@ -3493,7 +3498,8 @@ route GET "/" {
 )rut"));
     char typed_bytes[8192];
     json::Writer typed{typed_bytes};
-    typed.text({fixture.policy.ptr, fixture.policy.len.value() - 1});
+    typed.text(
+        {fixture.policy.ptr, ::rut::test::checked_test_difference(fixture.policy.len.value(), 1)});
     typed.text(lit_str(R"(,"requiredType":"at+jwt"})"));
     REQUIRE(typed.ok);
     source_text.text(lit_str(R"rut(route GET "/typed" {
@@ -3550,7 +3556,8 @@ route GET "/" {
     CHECK_EQ(run(), 401u);
     REQUIRE(config.activate_es256(2));
     CHECK_EQ(run(), 200u);
-    token[signed_token.len.value() - 4] = token[signed_token.len.value() - 4] == 'a' ? 'b' : 'a';
+    token[::rut::test::checked_test_difference(signed_token.len.value(), 4)] =
+        token[::rut::test::checked_test_difference(signed_token.len.value(), 4)] == 'a' ? 'b' : 'a';
     CHECK_EQ(run(), 401u);
     signed_token = fixture.sign(test::Es256Fixture::header, member_claims, token);
     CHECK_EQ(run(), 200u);
@@ -3568,7 +3575,8 @@ route GET "/" {
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < sizeof(extras) / sizeof(extras[0]); ++i) {
         char claims_bytes[1024];
         json::Writer claims{claims_bytes, sizeof(claims_bytes)};
-        claims.text({member_claims.ptr, member_claims.len.value() - 1});
+        claims.text({member_claims.ptr,
+                     ::rut::test::checked_test_difference(member_claims.len.value(), 1)});
         claims.text(extras[i.index()]);
         claims.put('}');
         REQUIRE(claims.ok);
@@ -4355,7 +4363,8 @@ TEST(native_program, string_find_returns_absolute_optional_offsets_without_arena
                 REQUIRE(connection->jit_response_body_valid);
                 const u32 index = static_cast<u32>(item.expected);
                 CHECK(connection->jit_response_body.eq(
-                    {item.input.ptr + index, item.input.len.value() - index}));
+                    {item.input.ptr + index,
+                     ::rut::test::checked_test_difference<long>(item.input.len.value(), index)}));
                 if (index < item.input.len.value())
                     CHECK(connection->jit_response_body.ptr ==
                           request.data() + text_offset + index);
@@ -4437,10 +4446,14 @@ TEST(native_program, string_split_executes_owned_dynamic_fields_at_both_optimiza
                                                    &arena));
             CHECK_EQ(result.status_code, item.status);
             if (item.status == 204) {
-                const u64 minimum = sizeof(CollectedValues) + item.count * sizeof(Str);
+                const u64 minimum = ::rut::test::checked_test_sum<unsigned long>(
+                    sizeof(CollectedValues),
+                    ::rut::test::checked_test_product<unsigned long>(item.count, sizeof(Str)));
                 CHECK(arena.space_used() >= minimum);
-                CHECK(arena.space_used() <= minimum + item.input.len.value() +
-                                                test::checked_test_product(7u, item.count));
+                CHECK(arena.space_used() <= ::rut::test::checked_test_sum<unsigned long>(
+                                                ::rut::test::checked_test_sum<unsigned long>(
+                                                    minimum, item.input.len.value()),
+                                                test::checked_test_product(7u, item.count)));
             } else {
                 CHECK_EQ(arena.space_used(), 0u);
             }
@@ -4494,7 +4507,8 @@ TEST(native_program, string_core_executes_owned_and_borrowed_results_without_sou
                 range_int<1, kI64ExclusiveEnd> storage_len;
                 REQUIRE(storage_len.try_set(item.output.len.value()));
                 const u64 storage_size = storage_len.to_u64();
-                const u64 expected_storage = (storage_size + u64{7}) & ~u64{7};
+                const u64 expected_storage =
+                    (::rut::test::checked_test_sum<unsigned long>(storage_size, u64{7})) & ~u64{7};
                 CHECK_EQ(arena.space_used(), expected_storage);
             }
         }

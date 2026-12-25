@@ -13,7 +13,7 @@ namespace {
 consteval bool allocation_matches(u32 initial, u32 maximum) {
     u32 counter = initial;
     u32 owner = 73;
-    const i64 kNext = range_int{initial}.template to<i64>() + 1;
+    const i64 kNext = (range_int{initial} + range_constant<1>()).value();
     const bool kFits = kNext <= range_int{maximum}.value();
     const bool kIssued = allocate_io_generation(counter, owner, maximum);
     return kIssued == kFits &&

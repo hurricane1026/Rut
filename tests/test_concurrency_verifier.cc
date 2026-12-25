@@ -569,7 +569,9 @@ TEST(ConcurrencyVerifier, WorkBudgetIncludesFailedCheckAndAcceptsFullUnsignedDom
         const auto result = check(model, limits);
         CHECK_EQ(result.ok, budget == 5);
         CHECK_EQ(result.issue, budget == 5 ? Issue::None : Issue::WorkLimit);
-        CHECK_EQ(result.work_count, budget == 5 ? 5u : admitted.to_u64() + 1);
+        CHECK_EQ(
+            result.work_count,
+            budget == 5 ? 5u : ::rut::test::checked_test_sum<unsigned long>(admitted.to_u64(), 1));
         if (!result.ok) replay(_tc, model, result);
     }
     const decltype(Limits::action_checks) large[] = {INT64_MAX, u64{1} << 63, UINT64_MAX};

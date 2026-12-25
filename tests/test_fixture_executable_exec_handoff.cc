@@ -1,3 +1,4 @@
+#include "../testing/test.h"
 #include "../testing/test_buffer.h"
 #include "fixture_executable_exec_handoff.h"
 #include "rut/common/checked_index_range.h"
@@ -558,8 +559,11 @@ bool status_slot_close_uncertainty_case(unsigned int slot_index) {
             return false;
     }
     const auto evidence = handoff_lease.cleanup_state();
-    const auto& outcome = slot_index < 3 ? evidence->status_reader_close[slot_index]
-                                         : evidence->status_writer_close[slot_index - 3];
+    const auto& outcome =
+        slot_index < 3
+            ? evidence->status_reader_close[slot_index]
+            : evidence->status_writer_close[::rut::test::checked_test_difference<unsigned int>(
+                  slot_index, 3)];
     if (!close_context.failed || !outcome.attempted || outcome.succeeded ||
         outcome.error_number != EINTR)
         return false;
@@ -901,7 +905,8 @@ bool destructor_status_no_majority_case(bool writer_triad) {
             return false;
         slots = status_slots(handoff_lease);
         const unsigned int begin = writer_triad ? 3u : 0u;
-        for (auto index = ::rut::checked_loop_start<UINT32_MAX + 1LL>(begin); index < begin + 3;
+        for (auto index = ::rut::checked_loop_start<UINT32_MAX + 1LL>(begin);
+             index < ::rut::test::checked_test_sum<unsigned int>(begin, 3);
              ++index) {
             const int replacement =
                 open("/dev/null", (writer_triad ? O_WRONLY : O_RDONLY) | O_CLOEXEC);
@@ -915,12 +920,13 @@ bool destructor_status_no_majority_case(bool writer_triad) {
     bool result = true;
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> index; index < slots.size(); ++index) {
         errno = 0;
-        if (index >= begin && index < begin + 3)
+        if (index >= begin && index < ::rut::test::checked_test_sum<unsigned int>(begin, 3))
             result = result && fcntl(slots[index.index()], F_GETFD) >= 0;
         else
             result = result && fcntl(slots[index.index()], F_GETFD) < 0 && errno == EBADF;
     }
-    for (auto index = ::rut::checked_loop_start<UINT32_MAX + 1LL>(begin); index < begin + 3;
+    for (auto index = ::rut::checked_loop_start<UINT32_MAX + 1LL>(begin);
+         index < ::rut::test::checked_test_sum<unsigned int>(begin, 3);
          ++index)
         result = close(slots[index.index()]) == 0 && result;
     result = close(input) == 0 && close(output) == 0 && source.close(source_diagnostic) && result;
@@ -1264,9 +1270,11 @@ bool argument_pack_limits_case() {
     const std::size_t argv0_encoded = rut::test::checked_test_sum<std::size_t>(self.size(), 1u);
     if (argv0_encoded >= 4096) return false;
     const std::string first(4095, 'a');
-    const std::size_t exact_tail_encoded = 8192 - argv0_encoded - 4096;
+    const std::size_t exact_tail_encoded = ::rut::test::checked_test_difference<unsigned long>(
+        ::rut::test::checked_test_difference<unsigned long>(8192, argv0_encoded), 4096);
     if (exact_tail_encoded == 0 || exact_tail_encoded > 4096) return false;
-    const std::string exact_tail(exact_tail_encoded - 1, 'b');
+    const std::string exact_tail(
+        ::rut::test::checked_test_difference<unsigned long>(exact_tail_encoded, 1), 'b');
     const std::string over_tail(exact_tail_encoded, 'b');
     const std::array over_total = {
         std::string_view{self}, std::string_view{first}, std::string_view{over_tail}};
