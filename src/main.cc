@@ -547,6 +547,7 @@ template <typename EventLoopType>
                                                  u32 upstream_pool_capacity,
                                                  i32 upstream_max_requests,
                                                  TlsServerContext* tls_server,
+                                                 const char* tls_identity_path,
                                                  bool allow_io_uring_fallback,
                                                  const char* access_log_path,
                                                  bool access_log_compress,
@@ -868,7 +869,7 @@ template <typename EventLoopType>
     sigemptyset(&wait_set);
     sigaddset(&wait_set, SIGINT);
     sigaddset(&wait_set, SIGTERM);
-    if (consumer_file_path) sigaddset(&wait_set, SIGHUP);
+    if (consumer_file_path || tls_identity_path) sigaddset(&wait_set, SIGHUP);
     pthread_sigmask(SIG_BLOCK, &wait_set, nullptr);
 
     if (source_live_fd != nullptr) {
@@ -1099,6 +1100,8 @@ template <typename EventLoopType>
     };
     bool adopting = consumer_file_path != nullptr;
     bool reload_requested = false;
+    bool tls_requested = false;
+    bool tls_adopting = false;
     if (adopting) publish_consumers();
 
     // Spawn shard threads
@@ -1194,7 +1197,7 @@ template <typename EventLoopType>
         sig = -1;
         if (sigpending(&pending) == 0 &&
             (sigismember(&pending, SIGINT) || sigismember(&pending, SIGTERM) ||
-             (consumer_file_path && sigismember(&pending, SIGHUP)))) {
+             ((consumer_file_path || tls_identity_path) && sigismember(&pending, SIGHUP)))) {
             const int error = sigwait(&wait_set, &sig);
             if (error != 0) {
                 sig = -1;
@@ -1213,13 +1216,50 @@ template <typename EventLoopType>
         const bool backend_failed = observe_backend_failure();
         if (source_live_failed || backend_failed) break;
         if (sig == SIGINT || sig == SIGTERM) break;
+        // A queued shutdown takes precedence over a reload received in the same poll.
+        if (sig == SIGHUP) {
+            sigset_t shutdown_pending;
+            if (sigpending(&shutdown_pending) == 0 && (sigismember(&shutdown_pending, SIGINT) ||
+                                                       sigismember(&shutdown_pending, SIGTERM))) {
+                sig = sigismember(&shutdown_pending, SIGINT) ? SIGINT : SIGTERM;
+                break;
+            }
+        }
         if (sig < 0 && errno != EAGAIN && errno != EINTR) {
             write_str("Failed to wait for shutdown signal\n");
             live_dns_query.close();
             if (!stop_all_shards()) write_str("Shutdown cleanup was incomplete\n");
             return {RunShardsOutcomeKind::Failure};
         }
-        if (consumer_file_path && sig == SIGHUP) reload_requested = true;
+        if (sig == SIGHUP) {
+            if (consumer_file_path) reload_requested = true;
+            if (tls_identity_path) tls_requested = true;
+        }
+        if (tls_adopting) {
+            bool pending_tls = false;
+            for (const auto i : shard_slots)
+                if (i.at(shards).control.tls_barrier_pending.load(std::memory_order_acquire))
+                    pending_tls = true;
+            if (!pending_tls) {
+                tls_server->retired_ctx.reset();
+                tls_adopting = false;
+                write_str("TLS identity reload: complete\n");
+            }
+        }
+        if (tls_requested && !tls_adopting) {
+            tls_requested = false;
+            auto candidate = prepare_tls_identity_context(*tls_server, tls_identity_path);
+            if (!candidate) {
+                write_str("TLS identity reload: failed\n");
+            } else if (!publish_tls_identity_context(*tls_server, candidate.value().take())) {
+                write_str("TLS identity reload: failed\n");
+            } else {
+                for (const auto i : shard_slots)
+                    i.at(shards).control.tls_barrier_pending.store(true, std::memory_order_release);
+                tls_adopting = true;
+                write_str("TLS identity reload: published\n");
+            }
+        }
         if (adopting) {
             bool pending_adoption = false;
             for (const auto i : shard_slots) {
@@ -1806,12 +1846,16 @@ int main(int argc, char** argv) {
 #endif
     }
 
-    if (consumer_file_path) {
+    if (consumer_file_path && !config_path) {
+        write_str("Consumer registry requires a program and a reload signal\n");
+        return 1;
+    }
+    if (consumer_file_path || tls_identity_file) {
         // All later workers inherit the mask. Only the control thread consumes SIGHUP.
         sigset_t reload_set;
         sigemptyset(&reload_set);
         sigaddset(&reload_set, SIGHUP);
-        if (!config_path || pthread_sigmask(SIG_BLOCK, &reload_set, nullptr) != 0) {
+        if (pthread_sigmask(SIG_BLOCK, &reload_set, nullptr) != 0) {
             write_str("Consumer registry requires a program and a reload signal\n");
             return 1;
         }
@@ -2214,6 +2258,7 @@ int main(int argc, char** argv) {
                                           upstream_pool_capacity,
                                           upstream_max_requests,
                                           tls_server.get(),
+                                          tls_identity_file,
                                           false,
                                           access_log_path,
                                           access_log_compress,
@@ -2251,6 +2296,7 @@ int main(int argc, char** argv) {
             upstream_pool_capacity,
             upstream_max_requests,
             tls_server.get(),
+            tls_identity_file,
             tls_server != nullptr && backend_selection == BackendSelection::Auto,
             access_log_path,
             access_log_compress,
@@ -2277,6 +2323,7 @@ int main(int argc, char** argv) {
                                                  upstream_pool_capacity,
                                                  upstream_max_requests,
                                                  tls_server.get(),
+                                                 tls_identity_file,
                                                  false,
                                                  access_log_path,
                                                  access_log_compress,
@@ -2303,6 +2350,7 @@ int main(int argc, char** argv) {
                                              upstream_pool_capacity,
                                              upstream_max_requests,
                                              tls_server.get(),
+                                             tls_identity_file,
                                              false,
                                              access_log_path,
                                              access_log_compress,

@@ -32,6 +32,12 @@ static inline CaptureRing* kCaptureDisable = reinterpret_cast<CaptureRing*>(1);
 struct alignas(64) ShardControlBlock {
     // One publisher waits for all slots to clear before reusing the previous buffer.
     std::atomic<const ConsumerFile*> pending_consumers{nullptr};
+    std::atomic<bool> tls_barrier_pending{false};
+
+    void acknowledge_tls_barrier() {
+        if (tls_barrier_pending.load(std::memory_order_acquire))
+            tls_barrier_pending.store(false, std::memory_order_release);
+    }
     PinnedConfigSlot::Atomic pending_config{};
     std::atomic<OpaqueJitCode*> pending_jit{nullptr};
     std::atomic<PasswordGateway*> pending_password_gateway{nullptr};

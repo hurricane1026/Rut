@@ -5,6 +5,7 @@
 #include "rut/common/types.h"
 #include "rut/common/upstream_tls.h"
 #include "rut/runtime/error.h"
+#include <atomic>
 
 // Public runtime interfaces need only opaque crypto handles. Keep vendored
 // OpenSSL headers out of compiler/configuration-only translation units.
@@ -36,11 +37,14 @@ struct TlsServerContext {
     // Reverse destruction releases SSL_CTX before either BIO method.
     Method socket_bio_method;
     Method bridge_bio_method;
+    Context retired_ctx;
     Context ssl_ctx;
+    std::atomic<SSL_CTX*> active_ctx{nullptr};
     // Whether the ALPN select callback advertises "h2". When false the server
     // only ever selects "http/1.1", so an h2-capable client downgrades.
     bool offer_h2 = false;
     bool require_client_certificate = false;
+    bool identity_file_mode = false;
 
     // OpenSSL retains this object's address as the ALPN callback argument.
     TlsServerContext() = default;
@@ -89,6 +93,10 @@ bool tls_handshake_finished(SSL* ssl);
     bool verify_crl_issuer = false);
 [[nodiscard]] core::Expected<TlsServerOwner, Error> create_tls_server_context_from_identity_file(
     const char* path, bool offer_h2 = false);
+[[nodiscard]] core::Expected<TlsServerContext::Context, Error> prepare_tls_identity_context(
+    TlsServerContext& ctx, const char* path);
+bool publish_tls_identity_context(TlsServerContext& ctx, TlsServerContext::Context candidate);
+SSL* new_tls_server_ssl(TlsServerContext* ctx);
 core::Expected<SSL*, Error> create_tls_server_ssl(TlsServerContext* ctx, i32 fd);
 void destroy_tls_session(SSL* ssl) noexcept;
 // Pooled connections release sessions explicitly before slot reuse. Standalone
