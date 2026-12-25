@@ -5,8 +5,11 @@ namespace rut {
 // Bounded IPv4 stub resolver. All methods belong to the network worker.
 // No libc resolver, heap allocation, background thread or shard blocking.
 bool dns_hostname(char* name);
+using DnsServerIpv4 = u32;  // RUT_32BIT: PROTOCOL DNS server IPv4 address in network byte order.
+using DnsAnswerIpv4 = DnsServerIpv4;
+inline constexpr u64 kMaxDnsAddresses = 8;
 struct DnsResult {
-    u32 addresses[8]{};  // network byte order
+    DnsAnswerIpv4 addresses[kMaxDnsAddresses]{};  // network byte order
     u32 count = 0;
     bool overflow = false;  // More than eight distinct A records.
     u32 ttl = 60;
@@ -28,7 +31,6 @@ struct DnsQuery {
     DnsResult result{};
     void close();
 };
-using DnsServerIpv4 = u32;  // RUT_32BIT: PROTOCOL DNS server IPv4 address in network byte order.
 class DnsResolver {
 public:
     void init();

@@ -30920,17 +30920,15 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                 return frontend_error(
                     FrontendError::DuplicateUpstream, item.upstream.span, item.upstream.name);
         }
-        static_assert(AstUpstreamDecl::kMaxBackends == HirUpstream::kMaxExtraBackends + 1u);
-        static_assert(AstUpstreamDecl::kMaxBackends ==
-                      sizeof(HirUpstream::backend_weights) / sizeof(u16));
-        static_assert(AstUpstreamDecl::kMaxBackends ==
-                      sizeof(decltype(HirUpstream::failover_mask)) * CHAR_BIT);
+        static_assert(AstUpstreamDecl::kMaxBackends == HirUpstream::kMaxExtraBackends + 1);
+        static_assert(sizeof(HirUpstream::backend_weights) == sizeof(u16[kMaxStaticBackends]));
+        static_assert(sizeof(decltype(HirUpstream::failover_mask)) == sizeof(BackendMask));
         using BackendSlots = checked_index_range<AstUpstreamDecl::kMaxBackends>;
         BackendSlots backend_slots;
         BackendSlots failover_slots;
         if (!BackendSlots::try_make(item.upstream.backend_count, &backend_slots) ||
             !BackendSlots::try_make(item.upstream.failover_count, &failover_slots) ||
-            item.upstream.weight_count > AstUpstreamDecl::kMaxBackends)
+            range_int{item.upstream.weight_count} > AstUpstreamDecl::kMaxBackends)
             return frontend_error(FrontendError::TooManyItems, item.upstream.span);
         HirUpstream up{};
         up.span = item.upstream.span;
@@ -31121,7 +31119,8 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
         up.hc_type = item.upstream.hc_type;
         up.hc_timeout_ms = item.upstream.hc_timeout_ms;
         if (item.upstream.failover_count != 0) {
-            constexpr u8 kBackendBits[] = {1, 2, 4, 8, 16, 32, 64, 128};
+            constexpr BackendMask kBackendBits[] = {
+                1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768};
             for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < item.upstream.backend_count;
                  ++i) {
                 u32 ip = 0;
@@ -31148,7 +31147,7 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                 if (!parse_host_port(failover, ip, port))
                     return frontend_error(
                         FrontendError::UnsupportedSyntax, item.upstream.addr_span, failover);
-                u8 bit = 0;
+                BackendMask bit = 0;
                 for (const auto i : backend_slots) {
                     const Str endpoint = i.at(item.upstream.backend_lits);
                     u32 candidate_ip = 0;

@@ -2777,17 +2777,17 @@ among enabled targets and ends the request with HTTP 503 before opening a
 socket if none is enabled. Smooth weighted round-robin uses fixed
 shard/site-local credits; least-requests compares exact active/weight ratios
 and applies weighted tie-breaking. Credits reset whenever the eligible set
-changes. The 512-site × 8-backend credits plus
-eligibility masks add 16.5 KiB per shard (1056 KiB across the 64-shard bound)
-to each pinned configuration; no request-path allocation or cross-shard mutation
-is introduced. New RCU configurations begin at zero. Native artifact version
+changes. The static pool supports at most 16 IPv4 backends. The per-configuration scheduling
+table is mapped on the cold path, with 64 independent shard rows; the 16-slot layout
+uses 2,490,368 bytes when upstreams exist and adds 1,184 KiB versus eight slots.
+No request-path allocation or cross-shard mutation is introduced. New RCU configurations begin at zero. Native artifact version
 19 records the new layout and rejects earlier artifacts for recompilation.
 
 
 Backend rotation normalizes a saved cursor against the current nonempty
 pool once per selection. Each full pass visits every slot exactly once.
-The eight possible slots map to individual mask bits. The maximum configured
-or healthy weight is 8 × 65,535, and the capacity threshold compares exact
+The sixteen possible slots map to individual mask bits. The maximum configured
+or healthy weight is 16 × 65,535, and the capacity threshold compares exact
 integer products. Strict selection requires a healthy candidate. Fail-open
 selection can reuse ready, enabled candidates when none are healthy.
 
