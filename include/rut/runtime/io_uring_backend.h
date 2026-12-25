@@ -87,6 +87,7 @@ struct RUT_EXCLUSIVE_OWNER IoUringBackend {
 private:
     // The loop and the ring share one shard-local lifetime boundary.
     bool reader_active = false;
+    bool l4_mode = false;
     // A synthetic queue can have a fake fd, and a failed syscall can invalidate
     // a live ring's fd. Track ownership from successful setup through shutdown.
     bool ring_attached = false;
@@ -745,6 +746,36 @@ public:
             events, max_events, conns, max_conns, wait_for_event, deadline_ns, HarvestMode::Owned);
     }
 
+    [[nodiscard]] EventCount wait_l4_owned(const BatchAccess& access,
+                                           IoEvent* events,
+                                           EventCount max_events,
+                                           bool wait_for_event = true,
+                                           u64 deadline_ns = 0) {
+        if (&access.backend != this || !l4_mode) RUT_TRAP("invalid L4 completion reader");
+        return harvest(
+            events, max_events, nullptr, 0, wait_for_event, deadline_ns, HarvestMode::L4);
+    }
+
+    // Select before arming any L4 watch. The caller owns all pending watches
+    // until both the poll and any submitted cancellation have completed.
+    [[nodiscard]] bool enable_l4() {
+        require_no_reader();
+        if (l4_mode || !ring_attached || failure_code()) return false;
+        l4_mode = true;
+        return true;
+    }
+    [[nodiscard]] bool l4_arm(i32 fd, u32 watch_id, u32 generation, u32 mask);
+    [[nodiscard]] bool l4_cancel(i32 fd, u32 watch_id, u32 generation);
+    [[nodiscard]] EventCount wait_l4(IoEvent* events,
+                                     EventCount max_events,
+                                     bool wait_for_event = true,
+                                     u64 deadline_ns = 0) {
+        if (!l4_mode) return 0;
+        BatchAccess access(*this);
+        return harvest(
+            events, max_events, nullptr, 0, wait_for_event, deadline_ns, HarvestMode::L4);
+    }
+
     i32 failure_code() const { return fatal_error.load(std::memory_order_acquire); }
 
     // The scheduler may inspect a bounded prefix. Only copied values leave
@@ -1090,7 +1121,7 @@ private:
     };
     void release_drained_storage(RUT_CONSUME_PARAM ShutdownDrain&& proof) RUT_UNBORROWED(this);
 
-    enum class HarvestMode : u8 { Owned, Standalone };
+    enum class HarvestMode : u8 { Owned, Standalone, L4 };
     [[nodiscard]] EventCount harvest(IoEvent* events,
                                      EventCount max_events,
                                      Connection* conns,
