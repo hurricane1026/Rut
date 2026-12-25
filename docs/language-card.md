@@ -5501,3 +5501,10 @@ The [Kafka audit example](../examples/kafka-audit.rut) uses the existing
 Kafka REST module to submit one fixed event after a validated read-only lookup.
 Its [contract](kafka-audit.md) describes redaction and delivery limits. This
 adds no language syntax.
+
+### Fixed Kafka REST poll
+
+The [Kafka REST poll example](../examples/kafka-poll.rut) validates a complete
+batch of at most two records from one preconfigured consumer. Its
+[contract](kafka-rest-poll.md) defines instance ownership and cursor uncertainty.
+This adds no language syntax.
