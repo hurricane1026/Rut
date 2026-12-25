@@ -2041,13 +2041,12 @@ struct CacheRetryLoop : RealLoop {
     static inline bool fail_init = true;
     core::Expected<void, Error> init(decltype(Shard<RealLoop>::id) shard_id,
                                      decltype(Shard<RealLoop>::listen_fd) listen_fd,
-                                     decltype(Shard<RealLoop>::id) prealloc,
-                                     decltype(Shard<RealLoop>::id) capacity) {
+                                     decltype(Shard<RealLoop>::id) prealloc) {
         if (fail_init) {
             fail_init = false;
             return core::make_unexpected(Error::make(EINVAL, Error::Source::Mmap));
         }
-        return RealLoop::init(shard_id, listen_fd, prealloc, capacity);
+        return RealLoop::init(shard_id, listen_fd, prealloc);
     }
 };
 
