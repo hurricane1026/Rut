@@ -1,0 +1,38 @@
+func idOK(_ key: str) -> bool { key.matches(re"^[A-Za-z0-9_-]{1,32}$") }
+func shape(_ doc: Json, _ count: i32) -> bool {
+    json.kind(doc).or("") == "object" && json.count(doc).or(-1) == count
+}
+func field(_ doc: Json, _ pointer: str) -> str {
+    guard let value = json.get(doc, pointer) else { nil }
+    json.string(value)
+}
+func makePost(_ doc: Json) -> Json {
+    guard let wire = json(doc) else { nil }
+    guard let headers = json.parse("{\"Content-Type\":\"application/json\"}") else { nil }
+    json.value({method: "POST", headers: headers, body: wire})
+}
+func status(_ reply: Json) -> i64 {
+    guard let value = json.get(reply, "/status") else { 0 }
+    json.int(value).or(0)
+}
+func validConnection(_ reply: Json) -> bool {
+    guard json.get(reply, "/headers/proxy-connection/0") == nil &&
+        json.get(reply, "/headers/connection/1") == nil else { false }
+    guard let first = json.get(reply, "/headers/connection/0") else { true }
+    guard let value = json.string(first) else { false }
+    value.matches(re"(?i)^(close|keep-alive)$")
+}
+func validHeaders(_ reply: Json) -> bool {
+    guard validConnection(reply) else { false }
+    guard json.get(reply, "/headers/content-type/1") == nil &&
+        json.get(reply, "/headers/content-encoding/0") == nil else { false }
+    guard let type = field(reply, "/headers/content-type/0") else { false }
+    type.matches(re"(?i)^application/json$")
+}
+func source(_ reply: Json, _ expected: i64) -> Json {
+    guard status(reply) == expected && json.bool(json.get(reply, "/ok").or(reply)).or(false) &&
+        validHeaders(reply) else { nil }
+    guard let text = field(reply, "/body") else { nil }
+    guard Bytes(text).count <= 2048 else { nil }
+    json.parse(text)
+}
