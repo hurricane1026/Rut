@@ -31,6 +31,28 @@ This mode cannot be combined with `.rut`, HTTP, TLS or other server options.
 It does not provide UDP, load balancing, dynamic targets, SNI routing, or
 application protocol inspection.
 
+## Fixed-target TLS passthrough (Linux)
+
+The dedicated TCP proxy can carry TLS end to end to one fixed IPv4 server.
+For example, with a TLS service already listening on port 9443, run
+
+```sh
+build/src/rut --tcp-proxy 127.0.0.1:8443 127.0.0.1:9443 --backend epoll
+```
+
+A client connecting to port 8443 should verify the actual server certificate
+and hostname, such as `localhost` for the test fixture. Certificate selection,
+TLS versions, ALPN and client-certificate authentication belong to the client
+and server. Rut relays TCP bytes and does not inspect or authenticate TLS,
+require TLS, select a destination from SNI, or apply HTTP routing. Restrict
+access accordingly. The fixed TCP proxy's connection, buffering and shutdown
+limits apply; see [fixed-endpoint TCP proxy](#fixed-endpoint-tcp-proxy-linux).
+
+The local [TLS passthrough test](../tests/test_cli_tls_passthrough.py) exercises
+TLS 1.2 and 1.3, ALPN, mutual TLS and hostname/client-certificate rejection on
+both Linux backends. Its certificates are test material only. The h2 case
+checks ALPN negotiation, not HTTP/2 application semantics.
+
 ## The execution model (read this first)
 
 The `rut` server loads a `.rut` file at startup. Compilation runs in the
