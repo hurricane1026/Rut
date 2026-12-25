@@ -215,11 +215,16 @@ allowed around the blocks. The file must contain 1–65536 bytes, be a regular
 file owned by the effective user, have one hard link and mode `0400` or `0600`.
 The final path component cannot be a symbolic link. Keep parent directories
 trusted and replace the file with an atomic rename. In-place concurrent writes
-are not protected. Changes take effect at the next process start. The option
+are not protected. Send SIGHUP after replacement to load the new identity.
+New TLS sessions use the new certificate after publication. Sessions already created retain their
+previous identity and remain usable. A failed reload retains the active identity.
+Repeated signals while a publication is awaiting shard acknowledgement are
+coalesced and the latest file is read after acknowledgement. The option
 cannot be combined with the separate certificate/key or client CA/CRL options.
-The client still verifies the server name and trust chain. Live certificate
-rotation by SIGHUP, Vault integration, configuration encryption, client trust
-reload and revocation of existing sessions are unavailable.
+The client still verifies the server name and trust chain. Single-file identities
+disable TLS session resumption and tickets. The control thread reads the trusted local file synchronously and completion depends on
+filesystem and shard progress. Vault integration, configuration encryption,
+client trust reload and revocation of existing sessions are unavailable.
 
 `--upstream-keepalive-idle-timeout` is a server-wide startup setting accepting
 integers from 0 through 2147483647. Idle sockets are checked on reuse and by a

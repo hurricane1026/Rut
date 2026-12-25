@@ -15,6 +15,7 @@
 #include <openssl/bio.h>
 #include <openssl/bytestring.h>
 #include <openssl/crypto.h>
+#include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/mem.h>
 #include <openssl/obj_mac.h>
@@ -547,19 +548,25 @@ void TlsServerContext::free_context(SSL_CTX* context) noexcept {
     ctx->bridge_bio_method = TlsServerContext::Method::adopt(make_tls_engine_bridge_method());
     if (!ctx->bridge_bio_method)
         return core::make_unexpected(Error::make(EIO, Error::Source::Socket));
+    ctx->offer_h2 = offer_h2;
+    if (identity_path) {
+        ctx->identity_file_mode = true;
+        auto candidate = prepare_tls_identity_context(*ctx, identity_path);
+        if (!candidate) return core::make_unexpected(candidate.error());
+        ctx->ssl_ctx = candidate.value().take();
+        ctx->active_ctx.store(ctx->ssl_ctx.get(), std::memory_order_release);
+        return ctx;
+    }
     ctx->ssl_ctx = TlsServerContext::Context::adopt(SSL_CTX_new(TLS_server_method()));
     if (!ctx->ssl_ctx) return core::make_unexpected(Error::make(EIO, Error::Source::Socket));
     auto* ssl_ctx = ctx->ssl_ctx.get();
     SSL_CTX_set_min_proto_version(ssl_ctx, TLS1_2_VERSION);
     SSL_CTX_set_mode(ssl_ctx, SSL_MODE_RELEASE_BUFFERS);
 
-    if (identity_path && !install_identity(ssl_ctx, identity_path)) {
+    if (SSL_CTX_use_certificate_chain_file(ssl_ctx, cert_path) != 1) {
         return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
     }
-    if (!identity_path && SSL_CTX_use_certificate_chain_file(ssl_ctx, cert_path) != 1) {
-        return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
-    }
-    if (!identity_path && SSL_CTX_use_PrivateKey_file(ssl_ctx, key_path, SSL_FILETYPE_PEM) != 1) {
+    if (SSL_CTX_use_PrivateKey_file(ssl_ctx, key_path, SSL_FILETYPE_PEM) != 1) {
         return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
     }
     if (SSL_CTX_check_private_key(ssl_ctx) != 1) {
@@ -587,6 +594,7 @@ void TlsServerContext::free_context(SSL_CTX* context) noexcept {
     ctx->require_client_certificate = kRequireClientCertificate;
     // Register ALPN negotiation. arg = ctx so the callback can read offer_h2.
     SSL_CTX_set_alpn_select_cb(ssl_ctx, alpn_select_cb, ctx.get());
+    ctx->active_ctx.store(ssl_ctx, std::memory_order_release);
     return ctx;
 }
 
@@ -607,10 +615,47 @@ void TlsServerContext::free_context(SSL_CTX* context) noexcept {
     return create_server_context(path, nullptr, nullptr, offer_h2, nullptr, nullptr, false);
 }
 
-core::Expected<SSL*, Error> create_tls_server_ssl(TlsServerContext* ctx, i32 fd) {
-    if (!ctx || !ctx->ssl_ctx)
+core::Expected<TlsServerContext::Context, Error> prepare_tls_identity_context(TlsServerContext& ctx,
+                                                                              const char* path) {
+    if (!ctx.identity_file_mode || !path || !path[0])
         return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
-    SSL* ssl = SSL_new(ctx->ssl_ctx.get());
+    auto candidate = TlsServerContext::Context::adopt(SSL_CTX_new(TLS_server_method()));
+    if (!candidate) {
+        ERR_clear_error();
+        return core::make_unexpected(Error::make(EIO, Error::Source::Socket));
+    }
+    SSL_CTX* ssl = candidate.get();
+    SSL_CTX_set_mode(ssl, SSL_MODE_RELEASE_BUFFERS);
+    SSL_CTX_set_session_cache_mode(ssl, SSL_SESS_CACHE_OFF);
+    SSL_CTX_set_options(ssl, SSL_OP_NO_TICKET | SSL_OP_NO_RENEGOTIATION);
+    SSL_CTX_set_alpn_select_cb(ssl, alpn_select_cb, &ctx);
+    if (SSL_CTX_set_min_proto_version(ssl, TLS1_2_VERSION) != 1 ||
+        SSL_CTX_set_num_tickets(ssl, 0) != 1 || !install_identity(ssl, path) ||
+        SSL_CTX_check_private_key(ssl) != 1) {
+        ERR_clear_error();
+        return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
+    }
+    ERR_clear_error();
+    return candidate;
+}
+
+[[nodiscard]] bool publish_tls_identity_context(TlsServerContext& ctx,
+                                                TlsServerContext::Context candidate) {
+    if (!ctx.identity_file_mode || !candidate || !ctx.ssl_ctx || ctx.retired_ctx) return false;
+    ctx.retired_ctx = ctx.ssl_ctx.take();
+    ctx.ssl_ctx = candidate.take();
+    ctx.active_ctx.store(ctx.ssl_ctx.get(), std::memory_order_release);
+    return true;
+}
+
+[[nodiscard]] SSL* new_tls_server_ssl(TlsServerContext* ctx) {
+    SSL_CTX* active = ctx ? ctx->active_ctx.load(std::memory_order_acquire) : nullptr;
+    return active ? SSL_new(active) : nullptr;
+}
+
+[[nodiscard]] core::Expected<SSL*, Error> create_tls_server_ssl(TlsServerContext* ctx, int fd) {
+    if (!ctx) return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
+    SSL* ssl = new_tls_server_ssl(ctx);
     if (!ssl) return core::make_unexpected(Error::make(EIO, Error::Source::Socket));
 
     BIO* bio = new_nosigpipe_socket_bio(ctx->socket_bio_method.get(), fd);

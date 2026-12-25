@@ -991,6 +991,7 @@ public:
         if (const RouteConfig* cur = pinned_config_ptr(config_ptr)) cur->refresh_jwks(shard_id);
         if (!control) return;
         control->adopt_consumers();
+        control->acknowledge_tls_barrier();
         auto* cfg = control->pending_config.exchange(nullptr, std::memory_order_acq_rel);
         // A prepared worker is published before its requiring config. Acquire
         // config FIRST, then service, so config adoption cannot outrun binding.
