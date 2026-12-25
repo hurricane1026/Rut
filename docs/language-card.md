@@ -5307,3 +5307,9 @@ HTTPS POST access-check. A successful response must bind its identity to the
 verified token. Sharing the Wolf signing key grants token-signing authority;
 clientIP is omitted, so Wolf cannot audit the original client. This does not add
 Rut syntax or a Wolf runtime library. See [the contract](wolf-authorization.md).
+
+### Fixed Dynatrace metric
+
+The [Dynatrace metrics example](../examples/dynatrace-metrics.rut) sends one
+fixed metric after a validated lookup. Its [contract](dynatrace-metrics.md)
+defines acknowledgement, secret handling and delivery limits. This adds no syntax.
