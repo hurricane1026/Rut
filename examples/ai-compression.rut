@@ -1,0 +1,49 @@
+import "middleware/ai_proxy.rut"
+func jsonPost(_ doc: Json) -> Json {
+    guard let body = json(doc) else { nil }
+    guard Bytes(body).count <= 4096 else { nil }
+    guard let headers = json.parse("{\"Content-Type\":\"application/json\"}") else { nil }
+    json.value({method:"POST",headers:headers,body:body})
+}
+func usable(_ text: str, _ limit: i32) -> bool {
+    Bytes(text).count <= limit && text.trim() != "" && text.matches(re"^[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+$")
+}
+func render(_ reply: Json) -> str {
+    let pending = ai_proxy.checkedAnswer("chat",reply)
+    guard let answer = pending else { nil }
+    ai_proxy.encode("chat",answer)
+}
+func compressed(_ text: str) -> str {
+    guard let digest = sha256(text) else { nil }
+    guard let doc = json.value({policy:"extract-v1",digest:digest,text:text,maxBytes:512}) else { nil }
+    guard let msg = jsonPost(doc) else { nil }
+    let pending = httpCall(env("AUX_ENDPOINT"),msg,1000)
+    guard let response = pending else { nil }
+    guard let data = ai_proxy.result(response) else { nil }
+    guard ai_proxy.shape(data,3) && ai_proxy.field(data,"/policy").or("") == "extract-v1" && ai_proxy.field(data,"/digest").or("") == digest else { nil }
+    ai_proxy.field(data,"/compressed")
+}
+func prepare(_ text: str) -> Json {
+    if Bytes(text).count <= 512 { ai_proxy.requestFor("chat",text) } else {
+        let pending = compressed(text)
+        guard let shortText = pending else { nil }
+        guard usable(shortText,512) else { nil }
+        ai_proxy.requestFor("chat",shortText)
+    }
+}
+@requestBodyLimit(max: 2kb)
+route POST "/generate" {
+    guard req.path == "/generate" && req.headerCount("Content-Type") == 1 && req.headerCount("Content-Encoding") == 0 && req.uniqueHeader("Content-Type").or("") == "application/json" else { return 415 }
+    guard let doc = json.parse(req.body) else { return 400 }
+    guard ai_proxy.shape(doc,1) else { return 422 }
+    guard let text = ai_proxy.field(doc,"/prompt") else { return 422 }
+    guard usable(text,1024) else { return 422 }
+    let prepared = prepare(text)
+    guard let message = prepared else { return 503 }
+    let pending = httpCall(env("CHAT_ENDPOINT"),message,1000)
+    guard let reply = pending else { return 502 }
+    let checked = render(reply)
+    guard let body = checked else { return 502 }
+    return response(200,body:body,headers:{"Content-Type":"application/json","Cache-Control":"no-store"})
+}
+route "/" { return 404 }
