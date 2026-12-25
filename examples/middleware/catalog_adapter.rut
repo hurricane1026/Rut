@@ -1,0 +1,94 @@
+// Fixed Product operation. ID is an ASCII token and is always sent as JSON data.
+func query() -> str { "query Product($id:ID!){product(id:$id){id name}}" }
+func idOK(_ key: str) -> bool { key.matches(re"^[A-Za-z0-9_-]{1,32}$") }
+func shape(_ doc: Json, _ count: i32) -> bool {
+    json.kind(doc).or("") == "object" && json.count(doc).or(-1) == count
+}
+func field(_ doc: Json, _ pointer: str) -> str {
+    guard let value = json.get(doc, pointer) else { nil }
+    json.string(value)
+}
+func fromGraph(_ doc: Json) -> str {
+    guard shape(doc, 3) && field(doc, "/query").or("") == query() &&
+        field(doc, "/operationName").or("") == "Product" else { nil }
+    guard let variables = json.get(doc, "/variables") else { nil }
+    guard shape(variables, 1) else { nil }
+    guard let key = field(variables, "/id") else { nil }
+    guard idOK(key) else { nil }
+    key
+}
+func makePost(_ doc: Json) -> Json {
+    guard let wire = json(doc) else { nil }
+    guard let headers = json.parse("{\"Content-Type\":\"application/json\"}") else { nil }
+    json.value({method: "POST", headers: headers, body: wire})
+}
+func restPost(_ key: str) -> Json {
+    guard let variables = json.value({id: key}) else { nil }
+    makePost(variables)
+}
+func graphPost(_ key: str) -> Json {
+    guard let variables = json.value({id: key}) else { nil }
+    guard let doc = json.value({query: query(), operationName: "Product", variables: variables}) else { nil }
+    makePost(doc)
+}
+func status(_ reply: Json) -> i64 {
+    guard let value = json.get(reply, "/status") else { 0 }
+    json.int(value).or(0)
+}
+func validConnection(_ reply: Json) -> bool {
+    guard json.get(reply, "/headers/proxy-connection/0") == nil &&
+        json.get(reply, "/headers/connection/1") == nil else { false }
+    guard let first = json.get(reply, "/headers/connection/0") else { true }
+    guard let value = json.string(first) else { false }
+    value.matches(re"(?i)^(close|keep-alive)$")
+}
+func validHeaders(_ reply: Json) -> bool {
+    guard validConnection(reply) else { false }
+    guard json.get(reply, "/headers/content-type/1") == nil &&
+        json.get(reply, "/headers/content-encoding/0") == nil else { false }
+    guard let type = field(reply, "/headers/content-type/0") else { false }
+    type.matches(re"(?i)^application/json$")
+}
+func source(_ reply: Json, _ expected: i64) -> Json {
+    guard status(reply) == expected && json.bool(json.get(reply, "/ok").or(reply)).or(false) &&
+        validHeaders(reply) else { nil }
+    guard let text = field(reply, "/body") else { nil }
+    guard Bytes(text).count <= 2048 else { nil }
+    json.parse(text)
+}
+func valid(_ value: Json, _ key: str) -> bool {
+    guard shape(value, 2) && field(value, "/id").or("") == key else { false }
+    guard let name = field(value, "/name") else { false }
+    Bytes(name).count >= 1 && Bytes(name).count <= 256
+}
+// GraphQL null is mapped only from a valid 200 with exactly data.product.
+func unwrap(_ reply: Json, _ key: str) -> str {
+    guard let root = source(reply, 200) else { nil }
+    guard shape(root, 1) else { nil }
+    guard let data = json.get(root, "/data") else { nil }
+    guard shape(data, 1) else { nil }
+    guard let value = json.get(data, "/product") else { nil }
+    if json.kind(value).or("") == "null" { "" } else {
+        guard valid(value, key) else { nil }
+        json(value)
+    }
+}
+// A transport 404 is not absence unless the service returns this exact,
+// ID-bound JSON application-level witness with trusted response headers.
+func notFound(_ reply: Json, _ key: str) -> bool {
+    guard let root = source(reply, 404) else { false }
+    shape(root, 2) && field(root, "/code").or("") == "NOT_FOUND" &&
+        field(root, "/id").or("") == key
+}
+func wrap(_ reply: Json, _ key: str) -> str {
+    if status(reply) == 404 {
+        guard notFound(reply, key) else { nil }
+        "{\"data\":{\"product\":null}}"
+    } else {
+        guard let value = source(reply, 200) else { nil }
+        guard valid(value, key) else { nil }
+        guard let data = json.value({product: value}) else { nil }
+        guard let root = json.value({data: data}) else { nil }
+        json(root)
+    }
+}
