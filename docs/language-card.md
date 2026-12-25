@@ -5494,3 +5494,10 @@ The [Kafka REST produce example](../examples/kafka-produce.rut) uses the
 [reusable source module](../lib/clients/kafka_rest.rut) to submit one JSON
 record to a fixed verified HTTPS endpoint. The [contract](kafka-rest-produce.md)
 defines record-level validation and delivery uncertainty. This adds no syntax.
+
+### Fixed Kafka audit event
+
+The [Kafka audit example](../examples/kafka-audit.rut) uses the existing
+Kafka REST module to submit one fixed event after a validated read-only lookup.
+Its [contract](kafka-audit.md) describes redaction and delivery limits. This
+adds no language syntax.
