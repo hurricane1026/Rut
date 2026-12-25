@@ -111,3 +111,6 @@ guards/loop control、#1392 FNV builtins 也已合并。它们不等于 M1 或�
 3. 覆盖跨功能组合：HEAD、HTTP/1.0、分帧/chunked、HTTP/2、连接复用、鉴权后限流/透传、缓存隔离与热重载。
 4. 安全原语附独立 RFC/官方测试向量与负面用例；二进制/XML/协议解析附畸形输入与边界测试。
 5. 语言与运行时语义变更同步更新 [language-card.md](language-card.md)、[DESIGN.md](../DESIGN.md)、[TODO.md](../TODO.md)、[kong-mapping.md](kong-mapping.md)、本进度表与可编译运行示例。
+
+
+K030 已提供受限单客户端 client_credentials 示例，见 [使用说明](usage.md#limited-oauth-client-credentials-example)。完整表单解析、可回收或分布式存储及多客户端支持仍待实现。
