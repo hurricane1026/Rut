@@ -1,0 +1,9 @@
+{
+  "listen": 8080,
+  "targets": [
+    {"host": "127.0.0.1", "port": 9001,
+     "rules": [["alpha", "stable"], ["beta", "stable"]]},
+    {"host": "127.0.0.1", "port": 9002,
+     "rules": [["alpha", "preview"], ["beta", "preview"]]}
+  ]
+}
