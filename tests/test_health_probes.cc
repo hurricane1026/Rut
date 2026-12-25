@@ -2313,7 +2313,8 @@ TEST(backend_ranges, rotation_wraps_after_pool_resize) {
             const auto slot = rotation.take();
             const auto position = range_constant<65535>() + step;
             CHECK_EQ(slot.value(), bounded_remainder(position.to_u64(), divisor).value());
-            CHECK_EQ(detail::backend_bit(slot), 1u << slot.value());
+            constexpr u8 masks[] = {1, 2, 4, 8, 16, 32, 64, 128};
+            CHECK_EQ(detail::backend_bit(slot), slot.at(masks));
         }
     }
 }

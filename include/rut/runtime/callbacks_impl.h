@@ -394,7 +394,8 @@ struct BackendRotation {
 
     [[nodiscard]] bool start(i64 size, u16 cursor) {
         if (!count.try_set(size)) return false;
-        return next.try_set(range_int{cursor}.value() % count.value());
+        next = bounded_remainder(cursor, count);
+        return true;
     }
 
     [[nodiscard]] BackendSlot take() {
@@ -8496,7 +8497,7 @@ inline bool apply_request_header_overrides(Connection& conn) {
         const auto& field = slot.at(conn.req_header_overrides);
         const Str name = field.name;
         const Str val = field.value;
-        const auto mask = 1u << slot.to_u64();
+        const auto mask = bit_mask_at<unsigned>(slot);
         const bool append = (conn.req_header_append_mask & mask) != 0;
         const bool remove = (conn.req_header_remove_mask & mask) != 0;
         if (remove && (append || val.len.value() != 0)) return false;

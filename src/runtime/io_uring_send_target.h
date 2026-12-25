@@ -24,7 +24,7 @@ consteval bool downstream_send_target_contract() {
         // A difference in any wire bit, including the cancel marker, makes
         // this a different operation even when the low generation bits match.
         for (const auto bit : checked_index_range<32>::constant<32>()) {
-            const auto kOther = owner ^ (1u << bit.value());
+            const auto kOther = owner ^ bit_mask_at<unsigned>(bit);
             if (matches_downstream_send_target(owner, kOther, 0) ||
                 matches_downstream_send_target(kOther, owner, 0))
                 return false;

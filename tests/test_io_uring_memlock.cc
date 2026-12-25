@@ -52,6 +52,9 @@ TEST(io_uring_memlock, page_rounding_handles_u64_boundaries) {
     CHECK_EQ(round_up_page(max - 1, page), max);
     CHECK_EQ(round_up_page(max, page), max);
     CHECK_EQ(round_up_page(max, 0), 0u);
+    CHECK_EQ(round_up_page(1, max), max);
+    CHECK_EQ(round_up_page(max, max), max);
+    CHECK_EQ(round_up_page(1, 0x8000'0000'0000'0000ULL), 0x8000'0000'0000'0000ULL);
 }
 
 // The default capacity gets SQ 1024 / CQ 32768 (was SQ 16384 / CQ 32768 =

@@ -98,7 +98,7 @@ struct PassiveHealthPolicy {
         const auto offset = code - range_constant<200>();
         const auto word = offset.divided_by<64>();
         const auto bit = bounded_remainder<64>(offset.to_u64());
-        return (statuses[word.index()] & (u64{1} << bit.to_u64())) != 0;
+        return (statuses[word.index()] & bit_mask_at<u64>(bit)) != 0;
     }
     constexpr bool valid() const {
         if (!enabled) return true;
@@ -124,7 +124,7 @@ struct ActiveHealthStatuses {
         const auto offset = code - range_constant<200>();
         const auto word = offset.divided_by<64>();
         const auto bit = bounded_remainder<64>(offset.to_u64());
-        return (word.at(words) & (u64{1} << bit.to_u64())) != 0;
+        return (word.at(words) & bit_mask_at<u64>(bit)) != 0;
     }
     constexpr bool empty() const {
         for (::safecpp::range_int<0, __int128_t{kWords} + 1> i; i < kWords; ++i)

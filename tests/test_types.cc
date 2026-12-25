@@ -29,6 +29,23 @@ static_assert([] {
     return try_product(narrow, 3, &narrow) && narrow == 21;
 }());
 
+template <typename Word, typename Position>
+concept SupportsBitMask = requires(Position pos) { bit_mask_at<Word>(pos); };
+
+static_assert(bit_mask_at<u8>(range_constant<7>()) == 0x80u);
+static_assert(bit_mask_at<u16>(range_constant<15>()) == 0x8000u);
+static_assert(!SupportsBitMask<u16, range_int<0, 17>>);
+static_assert(SupportsBitMask<unsigned, range_int<0, 32>>);
+static_assert(SupportsBitMask<u64, range_int<0, 64>>);
+static_assert(!SupportsBitMask<unsigned, range_int<0, 33>>);
+static_assert(!SupportsBitMask<u64, range_int<-1, 64>>);
+static_assert(!SupportsBitMask<u64, range_int<0, 65>>);
+static_assert(!SupportsBitMask<i64, range_int<0, 63>>);
+static_assert(bit_mask_at<unsigned>(range_constant<0>()) == 1u);
+static_assert(bit_mask_at<unsigned>(range_constant<31>()) == 0x80000000u);
+static_assert(bit_mask_at<u64>(range_constant<63>()) == 0x8000000000000000ull);
+static_assert(bit_mask_at<__uint128_t>(range_constant<127>()) >> 64u == 0x8000000000000000ull);
+
 template <typename T, unsigned Shift>
 constexpr bool supports_wrapping_shift =
     requires(ModularBits<T> value) { value.template shift_left<Shift>(); };

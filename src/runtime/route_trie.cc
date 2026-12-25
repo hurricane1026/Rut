@@ -96,7 +96,7 @@ bool RouteTrie::insert(Str path, u8 method_char, u16 route_idx) {
     range_int<0, kMethodSlots> bounded_slot;
     if (!bounded_slot.try_set(slot)) return false;
     u16 method_bit;
-    if (!range_int{1u << bounded_slot.to_u64()}.to(&method_bit)) return false;
+    if (!range_int{bit_mask_at<unsigned>(bounded_slot)}.to(&method_bit)) return false;
 
     FixedVec<Str, kMaxPathSegments> segs{};
     const u32 n = tokenize_segments(path, segs, SegmentLimit::Reject);
@@ -253,7 +253,7 @@ u16 RouteTrie::match_key(Str path,
     const u32 want_slot = method_key_slot(method_key);
     range_int<0, kMethodSlots> bounded_slot;
     if (!bounded_slot.try_set(want_slot)) return TrieNode::kInvalidRoute;
-    const auto kEligibleMethods = 1u | (1u << bounded_slot.to_u64());
+    const auto kEligibleMethods = 1u | bit_mask_at<unsigned>(bounded_slot);
     if ((method_mask_ & kEligibleMethods) == 0) return TrieNode::kInvalidRoute;
 
     // Caller passes canonical input (PR #50 round 6 — RouteConfig::
@@ -420,9 +420,10 @@ u16 RouteTrie::match_key(Str path,
                     return TrieNode::kInvalidRoute;
                 range_int<1, 64> mask_depth;
                 const u64 kMask =
-                    frame.static_mask | (mask_depth.try_set(depth)
-                                             ? 1ull << (range_constant<63>() - mask_depth).to_u64()
-                                             : 0ull);
+                    frame.static_mask |
+                    (mask_depth.try_set(depth)
+                         ? bit_mask_at<unsigned long long>(range_constant<63>() - mask_depth)
+                         : 0ull);
                 [[maybe_unused]] const bool kOk =
                     stack.push(Frame{kLiteral, depth, 0, static_segments, kMask});
                 continue;

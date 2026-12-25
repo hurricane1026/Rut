@@ -1021,9 +1021,9 @@ int evaluate_deployment_policy(json::Document& registry, const char* policy_path
                 break;
         }
         range_int<0, kRuleCount> slot;
-        if (!slot.try_set(index.value()) || (seen & (1U << slot.to_u64())))
+        if (!slot.try_set(index.value()) || (seen & bit_mask_at<unsigned>(slot)))
             return failure("unknown or duplicate Consumer deployment policy rule\n");
-        seen |= 1U << slot.to_u64();
+        seen |= bit_mask_at<unsigned>(slot);
         const auto& rule = slot.at(kPolicyRules);
         if (rule.toggle && policy.nodes[node.index()].kind == json::Kind::Boolean &&
             policy.raw(node.value()).eq(lit_str("false")))

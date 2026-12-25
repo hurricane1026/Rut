@@ -328,10 +328,8 @@ void DnsResolver::init() {
                 strcmp(e.name, host) != 0)
                 continue;
             range_int<1, __int128_t{kAddressSlots} + 1> cached_count;
-            range_int<0, kAddressSlots> selected;
-            if (!cached_count.try_set(e.result.count) ||
-                !selected.try_set(e.next % cached_count.to<decltype(e.result.count)>()))
-                continue;
+            if (!cached_count.try_set(e.result.count)) continue;
+            const auto selected = bounded_remainder(e.next, cached_count);
             q.result = e.result;
             e.next = wrap_seq<RingSeqTag>(e.next).next().raw();
             auto& first = range_constant<0>().at(q.result.addresses);

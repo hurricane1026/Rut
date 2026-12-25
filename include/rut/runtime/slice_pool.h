@@ -641,7 +641,7 @@ private:
             bulk_cached_count =
                 decrement_count(range_int{bulk_cached_count}).to<decltype(bulk_cached_count)>();
         bulk_in_use[idx.divided_by<64>().index()] |=
-            u64{1} << bounded_remainder<64>(idx.to_u64()).to_u64();
+            bit_mask_at<u64>(bounded_remainder<64>(idx.to_u64()));
         study_bulk_borrowed = increment_count(range_int{study_bulk_borrowed}, capacity)
                                   .to<decltype(study_bulk_borrowed)>();
         if (study_bulk_borrowed > study_bulk_peak_borrowed)
@@ -732,7 +732,7 @@ private:
         if (!try_slice_index<kBulkSliceSize>(bulk_base, bulk_max_count, ptr, &idx)) return;
         if (published_.data()[idx.index()].storage) RUT_TRAP("published bulk slice still owned");
         u64& word = bulk_in_use[idx.divided_by<64>().index()];
-        const u64 bit = u64{1} << bounded_remainder<64>(idx.to_u64()).to_u64();
+        const u64 bit = bit_mask_at<u64>(bounded_remainder<64>(idx.to_u64()));
         if ((word & bit) == 0) return;  // double-free detection
         const auto capacity = range_int{bulk_max_count};
         BulkSlot slot;

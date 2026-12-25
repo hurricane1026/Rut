@@ -53,13 +53,13 @@ consteval bool upstream_wire_contract() {
             !upstream_token_matches(type, 0x123456, 0, kUpstreamCloseCancelAux))
             return false;
         for (const auto bit : checked_index_range<24>::constant<24>()) {
-            if (!upstream_token_matches(type, 1u << bit.to_u64(), 1, 0) ||
-                !upstream_token_matches(type, 0, 1u << bit.to_u64(), 0))
+            if (!upstream_token_matches(type, bit_mask_at<unsigned>(bit), 1, 0) ||
+                !upstream_token_matches(type, 0, bit_mask_at<unsigned>(bit), 0))
                 return false;
         }
         for (const auto bit : checked_index_range<8>::constant<8>()) {
             range_int<0, 256> flag;
-            if (!flag.try_set(1u << bit.to_u64()) ||
+            if (!flag.try_set(bit_mask_at<unsigned>(bit)) ||
                 !upstream_token_matches(type, 0, 1, flag.to<u8>()))
                 return false;
         }

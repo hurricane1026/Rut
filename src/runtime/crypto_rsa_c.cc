@@ -7,7 +7,7 @@ namespace {
 bool suitable(void* storage, uint32_t capacity, uint32_t size, uint32_t alignment) {
     rut::range_int<1, 0x100000000LL> align;
     if (!storage || !align.try_set(alignment) || capacity < size) return false;
-    return reinterpret_cast<uintptr_t>(storage) % align.to_u64() == 0;
+    return rut::bounded_remainder(reinterpret_cast<uintptr_t>(storage), align) == 0;
 }
 }  // namespace
 

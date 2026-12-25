@@ -75,7 +75,8 @@ constexpr HuffCode kHuff[kSymCount] = {
 static_assert([] {
     for (const auto& entry : kHuff) {
         range_int<5, 31> width;
-        if (!width.try_set(entry.bits) || entry.code >= (1ULL << width.to_u64())) return false;
+        if (!width.try_set(entry.bits) || entry.code >= bit_mask_at<unsigned long long>(width))
+            return false;
     }
     return true;
 }());

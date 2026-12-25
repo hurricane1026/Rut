@@ -93692,7 +93692,9 @@ TEST(iouring_body_pump_ready_set, bounded_capacity_edges_coalesce_and_empty_drai
         conn.fd = 100;
         loop.defer_response_read_deadline_body_pump(conn);
         loop.defer_response_read_deadline_body_pump(conn);
-        CHECK_EQ(loop.body_pump_ready_words[id >> 6], u64{1} << (id & 63u));
+        const auto ready = loop.body_pump_ready_words[id >> 6];
+        REQUIRE(__builtin_popcountll(ready) == 1);
+        CHECK_EQ(__builtin_ctzll(ready), bounded_remainder<64>(id).to<int>());
 
         // Re-initializing identical storage is idempotent and must preserve a
         // pending bit rather than clearing work already published to the loop.

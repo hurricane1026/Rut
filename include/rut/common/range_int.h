@@ -14,6 +14,14 @@ using ::safecpp::range_constant;
 using ::safecpp::range_int;
 using ::safecpp::signed_wrapping_value;
 
+// Keep the position proof through the shift. The exclusive end may equal
+// the word width, so the highest bit is valid but shifting by the width is not.
+template <detail::WrappingInteger Word, i64 Begin, __int128_t End>
+    requires(Begin >= 0 && End <= __int128_t{sizeof(Word)} * __CHAR_BIT__)
+[[nodiscard]] constexpr Word bit_mask_at(range_int<Begin, End> position) {
+    return ModularBits<Word>{Word{1}}.shift_left(position).bits();
+}
+
 // IDs use zero as an absent value. Callers validate the table-specific
 // upper bound before converting a present ID to a zero-based subscript.
 template <typename T>

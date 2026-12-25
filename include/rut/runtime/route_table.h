@@ -145,7 +145,7 @@ struct UpstreamTarget {
         for (::safecpp::range_int<0> i; i < count.value(); ++i) {
             range_int<0, kMaxBackends> slot;
             if (!slot.try_set(i.value()) || weights[slot.index()] == 0) continue;
-            if (failover_mask & (1ULL << slot.to_u64()))
+            if (failover_mask & bit_mask_at<unsigned long long>(slot))
                 backup = true;
             else
                 regular = true;
@@ -1991,7 +1991,7 @@ private:
         const auto shift = range_constant<32>() - prefix.max(range_constant<1>());
         range_int<1, 0x100000001LL> host_limit;
         range_int<0, 0x100000000LL> host_mask;
-        if (!host_limit.try_set(u64{1} << shift.to_u64()) ||
+        if (!host_limit.try_set(bit_mask_at<u64>(shift)) ||
             !host_mask.try_set((host_limit - range_constant<1>()).value()))
             return false;
         *mask = prefix == 0 ? 0u : ~host_mask.to<IPv4AddressBits>();

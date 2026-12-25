@@ -406,13 +406,7 @@ bool SourceLiveAccessLogSession::service_round() {
     checked_index_range<kMaxRings> ring_offsets;
     if (!checked_index_range<kMaxRings>::try_make(ring_count.value(), &ring_offsets)) return false;
     for (const auto offset : ring_offsets) {
-        const u64 ring_slot = (start + offset).to_u64() % ring_count.to_u64();
-        range_int<0, kMaxRings> ring;
-        if (!ring.try_set(ring_slot)) {
-            publish_writer_fatal(
-                SourceLiveAccessLogFatalKind::Protocol, kSourceLiveAccessLogNoRing, 0);
-            return progressed;
-        }
+        const auto ring = bounded_remainder((start + offset).to_u64(), ring_count);
         const auto ring_index = ring.to<decltype(ring_count_)>();
         LiveAccessLogPeek peek = rings_[ring_index]->peek();
         if (!peek.valid) continue;
@@ -459,9 +453,8 @@ bool SourceLiveAccessLogSession::service_round() {
         if (!write_record(ring_index, position, line, line_length)) return progressed;
         progressed = true;
     }
-    const u64 next_slot = (start + range_constant<1>()).to_u64() % ring_count.to_u64();
-    range_int<0, kMaxRings> next_ring;
-    next_ring_ = next_ring.try_set(next_slot) ? next_ring.to<decltype(next_ring_)>() : 0u;
+    const auto next_ring = bounded_remainder((start + range_constant<1>()).to_u64(), ring_count);
+    next_ring_ = next_ring.to<decltype(next_ring_)>();
     return progressed;
 }
 

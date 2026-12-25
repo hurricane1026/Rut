@@ -3802,7 +3802,7 @@ public:
         const auto slot = range_int{c.id};
         const auto word_index = slot.template divided_by<64>();
         u64& word = recv_rearm_words[word_index.template to<decltype(recv_rearm_words.size())>()];
-        const u64 bit = u64{1} << bounded_remainder<64>(slot.to_u64()).to_u64();
+        const u64 bit = bit_mask_at<u64>(bounded_remainder<64>(slot.to_u64()));
         if ((word & bit) != 0) return;
         const auto capacity = checked_connection_count(connection_capacity, connection_capacity);
         const auto next = advance_connection_count(
@@ -3816,7 +3816,7 @@ public:
         const auto slot = range_int{cid};
         const auto word_index = slot.template divided_by<64>();
         u64& word = recv_rearm_words[word_index.template to<decltype(recv_rearm_words.size())>()];
-        const u64 bit = u64{1} << bounded_remainder<64>(slot.to_u64()).to_u64();
+        const u64 bit = bit_mask_at<u64>(bounded_remainder<64>(slot.to_u64()));
         if ((word & bit) == 0) return;
         range_int<1, __int128_t{kMaxConnectionCapacity} + 1> count;
         if (!count.try_set(recv_rearm_count)) RUT_TRAP("invalid deferred receive count");
@@ -3851,8 +3851,8 @@ public:
         for (const auto n : scan) {
             if (recv_rearm_count == 0 || budget == 0) break;
             u32 w = 0;
-            const i64 word_index = (range_int{start} + n).value() % divisor.value();
-            if (!range_int{word_index}.to(&w)) return;
+            const auto word_index = bounded_remainder((range_int{start} + n).to_u64(), divisor);
+            if (!word_index.to(&w)) return;
             u64 bits = recv_rearm_words[w];
             u64 retained = 0;
             while (bits != 0) {
@@ -3865,7 +3865,7 @@ public:
                 if (!lane.try_set(__builtin_ctzll(bits)) ||
                     !(range_int{w}.template scaled_by<64>() + lane).to(&cid))
                     return;
-                const u64 bit = u64{1} << (cid & 63u);
+                const u64 bit = bit_mask_at<u64>(lane);
                 bits &= ~bit;
                 if (cid >= slots_initialized) {
                     clear_deferred_recv(cid);
@@ -3891,8 +3891,9 @@ public:
                 clear_deferred_recv(cid);
             }
             recv_rearm_words[w] |= retained;
-            const i64 next_word = (range_int{w} + range_constant<1>()).value() % divisor.value();
-            if (!range_int{next_word}.to(&recv_rearm_cursor)) return;
+            const auto next_word =
+                bounded_remainder((range_int{w} + range_constant<1>()).to_u64(), divisor);
+            if (!next_word.to(&recv_rearm_cursor)) return;
         }
     }
 
@@ -7055,7 +7056,7 @@ public:
         const auto slot = range_int{c.id};
         const auto word_index = slot.template divided_by<64>();
         body_pump_ready_words[word_index.template to<decltype(body_pump_ready_words.size())>()] |=
-            u64{1} << bounded_remainder<64>(slot.to_u64()).to_u64();
+            bit_mask_at<u64>(bounded_remainder<64>(slot.to_u64()));
         response_read_deadline_body_pump_pending = true;
     }
 
@@ -7845,7 +7846,7 @@ private:
                 range_int<0, 64> bit;
                 if (!bit.try_set(__builtin_ctzll(ready))) RUT_TRAP("invalid ready bitmap lane");
                 const auto id = (word_index.scaled_by<64>() + bit).to<decltype(Connection::id)>();
-                const u64 bit_mask = u64{1} << bit.to_u64();
+                const u64 bit_mask = bit_mask_at<u64>(bit);
                 body_pump_ready_words.data()[word_index.index()] &= ~bit_mask;
                 // Exclude this lane and all earlier lanes without shifting by 64.
                 remaining_mask = ~(bit_mask | (ModularBits{bit_mask} - ModularBits{u64{1}}).bits());

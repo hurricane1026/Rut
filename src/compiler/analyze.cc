@@ -5172,8 +5172,8 @@ template <typename T>
     __int128 result{};
     __builtin_memcpy(&result, &raw, sizeof(result));
     if (!kWide && !unsigned_integer(type) &&
-        (raw & (__uint128_t{1} << (width - range_constant<1>()).to_u64()))) {
-        const __uint128_t modulus_bits = __uint128_t{1} << width.to_u64();
+        (raw & bit_mask_at<__uint128_t>(width - range_constant<1>()))) {
+        const __uint128_t modulus_bits = bit_mask_at<__uint128_t>(width);
         __int128 modulus{};
         __builtin_memcpy(&modulus, &modulus_bits, sizeof(modulus));
         if (!try_subtract_from(&result, modulus))
@@ -9776,10 +9776,7 @@ template <typename Predicate>
     if (visited != nullptr) {
         const u64 address = reinterpret_cast<u64>(&value);
         const u64 mixed = (address >> 3u) ^ (address >> 11u) ^ (address >> 19u);
-        range_int<1, kHirExpressionVisitCapacity + 1> capacity;
-        if (!capacity.try_set(kHirExpressionVisitCapacity)) return true;
-        range_int<0, kHirExpressionVisitCapacity> slot_index;
-        if (!slot_index.try_set(mixed % capacity.to_u64())) return true;
+        auto slot_index = bounded_remainder<kHirExpressionVisitCapacity>(mixed);
         bool inserted = false;
         for (range_int<0, kHirExpressionVisitCapacity + 1> probes;
              probes < kHirExpressionVisitCapacity;) {

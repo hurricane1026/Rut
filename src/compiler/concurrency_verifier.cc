@@ -418,7 +418,7 @@ struct Explorer {
                         range_int<0, 64> group;
                         if (!group.try_set(action.fairness))
                             return fail(Issue::InvalidModel, id, action_id);
-                        node.enabled |= u64{1} << group.to_u64();
+                        node.enabled |= bit_mask_at<u64>(group);
                     }
                 }
             }
@@ -514,12 +514,12 @@ struct Explorer {
         for (range_int<0, 65> position; position < 64; advance(&position)) {
             range_int<0, 64> group;
             if (!group.try_set(position.value())) return false;
-            if (!(model.weak_fairness & (u64{1} << group.to_u64()))) continue;
+            if (!(model.weak_fairness & bit_mask_at<u64>(group))) continue;
             StateId chosen_node = kNoIndex;
             decltype(Edge::next) chosen_edge = kNoIndex;
             for (const StateIndex id : state_slots) {
                 if (nodes[id.index()].component != component) continue;
-                if (!(nodes[id.index()].enabled & (u64{1} << group.to_u64())))
+                if (!(nodes[id.index()].enabled & bit_mask_at<u64>(group)))
                     chosen_node = id.to<StateId>();
                 EdgeCursor edge_cursor;
                 if (!load_edge(nodes[id.index()].head, &edge_cursor)) return false;
@@ -697,7 +697,7 @@ struct Explorer {
                             range_int<0, 64> bit;
                             if (!bit.try_set(group))
                                 return fail(Issue::InvalidModel, id.to<StateId>());
-                            internal_groups |= u64{1} << bit.to_u64();
+                            internal_groups |= bit_mask_at<u64>(bit);
                         }
                     }
                 }

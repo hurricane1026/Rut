@@ -307,7 +307,7 @@ static bool rir_function_needs_uncaptured_transport_metadata(const rir::Function
             if (!advance(static_segments)) return false;
             range_int<1, 64> mask_depth;
             if (mask_depth.try_set(depth.value()))
-                static_mask |= u64{1} << (range_constant<63>() - mask_depth).to_u64();
+                static_mask |= bit_mask_at<u64>(range_constant<63>() - mask_depth);
         }
         if (!advance(ri) || !advance(pi)) return false;
     }

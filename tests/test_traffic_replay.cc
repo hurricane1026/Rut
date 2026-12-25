@@ -53,14 +53,14 @@ TEST(traffic_replay, invariant_bit_admits_only_valid_shift_counts) {
     static_assert(harness::invariant_bit(harness::ConnectionInvariant{63}) ==
                   0x8000000000000000ULL);
     static_assert(harness::invariant_bit(harness::ConnectionInvariant{64}) == ~u64{0});
+    u64 expected_bit = 1;
     range_int<0, 256> ordinal;
     do {
         const auto invariant = harness::ConnectionInvariant{ordinal.to<u8>()};
         const auto mask = harness::invariant_bit(invariant);
         if (ordinal < 64) {
-            range_int<0, 64> bit;
-            CHECK(bit.try_set(ordinal.value()));
-            CHECK_EQ(mask, u64{1} << bit.to_u64());
+            CHECK_EQ(mask, expected_bit);
+            if (ordinal < 63) expected_bit = ::rut::test::checked_test_product(expected_bit, 2u);
         } else {
             CHECK_EQ(mask, ~u64{0});
         }

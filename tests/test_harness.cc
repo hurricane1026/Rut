@@ -32,6 +32,7 @@ TEST(harness_core, capability_bit_admits_only_valid_shift_counts) {
     static_assert(harness::CapabilitySet::one(harness::Capability{64}).bits == ~u64{0});
     static_assert(!top.has(harness::Capability{255}));
 
+    u64 expected_bit = 1;
     range_int<0, 256> ordinal;
     do {
         const auto capability = harness::Capability{ordinal.to<u8>()};
@@ -43,9 +44,8 @@ TEST(harness_core, capability_bit_admits_only_valid_shift_counts) {
         spec.required_capabilities = one;
         spec.environment_capabilities = one;
         if (ordinal < 64) {
-            range_int<0, 64> bit;
-            CHECK(bit.try_set(ordinal.value()));
-            CHECK_EQ(one.bits, u64{1} << bit.to_u64());
+            CHECK_EQ(one.bits, expected_bit);
+            if (ordinal < 63) expected_bit = ::rut::test::checked_test_product(expected_bit, 2u);
             CHECK(one.has(capability));
             CHECK_EQ(harness::CapabilitySet{}.has(capability), false);
             CHECK_EQ(harness::validate_spec(spec).outcome,

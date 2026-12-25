@@ -483,6 +483,19 @@ TEST(sim_gap, summary_zero_succeeded) {
     CHECK(buf_contains(buf, len, "Latency avg: 0us", 16));
 }
 
+TEST(sim_gap, latency_average_checks_the_quotient_before_narrowing) {
+    SimSummary summary{};
+    summary.succeeded = 2;
+    summary.latency_sum = 9;
+    CHECK_EQ(summary.latency_avg(), 4u);
+    summary.latency_sum = 0x1'0000'0000ULL;
+    CHECK_EQ(summary.latency_avg(), 0x8000'0000u);
+    summary.succeeded = 1;
+    CHECK_EQ(summary.latency_avg(), UINT32_MAX);
+    summary.succeeded = 0;
+    CHECK_EQ(summary.latency_avg(), 0u);
+}
+
 // GAP-11/15: sim_format_summary u64 fields + metrics accuracy
 TEST(sim_gap, summary_fields_and_metrics) {
     RouteConfig cfg;

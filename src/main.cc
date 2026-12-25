@@ -116,12 +116,10 @@ void live_dns_tick() {
         Upstreams::index_type cursor;
         if (!cursor.try_set(live_dns_cursor) || cursor.value() >= upstream_count.value()) return;
         for (auto offset : upstreams) {
-            Upstreams::index_type slot;
-            if (!slot.try_set((cursor + offset).value() % upstream_count.value())) return;
+            const auto slot = bounded_remainder((cursor + offset).to_u64(), upstream_count);
             if (slot.at(live_dns_control.slots).enabled && now.to_u64() >= slot.at(live_dns_next)) {
-                Upstreams::index_type next;
-                if (!next.try_set((slot + range_constant<1>()).value() % upstream_count.value()))
-                    return;
+                const auto next =
+                    bounded_remainder((slot + range_constant<1>()).to_u64(), upstream_count);
                 live_dns_active = slot.to<decltype(live_dns_active)>();
                 live_dns_cursor = next.to<decltype(live_dns_cursor)>();
                 live_dns_started = now.to_u64();

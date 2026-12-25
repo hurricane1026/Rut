@@ -5345,7 +5345,7 @@ TEST(serve_loader, websocket_direct_json_scalar_comparisons_preserve_optional_tr
                                   opcode,
                                   reinterpret_cast<const u8*>(i.at(payloads)),
                                   strlen(i.at(payloads)),
-                                  from_client) == ((c.accepted & (1u << i.value()))
+                                  from_client) == ((c.accepted & bit_mask_at<unsigned>(i))
                                                        ? WsFrameAction::Forward
                                                        : WsFrameAction::Drop));
                 }

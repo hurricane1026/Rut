@@ -27,7 +27,7 @@ consteval bool allocation_contract(u32 maximum) {
         return false;
     // Exercise every carry length, and both sides of every power of two.
     for (const auto bit : checked_index_range<32>::constant<32>()) {
-        const auto kPivot = 1u << bit.to_u64();
+        const auto kPivot = bit_mask_at<unsigned>(bit);
         if (!allocation_matches(wrap_seq<GenerationSeqTag>(kPivot).prev().raw(), maximum) ||
             !allocation_matches(kPivot, maximum) ||
             !allocation_matches(wrap_seq<GenerationSeqTag>(kPivot).next().raw(), maximum))

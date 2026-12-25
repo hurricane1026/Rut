@@ -4139,7 +4139,7 @@ struct Parser {
                     FrontendError::InvalidInteger, span_from(*literal.value()), name);
             const auto ordinal = status - range_constant<200>();
             const auto bit = bounded_remainder<64>(ordinal.to_u64());
-            statuses[ordinal.divided_by<64>().index()] |= u64{1} << bit.to_u64();
+            statuses[ordinal.divided_by<64>().index()] |= bit_mask_at<u64>(bit);
             if (!take(TokenType::Comma)) break;
         }
         auto end = expect(TokenType::RBracket);
@@ -4507,10 +4507,10 @@ struct Parser {
                         if (kName.eq({"successes", 9})) index = range_constant<3>();
                         if (kName.eq({"healthy_statuses", 16})) index = range_constant<4>();
                         if (kName.eq({"unhealthy_statuses", 18})) index = range_constant<5>();
-                        if (index == 6 || (seen & (1u << index.to_u64())))
+                        if (index == 6 || (seen & bit_mask_at<unsigned>(index)))
                             return frontend_error(
                                 FrontendError::UnexpectedToken, span_from(*key.value()), kName);
-                        seen |= 1u << index.to_u64();
+                        seen |= bit_mask_at<unsigned>(index);
                         auto colon = expect(TokenType::Colon);
                         if (!colon) return core::make_unexpected(colon.error());
                         if (index < 4) {
@@ -6698,13 +6698,14 @@ struct Parser {
             auto dur = expect(TokenType::DurLit);
             if (!dur) return core::make_unexpected(dur.error());
             const u32 kWin = dur_lit_to_seconds(dur.value()->text);
-            if (kWin == 0)
+            range_int<1, __int128_t{UINT32_MAX} + 1> window;
+            if (!window.try_set(kWin))
                 return frontend_error(
                     FrontendError::UnsupportedSyntax, deco.span, dur.value()->text);
             if (!expect(TokenType::RParen))
                 return frontend_error(FrontendError::UnexpectedToken, deco.span, deco.name);
             range_int<1, __int128_t{UINT32_MAX} + 1> bps;
-            if (!bps.try_set(kBytes / kWin))
+            if (!bps.try_set(kBytes / window.to_u64()))
                 return frontend_error(FrontendError::UnsupportedSyntax, deco.span, deco.name);
             deco.throttle_down_bps = bps.to<u32>();
             return deco;

@@ -1428,7 +1428,7 @@ static void record_req_header(
     auto& o = index.at(c->req_header_overrides);
     o.name = Str{name, nlen};
     o.value = Str{val, vlen};
-    const auto bit = bounded_remainder<65536>(1u << index.to_u64()).to<u16>();
+    const auto bit = bit_mask_at<u16>(index);
     const auto clear_mask = (~ModularBits<u16>{bit}).bits();
     c->req_header_remove_mask &= clear_mask;
     if (append)
@@ -4668,7 +4668,7 @@ namespace {
     }
     // A canonical unpadded base64url tail has its unused low bits cleared.
     unsigned mask;
-    if (sub_overflow(1u << bits.to_u64(), 1u, &mask) || (acc & mask) != 0) return false;
+    if (sub_overflow(bit_mask_at<unsigned>(bits), 1u, &mask) || (acc & mask) != 0) return false;
     return true;
 }
 

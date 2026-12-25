@@ -611,8 +611,8 @@ core::Expected<void, Error> IoUringBackend::setup_buf_ring() {
         range_int<1, 0x7fffffffffffffffLL> page_bytes;
         bool registration_is_valid =
             page_bytes.try_set(page_size) && reg.ring_addr != 0 &&
-            (reg.ring_addr % page_bytes.to_u64()) == 0 && reg.ring_entries == kProvidedBufCount &&
-            reg.ring_entries != 0 &&
+            bounded_remainder(reg.ring_addr, page_bytes) == 0 &&
+            reg.ring_entries == kProvidedBufCount && reg.ring_entries != 0 &&
             (reg.ring_entries & (range_constant<kProvidedBufCount>() - range_constant<1>())
                                     .to<decltype(reg.ring_entries)>()) == 0 &&
             reg.ring_entries < 65536u && reg.bgid == kBufGroupId && reg.flags == 0;
