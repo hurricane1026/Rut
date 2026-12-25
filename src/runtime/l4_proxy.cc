@@ -14,6 +14,10 @@ constexpr int kConnections = 128;
 constexpr int kBuffer = 16384;
 constexpr int kWatches = 1 + kConnections * 4;
 constexpr u64 kSecond = 1000000ULL;
+using SessionSlot = range_int<0, kConnections>;
+using Side = range_int<0, 2>;
+using DirectionIndex = range_int<0, 2>;
+using WatchId = range_int<0, kWatches>;
 
 u64 deadline(u64 now, u64 delta) {
     u64 result = 0;
@@ -99,16 +103,13 @@ class Proxy {
     bool draining_ = false;
     u64 accept_after_ = 0;
 
-    Session& session(int slot) {
-        range_int<0, kConnections> checked;
-        if (!checked.try_set(slot)) RUT_TRAP("invalid L4 session");
-        return sessions_.data()[checked.index()];
+    Session& session(SessionSlot slot) { return sessions_.data()[slot.index()]; }
+    static WatchId watch_id(SessionSlot slot, Side side, DirectionIndex direction) {
+        return slot.scaled_by<4>() + side.scaled_by<2>() + direction + range_constant<1>();
     }
-    static int id(int slot, int side, int direction) { return 1 + slot * 4 + side * 2 + direction; }
-    bool arm(int n, int fd, IoL4Mask mask) {
-        range_int<0, kWatches> checked;
-        if (!checked.try_set(n)) RUT_TRAP("invalid L4 watch id");
-        Watch& w = watches_[checked.index()];
+    Watch& watch(WatchId id) { return watches_[id.index()]; }
+    bool arm(WatchId id, int fd, IoL4Mask mask) {
+        Watch& w = watch(id);
         if (w.armed || w.cancelling) return true;
         if (w.generation == UINT32_MAX) {
             failed_ = true;
@@ -120,8 +121,7 @@ class Proxy {
             failed_ = true;
             return false;
         }
-        const IoWatchId watch_id = checked.to<IoWatchId>();
-        if (!backend_.l4_arm(fd, watch_id, next, mask)) {
+        if (!backend_.l4_arm(fd, id.to<IoWatchId>(), next, mask)) {
             if (failed(backend_) || arm_failure_is_fatal(backend_)) failed_ = true;
             return false;
         }
@@ -130,27 +130,24 @@ class Proxy {
         w.armed = true;
         return true;
     }
-    void cancel(int n) {
-        range_int<0, kWatches> checked;
-        if (!checked.try_set(n)) RUT_TRAP("invalid L4 watch id");
-        Watch& w = watches_[checked.index()];
-        const IoWatchId watch_id = checked.to<IoWatchId>();
-        if (w.armed && !w.cancelling && backend_.l4_cancel(w.fd, watch_id, w.generation))
+    void cancel(WatchId id) {
+        Watch& w = watch(id);
+        if (w.armed && !w.cancelling && backend_.l4_cancel(w.fd, id.to<IoWatchId>(), w.generation))
             w.cancelling = true;
         if (failed(backend_)) failed_ = true;
     }
-    void retire(int slot) { session(slot).retiring = true; }
-    void cleanup(int slot) {
+    void retire(SessionSlot slot) { session(slot).retiring = true; }
+    void cleanup(SessionSlot slot) {
         Session& s = session(slot);
         for (const auto side_index : checked_index_range<2>::constant<2>()) {
-            const int side = side_index.to<int>();
+            const Side side = side_index;
             for (const auto d_index : checked_index_range<2>::constant<2>())
-                cancel(id(slot, side, d_index.to<int>()));
+                cancel(watch_id(slot, side, d_index));
         }
         for (const auto side_index : checked_index_range<2>::constant<2>()) {
-            const int side = side_index.to<int>();
+            const Side side = side_index;
             for (const auto d_index : checked_index_range<2>::constant<2>()) {
-                const Watch& w = watches_[id(slot, side, d_index.to<int>())];
+                const Watch& w = watch(watch_id(slot, side, d_index));
                 if (w.armed || w.cancelling) return;
             }
         }
@@ -160,16 +157,18 @@ class Proxy {
     }
     void accept_ready(u64 now) {
         for ([[maybe_unused]] const auto budget : checked_index_range<32>::constant<32>()) {
-            int slot = -1;
+            SessionSlot slot;
+            bool found = false;
             for (const auto slot_index :
                  checked_index_range<kConnections>::constant<kConnections>()) {
-                const int i = slot_index.to<int>();
-                if (!session(i).active) {
-                    slot = i;
+                const SessionSlot candidate = slot_index;
+                if (!session(candidate).active) {
+                    slot = candidate;
+                    found = true;
                     break;
                 }
             }
-            if (slot < 0) return;
+            if (!found) return;
             int fd = accept4(listener_, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
             if (fd < 0) {
                 const int error = errno;
@@ -212,7 +211,7 @@ class Proxy {
                 retire(slot);
         }
     }
-    void advance(int slot, u64 now) {
+    void advance(SessionSlot slot, u64 now) {
         Session& s = session(slot);
         if (s.retiring) {
             cleanup(slot);
@@ -224,15 +223,19 @@ class Proxy {
             return;
         }
         if (s.connecting) {
-            arm(id(slot, 1, 1), s.fd[1], kL4Write);
+            Side side;
+            DirectionIndex direction;
+            if (!side.try_set(1) || !direction.try_set(1)) RUT_TRAP("invalid L4 direction");
+            arm(watch_id(slot, side, direction), s.fd[1], kL4Write);
             return;
         }
         for (const auto side_index : checked_index_range<2>::constant<2>()) {
-            const int side = side_index.to<int>();
-            Direction& f = s.flow[side];
+            const Side side = side_index;
+            const Side other_side = range_constant<1>() - side;
+            Direction& f = s.flow[side.index()];
             if (f.begin < f.end && f.write_ready) {
                 f.write_ready = false;
-                ssize_t n = send(s.fd[1 - side],
+                ssize_t n = send(s.fd[other_side.index()],
                                  f.bytes + f.begin,
                                  static_cast<size_t>(f.end - f.begin),
                                  MSG_NOSIGNAL);
@@ -255,7 +258,7 @@ class Proxy {
             }
             if (f.begin == f.end && !f.eof && f.read_ready) {
                 f.read_ready = false;
-                ssize_t n = recv(s.fd[side], f.bytes, sizeof(f.bytes), 0);
+                ssize_t n = recv(s.fd[side.index()], f.bytes, sizeof(f.bytes), 0);
                 if (n > 0) {
                     range_int<1, kBuffer + 1> received;
                     if (!received.try_set(n)) RUT_TRAP("invalid L4 receive");
@@ -270,14 +273,22 @@ class Proxy {
                 }
             }
             if (f.eof && f.begin == f.end && !f.fin) {
-                if (shutdown(s.fd[1 - side], SHUT_WR) < 0 && errno != ENOTCONN) {
+                if (shutdown(s.fd[other_side.index()], SHUT_WR) < 0 && errno != ENOTCONN) {
                     retire(slot);
                     break;
                 }
                 f.fin = true;
             }
-            if (!f.eof && f.begin == f.end) arm(id(slot, side, 0), s.fd[side], kL4Read);
-            if (f.begin < f.end) arm(id(slot, 1 - side, 1), s.fd[1 - side], kL4Write);
+            if (!f.eof && f.begin == f.end) {
+                DirectionIndex direction;
+                if (!direction.try_set(0)) RUT_TRAP("invalid L4 direction");
+                arm(watch_id(slot, side, direction), s.fd[side.index()], kL4Read);
+            }
+            if (f.begin < f.end) {
+                DirectionIndex direction;
+                if (!direction.try_set(1)) RUT_TRAP("invalid L4 direction");
+                arm(watch_id(slot, other_side, direction), s.fd[other_side.index()], kL4Write);
+            }
         }
         if (s.retiring || (s.flow[0].fin && s.flow[1].fin)) {
             retire(slot);
@@ -286,11 +297,12 @@ class Proxy {
     }
     void event(const IoEvent& e, u64 now) {
         if (e.type != IoEventType::L4Ready && e.type != IoEventType::L4Cancel) return;
-        if (e.conn_id >= kWatches) {
+        WatchId incoming_id;
+        if (!incoming_id.try_set(e.conn_id)) {
             failed_ = true;
             return;
         }
-        Watch& w = watches_[e.conn_id];
+        Watch& w = watch(incoming_id);
         if (w.generation != e.non_upstream_generation) return;
         if (e.type == IoEventType::L4Cancel) {
             w.cancel_done = true;
@@ -305,21 +317,29 @@ class Proxy {
             w.cancelling = false;
             w.cancel_done = false;
         }
-        if (e.conn_id == 0) {
+        if (incoming_id.value() == 0) {
             if (e.result >= 0 && !draining_ && listener_ >= 0)
                 accept_ready(now);
             else if (e.result < 0 && !draining_)
                 failed_ = true;
             return;
         }
-        range_int<1, kWatches> watch_id;
-        if (!watch_id.try_set(e.conn_id)) {
+        range_int<1, kWatches> non_listener_id;
+        if (!non_listener_id.try_set(e.conn_id)) {
             failed_ = true;
             return;
         }
-        const auto offset = watch_id - range_constant<1>();
-        const int slot = static_cast<int>(offset.value() / 4);
-        const int sub = static_cast<int>(offset.value() % 4);
+        const auto offset = non_listener_id - range_constant<1>();
+        SessionSlot slot;
+        Side side;
+        DirectionIndex direction;
+        const u64 decoded = offset.to_u64();
+        if (!slot.try_set(bounded_quotient<4>(decoded).value()) ||
+            !side.try_set(bounded_quotient<2>(bounded_remainder<4>(decoded).to_u64()).value()) ||
+            !direction.try_set(bounded_remainder<2>(decoded).value())) {
+            failed_ = true;
+            return;
+        }
         Session& s = session(slot);
         if (!s.active || s.retiring) return;
         if (e.result < 0) {
@@ -327,13 +347,14 @@ class Proxy {
             return;
         }
         if (!s.connecting) {
-            const int side = sub / 2;
-            if (sub % 2 == 0)
-                s.flow[side].read_ready = true;
-            else
-                s.flow[1 - side].write_ready = true;
+            if (direction.value() == 0)
+                s.flow[side.index()].read_ready = true;
+            else {
+                const Side other_side = range_constant<1>() - side;
+                s.flow[other_side.index()].write_ready = true;
+            }
         }
-        if (s.connecting && sub == 3) {
+        if (s.connecting && side.value() == 1 && direction.value() == 1) {
             int error = 0;
             socklen_t len = sizeof(error);
             if (getsockopt(s.fd[1], SOL_SOCKET, SO_ERROR, &error, &len) < 0 || error != 0)
@@ -356,7 +377,9 @@ public:
             close(listener_);
             return 1;
         }
-        if (!arm(0, listener_, kL4Read)) {
+        WatchId kListenerWatch;
+        if (!kListenerWatch.try_set(0)) RUT_TRAP("invalid listener watch id");
+        if (!arm(kListenerWatch, listener_, kL4Read)) {
             backend_.shutdown();
             close(listener_);
             return 1;
@@ -373,22 +396,25 @@ public:
                 draining_ = true;
                 drain_start = now;
             }
-            if (draining_) cancel(0);
+            if (draining_) cancel(kListenerWatch);
             bool occupied = false;
             bool free_slot = false;
             for (const auto slot_index :
                  checked_index_range<kConnections>::constant<kConnections>()) {
-                const int i = slot_index.to<int>();
-                Session& s = session(i);
+                const SessionSlot slot = slot_index;
+                Session& s = session(slot);
                 if (s.active) {
                     occupied = true;
-                    if (draining_ && now >= deadline(drain_start, 3 * kSecond)) retire(i);
-                    advance(i, now);
+                    if (draining_ && now >= deadline(drain_start, 3 * kSecond)) retire(slot);
+                    advance(slot, now);
                 } else
                     free_slot = true;
             }
-            if (!draining_ && free_slot && now >= accept_after_) arm(0, listener_, kL4Read);
-            if (draining_ && !occupied && !watches_[0].armed && !watches_[0].cancelling) break;
+            if (!draining_ && free_slot && now >= accept_after_)
+                arm(kListenerWatch, listener_, kL4Read);
+            const Watch& listener_watch = watch(kListenerWatch);
+            if (draining_ && !occupied && !listener_watch.armed && !listener_watch.cancelling)
+                break;
             if (draining_ && now >= deadline(drain_start, 4 * kSecond)) {
                 failed_ = true;
                 break;
@@ -413,7 +439,7 @@ public:
         force_shutdown(backend_);
         close(listener_);
         for (const auto slot_index : checked_index_range<kConnections>::constant<kConnections>()) {
-            Session& s = session(slot_index.to<int>());
+            Session& s = session(slot_index);
             if (!s.active) continue;
             for (const auto side : checked_index_range<2>::constant<2>())
                 if (s.fd[side.index()] >= 0) close(s.fd[side.index()]);
