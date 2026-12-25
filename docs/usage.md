@@ -27,6 +27,8 @@ active connections up to three seconds to drain before they are closed.
 The proxy allows one additional second for readiness cancellation to finish.
 If cancellation does not finish within that period, it tears down the backend,
 closes the remaining connections and exits with a nonzero status.
+For a single-broker Kafka address arrangement, see [Kafka TCP proxy](kafka-proxy.md).
+
 This mode cannot be combined with `.rut`, HTTP, TLS or other server options.
 It does not provide UDP, load balancing, dynamic targets, SNI routing, or
 application protocol inspection.
