@@ -1,0 +1,56 @@
+import "clients/redis-client.rut"
+
+func usageScalar(_ reply: RedisReply) -> i32 {
+    guard reply.root.kind == 3 else { -1 }
+    parseInt(reply.root.data).or(-1)
+}
+
+func usageInteger(_ result: RedisResult) -> i32 {
+    match result {
+        .reply(reply) => usageScalar(reply)
+        _ => -1
+    }
+}
+
+func usageStore(_ operation: str, _ id: str) -> i32 {
+    guard env("BILLING_PERIOD").matches(re"^[0-9]{4}-(0[1-9]|1[0-2])$") else { -1 }
+    let script = b"local k=KEYS[1] local op=ARGV[1] local field='use:'..ARGV[2] if op=='count' then return redis.call('HLEN',k) end if redis.call('HEXISTS',k,field)==1 then return 0 end if redis.call('HLEN',k)>=1024 then return -2 end return redis.call('HSETNX',k,field,1)"
+    let key = "usage:v1:alice:reports:" + env("BILLING_PERIOD")
+    guard let command = redisFamilyCommand(script,Bytes(key),Bytes(operation),Bytes(id)) else { -1 }
+    let opening = tcp(env("PORTAL_STORE"),1000)
+    guard let conn = opening else { -1 }
+    let result = redisExecuteScalarWire(conn,command)
+    let closed = conn.close()
+    usageInteger(result)
+}
+
+func usageOwner(_ tls: bool, _ auth: str) -> str {
+    guard tls else { nil }
+    guard let doc = consumerAuthenticate(auth,env("AUTH_REGISTRY"),"bearer") else { nil }
+    json.string(json.get(doc,"/consumerId").or(doc))
+}
+
+route POST "/reports" {
+    guard let who = usageOwner(req.isTls,req.uniqueHeader("Authorization").or("")) else { return 401 }
+    guard who == "alice" else { return 403 }
+    let id = req.uniqueHeader("Idempotency-Key").or("")
+    guard req.path == "/reports" && req.body == "" && id.matches(re"^[a-z0-9]{8,32}$") else { return 400 }
+    let result = usageStore("use",id)
+    guard result != 0 else { return 409 }
+    guard result != -2 else { return 429 }
+    guard result == 1 else { return 503 }
+    let doc = "{\"orders\":12}"
+    return response(200,body:doc,headers:{"Content-Type":"application/json","Cache-Control":"no-store"})
+}
+
+route GET "/usage" {
+    guard let who = usageOwner(req.isTls,req.uniqueHeader("Authorization").or("")) else { return 401 }
+    guard who == "alice" else { return 403 }
+    guard req.path == "/usage" && req.body == "" else { return 400 }
+    let count = usageStore("count","")
+    guard count >= 0 && count <= 1024 else { return 503 }
+    guard let value = json.value({period: env("BILLING_PERIOD"), product: "reports", count: count}) else { return 503 }
+    guard let body = json(value) else { return 503 }
+    return response(200,body:body,headers:{"Content-Type":"application/json","Cache-Control":"no-store"})
+}
+route "/" { return 404 }

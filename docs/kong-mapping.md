@@ -211,7 +211,7 @@ K080 的[固定公开状态 Redis 示例](redis-availability-cache.md)仅缓存�
 | K122 | API 文档发布、开发者门户 | 部分支持 | 固定公开门户与 OpenAPI 快照，见 [developer portal](developer-portal.md) | 通用 OpenAPI 导入、账号和动态门户未提供 | S4.2 |
 | K123 | 开发者应用注册、API 申请与审批 | 部分支持 | [固定申请审批示例](application-approval.md) | 固定身份与资源，Redis 原子状态转换，完整控制面及通用应用管理仍缺失 | S4.2 |
 | K124 | 按客户订阅权益放行 | 部分支持 | 固定 HTTPS 权益查询及 Consumer 绑定与时效门控，见 [订阅门控](consumer-subscription.md) | 通用订阅管理与任意路由策略未提供 | S4.2 |
-| K125 | API 调用量和 AI Token 用量计费 | 缺失 | 无 | `P1`（`fire` 上报 Lago 等）+ 精确账本定义 | S4.2 |
+| K125 | API 调用量和 AI Token 用量计费 | 部分支持 | [固定用量计数示例](usage-metering.md) | 固定消费者、产品和账期的原子幂等计数，计费结算和 AI Token 用量仍缺失 | S4.2 |
 | K126 | 管理员 RBAC、审计与多团队权限 | 缺失 | 无 | Rut Admin 服务内实现（`P1`/`P4`/`P5`） | S4.2 |
 | K127 | 配置隔离与多租户（Workspaces） | 缺失 | 无 | 控制面命名空间隔离 + RCU 发布（`P5`） | S4.2 |
 | K128 | 多集群、多环境与 API 目录 | 缺失 | 无 | 控制面集群同步（`P5`） | S4.2 |
