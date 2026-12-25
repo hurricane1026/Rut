@@ -5307,3 +5307,10 @@ HTTPS POST access-check. A successful response must bind its identity to the
 verified token. Sharing the Wolf signing key grants token-signing authority;
 clientIP is omitted, so Wolf cannot audit the original client. This does not add
 Rut syntax or a Wolf runtime library. See [the contract](wolf-authorization.md).
+
+### Fixed Consul discovery
+
+The [Consul discovery example](../examples/consul-discovery.rut) selects from
+two fixed verified HTTPS endpoints using a bounded Consul health response. Its
+[contract](consul-discovery.md) defines checks, trust and failure behavior.
+This adds no language syntax.

@@ -1,0 +1,116 @@
+func field(_ doc: Json, _ pointer: str) -> str {
+    guard let value = json.get(doc,pointer) else { nil }
+    json.string(value)
+}
+func connectionValid(_ reply: Json) -> bool {
+    guard json.get(reply, "/headers/proxy-connection/0") == nil && json.get(reply, "/headers/connection/1") == nil else { false }
+    guard let first = json.get(reply, "/headers/connection/0") else { true }
+    guard let value = json.string(first) else { false }
+    value.matches(re"(?i)^(close|keep-alive)$")
+}
+func shape(_ doc: Json, _ count: i32) -> bool {
+    json.kind(doc).or("") == "object" && json.count(doc).or(-1) == count
+}
+func result(_ reply: Json) -> Json {
+    guard json.bool(json.get(reply,"/ok").or(reply)).or(false) && json.int(json.get(reply,"/status").or(reply)).or(0) == 200 else { nil }
+    guard connectionValid(reply) && json.get(reply, "/headers/content-encoding/0") == nil else { nil }
+    guard let h = json.get(reply,"/headers/content-type") else { nil }
+    guard json.count(h).or(-1) == 1 && field(h,"/0").or("").matches(re"(?i)^application/json(; *charset=utf-8)?$") else { nil }
+    guard let body = field(reply,"/body") else { nil }
+    guard Bytes(body).count <= 4096 else { nil }
+    json.parse(body)
+}
+
+func wrap(_ doc:Json,_ extra:str,_ content:str) -> Json {
+    guard let body = json(doc) else { nil }
+    guard let base = json.parse("{\"Content-Type\":\"application/json\"}") else { nil }
+    guard let value = json.value(content) else { nil }
+    guard let headers = json.member(base,extra,value) else { nil }
+    json.value({method:"POST",headers:headers,body:body})
+}
+func checked(_ reply:Json,_ key:str) -> str {
+    guard let doc = result(reply) else { nil }
+    guard shape(doc,2) && field(doc,"/id").or("") == key else { nil }
+    guard let name = field(doc,"/name") else { nil }
+    guard name.matches(re"^[a-z]{1,32}$") else { nil }
+    json(doc)
+}
+
+
+func matchesEndpoint(_ row:Json,_ policy:str) -> bool {
+    guard let target = json.parse(policy) else { false }
+    guard let expected = json.get(target,"/port") else { false }
+    guard let actual = json.get(row,"/Service/Port") else { false }
+    guard let port = json.int(expected) else { false }
+    guard port >= 1 && port <= 65535 else { false }
+    guard let address = field(target,"/address") else { false }
+    guard !address.isEmpty else { false }
+    field(row,"/Service/Address").or("") == address && json.int(actual).or(-1) == port
+}
+func serviceOk(_ c:Json,_ id:str) -> bool {
+    field(c,"/ServiceID").or("") == id && field(c,"/ServiceName").or("") == "lookup" && field(c,"/Status").or("") == "passing"
+}
+func nodeOk(_ c:Json) -> bool {
+    field(c,"/CheckID").or("") == "serfHealth" && field(c,"/Status").or("") == "passing" && field(c,"/ServiceID").or("invalid") == ""
+}
+func healthy(_ row:Json,_ id:str) -> bool {
+    guard let checks = json.get(row,"/Checks") else { false }
+    guard json.kind(checks).or("") == "array" else { false }
+    guard let a = json.get(checks,"/0") else { false }
+    let count = json.count(checks).or(-1)
+    let b = json.get(checks,"/1").or(checks)
+    if count == 1 { serviceOk(a,id) } else { count == 2 && ((serviceOk(a,id) && nodeOk(b)) || (nodeOk(a) && serviceOk(b,id))) }
+}
+func candidate(_ rows:Json,_ pointer:str) -> i32 {
+    guard let row = json.get(rows,pointer) else { 0 }
+    guard field(row,"/Service/Service").or("") == "lookup" else { 0 }
+    guard let id = field(row,"/Service/ID") else { 0 }
+    guard healthy(row,id) else { 0 }
+    if id == "a" && matchesEndpoint(row,env("PRIMARY")) { 1 } else {
+        if id == "b" && matchesEndpoint(row,env("SECOND")) { 2 } else { 0 }
+    }
+}
+func choose(_ reply:Json) -> i32 {
+    guard json.get(reply,"/headers/x-consul-results-filtered-by-acls") == nil else { 0 }
+    guard let rows = result(reply) else { 0 }
+    guard json.kind(rows).or("") == "array" else { 0 }
+    let n = json.count(rows).or(-1)
+    let a = candidate(rows,"/0")
+    let b = candidate(rows,"/1")
+    if n == 1 { a } else {
+        if n == 2 && ((a == 1 && b == 2) || (a == 2 && b == 1)) { 1 } else { 0 }
+    }
+}
+func discover() -> Json {
+    guard let base = json.parse("{}") else { nil }
+    let secret = env("ACL_TOKEN")
+    guard Bytes(secret).count <= 1024 && secret.matches(re"^[A-Za-z0-9._~-]+$") else { nil }
+    guard let token = json.value(secret) else { nil }
+    guard let headers = json.member(base,"X-Consul-Token",token) else { nil }
+    guard let msg = json.value({method:"GET",headers:headers}) else { nil }
+    httpCall(env("CONSUL"),msg,500)
+}
+func discoverChoice() -> i32 {
+    let pending = discover()
+    guard let report = pending else { 0 }
+    choose(report)
+}
+func selected(_ pick:i32,_ msg:Json) -> Json {
+    if pick == 1 { httpCall(env("PRIMARY"),msg,500) } else { httpCall(env("SECOND"),msg,500) }
+}
+@requestBodyLimit(max: 2kb)
+route POST "/lookup" {
+    guard req.path == "/lookup" && req.headerCount("Content-Type") == 1 && req.headerCount("Content-Encoding") == 0 && req.uniqueHeader("Content-Type").or("") == "application/json" else { return 415 }
+    guard let doc = json.parse(req.body) else { return 400 }
+    guard let key = field(doc,"/id") else { return 422 }
+    guard shape(doc,1) && key.matches(re"^[0-9]{1,4}$") else { return 422 }
+    let pick = discoverChoice()
+    guard pick == 1 || pick == 2 else { return 503 }
+    guard let msg = wrap(doc,"Accept","application/json") else { return 503 }
+    let pending = selected(pick,msg)
+    guard let reply = pending else { return 502 }
+    guard let body = checked(reply,key) else { return 502 }
+    return response(200,body:body,headers:{"Content-Type":"application/json","Cache-Control":"no-store"})
+}
+
+route "/" { return 404 }

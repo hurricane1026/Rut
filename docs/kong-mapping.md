@@ -53,7 +53,7 @@
 | K019 | 主动健康检查、被动失败检测、故障摘除与恢复 | 部分支持 | `epoll`/`io_uring`/`kqueue` 均支持主动探测（[kong-active-health.md](kong-active-health.md)）与被动阈值 | 缺 HTTPS 探活完整策略、控制面与 `.rut` 熔断写（`P5`） | S3.2 |
 | K020 | 上游连接/读写超时与重试 | 部分支持 | 分阶段超时（connect/header/body_idle/write）与 connect deadline 重试（`#1373`） | 缺通用请求级重试条件/退避/预算（`P5`） | S3.2 |
 | K021 | DNS 服务发现 | 部分支持 | 配置端点支持 ASCII DNS A/CNAME 解析、TTL 边界与可选 TCP `poolIdleMs` 复用；上游仍有启动快照/受限刷新 | 缺 SRV 权重、多记录与 IPv6 DNS、通用发现注册中心 | S3.2 |
-| K022 | 注册中心发现（Consul/Nacos/Eureka/K8s） | 缺失 | 无 | `P1`（`httpCall`）+ `timer` + RCU 上游刷新（`P5`）+ `.rut` | S4.2 |
+| K022 | 注册中心发现（Consul/Nacos/Eureka/K8s） | 部分支持 | 固定候选 Consul 健康查询，见 [Consul discovery](consul-discovery.md) | 动态端点、其他注册中心和后台更新未提供 | S4.2 |
 | K023 | 蓝绿、金丝雀发布 | 部分支持 | 可在 handler 内按头/哈希/比例分支到不同 `forward` | 缺通用 `forward(backend: idx)`（`P5`）与动态配置发布 | S3.2 |
 | K024 | 按用户或请求条件灰度 | 部分支持 | 可基于头/方法/`ReqSetHash` 分支转发 | 完整流量标签与动态策略依赖 `P1`/`P5` | S3.2 |
 | K025 | 镜像与影子流量 | 缺失 | `DESIGN` 中的 `fire` 未接入 codegen | 非阻塞 `fire`（独立配额/超时/丢弃计数，`P1`）+ `.rut` | S2.2 |
