@@ -51,7 +51,7 @@ constexpr char kPlain[] = "{\"sub\":\"fixture\"}";
 TEST(jwe_dir, independent_compact_vector_and_failure_atomicity) {
     char raw[32];
     for (auto i = range_int<0, 32>::constant<0>();;) {
-        raw[i.index()] = static_cast<char>(i.value());
+        raw[i.index()] = i.to<char>();
         if (!i.try_set((i + range_constant<1>()).value())) break;
     }
     JweDirKey key;
@@ -89,7 +89,7 @@ TEST(jwe_dir, independent_compact_vector_and_failure_atomicity) {
 TEST(jwe_dir, initialized_opens_do_not_allocate_via_crypto_hooks) {
     char raw[32];
     for (auto i = range_int<0, 32>::constant<0>();;) {
-        raw[i.index()] = static_cast<char>(i.value());
+        raw[i.index()] = i.to<char>();
         if (!i.try_set((i + range_constant<1>()).value())) break;
     }
     JweDirKey key;
@@ -128,10 +128,10 @@ struct ThreadResult {
     unsigned heap = 0;
 };
 void* thread_check(void* arg) {
-    auto& result = *static_cast<ThreadResult*>(arg);
+    auto& result = *reinterpret_cast<ThreadResult*>(arg);
     char raw[32];
     for (auto i = range_int<0, 32>::constant<0>();;) {
-        raw[i.index()] = static_cast<char>(i.value());
+        raw[i.index()] = i.to<char>();
         if (!i.try_set((i + range_constant<1>()).value())) break;
     }
     JweDirKey key;

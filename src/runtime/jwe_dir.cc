@@ -1,6 +1,7 @@
 #include "rut/runtime/jwe_dir.h"
 
 #include "base64url_decode.h"
+#include "rut/common/checked_arithmetic.h"
 
 #include <openssl/crypto.h>
 #include <openssl/err.h>
@@ -12,22 +13,24 @@ constexpr i64 kMaxEncoded = 5600;
 constexpr char kHeader[] = "eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0";
 constexpr i64 kHeaderLength = sizeof(kHeader) - 1;
 
-bool overlap(const void* a, i64 alen, const void* b, i64 blen) {
+[[nodiscard]] bool overlap(const void* a, i64 alen, const void* b, i64 blen) {
     if (!a || !b || alen == 0 || blen == 0) return false;
     if (alen < 0 || blen < 0) return true;
     const uintptr_t a_start = reinterpret_cast<uintptr_t>(a);
     const uintptr_t b_start = reinterpret_cast<uintptr_t>(b);
+    uintptr_t a_size = 0, b_size = 0;
     uintptr_t ae = 0, be = 0;
-    if (__builtin_add_overflow(a_start, static_cast<uintptr_t>(alen), &ae) ||
-        __builtin_add_overflow(b_start, static_cast<uintptr_t>(blen), &be))
+    if (!range_int{alen}.try_to_unsigned(&a_size) || !range_int{blen}.try_to_unsigned(&b_size) ||
+        !try_add_to(&ae, a_start) || !try_add_to(&ae, a_size) || !try_add_to(&be, b_start) ||
+        !try_add_to(&be, b_size))
         return true;
     return a_start < be && b_start < ae;
 }
 
+template <size_t N>
 struct Wipe {
-    void* ptr;
-    size_t size;
-    ~Wipe() { OPENSSL_cleanse(ptr, size); }
+    unsigned char (&bytes)[N];
+    ~Wipe() { OPENSSL_cleanse(bytes, N); }
 };
 }  // namespace
 
@@ -77,9 +80,10 @@ bool JweDirKey::open_compact(Str compact, char* output, i64 capacity, i64* lengt
         overlap(output, capacity, compact.ptr, compact.len.value()) ||
         overlap(compact.ptr, compact.len.value(), this, sizeof(*this)))
         return false;
-    Wipe wipe{scratch_, sizeof(scratch_)};
+    Wipe wipe{scratch_};
     unsigned char iv[12]{}, tag[16]{};
-    Wipe wipe_iv{iv, sizeof(iv)}, wipe_tag{tag, sizeof(tag)};
+    Wipe wipe_iv{iv};
+    Wipe wipe_tag{tag};
     // The first two separators and fixed-size nonce have known positions.
     constexpr i64 start = kHeaderLength + 2;
     constexpr i64 cipher_start = start + 16 + 1;
@@ -112,20 +116,22 @@ bool JweDirKey::open_compact(Str compact, char* output, i64 capacity, i64* lengt
                                     &plain_len) ||
         plain_len > capacity)
         return false;
+    size_t checked_plain_len = 0;
+    if (!range_int{plain_len}.try_to_unsigned(&checked_plain_len)) return false;
     ERR_clear_error();
     const bool ok = EVP_AEAD_CTX_open_gather(&ctx_,
                                              scratch_,
                                              iv,
                                              sizeof(iv),
                                              scratch_,
-                                             static_cast<size_t>(plain_len),
+                                             checked_plain_len,
                                              tag,
                                              sizeof(tag),
                                              reinterpret_cast<const u8*>(compact.ptr),
                                              kHeaderLength) == 1;
     ERR_clear_error();
     if (!ok) return false;
-    if (plain_len) memcpy(output, scratch_, static_cast<size_t>(plain_len));
+    if (plain_len) memcpy(output, scratch_, checked_plain_len);
     *length = plain_len;
     return true;
 }

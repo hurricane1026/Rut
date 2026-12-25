@@ -14,7 +14,7 @@ class JweDirKey {
 public:
     JweDirKey() = default;
     JweDirKey(const JweDirKey&) = delete;
-    JweDirKey& operator=(const JweDirKey&) = delete;
+    [[nodiscard]] JweDirKey& operator=(const JweDirKey&) = delete;
     ~JweDirKey();
     [[nodiscard]] bool init(Str raw_key);
     void clear();
