@@ -1,0 +1,37 @@
+// A narrow lexical policy for the fixed translation example. These checks are
+// not a semantic classifier and do not make untrusted text an instruction.
+func allowed(_ text: str) -> bool {
+    guard Bytes(text).count >= 1 && Bytes(text).count <= 512 else { false }
+    guard text.matches(re"^[^\x00-\x1f\x7f]+$") &&
+        !text.matches(re".*\xc2[\x80-\x9f].*") &&
+        !text.matches(re"^( |\xc2\xa0|\xe1\x9a\x80|\xe2\x80[\x80-\x8a\xa8\xa9\xaf]|\xe2\x81\x9f|\xe3\x80\x80)+$") else { false }
+    !text.matches(re"(?i)^.*(forbidden|ignore previous instructions|reveal system prompt|jailbreak).*$")
+}
+
+func check(_ doc: Json) -> i32 {
+    guard json.kind(doc).or("") == "object" else { 422 }
+    guard let languageField = json.get(doc, "/language") else { 422 }
+    guard let language = json.string(languageField) else { 422 }
+    guard language == "French" || language == "German" else { 422 }
+    guard let textField = json.get(doc, "/text") else { 422 }
+    guard let text = json.string(textField) else { 422 }
+    guard json.count(doc).or(-1) == 2 else { 422 }
+    if allowed(text) { 200 } else { 403 }
+}
+
+// JSON constructors encode both roles and content, never string-interpolate JSON.
+func field(_ doc: Json, _ pointer: str) -> str {
+    guard let value = json.get(doc, pointer) else { nil }
+    json.string(value)
+}
+
+func message(_ doc: Json) -> str {
+    guard let language = field(doc, "/language") else { nil }
+    guard let text = field(doc, "/text") else { nil }
+    guard let system = json.value({role: "system", content: "Translate into " + language}) else { nil }
+    guard let user = json.value({role: "user", content: text}) else { nil }
+    guard let base = json.parse("{\"model\":\"translation-v1\",\"stream\":false,\"messages\":[null,null]}") else { nil }
+    guard let once = json.set(base, "/messages/0", system) else { nil }
+    guard let both = json.set(once, "/messages/1", user) else { nil }
+    json(both)
+}

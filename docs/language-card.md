@@ -874,6 +874,10 @@ declarations and the method-omitted form `route "pattern"`, which matches all
 HTTP methods. Literal routes match a complete segment prefix: `/api` matches
 `/api` and `/api/x`, but not `/apifoo`; `/` supplies the fallback. This applies
 to both scalar and JIT dispatch. Query strings do not affect this selection.
+For HTTP/1, routing and deferred rematches retain the complete admitted path
+within the request receive-buffer bound. Longer paths use connection-owned
+storage. If it is unavailable, the connection closes before route dispatch.
+The access-log path snapshot retains its existing separate size limit.
 There is no `ANY` route keyword; write the omitted-method form.
 The grouped `route { ... }` surface (middleware pattern
 bindings, host/path groups, method unions, typed captures, expression entries,
@@ -5307,3 +5311,9 @@ HTTPS POST access-check. A successful response must bind its identity to the
 verified token. Sharing the Wolf signing key grants token-signing authority;
 clientIP is omitted, so Wolf cannot audit the original client. This does not add
 Rut syntax or a Wolf runtime library. See [the contract](wolf-authorization.md).
+
+### Fixed public GraphQL cache
+
+The [GraphQL cache example](../examples/graphql-cache.rut) caches one fixed
+anonymous availability operation in Redis and bypasses its cache for one
+fixed mutation. See [the cache contract](graphql-cache.md).

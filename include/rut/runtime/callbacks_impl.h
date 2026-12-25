@@ -55,6 +55,31 @@ inline void release_completed_jit_json(Connection& conn) {
     conn.jit_response_body_valid = false;
 }
 
+// Preserve the parser's complete canonical path without borrowing recv_buf.
+// The snapshot in req_path was copied from this same unchanged request, so
+// equal lengths establish that it already holds the full canonical view.
+[[nodiscard]] inline bool retain_h1_routing_path(Connection& conn, Str canonical, SlicePool* pool) {
+    if (canonical.ptr == nullptr) return conn.req_path_canon.ptr == nullptr;
+    if (conn.req_path_canon.ptr == nullptr) return false;
+    if (canonical.len.value() == conn.req_path_canon.len.value()) return true;
+    range_int<1, __int128_t{SlicePool::kSliceSize} + 1> length;
+    u64 offset = 0;
+    if (!pool || !conn.h1_routing_path.empty() || !length.try_set(canonical.len.value()) ||
+        !byte_span_offset_within(conn.recv_buf.data(),
+                                 range_int{conn.recv_buf.len()}.to_u64(),
+                                 canonical.ptr,
+                                 length.to_u64(),
+                                 &offset))
+        return false;
+    SliceLease path = pool->alloc_lease();
+    if (!path) return false;
+    __builtin_memcpy(path.data(), canonical.ptr, length.to_u64());
+    conn.h1_routing_path.store_into_empty(path.transfer());
+    conn.req_path_canon = {reinterpret_cast<const char*>(conn.h1_routing_path.data()),
+                           length.value()};
+    return true;
+}
+
 // --- Upstream backend selection + passive health (circuit breaking) ---
 //
 // Shards are share-nothing — one OS thread each — so per-shard state lives in
@@ -3930,6 +3955,24 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
     }
     complete_pipeline_request = conn.pipeline_depth > 0 && pre_status == ParseStatus::Complete;
 
+    // The previous request's CPU-only routing storage outlives receive-buffer
+    // rewrites and all deferred rematches. Retire it at this request boundary.
+    conn.req_path_canon = {};
+    if constexpr (requires { loop->h1_routing_path_pool(); }) {
+        if (SlicePool* pool = loop->h1_routing_path_pool())
+            conn.h1_routing_path.release(*pool);
+        else if (!conn.h1_routing_path.empty()) {
+            if (h1_admission) h1_admission.dismiss();
+            loop->close_conn(conn);
+            return;
+        }
+    } else if constexpr (requires { conn.h1_routing_path.release(loop->pool); })
+        conn.h1_routing_path.release(loop->pool);
+    else if (!conn.h1_routing_path.empty()) {
+        if (h1_admission) h1_admission.dismiss();
+        loop->close_conn(conn);
+        return;
+    }
     conn.clear_response_accounting();
     capture_request_metadata(conn);
     if ((loop->access_log != nullptr) != (loop->live_access_log != nullptr))
@@ -4166,6 +4209,20 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
     }
     [[maybe_unused]] const i64 admitted_header_end =
         admit_http1_request_for_dispatch(h1_admission.transfer());
+
+    // Logs retain the small req_path snapshot. Routing and later rematches use
+    // the complete canonical path, independently of receive-buffer rewrites.
+    bool retained = false;
+    if constexpr (requires { loop->h1_routing_path_pool(); })
+        retained = retain_h1_routing_path(conn, pre_req.path_canon, loop->h1_routing_path_pool());
+    else if constexpr (requires { loop->pool.alloc_lease(); })
+        retained = retain_h1_routing_path(conn, pre_req.path_canon, &loop->pool);
+    else
+        retained = retain_h1_routing_path(conn, pre_req.path_canon, nullptr);
+    if (!retained) {
+        loop->close_conn(conn);
+        return;
+    }
 
     // Built-in Prometheus endpoint. Opt-in: only when the loop carries the
     // cross-shard metrics registry (main wires it under --metrics). Served on

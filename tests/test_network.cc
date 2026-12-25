@@ -26811,8 +26811,14 @@ TEST(exact_local_response,
 
 TEST(exact_local_response,
      h1_slash_normalized_selection_precedence_witness_overflow_and_reuse_are_bounded) {
+    struct H1RoutePoolGuard {
+        SlicePool pool;
+        ~H1RoutePoolGuard() { pool.destroy(); }
+    } h1_route_pool;
+    REQUIRE(h1_route_pool.pool.init(1));
     SmallLoop loop;
     loop.setup();
+    loop.h1_route_pool_ = &h1_route_pool.pool;
 
     auto config = rut::make_mapped<RouteConfig>();
     REQUIRE(config->add_static("/", kRouteMethodGet, 204));

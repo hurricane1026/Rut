@@ -1028,6 +1028,13 @@ target_include_directories(test_http_parser PRIVATE
 add_test(NAME test_http_parser COMMAND test_http_parser)
 set_tests_properties(test_http_parser PROPERTIES LABELS "unit")
 
+add_executable(test_h1_routing_path test_h1_routing_path.cc)
+target_link_libraries(test_h1_routing_path rut_runtime)
+target_include_directories(test_h1_routing_path PRIVATE
+    ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/testing ${CMAKE_CURRENT_SOURCE_DIR})
+add_test(NAME test_h1_routing_path COMMAND test_h1_routing_path)
+set_tests_properties(test_h1_routing_path PROPERTIES LABELS "unit;network")
+
 add_executable(test_http2 test_http2.cc)
 target_link_libraries(test_http2 rut_runtime)
 target_include_directories(test_http2 PRIVATE
@@ -1199,6 +1206,14 @@ target_include_directories(test_cache_table PRIVATE
 )
 add_test(NAME test_cache_table COMMAND test_cache_table)
 set_tests_properties(test_cache_table PROPERTIES LABELS "unit")
+
+add_executable(test_lru_table test_lru_table.cc ${PROJECT_SOURCE_DIR}/src/placement_new.cc)
+target_include_directories(test_lru_table PRIVATE
+    ${PROJECT_SOURCE_DIR}/include
+    ${PROJECT_SOURCE_DIR}/testing
+)
+add_test(NAME test_lru_table COMMAND test_lru_table)
+set_tests_properties(test_lru_table PROPERTIES LABELS "unit")
 
 add_executable(test_hash_table test_hash_table.cc)
 target_include_directories(test_hash_table PRIVATE
@@ -4818,6 +4833,13 @@ if(RUT_ENABLE_JIT)
                         --backend ${auth_free_backend})
                 set_tests_properties(test_consumer_form_forward_${auth_free_backend} PROPERTIES
                     LABELS "integration;auth" TIMEOUT 120 SKIP_RETURN_CODE 77)
+                foreach(prompt_opt 0 2)
+                    add_test(NAME test_prompt_translation_${auth_free_backend}_opt${prompt_opt}
+                        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_prompt_translation.py
+                            --server $<TARGET_FILE:rut> --backend ${auth_free_backend} --opt ${prompt_opt})
+                    set_tests_properties(test_prompt_translation_${auth_free_backend}_opt${prompt_opt} PROPERTIES
+                        LABELS "integration;network;ai" TIMEOUT 120 SKIP_RETURN_CODE 77)
+                endforeach()
                 foreach(consumer_query_opt 0 2)
                     add_test(NAME test_consumer_query_forward_${auth_free_backend}_O${consumer_query_opt}
                         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_consumer_query_forward.py
@@ -4849,6 +4871,12 @@ if(RUT_ENABLE_JIT)
                         --server $<TARGET_FILE:rut> --source ${PROJECT_SOURCE_DIR}/examples/consumer-registry-auth.rut
                         --admin $<TARGET_FILE:rut-consumers> --backend ${auth_free_backend} --opt 0)
                 set_tests_properties(test_consumer_registry_${auth_free_backend}_O0 PROPERTIES
+                    LABELS "integration;auth" TIMEOUT 120 SKIP_RETURN_CODE 77)
+                add_test(NAME test_consumer_registry_proxy_${auth_free_backend}
+                    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_consumer_registry_proxy.py
+                        --server $<TARGET_FILE:rut> --source ${PROJECT_SOURCE_DIR}/examples/consumer-registry-proxy.rut
+                        --backend ${auth_free_backend})
+                set_tests_properties(test_consumer_registry_proxy_${auth_free_backend} PROPERTIES
                     LABELS "integration;auth" TIMEOUT 120 SKIP_RETURN_CODE 77)
                 add_test(NAME test_consumer_rbac_${auth_free_backend}
                     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_consumer_rbac.py
@@ -5344,6 +5372,7 @@ elseif(RUT_ENABLE_JIT)
         COMMAND $<TARGET_FILE:test_unique_ptr>
         COMMAND $<TARGET_FILE:test_buffer>
         COMMAND $<TARGET_FILE:test_cache_table>
+        COMMAND $<TARGET_FILE:test_lru_table>
         COMMAND $<TARGET_FILE:test_hash_table>
         COMMAND $<TARGET_FILE:test_gauge_table>
         COMMAND $<TARGET_FILE:test_cidr_set>
@@ -5410,7 +5439,7 @@ elseif(RUT_ENABLE_JIT)
         COMMAND $<TARGET_FILE:test_collected_values>
         COMMAND $<TARGET_FILE:test_json>
         COMMAND $<TARGET_FILE:test_json_network>
-        DEPENDS test_network test_h2_failover ${HEALTH_PROBE_CHECK_DEPENDS} test_wait_scheduler ${TIMER_MODEL_CHECK_DEPENDS} test_ws_shutdown_deadline test_ws_lifecycle test_integration test_h1_tls_upstream test_arena test_linear_lease test_pool_handle test_flight_ledger test_buf_span test_expected test_http_parser test_http_parser_diff test_http2 test_hpack test_hpack_diff test_http2_diff test_http2_conn ${CHECK_GRPC_DEPENDS} test_chunked_parser test_unique_ptr test_buffer test_cache_table test_hash_table test_gauge_table test_cidr_set test_jwt_claims test_jwt_hs256_issue test_compiler_node_pool test_auth_forwarding test_http_tokens test_http_cache test_auth test_webhook test_hash test_crypto_c test_crypto_digest_c test_crypto_rsa_core_c test_dns test_https_fetch test_jwt_rs256 test_jwt_es256 test_es256_access_token_signer test_ec_public_key test_rsa_verify test_public_key test_types test_modular_int test_utf8 test_rir test_concurrency_verifier test_frontend test_nginx_parser test_envoy_parser test_envoy_convert test_drain test_access_log test_metrics test_debug test_fault_injection test_shard_control test_jit test_jwt_group_policies test_serve_loader test_traffic_capture test_traffic_replay test_sim rut-simulate test_simulate_engine test_harness test_route_trie test_route_art test_route_select test_target_transform test_redirect_policy test_iouring_idle_trim test_splice test_string_ops test_string_split test_parse_integer test_format_integer test_collected_values test_json test_json_network test_ws_bulk test_ws_deflate test_ws_extensions test_consumer_registry test_remote_jwks_metadata test_routing_properties test_regex_capture
+        DEPENDS test_network test_h2_failover ${HEALTH_PROBE_CHECK_DEPENDS} test_wait_scheduler ${TIMER_MODEL_CHECK_DEPENDS} test_ws_shutdown_deadline test_ws_lifecycle test_integration test_h1_tls_upstream test_arena test_linear_lease test_pool_handle test_flight_ledger test_buf_span test_expected test_http_parser test_http_parser_diff test_http2 test_hpack test_hpack_diff test_http2_diff test_http2_conn ${CHECK_GRPC_DEPENDS} test_chunked_parser test_unique_ptr test_buffer test_cache_table test_hash_table test_gauge_table test_cidr_set test_jwt_claims test_jwt_hs256_issue test_compiler_node_pool test_auth_forwarding test_http_tokens test_http_cache test_auth test_webhook test_hash test_crypto_c test_crypto_digest_c test_crypto_rsa_core_c test_dns test_https_fetch test_jwt_rs256 test_jwt_es256 test_es256_access_token_signer test_ec_public_key test_rsa_verify test_public_key test_types test_modular_int test_utf8 test_rir test_concurrency_verifier test_frontend test_nginx_parser test_envoy_parser test_envoy_convert test_drain test_access_log test_metrics test_debug test_fault_injection test_shard_control test_jit test_jwt_group_policies test_serve_loader test_traffic_capture test_traffic_replay test_sim rut-simulate test_simulate_engine test_harness test_route_trie test_route_art test_route_select test_target_transform test_redirect_policy test_iouring_idle_trim test_splice test_string_ops test_string_split test_parse_integer test_format_integer test_collected_values test_json test_json_network test_ws_bulk test_ws_deflate test_ws_extensions test_consumer_registry test_remote_jwks_metadata test_routing_properties test_regex_capture test_lru_table
         COMMENT "Running all tests..."
     )
 else()
@@ -5458,6 +5487,7 @@ else()
         COMMAND $<TARGET_FILE:test_unique_ptr>
         COMMAND $<TARGET_FILE:test_buffer>
         COMMAND $<TARGET_FILE:test_cache_table>
+        COMMAND $<TARGET_FILE:test_lru_table>
         COMMAND $<TARGET_FILE:test_hash_table>
         COMMAND $<TARGET_FILE:test_gauge_table>
         COMMAND $<TARGET_FILE:test_cidr_set>
@@ -5518,7 +5548,7 @@ else()
         COMMAND $<TARGET_FILE:test_parse_integer>
         COMMAND $<TARGET_FILE:test_collected_values>
         COMMAND $<TARGET_FILE:test_json>
-        DEPENDS test_network test_h2_failover ${HEALTH_PROBE_CHECK_DEPENDS} test_wait_scheduler ${TIMER_MODEL_CHECK_DEPENDS} test_ws_shutdown_deadline test_ws_lifecycle test_integration test_h1_tls_upstream test_arena test_linear_lease test_pool_handle test_flight_ledger test_buf_span test_expected test_http_parser test_http_parser_diff test_http2 test_hpack test_hpack_diff test_http2_diff test_http2_conn ${CHECK_GRPC_DEPENDS} test_chunked_parser test_unique_ptr test_buffer test_cache_table test_hash_table test_gauge_table test_cidr_set test_jwt_claims test_jwt_hs256_issue test_compiler_node_pool test_auth_forwarding test_http_tokens test_http_cache test_auth test_webhook test_hash test_crypto_c test_crypto_digest_c test_crypto_rsa_core_c test_dns test_https_fetch test_jwt_rs256 test_jwt_es256 test_es256_access_token_signer test_ec_public_key test_rsa_verify test_public_key test_types test_modular_int test_utf8 test_rir test_concurrency_verifier test_frontend test_nginx_parser test_envoy_parser test_envoy_convert test_drain test_access_log test_metrics test_debug test_fault_injection test_shard_control test_traffic_capture test_traffic_replay test_sim test_harness test_route_trie test_route_art test_route_select test_target_transform test_redirect_policy test_iouring_idle_trim test_splice test_string_ops test_string_split test_parse_integer test_format_integer test_collected_values test_json test_ws_bulk test_ws_deflate test_ws_extensions test_consumer_registry test_remote_jwks_metadata test_regex_capture
+        DEPENDS test_network test_h2_failover ${HEALTH_PROBE_CHECK_DEPENDS} test_wait_scheduler ${TIMER_MODEL_CHECK_DEPENDS} test_ws_shutdown_deadline test_ws_lifecycle test_integration test_h1_tls_upstream test_arena test_linear_lease test_pool_handle test_flight_ledger test_buf_span test_expected test_http_parser test_http_parser_diff test_http2 test_hpack test_hpack_diff test_http2_diff test_http2_conn ${CHECK_GRPC_DEPENDS} test_chunked_parser test_unique_ptr test_buffer test_cache_table test_hash_table test_jwt_claims test_jwt_hs256_issue test_compiler_node_pool test_auth_forwarding test_http_tokens test_http_cache test_auth test_webhook test_hash test_crypto_c test_crypto_digest_c test_crypto_rsa_core_c test_dns test_https_fetch test_jwt_rs256 test_jwt_es256 test_es256_access_token_signer test_ec_public_key test_rsa_verify test_public_key test_types test_modular_int test_utf8 test_rir test_concurrency_verifier test_frontend test_nginx_parser test_envoy_parser test_envoy_convert test_drain test_access_log test_metrics test_debug test_fault_injection test_shard_control test_traffic_capture test_traffic_replay test_sim test_harness test_route_trie test_route_art test_route_select test_target_transform test_redirect_policy test_iouring_idle_trim test_splice test_string_ops test_string_split test_parse_integer test_format_integer test_collected_values test_json test_ws_bulk test_ws_deflate test_ws_extensions test_consumer_registry test_remote_jwks_metadata test_regex_capture test_lru_table
         COMMENT "Running non-JIT tests..."
     )
 endif()
@@ -5889,6 +5919,20 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter
             set_tests_properties(test_normalize_scopes_${backend}_opt${scope_opt} PROPERTIES
                 LABELS "integration;compiler" TIMEOUT 90 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
         endforeach()
+        foreach(cache_opt 0 2)
+            add_test(NAME test_redis_availability_${backend}_opt${cache_opt}
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_redis_availability_cache.py
+                    --server $<TARGET_FILE:rut> --testdata ${RUT_TLS_TESTDATA_DIR}
+                    --backend ${backend} --opt ${cache_opt})
+            set_tests_properties(test_redis_availability_${backend}_opt${cache_opt} PROPERTIES
+                LABELS "integration;network" TIMEOUT 300 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+        endforeach()
+        add_test(NAME test_redis_availability_live_${backend}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_redis_availability_cache.py
+                --server $<TARGET_FILE:rut> --testdata ${RUT_TLS_TESTDATA_DIR}
+                --backend ${backend} --opt 2 --real-redis)
+        set_tests_properties(test_redis_availability_live_${backend} PROPERTIES
+            LABELS "integration;network;docker" TIMEOUT 300 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
         foreach(command_opt 0 2)
             add_test(NAME test_redis_pipeline_${backend}_opt${command_opt}
                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_redis_pipeline.py
@@ -5970,6 +6014,20 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter
                 --testdata ${RUT_TLS_TESTDATA_DIR} --backend ${backend} --opt 2 --tls --real-redis)
         set_tests_properties(test_redis_commands_live_${backend}_tls PROPERTIES
             LABELS "integration;network;docker" TIMEOUT 300 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+        foreach(graphql_cost_opt 0 2)
+            add_test(NAME test_graphql_cost_limit_${backend}_opt${graphql_cost_opt}
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_graphql_cost_limit.py
+                    --server $<TARGET_FILE:rut> --backend ${backend} --opt ${graphql_cost_opt})
+            set_tests_properties(test_graphql_cost_limit_${backend}_opt${graphql_cost_opt} PROPERTIES
+                LABELS "integration;network" TIMEOUT 240 SKIP_RETURN_CODE 77)
+            if(backend STREQUAL "epoll")
+                add_test(NAME test_graphql_cost_limit_real_opt${graphql_cost_opt}
+                    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_graphql_cost_limit.py
+                        --server $<TARGET_FILE:rut> --backend epoll --opt ${graphql_cost_opt} --real)
+                set_tests_properties(test_graphql_cost_limit_real_opt${graphql_cost_opt} PROPERTIES
+                    LABELS "integration;network;docker" TIMEOUT 300 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+            endif()
+        endforeach()
         foreach(stream_opt 0 2)
             add_test(NAME test_incremental_resp2_${backend}_opt${stream_opt}
                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_incremental_resp2.py
@@ -5993,6 +6051,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter
                     --server $<TARGET_FILE:rut> --backend ${backend} --opt ${parsing_opt})
             set_tests_properties(test_ip_parse_${backend}_opt${parsing_opt} PROPERTIES
                 LABELS "integration;network" TIMEOUT 120 SKIP_RETURN_CODE 77)
+            add_test(NAME test_request_schema_${backend}_opt${parsing_opt}
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_request_schema.py
+                    --server $<TARGET_FILE:rut> --backend ${backend} --opt ${parsing_opt})
+            set_tests_properties(test_request_schema_${backend}_opt${parsing_opt} PROPERTIES
+                LABELS "integration;network;kong-core" TIMEOUT 120 SKIP_RETURN_CODE 77)
             add_test(NAME test_string_split_${backend}_opt${parsing_opt}
                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_string_split.py
                     --server $<TARGET_FILE:rut> --backend ${backend} --opt ${parsing_opt})
@@ -6003,6 +6066,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter
                     --server $<TARGET_FILE:rut> --backend ${backend} --opt ${parsing_opt})
             set_tests_properties(test_request_query_all_${backend}_opt${parsing_opt} PROPERTIES
                 LABELS "integration;network" TIMEOUT 120 SKIP_RETURN_CODE 77)
+            add_test(NAME test_query_edit_${backend}_opt${parsing_opt}
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_query_edit.py
+                    --server $<TARGET_FILE:rut> --backend ${backend} --opt ${parsing_opt})
+            set_tests_properties(test_query_edit_${backend}_opt${parsing_opt} PROPERTIES
+                LABELS "integration;network;kong-core" TIMEOUT 120 SKIP_RETURN_CODE 77)
             add_test(NAME test_bounded_parsing_${backend}_opt${parsing_opt}
                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_bounded_parsing.py
                     --server $<TARGET_FILE:rut> --library ${PROJECT_SOURCE_DIR}/examples/clients/resp2.rut
@@ -6021,6 +6089,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter
                     --server $<TARGET_FILE:rut> --backend ${backend} --opt ${binary_opt})
             set_tests_properties(test_string_find_${backend}_opt${binary_opt} PROPERTIES
                 LABELS "integration;network" TIMEOUT 120 SKIP_RETURN_CODE 77)
+            add_test(NAME test_openapi_subset_${backend}_opt${binary_opt}
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_openapi_subset.py
+                    --server $<TARGET_FILE:rut> --backend ${backend} --opt ${binary_opt})
+            set_tests_properties(test_openapi_subset_${backend}_opt${binary_opt} PROPERTIES
+                LABELS "integration;network;kong-core" TIMEOUT 180 SKIP_RETURN_CODE 77)
             add_test(NAME test_string_slice_${backend}_opt${binary_opt}
                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_string_slice.py
                     --server $<TARGET_FILE:rut> --backend ${backend} --opt ${binary_opt})
@@ -6082,6 +6155,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter
                 --server $<TARGET_FILE:rut> --testdata ${RUT_TLS_TESTDATA_DIR} --backend ${backend})
         set_tests_properties(test_opa_auth_${backend} PROPERTIES
             LABELS "integration" TIMEOUT 60 SKIP_RETURN_CODE 77)
+        foreach(graphql_cache_opt 0 2)
+            add_test(NAME test_graphql_cache_${backend}_O${graphql_cache_opt}
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_graphql_cache.py
+                    --server $<TARGET_FILE:rut> --testdata ${RUT_TLS_TESTDATA_DIR}
+                    --backend ${backend} --opt ${graphql_cache_opt})
+            set_tests_properties(test_graphql_cache_${backend}_O${graphql_cache_opt} PROPERTIES
+                LABELS "integration;network;docker" TIMEOUT 300 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+        endforeach()
         add_test(NAME test_casbin_auth_${backend}
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_casbin_auth.py
                 --server $<TARGET_FILE:rut> --testdata ${RUT_TLS_TESTDATA_DIR} --backend ${backend})
@@ -6097,6 +6178,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter
                 --server $<TARGET_FILE:rut> --testdata ${RUT_TLS_TESTDATA_DIR} --backend ${backend})
         set_tests_properties(test_kafka_s3_clients_${backend} PROPERTIES
             LABELS "integration;network" TIMEOUT 60 SKIP_RETURN_CODE 77)
+        add_test(NAME test_ratelimit_leaky_${backend}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_ratelimit_leaky.py
+                --server $<TARGET_FILE:rut> --backend ${backend})
+        set_tests_properties(test_ratelimit_leaky_${backend} PROPERTIES
+            LABELS "integration" TIMEOUT 60)
         add_test(NAME test_http_call_${backend}
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_http_call.py
                 --server $<TARGET_FILE:rut> --testdata ${RUT_TLS_TESTDATA_DIR} --backend ${backend})
@@ -6502,6 +6588,11 @@ endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter_FOUND)
     foreach(weighted_backend epoll io_uring)
+        add_test(NAME test_h1_long_route_${weighted_backend}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_h1_long_route.py
+                --server $<TARGET_FILE:rut> --backend ${weighted_backend})
+        set_tests_properties(test_h1_long_route_${weighted_backend} PROPERTIES
+            LABELS "integration;network;routing" TIMEOUT 90 SKIP_RETURN_CODE 77)
         add_test(NAME test_passive_health_${weighted_backend}
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_passive_health.py
                 --server $<TARGET_FILE:rut> --backend ${weighted_backend})
@@ -6599,5 +6690,22 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter
                 --server $<TARGET_FILE:rut> --backend ${readiness_backend})
         set_tests_properties(test_upstream_initial_readiness_${readiness_backend} PROPERTIES
             LABELS "integration;network;health" TIMEOUT 60 SKIP_RETURN_CODE 77)
+    endforeach()
+endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter_FOUND)
+    foreach(quota_backend epoll io_uring)
+        foreach(quota_opt 0 2)
+            add_test(NAME test_redis_service_quota_${quota_backend}_opt${quota_opt}
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_redis_service_quota.py
+                    --server $<TARGET_FILE:rut> --backend ${quota_backend} --opt ${quota_opt})
+            set_tests_properties(test_redis_service_quota_${quota_backend}_opt${quota_opt} PROPERTIES
+                LABELS "integration;network" TIMEOUT 300 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+        endforeach()
+        add_test(NAME test_redis_service_quota_live_${quota_backend}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_redis_service_quota.py
+                --server $<TARGET_FILE:rut> --backend ${quota_backend} --opt 2 --real-redis)
+        set_tests_properties(test_redis_service_quota_live_${quota_backend} PROPERTIES
+            LABELS "integration;network;docker" TIMEOUT 300 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
     endforeach()
 endif()

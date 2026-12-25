@@ -1,0 +1,39 @@
+// Editing is explicit, byte-sensitive and bounded; it does not decode fields.
+import "middleware/query_edit.rut"
+listen :8080
+upstream backend at "127.0.0.1:9000"
+
+route GET "/edit" {
+    let raw = req.queryString.or("")
+    guard Bytes(raw).count <= 1024 else { return 414 }
+    guard query_edit.withinFields(raw) else { return 400 }
+    let pending = raw.split("&")
+    guard let fields = pending else { return 503 }
+    guard fields.count <= 16 else { return 400 }
+    var output = ""
+    for i in 0..<16 {
+        guard i < int(fields.count) else { break }
+        guard raw == "" || query_edit.validField(fields.get(i).or("")) else { return 400 }
+        output = query_edit.keep(output, fields.get(i).or(""), "debug", "limit")
+    }
+    let query = query_edit.append(query_edit.append(output, "limit=20"), "tag=gateway")
+    let target = query_edit.target(req.pathOnly, query)
+    return forward(backend, load_balance: .roundRobin, set_path: target)
+}
+
+route GET "/remove" {
+    let raw = req.queryString.or("")
+    guard Bytes(raw).count <= 1024 else { return 414 }
+    guard query_edit.withinFields(raw) else { return 400 }
+    let pending = raw.split("&")
+    guard let fields = pending else { return 503 }
+    guard fields.count <= 16 else { return 400 }
+    var output = ""
+    for i in 0..<16 {
+        guard i < int(fields.count) else { break }
+        guard raw == "" || query_edit.validField(fields.get(i).or("")) else { return 400 }
+        output = query_edit.keep(output, fields.get(i).or(""), "debug", "debug")
+    }
+    let target = query_edit.target(req.pathOnly, output)
+    return forward(backend, load_balance: .roundRobin, set_path: target)
+}

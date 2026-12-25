@@ -741,6 +741,8 @@ public:
 
     void free_conn_impl(Connection& c) {
         const auto capacity = checked_connection_count(connection_capacity, connection_capacity);
+        c.req_path_canon = {};
+        c.h1_routing_path.release(pool);
         if (c.health_probe_guard_inherited) release_health_probe_guard(c);
         close_response_splice_pipe(c);
         c.release_gauge_leases();

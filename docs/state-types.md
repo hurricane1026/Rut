@@ -38,9 +38,8 @@ returns `-E2BIG`; `LRU_HASH` evicts). We adopt the split: the lossy
 slot table is named **`Cache`** — the universal prior for a cache
 ("entries may vanish; a miss is normal; always handle it") produces
 exactly the right calling code, including from LLMs trained on that
-prior. **`Hash` is reserved** for a possible future strict table
-(visible failure when full) and until then is not a Rut name at all.
-A type named `Hash` must honor the lossless prior or must not exist.
+prior. **`Hash<K, i64>`** stores exact keys and rejects a new key when full.
+Updating a resident key still succeeds at capacity.
 
 The user-facing red line that follows (normative, DESIGN.md §3.3.6):
 **never store anything in a `Cache` whose absence yields a wrong answer**
@@ -67,3 +66,31 @@ hashing, no eviction, present-from-creation.
   handler straight line a critical section already.
 - Dynamic allocation modes — eBPF tried non-prealloc'd maps and reverted;
   latency determinism wins over memory efficiency.
+
+## D5. Exact byte keys and fixed TTL in the shard-local LRU
+
+[`LruTable`](../include/rut/runtime/lru_table.h) is a C++ runtime component.
+Rut declarations, JIT helpers, reload persistence and sharing across shards
+remain outside this implementation.
+
+- A caller supplies one positive TTL in microseconds and a hash seed at
+  initialization. The key and value limits are 1–4096 and 1–16384 bytes
+  respectively. Actual keys and values may be empty or contain NUL bytes.
+  The combined hash index and aligned node storage must fit within 256 MiB.
+  Both mappings are allocated at initialization. Destroy before reinitializing.
+- The hash index maps exact keys to stable node numbers. Each node owns the
+  value and a copy of the key for eviction. A successful write refreshes
+  access order and expiry. Nondecreasing timestamps and a fixed TTL keep
+  the expiry list sorted in write order. At capacity, a new key replaces
+  the earliest expired resident first, otherwise the least recently used one.
+- Use nonnegative monotonic microseconds for all operations. A backward
+  timestamp or overflowing deadline rejects the operation. At or past the
+  deadline, a lookup or removal discards the entry and reports a miss.
+  `resident_count()` includes untouched expired entries.
+- `value_size()` returns the byte length or −1 without promoting a hit.
+  `get()` copies into caller storage and promotes only a successful read,
+  preserving the deadline. A short destination leaves the output, length
+  and access order unchanged. No caller retains a view into reusable slots.
+
+[Unit tests](../tests/test_lru_table.cc) compare eviction, removal and expiry
+against a linear reference model and exercise binary data and clock limits.

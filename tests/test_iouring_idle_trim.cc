@@ -1347,7 +1347,8 @@ TEST(iouring_idle_trim, every_arm_clears_the_examined_mark_and_connection_stays_
     // Removing persistent aliases from the connection and its nested state
     // saves 120 bytes in both WebSocket build configurations.
     // Two codec slots, a shared route index and removal of the duplicate
-    // direct-receive node pointer save a further 8 bytes.
+    // direct-receive node pointer save a further 8 bytes. The H1 routing
+    // SliceSlot adds 16 bytes.
     // Per-request @compress policy (16-byte RouteCompressConfig) adds 16 bytes;
     // negotiated_encoding and negotiated_identity_acceptable fit existing
     // alignment padding after upstream_slot_uid.
@@ -1356,7 +1357,8 @@ TEST(iouring_idle_trim, every_arm_clears_the_examined_mark_and_connection_stays_
     // interim_resp_count fits existing padding after resp_body_mode.
     // Gauge concurrency leases reserve 8 40-byte GaugeLeaseTokens plus an
     // 8-byte gauge_lease_count (+328 bytes, no extra padding).
-    CHECK_EQ(sizeof(Connection), 7192u);
+    static_assert(sizeof(SliceSlot) == 16u);
+    CHECK_EQ(sizeof(Connection), 7192u + sizeof(SliceSlot));
 }
 
 TEST(iouring_idle_trim,

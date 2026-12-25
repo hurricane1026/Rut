@@ -3657,6 +3657,8 @@ public:
         const auto capacity = checked_connection_count(connection_capacity, connection_capacity);
         if (c.id >= slots_initialized || &conns[c.id] != &c)
             RUT_TRAP("connection does not belong to this event loop");
+        c.req_path_canon = {};
+        c.h1_routing_path.release(pool);
         u32 cid = c.id;
         const bool gen_exhausted = conn_generations.release(cid);
         c.ws_handshake_slice.release(pool);

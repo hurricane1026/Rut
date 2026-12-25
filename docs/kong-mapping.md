@@ -70,7 +70,7 @@
 | K031 | SAML 单点登录 | 缺失 | 无 | `P3`（有界 XML/签名）+ `P4`（防重放）+ `.rut` 模块 | S3.3 |
 | K032 | CAS、Keycloak、Casdoor | 部分支持 | 固定 mTLS 调用方的 CAS service ticket 校验（[#1420](https://github.com/hurricane1026/Rut/pull/1420)）与 OIDC 浏览器登录子集（[#1411](https://github.com/hurricane1026/Rut/pull/1411)） | 缺完整 CAS/Keycloak/Casdoor 发现与全量适配器 | S3.3 |
 | K033 | 多种认证共存与匿名回退策略 | 部分支持 | `auth.multiAuth`、`auth.apiKeyOrAnonymous`、`auth.headerKeyAndBasic`。[可选 Consumer 认证](../examples/optional-consumer-registry-auth.rut)支持 Bearer、Basic、API Key，只有 `Authorization` 和 `X-API-Key` 都缺失才允许匿名 204，空值、混合、重复或认证失败返回 401。[双后端 HTTP/1 与 HTTP/2 测试](../tests/test_optional_consumer_registry.py)覆盖静态与在线增停 Consumer | 仅以上两个请求头参与此策略，注册表上限为 32 个 Consumer、64 份凭证，缺跨实例统一发布 | S3.1 |
-| K034 | Consumer、分组及 API 访问范围 | 部分支持 | 静态 Consumer/Group、Consumer 重载（[#1411](https://github.com/hurricane1026/Rut/pull/1411)）与 `jwtHasGroup`、`ReqSetOwnedHeader` 透传 | 缺运行时动态 Consumer/ACL 精确状态表（`P4`） | S3.1 |
+| K034 | Consumer、分组及 API 访问范围 | 部分支持 | [Consumer 代理示例](../examples/consumer-registry-proxy.rut)按 GET 与 POST 分别要求读写组。凭证继承 Consumer 分组或限定为子集。代理移除凭证和客户端声明的分组，仅向源站传递一个经验证的 `X-Consumer-ID` | 单个注册表最多 32 个 Consumer、64 份凭证。路由与所需分组的映射仍为静态配置 | S3.1 |
 | K035 | OPA 策略授权 | 部分支持 | [examples/middleware/opa.rut](../examples/middleware/opa.rut) 以固定 `httpCall` 组合 OPA 授权 | 缺可消费响应的完整异步编排与生产策略缓存边界 | S2.4 |
 | K036 | Casbin/Wolf RBAC | 部分支持 | 独立的 Casbin domain 与 Wolf 访问检查适配器（[#1417](https://github.com/hurricane1026/Rut/pull/1417)） | 缺本地精确策略表缓存与动态策略下发（`P4`） | S2.4 / S3.1 |
 | K037 | 外部认证委托（Forward Auth） | 部分支持 | `forwardAuthHeader` codegen profile、`test_forward_auth.py` 双后端覆盖 | 缺通用响应消费、动态策略和失败/取消组合 | S2.4 |
@@ -86,11 +86,11 @@
 |---|---|---|---|---|---|
 | K043 | CORS、IP 白/黑名单 | 部分支持 | 统一 CORS 模块、`ipInCidr(ip, cidr)`、分片内 `Set<CIDR>` IPv4 前缀匹配与 `Set<IP>` 精确匹配（[Set 端到端测试](../tests/test_set_state.py)） | IPv6 与跨 shard 或跨实例的统一规则发布仍未覆盖 | S3.1 |
 | K044 | URI、User-Agent、Referer 规则拦截 | 部分支持 | `re"..."`、`StrPredicate`、`StrHasPrefix`、`StrTransform` | 缺动态规则列表与循环遍历（`P3`） | S1.2 |
-| K045 | Consumer 访问限制与 ACL | 部分支持 | 静态 Consumer/Group 与 `jwtHasGroup` | 同 K034，需动态注册表（`P4`） | S3.1 |
+| K045 | Consumer 访问限制与 ACL | 部分支持 | [分组白名单与在线变更测试](../tests/test_consumer_registry_proxy.py)验证 HTTP/1 与 HTTP/2 撤销写权限、禁用 Consumer、拒绝越权凭证快照并保留旧权限，401 与 403 均不访问源站 | 同 K034，仅按固定路由做正向授权。支持进程内热更新，缺跨节点统一发布 | S3.1 |
 | K046 | CSRF | 部分支持 | 已提供无状态浏览器 Origin / Fetch Metadata 防护：[examples/middleware/browser_origin.rut](../examples/middleware/browser_origin.rut) 与 [examples/middleware/browser_fetch_metadata.rut](../examples/middleware/browser_fetch_metadata.rut)（在副作用前拒绝缺失、重复、opaque（`null`）、跨域或非 `same-origin` 浏览器请求头），由 [examples/browser-fetch-metadata-auth.rut](../examples/browser-fetch-metadata-auth.rut) 组合，并由 [tests/test_browser_fetch_metadata_auth.py](../tests/test_browser_fetch_metadata_auth.py) 在 [tests/CMakeLists.txt](../tests/CMakeLists.txt) 为 Linux `epoll`/`io_uring` 双后端（`opt0`/`opt2`）注册；另 `randomBytes(n)` 已合并（[#1383](https://github.com/hurricane1026/Rut/pull/1383)），`hmac` 与 `constantTimeEqual` 已支持 | 已有无状态 Origin / Fetch Metadata profile，无需依赖 `P4` 或重复实现中间件；剩余缺口仅为基于令牌的 CSRF profile（synchronizer token 流程需 `P4` 精确状态与 `.rut` 模块，signed/double-submit token 流程需 `.rut` cookie-token 辅助模块）；非浏览器客户端可伪造请求头，需配合认证授权 | S3.1 |
 | K047 | 请求体大小限制 | 部分支持 | `req.contentLength` 比较与固定 body 缓冲限制 | 缺按**实际接收字节**限流（含 chunked/H2 DATA，`P2`） | S2.3 |
 | K048 | 请求字段与结构校验 | 部分支持 | `JsonOp`、`StrRegexMatch`、有界循环与可配置 JSON parser byte/node/depth limits | 缺完整 `.rut` schema/结构校验模块及 XML 边界（`P3`） | S2.3 |
-| K049 | OpenAPI 请求校验 | 缺失 | 无 OpenAPI schema validator；底座 JSON/循环原语已存在 | `P3` `.rut` validator 模块与负面/容量测试 | S2.3 |
+| K049 | OpenAPI 请求校验 | 部分支持 | [离线 OpenAPI 3.0.3 有界子集生成器](openapi-subset.md)生成自包含请求校验路由 | 仅固定静态 POST 路径和闭合 JSON 子集；完整 OpenAPI、参数、安全和响应校验待实现 | S2.3 |
 | K050 | OpenAPI 响应校验 | 缺失 | 无 OpenAPI response validator；固定 `httpCall` 可消费 bounded response | `P2` stream-owned Response 与 `P3` `.rut` validator 模块 | S2.3 |
 | K051 | JSON/XML 结构、深度与大小防护 | 部分支持 | JSON 解析有可配置的字节/节点/深度边界与失败语义 | XML 有界解析（`P3`）及各协议独立 envelope/body 边界 | S3.3 |
 | K052 | 注入攻击与 Bot 防护 | 部分支持 | Vectorscan 正则、`StrRegexMatch`、`StrTransform` 与已合并有界循环 | 缺规则集/策略模块与生产容量审计（`P3`） | S3.1 |
@@ -98,6 +98,8 @@
 | K054 | Webhook 签名规范验证 | 部分支持 | GitHub Webhook、`StandardWebhookValid`、`SignedRequestValid`、`webhook-durable-replay-auth.rut` 持久 claim profiles | 缺自动 failover、stale-replica fencing 等强一致保证 | S3.1 |
 | K055 | TLS 证书、自动签发/轮换、OCSP、握手与证书元数据 | 部分支持 | 已有下游客户端证书指纹与上游主动探活 SNI/TLS | 缺下游 SNI 多证书、OCSP、ACME 与热重载（`P5`） | S3.2 / S4.2 |
 | K056 | 敏感数据脱敏（请求/响应/日志/AI） | 部分支持 | `ReqSetBody`/`ReqSetOwnedHeader`、`StrRegexReplace` | 缺响应体改写（`P2`）与日志脱敏（`P5`） | S2.3 / S3.3 |
+
+K048 的[有界 JSON 请求校验示例](request-schema.md)组合复用字段校验函数，完整检查固定订单结构后原样转发。它不是通用 JSON Schema 或 XML 校验器。
 
 ## 5. 限流、配额与服务保护（K057–K066）
 
@@ -107,18 +109,18 @@
 | K058 | 周期调用配额与多个限制窗口 | 部分支持 | 固定窗口与 GCRA（lossy `Cache` / 8192 槽内置表）、[等待前写入与恢复后查询](../examples/wait-cache.rut)。[单分片精确固定窗口](../examples/ratelimit-exact.rut)按客户端 IPv4 每分钟放行两次，[双窗口示例](../examples/ratelimit-exact-dual.rut)同时限制每小时三次，按单调时钟对齐，两项额度一次写回。超额 429，表满时新 IP 返回 503。[双后端测试](../tests/test_ratelimit_exact.py)覆盖窗口切换和满表隔离 | 跨窗只重置计数，不回收槽位，适用于有界键集合。缺跨分片共享额度与按日历周期对齐的配额 | S3.1 |
 | K059 | 跨实例共享计数 | 部分支持 | `examples/clients/redis-client.rut` 已提供 bounded Redis `redisIncr`/`redisDecr`，含 signed-i64 结果与 Redis overflow/error 传播；配置的 shared Redis endpoint 可跨 gateway instance 使用 | 缺 middleware/gateway integration、明确的故障降级与 retry/fencing 保证；动态 `tcp` 不是该 Redis client 的前置条件 | S3.1 |
 | K060 | 滑动窗口与高级分布式限流 | 部分支持 | [精确滑动窗口](../examples/ratelimit-sliding.rut)在每个分片记录每个客户端 IPv4 最近两次放行的微秒时间戳，任意连续 60 秒最多放行两次。[双后端测试](../tests/test_ratelimit_sliding.py)覆盖窗口边界、同微秒请求、时钟回退和满表拒绝 | 仅支持固定两次额度，过期不回收 IP 槽位，表满后新 IP 返回 503。缺跨分片和分布式共享额度 | S3.1 |
-| K061 | 平滑突发与漏桶 | 部分支持 | GCRA 已内置及有 `.rut` 示例 | 缺延迟排队的真漏桶阻塞能力（`P1` `wait` 结合 `P4`） | S3.1 |
+| K061 | 平滑突发与漏桶 | 部分支持 | GCRA 已内置及有 `.rut` 示例。[单槽延迟漏桶](../examples/ratelimit-leaky.rut)在每个分片为服务保留一个等待槽，放行前等待 250 ms，忙时返回 429。[双后端测试](../tests/test_ratelimit_leaky.py)覆盖断连恢复、到期复用和过期等待者保护 | 不支持多请求 FIFO 或跨分片排队。取消后若槽未释放，需等采样时钟推进到两秒租约到期，后续请求才能复用 | S3.1 |
 | K062 | 并发限制（`limit-conn`） | 部分支持 | `UpstreamTarget::max_inflight`，以及按 slot 计数、请求结束或断连自动释放的分片内 `Gauge`（[Gauge 与 CIDR 访问控制组合测试](../tests/test_gauge_state.py)） | 跨 shard 或跨实例共享同一并发额度仍未覆盖 | S3.1 |
 | K063 | 服务整体保护额度 | 部分支持 | 全局 `@rateLimit` 与 `max_inflight` | 缺 `P4` 精确全局额度与自定义降级 | S3.1 |
 | K064 | 根据响应计量值扣减额度 | 缺失 | 无 | `P2`（读取响应头/体）+ `P4`（扣减状态） | S3.1 |
-| K065 | GraphQL 查询成本限额 | 缺失 | 无 | `P2` + `P3` + `P4` + GraphQL `.rut` 模块 | S4.1 |
+| K065 | GraphQL 查询成本限额 | 部分支持 | [固定操作共享成本限额示例](graphql-cost-limit.md) | 两个固定操作和 Redis 共享固定窗，通用 GraphQL 成本分析待实现 | S4.1 |
 | K066 | AI Token 限额 | 缺失 | 无 | `P2`（SSE 流式钩子）+ `P4`（预算扣减）+ `.rut` 模块 | S4.1 |
 
 ## 6. 转换、适配与接口编排（K067–K078）
 
 | 编号 | TODO 条目 | 当前状态 | 已有代码 / 文档证据 | 缺口与所需原语 | 目标 Batch |
 |---|---|---|---|---|---|
-| K067 | 请求头、查询参数增删改；Host、URI、方法重写 | 部分支持 | `ReqSetOwnedHeader`/`ReqAddOwnedHeader`/`ReqRemoveHeader`/`ReqSetPath`/`ReqSetBody`；`set_path` 可替换完整 origin-form target（含 query） | 缺结构化 query helpers 与 `req.setMethod` | S1.2 |
+| K067 | 请求头、查询参数增删改；Host、URI、方法重写 | 部分支持 | `ReqSetOwnedHeader`/`ReqAddOwnedHeader`/`ReqRemoveHeader`/`ReqSetPath`/`ReqSetBody`；[有界原始 query 编辑示例](query-edit.md)组合 `.rut` helper 和 `set_path` | 仅支持示例中的有界字节规则；缺通用 query 编辑 API 与 `req.setMethod` | S1.2 |
 | K068 | 响应头、状态码、响应体修改 | 部分支持 | `chain after` 与直连 `response()` 支持头改写。S2.1f 支持[等待后按选中分支改写响应头](../examples/wait-chain-after.rut)，S2.1g 支持[循环内提前返回及循环结束后改写响应头](../examples/loop-chain-after.rut)（待合并） | 缺 `forward(buffered: true)`、改状态码与改响应体（`P2`） | S2.3 |
 | K069 | JSON/XML 等结构转换 | 部分支持 | JSON 读写与可配置边界已支持 | 缺 `P2`（响应体读写）+ XML（`P3`） | S2.3 |
 | K070 | 复杂 JSON 处理（jq 类） | 部分支持 | `JsonOp` 基础操作与已合并有界循环 | 缺 `P2`（响应体绑定）+ `.rut` 变换函数与 schema 语义 | S2.3 |
@@ -131,17 +133,21 @@
 | K077 | API Mock | 部分支持 | 可直接 `return response(200, body: ...)` | 结合 `P3`/`P4`（动态 JSON 生成） | S1.2 |
 | K078 | 故障、延迟注入 | 部分支持 | 已有 `wait(ms)` 与 `return status` | 解除 `wait` 路由限制（`P1`）+ 百分比随机（`P3`） | S1.2 / S2.1 |
 
+K059/K063 的[固定服务共享入场配额示例](redis-service-quota.md)使用单个 Redis 主节点和固定命名空间。两个路由共享原子计数与固定窗口，通用共享配额和故障转移保证仍待实现。
+
 ## 7. 缓存与传输优化（K079–K085）
 
 | 编号 | TODO 条目 | 当前状态 | 已有代码 / 文档证据 | 缺口与所需原语 | 目标 Batch |
 |---|---|---|---|---|---|
 | K079 | HTTP 响应缓存 | 部分支持 | `@cache(ttl:)`（64 条/shard、≤16KB、仅匿名 GET） | 缺可配容量、Vary/304/Stale/Purge/私有隔离（`P4`） | S3.1 |
 | K080 | Redis 等高级缓存 | 部分支持 | [examples/clients/redis-client.rut](../examples/clients/redis-client.rut) 已提供固定端点 Redis GET/SET、命令与会话 profiles | 缺 gateway-cache integration、LRU/Vary/TTL/Purge 等精确缓存语义；不以动态 TCP 作为已有 client 的前置条件 | S3.1 |
-| K081 | GraphQL 查询缓存 | 缺失 | 无 | `P2` + `P4` + GraphQL `.rut` 模块 | S4.1 |
+| K081 | GraphQL 查询缓存 | 部分支持 | 固定匿名商品可用性查询，见 [GraphQL cache](graphql-cache.md) | 通用 GraphQL、个性化缓存及失效协议未提供 | S4.1 |
 | K082 | LLM 结果/语义缓存 | 缺失 | 无 | `P1`（向量库调用）+ `P4` + `.rut` 模块 | S4.1 |
 | K083 | Gzip/Brotli 压缩 | 部分支持 | 流式 HTTP 响应压缩（`gzip`、`deflate`、`br`、`zstd`，基于 safecpp 加固的 zlib-ng/brotli/zstd，[#1467](https://github.com/hurricane1026/Rut/pull/1467)）与 `@compress` 编码枚举（[#1468](https://github.com/hurricane1026/Rut/pull/1468)）已合并 | 缺请求/响应解压与可编程体压缩原语（`P2`） | S2.3 |
 | K084 | 请求/响应缓冲、背压与流式传输 | 部分支持 | 透明 `forward` 与 `response_buffering: .bounded` | 缺通用的 `buffered: true` 与流式分块背压钩子（`P2`） | S2.3 / S4.1 |
 | K085 | 上游连接复用与 Keep-Alive | 已支持 | `UpstreamPool`（H1）与 H2 多路复用会话 | H1 上游 TLS 连接池（`P5`） | S3.2 |
+
+K080 的[固定公开状态 Redis 示例](redis-availability-cache.md)仅缓存单一 `open`/`closed` 状态，缺失时访问固定 TLS 源并以 `NX EX 2` 写入，不适用于授权。通用 `@cache` Redis 后端仍待实现。
 
 ## 8. 可观测性与排障（K086–K095）
 
@@ -177,7 +183,7 @@
 | K103 | 统一模型供应商入口（AI Proxy） | 缺失 | 无 | `P1`（`httpCall`）+ `P2`（体改写/SSE 流式）+ `P4`（放宽 JSON） | S4.1 |
 | K104 | 多模型负载均衡、重试、回退、健康检查 | 缺失 | 无 | `P1` + `P2` + `P5`（`backend: idx`）+ `.rut` | S4.1 |
 | K105 | Token 计量与限流 | 缺失 | 无 | `P2`（SSE 分块计量）+ `P4`（精确配额）+ `.rut` | S4.1 |
-| K106 | 系统提示词注入、参数化模板、规则允许/拒绝 | 缺失 | 无 | `P2`（JSON 体改写）+ `.rut` 模块 | S4.1 |
+| K106 | 系统提示词注入、参数化模板、规则允许/拒绝 | 部分支持 | [固定翻译模板和词法规则示例](prompt-translation.md)用独立 system/user 消息和有界 JSON 体改写 | 仅固定模板和词法过滤；缺语义检测、通用策略与输出防护 | S4.1 |
 | K107 | 语义话题限制、输出防护 | 缺失 | 无 | `P1`（调用嵌入/分类模型）+ `P2` + `.rut` | S4.1 |
 | K108 | 云内容安全与提示注入检测（AWS/Azure/GCP/Lakera） | 缺失 | 无 | `P1`（`httpCall`）+ `.rut` 签名与客户端 | S4.1 |
 | K109 | AI 个人敏感信息脱敏（PII） | 缺失 | 无 | `StrRegexReplace` + `P2`（流式/缓冲体改写）+ `.rut` | S4.1 |
