@@ -166,12 +166,28 @@ class Proxy {
             if (slot < 0) return;
             int fd = accept4(listener_, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
             if (fd < 0) {
-                if (errno == EINTR) continue;
-                if (errno == EMFILE || errno == ENFILE)
+                const int error = errno;
+                if (error == EAGAIN || error == EWOULDBLOCK) return;
+                if (error == EMFILE || error == ENFILE) {
                     accept_after_ = deadline(now, kSecond);
-                else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != ECONNABORTED)
-                    failed_ = true;
-                return;
+                    return;
+                }
+                switch (error) {
+                    case EINTR:
+                    case ECONNABORTED:
+                    case ENETDOWN:
+                    case EPROTO:
+                    case ENOPROTOOPT:
+                    case EHOSTDOWN:
+                    case ENONET:
+                    case EHOSTUNREACH:
+                    case EOPNOTSUPP:
+                    case ENETUNREACH:
+                        continue;
+                    default:
+                        failed_ = true;
+                        return;
+                }
             }
             Session& s = session(slot);
             s.active = true;

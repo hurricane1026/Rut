@@ -35,6 +35,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
 #include <limits.h>
 #ifdef __linux__
 #include <linux/io_uring.h>
@@ -291,12 +292,40 @@ static bool parse_tcp_endpoint(const char* text, sockaddr_in& endpoint, bool lis
     return address >= 0x01000000U && address < 0xe0000000U && address != 0xffffffffU;
 }
 
+static bool tcp_target_is_local_ipv4(const sockaddr_in& target, bool* is_local) {
+    *is_local = false;
+    const u32 target_address = ntohl(target.sin_addr.s_addr);
+    struct ifaddrs* interfaces = nullptr;
+    if (getifaddrs(&interfaces) < 0) return false;
+    for (const struct ifaddrs* item = interfaces; item; item = item->ifa_next) {
+        if (item->ifa_addr == nullptr || item->ifa_addr->sa_family != AF_INET) continue;
+        const auto* address = reinterpret_cast<const sockaddr_in*>(item->ifa_addr);
+        if (address->sin_addr.s_addr == target.sin_addr.s_addr) {
+            *is_local = true;
+            break;
+        }
+    }
+    freeifaddrs(interfaces);
+    // The entire 127/8 range is reserved for loopback even when an alias is
+    // not separately listed by the platform's interface inventory.
+    if ((target_address & 0xff000000U) == 0x7f000000U) *is_local = true;
+    return true;
+}
+
 static bool tcp_endpoint_loops(const sockaddr_in& listener, const sockaddr_in& target) {
     if (listener.sin_port != target.sin_port) return false;
     const u32 local = ntohl(listener.sin_addr.s_addr);
     const u32 remote = ntohl(target.sin_addr.s_addr);
-    return local == 0 || local == remote ||
-           ((local & 0xff000000U) == 0x7f000000U && (remote & 0xff000000U) == 0x7f000000U);
+    if (local == remote ||
+        ((local & 0xff000000U) == 0x7f000000U && (remote & 0xff000000U) == 0x7f000000U))
+        return true;
+    if (local != INADDR_ANY) return false;
+    bool target_is_local = false;
+    if (!tcp_target_is_local_ipv4(target, &target_is_local)) {
+        write_str("TCP proxy local IPv4 inventory failed\n");
+        return true;
+    }
+    return target_is_local;
 }
 
 static int run_tcp_proxy_cli(int argc, char** argv) {
