@@ -180,7 +180,7 @@
 - **K003 gRPC-Web — 当前 `.http2` 转发选项不实现。** [语言卡](language-card.md#native-grpc-forwarding)明确将 gRPC-Web 排除在该选项之外。浏览器跨域、文本/二进制 framing、trailers 与流式能力仍需设计、实现及验证；此结论不推断任意外部适配器的能力。
 - **K004 HTTP/JSON 到 gRPC 转码 — 当前 `.http2` 转发选项不实现。** 同一[语言卡](language-card.md#native-grpc-forwarding)明确排除 JSON transcoding；尚需定义 schema、方法映射及双向错误语义并验证。
 - **K007 SSE / 流 — 部分底座，场景未验收。** [集成测试](../tests/test_integration.cc)包含大请求体分段转发、早期上游响应及取消相关路径；这不是 SSE 语义或竞品等价的证明。需单独验证持续响应、缓冲、超时、背压和客户端断开。
-- **K009 TLS 终止 / SNI / 透传 — 部分证据。** [TLS 实现](../src/runtime/tls.cc)包含客户端验证及 SNI 设置，[集成测试](../tests/test_integration.cc)包含 TLS 握手和 HTTP/2 ALPN。固定目标 TCP 代理支持端到端 TLS 透传，见 [测试](../tests/test_cli_tls_passthrough.py)（基于 #1599）；按 SNI 选择目标及证书轮换仍需单独审计和验收。
+- **K009 TLS 终止 / SNI / 透传 — 部分证据。** [TLS 实现](../src/runtime/tls.cc)包含客户端验证及 SNI 设置，[集成测试](../tests/test_integration.cc)包含 TLS 握手和 HTTP/2 ALPN。固定目标 TCP 代理支持端到端 TLS 透传，见 [测试](../tests/test_cli_tls_passthrough.py)（基于 #1599）；另提供有限 [可见 SNI 精确分流](usage.md#visible-sni-routing-for-tls-passthrough-linux)；ECH 内层、动态目标及证书轮换仍待实现。
 
 - **K005 WebSocket 代理 — 部分实现，未完成竞品验收。** Rut 提供 `return websocket(chat)` 透明代理入口（[语言卡](language-card.md)）；[集成测试](../tests/test_integration.cc)包含 WebSocket 连接与分片往返。还需固定 Nginx/Envoy 版本并比较握手、超时、背压、半关闭和扩展等行为，不能据此声明完整兼容。
 - **K006 消息检查 — 部分实现，未完成竞品验收。** 终止模式支持 `forward`、`drop`、`close` 和分片重组；[实现](../include/rut/runtime/callbacks_impl.h) 将消息上限约束在一个 slice 内，[测试](../tests/test_ws_terminate.cc)覆盖跨帧 UTF-8、控制帧和总大小限制。[#937](https://github.com/hurricane1026/Rut/pull/937) 已合并；大消息、压缩内容检查和完整竞品差分仍待处理。
