@@ -124,7 +124,7 @@
 | K070 | 复杂 JSON 处理（jq 类） | 部分支持 | `JsonOp` 基础操作与已合并有界循环 | 缺 `P2`（响应体绑定）+ `.rut` 变换函数与 schema 语义 | S2.3 |
 | K071 | 自定义网关错误、维护页、固定响应 | 部分支持 | `response(status, body:)` 与严格本地响应策略 | 缺拦截上游 4xx/5xx 并替换为自定义体（`P2`） | S2.3 |
 | K072 | URL 重定向与 HTTP 跳转 HTTPS | 部分支持 | H1 cleartext `return redirect({...})` serialization 支持 `authority: .requestHost`、`port: .actualListener`、`query: .preserveRaw`，并有 inline/forward sibling 覆盖 | 缺任意表达式目标、HTTPS upgrade policy 与 H2 redirect coverage（`P2`） | S2.3 |
-| K073 | REST/GraphQL 适配 | 缺失 | 无 | `P1` + `P2` + `P3` + `.rut` 模块 | S4.1 |
+| K073 | REST/GraphQL 适配 | 部分支持 | [固定 Product 操作双向适配示例](catalog-adapter.md)使用固定 HTTPS callout 和严格有界 JSON | 仅单操作和固定端点；缺通用 GraphQL 解析、动态查询和 schema 映射 | S4.1 |
 | K074 | 批量 HTTP 请求及响应汇总 | 部分支持 | 有界多句柄 `submit httpCall(...)` + `wait(h1, ...)` 并行 fanout（1–4 句柄，共享 16 次预算、独立超时与取消回收）已接入 | 缺 Batch/Workflow 模块与更广泛编排 | S2.1 |
 | K075 | 外部 API Callout、结果参与后续处理 | 部分支持 | 固定端点 `httpCall`、S2.1a 有界循环组合（[#1395](https://github.com/hurricane1026/Rut/pull/1395)）、S2.1b 两臂 `wait any` 竞态（[#1396](https://github.com/hurricane1026/Rut/pull/1396)）及有界 fanout 已合并。S2.1c 保留请求 ID、摘要与 HMAC，S2.1f 和 S2.1g 在竞态或循环选中响应路径后执行一次响应头操作（待合并） | 缺独立配额 `fire` 组合与更广泛 response 编排 | S2.1 |
 | K076 | 条件工作流 | 部分支持 | handler 内 `if`/`match`/`guard`、局部 `var`/有界范围循环及已合并顺序 callout 组合 | 并行/回调工作流、通用 handles 与更广泛 response 编排不支持 | S2.1 / S2.3 |
