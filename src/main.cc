@@ -272,7 +272,9 @@ static void stop_tcp_proxy(int) {
     tcp_proxy_stop = 1;
 }
 
-static bool parse_tcp_endpoint(const char* text, sockaddr_in& endpoint, bool listener) {
+[[nodiscard]] static bool parse_tcp_endpoint(const char* text,
+                                             sockaddr_in& endpoint,
+                                             bool listener) {
     const char* colon = strrchr(text, ':');
     char host[INET_ADDRSTRLEN]{};
     range_int<1, INET_ADDRSTRLEN> length;
@@ -292,7 +294,7 @@ static bool parse_tcp_endpoint(const char* text, sockaddr_in& endpoint, bool lis
     return address >= 0x01000000U && address < 0xe0000000U && address != 0xffffffffU;
 }
 
-static bool tcp_target_is_local_ipv4(const sockaddr_in& target, bool* is_local) {
+[[nodiscard]] static bool tcp_target_is_local_ipv4(const sockaddr_in& target, bool* is_local) {
     *is_local = false;
     const auto target_address = ntohl(target.sin_addr.s_addr);
     struct ifaddrs* interfaces = nullptr;
@@ -312,7 +314,8 @@ static bool tcp_target_is_local_ipv4(const sockaddr_in& target, bool* is_local) 
     return true;
 }
 
-static bool tcp_endpoint_loops(const sockaddr_in& listener, const sockaddr_in& target) {
+[[nodiscard]] static bool tcp_endpoint_loops(const sockaddr_in& listener,
+                                             const sockaddr_in& target) {
     if (listener.sin_port != target.sin_port) return false;
     const auto local = ntohl(listener.sin_addr.s_addr);
     const auto remote = ntohl(target.sin_addr.s_addr);
@@ -326,7 +329,7 @@ static bool tcp_endpoint_loops(const sockaddr_in& listener, const sockaddr_in& t
     return target_is_local;
 }
 
-static int run_tcp_proxy_cli(int argc, char** argv) {
+[[nodiscard]] static int run_tcp_proxy_cli(int argc, char** argv) {
     using Index = range_int<1, __int128_t{INT_MAX} + 1>;
     const auto next = [](Index i) -> Index {
         range_int<1, INT_MAX> body;
