@@ -1,0 +1,48 @@
+// Deploy behind TLS. AUTH_REGISTRY is trusted version-1 JSON or "@live" with
+// --consumer-registry-file. The route policy is static. A credential inherits
+// its Consumer's groups or explicitly selects a subset in the registry.
+//
+// Removals apply only when forwarding. Authentication reads the original
+// request. The origin should trust only X-Consumer-ID from this proxy.
+listen :8080
+upstream backend at "127.0.0.1:9000"
+
+route GET "/invoices" {
+    req.remove("Authorization")
+    req.remove("X-API-Key")
+    req.remove("X-Groups")
+    req.remove("X-Consumer-Groups")
+    req.remove("X-Credential-ID")
+    guard req.headerCount("Authorization") == 1 else { return 401 }
+    guard let identity = consumerAuthenticate(req.authorization.or(""), env("AUTH_REGISTRY"), "bearer") else { return 401 }
+    guard jwtHasGroup(identity, "invoices:read") else { return 403 }
+    guard let subject = json.string(json.get(identity, "/consumerId").or(identity)) else { return 503 }
+    match subject {
+        "" => return 503
+        _ => {
+            req.set("X-Consumer-ID", subject)
+            return forward(backend, load_balance: .roundRobin)
+        }
+    }
+}
+
+route POST "/invoices" {
+    req.remove("Authorization")
+    req.remove("X-API-Key")
+    req.remove("X-Groups")
+    req.remove("X-Consumer-Groups")
+    req.remove("X-Credential-ID")
+    guard req.headerCount("Authorization") == 1 else { return 401 }
+    guard let identity = consumerAuthenticate(req.authorization.or(""), env("AUTH_REGISTRY"), "bearer") else { return 401 }
+    guard jwtHasGroup(identity, "invoices:write") else { return 403 }
+    guard let subject = json.string(json.get(identity, "/consumerId").or(identity)) else { return 503 }
+    match subject {
+        "" => return 503
+        _ => {
+            req.set("X-Consumer-ID", subject)
+            // An explicit runtime target enables bounded HTTP/2 body
+            // buffering. Preserve the complete original path and query.
+            return forward(backend, load_balance: .roundRobin, set_path: req.path)
+        }
+    }
+}

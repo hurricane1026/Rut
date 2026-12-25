@@ -70,7 +70,7 @@
 | K031 | SAML 单点登录 | 缺失 | 无 | `P3`（有界 XML/签名）+ `P4`（防重放）+ `.rut` 模块 | S3.3 |
 | K032 | CAS、Keycloak、Casdoor | 部分支持 | 固定 mTLS 调用方的 CAS service ticket 校验（[#1420](https://github.com/hurricane1026/Rut/pull/1420)）与 OIDC 浏览器登录子集（[#1411](https://github.com/hurricane1026/Rut/pull/1411)） | 缺完整 CAS/Keycloak/Casdoor 发现与全量适配器 | S3.3 |
 | K033 | 多种认证共存与匿名回退策略 | 部分支持 | `auth.multiAuth`、`auth.apiKeyOrAnonymous`、`auth.headerKeyAndBasic`。[可选 Consumer 认证](../examples/optional-consumer-registry-auth.rut)支持 Bearer、Basic、API Key，只有 `Authorization` 和 `X-API-Key` 都缺失才允许匿名 204，空值、混合、重复或认证失败返回 401。[双后端 HTTP/1 与 HTTP/2 测试](../tests/test_optional_consumer_registry.py)覆盖静态与在线增停 Consumer | 仅以上两个请求头参与此策略，注册表上限为 32 个 Consumer、64 份凭证，缺跨实例统一发布 | S3.1 |
-| K034 | Consumer、分组及 API 访问范围 | 部分支持 | 静态 Consumer/Group、Consumer 重载（[#1411](https://github.com/hurricane1026/Rut/pull/1411)）与 `jwtHasGroup`、`ReqSetOwnedHeader` 透传 | 缺运行时动态 Consumer/ACL 精确状态表（`P4`） | S3.1 |
+| K034 | Consumer、分组及 API 访问范围 | 部分支持 | [Consumer 代理示例](../examples/consumer-registry-proxy.rut)按 GET 与 POST 分别要求读写组。凭证继承 Consumer 分组或限定为子集。代理移除凭证和客户端声明的分组，仅向源站传递一个经验证的 `X-Consumer-ID` | 单个注册表最多 32 个 Consumer、64 份凭证。路由与所需分组的映射仍为静态配置 | S3.1 |
 | K035 | OPA 策略授权 | 部分支持 | [examples/middleware/opa.rut](../examples/middleware/opa.rut) 以固定 `httpCall` 组合 OPA 授权 | 缺可消费响应的完整异步编排与生产策略缓存边界 | S2.4 |
 | K036 | Casbin/Wolf RBAC | 部分支持 | 独立的 Casbin domain 与 Wolf 访问检查适配器（[#1417](https://github.com/hurricane1026/Rut/pull/1417)） | 缺本地精确策略表缓存与动态策略下发（`P4`） | S2.4 / S3.1 |
 | K037 | 外部认证委托（Forward Auth） | 部分支持 | `forwardAuthHeader` codegen profile、`test_forward_auth.py` 双后端覆盖 | 缺通用响应消费、动态策略和失败/取消组合 | S2.4 |
@@ -86,7 +86,7 @@
 |---|---|---|---|---|---|
 | K043 | CORS、IP 白/黑名单 | 部分支持 | 统一 CORS 模块、`ipInCidr(ip, cidr)`、分片内 `Set<CIDR>` IPv4 前缀匹配与 `Set<IP>` 精确匹配（[Set 端到端测试](../tests/test_set_state.py)） | IPv6 与跨 shard 或跨实例的统一规则发布仍未覆盖 | S3.1 |
 | K044 | URI、User-Agent、Referer 规则拦截 | 部分支持 | `re"..."`、`StrPredicate`、`StrHasPrefix`、`StrTransform` | 缺动态规则列表与循环遍历（`P3`） | S1.2 |
-| K045 | Consumer 访问限制与 ACL | 部分支持 | 静态 Consumer/Group 与 `jwtHasGroup` | 同 K034，需动态注册表（`P4`） | S3.1 |
+| K045 | Consumer 访问限制与 ACL | 部分支持 | [分组白名单与在线变更测试](../tests/test_consumer_registry_proxy.py)验证 HTTP/1 与 HTTP/2 撤销写权限、禁用 Consumer、拒绝越权凭证快照并保留旧权限，401 与 403 均不访问源站 | 同 K034，仅按固定路由做正向授权。支持进程内热更新，缺跨节点统一发布 | S3.1 |
 | K046 | CSRF | 部分支持 | 已提供无状态浏览器 Origin / Fetch Metadata 防护：[examples/middleware/browser_origin.rut](../examples/middleware/browser_origin.rut) 与 [examples/middleware/browser_fetch_metadata.rut](../examples/middleware/browser_fetch_metadata.rut)（在副作用前拒绝缺失、重复、opaque（`null`）、跨域或非 `same-origin` 浏览器请求头），由 [examples/browser-fetch-metadata-auth.rut](../examples/browser-fetch-metadata-auth.rut) 组合，并由 [tests/test_browser_fetch_metadata_auth.py](../tests/test_browser_fetch_metadata_auth.py) 在 [tests/CMakeLists.txt](../tests/CMakeLists.txt) 为 Linux `epoll`/`io_uring` 双后端（`opt0`/`opt2`）注册；另 `randomBytes(n)` 已合并（[#1383](https://github.com/hurricane1026/Rut/pull/1383)），`hmac` 与 `constantTimeEqual` 已支持 | 已有无状态 Origin / Fetch Metadata profile，无需依赖 `P4` 或重复实现中间件；剩余缺口仅为基于令牌的 CSRF profile（synchronizer token 流程需 `P4` 精确状态与 `.rut` 模块，signed/double-submit token 流程需 `.rut` cookie-token 辅助模块）；非浏览器客户端可伪造请求头，需配合认证授权 | S3.1 |
 | K047 | 请求体大小限制 | 部分支持 | `req.contentLength` 比较与固定 body 缓冲限制 | 缺按**实际接收字节**限流（含 chunked/H2 DATA，`P2`） | S2.3 |
 | K048 | 请求字段与结构校验 | 部分支持 | `JsonOp`、`StrRegexMatch`、有界循环与可配置 JSON parser byte/node/depth limits | 缺完整 `.rut` schema/结构校验模块及 XML 边界（`P3`） | S2.3 |
