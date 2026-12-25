@@ -29,6 +29,45 @@ def main():
                  ('--tcp-proxy', '127.0.0.1:0', '127.0.0.1:1234', '--backend', 'epoll', '--shards', '1')]:
         result = subprocess.run([binary, *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=10)
         assert result.returncode != 0, (args, result.stdout)
+
+    # A wildcard bind must reject a target that resolves to any local IPv4
+    # address on the same port, including a loopback alias. A documentation
+    # address on that same port is allowed; this test never connects to it.
+    with socket.socket() as probe:
+        probe.bind(('127.0.0.1', 0))
+        same_port = probe.getsockname()[1]
+    local = subprocess.run([binary, '--tcp-proxy', f'0.0.0.0:{same_port}',
+                            f'127.0.0.2:{same_port}'], stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, timeout=10)
+    assert local.returncode != 0, local.stdout
+    with tempfile.TemporaryDirectory(prefix='rut-tcp-wildcard-') as tmp:
+        log_path = Path(tmp) / 'log'
+        with log_path.open('w+') as log:
+            proc = subprocess.Popen([binary, '--tcp-proxy', f'0.0.0.0:{same_port}',
+                                     f'192.0.2.1:{same_port}', '--backend', backend],
+                                    stdout=log, stderr=log)
+            try:
+                deadline = time.monotonic() + 20
+                while time.monotonic() < deadline:
+                    text = log_path.read_text()
+                    if proc.poll() is not None:
+                        if backend == 'io_uring' and 'io_uring is unavailable' in text:
+                            return 77
+                        raise RuntimeError(text)
+                    if 'TCP proxy listening on 0.0.0.0:' in text:
+                        break
+                    time.sleep(.05)
+                else:
+                    raise RuntimeError('wildcard startup timeout: ' + log_path.read_text())
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+                    raise AssertionError('wildcard proxy failed to stop')
+            assert proc.returncode == 0, log_path.read_text()
     listener = socket.socket()
     listener.bind(('127.0.0.1', 0))
     listener.listen(8)
