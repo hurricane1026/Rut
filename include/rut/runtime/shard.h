@@ -554,7 +554,8 @@ struct Shard {
     static bool candidate_valid(const RouteConfig* cfg, i64 shard_count) {
         range_int<0, __int128_t{UINT32_MAX} + 1> checked_shard_count;
         return cfg && checked_shard_count.try_set(shard_count) &&
-               cfg->first_out_of_range_timer_shard(checked_shard_count.to<NativeShardCount>()) < 0 &&
+               cfg->first_out_of_range_timer_shard(checked_shard_count.to<NativeShardCount>()) <
+                   0 &&
                cfg->rate_limit_ids_valid() && cfg->forward_policy_tables_valid() &&
                cfg->password_gateway_metadata_valid() && !cfg->requires_password_gateway();
     }
