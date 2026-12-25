@@ -1,0 +1,85 @@
+import "clients/redis-client.rut"
+
+func approvalCode(_ result: RedisResult) -> i32 {
+    match result {
+        .reply(reply) => if reply.frame == b":1\r\n" { 1 } else {
+            if reply.frame == b":0\r\n" { 0 } else {
+                if reply.frame == b":2\r\n" { 2 } else {
+                    if reply.frame == b":3\r\n" { 3 } else {
+                        if reply.frame == b":4\r\n" { 4 } else {
+                            if reply.frame == b":5\r\n" { 5 } else { -1 }
+                        }
+                    }
+                }
+            }
+        }
+        _ => -1
+    }
+}
+
+func approvalStore(_ operation: str) -> i32 {
+    let script = b"local k=KEYS[1] local op=ARGV[1] local state=redis.call('HGET',k,'state') if op=='register' and not state and redis.call('EXISTS',k)==0 then redis.call('HSET',k,'state','registered','app','demo') return 1 end if not state and redis.call('EXISTS',k)==0 then return 0 end if redis.call('HGET',k,'app')~='demo' then return -1 end if op=='status' then if state=='registered' then return 1 elseif state=='apply' then return 2 elseif state=='approve' then return 3 elseif state=='deny' then return 4 elseif state=='revoke' then return 5 else return -1 end end if (op=='apply' and state=='registered') or ((op=='approve' or op=='deny') and state=='apply') or (op=='revoke' and state=='approve') then redis.call('HSET',k,'state',op) return 1 end if op=='use' and state=='approve' then return 1 end return 0"
+    guard let command = redisFamilyCommand(script,b"portal:v1:alice:reports",Bytes(operation),b"demo") else { -1 }
+    let opening = tcp(env("PORTAL_STORE"),1000)
+    guard let conn = opening else { -1 }
+    let result = redisExecuteScalarWire(conn,command)
+    let closed = conn.close()
+    approvalCode(result)
+}
+
+func approvalOwner(_ auth: str) -> str {
+    guard let doc = consumerAuthenticate(auth,env("AUTH_REGISTRY"),"bearer") else { nil }
+    json.string(json.get(doc,"/consumerId").or(doc))
+}
+
+func approvalPermit(_ who: str, _ operation: str) -> bool {
+    (who == "alice" && (operation == "register" || operation == "apply")) || (who == "bob" && (operation == "approve" || operation == "deny" || operation == "revoke"))
+}
+
+route POST "/applications/:op" {
+    guard req.isTls else { return 401 }
+    guard let who = approvalOwner(req.uniqueHeader("Authorization").or("")) else { return 401 }
+    let operation = req.params.op
+    guard req.path == "/applications/" + operation else { return 400 }
+    guard approvalPermit(who,operation) else { return 403 }
+    guard req.body == "demo" else { return 422 }
+    let result = approvalStore(operation)
+    guard result != 0 else { return 409 }
+    guard result == 1 else { return 503 }
+    return 204
+}
+
+func approvalStatus(_ status: i32) -> str {
+    match status {
+        1 => "{\"state\":\"registered\"}"
+        2 => "{\"state\":\"apply\"}"
+        3 => "{\"state\":\"approve\"}"
+        4 => "{\"state\":\"deny\"}"
+        _ => "{\"state\":\"revoke\"}"
+    }
+}
+
+route GET "/applications/status" {
+    guard req.isTls else { return 401 }
+    guard let who = approvalOwner(req.uniqueHeader("Authorization").or("")) else { return 401 }
+    guard who == "alice" || who == "bob" else { return 403 }
+    guard req.path == "/applications/status" && req.body == "" else { return 400 }
+    let status = approvalStore("status")
+    guard status != 0 else { return 404 }
+    guard status > 0 else { return 503 }
+    let body = approvalStatus(status)
+    return response(200,body:body,headers:{"Content-Type":"application/json","Cache-Control":"no-store"})
+}
+
+route POST "/reports" {
+    guard req.isTls else { return 401 }
+    guard let who = approvalOwner(req.uniqueHeader("Authorization").or("")) else { return 401 }
+    guard who == "alice" else { return 403 }
+    guard req.path == "/reports" && req.body == "" else { return 400 }
+    let result = approvalStore("use")
+    guard result != 0 else { return 409 }
+    guard result == 1 else { return 503 }
+    let body = "{\"orders\":12}"
+    return response(200,body:body,headers:{"Content-Type":"application/json","Cache-Control":"no-store"})
+}
+route "/" { return 404 }

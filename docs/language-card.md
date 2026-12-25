@@ -5554,3 +5554,11 @@ The [developer portal example](../examples/developer-portal.rut) serves a
 static HTML page, its bounded OpenAPI document and one public report route.
 The [contract](developer-portal.md) explains source generation and limits.
 This adds no language syntax.
+
+### Fixed application approval example
+
+The [application approval example](application-approval.md) combines the
+existing consumer registry and Redis client with one atomic EVAL script. It
+binds one application and report resource to a stable owner and a separate
+reviewer. The contract covers its state transitions, report decision point,
+persistence responsibilities and fixed scope. It adds no language syntax.
