@@ -7,6 +7,7 @@
 #include "rut/common/range_int.h"
 #include "rut/runtime/callbacks_h2.h"
 #include "rut/runtime/format_integer.h"
+#include "rut/runtime/grpc_json.h"
 #include "rut/runtime/grpc_protocol.h"
 #include "rut/runtime/grpc_web.h"
 #include "rut/runtime/parse_integer.h"
@@ -740,6 +741,25 @@ inline bool grpc_idle_upstream_should_close(
     const u64 kIdle = grpc_elapsed_us(now_us, g.idle_since_us);
     return g.active == 0 && (draining || peer_goaway || kIdle >= keepalive_us);
 }
+inline bool grpc_json_make_headers(GrpcExchange& x, i64 status) {
+    Str value = status == 200   ? Str{"200", 3}
+                : status == 400 ? Str{"400", 3}
+                : status == 403 ? Str{"403", 3}
+                : status == 404 ? Str{"404", 3}
+                : status == 429 ? Str{"429", 3}
+                : status == 504 ? Str{"504", 3}
+                : status == 503 ? Str{"503", 3}
+                                : Str{"502", 3};
+    const hpack::Header headers[] = {
+        {{":status", 7}, value},
+        {{"content-type", 12}, {"application/json", 16}},
+        {{"cache-control", 13}, {"no-store", 8}},
+    };
+    x.response_headers_len = http2_write_headers(
+        x.response_headers, sizeof(x.response_headers), x.downstream_stream, headers, 3, false);
+    return x.response_headers_len > 0;
+}
+
 inline bool grpc_web_make_headers(GrpcExchange& x) {
     const hpack::Header headers[] = {
         {{":status", 7}, {"200", 3}},
@@ -761,15 +781,29 @@ void grpc_web_finish(Loop* loop, Http2Conn& h, GrpcExchange& x, const hpack::Hea
         (x.expected_response_bytes >= 0 &&
          x.response_bytes ==
              range_int(x.expected_response_bytes).max(range_constant<0>()).to_u64());
-    const auto result = length_ok ? grpc_web_write_response(hs,
-                                                            n,
-                                                            x.download,
-                                                            x.download_len,
-                                                            x.response_trailers,
-                                                            sizeof(x.response_trailers),
-                                                            &written)
-                                  : GrpcWebError::InvalidTrailers;
-    if (result == GrpcWebError::None && grpc_web_make_headers(x)) {
+    bool valid = false;
+    if (length_ok && x.grpc_json) {
+        i64 status = 502;
+        valid = grpc_json_write_response(x.download,
+                                         x.download_len,
+                                         hs,
+                                         n,
+                                         x.response_trailers,
+                                         sizeof(x.response_trailers),
+                                         &written,
+                                         &status) == GrpcJsonError::None &&
+                grpc_json_make_headers(x, status);
+    } else if (length_ok) {
+        valid = grpc_web_write_response(hs,
+                                        n,
+                                        x.download,
+                                        x.download_len,
+                                        x.response_trailers,
+                                        sizeof(x.response_trailers),
+                                        &written) == GrpcWebError::None &&
+                grpc_web_make_headers(x);
+    }
+    if (valid) {
         x.web_result_len = written;
         x.response_status = grpc_observed_status(hs, n);
         if (Connection* up = grpc_resolve_conn(loop, x.upstream))
@@ -785,6 +819,18 @@ void grpc_web_finish(Loop* loop, Http2Conn& h, GrpcExchange& x, const hpack::Hea
 }
 
 inline bool grpc_web_make_error(GrpcExchange& x) {
+    if (x.grpc_json) {
+        constexpr char body[] = "{\"error\":\"upstream failure\"}";
+        __builtin_memcpy(x.response_trailers, body, sizeof(body) - 1);
+        const i64 status = x.failure == 4    ? 504
+                           : x.failure == 8  ? 429
+                           : x.failure == 14 ? 503
+                                             : 502;
+        if (!grpc_json_make_headers(x, status)) return false;
+        x.web_result_len = sizeof(body) - 1;
+        x.response_end = true;
+        return true;
+    }
     const u8 code = x.failure == 4 ? 4 : x.failure == 8 ? 8 : x.failure == 14 ? 14 : 13;
     const char* text = code == 4 ? "4" : code == 8 ? "8" : code == 14 ? "14" : "13";
     const hpack::Header status[] = {{{"grpc-status", 11}, {text, code >= 10 ? 2 : 1}}};
@@ -1813,7 +1859,8 @@ template <typename Loop>
                                    bool end,
                                    const u8* web_body = nullptr,
                                    i64 web_body_len = 0,
-                                   bool web_default_type = false) {
+                                   bool web_default_type = false,
+                                   bool json_mode = false) {
     if (nh < 0 || nh > range_constant<Http2Conn::kMaxHeadersPerReq>().value()) return false;
     Http2Conn* down_h2 = grpc_resolve_h2(loop, down);
     if (!down_h2) return false;
@@ -2059,9 +2106,11 @@ template <typename Loop>
         if (fresh) loop->close_conn(*up);
         return false;
     }
+    range_int<0, __int128_t{GrpcExchange::kHeaders} + 1> web_length;
     if (web_body) {
         GrpcWebFrame frame;
-        if (grpc_web_parse_request(web_body, web_body_len, &frame) != GrpcWebError::None) {
+        if (!web_length.try_set(web_body_len) ||
+            grpc_web_parse_request(web_body, web_body_len, &frame) != GrpcWebError::None) {
             stream->state = Http2StreamState::Closed;
             grpc_release_backend_active(*x);
             grpc_destroy_exchange(loop->pool, *x);
@@ -2069,9 +2118,10 @@ template <typename Loop>
             return false;
         }
         x->grpc_web = true;
+        x->grpc_json = json_mode;
         x->web_default_content_type = web_default_type;
         x->web_upload_len = web_body_len;
-        __builtin_memcpy(x->request_trailers, web_body, static_cast<size_t>(web_body_len));
+        __builtin_memcpy(x->request_trailers, web_body, web_length.to_u64());
     }
     x->request_headers_len = kWritten;
     x->ws_offers_len = bounded_offers.template to<decltype(x->ws_offers_len)>();
@@ -2084,7 +2134,7 @@ template <typename Loop>
     x->expected_request_bytes = req.content_length;
     x->request_end = end || x->grpc_web;
     if (x->grpc_web) {
-        x->request_bytes = static_cast<u64>(web_body_len);
+        x->request_bytes = web_length.to_u64();
         x->has_request_length = true;
         x->expected_request_bytes = web_body_len;
     }
@@ -2708,7 +2758,8 @@ template <typename Loop>
                                         const u8* synth,
                                         i64 len,
                                         const u8* body,
-                                        i64 body_len) {
+                                        i64 body_len,
+                                        bool json_mode) {
     Connection* down = d.conn();
     if (!down || !cfg || uid >= cfg->upstream_count || !body || cfg->upstreams[uid].tls.enabled)
         return false;
@@ -2752,8 +2803,19 @@ template <typename Loop>
                       d.loop->disarm_yield_timer(*down);
                       d.loop->arm_throttle_timer(*down, u64{1});
                   })
-        return grpc_start_impl(
-            d.loop, *down, sid, cfg, uid, headers, 6, req, false, body, body_len, default_type);
+        return grpc_start_impl(d.loop,
+                               *down,
+                               sid,
+                               cfg,
+                               uid,
+                               headers,
+                               6,
+                               req,
+                               false,
+                               body,
+                               body_len,
+                               default_type,
+                               json_mode);
     else
         return false;
 }

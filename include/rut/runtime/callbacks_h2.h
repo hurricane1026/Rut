@@ -18,6 +18,7 @@
 #include "rut/runtime/access_log.h"  // monotonic_us
 #include "rut/runtime/connection.h"
 #include "rut/runtime/format_integer.h"
+#include "rut/runtime/grpc_json.h"
 #include "rut/runtime/grpc_protocol.h"
 #include "rut/runtime/grpc_web.h"
 #include "rut/runtime/http2_conn.h"
@@ -259,8 +260,15 @@ template <typename Loop>
 [[nodiscard]] bool grpc_start_synth(
     H2Dispatch<Loop>&, Http2WireStreamId, const RouteConfig*, u16, const u8*, i64, bool);
 template <typename Loop>
-[[nodiscard]] bool grpc_web_start_synth(
-    H2Dispatch<Loop>&, Http2WireStreamId, const RouteConfig*, u16, const u8*, i64, const u8*, i64);
+[[nodiscard]] bool grpc_web_start_synth(H2Dispatch<Loop>&,
+                                        Http2WireStreamId,
+                                        const RouteConfig*,
+                                        u16,
+                                        const u8*,
+                                        i64,
+                                        const u8*,
+                                        i64,
+                                        bool);
 template <typename Loop>
 [[nodiscard]] i64 grpc_pump_downstream(Loop*, Connection&, u8*, i64);
 template <typename Loop>
@@ -869,6 +877,7 @@ inline void h2_clear_pending(Http2Conn& h2) {
     h2.pending_has_content_length = false;
     h2.pending_buffer_body = false;
     h2.pending_grpc_web = false;
+    h2.pending_grpc_json = false;
     h2.pending_request_forwardable = false;
     h2.pending_prepared_forward = false;
     h2.pending_overflow = false;
@@ -1738,7 +1747,8 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
                     const ParsedRequest* open_request = nullptr,
                     bool body_buffered_for_forward = false,
                     bool grpc_web = false,
-                    i64 grpc_web_body_len = 0) {
+                    i64 grpc_web_body_len = 0,
+                    bool grpc_json = false) {
     range_int<0, UINT32_MAX + 1LL> bounded_synth;
     if (!bounded_synth.try_set(synth_len)) {
         h2_emit_status(d, stream_id, 500);
@@ -1943,16 +1953,28 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
                 h2_emit_status(d, stream_id, 400);
                 return;
             }
-            GrpcWebFrame frame;
-            const auto result =
-                grpc_web_parse_request(synth + start.index(), grpc_web_body_len, &frame);
-            if (result != GrpcWebError::None) {
-                h2_emit_status(d,
-                               stream_id,
-                               result == GrpcWebError::Oversized    ? 413
-                               : result == GrpcWebError::Compressed ? 415
-                                                                    : 400);
-                return;
+            u8 json_frame[kGrpcJsonMaxFrame];
+            const u8* body = synth + start.index();
+            i64 body_len = grpc_web_body_len;
+            if (grpc_json) {
+                const auto result = grpc_json_encode_request(
+                    body, body_len, json_frame, sizeof(json_frame), &body_len);
+                if (result != GrpcJsonError::None) {
+                    h2_emit_status(d, stream_id, result == GrpcJsonError::Oversized ? 413 : 400);
+                    return;
+                }
+                body = json_frame;
+            } else {
+                GrpcWebFrame frame;
+                const auto result = grpc_web_parse_request(body, body_len, &frame);
+                if (result != GrpcWebError::None) {
+                    h2_emit_status(d,
+                                   stream_id,
+                                   result == GrpcWebError::Oversized    ? 413
+                                   : result == GrpcWebError::Compressed ? 415
+                                                                        : 400);
+                    return;
+                }
             }
             if (!grpc_web_start_synth(d,
                                       stream_id,
@@ -1960,8 +1982,9 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
                                       kOutcome.upstream_id,
                                       synth,
                                       synth_len,
-                                      synth + start.index(),
-                                      grpc_web_body_len))
+                                      body,
+                                      body_len,
+                                      grpc_json))
                 h2_emit_status(d, stream_id, h2_forward_failure_status(*h2, stream_id));
             else
                 retain_leases = true;
@@ -2233,6 +2256,7 @@ void h2_finish_body(H2Dispatch<Loop>& d, Http2WireStreamId stream_id) {
     const RouteEntry* route = h2->resolve_pending_route();
     const jit::HandlerFn kJitFn = h2->pending_jit_fn;
     const bool kGrpcWeb = h2->pending_grpc_web;
+    const bool kGrpcJson = h2->pending_grpc_json;
     const i64 kGrpcWebBodyLen = h2->pending_body_len;
     const bool kBufferedForForward =
         kGrpcWeb || (route && route->h2_buffer_forward_body && h2->pending_buffer_body);
@@ -2272,7 +2296,8 @@ void h2_finish_body(H2Dispatch<Loop>& d, Http2WireStreamId stream_id) {
                    nullptr,
                    kBufferedForForward,
                    kGrpcWeb,
-                   kGrpcWebBodyLen);
+                   kGrpcWebBodyLen,
+                   kGrpcJson);
 }
 
 // Resolve a completed header block (END_HEADERS) to a response. end_stream is
@@ -2372,6 +2397,59 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
     }
     bool incoming_web = false;
     bool grpc_web = false;
+    bool grpc_json = false;
+    if constexpr (requires { d.loop->grpc_json_path; }) {
+        const char* configured = d.loop->grpc_json_path;
+        range_int<1, 1024> configured_len;
+        if (configured && !configured_len.try_set(__builtin_strlen(configured))) {
+            h2_admission.dismiss();
+            h2_emit_status(d, stream_id, 400);
+            return;
+        }
+        const bool exact_path =
+            configured && req.path.ptr && req.path.len.value() == configured_len.value() &&
+            __builtin_memcmp(req.path.ptr, configured, configured_len.to_u64()) == 0;
+        const auto canonical_len = configured_len - range_constant<1>();
+        if (configured && !exact_path && req.path_canon.ptr &&
+            req.path_canon.len.value() == canonical_len.value() &&
+            __builtin_memcmp(req.path_canon.ptr, configured + 1, canonical_len.to_u64()) == 0) {
+            h2_admission.dismiss();
+            h2_emit_status(d, stream_id, 400);
+            return;
+        }
+        if (exact_path) {
+            bool valid_type = false, unsupported = false;
+            range_int<0, __int128_t{Http2Conn::kMaxHeadersPerReq} + 1> count, types;
+            if (!count.try_set(nheaders)) {
+                h2_admission.dismiss();
+                h2_emit_status(d, stream_id, 400);
+                return;
+            }
+            for (range_int<0, __int128_t{Http2Conn::kMaxHeadersPerReq} + 1> i; i < count.value();) {
+                const auto& header = headers[i.index()];
+                if (grpc_header_name(header.name, {"content-type", 12})) {
+                    if (!types.try_set((types + range_constant<1>()).value())) unsupported = true;
+                    if (grpc_header_name(header.value, {"application/json", 16})) valid_type = true;
+                }
+                if (grpc_header_name(header.name, {"grpc-encoding", 13}) ||
+                    grpc_header_name(header.name, {"content-encoding", 16}) ||
+                    grpc_header_name(header.name, {"grpc-timeout", 12}))
+                    unsupported = true;
+                if (!i.try_set((i + range_constant<1>()).value())) break;
+            }
+            if (!valid_type || types != 1 || unsupported) {
+                h2_admission.dismiss();
+                h2_emit_status(d, stream_id, 415);
+                return;
+            }
+            if (req.method != HttpMethod::POST || end_stream) {
+                h2_admission.dismiss();
+                h2_emit_status(d, stream_id, 400);
+                return;
+            }
+            grpc_json = grpc_web = true;
+        }
+    }
     if constexpr (requires { d.loop->grpc_web_path; }) {
         const char* configured = d.loop->grpc_web_path;
         if (configured) {
@@ -2391,9 +2469,15 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
                 if (!i.try_set((i + range_constant<1>()).value())) break;
             }
         }
+        range_int<0, 1024> configured_len;
+        if (configured && !configured_len.try_set(__builtin_strlen(configured))) {
+            h2_admission.dismiss();
+            h2_emit_status(d, stream_id, 400);
+            return;
+        }
         if (configured && req.method == HttpMethod::POST && req.path.ptr &&
-            req.path.len.value() == static_cast<i64>(__builtin_strlen(configured)) &&
-            __builtin_memcmp(req.path.ptr, configured, __builtin_strlen(configured)) == 0) {
+            req.path.len.value() == configured_len.value() &&
+            __builtin_memcmp(req.path.ptr, configured, configured_len.to_u64()) == 0) {
             bool web_type = false;
             bool unsupported = false;
             range_int<0, __int128_t{Http2Conn::kMaxHeadersPerReq} + 1> count;
@@ -2715,6 +2799,7 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
                         200))
                     return;
                 h2_ptr->pending_grpc_web = grpc_web;
+                h2_ptr->pending_grpc_json = grpc_json;
                 return;
             }
             // No body dependency to wait for — invoke now.
@@ -2871,7 +2956,8 @@ void h2_on_data_cb(void* ctx,
     } else {
         c.pending_body_len = (kLimit - remaining).value();
     }
-    if (c.pending_grpc_web && c.pending_body_len > kGrpcWebMaxPayload + 5)
+    if (c.pending_grpc_web &&
+        c.pending_body_len > (c.pending_grpc_json ? kGrpcJsonMaxInput : kGrpcWebMaxPayload + 5))
         c.pending_overflow = true;
     if (c.pending_buffer_body) {
         using BodyLength = range_int<0, __int128_t{Http2Conn::kBodySynthCap} + 1>;

@@ -28,7 +28,7 @@ TEST(grpc_web, request) {
     } while (n.try_set((n + range_constant<1>()).value()));
     CHECK(grpc_web_parse_request(data, 8, &frame) == GrpcWebError::None);
     CHECK_EQ(frame.length, 3);
-    CHECK_EQ(memcmp(frame.payload, data + 5, 3), 0);
+    CHECK_EQ(memcmp(frame.payload(), data + 5, 3), 0);
     const u8 extra[] = {0, 0, 0, 0, 0, 0};
     CHECK(grpc_web_parse_request(extra, 6, &frame) == GrpcWebError::MultipleFrames);
     const u8 compressed[] = {1, 0, 0, 0, 0};

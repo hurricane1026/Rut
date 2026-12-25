@@ -162,6 +162,7 @@ void Http2Conn::init() {
     pending_has_content_length = false;
     pending_buffer_body = false;
     pending_grpc_web = false;
+    pending_grpc_json = false;
     pending_request_forwardable = false;
     pending_prepared_forward = false;
     pending_overflow = false;
@@ -1159,6 +1160,7 @@ void clear_pending_upload(Http2Conn& c, Http2WireStreamId stream_id) {
     c.pending_has_content_length = false;
     c.pending_buffer_body = false;
     c.pending_grpc_web = false;
+    c.pending_grpc_json = false;
     c.pending_request_forwardable = false;
     c.pending_prepared_forward = false;
     c.pending_overflow = false;
