@@ -50,6 +50,10 @@ def main():
                 item['metadata'] = {'hidden': 'sensitive'}
             elif mode == 'badid':
                 result['id'] = str(body['id'])
+            elif mode == 'number-id':
+                result['id'] = 1
+            elif mode == 'changed-id':
+                result['id'] = body['id'] + 1
             elif mode == 'float-id':
                 result['id'] = 1.0
             elif mode == 'extra-envelope':
@@ -63,6 +67,8 @@ def main():
             elif mode == 'two':
                 item['parts'] *= 2
             wire = json.dumps(result, ensure_ascii=False).encode()
+            if mode == 'negative-zero':
+                wire = wire.replace(b'"id": 0', b'"id": -0', 1)
             if mode == 'duplicate':
                 wire = wire[:-1] + b',"id":1}'
             self.send_response(500 if mode == 'status' else 200)
@@ -153,7 +159,8 @@ def main():
                 args.backend, args.opt, h2, state, payload, code, response)
             assert b'local-test' not in response and b'sensitive' not in response
             if observed:
-                assert observed[0][1] == payload
+                expected_payload = json.loads(body) if isinstance(payload, bytes) else payload
+                assert observed[0][1] == expected_payload
             if code == 200:
                 return json.loads(response)
             return None
@@ -215,6 +222,31 @@ def main():
                 result = send(message(ident, '東京'), 200, h2, 1)
                 assert result['id'] == ident and type(result['id']) is type(ident)
                 assert result['result']['parts'][0]['text'] == 'A "book" 東京'
+            for raw_id, expected_id, mode in (
+                    (b'-0', 0, 'ok'), (b'0', 0, 'negative-zero'),
+                    (b'"x\\u0022\\u00fc"', 'x"ü', 'ok'),
+                    (b'-9223372036854775808', -(1 << 63), 'ok'),
+                    (b'9223372036854775807', (1 << 63) - 1, 'ok')):
+                state['mode'] = mode
+                raw = (b'{"jsonrpc":"2.0","id":' + raw_id +
+                       b',"method":"message/send","params":{"message":{"kind":"message",'
+                       b'"messageId":"input","role":"user","parts":[{"kind":"text",'
+                       b'"text":"question"}]}}}')
+                result = send(raw, 200, h2, 1)
+                assert result['id'] == expected_id
+            for raw_id, mode in ((b'"1"', 'number-id'), (b'1', 'changed-id')):
+                state['mode'] = mode
+                raw = (b'{"jsonrpc":"2.0","id":' + raw_id +
+                       b',"method":"message/send","params":{"message":{"kind":"message",'
+                       b'"messageId":"input","role":"user","parts":[{"kind":"text",'
+                       b'"text":"question"}]}}}')
+                send(raw, 502, h2, 1)
+            for raw_id in (b'1.0', b'1e0', b'null', b'9223372036854775808',
+                           b'-9223372036854775809'):
+                send(b'{"jsonrpc":"2.0","id":' + raw_id +
+                     b',"method":"message/send","params":{"message":{"kind":"message",'
+                     b'"messageId":"input","role":"user","parts":[{"kind":"text",'
+                     b'"text":"question"}]}}}', 400, h2, 0)
             state['mode'] = 'boundary'
             result = send(message(1, 'ü' * 256), 200, h2, 1)
             assert result['result']['parts'][0]['text'] == 'é' * 256

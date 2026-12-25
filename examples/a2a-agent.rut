@@ -58,9 +58,14 @@ func sendAgent(_ doc: Json) -> Json {
     httpCall(env("AGENT_ENDPOINT"),msg,1000)
 }
 func sameID(_ a: Json,_ b: Json) -> bool {
-    guard let left = json(a) else { false }
-    guard let right = json(b) else { false }
-    left == right
+    if let left = json.string(a) {
+        guard let right = json.string(b) else { false }
+        left == right
+    } else {
+        guard let left = json.int(a) else { false }
+        guard let right = json.int(b) else { false }
+        left == right
+    }
 }
 func relay(_ doc: Json,_ id: Json) -> str {
     let pending = sendAgent(doc)
