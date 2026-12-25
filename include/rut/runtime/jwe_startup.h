@@ -36,6 +36,7 @@ public:
     JweStartupGate& operator=(const JweStartupGate&) = delete;
     ~JweStartupGate();
     [[nodiscard]] bool finish();
+    [[nodiscard]] bool running();
     void abort();
     [[nodiscard]] bool enter(JweThreadBinding& binding);
 };

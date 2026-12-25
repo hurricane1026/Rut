@@ -144,7 +144,7 @@ bool JweDirKey::open_in_arena(Str compact, SliceArena& arena, Str* result) {
     for (auto* block = arena.current; block; block = block->prev)
         if (overlap(result, sizeof(*result), block, block->size.value())) return false;
     *result = {};
-    if (!initialized_ || !arena.current || !compact.ptr || compact.len.value() > kMaxEncoded ||
+    if (!initialized_ || !arena.backend.pool || !compact.ptr || compact.len.value() > kMaxEncoded ||
         overlap(compact.ptr, compact.len.value(), this, sizeof(*this)) ||
         overlap(compact.ptr, compact.len.value(), &arena, sizeof(arena)))
         return false;
@@ -160,6 +160,7 @@ bool JweDirKey::open_in_arena(Str compact, SliceArena& arena, Str* result) {
         *result = {"", 0};
         return true;
     }
+    if (!arena.current && !arena.init(arena.backend.pool)) return false;
     void* destination = arena.alloc(bytes);
     if (!destination) return false;
     arena.mark_sensitive();

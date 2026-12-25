@@ -40,6 +40,7 @@
 #include "rut/runtime/http_call.h"
 #include "rut/runtime/http_parser.h"
 #include "rut/runtime/http_tokens.h"
+#include "rut/runtime/jwe_binding.h"
 #include "rut/runtime/jwt_claims.h"
 #include "rut/runtime/jwt_hs256.h"
 #include "rut/runtime/jwt_sign_config.h"
@@ -3410,6 +3411,23 @@ extern "C" void rut_helper_uuid(
     __builtin_memcpy(result, text, kUuidTextLength);
     *out_ptr = result;
     *out_len = kUuidTextLength;
+    *has_value = 1;
+}
+
+extern "C" void rut_helper_jwe_decrypt_dir_a256gcm(
+    void* conn, const char* compact, i64 len, u8* has_value, const char** out_ptr, i64* out_len) {
+    if (has_value) *has_value = 0;
+    if (out_ptr) *out_ptr = nullptr;
+    if (out_len) *out_len = 0;
+    if (!has_value || !out_ptr || !out_len) return;
+    range_int<0, 5601> size;
+    if (!conn || !compact || !size.try_set(len)) return;
+    auto& storage = static_cast<ConnectionBase*>(conn)->json_arena;
+    if (!storage.backend.pool) return;
+    Str result{};
+    if (!open_shard_jwe({compact, size.value()}, storage, &result)) return;
+    *out_ptr = result.ptr;
+    *out_len = result.len.value();
     *has_value = 1;
 }
 

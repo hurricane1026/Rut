@@ -1152,6 +1152,7 @@ bool RouteConfig::add_verified_jit_handler(const char* path,
         host_end.at(r.host) = '\0';
     }
     r.needs_req_body = needs_req_body;
+    r.needs_jwe = 0;
     r.needs_password_gateway = 0;
     r.forward_preflight_mode = forward_preflight_mode;
     r.preflight_forward_policy_bundle_id = preflight_forward_policy_bundle_id;

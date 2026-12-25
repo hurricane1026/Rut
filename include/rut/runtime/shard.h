@@ -105,6 +105,7 @@ struct Shard {
     pthread_t thread = 0;
     PasswordGateway automatic_password_gateway;
     bool password_gateway_started = false;
+    // Borrowed gate remains alive until this shard has joined.
     JweStartupGate* jwe_gate = nullptr;
     bool thread_spawned = false;  // true between spawn() and join()
 
@@ -404,7 +405,9 @@ struct Shard {
             active_config.pinned() ? active_config.config_ptr() : route_config.config_ptr();
         if (seed != nullptr &&
             (!seed->rate_limit_ids_valid() || !seed->forward_policy_tables_valid() ||
-             !seed->password_gateway_metadata_valid()))
+             !seed->password_gateway_metadata_valid() || !seed->jwe_metadata_valid()))
+            return core::make_unexpected(Error::make(EINVAL, Error::Source::Thread));
+        if (seed && seed->requires_jwe() && !gate)
             return core::make_unexpected(Error::make(EINVAL, Error::Source::Thread));
         if (seed && seed->requires_password_gateway()) {
             if constexpr (!requires(EventLoopType& event_loop, PasswordGateway* gateway) {
@@ -525,7 +528,9 @@ struct Shard {
     bool reload_config_unchecked(const RouteConfig* cfg) {
         if (cfg != nullptr &&
             (!cfg->rate_limit_ids_valid() || !cfg->forward_policy_tables_valid() ||
-             !cfg->password_gateway_metadata_valid()))
+             !cfg->password_gateway_metadata_valid() || !cfg->jwe_metadata_valid()))
+            return false;
+        if (cfg && cfg->requires_jwe() && (!thread_spawned || !jwe_gate || !jwe_gate->running()))
             return false;
         if (cfg && cfg->requires_password_gateway()) {
             if constexpr (!requires(EventLoopType& event_loop, PasswordGateway* gateway) {
@@ -581,7 +586,7 @@ struct Shard {
                               }) {
                     if (loop) loop->password_gateway = passwords;
                 }
-            if (cfg) {
+            if (cfg && !cfg->requires_jwe()) {
                 // Mirror poll_command(): adopting a config on the not-running join
                 // path must also drop idle sockets parked under the old config, or
                 // a stop/join → reload → spawn sequence could hand a stale backend

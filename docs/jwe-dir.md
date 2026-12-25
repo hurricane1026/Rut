@@ -1,8 +1,9 @@
 # Internal JWE Compact decryption profile
 
 This profile is a synchronous C++ runtime facility for a fixed direct-key JWE
-Compact representation. It is not exposed to Rut programs, the compiler, JIT,
-native artifacts or as a Rut language operation. The server can initialize the
+Compact representation. It is not exposed as a Rut language operation. An
+internal Optional Bytes helper is registered for both ORC and native symbol
+resolution, but no Rut syntax or compiler lowering invokes it. The server can initialize the
 internal shard contexts from a trusted startup key file; rotation requires a
 restart. The key must come from trusted caller-controlled storage;
 keep key material and plaintext out of logs and public responses.
@@ -36,8 +37,10 @@ the caller remains responsible for clearing any successful plaintext it owns.
 
 ## Request arena and thread binding
 
-`JweDirKey::open_in_arena` publishes authenticated plaintext into an already
-initialized `SliceArena`. The arena has a 256 KiB request budget. On successful
+`JweDirKey::open_in_arena` publishes authenticated plaintext into a `SliceArena`
+with a configured pool. The arena has a 256 KiB request budget. An arena without
+an active block is initialized only after authentication and budget checks pass
+for nonempty plaintext; failures and authenticated empty plaintext acquire no block. On successful
 nonempty publication it is marked sensitive and its storage is wiped on reset
 or destruction. Authentication, capacity and allocation failures publish no
 plaintext. Callers must keep the result view within the arena lifetime and use
@@ -66,6 +69,17 @@ or startup has failed. Key rotation requires restart.
 
 This option prepares internal runtime state only. It does not enable a `.rut`
 builtin, expose decryption to handlers or provide a live key reload mechanism.
+
+## Internal helper ABI
+
+`rut_helper_jwe_decrypt_dir_a256gcm` uses the current connection's request
+arena and the calling thread's key binding. Its output is an optional byte
+view. Failure clears the output fields, while authenticated empty plaintext is
+a present zero-length value. A missing connection, arena pool or thread binding
+fails. The arena is initialized lazily and sensitive allocations are erased
+when the arena is reset or destroyed. Callers must keep the returned view within
+the request lifetime and use independent output fields. This internal symbol
+does not make JWE available to Rut source programs.
 
 ## Standards and evidence
 

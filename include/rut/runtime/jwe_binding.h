@@ -17,6 +17,7 @@ public:
 };
 
 // Synchronous. out must be independent of input, arena, and key state.
-// storage must already be initialized. Plaintext is wiped on arena reset.
+// storage must have a pool; nonempty plaintext initializes it lazily after
+// authentication. Plaintext is wiped on arena reset.
 [[nodiscard]] bool open_shard_jwe(Str compact, SliceArena& storage, Str* out);
 }  // namespace rut
