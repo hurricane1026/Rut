@@ -214,7 +214,7 @@
 | K130 | 声明式配置与版本管理（DB-less/decK） | 部分支持 | [本地配置快照](config-snapshots.md) | 单文件可信快照、差异摘要与下次启动回滚，动态控制面及 decK 仍缺失 | S4.2 |
 | K131 | 控制面/数据面分离（Hybrid） | 部分支持 | `rut` 支持预编译产物与热加载基础 | 控制面下发配置/产物到数据面推送协议（`P5`） | S4.2 |
 | K132 | 容器与 Kubernetes 部署 | 部分支持 | 单二进制低内存，无运行时外置依赖 | 补齐标准容器镜像与健康/优雅退出规范 | S4.2 |
-| K133 | Kubernetes Ingress、Gateway API | 缺失 | 无 | 基于 `P1`（`httpCall` watch）+ `P5`（RCU 发布）的 `.rut` 控制器 | S4.2 |
+| K133 | Kubernetes Ingress、Gateway API | 部分支持 | [离线 Ingress 转换](ingress-translation.md) | 受限单文件转换，Kubernetes watch、Gateway API 和实时发布仍缺失 | S4.2 |
 | K134 | GitOps/CI/CD | 缺失 | `./dev.sh` 与编译校验 | 依赖 K129/K130 声明式变更计划接口 | S4.2 |
 | K135 | 多云、混合云与托管数据面 | 缺失 | 无 | 依赖 K131 Hybrid 模式 | S4.2 |
 | K136 | 密钥外置、配置加密与证书轮换（Vault） | 缺失 | 仅编译期 `env()`（写死在产物中） | 运行时密钥/证书热重载（`P5`）+ `P1`（Vault `.rut` 客户端） | S4.2 |
