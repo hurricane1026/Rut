@@ -22,7 +22,7 @@ bool JweStartupKey::load(const char* path) {
     if (fd < 0) return false;
     struct stat st{};
     bool ok = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
-              (st.st_uid == 0 || st.st_uid == geteuid()) && (st.st_mode & 077) == 0;
+              (st.st_uid == 0 || st.st_uid == geteuid()) && (st.st_mode & 077u) == 0;
     range_int<0, 33> position;
     while (ok && position.value() < 32) {
         const auto left = range_constant<32>() - position;
