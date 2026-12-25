@@ -6593,6 +6593,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter
     endforeach()
 endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter_FOUND)
+    add_test(NAME test_config_admin
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_config_admin.py
+            --compiler $<TARGET_FILE:rut-compile>
+            --config-cli ${PROJECT_SOURCE_DIR}/helpers/config/config.py
+            --admin-cli ${PROJECT_SOURCE_DIR}/helpers/config/admin.py)
+    set_tests_properties(test_config_admin PROPERTIES
+        LABELS "integration;kong-core" TIMEOUT 120 RUN_SERIAL TRUE)
+
     foreach(snapshot_backend epoll io_uring)
         add_test(NAME test_config_snapshots_${snapshot_backend}
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_config_snapshots.py
