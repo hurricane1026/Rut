@@ -34,9 +34,11 @@ TEST(grpc_web, request) {
     const u8 compressed[] = {1, 0, 0, 0, 0};
     const u8 trailers[] = {0x80, 0, 0, 0, 0};
     const u8 oversized[] = {0, 0, 0, 0x10, 1};
+    const u8 max_wire_length[] = {0, 0xff, 0xff, 0xff, 0xff};
     CHECK(grpc_web_parse_request(compressed, 5, &frame) == GrpcWebError::Compressed);
     CHECK(grpc_web_parse_request(trailers, 5, &frame) == GrpcWebError::ClientTrailer);
     CHECK(grpc_web_parse_request(oversized, 5, &frame) == GrpcWebError::Oversized);
+    CHECK(grpc_web_parse_request(max_wire_length, 5, &frame) == GrpcWebError::Oversized);
     u8 max[4101] = {0, 0, 0, 0x10, 0};
     range_int<0, 4101> cut;
     do {
