@@ -196,7 +196,7 @@ K080 的[固定公开状态 Redis 示例](redis-availability-cache.md)仅缓存�
 | K112 | LLM 缓存（语义缓存） | 部分支持 | 固定公共标签和受信相似度服务，见 [AI semantic cache](ai-semantic-cache.md) | 通用嵌入、私有数据和供应商实现未提供 | S4.1 |
 | K113 | LLM 改写请求 | 部分支持 | 固定翻译请求及独立业务 HTTPS 调用，见 [AI rewrite](ai-rewrite.md) | 通用改写、原请求修改及流式协议未提供 | S4.1 |
 | K114 | LLM 改写响应 | 部分支持 | 固定公共文章摘要，见 [AI response rewrite](ai-response-rewrite.md) | 通用响应改写、流式协议和私有文章授权未提供 | S4.1 |
-| K115 | 模型评估模型输出（LLM as Judge） | 缺失 | 无 | `P1`（`fire`/`httpCall`）+ `P2` + `.rut` | S4.1 |
+| K115 | 模型评估模型输出（LLM as Judge） | 部分支持 | 固定评审模型与同步发布门槛，见 [AI judge](ai-judge.md) | 通用评分策略、评审准确性保证和异步评估未提供 | S4.1 |
 | K116 | API 转 MCP Tools | 缺失 | 无 | `P2` + `P4`（放宽 JSON）+ `.rut` MCP 模块 | S4.1 |
 | K117 | MCP 代理、工具聚合与可观测性 | 缺失 | 无 | `P1` + `P2`（Streamable HTTP/SSE）+ `P4` + `.rut` | S4.1 |
 | K118 | MCP OAuth2 | 缺失 | 无 | 复用 K029 OAuth2/OIDC `.rut` 模块 | S4.1 |
