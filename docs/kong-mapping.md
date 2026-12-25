@@ -35,7 +35,7 @@
 | K006 | WebSocket 逐消息大小限制与内容校验 | 部分支持 | 分片重组及解码后文本增量 UTF-8 校验；`message.forward(text)`、`message.forward(bytes)` 消息级替换 | 缺主动帧注入与流式业务回调（`P2`） | S4.1 |
 | K007 | SSE、流式接口 | 部分支持 | 明文 HTTP/1 的 `forward` 透传分块响应，并可选上游读取空闲超时；下游阻塞时暂停计时 | 缺 SSE 事件解析、改写、主动心跳和脚本级取消钩子；该空闲超时不覆盖 TLS、HTTP/2 或 close-delimited 响应（`P2`） | S4.1 |
 | K008 | TCP/UDP 四层代理 | 部分支持 | Linux 单 shard 固定 IPv4 [TCP](usage.md#fixed-endpoint-tcp-proxy-linux) 和 [UDP](usage.md#fixed-endpoint-udp-proxy-linux) 入口；出站已有固定端点 [net-clients.md](net-clients.md) | 缺动态目标及通用 L4 负载均衡（`P5`） | S4.2 |
-| K009 | TLS 终止、SNI 分流及 TLS 透传 | 部分支持 | 下游单 `TlsServerContext`（[tls.h](../include/rut/runtime/tls.h)）；固定目标 [TLS 透传](usage.md#fixed-target-tls-passthrough-linux)（基于 #1599） | 缺 SNI 多证书（`P5`）与按 SNI 选择目标（`P5`） | S3.2 / S4.2 |
+| K009 | TLS 终止、SNI 分流及 TLS 透传 | 部分支持 | 下游单 `TlsServerContext`（[tls.h](../include/rut/runtime/tls.h)）；固定目标及 [可见 SNI 精确分流](usage.md#visible-sni-routing-for-tls-passthrough-linux)（基于 #1599） | 缺 SNI 多证书（`P5`）、动态目标和 ECH 内层路由 | S3.2 / S4.2 |
 | K010 | HTTP/3/QUIC | 待评估 | 固定单源 UDP 可透传 QUIC，详见 [部署与验证](quic-relay.md) | 不支持原生 HTTP/3 终止或上游客户端，需独立评估协议底座与无 stdlib/静态加密约束（`P5`） | S4.2 |
 | K011 | MQTT 按 client_id 分流 | 部分支持 | Linux 明文 MQTT 3.1.1 受限 CONNECT、两个固定 ID 路由 [usage.md](usage.md#mqtt-client-id-routing-linux) | 缺通用 MQTT 路由和 `.rut` 字节解析模块 | S4.2 |
 | K012 | HTTP 到 Dubbo | 部分支持 | 纯 Rut 固定 Dubbo2 Echo profile；32 次经 Rut 到 Apache Dubbo Go 3.3.2 的端到端请求通过，见 [使用说明](usage.md#fixed-dubbo-echo-example) | 缺通用调用、动态目标及服务发现 | S4.2 |

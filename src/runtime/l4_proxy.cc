@@ -1,8 +1,10 @@
 #include "rut/runtime/l4_proxy.h"
 
+#include "rut/common/checked_arithmetic.h"
 #include "rut/runtime/epoll_backend.h"
 #include "rut/runtime/io_uring_backend.h"
 #include "rut/runtime/mapped_array.h"
+#include "rut/runtime/tls_preread.h"
 
 #include <errno.h>
 #include <string.h>
@@ -51,6 +53,8 @@ struct Session {
     bool preface = false;
     bool active = false;
     bool connecting = false;
+    bool preread = false;
+    TlsPrereadState hello{};
     bool retiring = false;
 };
 
@@ -105,6 +109,7 @@ class Proxy {
     Watch watches_[kWatches]{};
     sockaddr_in target_{};
     const MqttRoute* routes_ = nullptr;
+    const SniTargetTable* targets_ = nullptr;
     SocketFd listener_ = -1;
     bool failed_ = false;
     bool draining_ = false;
@@ -306,6 +311,8 @@ class Proxy {
             s.accepted = now;
             if (routes_)
                 s.preface = true;
+            else if (targets_)
+                s.preread = true;
             else
                 connect_target(slot, target_, now);
         }
@@ -324,10 +331,81 @@ class Proxy {
             }
             if (s.preface) return;
         }
-        if (now >= deadline(s.progress, s.connecting ? 3 * kSecond : 60 * kSecond)) {
+        if (now >= deadline(s.progress, (s.preread || s.connecting) ? 3 * kSecond : 60 * kSecond)) {
             retire(slot);
             cleanup(slot);
             return;
+        }
+        if (s.preread) {
+            Direction& f = s.flow[0];
+            range_int<0, kBuffer + 1> end;
+            if (!end.try_set(f.end)) {
+                retire(slot);
+                cleanup(slot);
+                return;
+            }
+            if (f.read_ready && end.value() < kBuffer) {
+                f.read_ready = false;
+                const auto capacity = range_constant<kBuffer>() - end;
+                const ssize_t n = recv(s.fd[0], f.bytes + end.index(), capacity.to_u64(), 0);
+                if (n > 0) {
+                    range_int<1, kBuffer + 1> received;
+                    if (!received.try_set(n) || !end.try_set((end + received).value())) {
+                        retire(slot);
+                        cleanup(slot);
+                        return;
+                    }
+                    f.end = end.value();
+                } else if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+                    retire(slot);
+                    cleanup(slot);
+                    return;
+                }
+            }
+            char name[254]{};
+            const auto result = tls_preread(s.hello,
+                                            reinterpret_cast<const u8*>(f.bytes),
+                                            f.end,
+                                            reinterpret_cast<u8*>(s.flow[1].bytes),
+                                            kBuffer,
+                                            name);
+            if (result == TlsPrereadResult::Found) {
+                const sockaddr_in* target = nullptr;
+                range_int<0, kMaxSniTargets + 1> count;
+                if (count.try_set(targets_->count)) {
+                    for (range_int<0, kMaxSniTargets> i; i < count.value();) {
+                        if (__builtin_strcmp(targets_->entries[i.index()].name, name) == 0) {
+                            target = &targets_->entries[i.index()].address;
+                            break;
+                        }
+                        if (!i.try_set((i + range_constant<1>()).value())) break;
+                    }
+                }
+                if (!target) {
+                    retire(slot);
+                    cleanup(slot);
+                    return;
+                }
+                s.preread = false;
+                f.begin = 0;
+                f.write_ready = true;
+                connect_target(slot, *target, now);
+                if (s.retiring) {
+                    cleanup(slot);
+                    return;
+                }
+            } else if (result == TlsPrereadResult::Reject || f.end == kBuffer) {
+                retire(slot);
+                cleanup(slot);
+                return;
+            } else {
+                Side side;
+                DirectionIndex direction;
+                if (!side.try_set(0) || !direction.try_set(0)) RUT_TRAP("invalid L4 direction");
+                [[maybe_unused]] const bool armed =
+                    arm(watch_id(slot, side, direction), s.fd[0], kL4Read);
+                return;
+            }
         }
         if (s.connecting) {
             Side side;
@@ -484,10 +562,12 @@ public:
                           volatile sig_atomic_t* stop,
                           bool use_uring,
                           void (*ready)(int, bool),
-                          const MqttRoute* routes = nullptr) {
+                          const MqttRoute* routes = nullptr,
+                          const SniTargetTable* targets = nullptr) {
         listener_ = listener;
         target_ = target;
         routes_ = routes;
+        targets_ = targets;
         if (!sessions_.init(kConnections) || !backend_.init(0, -1, 256) || !backend_.enable_l4()) {
             backend_.shutdown();
             close(listener_);
@@ -521,7 +601,8 @@ public:
                 Session& s = session(slot);
                 if (s.active) {
                     occupied = true;
-                    if (draining_ && now >= deadline(drain_start, 3 * kSecond)) retire(slot);
+                    if (draining_ && (s.preread || now >= deadline(drain_start, 3 * kSecond)))
+                        retire(slot);
                     advance(slot, now);
                 } else
                     free_slot = true;
@@ -577,6 +658,20 @@ int run_tcp_proxy(int listener_fd,
     }
     Proxy<EpollBackend> proxy;
     return proxy.run(listener_fd, target, stop, use_uring, ready);
+}
+
+int run_tls_passthrough(int listener_fd,
+                        const SniTargetTable& targets,
+                        bool use_uring,
+                        volatile sig_atomic_t* stop,
+                        void (*ready)(int, bool)) {
+    const sockaddr_in unused{};
+    if (use_uring) {
+        Proxy<IoUringBackend> proxy;
+        return proxy.run(listener_fd, unused, stop, use_uring, ready, nullptr, &targets);
+    }
+    Proxy<EpollBackend> proxy;
+    return proxy.run(listener_fd, unused, stop, use_uring, ready, nullptr, &targets);
 }
 int run_mqtt_proxy(int listener_fd,
                    const MqttRoute* routes,
