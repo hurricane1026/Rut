@@ -49,16 +49,29 @@ enum class IoEventType : u8 {
 static_assert(std::to_underlying(IoEventType::Count) == 13u,
               "IoEventType should keep all runtime event tags and remain small");
 
-enum class IoL4Mask : u64 {
-    None = 0,
-    Read = 1,
-    Write = 2,
-    Hangup = 4,
-    Error = 8,
+struct IoL4Mask {
+    static const IoL4Mask None;
+    static const IoL4Mask Read;
+    static const IoL4Mask Write;
+    static const IoL4Mask Hangup;
+    static const IoL4Mask Error;
+
+    explicit constexpr IoL4Mask(u64 raw) : value(raw) {}
+    [[nodiscard]] constexpr u64 bits() const { return value; }
+    [[nodiscard]] constexpr bool operator==(const IoL4Mask&) const = default;
+
+private:
+    u64 value;
 };
 
+inline constexpr IoL4Mask IoL4Mask::None{0};
+inline constexpr IoL4Mask IoL4Mask::Read{1};
+inline constexpr IoL4Mask IoL4Mask::Write{2};
+inline constexpr IoL4Mask IoL4Mask::Hangup{4};
+inline constexpr IoL4Mask IoL4Mask::Error{8};
+
 [[nodiscard]] constexpr IoL4Mask operator|(IoL4Mask left, IoL4Mask right) {
-    return static_cast<IoL4Mask>(std::to_underlying(left) | std::to_underlying(right));
+    return IoL4Mask{left.bits() | right.bits()};
 }
 
 inline constexpr IoL4Mask kL4Read = IoL4Mask::Read;

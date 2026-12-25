@@ -161,7 +161,7 @@ struct EpollBackend {
         bool armed = false;
     };
     struct L4Fd {
-        int fd = -1;
+        SocketFd fd = -1;
         IoWatchGeneration epoch = 0;
         L4Watch read;
         L4Watch write;

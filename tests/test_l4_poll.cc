@@ -60,21 +60,21 @@ void exercise(rut::test::TestCase* _tc, Backend& backend) {
     Pair pair;
     REQUIRE(pair.init());
     REQUIRE_FALSE(backend.l4_arm(pair.fd[0], 1, 0, kRead));
-    REQUIRE_FALSE(backend.l4_arm(pair.fd[0], 1, 1, static_cast<IoL4Mask>(0x101)));
+    REQUIRE_FALSE(backend.l4_arm(pair.fd[0], 1, 1, IoL4Mask{0x101}));
     REQUIRE_FALSE(backend.l4_arm(pair.fd[0], 1, 1, kL4Read | kL4Write));
     REQUIRE(backend.l4_arm(pair.fd[0], 1, 0xfedcba98u, kRead));
     REQUIRE(backend.l4_arm(pair.fd[0], 2, 7, kWrite));
     IoEvent::Result result = 0;
     REQUIRE(find_event(backend, IoEventType::L4Ready, 2, 7, &result));
-    CHECK(result & std::to_underlying(kWrite));
+    CHECK(result & kWrite.bits());
     const char byte = 'x';
     REQUIRE_EQ(write(pair.fd[1], &byte, 1), 1);
     REQUIRE(find_event(backend, IoEventType::L4Ready, 1, 0xfedcba98u, &result));
-    CHECK(result & std::to_underlying(kRead));
+    CHECK(result & kRead.bits());
     // Leave data pending and rearm the identical interest.
     REQUIRE(backend.l4_arm(pair.fd[0], 1, 0xfedcba99u, kRead));
     REQUIRE(find_event(backend, IoEventType::L4Ready, 1, 0xfedcba99u, &result));
-    CHECK(result & std::to_underlying(kRead));
+    CHECK(result & kRead.bits());
     char received = 0;
     REQUIRE_EQ(read(pair.fd[0], &received, 1), 1);
     CHECK_EQ(received, byte);
@@ -88,11 +88,11 @@ void exercise(rut::test::TestCase* _tc, Backend& backend) {
         if (poll_one(backend, &event) == 1 && event.type == IoEventType::L4Ready) {
             if (event.conn_id == 5 && event.non_upstream_generation == 21) {
                 CHECK_FALSE(seen_read);
-                CHECK(event.result & std::to_underlying(kRead));
+                CHECK(event.result & kRead.bits());
                 seen_read = true;
             } else if (event.conn_id == 6 && event.non_upstream_generation == 22) {
                 CHECK_FALSE(seen_write);
-                CHECK(event.result & std::to_underlying(kWrite));
+                CHECK(event.result & kWrite.bits());
                 seen_write = true;
             } else {
                 CHECK(false);
@@ -107,7 +107,7 @@ void exercise(rut::test::TestCase* _tc, Backend& backend) {
     REQUIRE(backend.l4_arm(pair.fd[1], 3, 11, kRead));
     REQUIRE_EQ(write(pair.fd[0], &byte, 1), 1);
     REQUIRE(find_event(backend, IoEventType::L4Ready, 3, 11, &result));
-    CHECK(result & std::to_underlying(kRead));
+    CHECK(result & kRead.bits());
     char drain = 0;
     REQUIRE_EQ(read(pair.fd[1], &drain, 1), 1);
     REQUIRE(backend.l4_arm(pair.fd[1], 4, 12, kRead));
