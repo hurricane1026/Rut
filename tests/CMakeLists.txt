@@ -6576,6 +6576,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter
     endforeach()
 endif()
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter_FOUND)
+    foreach(chunked_backend epoll io_uring)
+        add_test(NAME test_limited_chunked_requests_${chunked_backend}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_limited_chunked_requests.py
+                    --server $<TARGET_FILE:rut> --backend ${chunked_backend})
+        set_tests_properties(test_limited_chunked_requests_${chunked_backend} PROPERTIES
+            LABELS "integration;network;kong-core" TIMEOUT 90 SKIP_RETURN_CODE 77)
+    endforeach()
+endif()
+
 # Capability ledger: expected current gaps, with supported controls.
 # Passing these tests does not mean Kong routing parity has been achieved.
 if(RUT_ENABLE_JIT)

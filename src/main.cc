@@ -539,6 +539,7 @@ template <typename EventLoopType>
 [[nodiscard]] static RunShardsOutcome run_shards(ListenerSpec listener,
                                                  u32 shard_count,
                                                  bool pin_cpus,
+                                                 bool allow_limited_chunked_requests,
                                                  u32 drain_secs,
                                                  u32 pool_prealloc,
                                                  u32 connection_capacity,
@@ -662,6 +663,7 @@ template <typename EventLoopType>
             shard.upstream->idle_timeout_configured = upstream_idle_timeout_set;
             shard.upstream->idle_timeout_sec = upstream_idle_timeout;
             shard.upstream->max_requests = upstream_max_requests;
+            shard.loop->allow_limited_chunked_requests = allow_limited_chunked_requests;
         }
         if (!rc) {
             write_str("Failed to init shard ");
@@ -1293,6 +1295,7 @@ int main(int argc, char** argv) {
     u32 shard_count = 0;  // 0 = auto-detect
     bool pin_cpus = true;
     u32 drain_secs = kDefaultDrainSecs;
+    bool allow_limited_chunked_requests = false;
     u32 pool_prealloc = 0;  // 0 = fully lazy
     u32 connection_capacity = kDefaultConnectionCapacity;
     bool upstream_idle_timeout_set = false;
@@ -1354,6 +1357,7 @@ int main(int argc, char** argv) {
     //                      [--tls-cert PATH] [--tls-key PATH] [--tls-client-ca PATH]
     //                      [--tls-client-crl PATH] [--tls-client-crl-verify-issuer]
     //                      [--consumer-registry-file PATH]
+    //                      [--allow-limited-chunked-requests]
     //                      [--access-log PATH | --access-log-syslog ENDPOINT]
     //                      [--access-log-syslog-format rfc3164|rfc5424]
     //                      [--access-log-compress] [--access-log-path-only]
@@ -1451,6 +1455,10 @@ int main(int argc, char** argv) {
             }
             upstream_dns_server = ip.s_addr;
             upstream_dns_specified = true;
+            continue;
+        }
+        if (str_eq(argv[i.index()], "--allow-limited-chunked-requests")) {
+            allow_limited_chunked_requests = true;
             continue;
         }
         if (str_eq(argv[i.index()], "--backend")) {
@@ -2186,6 +2194,7 @@ int main(int argc, char** argv) {
     outcome = run_shards<KqueueEventLoop>(listener,
                                           shard_count,
                                           pin_cpus,
+                                          allow_limited_chunked_requests,
                                           drain_secs,
                                           pool_prealloc,
                                           connection_capacity,
@@ -2223,6 +2232,7 @@ int main(int argc, char** argv) {
             listener,
             shard_count,
             pin_cpus,
+            allow_limited_chunked_requests,
             drain_secs,
             pool_prealloc,
             connection_capacity,
@@ -2249,6 +2259,7 @@ int main(int argc, char** argv) {
             outcome = run_shards<EpollEventLoop>(listener,
                                                  shard_count,
                                                  pin_cpus,
+                                                 allow_limited_chunked_requests,
                                                  drain_secs,
                                                  pool_prealloc,
                                                  connection_capacity,
@@ -2275,6 +2286,7 @@ int main(int argc, char** argv) {
         outcome = run_shards<EpollEventLoop>(listener,
                                              shard_count,
                                              pin_cpus,
+                                             allow_limited_chunked_requests,
                                              drain_secs,
                                              pool_prealloc,
                                              connection_capacity,

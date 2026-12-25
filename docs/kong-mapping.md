@@ -82,6 +82,8 @@
 
 ## 4. 安全与输入校验（K043–K056）
 
+K047 的 HTTP/1 chunked 请求可通过 CLI 选项显式启用有界完整缓冲与实际数据字节限额，默认仍返回 411。适用范围和限制见[语言卡](language-card.md)。
+
 | 编号 | TODO 条目 | 当前状态 | 已有代码 / 文档证据 | 缺口与所需原语 | 目标 Batch |
 |---|---|---|---|---|---|
 | K043 | CORS、IP 白/黑名单 | 部分支持 | 统一 CORS 模块、`ipInCidr(ip, cidr)`、分片内 `Set<CIDR>` IPv4 前缀匹配与 `Set<IP>` 精确匹配（[Set 端到端测试](../tests/test_set_state.py)） | IPv6 与跨 shard 或跨实例的统一规则发布仍未覆盖 | S3.1 |

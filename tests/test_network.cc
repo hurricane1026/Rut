@@ -86310,6 +86310,216 @@ TEST(request_body_overflow, lossy_successor_final_send_does_not_rearm_during_pau
 }
 #endif
 
+TEST(limited_chunked_requests, positive_cqes_retain_pending_parser_at_zero_available) {
+    SmallLoop loop;
+    loop.setup();
+    RouteConfig config{};
+    REQUIRE(config.add_static("/proxy", kRouteMethodPost, 204));
+    config.routes[0].request_body_limit = 4;
+    const RouteEntry* route = &config.routes[0];
+    auto* conn = loop.alloc_conn();
+    REQUIRE(conn != nullptr);
+    conn->fd = dup(STDERR_FILENO);
+    REQUIRE_GE(conn->fd, 0);
+    conn->request_config.set_borrowed(&config);
+    conn->req_chunk_limit_route_ref = config.route_ref_of(route);
+    conn->handler_ctx = conn->reset_jit_ctx();
+    conn->req_body_mode = BodyMode::Chunked;
+    conn->req_initial_send_len = 0;
+    conn->req_method = std::to_underlying(LogHttpMethod::Post);
+    conn->req_http_version = std::to_underlying(HttpVersion::Http11);
+    conn->req_path_canon = {"proxy", 5};
+    static constexpr char kPrefix[] = "2\r\na";
+    static constexpr char kSuffix[] = "b\r\n0\r\n\r\n";
+    REQUIRE_EQ(conn->recv_buf.write(reinterpret_cast<const u8*>(kPrefix), sizeof(kPrefix) - 1),
+               sizeof(kPrefix) - 1);
+    on_limited_chunked_recv<SmallLoop>(&loop, *conn, {conn->id, 1, 0, 0, IoEventType::Recv, 0, 0});
+    const auto consumed = conn->req_initial_send_len;
+    CHECK_GT(consumed, 0);
+    CHECK_EQ(loop.backend.count_ops(MockOp::Recv), 1u);
+
+    // A second positive CQE from the same wait batch has no new bytes: the
+    // cumulative buffer is still pending and must not close the connection.
+    on_limited_chunked_recv<SmallLoop>(&loop, *conn, {conn->id, 1, 0, 0, IoEventType::Recv, 0, 0});
+    CHECK_GE(conn->fd, 0);
+    CHECK_EQ(conn->req_initial_send_len, consumed);
+    CHECK_EQ(loop.backend.count_ops(MockOp::Recv), 2u);
+
+    REQUIRE_EQ(conn->recv_buf.write(reinterpret_cast<const u8*>(kSuffix), sizeof(kSuffix) - 1),
+               sizeof(kSuffix) - 1);
+    on_limited_chunked_recv<SmallLoop>(&loop, *conn, {conn->id, 1, 0, 0, IoEventType::Recv, 0, 0});
+    CHECK_EQ(conn->resp_status, 204);
+    CHECK_EQ(loop.backend.count_ops(MockOp::Send), 1u);
+    loop.close_conn(*conn);
+}
+
+TEST(limited_chunked_requests, lossy_cqe_after_positive_cqe_rejects_before_forward) {
+    SmallLoop loop;
+    loop.setup();
+    RouteConfig config{};
+    REQUIRE(config.add_static("/proxy", kRouteMethodPost, 204));
+    config.routes[0].request_body_limit = 4;
+    const RouteEntry* route = &config.routes[0];
+    auto* conn = loop.alloc_conn();
+    REQUIRE(conn != nullptr);
+    conn->fd = dup(STDERR_FILENO);
+    REQUIRE_GE(conn->fd, 0);
+    conn->request_config.set_borrowed(&config);
+    conn->req_chunk_limit_route_ref = config.route_ref_of(route);
+    conn->handler_ctx = conn->reset_jit_ctx();
+    conn->req_body_mode = BodyMode::Chunked;
+    conn->req_initial_send_len = 0;
+    conn->req_method = std::to_underlying(LogHttpMethod::Post);
+    conn->req_http_version = std::to_underlying(HttpVersion::Http11);
+    conn->req_path_canon = {"proxy", 5};
+    static constexpr char kRequest[] = "2\r\nab\r\n0\r\n\r\n";
+    REQUIRE_EQ(conn->recv_buf.write(reinterpret_cast<const u8*>(kRequest), sizeof(kRequest) - 1),
+               sizeof(kRequest) - 1);
+
+    // wait() has already copied the positive CQE's bytes when the later
+    // selected-buffer CQE reports lossy -ENOBUFS.  The marker models that
+    // same-batch provenance and must win before route forwarding.
+    conn->req_body_lossy_batch = true;
+    on_limited_chunked_recv<SmallLoop>(&loop, *conn, {conn->id, 1, 0, 0, IoEventType::Recv, 0, 0});
+    CHECK_EQ(conn->resp_status, 413);
+    CHECK_EQ(loop.backend.count_ops(MockOp::Connect), 0u);
+    CHECK_EQ(loop.backend.count_ops(MockOp::Send), 1u);
+    const auto sends = loop.backend.count_ops(MockOp::Send);
+    IoEvent loss{conn->id, -ENOBUFS, 0, 0, IoEventType::Recv, 0, 0};
+    loss.provided_ring_empty = 0;
+    on_limited_chunked_recv<SmallLoop>(&loop, *conn, loss);
+    CHECK_EQ(loop.backend.count_ops(MockOp::Send), sends);
+    loop.close_conn(*conn);
+}
+
+TEST(limited_chunked_requests, lossy_enobufs_returns_413_without_ring_empty_provenance) {
+    SmallLoop loop;
+    loop.setup();
+    RouteConfig config{};
+    REQUIRE(config.add_static("/proxy", kRouteMethodPost, 204));
+    config.routes[0].request_body_limit = 4;
+    auto* conn = loop.alloc_conn();
+    REQUIRE(conn != nullptr);
+    conn->fd = dup(STDERR_FILENO);
+    REQUIRE_GE(conn->fd, 0);
+    conn->request_config.set_borrowed(&config);
+    conn->req_chunk_limit_route_ref = config.route_ref_of(&config.routes[0]);
+    conn->handler_ctx = conn->reset_jit_ctx();
+    conn->req_body_mode = BodyMode::Chunked;
+    conn->req_method = std::to_underlying(LogHttpMethod::Post);
+    IoEvent loss{conn->id, -ENOBUFS, 0, 0, IoEventType::Recv, 0, 0};
+    loss.provided_ring_empty = 0;
+    on_limited_chunked_recv<SmallLoop>(&loop, *conn, loss);
+    CHECK_EQ(conn->resp_status, 413);
+    CHECK_EQ(loop.backend.count_ops(MockOp::Send), 1u);
+    loop.close_conn(*conn);
+}
+
+TEST(limited_chunked_requests, header_prefix_loss_is_rejected_after_route_admission) {
+    SmallLoop loop;
+    loop.setup();
+    loop.allow_limited_chunked_requests = true;
+    RouteConfig config{};
+    REQUIRE(config.add_static("/proxy", kRouteMethodPost, 204));
+    config.routes[0].request_body_limit = 4;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
+    loop.config_ptr = &active;
+    auto* conn = loop.alloc_conn();
+    REQUIRE(conn != nullptr);
+    conn->fd = dup(STDERR_FILENO);
+    REQUIRE_GE(conn->fd, 0);
+    static constexpr char kRequest[] =
+        "POST /proxy HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n"
+        "2\r\nab\r\n0\r\n\r\n";
+    REQUIRE_EQ(conn->recv_buf.write(reinterpret_cast<const u8*>(kRequest), sizeof(kRequest) - 1),
+               sizeof(kRequest) - 1);
+    conn->req_body_lossy_batch = true;
+    on_header_received<SmallLoop>(&loop, *conn, {conn->id, 1, 0, 0, IoEventType::Recv, 0, 0});
+    CHECK_EQ(conn->resp_status, 413);
+    CHECK_EQ(loop.backend.count_ops(MockOp::Connect), 0u);
+    CHECK_EQ(loop.backend.count_ops(MockOp::Send), 1u);
+    CHECK_FALSE(conn->req_body_lossy_batch);
+    loop.close_conn(*conn);
+}
+
+TEST(limited_chunked_requests, header_prefix_loss_is_rejected_on_loss_event) {
+    SmallLoop loop;
+    loop.setup();
+    loop.allow_limited_chunked_requests = true;
+    RouteConfig config{};
+    REQUIRE(config.add_static("/proxy", kRouteMethodPost, 204));
+    config.routes[0].request_body_limit = 4;
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
+    loop.config_ptr = &active;
+    auto* conn = loop.alloc_conn();
+    REQUIRE(conn != nullptr);
+    conn->fd = dup(STDERR_FILENO);
+    REQUIRE_GE(conn->fd, 0);
+    static constexpr char kRequest[] =
+        "POST /proxy HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n"
+        "2\r\nab\r\n";
+    REQUIRE_EQ(conn->recv_buf.write(reinterpret_cast<const u8*>(kRequest), sizeof(kRequest) - 1),
+               sizeof(kRequest) - 1);
+    conn->req_body_lossy_batch = true;
+    IoEvent loss{conn->id, -ENOBUFS, 0, 0, IoEventType::Recv, 0, 0};
+    loss.provided_ring_empty = 0;
+    on_header_received<SmallLoop>(&loop, *conn, loss);
+    CHECK_EQ(conn->resp_status, 413);
+    CHECK_EQ(loop.backend.count_ops(MockOp::Connect), 0u);
+    CHECK_EQ(loop.backend.count_ops(MockOp::Send), 1u);
+    CHECK_FALSE(conn->req_body_lossy_batch);
+    loop.close_conn(*conn);
+}
+
+TEST(limited_chunked_requests, header_loss_requires_exact_provenance_and_eligible_route) {
+    const auto run = [&](const char* request,
+                         bool ring_empty,
+                         bool lossy_marker,
+                         bool add_matching_route,
+                         bool expect_413) {
+        SmallLoop loop;
+        loop.setup();
+        loop.allow_limited_chunked_requests = true;
+        RouteConfig config{};
+        REQUIRE(config.add_static(add_matching_route ? "/proxy" : "/other", kRouteMethodPost, 204));
+        config.routes[0].request_body_limit = 4;
+        PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
+        loop.config_ptr = &active;
+        auto* conn = loop.alloc_conn();
+        REQUIRE(conn != nullptr);
+        conn->fd = dup(STDERR_FILENO);
+        REQUIRE_GE(conn->fd, 0);
+        REQUIRE_EQ(conn->recv_buf.write(reinterpret_cast<const u8*>(request), strlen(request)),
+                   strlen(request));
+        conn->req_body_lossy_batch = lossy_marker;
+        IoEvent loss{conn->id, -ENOBUFS, 0, 0, IoEventType::Recv, 0, 0};
+        loss.provided_ring_empty = ring_empty;
+        on_header_received<SmallLoop>(&loop, *conn, loss);
+        if (expect_413) {
+            CHECK_EQ(conn->resp_status, 413);
+            CHECK_EQ(loop.backend.count_ops(MockOp::Connect), 0u);
+            CHECK_EQ(loop.backend.count_ops(MockOp::Send), 1u);
+        } else {
+            CHECK_LT(conn->fd, 0);
+            CHECK_EQ(loop.backend.count_ops(MockOp::Send), 0u);
+        }
+        if (conn->fd >= 0) loop.close_conn(*conn);
+    };
+
+    static constexpr char kComplete[] =
+        "POST /proxy HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n"
+        "2\r\nab\r\n";
+    run(kComplete, false, true, true, true);
+    run(kComplete, true, true, true, false);
+    run(kComplete, false, false, true, false);
+    run("POST /proxy HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n",
+        false,
+        true,
+        true,
+        false);
+    run(kComplete, false, true, false, false);
+}
+
 TEST(request_body_overflow, abandoned_upload_pause_failure_closes_async) {
     AsyncSmallLoop loop;
     loop.setup();
