@@ -33,7 +33,7 @@
 | K004 | HTTP/JSON 到 gRPC 转码 | 部分支持 | TLS H2 固定 schema unary JSON ↔ h2c gRPC [usage.md](usage.md#fixed-schema-json-to-grpc-unary-bridge) | 缺 HTTP/1、通用 descriptor/ProtoJSON、流式及上游 TLS | S4.1 |
 | K005 | WebSocket 长连接代理 | 已支持 | `websocket(up)` 透传与 [websocket-terminate.md](websocket-terminate.md) | 高阶帧改写见 K006 | — |
 | K006 | WebSocket 逐消息大小限制与内容校验 | 部分支持 | 分片重组及解码后文本增量 UTF-8 校验；`message.forward(text)`、`message.forward(bytes)` 消息级替换 | 缺主动帧注入与流式业务回调（`P2`） | S4.1 |
-| K007 | SSE、流式接口 | 部分支持 | 透明 `forward` 可流式透传 | 缺流式分块钩子、背压与取消控制（`P2`） | S4.1 |
+| K007 | SSE、流式接口 | 部分支持 | 明文 HTTP/1 的 `forward` 透传分块响应，并可选上游读取空闲超时；下游阻塞时暂停计时 | 缺 SSE 事件解析、改写、主动心跳和脚本级取消钩子；该空闲超时不覆盖 TLS、HTTP/2 或 close-delimited 响应（`P2`） | S4.1 |
 | K008 | TCP/UDP 四层代理 | 部分支持 | Linux 单 shard 固定 IPv4 [TCP](usage.md#fixed-endpoint-tcp-proxy-linux) 和 [UDP](usage.md#fixed-endpoint-udp-proxy-linux) 入口；出站已有固定端点 [net-clients.md](net-clients.md) | 缺动态目标及通用 L4 负载均衡（`P5`） | S4.2 |
 | K009 | TLS 终止、SNI 分流及 TLS 透传 | 部分支持 | 下游单 `TlsServerContext`（[tls.h](../include/rut/runtime/tls.h)） | 缺 SNI 多证书（`P5`）与 L4 SNI 透传（`P5`） | S3.2 / S4.2 |
 | K010 | HTTP/3/QUIC | 待评估 | 固定单源 UDP 可透传 QUIC，详见 [部署与验证](quic-relay.md) | 不支持原生 HTTP/3 终止或上游客户端，需独立评估协议底座与无 stdlib/静态加密约束（`P5`） | S4.2 |
