@@ -1,0 +1,18 @@
+import "middleware/ai_proxy.rut"
+
+@requestBodyLimit(max: 2kb)
+route POST "/generate" {
+    guard req.path == "/generate" && req.headerCount("Content-Type") == 1 && req.headerCount("Content-Encoding") == 0 && req.uniqueHeader("Content-Type").or("") == "application/json" else { return 415 }
+    guard let doc = json.parse(req.body) else { return 400 }
+    guard let model = ai_proxy.modelName(doc) else { return 422 }
+    guard let text = ai_proxy.promptText(doc) else { return 422 }
+    guard let message = ai_proxy.requestFor(model,text) else { return 503 }
+    let pending = ai_proxy.invoke(model == "chat",message)
+    guard let reply = pending else { return 502 }
+    let maybe = ai_proxy.checkedAnswer(model,reply)
+    guard let answer = maybe else { return 502 }
+    let checked = ai_proxy.encode(model,answer)
+    guard let body = checked else { return 502 }
+    return response(200,body:body,headers:{"Content-Type":"application/json","Cache-Control":"no-store"})
+}
+route "/" { return 404 }

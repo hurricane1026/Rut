@@ -1,0 +1,28 @@
+// Returns 0 for a valid nonmatch, 1 for a match and 2 for malformed input.
+// Rules are byte-sensitive. All rules must be checked, even after a match.
+func request() -> Json { json.value({method: "GET"}) }
+
+func policy(_ reply: Json) -> str {
+    guard json.bool(json.get(reply, "/ok").or(reply)).or(false) &&
+        json.int(json.get(reply, "/status").or(reply)).or(0) == 200 else { nil }
+    guard let body = json.string(json.get(reply, "/body").or(reply)) else { nil }
+    guard Bytes(body).count <= 4096 else { nil }
+    body
+}
+
+func check(_ row: str, _ ua: str, _ path: str, _ referer: str) -> int {
+    guard Bytes(row).count > 2 && row.matches(re"^[^\x00-\x1f\x7f]+$") &&
+        !row.matches(re".*\xc2[\x80-\x9f].*") else { 2 }
+    guard let value = row.slice(2, Bytes(row).count) else { 2 }
+    if row.hasPrefix("P:") {
+        if path.hasPrefix(value) { 1 } else { 0 }
+    } else {
+        if row.hasPrefix("U:") {
+            if ua.contains(value) { 1 } else { 0 }
+        } else {
+            if row.hasPrefix("R:") {
+                if referer.hasPrefix(value) { 1 } else { 0 }
+            } else { 2 }
+        }
+    }
+}

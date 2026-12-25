@@ -1147,10 +1147,23 @@ ByteSize limit before executing its handler or contacting an upstream. A validat
 Content-Length above the limit receives 413. HTTP/1 Transfer-Encoding receives
 411 and rejected HTTP/1 connections close. HTTP/2 requests with an open stream and
 no Content-Length receive 411; an END_STREAM request without a length is empty.
+HTTP/2 counts actual unpadded DATA bytes and rejects an over-limit stream with 413
+before END_STREAM. Declared-length mismatches within the limit still receive 400.
 HTTP/2 rejection is stream-local. Omission leaves the route unlimited. Values
 must fit 1 through 4294967295 bytes. Native artifact version 28 records the
 combined connect-attempt and route metadata layout; older artifacts (including
 version 27) must be rebuilt.
+
+The CLI option `--allow-limited-chunked-requests` opts eligible HTTP/1.1
+routes into accepting a single `Transfer-Encoding: chunked` field. The entire
+framed request must fit the bounded receive buffer and pass validation before
+the handler or upstream runs. The limit counts decoded chunk data; exceeding it
+or filling the receive buffer returns 413 and closes the connection. Malformed
+framing returns 400. Requests with Expect or upgrade, routes requiring
+`req.body`, and other transfer encodings remain unsupported. Without the option,
+HTTP/1 Transfer-Encoding on a limited route still receives 411. HTTP/2 upstream
+forwarding is not supported by this path. A pending request keeps its matched
+configuration until validation completes; the CLI does not hot-reload `.rut`.
 
 ## Passive HTTP upstream health checks
 
@@ -5317,3 +5330,18 @@ Rut syntax or a Wolf runtime library. See [the contract](wolf-authorization.md).
 The [GraphQL cache example](../examples/graphql-cache.rut) caches one fixed
 anonymous availability operation in Redis and bypasses its cache for one
 fixed mutation. See [the cache contract](graphql-cache.md).
+
+### Fixed AI proxy profile
+
+The [AI proxy example](../examples/ai-proxy.rut) uses ordinary Rut helpers and
+verified HTTPS calls for two fixed non-streaming provider contracts. The
+[profile](ai-proxy.md) describes the closed request and response formats and
+operational limits. No new syntax or generic provider library is added.
+
+### Consumer subscription gate
+
+The fixed-route [subscription example](../examples/consumer-subscription-auth.rut)
+combines Bearer Consumer authentication with a per-request verified HTTPS
+subscription lookup. Its exact bound response and expiry contract is described
+in [Consumer subscription gate](consumer-subscription.md). This uses ordinary
+Rut helpers and does not add syntax or a subscription management service.

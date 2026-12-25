@@ -2661,6 +2661,7 @@ IoUringBackend::EventCount IoUringBackend::harvest(IoEvent* events,
             // UpstreamRecv → upstream_recv_buf; Recv → recv_buf.
             // Buffer is NOT reset here — callback resets when it consumes data.
             i32 buf_result = cqe->res;
+            bool lossy_selected_payload = false;
             bool stale_upstream = false;
             bool deadline_active = false;
             bool deadline_owner = false;
@@ -2764,6 +2765,7 @@ IoUringBackend::EventCount IoUringBackend::harvest(IoEvent* events,
                 }
                 // Report actual bytes copied, not kernel bytes (may differ if buf full)
                 buf_result = (to_copy < nbytes) ? -ENOBUFS : cqe->res;
+                lossy_selected_payload = to_copy < nbytes;
                 if (deadline_owner) {
                     event.copy_witness = deadline_copy_eligible && to_copy == nbytes
                                              ? IoEventCopyWitness::Full
@@ -2800,6 +2802,13 @@ IoUringBackend::EventCount IoUringBackend::harvest(IoEvent* events,
             event.conn_id = conn_id;
             event.type = type;
             event.result = buf_result;
+            // Selected-buffer payloads are copied before dispatch.  If a
+            // bounded chunked request loses this CQE's tail, an earlier
+            // positive CQE in the same wait batch must not parse/forward the
+            // now-incomplete cumulative buffer.
+            if (type == IoEventType::Recv && aux == 0 && lossy_selected_payload &&
+                conns != nullptr && conn_id < max_conns)
+                conns[conn_id].req_body_lossy_batch = true;
             event.buf_id = 0;
             event.has_buf = 0;
             event.more = (cqe->flags & IORING_CQE_F_MORE) ? 1 : 0;

@@ -1,0 +1,25 @@
+// Both endpoint policies are fixed, deployment-owned HTTPS callout configurations.
+import "middleware/catalog_adapter.rut"
+route GET "/products/:id" {
+    let key = req.param("id").or("")
+    guard catalog_adapter.idOK(key) && req.path == "/products/" + key else { return 400 }
+    guard let message = catalog_adapter.graphPost(key) else { return 503 }
+    let pending = httpCall(env("GRAPH_ORIGIN"),message,1000)
+    guard let reply = pending else { return 502 }
+    guard let body = catalog_adapter.unwrap(reply,key) else { return 502 }
+    guard body != "" else { return 404 }
+    return response(200,body:body,headers:{"Content-Type":"application/json","Cache-Control":"no-store"})
+}
+@requestBodyLimit(max: 2kb)
+route POST "/graphql" {
+    guard req.path == "/graphql" else { return 400 }
+    guard req.headerCount("Content-Type") == 1 && req.headerCount("Content-Encoding") == 0 && req.header("Content-Type").or("").matches(re"(?i)^application/json$") else { return 415 }
+    guard let doc = json.parse(req.body) else { return 400 }
+    guard let key = catalog_adapter.fromGraph(doc) else { return 422 }
+    guard let message = catalog_adapter.restPost(key) else { return 503 }
+    let pending = httpCall(env("REST_ORIGIN"),message,1000)
+    guard let reply = pending else { return 502 }
+    guard let body = catalog_adapter.wrap(reply,key) else { return 502 }
+    return response(200,body:body,headers:{"Content-Type":"application/json","Cache-Control":"no-store"})
+}
+route "/" { return 404 }

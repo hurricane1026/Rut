@@ -51,6 +51,59 @@ def h2_sibling_admission(port):
         assert replies == {1: 413, 3: 204, 5: 411, 7: 204}, replies
 
 
+def h2_early_data_limit(port):
+    def headers(path, size):
+        return (b"\x83\x86\x04" + string(path) + b"\x01" + string("localhost") +
+                b"\x00" + string("content-length") + string(str(size)))
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
+        client.sendall(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" + frame(4, 0, 0) +
+                       frame(1, 4, 1, headers("/static", 4)) +
+                       frame(0, 0, 1, b"abc") + frame(0, 0, 1, b"de"))
+        def exact(n):
+            data = b""
+            while len(data) < n:
+                chunk = client.recv(n - len(data))
+                assert chunk
+                data += chunk
+            return data
+        def wait_status(target):
+            result = None
+            while True:
+                head = exact(9)
+                body = exact(int.from_bytes(head[:3], "big"))
+                kind, flags = head[3:5]
+                stream = int.from_bytes(head[5:], "big") & 0x7fffffff
+                assert kind != 7
+                assert not (kind == 3 and stream == 1), (kind, stream, body)
+                if kind == 4 and not flags & 1:
+                    client.sendall(frame(4, 1, 0))
+                if kind == 1 and stream == target:
+                    result = status(body)
+                if stream == target and kind in (0, 1) and flags & 1:
+                    assert result is not None
+                    return result
+        assert wait_status(1) == 413
+        client.sendall(frame(0, 1, 1, b"tail") +
+                       frame(1, 5, 3, headers("/ok", 0)))
+        assert wait_status(3) == 204
+        client.sendall(frame(1, 4, 5, headers("/static", 4)) +
+                       frame(0, 9, 5, b"\x03abcdxyz"))
+        assert wait_status(5) == 200
+        client.sendall(frame(1, 4, 7, headers("/static", 4)) +
+                       frame(0, 1, 7, b"abc"))
+        assert wait_status(7) == 400
+        client.sendall(frame(1, 4, 9, headers("/static", 4)) +
+                       frame(0, 0, 9, b"ab") + frame(3, 0, 9, b"\x00\x00\x00\x08") +
+                       frame(1, 5, 11, headers("/ok", 0)))
+        assert wait_status(11) == 204
+        trailers = b"\x00" + string("x-end") + string("yes")
+        client.sendall(frame(1, 4, 13, headers("/local", 4)) +
+                       frame(0, 0, 13, b"") + frame(0, 0, 13, b"abcd") +
+                       frame(1, 5, 13, trailers))
+        actual = wait_status(13)
+        assert actual == 204, actual
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--server', required=True)
@@ -90,6 +143,8 @@ route POST "/static" {{ return forward(limited, load_balance: .roundRobin,
     target_transform: {{ strip_prefix: "/", replace_prefix: "/", mode: .rawPrefix }}) }}
 @requestBodyLimit(max: 4b)
 route POST "/jit" {{ if req.header("X-Test").or("") == "yes" {{ return forward(limited, load_balance: .roundRobin) }} else {{ return 400 }} }}
+@requestBodyLimit(max: 4b)
+route POST "/local" {{ return 204 }}
 route POST "/ok" {{ return 204 }}
 route POST "/unlimited" {{ return forward(unlimited, load_balance: .roundRobin) }}
 ''')
@@ -151,10 +206,11 @@ route POST "/unlimited" {{ return forward(unlimited, load_balance: .roundRobin) 
             for path in ('/static', '/jit'):
                 assert h2_request(port, path, [('X-Test', 'yes')], b'abcde', 'POST')[0] == 413
             h2_sibling_admission(port)
+            h2_early_data_limit(port)
             with lock:
                 assert received == [('/static', b''), ('/static', b'a'), ('/static', b'abcd'),
                                     ('/jit', b'abcd'), ('/unlimited', b'abcdef'),
-                                    ('/static', b'abcd'), ('/static', b'')], received
+                                    ('/static', b'abcd'), ('/static', b''), ('/static', b'abcd')], received
     finally:
         if process is not None and process.poll() is None:
             process.terminate()

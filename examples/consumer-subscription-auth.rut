@@ -1,0 +1,34 @@
+import "middleware/subscription.rut"
+
+upstream backend at "127.0.0.1:9000"
+
+// Configure SUBSCRIPTION_ENDPOINT as a verified, fixed HTTPS endpoint.
+// Client-facing bearer credentials require TLS.
+route GET "/report" {
+    // Mutations affect only the forwarded request, not authentication reads.
+    req.remove("Authorization")
+    req.remove("Proxy-Authorization")
+    req.remove("Cookie")
+    req.remove("X-API-Key")
+    req.remove("X-Consumer-ID")
+    req.remove("X-Credential-ID")
+    req.remove("X-Consumer-Username")
+    req.remove("X-Consumer-Group")
+    req.remove("X-Consumer-Groups")
+    guard req.isTls && req.path == "/report" else { return 401 }
+    guard let authorization = req.uniqueHeader("Authorization") else { return 401 }
+    guard let identity = consumerAuthenticate(authorization, env("AUTH_REGISTRY"), "bearer") else { return 401 }
+    guard let subject = json.string(json.get(identity, "/consumerId").or(identity)) else { return 503 }
+    guard let request = subscription.request(subject, "reports") else { return 503 }
+    let pending = httpCall(env("SUBSCRIPTION_ENDPOINT"), request, 1000)
+    guard let reply = pending else { return 503 }
+    match subscription.status(reply, subject, "reports") {
+        200 => {
+            req.remove("X-Authenticated-User")
+            req.remove("X-Authenticated-Groups")
+            return forward(backend, load_balance: .roundRobin, set_path: "/report")
+        }
+        403 => { return 403 }
+        _ => { return 503 }
+    }
+}

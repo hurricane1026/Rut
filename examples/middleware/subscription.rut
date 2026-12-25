@@ -1,0 +1,53 @@
+// Fixed subscription service protocol. Inputs are trusted route policy and
+// the Consumer ID returned by authentication, never client identity headers.
+func request(_ subject: str, _ feature: str) -> Json {
+    guard subject != "" && Bytes(subject).count <= 256 && feature != "" && Bytes(feature).count <= 128 else { nil }
+    guard let bodyValue = json.value({subject: subject, feature: feature}) else { nil }
+    guard let body = json(bodyValue) else { nil }
+    guard let headers = json.parse("{\"Content-Type\":\"application/json\"}") else { nil }
+    json.value({method: "POST", headers: headers, body: body})
+}
+
+func field(_ doc: Json, _ path: str) -> str {
+    guard let value = json.get(doc, path) else { nil }
+    json.string(value)
+}
+
+func connectionValid(_ reply: Json) -> bool {
+    guard json.get(reply, "/headers/proxy-connection/0") == nil && json.get(reply, "/headers/connection/1") == nil else { false }
+    guard let first = json.get(reply, "/headers/connection/0") else { true }
+    guard let value = json.string(first) else { false }
+    value.matches(re"(?i)^(close|keep-alive)$")
+}
+
+func headersValid(_ reply: Json) -> bool {
+    guard connectionValid(reply) && json.get(reply, "/headers/content-type/1") == nil &&
+        json.get(reply, "/headers/content-encoding/0") == nil else { false }
+    guard let contentType = field(reply, "/headers/content-type/0") else { false }
+    contentType.matches(re"(?i)^application/json$")
+}
+
+func document(_ reply: Json) -> Json {
+    guard json.bool(json.get(reply, "/ok").or(reply)).or(false) &&
+        json.int(json.get(reply, "/status").or(reply)).or(0) == 200 && headersValid(reply) else { nil }
+    guard let body = field(reply, "/body") else { nil }
+    guard Bytes(body).count <= 2048 else { nil }
+    json.parse(body)
+}
+
+func windowStatus(_ doc: Json) -> i32 {
+    guard let active = json.bool(json.get(doc, "/active").or(doc)) else { 503 }
+    guard let start = json.int(json.get(doc, "/notBefore").or(doc)) else { 503 }
+    guard let end = json.int(json.get(doc, "/expiresAt").or(doc)) else { 503 }
+    guard start > 0 && end > start else { 503 }
+    guard active else { 403 }
+    guard let times = json.value({iss: "rut", aud: "rut", sub: "rut", nbf: start, exp: end}) else { 503 }
+    if jwtClaimsValid(times, "rut", "rut") { 200 } else { 403 }
+}
+
+func status(_ reply: Json, _ subject: str, _ feature: str) -> i32 {
+    guard let doc = document(reply) else { 503 }
+    guard json.kind(doc).or("") == "object" && json.count(doc).or(-1) == 5 &&
+        field(doc, "/subject").or("") == subject && field(doc, "/feature").or("") == feature else { 503 }
+    windowStatus(doc)
+}

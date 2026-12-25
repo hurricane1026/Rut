@@ -1357,8 +1357,10 @@ TEST(iouring_idle_trim, every_arm_clears_the_examined_mark_and_connection_stays_
     // interim_resp_count fits existing padding after resp_body_mode.
     // Gauge concurrency leases reserve 8 40-byte GaugeLeaseTokens plus an
     // 8-byte gauge_lease_count (+328 bytes, no extra padding).
+    // The two bounded chunked i64 metadata fields account for 16 bytes; the
+    // receive-loss bool marker fits existing padding.
     static_assert(sizeof(SliceSlot) == 16u);
-    CHECK_EQ(sizeof(Connection), 7192u + sizeof(SliceSlot));
+    CHECK_EQ(sizeof(Connection), 7192u + sizeof(SliceSlot) + 16u);
 }
 
 TEST(iouring_idle_trim,

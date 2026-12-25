@@ -7524,3 +7524,43 @@ TEST(h2_serving, gauge_resume_coalesced_stream_preserves_distinct_stream_ids) {
     CHECK_EQ(v0, 0);
     CHECK_EQ(v1, 0);
 }
+
+TEST(h2_serving, pending_body_limit_uses_pinned_route_before_copy) {
+    auto pinned = rut::make_mapped<RouteConfig>();
+    auto refreshed = rut::make_mapped<RouteConfig>();
+    REQUIRE(pinned->add_static("/limited", kRouteMethodPost, 204));
+    REQUIRE(refreshed->add_static("/limited", kRouteMethodPost, 204));
+    pinned->routes[0].request_body_limit = 4;
+    refreshed->routes[0].request_body_limit = 100;
+    Http2Conn h2;
+    h2.init();
+    Connection conn;
+    conn.reset();
+    conn.request_config.set_borrowed(refreshed.get());
+    FakeH2Loop loop;
+    loop.bind_h2(conn, &h2);
+    u8 response[1024]{};
+    H2Dispatch<FakeH2Loop> d{&loop, &conn, response, sizeof(response), 0, false};
+    h2.pending_stream = 1;
+    h2.pending_route_config = PinnedConfigSlot::borrowed(pinned.get());
+    h2.pending_route_ref = 1;
+    h2.pending_buffer_body = true;
+    const u8 body[] = {'a', 'b', 'c', 'd', 'e'};
+    h2.pending_synth[3] = 0xcc;
+    h2_on_data_cb<FakeH2Loop>(&d, h2, 1, body, 3, false);
+    CHECK_EQ(h2.pending_body_len, 3);
+    CHECK_EQ(h2.pending_synth_len, 3);
+    h2_on_data_cb<FakeH2Loop>(&d, h2, 1, &body[3], 2, false);
+    CHECK_EQ(h2.pending_stream, 0u);
+    CHECK(h2.pending_route_config.config_ptr() == nullptr);
+    CHECK_EQ(h2.pending_synth[3], 0xcc);
+    CHECK_GT(d.resp_len, 0);
+    h2.pending_stream = 3;
+    h2.pending_route_config = PinnedConfigSlot::borrowed(pinned.get());
+    h2.pending_route_ref = 1;
+    h2.pending_body_len = INT64_MAX;
+    d.resp_len = 0;
+    h2_on_data_cb<FakeH2Loop>(&d, h2, 3, body, 1, false);
+    CHECK_EQ(h2.pending_stream, 0u);
+    CHECK_GT(d.resp_len, 0);
+}

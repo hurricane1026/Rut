@@ -2735,8 +2735,17 @@ void h2_on_data_cb(void* ctx,
     StrLength accumulated;
     StrLength remaining;
     constexpr auto kLimit = range_constant<INT64_MAX>();
-    if (!accumulated.try_set(c.pending_body_len) ||
-        !remaining.try_set((kLimit - accumulated - length).value())) {
+    const bool count_failed = !accumulated.try_set(c.pending_body_len) ||
+                              !remaining.try_set((kLimit - accumulated - length).value());
+    const RouteEntry* pending_route = c.resolve_pending_route();
+    if (pending_route && pending_route->request_body_limit != 0 &&
+        (count_failed ||
+         (kLimit - remaining).value() > range_int{pending_route->request_body_limit}.value())) {
+        h2_clear_pending(c);
+        h2_emit_status(*d, stream_id, 413);
+        return;
+    }
+    if (count_failed) {
         c.pending_overflow = true;
     } else {
         c.pending_body_len = (kLimit - remaining).value();

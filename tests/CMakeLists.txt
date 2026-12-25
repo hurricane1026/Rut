@@ -6168,11 +6168,35 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter
                 --server $<TARGET_FILE:rut> --testdata ${RUT_TLS_TESTDATA_DIR} --backend ${backend})
         set_tests_properties(test_casbin_auth_${backend} PROPERTIES
             LABELS "integration;auth" TIMEOUT 90 SKIP_RETURN_CODE 77)
+        foreach(ai_proxy_opt 0 2)
+            add_test(NAME test_ai_proxy_${backend}_O${ai_proxy_opt}
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_ai_proxy.py
+                    --server $<TARGET_FILE:rut> --testdata ${RUT_TLS_TESTDATA_DIR}
+                    --backend ${backend} --opt ${ai_proxy_opt})
+            set_tests_properties(test_ai_proxy_${backend}_O${ai_proxy_opt} PROPERTIES
+                LABELS "integration;network" TIMEOUT 120 SKIP_RETURN_CODE 77)
+        endforeach()
+        foreach(subscription_opt 0 2)
+            add_test(NAME test_consumer_subscription_${backend}_O${subscription_opt}
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_consumer_subscription.py
+                    --server $<TARGET_FILE:rut> --testdata ${RUT_TLS_TESTDATA_DIR}
+                    --backend ${backend} --opt ${subscription_opt})
+            set_tests_properties(test_consumer_subscription_${backend}_O${subscription_opt} PROPERTIES
+                LABELS "integration;auth" TIMEOUT 90 SKIP_RETURN_CODE 77)
+        endforeach()
         add_test(NAME test_wolf_auth_${backend}
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_wolf_auth.py
                 --server $<TARGET_FILE:rut> --testdata ${RUT_TLS_TESTDATA_DIR} --backend ${backend})
         set_tests_properties(test_wolf_auth_${backend} PROPERTIES
             LABELS "integration;auth" TIMEOUT 90 SKIP_RETURN_CODE 77)
+        foreach(catalog_opt 0 2)
+            add_test(NAME test_catalog_adapter_${backend}_opt${catalog_opt}
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_catalog_adapter.py
+                    --server $<TARGET_FILE:rut> --testdata ${RUT_TLS_TESTDATA_DIR}
+                    --backend ${backend} --opt ${catalog_opt})
+            set_tests_properties(test_catalog_adapter_${backend}_opt${catalog_opt} PROPERTIES
+                LABELS "integration;network;kong-core" TIMEOUT 180 SKIP_RETURN_CODE 77)
+        endforeach()
         add_test(NAME test_kafka_s3_clients_${backend}
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_kafka_s3_clients.py
                 --server $<TARGET_FILE:rut> --testdata ${RUT_TLS_TESTDATA_DIR} --backend ${backend})
@@ -6188,6 +6212,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter
                 --server $<TARGET_FILE:rut> --testdata ${RUT_TLS_TESTDATA_DIR} --backend ${backend})
         set_tests_properties(test_http_call_${backend} PROPERTIES
             LABELS "integration" TIMEOUT 60 SKIP_RETURN_CODE 77)
+        foreach(rules_opt 0 2)
+            add_test(NAME test_dynamic_request_rules_${backend}_opt${rules_opt}
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_dynamic_request_rules.py
+                    --server $<TARGET_FILE:rut> --testdata ${RUT_TLS_TESTDATA_DIR}
+                    --backend ${backend} --opt ${rules_opt})
+            set_tests_properties(test_dynamic_request_rules_${backend}_opt${rules_opt} PROPERTIES
+                LABELS "integration;network;kong-core" TIMEOUT 90 SKIP_RETURN_CODE 77)
+        endforeach()
         add_test(NAME test_ratelimit_sliding_${backend}
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_ratelimit_sliding.py
                 --server $<TARGET_FILE:rut> --backend ${backend})
@@ -6541,6 +6573,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter
             set_tests_properties(test_memcache_meta_${meta_backend}_real_${meta_transport}
                 PROPERTIES LABELS "integration;network;docker" TIMEOUT 600 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
         endforeach()
+    endforeach()
+endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter_FOUND)
+    foreach(chunked_backend epoll io_uring)
+        add_test(NAME test_limited_chunked_requests_${chunked_backend}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_limited_chunked_requests.py
+                    --server $<TARGET_FILE:rut> --backend ${chunked_backend})
+        set_tests_properties(test_limited_chunked_requests_${chunked_backend} PROPERTIES
+            LABELS "integration;network;kong-core" TIMEOUT 90 SKIP_RETURN_CODE 77)
     endforeach()
 endif()
 

@@ -82,13 +82,15 @@
 
 ## 4. 安全与输入校验（K043–K056）
 
+K047 的 HTTP/1 chunked 请求可通过 CLI 选项显式启用有界完整缓冲与实际数据字节限额，默认仍返回 411。适用范围和限制见[语言卡](language-card.md)。
+
 | 编号 | TODO 条目 | 当前状态 | 已有代码 / 文档证据 | 缺口与所需原语 | 目标 Batch |
 |---|---|---|---|---|---|
 | K043 | CORS、IP 白/黑名单 | 部分支持 | 统一 CORS 模块、`ipInCidr(ip, cidr)`、分片内 `Set<CIDR>` IPv4 前缀匹配与 `Set<IP>` 精确匹配（[Set 端到端测试](../tests/test_set_state.py)） | IPv6 与跨 shard 或跨实例的统一规则发布仍未覆盖 | S3.1 |
-| K044 | URI、User-Agent、Referer 规则拦截 | 部分支持 | `re"..."`、`StrPredicate`、`StrHasPrefix`、`StrTransform` | 缺动态规则列表与循环遍历（`P3`） | S1.2 |
+| K044 | URI、User-Agent、Referer 规则拦截 | 部分支持 | [固定 HTTPS 策略源的动态规则示例](dynamic-request-rules.md)，逐次获取并完整验证有界规则后转发 | 固定三种字节匹配与单一路由；缺通用规则语言、策略缓存和动态配置管理 | S1.2 |
 | K045 | Consumer 访问限制与 ACL | 部分支持 | [分组白名单与在线变更测试](../tests/test_consumer_registry_proxy.py)验证 HTTP/1 与 HTTP/2 撤销写权限、禁用 Consumer、拒绝越权凭证快照并保留旧权限，401 与 403 均不访问源站 | 同 K034，仅按固定路由做正向授权。支持进程内热更新，缺跨节点统一发布 | S3.1 |
 | K046 | CSRF | 部分支持 | 已提供无状态浏览器 Origin / Fetch Metadata 防护：[examples/middleware/browser_origin.rut](../examples/middleware/browser_origin.rut) 与 [examples/middleware/browser_fetch_metadata.rut](../examples/middleware/browser_fetch_metadata.rut)（在副作用前拒绝缺失、重复、opaque（`null`）、跨域或非 `same-origin` 浏览器请求头），由 [examples/browser-fetch-metadata-auth.rut](../examples/browser-fetch-metadata-auth.rut) 组合，并由 [tests/test_browser_fetch_metadata_auth.py](../tests/test_browser_fetch_metadata_auth.py) 在 [tests/CMakeLists.txt](../tests/CMakeLists.txt) 为 Linux `epoll`/`io_uring` 双后端（`opt0`/`opt2`）注册；另 `randomBytes(n)` 已合并（[#1383](https://github.com/hurricane1026/Rut/pull/1383)），`hmac` 与 `constantTimeEqual` 已支持 | 已有无状态 Origin / Fetch Metadata profile，无需依赖 `P4` 或重复实现中间件；剩余缺口仅为基于令牌的 CSRF profile（synchronizer token 流程需 `P4` 精确状态与 `.rut` 模块，signed/double-submit token 流程需 `.rut` cookie-token 辅助模块）；非浏览器客户端可伪造请求头，需配合认证授权 | S3.1 |
-| K047 | 请求体大小限制 | 部分支持 | `req.contentLength` 比较与固定 body 缓冲限制 | 缺按**实际接收字节**限流（含 chunked/H2 DATA，`P2`） | S2.3 |
+| K047 | 请求体大小限制 | 部分支持 | `@requestBodyLimit` 拒绝超额 Content-Length，并对 H2 实际 DATA 超额早拒绝 | H1 chunked 仍返回 411，H2 未声明长度的开放流仍返回 411；更广泛流式接收支持待实现（`P2`） | S2.3 |
 | K048 | 请求字段与结构校验 | 部分支持 | `JsonOp`、`StrRegexMatch`、有界循环与可配置 JSON parser byte/node/depth limits | 缺完整 `.rut` schema/结构校验模块及 XML 边界（`P3`） | S2.3 |
 | K049 | OpenAPI 请求校验 | 部分支持 | [离线 OpenAPI 3.0.3 有界子集生成器](openapi-subset.md)生成自包含请求校验路由 | 仅固定静态 POST 路径和闭合 JSON 子集；完整 OpenAPI、参数、安全和响应校验待实现 | S2.3 |
 | K050 | OpenAPI 响应校验 | 缺失 | 无 OpenAPI response validator；固定 `httpCall` 可消费 bounded response | `P2` stream-owned Response 与 `P3` `.rut` validator 模块 | S2.3 |
@@ -126,7 +128,7 @@ K048 的[有界 JSON 请求校验示例](request-schema.md)组合复用字段校
 | K070 | 复杂 JSON 处理（jq 类） | 部分支持 | `JsonOp` 基础操作与已合并有界循环 | 缺 `P2`（响应体绑定）+ `.rut` 变换函数与 schema 语义 | S2.3 |
 | K071 | 自定义网关错误、维护页、固定响应 | 部分支持 | `response(status, body:)` 与严格本地响应策略 | 缺拦截上游 4xx/5xx 并替换为自定义体（`P2`） | S2.3 |
 | K072 | URL 重定向与 HTTP 跳转 HTTPS | 部分支持 | H1 cleartext `return redirect({...})` serialization 支持 `authority: .requestHost`、`port: .actualListener`、`query: .preserveRaw`，并有 inline/forward sibling 覆盖 | 缺任意表达式目标、HTTPS upgrade policy 与 H2 redirect coverage（`P2`） | S2.3 |
-| K073 | REST/GraphQL 适配 | 缺失 | 无 | `P1` + `P2` + `P3` + `.rut` 模块 | S4.1 |
+| K073 | REST/GraphQL 适配 | 部分支持 | [固定 Product 操作双向适配示例](catalog-adapter.md)使用固定 HTTPS callout 和严格有界 JSON | 仅单操作和固定端点；缺通用 GraphQL 解析、动态查询和 schema 映射 | S4.1 |
 | K074 | 批量 HTTP 请求及响应汇总 | 部分支持 | 有界多句柄 `submit httpCall(...)` + `wait(h1, ...)` 并行 fanout（1–4 句柄，共享 16 次预算、独立超时与取消回收）已接入 | 缺 Batch/Workflow 模块与更广泛编排 | S2.1 |
 | K075 | 外部 API Callout、结果参与后续处理 | 部分支持 | 固定端点 `httpCall`、S2.1a 有界循环组合（[#1395](https://github.com/hurricane1026/Rut/pull/1395)）、S2.1b 两臂 `wait any` 竞态（[#1396](https://github.com/hurricane1026/Rut/pull/1396)）及有界 fanout 已合并。S2.1c 保留请求 ID、摘要与 HMAC，S2.1f 和 S2.1g 在竞态或循环选中响应路径后执行一次响应头操作（待合并） | 缺独立配额 `fire` 组合与更广泛 response 编排 | S2.1 |
 | K076 | 条件工作流 | 部分支持 | handler 内 `if`/`match`/`guard`、局部 `var`/有界范围循环及已合并顺序 callout 组合 | 并行/回调工作流、通用 handles 与更广泛 response 编排不支持 | S2.1 / S2.3 |
@@ -180,7 +182,7 @@ K080 的[固定公开状态 Redis 示例](redis-availability-cache.md)仅缓存�
 
 | 编号 | TODO 条目 | 当前状态 | 已有代码 / 文档证据 | 缺口与所需原语 | 目标 Batch |
 |---|---|---|---|---|---|
-| K103 | 统一模型供应商入口（AI Proxy） | 缺失 | 无 | `P1`（`httpCall`）+ `P2`（体改写/SSE 流式）+ `P4`（放宽 JSON） | S4.1 |
+| K103 | 统一模型供应商入口（AI Proxy） | 部分支持 | 固定双服务商非流式代理，见 [AI proxy](ai-proxy.md) | 流式、通用供应商协议和密钥管理未提供 | S4.1 |
 | K104 | 多模型负载均衡、重试、回退、健康检查 | 缺失 | 无 | `P1` + `P2` + `P5`（`backend: idx`）+ `.rut` | S4.1 |
 | K105 | Token 计量与限流 | 缺失 | 无 | `P2`（SSE 分块计量）+ `P4`（精确配额）+ `.rut` | S4.1 |
 | K106 | 系统提示词注入、参数化模板、规则允许/拒绝 | 部分支持 | [固定翻译模板和词法规则示例](prompt-translation.md)用独立 system/user 消息和有界 JSON 体改写 | 仅固定模板和词法过滤；缺语义检测、通用策略与输出防护 | S4.1 |
@@ -206,7 +208,7 @@ K080 的[固定公开状态 Redis 示例](redis-availability-cache.md)仅缓存�
 | K121 | 调用者、凭证与分组管理 | 部分支持 | 静态编译期 Consumer/Group 辅助函数 | 动态注册表（`P4`）+ 控制面 CRUD（`P5`） | S3.1 / S4.2 |
 | K122 | API 文档发布、开发者门户 | 缺失 | 无 | 纯 Rut HTTP 服务生成 SSR HTML/CSS（`P2`/`P5`） | S4.2 |
 | K123 | 开发者应用注册、API 申请与审批 | 缺失 | 无 | 依赖控制面持久化与门户服务（`P4`/`P5`） | S4.2 |
-| K124 | 按客户订阅权益放行 | 缺失 | 无 | `P4`（精确权益表/外部查询）+ `.rut` | S4.2 |
+| K124 | 按客户订阅权益放行 | 部分支持 | 固定 HTTPS 权益查询及 Consumer 绑定与时效门控，见 [订阅门控](consumer-subscription.md) | 通用订阅管理与任意路由策略未提供 | S4.2 |
 | K125 | API 调用量和 AI Token 用量计费 | 缺失 | 无 | `P1`（`fire` 上报 Lago 等）+ 精确账本定义 | S4.2 |
 | K126 | 管理员 RBAC、审计与多团队权限 | 缺失 | 无 | Rut Admin 服务内实现（`P1`/`P4`/`P5`） | S4.2 |
 | K127 | 配置隔离与多租户（Workspaces） | 缺失 | 无 | 控制面命名空间隔离 + RCU 发布（`P5`） | S4.2 |
