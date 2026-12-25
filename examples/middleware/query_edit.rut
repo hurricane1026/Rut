@@ -1,0 +1,33 @@
+// Byte-oriented fields: keys are unreserved ASCII; values retain valid escapes.
+func validField(_ field: str) -> bool {
+    field.matches(re"^[a-zA-Z0-9_.~-]+(=([a-zA-Z0-9_.~+/?=-]|%[a-fA-F0-9]{2})*)?$")
+}
+
+// Validate both components before assembling a dynamic key/value field.
+func validAdded(_ key: str, _ value: str) -> bool {
+    key.matches(re"^[a-zA-Z0-9_.~-]+$") && validField(key + "=" + value)
+}
+
+// Sixteen separators imply at least seventeen fields; reject before split's
+// separate 64-field capacity can turn very large lists into an ambiguous nil.
+func withinFields(_ query: str) -> bool {
+    !query.matches(re"^([^&]*&){16}.*$")
+}
+
+func matchesKey(_ field: str, _ key: str) -> bool {
+    field == key || field.hasPrefix(key + "=")
+}
+
+// Callers must validate every input field (including dynamic additions) first.
+func append(_ output: str, _ field: str) -> str {
+    if output == "" { field } else { output + "&" + field }
+}
+
+func keep(_ output: str, _ field: str, _ remove: str, _ replace: str) -> str {
+    if matchesKey(field, remove) || matchesKey(field, replace) { output }
+    else { append(output, field) }
+}
+
+func target(_ path: str, _ query: str) -> str {
+    if query == "" { path } else { path + "?" + query }
+}
