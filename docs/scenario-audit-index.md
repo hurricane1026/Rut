@@ -23,7 +23,7 @@
 ### 2. 路由、服务发现与高可用
 
 - **K013** Host 多域名、路径、请求方法路由：两者支持。
-- **K014** 请求头、查询条件与表达式路由：核对 Kong 路由表达式与 APISIX 路由变量能力。
+- **K014** 请求头、查询条件与表达式路由：提供[有界的 header/query 精确组合生成器](header-query-routing.md)，最多 512 对、4 个静态目标；通用表达式、优先级和竞品兼容仍待核对。
 - **K015** API 多版本共存：通过 Route/Service 等资源组织。
 - **K016** URL 前缀剥离、Host/URI 重写：路由配置与转换插件。
 - **K017** 多实例与加权负载均衡：Kong Upstream/Target；APISIX Upstream。静态权重与禁用目标子集见 [上游权重](kong-upstream-weights.md)；动态 API、DNS/SRV 权重及一致性哈希尚未验收。
