@@ -33,6 +33,24 @@ to the caller's buffer. An authenticated empty plaintext is a successful
 zero-length result. Sensitive scratch and key state are cleared by the runtime;
 the caller remains responsible for clearing any successful plaintext it owns.
 
+## Request arena and thread binding
+
+`JweDirKey::open_in_arena` publishes authenticated plaintext into an already
+initialized `SliceArena`. The arena has a 256 KiB request budget. On successful
+nonempty publication it is marked sensitive and its storage is wiped on reset
+or destruction. Authentication, capacity and allocation failures publish no
+plaintext. Callers must keep the result view within the arena lifetime and use
+independent storage for the output descriptor.
+
+`JweThreadBinding` owns one key context on its executing thread. `bind` installs
+it only after initialization succeeds. A second or nested binding on that thread
+fails without disturbing the active binding. Destruction removes the binding
+before its key is cleared. `open_shard_jwe` uses the current thread's binding
+and delegates to the arena operation. It returns failure when no key is bound.
+The binding must remain on its owning thread and cannot be used reentrantly.
+This internal wrapper does not provide process startup, shard integration or a
+Rut language entry point.
+
 ## Standards and evidence
 
 This deliberately narrow representation follows the direct-key AES-256-GCM

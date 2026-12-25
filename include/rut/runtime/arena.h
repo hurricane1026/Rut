@@ -102,11 +102,15 @@ struct MmapBackend {
     }
 };
 
+void clear_sensitive_arena_bytes(void* data, u32 size);
+
 struct SlicePoolBackend {
     SlicePool* pool = nullptr;
+    bool sensitive = false;
 
     core::Expected<void, Error> init(SlicePool* p) {
         pool = p;
+        sensitive = false;
         return {};
     }
 
@@ -242,6 +246,9 @@ public:
     // Initialize with backend-specific args (forwarded to Backend::init).
     template <typename... Args>
     core::Expected<void, Error> init(Args&&... args) {
+        if constexpr (__is_same(Backend, SlicePoolBackend)) {
+            if (current) return core::make_unexpected(Error::make(EBUSY, Error::Source::Arena));
+        }
         accounting_.value_ = {};
         current = nullptr;
         auto r = backend.init(std::forward<Args>(args)...);
@@ -330,14 +337,27 @@ public:
         return alloc_array_aligned<T>(admitted);
     }
 
+    void mark_sensitive()
+        requires(__is_same(Backend, SlicePoolBackend))
+    {
+        if (current) backend.sensitive = true;
+    }
+
     // Free all blocks except first, reset pointer. O(blocks); releases both
     // ordinary and bulk pool blocks as appropriate.
     void reset() {
-        if (!current) return;
+        if (!current) {
+            if constexpr (__is_same(Backend, SlicePoolBackend)) backend.sensitive = false;
+            return;
+        }
         while (current->prev) {
             Block* prev = current->prev;
             release_block(current);
             current = prev;
+        }
+        if constexpr (__is_same(Backend, SlicePoolBackend)) {
+            wipe_block(current);
+            backend.sensitive = false;
         }
         current->used = {};
         // Only the original block remains. Its validated size is the total.
@@ -353,6 +373,7 @@ public:
         }
         current = nullptr;
         accounting_.value_ = {};
+        if constexpr (__is_same(Backend, SlicePoolBackend)) backend.sensitive = false;
     }
 
     // Valid usage is below the allocated total because each block includes a header.
@@ -442,8 +463,20 @@ private:
         return b->data();
     }
 
+    void wipe_block(Block* block)
+        requires(__is_same(Backend, SlicePoolBackend))
+    {
+        if (!backend.sensitive) return;
+        range_int<0, __int128_t{SlicePool::kBulkSliceSize} + 1> used;
+        if (block->size.value() < Block::kHeaderSize || !used.try_set(block->used.value()) ||
+            used.value() > block->capacity())
+            RUT_TRAP("invalid sensitive arena block");
+        clear_sensitive_arena_bytes(block->data(), used.to<u32>());
+    }
+
     void release_block(Block* block) {
         if constexpr (__is_same(Backend, SlicePoolBackend)) {
+            wipe_block(block);
             SliceLease lease = block->storage.take(*backend.pool);
             if (!lease) RUT_TRAP("arena block missing its slice");
             lease.release(*backend.pool);

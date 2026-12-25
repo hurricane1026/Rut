@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rut/common/types.h"
+#include "rut/runtime/arena.h"
 
 #include <openssl/aead.h>
 
@@ -10,6 +11,7 @@ class JweDirKey {
     EVP_AEAD_CTX ctx_{};
     unsigned char scratch_[4096]{};
     bool initialized_ = false;
+    [[nodiscard]] bool decrypt(Str compact, i64* length);
 
 public:
     JweDirKey() = default;
@@ -19,5 +21,6 @@ public:
     [[nodiscard]] bool init(Str raw_key);
     void clear();
     [[nodiscard]] bool open_compact(Str compact, char* output, i64 capacity, i64* length);
+    [[nodiscard]] bool open_in_arena(Str compact, SliceArena& arena, Str* result);
 };
 }  // namespace rut

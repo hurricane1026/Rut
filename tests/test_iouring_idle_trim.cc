@@ -1360,8 +1360,9 @@ TEST(iouring_idle_trim, every_arm_clears_the_examined_mark_and_connection_stays_
     // 8-byte gauge_lease_count (+328 bytes, no extra padding).
     // The two bounded chunked i64 metadata fields account for 16 bytes; the
     // receive-loss bool marker fits existing padding.
+    // SlicePoolBackend adds a sensitive bool (8 bytes with alignment padding).
     static_assert(sizeof(SliceSlot) == 16u);
-    CHECK_EQ(sizeof(Connection), 7192u + sizeof(SliceSlot) + 16u);
+    CHECK_EQ(sizeof(Connection), 7200u + sizeof(SliceSlot) + 16u);
 }
 
 TEST(iouring_idle_trim,
