@@ -10906,9 +10906,8 @@ static FrontendResult<void> collect_function_response_effects(HirFunction* fn,
             kind == HirExprKind::HashDelete || kind == HirExprKind::GaugeAcquire ||
             kind == HirExprKind::SetAdd || kind == HirExprKind::SetRemove ||
             kind == HirExprKind::LruGet || kind == HirExprKind::LruSet ||
-            kind == HirExprKind::LruRemove ||
-            kind == HirExprKind::ReqSetHeader || kind == HirExprKind::ReqAddHeader ||
-            kind == HirExprKind::ReqRemoveHeader) {
+            kind == HirExprKind::LruRemove || kind == HirExprKind::ReqSetHeader ||
+            kind == HirExprKind::ReqAddHeader || kind == HirExprKind::ReqRemoveHeader) {
             fn->has_non_response_statement_effect = true;
             continue;
         }
@@ -31539,9 +31538,9 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
     // remapped alongside imported functions.
     for (u32 ii = 0; ii < imported_modules.len; ii++) {
         const auto& imp = imported_modules[ii];
-        if (imp.module != nullptr && (imp.module->caches.len > 0 || imp.module->hashes.len > 0 ||
-                                      imp.module->gauges.len > 0 || imp.module->sets.len > 0 ||
-                                      imp.module->lrus.len > 0))
+        if (imp.module != nullptr &&
+            (imp.module->caches.len > 0 || imp.module->hashes.len > 0 ||
+             imp.module->gauges.len > 0 || imp.module->sets.len > 0 || imp.module->lrus.len > 0))
             return frontend_error(FrontendError::UnsupportedSyntax, imp.span, kCacheImportDetail);
     }
 
