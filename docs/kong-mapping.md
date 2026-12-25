@@ -178,7 +178,7 @@ K080 的[固定公开状态 Redis 示例](redis-availability-cache.md)仅缓存�
 | K099 | 请求写入 Kafka | 部分支持 | 固定主题单记录 Kafka REST 生产，见 [Kafka REST produce](kafka-rest-produce.md) | 通用生产、事务和动态主题未提供 | S4.2 |
 | K100 | HTTP 消费 Kafka | 部分支持 | 固定消费者有界整批轮询，见 [Kafka REST poll](kafka-rest-poll.md) | 通用消费者管理、提交及自动恢复未提供 | S4.2 |
 | K101 | Confluent/Solace 生产、消费与日志 | 部分支持 | 固定 Solace 单向持久消息发布，见 [Solace publish](solace-publish.md) | 消费、通用主题和其他协议未提供 | S4.2 |
-| K102 | Kafka 协议代理与 SASL 等参数 | 缺失 | 无 | 依赖 L4 入口（`P5`）+ `.rut` 字节解析 | S4.2 |
+| K102 | Kafka 协议代理与 SASL 等参数 | 部分支持 | 单 broker 固定 TCP 透明代理，参见 [配置与验证](kafka-proxy.md) | 缺多 broker 路由、地址重写和 SASL 终止 | S4.2 |
 
 ## 10. AI、LLM、MCP 与 Agent（K103–K120）
 
