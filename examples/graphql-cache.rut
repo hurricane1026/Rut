@@ -1,0 +1,107 @@
+import "clients/redis-client.rut"
+import "middleware/graphql_cache.rut"
+func replyCode(_ result: RedisResult) -> i32 {
+    match result {
+        .reply(reply) => if reply.frame == b":1\r\n" { 1 } else {
+            if reply.frame == b":2\r\n" { 2 } else {
+                if reply.frame == b":0\r\n" { 0 } else { -1 }
+            }
+        }
+        _ => -1
+    }
+}
+func cacheIO(_ key: str, _ a: str, _ b: str) -> i32 {
+    let script = b"local k=KEYS[1] if ARGV[1]=='put' then if redis.call('SET',k,ARGV[2],'NX','PX',2000) then return 1 else return 0 end end local v=redis.call('GET',k) if not v then return 0 end local t=redis.call('PTTL',k) if t<=0 or t>2000 then return -1 end if v==ARGV[1] then return 1 end if v==ARGV[2] then return 2 end return -1"
+    guard let command = redisFamilyCommand(script,Bytes(key),Bytes(a),Bytes(b)) else { -1 }
+    let opening = tcp(env("REDIS_ENDPOINT"),1000)
+    guard let conn = opening else { -1 }
+    let response = redisExecuteScalarWire(conn,command)
+    let closed = conn.close()
+    replyCode(response)
+}
+func queryText() -> str { "query ProductAvailability($id:ID!){product(id:$id){id available}}" }
+func mutationText() -> str { "mutation RecordView($id:ID!){recordView(id:$id){id accepted}}" }
+func variable(_ doc: Json) -> str {
+    guard graphql_cache.shape(doc,3) else { nil }
+    guard let variables = json.get(doc,"/variables") else { nil }
+    guard graphql_cache.shape(variables,1) else { nil }
+    guard let value = graphql_cache.field(variables,"/id") else { nil }
+    guard graphql_cache.idOK(value) else { nil }
+    value
+}
+func operation(_ doc: Json) -> bool {
+    guard let name = graphql_cache.field(doc,"/operationName") else { nil }
+    guard let text = graphql_cache.field(doc,"/query") else { nil }
+    if name == "RecordView" && text == mutationText() { true } else {
+        guard name == "ProductAvailability" && text == queryText() else { nil }
+        false
+    }
+}
+func publicHeaders(_ reply: Json) -> bool {
+    guard json.get(reply,"/headers/cache-control/1") == nil && graphql_cache.field(reply,"/headers/cache-control/0").or("") == "public, max-age=2" else { false }
+    json.get(reply,"/headers/vary") == nil && json.get(reply,"/headers/set-cookie") == nil && json.get(reply,"/headers/set-cookie2") == nil &&
+    json.get(reply,"/headers/content-range") == nil && json.get(reply,"/headers/age") == nil && json.get(reply,"/headers/trailer") == nil &&
+    json.get(reply,"/headers/www-authenticate") == nil && json.get(reply,"/headers/proxy-authenticate") == nil &&
+    json.get(reply,"/headers/authentication-info") == nil && json.get(reply,"/headers/proxy-authentication-info") == nil
+}
+func item(_ reply: Json, _ path: str, _ key: str) -> Json {
+    guard let doc = graphql_cache.source(reply,200) else { nil }
+    guard graphql_cache.shape(doc,1) else { nil }
+    guard let data = json.get(doc,"/data") else { nil }
+    guard graphql_cache.shape(data,1) else { nil }
+    guard let value = json.get(data,path) else { nil }
+    guard graphql_cache.shape(value,2) && graphql_cache.field(value,"/id").or("") == key else { nil }
+    value
+}
+func resultCode(_ reply: Json, _ key: str, _ mutation: bool) -> i32 {
+    if mutation {
+        guard let value = item(reply,"/recordView",key) else { -2 }
+        guard json.bool(json.get(value,"/accepted").or(value)).or(false) else { -2 }
+        3
+    } else {
+        guard publicHeaders(reply) else { -2 }
+        guard let value = item(reply,"/product",key) else { -2 }
+        guard let flag = json.get(value,"/available") else { -2 }
+        guard let state = json.bool(flag) else { -2 }
+        if state { 1 } else { 2 }
+    }
+}
+func answer(_ id: str, _ state: i32) -> str {
+    if state == 3 { "{\"data\":{\"recordView\":{\"id\":\"" + id + "\",\"accepted\":true}}}" } else {
+        let prefix = "{\"data\":{\"product\":{\"id\":\"" + id + "\",\"available\":"
+        if state == 1 { prefix + "true}}}" } else { prefix + "false}}}" }
+    }
+}
+func fetch(_ doc: Json, _ id: str, _ mutation: bool) -> i32 {
+    guard let message = graphql_cache.makePost(doc) else { -1 }
+    let pending = httpCall(env("GRAPH_ENDPOINT"),message,1000)
+    guard let reply = pending else { -2 }
+    resultCode(reply,id,mutation)
+}
+func readCache(_ key: str, _ id: str, _ mutation: bool) -> i32 {
+    if mutation { 0 } else { cacheIO(key,answer(id,1),answer(id,2)) }
+}
+func resolve(_ doc: Json, _ id: str, _ mutation: bool) -> i32 {
+    let key = "rut:gql:availability:v1:" + id
+    let cached = readCache(key,id,mutation)
+    guard cached == 0 else { cached }
+    let fetched = fetch(doc,id,mutation)
+    guard fetched == 1 || fetched == 2 else { fetched }
+    let stored = cacheIO(key,"put",answer(id,fetched))
+    guard stored == 1 || stored == 0 else { -1 }
+    fetched
+}
+@requestBodyLimit(max: 2kb)
+route POST "/graphql" {
+    guard req.path == "/graphql" && req.headerCount("Authorization") == 0 && req.headerCount("Proxy-Authorization") == 0 && req.headerCount("Cookie") == 0 && req.headerCount("X-API-Key") == 0 && req.headerCount("Cache-Control") == 0 && req.headerCount("Pragma") == 0 && req.headerCount("Range") == 0 else { return 400 }
+    guard req.headerCount("Content-Type") == 1 && req.headerCount("Content-Encoding") == 0 && req.uniqueHeader("Content-Type").or("") == "application/json" else { return 415 }
+    guard let doc = json.parse(req.body) else { return 400 }
+    guard let id = variable(doc) else { return 422 }
+    guard let mutation = operation(doc) else { return 422 }
+    let state = resolve(doc,id,mutation)
+    guard state != -2 else { return 502 }
+    guard state > 0 else { return 503 }
+    let body = answer(id,state)
+    return response(200,body:body,headers:{"Content-Type":"application/json","Cache-Control":"no-store"})
+}
+route "/" { return 404 }
