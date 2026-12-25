@@ -153,6 +153,16 @@ class Client:
             if kind in (0, 1) and flags & 1:
                 return code, output
 
+    def cancel_partial_upload(self):
+        stream = self.stream
+        self.stream += 2
+        body = grpc(b'x')
+        headers = b'\x83\x87\x04' + string(PATH) + b'\x01' + string('localhost')
+        headers += field('content-type', 'application/grpc-web+proto')
+        headers += field('content-length', str(len(body)))
+        self.sock.sendall(frame(1, 4, stream, headers) + frame(0, 0, stream, body[:3]))
+        self.sock.sendall(frame(3, 0, stream, (8).to_bytes(4, 'big')))
+
     def close(self):
         self.sock.close()
 
@@ -164,7 +174,7 @@ def main():
     upstream = Upstream()
     with tempfile.TemporaryDirectory(prefix='rut-grpc-web-') as tmp:
         source = Path(tmp) / 'main.rut'
-        source.write_text(f'upstream echo {{\n host: "127.0.0.1"\n port: {upstream.port}\n protocol: .http2\n}}\nroute POST "{PATH}" {{ return forward(echo, load_balance: .roundRobin) }}\n')
+        source.write_text(f'upstream echo {{\n host: "127.0.0.1"\n port: {upstream.port}\n protocol: .http2\n}}\nroute POST "{PATH}" {{ return forward(echo, load_balance: .roundRobin) }}\nroute POST "/large" {{ return 200 }}\n')
         context = ssl.create_default_context(cafile=str(certs / 'localhost_cert.pem'))
         context.set_alpn_protocols(['h2'])
         command = [binary, '0', str(source), '--max-connections-per-shard', '128', '--backend', backend, '--shards', '1', '--no-pin', '--drain', '0', '--h2', '--tls-cert', str(certs / 'localhost_cert.pem'), '--tls-key', str(certs / 'localhost_key.pem')]
@@ -214,6 +224,10 @@ def main():
                         assert client.request(grpc(b'fragment'), length=False, split=True) == (200, grpc(b'fragment') + b'\x80\x00\x00\x00\x0egrpc-status: 0')
                         assert client.request(grpc(b'x' * 4096))[0] == 200
                         client.request(grpc(b'cancel'), cancel=True)
+                        client.cancel_partial_upload()
+                        assert client.request(b'x' * 5000,
+                                              content_type='application/octet-stream',
+                                              path='/large')[0] == 200
                         # Both directions exceed the initial connection window on one TLS connection.
                         large = grpc(b'x' * 1024)
                         for _ in range(70):
