@@ -864,6 +864,7 @@ inline void h2_clear_pending(Http2Conn& h2) {
     h2.pending_content_length = 0;
     h2.pending_has_content_length = false;
     h2.pending_buffer_body = false;
+    h2.pending_limited_data = false;
     h2.pending_request_forwardable = false;
     h2.pending_prepared_forward = false;
     h2.pending_overflow = false;
@@ -923,6 +924,7 @@ template <typename Loop>
     h2.pending_content_length = content_length;
     h2.pending_body_len = 0;
     h2.pending_buffer_body = false;
+    h2.pending_limited_data = false;
     h2.pending_local_outcome = true;
     h2.pending_local_status = o.status_code;
     h2.pending_load_balance = conn->forward_load_balance;
@@ -1052,7 +1054,8 @@ template <typename Loop>
                                            const RouteEntry* route,
                                            const RouteParam* params,
                                            i64 param_count,
-                                           u16 static_status) {
+                                           u16 static_status,
+                                           bool limited_data = false) {
     Connection* conn = d.conn();
     Http2Conn* h2 = conn ? resolve_h2(d.loop, *conn) : nullptr;
     if (!conn || !h2) return false;
@@ -1083,6 +1086,7 @@ template <typename Loop>
     h2->pending_content_length = req.content_length;
     h2->pending_has_content_length = req.has_content_length;
     h2->pending_buffer_body = buffer_body;
+    h2->pending_limited_data = limited_data;
     h2->pending_request_forwardable =
         action == RouteAction::JitHandler && h2_proxy_request_forwardable(headers, nheaders);
     h2->pending_prepared_forward = false;
@@ -1150,6 +1154,7 @@ template <typename Loop>
     h2->pending_content_length = req.content_length;
     h2->pending_has_content_length = req.has_content_length;
     h2->pending_buffer_body = false;
+    h2->pending_limited_data = false;
     h2->pending_request_forwardable = true;
     h2->pending_prepared_forward = true;
     h2->pending_overflow = false;
@@ -1559,6 +1564,7 @@ inline void h2_clear_async(Http2Conn& h2) {
     h2.async_synth_sent = 0;
     h2.async_request_body_followed = false;
     h2.async_request_body_buffered_for_forward = false;
+    h2.async_limited_data = false;
     h2.async_request_stream_open = false;
     h2.async_request_forwardable = false;
     h2.async_request_has_content_length = false;
@@ -1604,7 +1610,8 @@ template <typename Loop>
                                     bool request_forwardable,
                                     bool is_head,
                                     const ParsedRequest* open_request = nullptr,
-                                    bool body_buffered_for_forward = false) {
+                                    bool body_buffered_for_forward = false,
+                                    bool limited_data = false) {
     range_int<0, UINT32_MAX + 1LL> length;
     if (!length.try_set(synth_len)) return false;
     Connection* conn = d.conn();
@@ -1647,6 +1654,7 @@ template <typename Loop>
     h2->async_cfg = PinnedConfigSlot::borrowed(cfg);
     h2->async_request_body_followed = request_body_followed;
     h2->async_request_body_buffered_for_forward = body_buffered_for_forward;
+    h2->async_limited_data = limited_data;
     h2->async_request_stream_open = open_request != nullptr;
     h2->async_request_forwardable = request_forwardable;
     h2->async_request_has_content_length =
@@ -1731,7 +1739,8 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
                     bool request_forwardable,
                     bool is_head = false,
                     const ParsedRequest* open_request = nullptr,
-                    bool body_buffered_for_forward = false) {
+                    bool body_buffered_for_forward = false,
+                    bool limited_data = false) {
     range_int<0, UINT32_MAX + 1LL> bounded_synth;
     if (!bounded_synth.try_set(synth_len)) {
         h2_emit_status(d, stream_id, 500);
@@ -1860,7 +1869,8 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
                               request_forwardable,
                               is_head,
                               open_request,
-                              body_buffered_for_forward))
+                              body_buffered_for_forward,
+                              limited_data))
             h2_emit_status(d, stream_id, 503);  // a stream is already suspended
         else {
             retain_json = true;
@@ -1931,6 +1941,10 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
         }
         if (cfg->upstreams[kOutcome.upstream_id].http2 ||
             (h2->find_stream(stream_id) && h2->find_stream(stream_id)->websocket)) {
+            if (request_body_followed && limited_data) {
+                h2_emit_status(d, stream_id, 503);
+                return;
+            }
             if (!grpc_start_synth(d,
                                   stream_id,
                                   cfg,
@@ -2171,8 +2185,9 @@ void h2_finish_body(H2Dispatch<Loop>& d, Http2WireStreamId stream_id) {
     const bool kIsHead = h2->pending_is_head;
     const RouteEntry* route = h2->resolve_pending_route();
     const jit::HandlerFn kJitFn = h2->pending_jit_fn;
+    const bool kLimitedData = h2->pending_limited_data;
     const bool kBufferedForForward =
-        route && route->h2_buffer_forward_body && h2->pending_buffer_body;
+        route && h2->pending_buffer_body && (route->h2_buffer_forward_body || kLimitedData);
     const bool kRequestBodyFollowed = h2->pending_body_len != 0;
     const bool kRequestForwardable = h2->pending_request_forwardable;
     const H2CompressSnapshot kPendingCompress = h2->pending_compress;
@@ -2207,7 +2222,8 @@ void h2_finish_body(H2Dispatch<Loop>& d, Http2WireStreamId stream_id) {
                    kRequestForwardable,
                    kIsHead,
                    nullptr,
-                   kBufferedForForward);
+                   kBufferedForForward,
+                   kLimitedData);
 }
 
 // Resolve a completed header block (END_HEADERS) to a response. end_stream is
@@ -2438,16 +2454,40 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
         return;
     }
 
+    bool allow_limited_data = false;
+    if constexpr (requires { d.loop->allow_limited_h2_data; })
+        allow_limited_data = d.loop->allow_limited_h2_data;
+    bool limited_data =
+        allow_limited_data && route->request_body_limit != 0 && !req.has_content_length &&
+        !end_stream && req.method != HttpMethod::CONNECT && !kWebsocket && !grpc_request(req) &&
+        (route->action == RouteAction::Static || route->action == RouteAction::JitHandler);
+    if (limited_data) {
+        checked_index_range<kMaxHeaders> request_headers;
+        if (!decltype(request_headers)::try_make(req.header_count, &request_headers)) {
+            h2_emit_status(d, stream_id, 400);
+            return;
+        }
+        for (const auto i : request_headers) {
+            const Str name = req.headers[i.index()].name;
+            if (http_header_name_eq_ci(name.ptr, name.len.value(), "expect", 6))
+                limited_data = false;
+        }
+    }
     if (route->request_body_limit != 0) {
         const u16 status = req.has_content_length &&
                                    req.content_length > range_int{route->request_body_limit}.value()
                                ? 413
-                           : !req.has_content_length && !end_stream ? 411
-                                                                    : 0;
+                           : !req.has_content_length && !end_stream && !limited_data ? 411
+                                                                                     : 0;
         if (status != 0) {
             h2_emit_status(d, stream_id, status);
             return;
         }
+    }
+    if (limited_data && route->action == RouteAction::JitHandler &&
+        req.header_count >= kMaxHeaders) {
+        h2_emit_status(d, stream_id, 400);
+        return;
     }
 
     if (route_requires_response_read_timeout_preflight_close(route, config)) {
@@ -2533,7 +2573,7 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
     }
     switch (route->action) {
         case RouteAction::Static:
-            if (!end_stream && req.has_content_length) {
+            if (!end_stream && (req.has_content_length || limited_data)) {
                 if (!h2_defer_until_data_end(d,
                                              stream_id,
                                              headers,
@@ -2561,21 +2601,22 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
             // avoid buffering DATA; requests without a declared length retain
             // the immediate body-agnostic dispatch path below.
             const bool buffer_forward_body = h2_should_buffer_forward_body(*route, req);
-            if (!end_stream && (route->needs_req_body || buffer_forward_body ||
+            if (!end_stream && (limited_data || route->needs_req_body || buffer_forward_body ||
                                 (req.has_content_length && !grpc_request(req)))) {
-                if (!h2_defer_until_data_end(
-                        d,
-                        stream_id,
-                        headers,
-                        nheaders,
-                        req,
-                        /*buffer_body=*/route->needs_req_body || buffer_forward_body,
-                        RouteAction::JitHandler,
-                        config,
-                        route,
-                        params,
-                        param_count,
-                        200))
+                if (!h2_defer_until_data_end(d,
+                                             stream_id,
+                                             headers,
+                                             nheaders,
+                                             req,
+                                             /*buffer_body=*/limited_data ||
+                                                 route->needs_req_body || buffer_forward_body,
+                                             RouteAction::JitHandler,
+                                             config,
+                                             route,
+                                             params,
+                                             param_count,
+                                             200,
+                                             limited_data))
                     return;
                 return;
             }
@@ -3433,6 +3474,9 @@ void h2_resume_jit_handler(Loop* loop, Connection& conn) {
                                           async_upstream_idx.try_set(kOutcome.upstream_id);
         const bool async_upstream_h2 =
             async_upstream_valid && async_cfg->upstreams[async_upstream_idx.index()].http2;
+        if (failure_status == 0 && async_upstream_h2 && h2->async_request_body_followed &&
+            h2->async_limited_data)
+            failure_status = 503;
         if (failure_status == 0 && h2->async_request_stream_open &&
             !(h2->find_stream(kStreamId) && h2->find_stream(kStreamId)->websocket) &&
             !async_upstream_h2) {

@@ -161,6 +161,7 @@ void Http2Conn::init() {
     pending_content_length = 0;
     pending_has_content_length = false;
     pending_buffer_body = false;
+    pending_limited_data = false;
     pending_request_forwardable = false;
     pending_prepared_forward = false;
     pending_overflow = false;
@@ -194,6 +195,7 @@ void Http2Conn::init() {
     async_synth_sent = 0;
     async_request_body_followed = false;
     async_request_body_buffered_for_forward = false;
+    async_limited_data = false;
     async_request_stream_open = false;
     async_request_forwardable = false;
     async_request_has_content_length = false;
@@ -1157,6 +1159,7 @@ void clear_pending_upload(Http2Conn& c, Http2WireStreamId stream_id) {
     c.pending_content_length = 0;
     c.pending_has_content_length = false;
     c.pending_buffer_body = false;
+    c.pending_limited_data = false;
     c.pending_request_forwardable = false;
     c.pending_prepared_forward = false;
     c.pending_overflow = false;

@@ -189,6 +189,7 @@ gracefully before exiting.
 | `--opt N` | JIT optimization level: `0` (low, fastest startup) .. `3` (high) | `2` |
 | `--pool-prealloc N` | Pre-commit N buffer slices per shard | `0` (lazy) |
 | `--max-connections-per-shard N` | Maximum connection slots allocated by each shard (Linux; macOS accepts only the default) | `16384` |
+| `--allow-limited-h2-data` | Opt in to bounded HTTP/2 DATA without Content-Length on eligible `@requestBodyLimit` routes | off |
 | `--upstream-keepalive-idle-timeout N` | Idle lifetime in seconds for pooled plaintext HTTP/1 upstream connections; `0` disables expiry | downstream keepalive timeout (60 seconds by default) |
 | `--upstream-keepalive-max-requests N` | Maximum clean completed requests per pooled plaintext HTTP/1 upstream socket; `0` means unlimited | `0` |
 | `--upstream-keepalive-pool-size N` | Maximum idle plaintext HTTP/1 upstream connections per backend, per shard (0 disables reuse; total per shard remains capped at 4096) | `4096` |
