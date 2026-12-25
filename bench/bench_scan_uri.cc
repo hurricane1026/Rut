@@ -61,8 +61,10 @@ void make_buffer(u8* buf, i64 buf_size, i64 uri_len, bool with_qf) {
     i64 start = 0;
     i64 available = 0;
     if (uri_len < 1 || add_overflow(uri_len, 1, &start) ||
-        sub_overflow(buf_size, start, &available) || available < 0)
+        sub_overflow(buf_size, start, &available))
         RUT_TRAP("benchmark URI exceeds buffer capacity");
+    range_int<0> remaining;
+    if (!remaining.try_set(available)) RUT_TRAP("negative URI tail capacity");
     // URI: '/' + rotating lowercase. Optionally insert '?' near the end
     // so canon_end detection has work to do.
     buf[0] = '/';
@@ -76,9 +78,8 @@ void make_buffer(u8* buf, i64 buf_size, i64 uri_len, bool with_qf) {
     static constexpr char kTail[] =
         " HTTP/1.1\r\nHost: bench.example.com\r\nUser-Agent: rut-bench/1.0\r\n"
         "Accept: */*\r\nAccept-Encoding: gzip, deflate\r\nConnection: keep-alive\r\n\r\n";
-    const i64 kTailLen = sizeof(kTail) - 1;
-    const i64 copy = available < kTailLen ? available : kTailLen;
-    std::memcpy(buf + start, kTail, copy);
+    const auto copy = remaining.min(range_constant<sizeof(kTail) - 1>());
+    std::memcpy(buf + start, kTail, copy.index());
 }
 
 template <typename Fn>

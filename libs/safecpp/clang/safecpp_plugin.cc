@@ -761,12 +761,29 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
                                           : Range{value.min - one, value.max - one};
     }
 
-    Range expr_range(const Expr* expr, QualType type, unsigned depth = 0) const {
+    Range expr_range(const Expr* expr, QualType type) const {
+        unsigned budget = 256;
+        return expr_range_impl(expr, type, 0, budget);
+    }
+
+    Range expr_range_impl(const Expr* expr, QualType type, unsigned depth, unsigned& budget) const {
         const auto limits = type_range(type);
-        if (depth == 12) return limits;
+        if (depth == 12 || expr->isTypeDependent() || expr->isValueDependent() ||
+            !take_analysis_budget(&budget))
+            return limits;
         unsigned next_depth;
         if (SAFECPP_ADD_OVERFLOW(depth, 1u, &next_depth)) return limits;
         expr = expr->IgnoreParens();
+        if (const auto* cleanups = dyn_cast<ExprWithCleanups>(expr))
+            return expr_range_impl(cleanups->getSubExpr(), type, next_depth, budget);
+        if (const auto* opaque = dyn_cast<OpaqueValueExpr>(expr)) {
+            const auto* source = opaque->getSourceExpr();
+            if (source && source->getType()->isIntegerType()) {
+                const auto value = expr_range_impl(source, source->getType(), next_depth, budget);
+                if (fits(value, type_range(expr->getType())) && fits(value, limits)) return value;
+            }
+            return limits;
+        }
         if (auto value = expr->getIntegerConstantExpr(context)) {
             const Int exact = value->extend(Width);
             if (fits({exact, exact}, limits)) return {exact, exact};
@@ -775,11 +792,11 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
         const Range boolean{Int(Width, 0), Int(Width, 1)};
         if (expr->isKnownToHaveBooleanValue() && fits(boolean, limits)) return boolean;
         if (const auto* list = dyn_cast<InitListExpr>(expr); list && list->getNumInits() == 1)
-            return expr_range(list->getInit(0), type, next_depth);
+            return expr_range_impl(list->getInit(0), type, next_depth, budget);
         if (const auto* cast = dyn_cast<CastExpr>(expr)) {
             const auto* input = cast->getSubExpr();
             if (input->getType()->isIntegralOrEnumerationType()) {
-                const auto narrower = expr_range(input, input->getType(), next_depth);
+                const auto narrower = expr_range_impl(input, input->getType(), next_depth, budget);
                 if (fits(narrower, type_range(expr->getType())) && fits(narrower, limits))
                     return narrower;
             }
@@ -794,10 +811,35 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
                 const auto* initial = local->getInit();
                 if (!initial->isTypeDependent() && !initial->isValueDependent() &&
                     initial->getType()->isIntegerType()) {
-                    const auto captured = expr_range(initial, initial->getType(), next_depth);
+                    const auto captured =
+                        expr_range_impl(initial, initial->getType(), next_depth, budget);
                     if (fits(captured, type_range(expr->getType())) && fits(captured, limits))
                         return captured;
                 }
+            }
+            if (const auto* choice = dyn_cast<AbstractConditionalOperator>(expr)) {
+                const auto* yes = choice->getTrueExpr();
+                const auto* no = choice->getFalseExpr();
+                if (yes->getType()->isIntegerType() && no->getType()->isIntegerType()) {
+                    const auto a = expr_range_impl(yes, yes->getType(), next_depth, budget);
+                    const auto b = expr_range_impl(no, no->getType(), next_depth, budget);
+                    const Range result{llvm::APIntOps::smin(a.min, b.min),
+                                       llvm::APIntOps::smax(a.max, b.max)};
+                    if (fits(result, limits)) return result;
+                }
+            }
+            if (const auto* comma = dyn_cast<BinaryOperator>(expr);
+                comma && comma->getOpcode() == BO_Comma &&
+                comma->getRHS()->getType()->isIntegerType())
+                return expr_range_impl(comma->getRHS(), type, next_depth, budget);
+            if (const auto* assignment = dyn_cast<BinaryOperator>(expr);
+                assignment && assignment->getOpcode() == BO_Assign &&
+                !assignment->getLHS()->getType().isVolatileQualified() &&
+                !assignment->getLHS()->refersToBitField() &&
+                assignment->getRHS()->getType()->isIntegerType()) {
+                const auto value = expr_range_impl(
+                    assignment->getRHS(), assignment->getRHS()->getType(), next_depth, budget);
+                if (fits(value, type_range(expr->getType())) && fits(value, limits)) return value;
             }
             // A range getter retains the interval enforced by its specialization,
             // including when its value is the count or input of a native shift.
@@ -816,8 +858,8 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
                 (op->getOpcode() == UO_Plus || op->getOpcode() == UO_Minus ||
                  op->isIncrementDecrementOp()) &&
                 op->getSubExpr()->getType()->isIntegerType()) {
-                const auto value =
-                    expr_range(op->getSubExpr(), op->getSubExpr()->getType(), next_depth);
+                const auto value = expr_range_impl(
+                    op->getSubExpr(), op->getSubExpr()->getType(), next_depth, budget);
                 const auto result = unary_result(*op, value, true);
                 if (fits(result, type_range(expr->getType())) && fits(result, limits))
                     return result;
@@ -831,8 +873,8 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
                 op->getRHS()->getType()->isIntegerType()) {
                 const auto* lhs = op->getLHS();
                 const auto* rhs = op->getRHS();
-                const auto a = expr_range(lhs, lhs->getType(), next_depth);
-                const auto b = expr_range(rhs, rhs->getType(), next_depth);
+                const auto a = expr_range_impl(lhs, lhs->getType(), next_depth, budget);
+                const auto b = expr_range_impl(rhs, rhs->getType(), next_depth, budget);
                 Range result = type_range(expr->getType());
                 if (arithmetic(op->getOpcode())) {
                     result = calculate(op->getOpcode(), a, b);
@@ -891,6 +933,48 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
             if (fits(narrower, limits)) return narrower;
         }
         return limits;
+    }
+
+    bool arithmetic_result(const Expr* expr, unsigned& budget, unsigned depth = 0) const {
+        if (expr->isTypeDependent() || expr->isValueDependent()) return false;
+        if (depth == 256 || !take_analysis_budget(&budget)) return true;
+        unsigned next_depth;
+        if (SAFECPP_ADD_OVERFLOW(depth, 1u, &next_depth)) return false;
+        expr = expr->IgnoreParens();
+        if (const auto* cleanups = dyn_cast<ExprWithCleanups>(expr))
+            return arithmetic_result(cleanups->getSubExpr(), budget, next_depth);
+        if (const auto* list = dyn_cast<InitListExpr>(expr); list && list->getNumInits() == 1)
+            return arithmetic_result(list->getInit(0), budget, next_depth);
+        if (const auto* cast = dyn_cast<CastExpr>(expr)) {
+            const auto* input = cast->getSubExpr();
+            if (!input->getType()->isIntegerType() || !cast->getType()->isIntegerType())
+                return false;
+            if (!fits(expr_range(input, input->getType()), type_range(cast->getType())))
+                return false;
+            return arithmetic_result(input, budget, next_depth);
+        }
+        if (const auto* op = dyn_cast<BinaryOperator>(expr)) {
+            if (arithmetic(op->getOpcode()) || op->isShiftOp() || op->getOpcode() == BO_Div ||
+                op->getOpcode() == BO_Rem)
+                return true;
+            if (op->getOpcode() == BO_Comma || op->getOpcode() == BO_Assign)
+                return arithmetic_result(op->getRHS(), budget, next_depth);
+        }
+        if (const auto* op = dyn_cast<UnaryOperator>(expr))
+            return op->getOpcode() == UO_Plus || op->getOpcode() == UO_Minus ||
+                   op->isIncrementDecrementOp();
+        if (const auto* choice = dyn_cast<BinaryConditionalOperator>(expr))
+            return arithmetic_result(choice->getCommon(), budget, next_depth) ||
+                   arithmetic_result(choice->getFalseExpr(), budget, next_depth);
+        if (const auto* choice = dyn_cast<ConditionalOperator>(expr))
+            return arithmetic_result(choice->getTrueExpr(), budget, next_depth) ||
+                   arithmetic_result(choice->getFalseExpr(), budget, next_depth);
+        if (const auto* local = variable(expr);
+            local && !isa<ParmVarDecl>(local) && local->hasLocalStorage() && local->hasInit() &&
+            local->getType()->isIntegerType() && local->getType().isConstQualified() &&
+            !local->getType().isVolatileQualified())
+            return arithmetic_result(local->getInit(), budget, next_depth);
+        return false;
     }
 
     static Range product(const Range& a, const Range& b) {
@@ -1336,7 +1420,8 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
 
     bool bounded_step(const UnaryOperator& step) {
         if (!step.isIncrementDecrementOp()) return false;
-        const Int delta(Width, step.isIncrementOp() ? 1 : -1, true);
+        const Int one(Width, 1);
+        const Int delta = step.isIncrementOp() ? one : -one;
         return guarded_member_decrement(step) ||
                bounded_update(step, variable(step.getSubExpr()), {delta, delta});
     }
@@ -2100,13 +2185,11 @@ public:
             return true;
         const auto* operand = cast->getSubExpr()->IgnoreParenLValueCasts();
         if (!operand->getType()->isIntegerType() || !cast->getType()->isIntegerType()) return true;
-        const auto* binary = dyn_cast<BinaryOperator>(operand);
+        const auto destination = type_range(cast->getType());
+        if (fits(type_range(operand->getType()), destination)) return true;
         const auto* unary = dyn_cast<UnaryOperator>(operand);
-        if ((!binary || (!arithmetic(binary->getOpcode()) && !binary->isShiftOp() &&
-                         binary->getOpcode() != BO_Div && binary->getOpcode() != BO_Rem)) &&
-            (!unary || (unary->getOpcode() != UO_Plus && unary->getOpcode() != UO_Minus &&
-                        !unary->isIncrementDecrementOp())))
-            return true;
+        unsigned budget = 1024;
+        if (!arithmetic_result(operand, budget)) return true;
         // AVX-512 intrinsics and RLIM_INFINITY spell all-ones masks as
         // (unsigned_type)-1. Keep checking arguments supplied by the caller.
         if (unary && unary->getOpcode() == UO_Minus && cast->getType()->isUnsignedIntegerType()) {
@@ -2126,7 +2209,6 @@ public:
                     return true;
             }
         }
-        const auto destination = type_range(cast->getType());
         if (!fits(expr_range(operand, operand->getType()), destination)) {
             if (unary && !unary->isIncrementDecrementOp()) {
                 const auto* function = enclosing_function(context, *unary);

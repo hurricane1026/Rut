@@ -1210,12 +1210,13 @@ TEST(zstd, plain_and_decompressed_text_match_complete_and_marker_states) {
         char bytes[8192];
         const ssize_t size = ok ? read(fd, bytes, sizeof(bytes)) : -1;
         close(fd);
-        if (size <= 0) return false;
+        ::safecpp::range_int<1, sizeof(bytes) + 1> length;
+        if (!length.try_set(size)) return false;
         if (!compress) {
-            output.assign(bytes, bytes + size);
+            output.assign(bytes, length.index());
             return true;
         }
-        return decompress_with_isolated_helper(bytes, static_cast<size_t>(size), output);
+        return decompress_with_isolated_helper(bytes, length.index(), output);
     };
 
     std::string plain;

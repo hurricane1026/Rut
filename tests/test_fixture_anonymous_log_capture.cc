@@ -577,7 +577,7 @@ bool close_move_and_no_path_test() {
                   fd_target.data(),
                   fd_target.size() - 1u)
             : -1;
-    if (fd_target_size >= 0) fd_target[static_cast<std::size_t>(fd_target_size)] = '\0';
+    safecpp::range_int<1, fd_target.size()> admitted_fd_target_size;
     const int ordinary_read =
         directory_created
             ? openat(directory.fd, "anonymous-log-ordinary", O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
@@ -588,8 +588,8 @@ bool close_move_and_no_path_test() {
     if (ordinary_read >= 0) close(ordinary_read);
     const bool no_path =
         reuse_rejected && directory_created && capture_created && replacement_close_rejected &&
-        replacement_remains_open && fd_target_size > 0 &&
-        std::string(fd_target.data(), static_cast<std::size_t>(fd_target_size))
+        replacement_remains_open && admitted_fd_target_size.try_set(fd_target_size) &&
+        std::string(fd_target.data(), admitted_fd_target_size.index())
                 .find("memfd:rut377-anonymous-log") != std::string::npos &&
         ordinary_ok && ordinary_count == 8 && std::string(ordinary_bytes.data(), 8u) == "ordinary";
     return check(moved_ok && wrote && closed && state_ok && successful_reuse_rejected,

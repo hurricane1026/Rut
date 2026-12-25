@@ -327,9 +327,11 @@ void exercise(rut::test::TestCase* _tc,
                      "%u\r\nConnection: close\r\n\r\n",
                      upload);
         const char* header = upload ? post : request;
-        const u32 length = upload ? static_cast<u32>(post_length) : sizeof(request) - 1;
-        CHECK((ssl ? SSL_write(ssl, header, static_cast<int>(length))
-                   : send(client, header, length, MSG_NOSIGNAL)) > 0);
+        ::safecpp::range_int<0, sizeof(post)> length;
+        const bool valid_length =
+            upload ? length.try_set(post_length) : length.try_set(sizeof(request) - 1);
+        CHECK(valid_length && (ssl ? SSL_write(ssl, header, length.to<int>())
+                                   : send(client, header, length.index(), MSG_NOSIGNAL)) > 0);
         if (hold_after_response) {
             for (::safecpp::range_int<0, 501> i;
                  i < 500 && !__atomic_load_n(&origin.response_started, __ATOMIC_ACQUIRE);

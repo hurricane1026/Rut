@@ -6082,7 +6082,7 @@ struct Recorder {
     bool setup(u16 requested_port = 0,
                u32 expected = 1,
                const char* response_override = nullptr,
-               u32 response_override_len = 0) {
+               size_t response_override_len = 0) {
         if (expected == 0 || expected > 4) return false;
         if ((response_override == nullptr) != (response_override_len == 0)) return false;
         if ((permit_gated_complete_response && gate_incomplete_response_close) ||
@@ -6107,10 +6107,13 @@ struct Recorder {
                                              (incomplete_first_response_fragment_count < 2u &&
                                               !gate_response_write_eof_after_prefix))))
             return false;
+        rut::range_int<1, UINT32_MAX + 1LL> length;
+        if (!length.try_set(response_override ? response_override_len
+                                              : sizeof(kBackendResponse) - 1))
+            return false;
         expected_requests = expected;
         response_bytes = response_override != nullptr ? response_override : kBackendResponse;
-        response_bytes_len =
-            response_override != nullptr ? response_override_len : sizeof(kBackendResponse) - 1;
+        response_bytes_len = length.to<decltype(response_bytes_len)>();
         for ([[maybe_unused]] const auto attempt :
              ::safecpp::checked_index_range<8>::constant<8>()) {
             listen_fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -29787,9 +29790,10 @@ static bool run_rut_iouring_gate_spike(u16 frontend_port,
     const char* response_two = fixture != nullptr && fixture->response_two != nullptr
                                    ? fixture->response_two
                                    : kGatewayResponseNormalized;
+    rut::range_int<1, RUT_DOWNSTREAM_GATE_REQUEST_CAPACITY + 1> gate_length;
     if (request_one == nullptr || request_one_length == 0 || request_two == nullptr ||
-        request_two_length == 0 || request_two_length > RUT_DOWNSTREAM_GATE_REQUEST_CAPACITY ||
-        response_one == nullptr || response_two == nullptr ||
+        !gate_length.try_set(request_two_length) || response_one == nullptr ||
+        response_two == nullptr ||
         (fixture != nullptr &&
          (fixture->source == nullptr ||
           (fixture->request_one == nullptr) != (fixture->request_one_length == 0) ||
@@ -30078,7 +30082,7 @@ static bool run_rut_iouring_gate_spike(u16 frontend_port,
     rut_downstream_gate_store(
         &mapping.gate->mode,
         live200 ? RUT_IOURING_GATE_MODE_LATE_SUCCESSOR_200 : RUT_IOURING_GATE_MODE_LATE_SUCCESSOR);
-    mapping.gate->request_two_length = static_cast<u32>(request_two_length);
+    mapping.gate->request_two_length = gate_length.to<decltype(mapping.gate->request_two_length)>();
     memcpy(mapping.gate->request_two, request_two, mapping.gate->request_two_length);
     if (!rut_downstream_gate_cas(
             &mapping.gate->state, RUT_DOWNSTREAM_GATE_DISARMED, RUT_DOWNSTREAM_GATE_ARMED)) {

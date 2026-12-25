@@ -42442,15 +42442,16 @@ TEST(route, public_ordinary_source_bounded_buffering_fragmented_success_reuses_d
     const u32 admitted_body = kBoundedResponseBufferBytes - origin_header_len;
     REQUIRE_LT(origin_header_len, kBoundedResponseBufferBytes);
     REQUIRE_GT(kBodyLen, admitted_body);
-    const auto expected_fragments =
-        ((test::checked_test_difference<size_t>(
-             test::checked_test_sum<size_t>(origin.size(), kFragmentSize), 1u)) /
-         kFragmentSize);
+    const auto expected_fragments = test::checked_test_integer<unsigned>(
+        test::checked_test_difference<size_t>(
+            test::checked_test_sum<size_t>(origin.size(), kFragmentSize), 1u) /
+        kFragmentSize);
     REQUIRE_EQ(expected_fragments, 3u);
 
     RecordingUpstream backend;
     backend.response = origin.data();
-    backend.response_len = static_cast<u32>(origin.size());
+    backend.response_len =
+        test::checked_test_integer<decltype(backend.response_len)>(origin.size());
     backend.response_after_first = kOriginTwo;
     backend.response_after_first_len = sizeof(kOriginTwo) - 1u;
     backend.response_chunk_size = kFragmentSize;

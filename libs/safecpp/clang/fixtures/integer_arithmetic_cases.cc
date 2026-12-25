@@ -1,3 +1,4 @@
+#include "arithmetic_flow_cases.h"
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/range_int.h"
 #include "system_integer_macro.h"
@@ -1716,4 +1717,38 @@ unsigned caller_cast() {
 unsigned application_all_ones() {
     // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
     return (unsigned)-1;
+}
+
+template <typename T>
+unsigned char flow_from_template(T input) {
+    const auto result = input / 2;
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return result;
+}
+template unsigned char flow_from_template<unsigned>(unsigned);
+
+unsigned char flow_list_capture(unsigned input) {
+    const unsigned quotient{input / 2};
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return quotient;
+}
+
+unsigned char flow_list_capture_fits(unsigned input) {
+    const unsigned remainder{input % 256};
+    return remainder;
+}
+
+struct FlowCleanup {
+    ~FlowCleanup();
+};
+
+unsigned char flow_with_cleanup(unsigned x) {
+    const auto result = ((void)FlowCleanup{}, x / 2);
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return result;
+}
+
+unsigned char flow_with_cleanup_fits(unsigned x) {
+    const auto result = ((void)FlowCleanup{}, x % 256);
+    return result;
 }

@@ -1,3 +1,4 @@
+#include "arithmetic_flow_cases.h"
 #include "system_integer_macro.h"
 
 // C comparisons yield int, and cleanup goto exits do not re-enter loop bodies.

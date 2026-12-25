@@ -79,9 +79,10 @@ struct StderrCapture {
         const ssize_t count = reader >= 0 ? read(reader, bytes.data(), bytes.size()) : -1;
         if (reader >= 0) close(reader);
         reader = -1;
-        output =
-            count > 0 ? std::string(bytes.data(), static_cast<std::size_t>(count)) : std::string{};
-        return restored && count >= 0;
+        safecpp::range_int<0, bytes.size() + 1> admitted_count;
+        const bool valid_count = admitted_count.try_set(count);
+        output = valid_count ? std::string(bytes.data(), admitted_count.index()) : std::string{};
+        return restored && valid_count;
     }
 
     ~StderrCapture() {
@@ -289,9 +290,11 @@ bool exact_bytes_creation_and_bounds_test() {
         poison_created
             ? pread(poisoned_owner.descriptor(), leased_bytes.data(), leased_bytes.size(), 0)
             : -1;
+    safecpp::range_int<0, leased_bytes.size() + 1> admitted_leased_count;
     ok = check(poison_created && caller_owned != expected_caller_bytes &&
-                   poisoned_owner.revalidate(diagnostic) && leased_count >= 0 &&
-                   std::string(leased_bytes.data(), static_cast<std::size_t>(leased_count)) ==
+                   poisoned_owner.revalidate(diagnostic) &&
+                   admitted_leased_count.try_set(leased_count) &&
+                   std::string(leased_bytes.data(), admitted_leased_count.index()) ==
                        expected_caller_bytes,
                "caller exact-byte poisoning changed leased source") &&
          ok;
