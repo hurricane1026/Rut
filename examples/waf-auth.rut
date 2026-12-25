@@ -1,0 +1,29 @@
+// Only submit order bodies approved for disclosure to the configured WAF.
+import "middleware/waf.rut"
+
+listen :8080
+upstream backend at "127.0.0.1:9000"
+
+@requestBodyLimit(max: 1kb)
+route POST "/orders" {
+    guard req.path == "/orders" else { return 400 }
+    guard req.uniqueHeader("Content-Type").or("") == "application/json" &&
+        req.headerCount("Content-Encoding") == 0 else { return 415 }
+    // Preserve the inspected bytes for H2 forwarding after the policy call.
+    let inspected = req.body
+    guard let document = json.parse(inspected) else { return 400 }
+    guard json.kind(document).or("") == "object" else { return 400 }
+    guard let request = waf.request(inspected) else { return 503 }
+    let pending = httpCall(env("WAF_ENDPOINT"), request, 500)
+    guard let reply = pending else { return 503 }
+    match waf.status(reply) {
+        200 => {
+            req.remove("Authorization")
+            req.remove("Cookie")
+            return forward(backend, load_balance: .roundRobin, set_body: inspected)
+        }
+        403 => { return 403 }
+        _ => { return 503 }
+    }
+}
+route "/" { return 404 }
