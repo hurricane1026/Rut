@@ -3,6 +3,33 @@
 This document explains how to build the `rut` binary and run a `.rut`
 program with it.
 
+## Limited OAuth client credentials example
+
+`examples/oauth-token.rut` provides a bounded, single-client demonstration of
+`POST /oauth/token` and `GET /protected`. Configure `CLIENT_ID` and an independent
+high-entropy `CLIENT_SECRET`, serve only over TLS, and run exactly one shard.
+Use a secret derived from at least 32 random bytes. Environment values are
+embedded in compiled artifacts, which must be protected as secrets. Do not log
+credentials, tokens, request bodies, headers or query strings.
+
+The token endpoint accepts canonical HTTP Basic credentials and exactly
+`grant_type=client_credentials`, optionally with `scope=read` in either order.
+It accepts only the exact form content type and the listed form encodings.
+It rejects unknown or duplicate fields, empty fields and alternative encodings. Successful tokens are random opaque values
+valid for 60 seconds and authorize only the `read` resource. This example does
+not provide refresh tokens, revocation, sender binding or multi-client access.
+
+The token endpoint limits each client IP to five attempts per minute with a
+burst of five. The runtime generates 429 responses without this example’s
+custom cache headers.
+
+A non-evicting per-shard table holds 4096 token digests. A full table causes
+new issuance to return 503. Expired entries are
+removed only on access, so unused expired entries can eventually fill the table
+and prevent further issuance. Restart clears the table. Hot reload can retain
+same-layout state, so restart and replace state when changing credentials,
+permissions or lifetime. A disconnect before delivery can leave a token stored.
+
 ## The execution model (read this first)
 
 The `rut` server loads a `.rut` file at startup. Compilation runs in the
