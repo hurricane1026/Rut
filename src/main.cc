@@ -16,6 +16,7 @@
 #include "rut/runtime/io_uring_memlock.h"
 #include "rut/runtime/iouring_event_loop.h"
 #include "rut/runtime/l4_proxy.h"
+#include "rut/runtime/l4_udp_proxy.h"
 #else
 #include "rut/runtime/kqueue_event_loop.h"
 #endif
@@ -258,9 +259,10 @@ static bool detect_io_uring() {
 static volatile sig_atomic_t tcp_proxy_stop = 0;
 static char tcp_proxy_host[INET_ADDRSTRLEN]{};
 static u16 tcp_proxy_port = 0;
+static bool udp_proxy_mode = false;
 
 static void tcp_proxy_ready(int, bool use_uring) {
-    write_str("TCP proxy listening on ");
+    write_str(udp_proxy_mode ? "UDP proxy listening on " : "TCP proxy listening on ");
     write_str(tcp_proxy_host);
     write_str(":");
     write_u32(tcp_proxy_port);
@@ -329,7 +331,8 @@ static void stop_tcp_proxy(int) {
     return target_is_local;
 }
 
-[[nodiscard]] static int run_tcp_proxy_cli(int argc, char** argv) {
+[[nodiscard]] static int run_tcp_proxy_cli(int argc, char** argv, bool udp) {
+    udp_proxy_mode = udp;
     using Index = range_int<1, __int128_t{INT_MAX} + 1>;
     const auto next = [](Index i) -> Index {
         range_int<1, INT_MAX> body;
@@ -342,16 +345,18 @@ static void stop_tcp_proxy(int) {
     bool force_uring = false;
     bool force_epoll = false;
     for (auto i = Index::constant<1>(); i < argc; i = next(i)) {
-        if (str_eq(argv[i.index()], "--tcp-proxy") && !listen_text) {
+        if (str_eq(argv[i.index()], udp ? "--udp-proxy" : "--tcp-proxy") && !listen_text) {
             i = next(i);
             if (i >= argc) {
-                write_str("--tcp-proxy requires two IPv4:port endpoints\n");
+                write_str(udp ? "--udp-proxy requires two IPv4:port endpoints\n"
+                              : "--tcp-proxy requires two IPv4:port endpoints\n");
                 return 1;
             }
             listen_text = argv[i.index()];
             i = next(i);
             if (i >= argc) {
-                write_str("--tcp-proxy requires two IPv4:port endpoints\n");
+                write_str(udp ? "--udp-proxy requires two IPv4:port endpoints\n"
+                              : "--tcp-proxy requires two IPv4:port endpoints\n");
                 return 1;
             }
             target_text = argv[i.index()];
@@ -369,15 +374,18 @@ static void stop_tcp_proxy(int) {
             }
             backend_seen = true;
         } else {
-            write_str("--tcp-proxy cannot be mixed with other options or arguments\n");
+            write_str(udp ? "--udp-proxy cannot be mixed with other options or arguments\n"
+                          : "--tcp-proxy cannot be mixed with other options or arguments\n");
             return 1;
         }
     }
     sockaddr_in listener{};
     sockaddr_in target{};
     if (!listen_text || !target_text || !parse_tcp_endpoint(listen_text, listener, true) ||
-        !parse_tcp_endpoint(target_text, target, false) || tcp_endpoint_loops(listener, target)) {
-        write_str("invalid TCP proxy endpoints or self-loop\n");
+        !parse_tcp_endpoint(target_text, target, false) || (udp && listener.sin_addr.s_addr == 0) ||
+        tcp_endpoint_loops(listener, target)) {
+        write_str(udp ? "invalid UDP proxy endpoints or self-loop\n"
+                      : "invalid TCP proxy endpoints or self-loop\n");
         return 1;
     }
     const bool use_uring = !force_epoll && detect_io_uring();
@@ -385,23 +393,25 @@ static void stop_tcp_proxy(int) {
         write_str("--backend io_uring requested, but io_uring is unavailable\n");
         return 1;
     }
-    const int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    const int fd =
+        socket(AF_INET, (udp ? SOCK_DGRAM : SOCK_STREAM) | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     if (fd < 0) {
-        write_str("TCP proxy socket failed\n");
+        write_str(udp ? "UDP proxy socket failed\n" : "TCP proxy socket failed\n");
         return 1;
     }
     const int reuse = 1;
-    if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) < 0 ||
+    if ((!udp && setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) < 0) ||
         bind(fd, reinterpret_cast<const sockaddr*>(&listener), sizeof(listener)) < 0 ||
-        listen(fd, SOMAXCONN) < 0) {
-        write_str("TCP proxy bind/listen failed\n");
+        (!udp && listen(fd, SOMAXCONN) < 0)) {
+        write_str(udp ? "UDP proxy bind failed\n" : "TCP proxy bind/listen failed\n");
         close(fd);
         return 1;
     }
     socklen_t size = sizeof(listener);
     if (getsockname(fd, reinterpret_cast<sockaddr*>(&listener), &size) < 0 ||
         size != sizeof(listener) || tcp_endpoint_loops(listener, target)) {
-        write_str("TCP proxy listener invalid or self-loop\n");
+        write_str(udp ? "UDP proxy listener invalid or self-loop\n"
+                      : "TCP proxy listener invalid or self-loop\n");
         close(fd);
         return 1;
     }
@@ -409,16 +419,18 @@ static void stop_tcp_proxy(int) {
     action.sa_handler = stop_tcp_proxy;
     sigemptyset(&action.sa_mask);
     if (sigaction(SIGINT, &action, nullptr) < 0 || sigaction(SIGTERM, &action, nullptr) < 0) {
-        write_str("TCP proxy signal setup failed\n");
+        write_str(udp ? "UDP proxy signal setup failed\n" : "TCP proxy signal setup failed\n");
         close(fd);
         return 1;
     }
     if (!inet_ntop(AF_INET, &listener.sin_addr, tcp_proxy_host, sizeof(tcp_proxy_host))) {
-        write_str("TCP proxy listener address invalid\n");
+        write_str(udp ? "UDP proxy listener address invalid\n"
+                      : "TCP proxy listener address invalid\n");
         close(fd);
         return 1;
     }
     tcp_proxy_port = ntohs(listener.sin_port);
+    if (udp) return rut::run_udp_proxy(fd, target, use_uring, &tcp_proxy_stop, tcp_proxy_ready);
     return rut::run_tcp_proxy(fd, target, use_uring, &tcp_proxy_stop, tcp_proxy_ready);
 }
 #endif
@@ -1459,14 +1471,14 @@ int main(int argc, char** argv) {
         write_str("Failed to ignore SIGPIPE\n");
         return 1;
     }
-    // TCP proxy is an isolated process mode; reject every HTTP option in its parser.
+    // L4 proxy modes are isolated processes; reject HTTP options in their parser.
     using ModeArgumentIndex = range_int<1, __int128_t{INT_MAX} + 1>;
     for (auto i = ModeArgumentIndex::constant<1>(); i < argc;) {
-        if (str_eq(argv[i.index()], "--tcp-proxy")) {
+        if (str_eq(argv[i.index()], "--tcp-proxy") || str_eq(argv[i.index()], "--udp-proxy")) {
 #ifdef __linux__
-            return run_tcp_proxy_cli(argc, argv);
+            return run_tcp_proxy_cli(argc, argv, str_eq(argv[i.index()], "--udp-proxy"));
 #else
-            write_str("--tcp-proxy requires Linux\n");
+            write_str("--tcp-proxy and --udp-proxy require Linux\n");
             return 1;
 #endif
         }

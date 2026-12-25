@@ -28,8 +28,35 @@ The proxy allows one additional second for readiness cancellation to finish.
 If cancellation does not finish within that period, it tears down the backend,
 closes the remaining connections and exits with a nonzero status.
 This mode cannot be combined with `.rut`, HTTP, TLS or other server options.
-It does not provide UDP, load balancing, dynamic targets, SNI routing, or
+It does not provide load balancing, dynamic targets, SNI routing, or
 application protocol inspection.
+
+## Fixed-endpoint UDP proxy (Linux)
+
+Run a separate single-shard process with a numeric unicast IPv4 listener and
+fixed numeric unicast IPv4 target.
+
+```bash
+build/src/rut --udp-proxy 127.0.0.1:18080 127.0.0.1:19090 --backend epoll
+```
+
+The listener port may be `0`, and the selected port is reported when ready.
+The target port must be nonzero. The proxy rejects obvious local self-loops.
+The backend may be `epoll`, `io_uring`, or `auto` (the default). Explicitly
+requesting unavailable io_uring fails. UDP and TCP proxy modes cannot be mixed
+with each other, `.rut`, HTTP, TLS or other server options.
+
+The proxy supports up to 128 active client address and port pairs. Each peer
+has its own upstream socket and expires after 30 seconds without successful
+datagram traffic. Datagrams up to 16 KiB, including empty datagrams, are
+forwarded as whole messages. Oversized datagrams are dropped. Each direction
+holds at most one pending datagram per peer, and excess datagrams may be dropped.
+UDP does not guarantee delivery or request-to-response correspondence. A late
+packet after port reuse cannot be isolated at the application level.
+
+SIGINT and SIGTERM immediately begin cancellation and reclaim peers. The proxy
+allows at most one second to collect cancellation completions before backend
+teardown.
 
 ## The execution model (read this first)
 
