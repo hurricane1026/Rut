@@ -222,8 +222,13 @@ __asm__(
     "ret\n"
     ".size syscall,.-syscall\n");
 
+// Linux reserves syscall results -4095 through -1 for errors.
+static int syscall_failed(long result) {
+    return result >= -4095L && result < 0;
+}
+
 static long libc_result(long result) {
-    if ((unsigned long)result >= (unsigned long)-4095) {
+    if (syscall_failed(result)) {
         int error_number;
         errno = SAFECPP_SUB_OVERFLOW(0, result, &error_number) ? EOVERFLOW : error_number;
         return -1;
@@ -347,7 +352,7 @@ __attribute__((constructor)) static void initialize(void) {
     const long mapped = rut_gate_kernel_syscall(
         SYS_mmap, 0, sizeof(*gate), PROT_READ | PROT_WRITE, MAP_SHARED, (unsigned long)fd, 0);
     close(fd);
-    if ((unsigned long)mapped >= (unsigned long)-4095) return;
+    if (syscall_failed(mapped)) return;
     gate = (struct rut_iouring_gate*)mapped;
     if (!protocol_valid()) {
         (void)rut_gate_kernel_syscall(SYS_munmap, (unsigned long)gate, sizeof(*gate), 0, 0, 0, 0);
@@ -656,7 +661,7 @@ void* mmap(void* address, size_t length, int protection, int flags, int fd, off_
                                                 (unsigned long)flags,
                                                 (unsigned long)fd,
                                                 (unsigned long)offset);
-    if ((unsigned long)result >= (unsigned long)-4095) {
+    if (syscall_failed(result)) {
         int error_number;
         errno = SAFECPP_SUB_OVERFLOW(0, result, &error_number) ? EOVERFLOW : error_number;
         return MAP_FAILED;
@@ -1441,7 +1446,7 @@ __attribute__((visibility("hidden"))) long rut_gate_io_uring_syscall(long number
                 return -1;
             }
             const long result = rut_gate_kernel_syscall(number, arg1, arg2, arg3, arg4, arg5, arg6);
-            if ((unsigned long)result >= (unsigned long)-4095) {
+            if (syscall_failed(result)) {
                 fail(RUT_IOURING_GATE_ERROR_CQ);
                 return libc_result(result);
             }

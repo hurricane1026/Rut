@@ -1,3 +1,5 @@
+#include "system_integer_macro.h"
+
 // C comparisons yield int, and cleanup goto exits do not re-enter loop bodies.
 void c_outgoing_cleanup(unsigned* out, int stop) {
     for (unsigned i = 0; i < 64; ++i) {
@@ -80,4 +82,92 @@ unsigned char c_exact_byte(unsigned short input) {
 unsigned char c_truncated_byte(unsigned short input) {
     // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
     return input >> 7;
+}
+
+signed char c_unary_negative_fits(unsigned char value) {
+    return -(value % 128);
+}
+signed char c_unary_negative_narrows(unsigned char value) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return -value;
+}
+unsigned char c_postfix_increment_same_width(unsigned char value) {
+    return value++;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+unsigned char c_prefix_increment_same_width(unsigned char value) {
+    return ++value;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+signed char c_postfix_increment_narrows(unsigned char value) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return value++;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+signed char c_prefix_increment_narrows(unsigned char value) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return ++value;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+signed char c_postfix_decrement_narrows(unsigned char value) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return value--;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+signed char c_prefix_decrement_narrows(unsigned char value) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return --value;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+unsigned char c_postfix_boundary(unsigned short value) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return value++;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+signed char c_nested_negative_fits(unsigned char value) {
+    return -(value % 128) + 0;
+}
+signed char c_nested_negative_narrows(unsigned char value) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return -value + 0;
+}
+unsigned char c_unsigned_negation_fallback(unsigned value) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return -value;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+signed char negated_minimum(signed char value) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return -value;
+}
+short widened_negation(signed char value) {
+    return -value;
+}
+signed char promoted_negation(unsigned char value) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return +(-value);
+}
+unsigned char promoted_byte(unsigned char value) {
+    return +value;
+}
+signed char promoted_postfix(unsigned char value) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return +(value++);  // expected-warning {{integer arithmetic needs a range proof}}
+}
+signed char guarded_negation(unsigned char value) {
+    if (value < 129) return -value;
+    return 0;
+}
+signed char insufficient_negation_guard(unsigned char value) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    if (value < 130) return -value;
+    return 0;
+}
+
+unsigned system_all_ones(void) {
+    return SYSTEM_ALL_ONES;
+}
+unsigned caller_literal(void) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return SYSTEM_NEGATE(1);
+}
+unsigned caller_negation(unsigned char value) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return SYSTEM_CAST(-value);
+}
+unsigned application_all_ones(void) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return (unsigned)-1;
 }

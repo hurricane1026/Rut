@@ -17378,7 +17378,7 @@ TEST(copilot4, arena_init_returns_success) {
 // mmap of near-max u64 will fail → should return error.
 TEST(copilot4, arena_init_huge_fails) {
     MmapArena a;
-    auto rc = a.init(static_cast<u64>(-1));  // ~18 exabytes
+    auto rc = a.init(UINT64_MAX);  // ~18 exabytes
     CHECK(!rc);
     // Should carry a real errno code
     CHECK(rc.error().code > 0);
@@ -17389,7 +17389,7 @@ TEST(copilot4, arena_alloc_overflow_returns_null) {
     MmapArena a;
     REQUIRE(a.init(4096).has_value());
     // size close to u64 max → overflow in (size+7) alignment
-    void* p = a.alloc(static_cast<u64>(-1));
+    void* p = a.alloc(UINT64_MAX);
     CHECK(p == nullptr);
     a.destroy();
 }

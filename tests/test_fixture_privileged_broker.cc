@@ -196,8 +196,8 @@ struct EndpointIdentity {
     ino_t directory_ino = 0;
     dev_t socket_dev = 0;
     ino_t socket_ino = 0;
-    uid_t uid = static_cast<uid_t>(-1);
-    gid_t gid = static_cast<gid_t>(-1);
+    uid_t uid = ~uid_t{0};
+    gid_t gid = ~gid_t{0};
 };
 
 struct ParentEndpoint {

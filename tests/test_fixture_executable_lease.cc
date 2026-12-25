@@ -322,7 +322,7 @@ bool argument_and_policy_rejection_test() {
                  "initial identity mismatch inherited ambient errno") &&
            okay;
     if (geteuid() == 0) {
-        if (fchownat(directory.descriptor, "program", 1, static_cast<gid_t>(-1), 0) != 0)
+        if (fchownat(directory.descriptor, "program", 1, ~gid_t{0}, 0) != 0)
             return check(false, "root wrong-owner setup");
         executable::ExecutableLease lease;
         executable::Diagnostic diagnostic;
@@ -341,9 +341,7 @@ bool argument_and_policy_rejection_test() {
             break;
         }
     if (alternate_group != getegid() && directory.executable("alternate-gid", 0700) &&
-        fchownat(
-            directory.descriptor, "alternate-gid", static_cast<uid_t>(-1), alternate_group, 0) ==
-            0) {
+        fchownat(directory.descriptor, "alternate-gid", ~uid_t{0}, alternate_group, 0) == 0) {
         executable::ExecutableLease lease;
         executable::Diagnostic diagnostic;
         const bool accepted = executable::ExecutableLease::create(

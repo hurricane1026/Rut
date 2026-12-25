@@ -2263,9 +2263,7 @@ public:
         if (metrics) {
             // If a request was in flight (started but not completed),
             // decrement requests_active to avoid a permanent leak.
-            if (c.req_start_us != 0) {
-                if (metrics->requests_active > 0) metrics->requests_active--;
-            }
+            if (c.req_start_us != 0) metrics->on_request_inactive();
             if (c.metrics_client()) metrics->on_close();
         }
         this->free_conn(c);

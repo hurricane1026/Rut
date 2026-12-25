@@ -522,10 +522,10 @@ bool process_alive(pid_t pid) {
 
 bool same_process_identity(const ProcIdentity& a, const ProcIdentity& b) {
     return a.pid == b.pid && a.ppid == b.ppid && a.sid == b.sid && a.start == b.start &&
-           a.pgid == b.pgid && a.uid == b.uid && a.uid != static_cast<uid_t>(-1) &&
-           a.gid == b.gid && a.netns == b.netns && a.exe_dev == b.exe_dev &&
-           a.exe_ino == b.exe_ino && a.exe == b.exe && a.cmdline == b.cmdline &&
-           a.no_new_privs == b.no_new_privs && a.capabilities_clear == b.capabilities_clear &&
+           a.pgid == b.pgid && a.uid == b.uid && a.uid != ~uid_t{0} && a.gid == b.gid &&
+           a.netns == b.netns && a.exe_dev == b.exe_dev && a.exe_ino == b.exe_ino &&
+           a.exe == b.exe && a.cmdline == b.cmdline && a.no_new_privs == b.no_new_privs &&
+           a.capabilities_clear == b.capabilities_clear &&
            a.supplementary_groups == b.supplementary_groups;
 }
 

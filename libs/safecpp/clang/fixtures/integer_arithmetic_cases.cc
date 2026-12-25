@@ -1,5 +1,6 @@
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/range_int.h"
+#include "system_integer_macro.h"
 
 using namespace rut;
 
@@ -1623,4 +1624,96 @@ u8 exact_unsigned_remainder(u64 word) {
 u8 large_unsigned_remainder(u64 word) {
     // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
     return word % 257;
+}
+
+signed char unary_negative_fits(unsigned char value) {
+    return -(value % 128);
+}
+signed char unary_negative_narrows(unsigned char value) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return -value;
+}
+unsigned char unary_negative_unsigned(unsigned char value) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return -value;
+}
+unsigned char postfix_increment_same_width(unsigned char value) {
+    return value++;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+unsigned char prefix_increment_same_width(unsigned char value) {
+    return ++value;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+signed char postfix_increment_narrows(unsigned char value) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return value++;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+signed char prefix_increment_narrows(unsigned char value) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return ++value;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+signed char postfix_decrement_narrows(unsigned char value) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return value--;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+signed char prefix_decrement_narrows(unsigned char value) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return --value;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+unsigned char postfix_boundary(unsigned short value) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return value++;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+signed char nested_negative_fits(unsigned char value) {
+    return -(value % 128) + 0;
+}
+signed char nested_negative_narrows(unsigned char value) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return -value + 0;
+}
+unsigned char unsigned_negation_fallback(unsigned value) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return -value;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+signed char negated_minimum(signed char value) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return -value;
+}
+short widened_negation(signed char value) {
+    return -value;
+}
+signed char promoted_negation(unsigned char value) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return +(-value);
+}
+unsigned char promoted_byte(unsigned char value) {
+    return +value;
+}
+signed char promoted_postfix(unsigned char value) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return +(value++);  // expected-warning {{integer arithmetic needs a range proof}}
+}
+signed char guarded_negation(unsigned char value) {
+    if (value < 129) return -value;
+    return 0;
+}
+signed char insufficient_negation_guard(unsigned char value) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    if (value < 130) return -value;
+    return 0;
+}
+
+unsigned system_all_ones() {
+    return SYSTEM_ALL_ONES;
+}
+unsigned caller_literal() {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return SYSTEM_NEGATE(1);
+}
+unsigned caller_cast() {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return static_cast<unsigned>(SYSTEM_NEGATIVE_ONE);
+}
+unsigned application_all_ones() {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return (unsigned)-1;
 }

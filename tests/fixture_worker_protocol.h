@@ -49,8 +49,8 @@ struct ProcIdentity {
     pid_t sid = -1;
     u64 start = 0;
     pid_t pgid = -1;
-    uid_t uid = static_cast<uid_t>(-1);
-    gid_t gid = static_cast<gid_t>(-1);
+    uid_t uid = ~uid_t{0};
+    gid_t gid = ~gid_t{0};
     ino_t netns = 0;
     dev_t exe_dev = 0;
     ino_t exe_ino = 0;
@@ -82,8 +82,8 @@ struct Report {
 
 struct Peer {
     pid_t pid = -1;
-    uid_t uid = static_cast<uid_t>(-1);
-    gid_t gid = static_cast<gid_t>(-1);
+    uid_t uid = ~uid_t{0};
+    gid_t gid = ~gid_t{0};
 };
 
 struct Child {

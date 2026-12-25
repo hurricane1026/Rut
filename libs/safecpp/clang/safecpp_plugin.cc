@@ -753,6 +753,14 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
         return product(a, b);
     }
 
+    static Range unary_result(const UnaryOperator& op, const Range& value, bool expression_value) {
+        if (op.getOpcode() == UO_Plus || (expression_value && op.isPostfix())) return value;
+        const Int one(Width, 1);
+        return op.getOpcode() == UO_Minus ? Range{-value.max, -value.min}
+               : op.isIncrementOp()       ? Range{value.min + one, value.max + one}
+                                          : Range{value.min - one, value.max - one};
+    }
+
     Range expr_range(const Expr* expr, QualType type, unsigned depth = 0) const {
         const auto limits = type_range(type);
         if (depth == 12) return limits;
@@ -802,6 +810,17 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
                     range_record_bounds(method->getParent(), &source) &&
                     fits(source, type_range(expr->getType())) && fits(source, limits))
                     return source;
+            }
+            if (const auto* op = dyn_cast<UnaryOperator>(expr);
+                op &&
+                (op->getOpcode() == UO_Plus || op->getOpcode() == UO_Minus ||
+                 op->isIncrementDecrementOp()) &&
+                op->getSubExpr()->getType()->isIntegerType()) {
+                const auto value =
+                    expr_range(op->getSubExpr(), op->getSubExpr()->getType(), next_depth);
+                const auto result = unary_result(*op, value, true);
+                if (fits(result, type_range(expr->getType())) && fits(result, limits))
+                    return result;
             }
             if (const auto* op = dyn_cast<BinaryOperator>(expr);
                 op &&
@@ -1679,7 +1698,7 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
                                    next_depth);
                 return;
             }
-            const Int zero(Width, 0), negative_one(Width, -1, true);
+            const Int zero(Width, 0), negative_one = Int::getAllOnes(Width);
             if ((taken && key(condition) == denominator && condition->getType()->isIntegerType() &&
                  fits(owner.type_range(denominator.first->getType()),
                       owner.type_range(condition->getType()))) ||
@@ -1734,7 +1753,7 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
                 return false;
             const auto lhs = infer(operation.getLHS(), &operation);
             const auto rhs = infer(operation.getRHS(), &operation);
-            const Int negative_one(Width, -1, true);
+            const Int negative_one = Int::getAllOnes(Width);
             bool nonzero = rhs.min.isStrictlyPositive() || rhs.max.isNegative();
             bool no_exception = !operation.getType()->isSignedIntegerType() ||
                                 lhs.min.sgt(limits.min) || rhs.min.sgt(negative_one) ||
@@ -1850,9 +1869,9 @@ class IntegerArithmeticVisitor : public RecursiveASTVisitor<IntegerArithmeticVis
                 return result;
             }
             if (const auto* unary = dyn_cast<UnaryOperator>(expression);
-                unary && unary->getOpcode() == UO_Minus) {
+                unary && (unary->getOpcode() == UO_Minus || unary->getOpcode() == UO_Plus)) {
                 const auto source = infer(unary->getSubExpr(), point, next_depth);
-                const Range result{-source.max, -source.min};
+                const auto result = unary_result(*unary, source, true);
                 return fits(result, limits) ? result : limits;
             }
             if (const auto* choice = dyn_cast<ConditionalOperator>(expression)) {
@@ -2026,7 +2045,7 @@ public:
         const auto b = expr_range(op->getRHS(), rhs_type);
         const auto limits = type_range(arithmetic_type);
         if (kind == BO_Div || kind == BO_Rem || kind == BO_DivAssign || kind == BO_RemAssign) {
-            const Int negative_one(Width, -1, true);
+            const Int negative_one = Int::getAllOnes(Width);
             if ((b.min.isNonPositive() && !b.max.isNegative()) ||
                 (arithmetic_type->isSignedIntegerType() && a.min == limits.min &&
                  b.min.sle(negative_one) && b.max.sge(negative_one)) ||
@@ -2079,13 +2098,43 @@ public:
             cast->isValueDependent() ||
             context.getSourceManager().isInSystemHeader(cast->getExprLoc()))
             return true;
-        const auto* op = dyn_cast<BinaryOperator>(cast->getSubExpr()->IgnoreParens());
-        if (!op || !op->getType()->isIntegerType() || !cast->getType()->isIntegerType())
+        const auto* operand = cast->getSubExpr()->IgnoreParenLValueCasts();
+        if (!operand->getType()->isIntegerType() || !cast->getType()->isIntegerType()) return true;
+        const auto* binary = dyn_cast<BinaryOperator>(operand);
+        const auto* unary = dyn_cast<UnaryOperator>(operand);
+        if ((!binary || (!arithmetic(binary->getOpcode()) && !binary->isShiftOp() &&
+                         binary->getOpcode() != BO_Div && binary->getOpcode() != BO_Rem)) &&
+            (!unary || (unary->getOpcode() != UO_Plus && unary->getOpcode() != UO_Minus &&
+                        !unary->isIncrementDecrementOp())))
             return true;
-        if (!arithmetic(op->getOpcode()) && !op->isShiftOp() && op->getOpcode() != BO_Div &&
-            op->getOpcode() != BO_Rem)
-            return true;
-        if (!fits(expr_range(op, op->getType()), type_range(cast->getType()))) {
+        // AVX-512 intrinsics and RLIM_INFINITY spell all-ones masks as
+        // (unsigned_type)-1. Keep checking arguments supplied by the caller.
+        if (unary && unary->getOpcode() == UO_Minus && cast->getType()->isUnsignedIntegerType()) {
+            const auto& sm = context.getSourceManager();
+            const auto* literal = dyn_cast<IntegerLiteral>(unary->getSubExpr()->IgnoreParens());
+            if (literal && literal->getValue().isOne() &&
+                sm.isInSystemHeader(sm.getSpellingLoc(unary->getOperatorLoc())) &&
+                sm.isInSystemHeader(sm.getSpellingLoc(literal->getLocation()))) {
+                // In C++ the integral conversion may sit inside a no-op cast.
+                const auto* written = dyn_cast<ExplicitCastExpr>(cast);
+                if (const auto* implicit = dyn_cast<ImplicitCastExpr>(cast);
+                    implicit && implicit->isPartOfExplicitCast()) {
+                    const auto parents = context.getParents(*implicit);
+                    if (parents.size() == 1) written = parents[0].get<ExplicitCastExpr>();
+                }
+                if (written && sm.isInSystemHeader(sm.getSpellingLoc(written->getBeginLoc())))
+                    return true;
+            }
+        }
+        const auto destination = type_range(cast->getType());
+        if (!fits(expr_range(operand, operand->getType()), destination)) {
+            if (unary && !unary->isIncrementDecrementOp()) {
+                const auto* function = enclosing_function(context, *unary);
+                if (guarded_function(function)) {
+                    GuardedRanges ranges{*this, function};
+                    if (fits(ranges.infer(unary, unary), destination)) return true;
+                }
+            }
             auto& diagnostics = context.getDiagnostics();
             const auto id = diagnostics.getCustomDiagID(
                 DiagnosticsEngine::Warning,
@@ -2101,10 +2150,7 @@ public:
             (!op->isIncrementDecrementOp() && op->getOpcode() != UO_Minus))
             return true;
         const auto value = expr_range(op->getSubExpr(), op->getType());
-        const Int one(Width, 1);
-        const auto result = op->getOpcode() == UO_Minus ? Range{-value.max, -value.min}
-                            : op->isIncrementOp()       ? Range{value.min + one, value.max + one}
-                                                        : Range{value.min - one, value.max - one};
+        const auto result = unary_result(*op, value, false);
         if (!fits(result, type_range(op->getType())) && !bounded_step(*op) &&
             !bounded_negation(*op))
             report(op->getOperatorLoc());

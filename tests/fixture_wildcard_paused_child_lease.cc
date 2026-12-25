@@ -91,9 +91,8 @@ bool same_bounded_exec_arguments(const BoundedExecArguments& first,
 bool same_stable_process_fields(const ProcIdentity& first, const ProcIdentity& second) {
     return first.pid == second.pid && first.ppid == second.ppid && first.sid == second.sid &&
            first.start == second.start && first.pgid == second.pgid && first.uid == second.uid &&
-           first.uid != static_cast<uid_t>(-1) && first.gid == second.gid &&
-           first.gid != static_cast<gid_t>(-1) && first.netns == second.netns &&
-           first.no_new_privs == second.no_new_privs &&
+           first.uid != ~uid_t{0} && first.gid == second.gid && first.gid != ~gid_t{0} &&
+           first.netns == second.netns && first.no_new_privs == second.no_new_privs &&
            first.capabilities_clear == second.capabilities_clear &&
            first.supplementary_groups == second.supplementary_groups;
 }
