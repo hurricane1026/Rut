@@ -34,6 +34,13 @@ struct GrpcExchange {
     AccessLogEntry log_entry;  // owned path/upstream; never borrow decoded HPACK storage
     u8 response_status;
     bool observed;
+    bool grpc_web;
+    bool web_default_content_type;
+    bool web_response_headers_seen;
+    i64 web_upload_len;
+    i64 web_upload_offset;
+    i64 web_result_len;
+    i64 web_result_offset;
     bool websocket;  // opaque Extended CONNECT exchange, with HTTP (not gRPC) errors
     bool ws_accepted;
     SlicePool::BulkHandle handle;
@@ -83,6 +90,8 @@ struct GrpcExchange {
         log_entry = {};
         response_status = 2;
         observed = false;
+        grpc_web = web_default_content_type = web_response_headers_seen = false;
+        web_upload_len = web_upload_offset = web_result_len = web_result_offset = 0;
         websocket = false;
         ws_accepted = false;
         handle = {};
