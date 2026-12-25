@@ -4689,7 +4689,7 @@ TEST(native_program, routes_only_isolated_bodies_survive_source_removal) {
         const bool is_blue = iteration.index() % 2 == 0;
         auto& config = is_blue ? first.p->config : second.p->config;
         RouteParam params[kMaxRouteParams];
-        u32 count = 0;
+        decltype(config.route_count) count = 0;
         const auto* route = config.match_canonical(
             lit_str("version"), kRouteMethodGet, params, &count, kMaxRouteParams);
         REQUIRE(route);
