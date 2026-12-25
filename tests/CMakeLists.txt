@@ -6645,3 +6645,24 @@ set_tests_properties(test_jwe_binding PROPERTIES LABELS "unit")
 if(TARGET check)
     add_dependencies(check test_jwe_binding)
 endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(test_jwe_startup test_jwe_startup.cc)
+    target_link_libraries(test_jwe_startup rut_runtime)
+    target_include_directories(test_jwe_startup PRIVATE ${PROJECT_SOURCE_DIR}/testing)
+    add_test(NAME test_jwe_startup COMMAND test_jwe_startup)
+    set_tests_properties(test_jwe_startup PROPERTIES LABELS "unit" TIMEOUT 30)
+    if(TARGET check)
+        add_dependencies(check test_jwe_startup)
+    endif()
+endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT)
+    foreach(backend IN ITEMS epoll io_uring)
+        add_test(NAME test_cli_jwe_key_${backend}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_cli_jwe_key.py
+                    $<TARGET_FILE:rut> ${backend})
+        set_tests_properties(test_cli_jwe_key_${backend} PROPERTIES
+            LABELS "cli;network" TIMEOUT 90 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+    endforeach()
+endif()

@@ -10,6 +10,7 @@
 #include "rut/runtime/error.h"
 #include "rut/runtime/event_loop.h"
 #include "rut/runtime/io_uring_init_failure.h"
+#include "rut/runtime/jwe_startup.h"
 #include "rut/runtime/metrics.h"
 #include "rut/runtime/route_table.h"
 #include "rut/runtime/shard_control.h"
@@ -104,6 +105,7 @@ struct Shard {
     pthread_t thread = 0;
     PasswordGateway automatic_password_gateway;
     bool password_gateway_started = false;
+    JweStartupGate* jwe_gate = nullptr;
     bool thread_spawned = false;  // true between spawn() and join()
 
     // Initialize shard: mmap EventLoop, init backend + arena.
@@ -385,6 +387,11 @@ struct Shard {
     // Spawn the shard's thread. Optionally pin to CPU core.
     // pin_cpu: -1 = no pinning, >=0 = pin to that core.
     core::Expected<void, Error> spawn(i32 pin_cpu = -1) {
+        // Preserve the existing entry point for shards without a startup gate.
+        return spawn(pin_cpu, nullptr);
+    }
+
+    core::Expected<void, Error> spawn(i64 pin_cpu, JweStartupGate* gate) {
         if (!loop) return core::make_unexpected(Error::make(EINVAL, Error::Source::Thread));
         if (live_log_ring && !live_log_producer.initialized())
             return core::make_unexpected(Error::make(EINVAL, Error::Source::Thread));
@@ -418,21 +425,23 @@ struct Shard {
 #ifndef __GLIBC__
         start_cpu = -1;
 #endif
-        if (pin_cpu >= 0 && pin_cpu < CPU_SETSIZE) {
+        range_int<0, CPU_SETSIZE> requested_cpu;
+        if (requested_cpu.try_set(pin_cpu)) {
+            const int cpu_id = requested_cpu.to<int>();
             cpu_set_t allowed;
             CPU_ZERO(&allowed);
             if (sched_getaffinity(0, sizeof(allowed), &allowed) == 0 &&
-                CPU_ISSET(pin_cpu, &allowed)) {
+                CPU_ISSET(cpu_id, &allowed)) {
 #ifdef __GLIBC__
                 cpu_set_t cpuset;
                 CPU_ZERO(&cpuset);
-                CPU_SET(pin_cpu, &cpuset);
+                CPU_SET(cpu_id, &cpuset);
                 // Best-effort: if setaffinity fails, continue unpinned
                 pthread_attr_setaffinity_np(&attr, sizeof(cpuset), &cpuset);
 #else
                 // musl has no affinity attribute; pin inside the new thread
                 // before it enters the event loop instead.
-                start_cpu = pin_cpu;
+                start_cpu = cpu_id;
 #endif
             }
             // If CPU not in allowed set or getaffinity failed, spawn unpinned
@@ -456,9 +465,11 @@ struct Shard {
                           })
                 loop->password_gateway = &automatic_password_gateway;
         }
+        jwe_gate = gate;
         i32 rc = pthread_create(&thread, &attr, thread_entry, this);
         pthread_attr_destroy(&attr);
         if (rc != 0) {
+            jwe_gate = nullptr;
             if (kStartedPasswordNow) {
                 automatic_password_gateway.stop();
                 password_gateway_started = false;
@@ -559,6 +570,7 @@ struct Shard {
         if (thread_spawned) {
             pthread_join(thread, nullptr);
             thread_spawned = false;
+            jwe_gate = nullptr;
             // Apply any pending updates the thread didn't consume.
             // Thread is guaranteed gone — no race.
             auto* cfg = control.pending_config.exchange(nullptr, std::memory_order_acq_rel);
@@ -654,6 +666,17 @@ private:
 #if defined(__linux__) && !defined(__GLIBC__)
     i32 start_cpu = -1;
 #endif
+    static void run_loop(Shard* self) {
+        self->control.adopt_consumers();
+        self->loop->run();
+        set_shard_consumers(nullptr);
+    }
+
+    [[gnu::noinline]] static void run_with_jwe(Shard* self) {
+        JweThreadBinding binding;
+        if (self->jwe_gate->enter(binding)) run_loop(self);
+    }
+
     static void* thread_entry(void* arg) {
         auto* self = static_cast<Shard*>(arg);
 #if defined(__linux__) && !defined(__GLIBC__)
@@ -665,9 +688,10 @@ private:
             (void)sched_setaffinity(0, sizeof(cpuset), &cpuset);
         }
 #endif
-        self->control.adopt_consumers();
-        self->loop->run();
-        set_shard_consumers(nullptr);
+        if (self->jwe_gate)
+            run_with_jwe(self);
+        else
+            run_loop(self);
         return nullptr;
     }
 
