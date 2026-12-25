@@ -283,6 +283,7 @@ enum class HirExprKind : u8 {
     ConstantTimeEqual,
     Uuid,
     RandomBytes,
+    JweDecryptDirA256Gcm,
     JsonOp,
     JsonDecode,
     HttpCallFanout,
@@ -1661,6 +1662,7 @@ struct HirRoute {
     // UUID generation is only supported in a direct route-let initializer.
     // A raw guard-let expression is currently materialized twice.
     bool uuid_init_ok = false;
+    const AstExpr* jwe_init_expr = nullptr;
     bool password_init_ok = false;
     bool has_password_prefix = false;
     struct DecoratorRef {

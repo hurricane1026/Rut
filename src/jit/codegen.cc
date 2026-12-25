@@ -8,6 +8,7 @@
 #include "rut/common/ws_message.h"
 #include "rut/compiler/call_liveness.h"
 #include "rut/compiler/http_call_profile.h"
+#include "rut/compiler/jwe_profile.h"
 #include "rut/compiler/password_profile.h"
 #include "rut/compiler/rir.h"
 #include "rut/compiler/verifier.h"
@@ -5282,6 +5283,40 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                         LLVMBuildCall2(c.builder, type, helper, args, 2, "timer.cancel"));
             break;
         }
+        case rir::Opcode::JweDecryptDirA256Gcm: {
+            auto input = c.get_value(inst.operand(0));
+            auto input_ptr = LLVMBuildExtractValue(c.builder, input, 0, "jwe.input.ptr");
+            auto input_len = LLVMBuildExtractValue(c.builder, input, 1, "jwe.input.len");
+            LLVMTypeRef params[] = {c.ptr_ty, c.ptr_ty, c.i64_ty, c.ptr_ty, c.ptr_ty, c.ptr_ty};
+            auto ft = LLVMFunctionType(c.void_ty, params, 6, 0);
+            auto fn = LLVMGetNamedFunction(c.llvm_mod, "rut_helper_jwe_decrypt_dir_a256gcm");
+            if (!fn) fn = LLVMAddFunction(c.llvm_mod, "rut_helper_jwe_decrypt_dir_a256gcm", ft);
+            auto has = LLVMBuildAlloca(c.builder, c.i8_ty, "jwe.has");
+            auto ptr = LLVMBuildAlloca(c.builder, c.ptr_ty, "jwe.ptr");
+            auto len = LLVMBuildAlloca(c.builder, c.i64_ty, "jwe.len");
+            LLVMValueRef args[] = {c.param_conn, input_ptr, input_len, has, ptr, len};
+            LLVMBuildCall2(c.builder, ft, fn, args, 6, "");
+            auto result = LLVMGetUndef(c.map_type(c.cur_fn->values[inst.result.id].type));
+            result = LLVMBuildInsertValue(c.builder,
+                                          result,
+                                          LLVMBuildLoad2(c.builder, c.i8_ty, has, "jwe.result.has"),
+                                          0,
+                                          "");
+            result =
+                LLVMBuildInsertValue(c.builder,
+                                     result,
+                                     LLVMBuildLoad2(c.builder, c.ptr_ty, ptr, "jwe.result.ptr"),
+                                     1,
+                                     "");
+            result =
+                LLVMBuildInsertValue(c.builder,
+                                     result,
+                                     LLVMBuildLoad2(c.builder, c.i64_ty, len, "jwe.result.len"),
+                                     2,
+                                     "");
+            c.set_value(inst.result, result);
+            break;
+        }
         case rir::Opcode::RandomBytes: {
             LLVMValueRef count =
                 LLVMBuildSExt(c.builder, c.get_value(inst.operand(0)), c.i64_ty, "rand.count");
@@ -7432,7 +7467,8 @@ static CodegenResult codegen_impl(const rir::Module& rir_mod,
         }
     }
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < rir_mod.func_count; ++i)
-        if (!rir::password_prefix_valid(rir_mod.functions[i.index()]) ||
+        if (!rir::jwe_profile_valid(rir_mod.functions[i.index()]) ||
+            !rir::password_prefix_valid(rir_mod.functions[i.index()]) ||
             !rir::http_call_profile_valid(rir_mod.functions[i.index()]))
             return {nullptr, nullptr, false};
     static std::atomic<i64> next_regex_module_id{1};
