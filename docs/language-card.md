@@ -5307,3 +5307,12 @@ HTTPS POST access-check. A successful response must bind its identity to the
 verified token. Sharing the Wolf signing key grants token-signing authority;
 clientIP is omitted, so Wolf cannot audit the original client. This does not add
 Rut syntax or a Wolf runtime library. See [the contract](wolf-authorization.md).
+
+
+### Fixed application approval example
+
+The [application approval example](application-approval.md) combines the
+existing consumer registry and Redis client with one atomic EVAL script. It
+binds one application and report resource to a stable owner and a separate
+reviewer. The contract covers its state transitions, report decision point,
+persistence responsibilities and fixed scope. It adds no language syntax.
