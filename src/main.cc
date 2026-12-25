@@ -1303,6 +1303,7 @@ int main(int argc, char** argv) {
     bool upstream_max_requests_specified = false;
     const char* jwt_signing_key_file = nullptr;
     const char* jwt_signing_key_id = nullptr;
+    const char* tls_identity_file = nullptr;
     const char* tls_cert_path = nullptr;
     const char* tls_key_path = nullptr;
     const char* tls_client_ca_path = nullptr;
@@ -1676,6 +1677,14 @@ int main(int argc, char** argv) {
                 }
                 i = next;
                 jwt_signing_key_id = argv[i.index()];
+            } else if (str_eq(argv[i.index()], "--tls-identity-file")) {
+                if (tls_identity_file || next >= argc ||
+                    starts_with_dash_dash(argv[next.index()]) || argv[next.index()][0] == '\0') {
+                    write_str("--tls-identity-file requires one nonempty path\n");
+                    return 1;
+                }
+                i = next;
+                tls_identity_file = argv[i.index()];
             } else if (str_eq(argv[i.index()], "--tls-cert")) {
                 if (next >= argc || starts_with_dash_dash(argv[next.index()])) {
                     write_str("--tls-cert requires a path argument\n");
@@ -1749,6 +1758,7 @@ int main(int argc, char** argv) {
         if (next_argument(i) >= argc) {
             if (str_eq(argv[i.index()], "--compile") || str_eq(argv[i.index()], "--shards") ||
                 str_eq(argv[i.index()], "--drain") || str_eq(argv[i.index()], "--pool-prealloc") ||
+                str_eq(argv[i.index()], "--tls-identity-file") ||
                 str_eq(argv[i.index()], "--tls-cert") || str_eq(argv[i.index()], "--tls-key") ||
                 str_eq(argv[i.index()], "--jwt-signing-key-file") ||
                 str_eq(argv[i.index()], "--jwt-signing-key-id") ||
@@ -1786,8 +1796,8 @@ int main(int argc, char** argv) {
             write_str("eBPF plans require a .rut source program\n");
             return 1;
         }
-        if (tls_cert_path || tls_key_path || tls_client_ca_path || tls_client_crl_path ||
-            tls_client_crl_verify_issuer || offer_h2) {
+        if (tls_identity_file || tls_cert_path || tls_key_path || tls_client_ca_path ||
+            tls_client_crl_path || tls_client_crl_verify_issuer || offer_h2) {
             write_str(
                 "eBPF plan diagnostics use source listener metadata; TLS/h2 CLI options are "
                 "unsupported\n");
@@ -1866,6 +1876,13 @@ int main(int argc, char** argv) {
         signing_id = {jwt_signing_key_id, size};
     }
 
+    if (tls_identity_file && (tls_cert_path || tls_key_path || tls_client_ca_path ||
+                              tls_client_crl_path || tls_client_crl_verify_issuer)) {
+        write_str(
+            "--tls-identity-file cannot be combined with other TLS identity or client trust "
+            "options\n");
+        return 1;
+    }
     if ((tls_cert_path && !tls_key_path) || (!tls_cert_path && tls_key_path)) {
         write_str("--tls-cert and --tls-key must be provided together\n");
         return 1;
@@ -1886,13 +1903,16 @@ int main(int argc, char** argv) {
     }
 
     TlsServerOwner tls_server;
-    if (tls_cert_path && tls_key_path) {
-        auto tls_result = create_tls_server_context(tls_cert_path,
-                                                    tls_key_path,
-                                                    offer_h2,
-                                                    tls_client_ca_path,
-                                                    tls_client_crl_path,
-                                                    tls_client_crl_verify_issuer);
+    if (tls_identity_file || (tls_cert_path && tls_key_path)) {
+        auto tls_result =
+            tls_identity_file
+                ? create_tls_server_context_from_identity_file(tls_identity_file, offer_h2)
+                : create_tls_server_context(tls_cert_path,
+                                            tls_key_path,
+                                            offer_h2,
+                                            tls_client_ca_path,
+                                            tls_client_crl_path,
+                                            tls_client_crl_verify_issuer);
         if (!tls_result) {
             write_error("Failed to initialize TLS", tls_result.error());
             return 1;

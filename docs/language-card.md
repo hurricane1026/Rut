@@ -1438,6 +1438,12 @@ HTTP/1 request-policy profiles are still not HTTP/2 serializers.
 
 ### Inbound mTLS pinned identity
 
+The CLI option `--tls-identity-file PATH` loads a private startup identity
+from one owner-only regular file containing a current server leaf certificate
+and matching unencrypted PKCS#8 key. It cannot be combined with the separate
+certificate/key or client CA/CRL options. Atomic file replacement applies on the
+next process start. See [usage](usage.md#command-line-options).
+
 The server accepts `--tls-client-ca PATH` with its existing TLS certificate
 and key options and requires a client certificate during the TLS handshake.
 The verified peer certificate's DER SHA-256 fingerprint is exposed as

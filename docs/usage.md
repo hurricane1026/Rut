@@ -161,9 +161,8 @@ route GET "/health" { return 200 }
 
 An explicit CLI port may repeat an equivalent source declaration. If both are
 present and differ, startup fails rather than silently choosing one.
-Because a source listener is explicitly cleartext, `--tls-cert`/`--tls-key`
-cannot be combined with a source `listen` declaration; CLI-only TLS remains
-supported.
+A source `listen` declaration selects cleartext and cannot be combined with
+`--tls-cert`/`--tls-key` or `--tls-identity-file`. CLI-only TLS is supported.
 
 Then:
 
@@ -194,6 +193,7 @@ gracefully before exiting.
 | `--upstream-keepalive-pool-size N` | Maximum idle plaintext HTTP/1 upstream connections per backend, per shard (0 disables reuse; total per shard remains capped at 4096) | `4096` |
 | `--tls-cert PATH` | TLS certificate (PEM); enables TLS | off |
 | `--tls-key PATH` | TLS private key (PEM); required with `--tls-cert` | off |
+| `--tls-identity-file PATH` | Private startup TLS identity file | off |
 | `--access-log PATH` | Write access logs to PATH | off |
 | `--access-log-syslog ENDPOINT` | Send access logs to a local syslog socket or a UDP collector | off |
 | `--access-log-syslog-format FORMAT` | Choose `rfc3164` or `rfc5424` | RFC 3164 locally, RFC 5424 over UDP |
@@ -205,8 +205,21 @@ without either declaration the listener defaults to `:8080`.
 Both program forms manage compilation automatically; users never need to invoke
 `rut-compile` or manage its generated native image themselves.
 
-`--tls-cert`/`--tls-key` must be given together. With TLS enabled the
-server uses the epoll backend.
+`--tls-cert`/`--tls-key` must be given together. Linux TLS supports both
+epoll and io_uring. Automatic selection prefers io_uring when available.
+
+`--tls-identity-file` loads one current server leaf certificate and its matching
+unencrypted PKCS#8 private key at startup. The PEM file contains a `CERTIFICATE`
+block followed by a `PRIVATE KEY` block. ASCII spaces, tabs, LF and CRLF are
+allowed around the blocks. The file must contain 1–65536 bytes, be a regular
+file owned by the effective user, have one hard link and mode `0400` or `0600`.
+The final path component cannot be a symbolic link. Keep parent directories
+trusted and replace the file with an atomic rename. In-place concurrent writes
+are not protected. Changes take effect at the next process start. The option
+cannot be combined with the separate certificate/key or client CA/CRL options.
+The client still verifies the server name and trust chain. Live certificate
+rotation by SIGHUP, Vault integration, configuration encryption, client trust
+reload and revocation of existing sessions are unavailable.
 
 `--upstream-keepalive-idle-timeout` is a server-wide startup setting accepting
 integers from 0 through 2147483647. Idle sockets are checked on reuse and by a
@@ -304,7 +317,7 @@ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8080/   # 200
 - **No hot reload of `.rut` at runtime.** Restart to apply changes.
 - Some environments (containers/sandboxes) can set up io_uring but not
   complete its operations; if requests connect but never respond, force
-  the epoll backend by running with TLS, or run on a host with working
+  the epoll backend with `--backend epoll`, or run on a host with working
   io_uring.
 - **io_uring ring memory counts against `RLIMIT_MEMLOCK`.** On recent
   kernels each shard's ring costs about 632 KiB at the default
