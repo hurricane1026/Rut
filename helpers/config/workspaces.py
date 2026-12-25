@@ -3,12 +3,15 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import signal
 import socket
 import stat
 import struct
 import sys
+import time
+import uuid
 
 from admin import Admin, Audit, MAX_PACKET, TEAM, private_directory, read_policy
 from config import SnapshotStore, StoreError, json_object, secure_file
@@ -90,8 +93,83 @@ def read_manifest(path):
     return result
 
 
+def load_catalog(path, instances):
+    if (type(path) is not str or '\0' in path or not os.path.isabs(path)
+            or os.path.normpath(path) != path or path == '/'):
+        raise StoreError('invalid catalog path')
+    checked_path(path)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        secure_file(fd)
+        with os.fdopen(fd, 'rb', closefd=False) as stream:
+            raw = stream.read(MAX_MANIFEST + 1)
+    finally:
+        os.close(fd)
+    if len(raw) > MAX_MANIFEST:
+        raise StoreError('invalid catalog')
+    try:
+        doc = json.loads(raw, object_pairs_hook=json_object)
+    except (ValueError, UnicodeDecodeError, RecursionError) as exc:
+        raise StoreError('invalid catalog') from exc
+    if (type(doc) is not dict or set(doc) != {'version', 'maxAgeSeconds', 'entries'}
+            or type(doc['version']) is not int or doc['version'] != 1
+            or type(doc['maxAgeSeconds']) is not int or not 1 <= doc['maxAgeSeconds'] <= 86400
+            or type(doc['entries']) is not list or len(doc['entries']) > 64):
+        raise StoreError('invalid catalog')
+    keys = set()
+    entries = []
+    for item in doc['entries']:
+        if (type(item) is not dict or set(item) != {'team', 'workspace', 'environment',
+                'cluster', 'apiId', 'apiVersion', 'observation'}):
+            raise StoreError('invalid catalog')
+        for field in ('team', 'workspace', 'environment', 'cluster', 'apiId', 'apiVersion'):
+            if type(item[field]) is not str or not TEAM.fullmatch(item[field]):
+                raise StoreError('invalid catalog')
+        agent = instances.get(item['workspace'])
+        if agent is None or agent.team != item['team']:
+            raise StoreError('invalid catalog workspace')
+        observation = item['observation']
+        if (type(observation) is not str or '\0' in observation or not os.path.isabs(observation)
+                or os.path.normpath(observation) != observation or observation == '/'):
+            raise StoreError('invalid observation path')
+        key = tuple(item[field] for field in ('team', 'workspace', 'environment', 'cluster', 'apiId', 'apiVersion'))
+        if key in keys:
+            raise StoreError('duplicate catalog entry')
+        keys.add(key)
+        entries.append(item)
+    entries.sort(key=lambda item: tuple(item[field] for field in ('team', 'workspace', 'environment', 'cluster', 'apiId', 'apiVersion')))
+    return doc['maxAgeSeconds'], entries
+
+
+def observation(path, desired, max_age):
+    try:
+        checked_path(path)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            secure_file(fd)
+            with os.fdopen(fd, 'rb', closefd=False) as stream:
+                raw = stream.read(1025)
+        finally:
+            os.close(fd)
+        if len(raw) > 1024:
+            return 'unknown', None, None
+        doc = json.loads(raw, object_pairs_hook=json_object)
+        if (type(doc) is not dict or set(doc) != {'id', 'observedAt'}
+                or type(doc['id']) is not str or not re.fullmatch('[0-9a-f]{64}', doc['id'])
+                or type(doc['observedAt']) is not int or doc['observedAt'] < 0):
+            return 'unknown', None, None
+        now = int(time.time())
+        if doc['observedAt'] > now:
+            return 'unknown', None, None
+        if now - doc['observedAt'] > max_age:
+            return 'stale', doc['id'], doc['observedAt']
+        return ('match' if desired is not None and doc['id'] == desired else 'drift'), doc['id'], doc['observedAt']
+    except (OSError, StoreError, ValueError, UnicodeDecodeError, RecursionError):
+        return 'unknown', None, None
+
+
 class Workspaces:
-    def __init__(self, manifest, compiler):
+    def __init__(self, manifest, compiler, catalog=None):
         self.instances = {}
         self.resources = []
         self.store_ids = set()
@@ -104,6 +182,7 @@ class Workspaces:
                 audit = Audit(item['audit'])
                 self.resources.append(audit)
                 self.instances[item['name']] = Admin(store, policy, audit, item['team'], item['name'])
+            self.catalog = load_catalog(catalog, self.instances) if catalog else None
         except BaseException:
             self.close()
             raise
@@ -123,15 +202,57 @@ class Workspaces:
         if (type(doc) is not dict or type(doc.get('workspace')) is not str
                 or not TEAM.fullmatch(doc['workspace'])):
             return {'status': 'invalid'}
-        admin = self.instances.get(doc.pop('workspace'))
+        workspace = doc.pop('workspace')
+        admin = self.instances.get(workspace)
         if admin is None:
             return {'status': 'denied'}
+        if doc.get('action') == 'catalog':
+            return self.catalog_request(admin, uid, workspace, doc)
         # The delegated agent authorizes UID and team before reading its store.
         return admin.handle(uid, json.dumps(doc, separators=(',', ':')).encode())
 
+    def catalog_request(self, admin, uid, workspace, doc):
+        common = {'uid': uid, 'workspace': workspace, 'team': None, 'action': 'catalog',
+                  'requestId': uuid.uuid4().hex, 'eventId': uuid.uuid4().hex,
+                  'expectedRevision': None, 'expectedId': None, 'target': None}
+
+        def finish(status, **fields):
+            if not admin.record(common, 'result', status):
+                return {'status': 'audit-unavailable'}
+            return dict(status=status, **fields)
+
+        if (set(doc) != {'action', 'team', 'requestId'} or type(doc['team']) is not str
+                or type(doc['requestId']) is not str or not TEAM.fullmatch(doc['team'])
+                or not re.fullmatch('[A-Za-z0-9_-]{8,64}', doc['requestId'])):
+            return finish('invalid')
+        common['team'] = doc['team']
+        common['requestId'] = doc['requestId']
+        roles = admin.policy.get((uid, doc['team']), set())
+        if 'blocked' in roles or not roles:
+            return finish('denied')
+        if doc['team'] != admin.team or self.catalog is None:
+            return finish('unavailable')
+        try:
+            head = admin.store.head()
+        except (OSError, StoreError):
+            return finish('store-failure')
+        max_age, entries = self.catalog
+        rows = []
+        for item in entries:
+            if item['team'] == doc['team'] and item['workspace'] == workspace:
+                row = {field: item[field] for field in ('team', 'workspace', 'environment', 'cluster', 'apiId', 'apiVersion')}
+                row['desiredId'] = head['id']
+                row['desiredRevision'] = head['revision']
+                row['state'], row['observedId'], row['observedAt'] = observation(
+                    item['observation'], head['id'], max_age)
+                rows.append(row)
+        if len(json.dumps({'status': 'ok', 'entries': rows}, separators=(',', ':')).encode()) > 32768:
+            return finish('response-too-large')
+        return finish('ok', entries=rows)
+
 
 def serve(args):
-    service = Workspaces(args.manifest, args.compiler)
+    service = Workspaces(args.manifest, args.compiler, args.catalog)
     server = None
     parent = None
     bound = False
@@ -172,6 +293,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('manifest', 'compiler', 'socket'):
         parser.add_argument('--' + name, required=True)
+    parser.add_argument('--catalog')
     parser.add_argument('--socket-mode', choices=('0600', '0660'), default='0600')
     args = parser.parse_args()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
