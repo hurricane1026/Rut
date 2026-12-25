@@ -45633,6 +45633,52 @@ struct ScopedOneShotSelectorResources {
     }
 };
 
+TEST(iouring_upstream_recv, h2_proxy_response_uses_bounded_one_shot) {
+    ScopedIoUringLoopForRetirement guard;
+    if (!guard.init()) SKIP("io_uring unavailable");
+    auto* loop = guard.loop;
+    Connection* conn = loop->alloc_conn();
+    REQUIRE(conn != nullptr);
+    ScopedOneShotSelectorResources resources;
+    resources.loop = loop;
+    resources.conn = conn;
+    decltype(conn->fd) downstream[2] = {-1, -1};
+    REQUIRE_EQ(rut::test::stream_socketpair(downstream), 0);
+    conn->fd = downstream[0];
+    resources.peer_fd = downstream[1];
+    conn->upstream_fd = dup(STDERR_FILENO);
+    REQUIRE_GE(conn->upstream_fd, 0);
+    conn->protocol = ConnProtocol::Http2;
+    conn->upstream_episode = 1;
+    conn->on_upstream_recv = &h2_on_upstream_response<IoUringEventLoop>;
+    conn->upstream_abandoned = true;
+    CHECK(loop->use_one_shot_upstream_recv(*conn));
+    conn->h2_proxy_recv_draining = true;
+    CHECK_FALSE(loop->use_one_shot_upstream_recv(*conn));
+    conn->h2_proxy_recv_draining = false;
+    conn->upstream_episode_quarantined = true;
+    CHECK_FALSE(loop->use_one_shot_upstream_recv(*conn));
+    conn->upstream_episode_quarantined = false;
+    conn->upstream_episode = 0;
+    CHECK_FALSE(loop->use_one_shot_upstream_recv(*conn));
+    conn->upstream_episode = 1;
+    conn->on_upstream_recv = nullptr;
+    CHECK_FALSE(loop->use_one_shot_upstream_recv(*conn));
+    conn->on_upstream_recv = &h2_on_upstream_response<IoUringEventLoop>;
+    conn->protocol = ConnProtocol::Http11;
+    CHECK_FALSE(loop->use_one_shot_upstream_recv(*conn));
+    conn->protocol = ConnProtocol::Http2;
+    const auto saved_fd = conn->upstream_fd;
+    conn->upstream_fd = -1;
+    CHECK_FALSE(loop->use_one_shot_upstream_recv(*conn));
+    conn->upstream_fd = saved_fd;
+    const auto saved_downstream = conn->fd;
+    conn->fd = -1;
+    CHECK_FALSE(loop->use_one_shot_upstream_recv(*conn));
+    conn->fd = saved_downstream;
+    CHECK(loop->use_one_shot_upstream_recv(*conn));
+}
+
 TEST(iouring_upstream_recv, one_shot_selector_is_narrow_and_episode_stable) {
     ScopedIoUringLoopForRetirement guard;
     if (!guard.init()) SKIP("io_uring unavailable");
