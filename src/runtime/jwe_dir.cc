@@ -78,6 +78,14 @@ bool JweDirKey::open_compact(Str compact, char* output, i64 capacity, i64* lengt
         overlap(compact.ptr, compact.len.value(), this, sizeof(*this)))
         return false;
     Wipe wipe{scratch_, sizeof(scratch_)};
+    i64 plain_len = 0;
+    if (!decrypt(compact, &plain_len) || plain_len > capacity) return false;
+    if (plain_len) memcpy(output, scratch_, static_cast<size_t>(plain_len));
+    *length = plain_len;
+    return true;
+}
+
+bool JweDirKey::decrypt(Str compact, i64* length) {
     unsigned char iv[12]{}, tag[16]{};
     Wipe wipe_iv{iv, sizeof(iv)}, wipe_tag{tag, sizeof(tag)};
     // The first two separators and fixed-size nonce have known positions.
@@ -109,8 +117,7 @@ bool JweDirKey::open_compact(Str compact, char* output, i64 capacity, i64* lengt
         !base64url_internal::decode({compact.ptr + cipher_start, cipher_len.value()},
                                     reinterpret_cast<char*>(scratch_),
                                     sizeof(scratch_),
-                                    &plain_len) ||
-        plain_len > capacity)
+                                    &plain_len))
         return false;
     ERR_clear_error();
     const bool ok = EVP_AEAD_CTX_open_gather(&ctx_,
@@ -125,8 +132,39 @@ bool JweDirKey::open_compact(Str compact, char* output, i64 capacity, i64* lengt
                                              kHeaderLength) == 1;
     ERR_clear_error();
     if (!ok) return false;
-    if (plain_len) memcpy(output, scratch_, static_cast<size_t>(plain_len));
     *length = plain_len;
+    return true;
+}
+
+bool JweDirKey::open_in_arena(Str compact, SliceArena& arena, Str* result) {
+    if (!result || overlap(result, sizeof(*result), this, sizeof(*this)) ||
+        overlap(result, sizeof(*result), &arena, sizeof(arena)) ||
+        overlap(result, sizeof(*result), compact.ptr, compact.len.value()))
+        return false;
+    for (auto* block = arena.current; block; block = block->prev)
+        if (overlap(result, sizeof(*result), block, block->size.value())) return false;
+    *result = {};
+    if (!initialized_ || !arena.current || !compact.ptr || compact.len.value() > kMaxEncoded ||
+        overlap(compact.ptr, compact.len.value(), this, sizeof(*this)) ||
+        overlap(compact.ptr, compact.len.value(), &arena, sizeof(arena)))
+        return false;
+    Wipe wipe{scratch_, sizeof(scratch_)};
+    i64 plain_len = 0;
+    if (!decrypt(compact, &plain_len)) return false;
+    range_int<0, 4097> bytes;
+    range_int<0, 262145> used;
+    if (!bytes.try_set(plain_len) || !used.try_set(arena.space_used())) return false;
+    const auto aligned = align_up<8>(bytes);
+    if ((used + aligned).value() > 262144) return false;
+    if (!plain_len) {
+        *result = {"", 0};
+        return true;
+    }
+    void* destination = arena.alloc(bytes);
+    if (!destination) return false;
+    arena.mark_sensitive();
+    memcpy(destination, scratch_, bytes.to_u64());
+    *result = {static_cast<const char*>(destination), bytes.value()};
     return true;
 }
 }  // namespace rut

@@ -1,4 +1,6 @@
+#include "rut/runtime/arena.h"
 #include "rut/runtime/jwe_dir.h"
+#include "rut/runtime/slice_pool.h"
 #include "test.h"
 
 #include <openssl/crypto.h>
@@ -176,6 +178,92 @@ TEST(jwe_dir, independent_thread_mixed_calls_do_not_allocate) {
     CHECK(result.ok);
     CHECK_EQ(result.allocations, 0u);
     CHECK_EQ(result.heap, 0u);
+}
+
+TEST(jwe_dir, arena_publication_and_failure) {
+    SlicePool pool;
+    REQUIRE(pool.init(4, 0).has_value());
+    SliceArena arena;
+    REQUIRE(arena.init(&pool).has_value());
+    char raw[32];
+    for (auto i = range_int<0, 32>::constant<0>();;) {
+        raw[i.index()] = static_cast<char>(i.value());
+        if (!i.try_set((i + range_constant<1>()).value())) break;
+    }
+    JweDirKey key;
+    REQUIRE(key.init({raw, 32}));
+    const auto before = arena.space_used();
+    Str result{};
+    CHECK_FALSE(key.open_in_arena({"bad", 3}, arena, &result));
+    CHECK_EQ(arena.space_used(), before);
+    CHECK_EQ(result.len, 0);
+    REQUIRE(key.open_in_arena({kCompact, sizeof(kCompact) - 1}, arena, &result));
+    CHECK_EQ(result.len, sizeof(kPlain) - 1);
+    CHECK_EQ(memcmp(result.ptr, kPlain, sizeof(kPlain) - 1), 0);
+    CHECK(arena.backend.sensitive);
+    arena.reset();
+    REQUIRE(key.open_in_arena({kEmpty, sizeof(kEmpty) - 1}, arena, &result));
+    CHECK_EQ(result.len, 0);
+    arena.destroy();
+    pool.destroy();
+}
+
+TEST(jwe_dir, arena_budget_and_sensitive_failure) {
+    SlicePool pool;
+    REQUIRE(pool.init(80, 0).has_value());
+    SliceArena arena;
+    REQUIRE(arena.init(&pool).has_value());
+    char raw[32];
+    for (auto i = range_int<0, 32>::constant<0>();;) {
+        raw[i.index()] = static_cast<char>(i.value());
+        if (!i.try_set((i + range_constant<1>()).value())) break;
+    }
+    JweDirKey key;
+    REQUIRE(key.init({raw, 32}));
+    Str result{};
+    REQUIRE(key.open_in_arena({kCompact, sizeof(kCompact) - 1}, arena, &result));
+    auto* plaintext = result.ptr;
+    CHECK_FALSE(key.open_in_arena({"bad", 3}, arena, &result));
+    CHECK(arena.backend.sensitive);
+    arena.reset();
+    for (auto i = range_int<0, 17>::constant<0>();;) {
+        CHECK_EQ(plaintext[i.index()], 0);
+        if (!i.try_set((i + range_constant<1>()).value())) break;
+    }
+    for (auto i = range_int<0, 31>::constant<0>();;) {
+        REQUIRE(arena.alloc(8192) != nullptr);
+        if (!i.try_set((i + range_constant<1>()).value())) break;
+    }
+    REQUIRE(arena.alloc(8168) != nullptr);
+    CHECK_EQ(arena.space_used(), 262120u);
+    REQUIRE(key.open_in_arena({kCompact, sizeof(kCompact) - 1}, arena, &result));
+    CHECK_EQ(arena.space_used(), 262144u);
+    CHECK_FALSE(key.open_in_arena({kCompact, sizeof(kCompact) - 1}, arena, &result));
+    CHECK_EQ(result.len, 0);
+    arena.destroy();
+    pool.destroy();
+}
+
+TEST(jwe_dir, exhausted_pool_does_not_publish) {
+    SlicePool pool;
+    REQUIRE(pool.init(1, 0).has_value());
+    SliceArena arena;
+    REQUIRE(arena.init(&pool).has_value());
+    REQUIRE(arena.alloc(arena.current->capacity()) != nullptr);
+    char raw[32];
+    for (auto i = range_int<0, 32>::constant<0>();;) {
+        raw[i.index()] = static_cast<char>(i.value());
+        if (!i.try_set((i + range_constant<1>()).value())) break;
+    }
+    JweDirKey key;
+    REQUIRE(key.init({raw, 32}));
+    Str result{};
+    const auto before = arena.space_used();
+    CHECK_FALSE(key.open_in_arena({kCompact, sizeof(kCompact) - 1}, arena, &result));
+    CHECK_EQ(result.len, 0);
+    CHECK_EQ(arena.space_used(), before);
+    arena.destroy();
+    pool.destroy();
 }
 
 int main(int argc, char** argv) {
