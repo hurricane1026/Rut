@@ -5432,3 +5432,10 @@ The [AI judge example](../examples/ai-judge.rut) composes the existing HTTPS
 client and AI proxy helpers with a separate synchronous evaluation endpoint.
 Its [contract](ai-judge.md) defines score, binding and failure behavior. This
 adds no language syntax.
+
+### Fixed Azure Shield Prompt check
+
+The [AI shield example](../examples/ai-shield.rut) uses the existing verified
+HTTPS client for one bounded Azure Shield Prompt request. Its
+[contract](ai-shield.md) defines the accepted shapes, key handling and limits.
+This adds no language syntax.
