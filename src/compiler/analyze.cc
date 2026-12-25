@@ -18402,6 +18402,30 @@ static FrontendResult<HirExpr> analyze_array_iter_expr(const AstExpr& expr,
         out.span = expr.span;
         return out;
     }
+    if (expr.name.eq(lit_str("jweDecryptDirA256Gcm")) &&
+        !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
+        constexpr Str detail =
+            lit_str("jweDecryptDirA256Gcm requires a direct route let and one unwrapped str");
+        if (route->jwe_init_expr != &expr || pipe_lhs || first_arg_override || expr.args.len != 1 ||
+            !expr.args[0])
+            return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
+        const AstExpr* saved = route->jwe_init_expr;
+        route->jwe_init_expr = nullptr;
+        auto input = analyze_expr(*expr.args[0], route, mod, locals, checked_local_count, binding);
+        route->jwe_init_expr = saved;
+        if (!input) return core::make_unexpected(input.error());
+        if (input->type != HirTypeKind::Str || input->may_nil || input->may_error)
+            return frontend_error(FrontendError::UnsupportedSyntax, expr.span, detail);
+        HirExpr out{};
+        out.kind = HirExprKind::JweDecryptDirA256Gcm;
+        out.type = HirTypeKind::Bytes;
+        out.may_nil = true;
+        out.span = expr.span;
+        if (!route->exprs.push(input.value()))
+            return frontend_error(FrontendError::OutOfMemory, expr.span);
+        out.lhs = &route->exprs.back();
+        return out;
+    }
     if (expr.name.eq(lit_str("randomBytes")) &&
         !user_bound_ident_name(mod, locals, checked_local_count, binding, expr.name)) {
         constexpr Str kDetail = lit_str("randomBytes expects one unwrapped i32 length");
@@ -29386,6 +29410,7 @@ static bool hir_expr_uses_request(const HirExpr& e) {
         case HirExprKind::HashDigest:
         case HirExprKind::Uuid:
         case HirExprKind::RandomBytes:
+        case HirExprKind::JweDecryptDirA256Gcm:
         case HirExprKind::ReqHeaderAll:
         case HirExprKind::ReqQueryAll:
         case HirExprKind::StringTransform:
@@ -35119,6 +35144,14 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                                      stmt.expr.kind == AstExprKind::Call &&
                                      (stmt.expr.name.eq(lit_str("uuid")) ||
                                       stmt.expr.name.eq(lit_str("randomBytes")));
+                const AstExpr* saved_jwe_init = route.jwe_init_expr;
+                route.jwe_init_expr =
+                    !stmt.is_mutable && !used_for_iter && !seen_for && !seen_wait &&
+                            !route.is_timer && !route.is_helper_scratch && !route.is_ws_callback &&
+                            !route.is_ws_terminate && stmt.expr.kind == AstExprKind::Call &&
+                            stmt.expr.name.eq(lit_str("jweDecryptDirA256Gcm"))
+                        ? &stmt.expr
+                        : nullptr;
                 auto init =
                     stmt.expr.kind == AstExprKind::Wait
                         ? analyze_wait_result_expr(stmt.expr, mod)
@@ -35141,6 +35174,7 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                                                                route.locals.data,
                                                                route.locals.len,
                                                                nullptr)));
+                route.jwe_init_expr = saved_jwe_init;
                 route.uuid_init_ok = false;
                 route.password_init_ok = false;
                 route.allow_respond_effects = saved_allow_respond_effects;
@@ -35980,6 +36014,26 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                 return frontend_error(FrontendError::UnsupportedSyntax, post_wait_local_span);
         }
 
+        if (route.has_explicit_wait || route.waits.len != 0 ||
+            route.submitted_http_calls.len != 0 || route.has_password_prefix || route.is_timer ||
+            route.is_ws_terminate || route.is_ws_callback || route.for_loops.len != 0) {
+            const HirExpr* invalid = nullptr;
+            checked_index_range<UINT32_MAX> expressions;
+            checked_index_range<HirRoute::kMaxLocals> locals;
+            if (!decltype(expressions)::try_make(route.exprs.len, &expressions) ||
+                !decltype(locals)::try_make(route.locals.len, &locals))
+                return frontend_error(FrontendError::UnsupportedSyntax, route.span);
+            for (const auto i : expressions)
+                if (route.exprs[i.index()].kind == HirExprKind::JweDecryptDirA256Gcm)
+                    invalid = &route.exprs[i.index()];
+            for (const auto i : locals)
+                if (route.locals[i.index()].init.kind == HirExprKind::JweDecryptDirA256Gcm)
+                    invalid = &route.locals[i.index()].init;
+            if (invalid)
+                return frontend_error(FrontendError::UnsupportedSyntax,
+                                      invalid->span,
+                                      lit_str("JWE requires a synchronous HTTP route"));
+        }
         if (route.has_password_prefix && route.waits.len != 0)
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   route.span,

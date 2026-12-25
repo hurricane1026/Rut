@@ -1,12 +1,10 @@
 # Internal JWE Compact decryption profile
 
-This profile is a synchronous C++ runtime facility for a fixed direct-key JWE
-Compact representation. It is not exposed as a Rut language operation. An
-internal Optional Bytes helper is registered for both ORC and native symbol
-resolution, but no Rut syntax or compiler lowering invokes it. The server can initialize the
-internal shard contexts from a trusted startup key file; rotation requires a
-restart. The key must come from trusted caller-controlled storage;
-keep key material and plaintext out of logs and public responses.
+This profile provides synchronous HTTP route decryption for a fixed direct-key
+JWE Compact representation through `jweDecryptDirA256Gcm`. The Optional Bytes
+helper is registered for both ORC and native symbol resolution. The server
+initializes shard contexts from a trusted startup key file; rotation requires a
+restart. Keep key material and plaintext out of logs and public responses.
 
 The accepted protected header is exactly the UTF-8 byte sequence
 `{"alg":"dir","enc":"A256GCM"}`, encoded canonically as
@@ -52,8 +50,7 @@ fails without disturbing the active binding. Destruction removes the binding
 before its key is cleared. `open_shard_jwe` uses the current thread's binding
 and delegates to the arena operation. It returns failure when no key is bound.
 The binding must remain on its owning thread and cannot be used reentrantly.
-This internal wrapper does not provide process startup, shard integration or a
-Rut language entry point.
+The thread binding is installed during shard startup.
 
 ## Startup key file
 
@@ -67,8 +64,12 @@ that it is listening. A key read or shard initialization failure prevents
 startup. The temporary startup key is erased after all shards have initialized
 or startup has failed. Key rotation requires restart.
 
-This option prepares internal runtime state only. It does not enable a `.rut`
-builtin, expose decryption to handlers or provide a live key reload mechanism.
+The synchronous HTTP route builtin `jweDecryptDirA256Gcm(compact)` returns
+`Bytes?`. It requires a direct top-level route `let` and one unwrapped `str`.
+Bind the result before unwrapping it. It cannot be used in a route with waits,
+HTTP callouts or asynchronous authentication helpers. It is unavailable in
+helpers, timers and WebSocket callbacks. A missing key prevents activation of
+routes that use the builtin. Key reload requires a process restart.
 
 ## Internal helper ABI
 
@@ -79,7 +80,7 @@ a present zero-length value. A missing connection, arena pool or thread binding
 fails. The arena is initialized lazily and sensitive allocations are erased
 when the arena is reset or destroyed. Callers must keep the returned view within
 the request lifetime and use independent output fields. This internal symbol
-does not make JWE available to Rut source programs.
+implements the fixed JWE route builtin.
 
 ## Standards and evidence
 

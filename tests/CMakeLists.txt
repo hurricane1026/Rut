@@ -6664,6 +6664,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT)
                     $<TARGET_FILE:rut> ${backend})
         set_tests_properties(test_cli_jwe_key_${backend} PROPERTIES
             LABELS "cli;network" TIMEOUT 90 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+        add_test(NAME test_cli_jwe_route_${backend}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_cli_jwe_route.py
+                    $<TARGET_FILE:rut> ${backend})
+        set_tests_properties(test_cli_jwe_route_${backend} PROPERTIES
+            LABELS "cli;network" TIMEOUT 90 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
     endforeach()
 endif()
 

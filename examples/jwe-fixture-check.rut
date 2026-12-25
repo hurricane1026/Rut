@@ -1,0 +1,6 @@
+// This example checks a fixed test payload. It does not authenticate a sender.
+route GET "/fixture" {
+    let pending = jweDecryptDirA256Gcm(req.header("X-Compact").or(""))
+    guard let plain = pending else { return 401 }
+    if plain == b"{\"sub\":\"fixture\"}" { return 204 } else { return 403 }
+}

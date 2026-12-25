@@ -365,6 +365,64 @@ route GET "/unix" {
     CHECK(loop_hir.error().detail.eq(lit(
         "static for-loop body bindings must be non-allocating; bind the value before the loop")));
 }
+TEST(frontend, jwe_direct_let_is_optional_bytes_and_rejects_unsafe_contexts) {
+    const char* source = R"rut(
+route GET "/fixture" {
+    let pending = jweDecryptDirA256Gcm(req.header("X-Compact").or(""))
+    guard let plain = pending else { return 401 }
+    if plain == b"fixture" { return 204 } else { return 403 }
+})rut";
+    auto tokens = lex(lit(source));
+    REQUIRE(tokens);
+    auto ast = parse_file_heap(tokens.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    REQUIRE(hir.value().routes[0].locals.len > 0);
+    const auto& init = hir.value().routes[0].locals[0].init;
+    CHECK(init.kind == HirExprKind::JweDecryptDirA256Gcm);
+    CHECK(init.type == HirTypeKind::Bytes);
+    CHECK(init.may_nil);
+    CHECK_FALSE(init.may_error);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
+    CHECK(function_has_op(rir.module.functions[0], rir::Opcode::JweDecryptDirA256Gcm));
+    rir.destroy();
+    for (const auto* bad :
+         {"route GET \"/\" { let p = jweDecryptDirA256Gcm() return 200 }",
+          "route GET \"/\" { let p = jweDecryptDirA256Gcm(b\"x\") return 200 }",
+          "route GET \"/\" { let p = jweDecryptDirA256Gcm(req.header(\"X\")) return 200 }",
+          "route GET \"/\" { guard let p = jweDecryptDirA256Gcm(\"x\") else { return 401 } return "
+          "200 }",
+          "route GET \"/\" { let p = jweDecryptDirA256Gcm(jweDecryptDirA256Gcm(\"x\")) return 200 "
+          "}",
+          "route GET \"/\" { let p = jweDecryptDirA256Gcm(\"x\") wait(10ms) return 200 }",
+          "route GET \"/\" { let jweDecryptDirA256Gcm = 1 let p = jweDecryptDirA256Gcm(\"x\") "
+          "return 200 }",
+          "route GET \"/\" { let p = jweDecryptDirA256Gcm(\"x\") guard let b = p else { return 401 "
+          "} if b == \"text\" { return 200 } else { return 400 } }"}) {
+        auto t = lex(lit(bad));
+        REQUIRE(t);
+        auto a = parse_file_heap(t.value());
+        REQUIRE(a);
+        CHECK_FALSE(analyze_file_heap(a.value()));
+    }
+    auto shadow_tokens = lex(lit(R"rut(
+func jweDecryptDirA256Gcm(_ value: str) -> str { value }
+route GET "/" {
+    let result = jweDecryptDirA256Gcm("plain")
+    return 200
+}
+)rut"));
+    REQUIRE(shadow_tokens);
+    auto shadow_ast = parse_file_heap(shadow_tokens.value());
+    REQUIRE(shadow_ast);
+    CHECK(analyze_file_heap(shadow_ast.value()));
+}
+
 TEST(frontend, random_bytes_lowers_optional_str_and_rejects_bad_arity_waits_and_shadowing) {
     const char* source = R"rut(
 route GET "/rand" {

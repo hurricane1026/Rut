@@ -43,6 +43,7 @@
 #include "rut/runtime/http_call.h"
 #include "rut/runtime/jit_dispatch.h"
 #include "rut/runtime/json.h"
+#include "rut/runtime/jwe_binding.h"
 #include "rut/runtime/rate_limit_key.h"
 #include "rut/runtime/slice_pool.h"
 #include "rut/runtime/timer_control.h"
@@ -690,6 +691,113 @@ route GET "/rand" {
             nullptr, nullptr, reinterpret_cast<const u8*>(request.data()), request.size(), &arena));
         CHECK_EQ(ok.status_code, 200);
         arena.destroy();
+        pool.destroy();
+        engine.shutdown();
+        rir.destroy();
+    }
+}
+
+TEST(jit, jwe_optional_bytes_single_evaluation) {
+    const char* source = R"rut(
+route GET "/fixture" {
+    let pending = jweDecryptDirA256Gcm(req.header("X-Compact").or(""))
+    guard let plain = pending else { return 401 }
+    if plain.count == 17 && plain == b"{\"sub\":\"fixture\"}" { return 204 } else { return 403 }
+}
+route GET "/plain" { return 204 }
+)rut";
+    constexpr char compact[] =
+        "eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..AAECAwQFBgcICQoL.PCClbqfH-DnrKO__xJsdT_4."
+        "XtZlqpvG3GR9Dwn-LOm-vA";
+    constexpr char empty[] =
+        "eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..DA0ODxAREhMUFRYX..NrSete004ormCLko4Mh23Q";
+    char key[32];
+    for (auto i = range_int<0, 32>::constant<0>();;) {
+        key[i.index()] = static_cast<char>(i.value());
+        if (!i.try_set((i + range_constant<1>()).value())) break;
+    }
+    JweThreadBinding binding;
+    REQUIRE(binding.bind({key, 32}));
+    for (const auto opt : {OptLevel::O0, OptLevel::O2}) {
+        auto tokens = lex(lit(source));
+        REQUIRE(tokens);
+        auto ast = parse_file_heap(tokens.value());
+        REQUIRE(ast);
+        auto hir = analyze_file_heap(ast.value());
+        REQUIRE(hir);
+        auto mir = build_mir_heap(hir.value());
+        REQUIRE(mir);
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(mir.value(), rir));
+        range_int<0, 1025> found;
+        auto& f = rir.module.functions[0];
+        rir::Instruction* decrypt = nullptr;
+        for (auto b : checked_index_range<rir::Function::kMaxVerifiedBlocks>::constant<
+                 rir::Function::kMaxVerifiedBlocks>()) {
+            if (b.value() >= f.block_count) break;
+            const auto& block = f.blocks[b.index()];
+            for (range_int<0, __int128_t{UINT32_MAX} + 1> n; n.value() < block.inst_count;) {
+                if (block.insts[n.index()].op == rir::Opcode::JweDecryptDirA256Gcm) {
+                    decrypt = &block.insts[n.index()];
+                    REQUIRE(found.try_set((found + range_constant<1>()).value()));
+                }
+                REQUIRE(n.try_set((n + range_constant<1>()).value()));
+            }
+        }
+        CHECK_EQ(found.value(), 1);
+        REQUIRE(decrypt);
+        decrypt->operand_count = 0;
+        CHECK_FALSE(verify_function(&f).ok);
+        CHECK_FALSE(codegen(rir.module).ok);
+        decrypt->operand_count = 1;
+        auto cg = codegen(rir.module);
+        REQUIRE(cg.ok);
+        JitEngine engine;
+        REQUIRE(engine.init());
+        engine.opt_level = opt;
+        REQUIRE(engine.compile(cg.mod, cg.ctx));
+        auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_route_0"));
+        REQUIRE(handler);
+        Connection without_pool;
+        without_pool.reset();
+        constexpr char missing_pool[] = "GET /fixture HTTP/1.1\r\nHost: local\r\n\r\n";
+        const auto rejected =
+            HandlerResult::unpack(handler(&without_pool,
+                                          without_pool.reset_jit_ctx(),
+                                          reinterpret_cast<const u8*>(missing_pool),
+                                          sizeof(missing_pool) - 1,
+                                          nullptr));
+        CHECK_EQ(rejected.status_code, 401);
+        SlicePool pool;
+        REQUIRE(pool.init(4));
+        Connection connection;
+        connection.reset();
+        connection.json_arena.backend.pool = &pool;
+        struct Case {
+            const char* input;
+            int status;
+        };
+        const Case cases[] = {{compact, 204}, {empty, 403}, {"bad", 401}};
+        for (const auto& item : cases) {
+            char request[512];
+            const auto written =
+                snprintf(request,
+                         sizeof(request),
+                         "GET /fixture HTTP/1.1\r\nHost: local\r\nX-Compact: %s\r\n\r\n",
+                         item.input);
+            range_int<1, sizeof(request)> length;
+            REQUIRE(length.try_set(written));
+            const auto result = HandlerResult::unpack(handler(&connection,
+                                                              connection.reset_jit_ctx(),
+                                                              reinterpret_cast<const u8*>(request),
+                                                              length.to<unsigned>(),
+                                                              nullptr));
+            CHECK_EQ(result.status_code, item.status);
+            if (item.status == 204) CHECK_EQ(connection.json_arena.space_used(), 24);
+            connection.reset();
+            connection.json_arena.backend.pool = &pool;
+        }
+        connection.json_arena.destroy();
         pool.destroy();
         engine.shutdown();
         rir.destroy();

@@ -484,6 +484,9 @@ void print_opcode(PrintBuf& buf, Opcode op) {
         case Opcode::Uuid:
             buf.put_cstr("uuid");
             break;
+        case Opcode::JweDecryptDirA256Gcm:
+            buf.put_cstr("jwe_decrypt_dir_a256gcm");
+            break;
         case Opcode::RandomBytes:
             buf.put_cstr("random_bytes");
             break;
@@ -1227,6 +1230,7 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
         case Opcode::Fnv32:
         case Opcode::Fnv64:
         case Opcode::RandomBytes:
+        case Opcode::JweDecryptDirA256Gcm:
         case Opcode::OptWrap:
         case Opcode::OptIsNil:
         case Opcode::OptUnwrap:

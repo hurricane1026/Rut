@@ -1722,6 +1722,16 @@ struct Builder {
         return vid;
     }
 
+    [[nodiscard]] Result<ValueId> emit_jwe_decrypt_dir_a256gcm(ValueId input, SourceLoc loc = {}) {
+        if (!val_has_type(input, TypeKind::Str)) return err(RirError::InvalidState);
+        auto* str = TRY(make_type(TypeKind::Str));
+        auto* optional = TRY(make_type(TypeKind::Optional, str));
+        auto [inst, vid] = TRY(emit(Opcode::JweDecryptDirA256Gcm, optional, loc));
+        inst->operands[0] = input;
+        inst->operand_count = 1;
+        return vid;
+    }
+
     Result<ValueId> emit_time_now_micros(SourceLoc loc = {}) {
         auto* ty = TRY(make_type(TypeKind::I64));
         return TRY(emit(Opcode::TimeNowMicros, ty, loc)).vid;

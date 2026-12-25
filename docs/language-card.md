@@ -5307,3 +5307,20 @@ HTTPS POST access-check. A successful response must bind its identity to the
 verified token. Sharing the Wolf signing key grants token-signing authority;
 clientIP is omitted, so Wolf cannot audit the original client. This does not add
 Rut syntax or a Wolf runtime library. See [the contract](wolf-authorization.md).
+
+
+### Fixed direct-key JWE decryption
+
+`jweDecryptDirA256Gcm(compact)` returns `Bytes?` for the fixed direct-key
+A256GCM profile described in [JWE decryption](jwe-dir.md). Pass one unwrapped
+`str` and bind the call directly to a top-level HTTP route `let`. Unwrap the
+result in a subsequent `guard let` or `if let`. A route using this builtin
+must not wait, make an HTTP call, or use asynchronous password or authorization
+helpers. It is unavailable in helpers, timers and WebSocket callbacks. A
+configured `--jwe-key-file` is required when activating a route that uses it.
+Authentication failure returns nil. A successfully authenticated empty
+plaintext is present and empty. Decryption alone does not establish sender
+identity, authorization, freshness or replay protection. The output is owned
+by the request and erased when its sensitive arena is released.
+
+See [the fixed fixture example](../examples/jwe-fixture-check.rut).

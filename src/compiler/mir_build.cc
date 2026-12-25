@@ -741,6 +741,21 @@ static FrontendResult<MirValue> mir_value(const HirExpr& expr,
         v.lhs = &fn->values.back();
         return v;
     }
+    if (expr.kind == HirExprKind::JweDecryptDirA256Gcm) {
+        if (!expr.lhs || expr.lhs->type != HirTypeKind::Str || expr.lhs->may_nil ||
+            expr.lhs->may_error || expr.type != HirTypeKind::Bytes || !expr.may_nil ||
+            expr.may_error)
+            return frontend_error(FrontendError::UnsupportedSyntax, expr.span);
+        auto input = mir_value(*expr.lhs, module, fn, ctx);
+        if (!input) return core::make_unexpected(input.error());
+        if (!fn->values.push(input.value()))
+            return frontend_error(FrontendError::OutOfMemory, expr.span);
+        v.kind = MirValueKind::JweDecryptDirA256Gcm;
+        v.type = MirTypeKind::Str;
+        v.may_nil = true;
+        v.lhs = &fn->values.back();
+        return v;
+    }
     if (expr.kind == HirExprKind::RandomBytes) {
         if (!expr.lhs || expr.lhs->type != HirTypeKind::I32 || expr.lhs->may_nil ||
             expr.lhs->may_error || expr.type != HirTypeKind::Str || !expr.may_nil || expr.may_error)

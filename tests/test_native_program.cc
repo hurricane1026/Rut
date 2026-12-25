@@ -43,6 +43,7 @@
 #include "rut/runtime/collected_values.h"
 #include "rut/runtime/connection_base.h"
 #include "rut/runtime/ebpf_plan.h"
+#include "rut/runtime/jwe_binding.h"
 #include "rut/runtime/mapped_array.h"
 #include "rut/runtime/password_gateway.h"
 #include "rut/runtime/slice_pool.h"
@@ -162,6 +163,68 @@ bool load(Source& source, NativeProgram& p, u8 opt = 2) {
     return ok;
 }
 }  // namespace
+
+TEST(native_program, jwe_route_metadata_and_execution) {
+    Source source;
+    REQUIRE(source.fd >= 0);
+    REQUIRE(source.append(R"rut(
+route GET "/fixture" {
+    let pending = jweDecryptDirA256Gcm(req.header("X-Compact").or(""))
+    guard let plain = pending else { return 401 }
+    if plain.count == 17 && plain == b"{\"sub\":\"fixture\"}" { return 204 } else { return 403 }
+}
+route GET "/plain" { return 204 }
+)rut"));
+    constexpr char compact[] =
+        "eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..AAECAwQFBgcICQoL.PCClbqfH-DnrKO__xJsdT_4."
+        "XtZlqpvG3GR9Dwn-LOm-vA";
+    constexpr char empty[] =
+        "eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..DA0ODxAREhMUFRYX..NrSete004ormCLko4Mh23Q";
+    char key[32];
+    for (auto i = range_int<0, 32>::constant<0>();;) {
+        key[i.index()] = static_cast<char>(i.value());
+        if (!i.try_set((i + range_constant<1>()).value())) break;
+    }
+    JweThreadBinding binding;
+    REQUIRE(binding.bind({key, 32}));
+    for (const auto opt : {u8{0}, u8{2}}) {
+        Program owner;
+        REQUIRE(owner.p);
+        char error[512]{};
+        REQUIRE_MSG(load_native_program(source.path, *owner.p, error, sizeof(error), opt), error);
+        auto& config = owner.p->config;
+        REQUIRE_EQ(config.route_count, 2);
+        CHECK_EQ(config.routes[0].needs_jwe, 1);
+        CHECK_EQ(config.routes[1].needs_jwe, 0);
+        SlicePool pool;
+        REQUIRE(pool.init(4));
+        ConnectionBase conn{};
+        conn.json_arena.backend.pool = &pool;
+        struct Case {
+            const char* input;
+            int status;
+        };
+        const Case cases[] = {{compact, 204}, {empty, 403}, {"bad", 401}};
+        for (const auto& item : cases) {
+            char request[512];
+            const auto written =
+                snprintf(request,
+                         sizeof(request),
+                         "GET /fixture HTTP/1.1\r\nHost: local\r\nX-Compact: %s\r\n\r\n",
+                         item.input);
+            range_int<1, sizeof(request)> length;
+            REQUIRE(length.try_set(written));
+            jit::HandlerCtx ctx{};
+            const auto result = jit::HandlerResult::unpack(config.routes[0].fn(
+                &conn, &ctx, reinterpret_cast<const u8*>(request), length.to<unsigned>(), nullptr));
+            CHECK_EQ(result.status_code, item.status);
+            if (item.status == 204) CHECK_EQ(conn.json_arena.space_used(), 24);
+            conn.json_arena.reset();
+        }
+        conn.json_arena.destroy();
+        pool.destroy();
+    }
+}
 
 TEST(native_program, rate_limit_wide_fields_round_trip_through_native_config) {
     Source source;
