@@ -2416,6 +2416,7 @@ struct GrpcDriveFixture {
     u32 downstream_last_send_len = 0;
     bool saw_downstream_stream3 = false;
     bool saw_window_update = false;
+    bool receive_submitted = false;
     u32 released = 0;
     bool closed = false;
     GrpcDriveFixture() {
@@ -2445,7 +2446,10 @@ struct GrpcDriveFixture {
         }
         return true;
     }
-    bool submit_recv(Connection&) { return true; }
+    bool submit_recv(Connection&) {
+        receive_submitted = true;
+        return true;
+    }
     bool submit_connect(Connection&, const void*, u32) { return true; }
     bool submit_send_upstream(Connection&, const u8*, u32) { return true; }
     bool submit_recv_upstream(Connection&) { return true; }
@@ -2994,6 +2998,71 @@ TEST(grpc_proxy, direct_http2_proxy_rejects_missing_scheme_before_upstream) {
     CHECK_EQ(h2.grpc.active, 0u);
     CHECK_FALSE(loop.grpc_upstreams.valid());
     CHECK_EQ(downstream.send_buf.len(), 0u);
+}
+
+TEST(grpc_proxy, idle_downstream_pump_does_not_synthesize_upstream_receive) {
+    GrpcDriveFixture loop;
+    REQUIRE(loop.pool_ready);
+    Connection upstream;
+    upstream.reset();
+    u8 upstream_send[512]{};
+    u8 upstream_recv[512]{};
+    upstream.send_slice = SliceSlot::from_raw(upstream_send, SlicePool::kSliceSize);
+    upstream.send_buf.bind(upstream_send, sizeof(upstream_send));
+    bind_test_receive_buffer(upstream, upstream_recv, sizeof(upstream_recv));
+    Http2Conn upstream_h2;
+    upstream_h2.init_client();
+    upstream_h2.preface_seen = true;
+    upstream_h2.our_settings_sent = true;
+    upstream_h2.peer_settings_seen = true;
+    upstream_h2.grpc.upstream = true;
+    upstream_h2.grpc.preface_sent = true;
+    loop.bind_h2(upstream, &upstream_h2);
+    Connection downstream[2];
+    Http2Conn down_h2[2];
+    GrpcExchange* exchanges[2]{};
+    for (const auto slot : checked_index_range<2>::constant<2>()) {
+        auto& down = slot.at(downstream);
+        auto& h2 = slot.at(down_h2);
+        down.reset();
+        down.on_send = &pending_send;
+        h2.init_client();
+        h2.preface_seen = true;
+        h2.our_settings_sent = true;
+        h2.peer_settings_seen = true;
+        loop.bind_h2(down, &h2);
+        REQUIRE(h2.open_stream(1));
+        const decltype(GrpcExchange::upstream_stream) sid = slot.value() == 0 ? 1 : 3;
+        REQUIRE(upstream_h2.open_stream(sid));
+        auto* x = grpc_allocate_exchange(loop.pool);
+        REQUIRE(x);
+        slot.at(exchanges) = x;
+        x->upstream = loop.conn_handle_of(upstream);
+        x->downstream = loop.conn_handle_of(down);
+        x->upstream_stream = sid;
+        x->downstream_stream = 1;
+        x->request_headers_sent = true;
+        x->request_end_sent = true;
+        REQUIRE(grpc_attach(upstream_h2, x));
+        REQUIRE(grpc_attach(h2, x));
+    }
+    u8 output[512]{};
+    CHECK_EQ(grpc_pump_downstream(&loop, downstream[0], output, sizeof(output)), 0);
+    CHECK_FALSE(loop.receive_submitted);
+    CHECK_EQ(loop.downstream_sends, 0);
+    CHECK_EQ(upstream_h2.grpc.active, 2);
+
+    auto* active = exchanges[1];
+    active->response_headers_sent = true;
+    active->download_len = 17;
+    memset(active->download, 'a', 17);
+    auto* origin_stream = upstream_h2.find_stream(3);
+    REQUIRE(origin_stream);
+    origin_stream->manual_window = true;
+    origin_stream->recv_unconsumed = 17;
+    CHECK_GT(grpc_pump_downstream(&loop, downstream[1], output, sizeof(output)), 0);
+    CHECK(loop.receive_submitted);
+    CHECK(loop.saw_window_update);
 }
 
 TEST(grpc_proxy, grpc_pump_is_not_blocked_by_ordinary_outbound_window) {

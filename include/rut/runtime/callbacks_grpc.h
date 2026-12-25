@@ -2109,6 +2109,7 @@ template <typename Loop>
                 done = true;
             }
             const ConnHandle up_handle = x->upstream;
+            if (n) h.grpc.set_cursor(grpc_stream_slot(kSlot, GrpcProxyState::Slot::constant<1>()));
             if (done) {
                 x->response_end_sent = true;
                 if (x->websocket && x->failure && x->response_headers_sent)
@@ -2117,15 +2118,15 @@ template <typename Loop>
                     h2_close_stream(&h, x->downstream_stream);
                 grpc_release(loop, x, x->failure || !x->request_end_sent);
             }
-            if (Connection* up = grpc_resolve_conn(loop, up_handle); up) {
-                if (const Http2Conn* up_h2 = grpc_resolve_h2(loop, *up);
-                    up_h2 && !up_h2->grpc.busy && !up_h2->grpc.connecting) {
-                    // Produce the returned response-window credit before the next read.
-                    grpc_on_upstream_data<Loop>(loop, *up, {up->id, 1, 0, 0, IoEventType::Recv, 0});
-                }
-            }
             if (n) {
-                h.grpc.set_cursor(grpc_stream_slot(kSlot, GrpcProxyState::Slot::constant<1>()));
+                if (Connection* up = grpc_resolve_conn(loop, up_handle); up) {
+                    if (const Http2Conn* up_h2 = grpc_resolve_h2(loop, *up);
+                        up_h2 && !up_h2->grpc.busy && !up_h2->grpc.connecting) {
+                        // Flush returned response credit only after progress.
+                        grpc_on_upstream_data<Loop>(
+                            loop, *up, {up->id, 1, 0, 0, IoEventType::Recv, 0});
+                    }
+                }
                 return n;
             }
         } while (step.value() != 0);
