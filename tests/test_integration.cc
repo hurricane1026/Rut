@@ -29,6 +29,7 @@
 #include "rut/runtime/callbacks_impl.h"
 #include "rut/runtime/compile_to_config.h"
 #include "rut/runtime/epoll_event_loop.h"
+#include "rut/runtime/format_integer.h"
 #include "rut/runtime/hpack.h"
 #include "rut/runtime/http2_conn.h"
 #include "rut/runtime/http2_frame.h"
@@ -2654,16 +2655,108 @@ TEST(timer_dsl, no_shard_selector_defaults_to_every_shard) {
     rir.destroy();
 }
 
-// Timers don't consume HTTP-route capacity: the routes vector is sized
-// kMaxRoutes + kMaxTimers, and analyze.cc caps HTTP routes at kMaxRoutes
-// independently of timers. A full-route-table boundary test isn't expressible in
-// source (96 brace-routes exceed the 512-token lexer cap), so this asserts the
-// structural headroom that makes the independence hold.
-TEST(timer_dsl, timers_have_dedicated_route_headroom) {
+// Place all timers first so the last HTTP handler occupies the final function
+// slot, independently of its runtime route ordinal.
+static bool route_capacity_source(char (&source)[8192],
+                                  rut::i64 routes,
+                                  rut::i64 timers,
+                                  rut::Str* result) {
     using namespace rut;
-    auto mod = rut::make_mapped<HirModule>();  // HirModule is too large for the stack
-    const u32 cap = sizeof(mod->routes.data) / sizeof(mod->routes.data[0]);
-    CHECK_EQ(cap, HirModule::kMaxRoutes + HirModule::kMaxTimers);
+    checked_index_range<HirModule::kMaxTimers + 1> timer_slots;
+    checked_index_range<HirModule::kMaxRoutes + 1> route_slots;
+    if (!result ||
+        !checked_index_range<HirModule::kMaxTimers + 1>::try_make(timers, &timer_slots) ||
+        !checked_index_range<HirModule::kMaxRoutes + 1>::try_make(routes, &route_slots))
+        return false;
+    json::Writer writer{source, sizeof(source)};
+    for (const auto slot : timer_slots) {
+        char digits[kFormatIntegerBufferSize];
+        writer.text(lit_str("timer t"));
+        writer.text(format_integer(slot.value(), digits));
+        writer.text(lit_str(", every: 1s { }\n"));
+    }
+    for (const auto slot : route_slots) {
+        char digits[kFormatIntegerBufferSize];
+        writer.text(lit_str("route GET \"/route"));
+        writer.text(format_integer(slot.value(), digits));
+        writer.text(lit_str("\" { return 200 }\n"));
+    }
+    return writer.ok && Str::try_make(source, writer.len, result);
+}
+
+TEST(timer_dsl, route_capacity_preserves_independent_timer_slots) {
+    using namespace rut;
+    for (const auto count : {97, 128}) {
+        char source[8192];
+        Str input;
+        REQUIRE(route_capacity_source(source, count, HirModule::kMaxTimers, &input));
+        auto lexed = lex(input);
+        REQUIRE(lexed);
+        auto ast = parse_file(lexed.value());
+        REQUIRE(ast);
+        auto hir = analyze_file(*ast.value());
+        REQUIRE(hir);
+        const auto function_count = range_int{count} + range_int{HirModule::kMaxTimers};
+        CHECK_EQ(hir.value()->routes.len, function_count.value());
+        auto mir = build_mir(*hir.value());
+        REQUIRE(mir);
+        CHECK_EQ(mir.value()->functions.len, function_count.value());
+        FrontendRirModule rir{};
+        REQUIRE(lower_to_rir(*mir.value(), rir));
+        REQUIRE_EQ(rir.module.func_count, function_count.value());
+        range_int<0, MirModule::kMaxFunctions> last;
+        REQUIRE(last.try_set((function_count - range_constant<1>()).value()));
+        CHECK(rir.module.functions[last.index()].route_pattern.eq(
+            count == 128 ? lit_str("/route127") : lit_str("/route96")));
+        CHECK_FALSE(rir.module.functions[last.index()].is_timer);
+#if RUT_ENABLE_JIT_TESTS
+        if (count == 128) {
+            auto cg = jit::codegen(rir.module);
+            REQUIRE(cg.ok);
+            jit::JitEngine engine;
+            REQUIRE(engine.init());
+            REQUIRE(engine.compile(cg.mod, cg.ctx));
+            auto cfg = make_mapped<RouteConfig>();
+            REQUIRE(cfg);
+            REQUIRE(populate_route_config(*cfg, rir.module));
+            REQUIRE(register_jit_routes(*cfg, rir.module, engine));
+            CHECK_EQ(cfg->route_count, 128);
+            CHECK_EQ(cfg->timer_count, 16);
+            constexpr char path[] = "/route127";
+            const RouteEntry* route =
+                cfg->match(reinterpret_cast<const u8*>(path), sizeof(path) - 1, kRouteMethodGet);
+            REQUIRE(route);
+            REQUIRE(route->fn);
+            jit::HandlerCtx ctx{};
+            const auto result =
+                jit::HandlerResult::unpack(route->fn(nullptr, &ctx, nullptr, 0, nullptr));
+            CHECK(result.action == jit::HandlerAction::ReturnStatus);
+            CHECK_EQ(result.status_code, 200);
+            engine.shutdown();
+        }
+#endif
+        rir.destroy();
+    }
+}
+
+TEST(timer_dsl, route_and_timer_limits_fail_independently) {
+    using namespace rut;
+    struct Limits {
+        i64 routes;
+        i64 timers;
+    };
+    for (const Limits limits : {Limits{129, 0}, Limits{0, 17}}) {
+        char source[8192];
+        Str input;
+        REQUIRE(route_capacity_source(source, limits.routes, limits.timers, &input));
+        auto lexed = lex(input);
+        REQUIRE(lexed);
+        auto ast = parse_file(lexed.value());
+        REQUIRE(ast);
+        auto hir = analyze_file(*ast.value());
+        REQUIRE(!hir);
+        CHECK(hir.error().code == FrontendError::TooManyItems);
+    }
 }
 
 // Declaring more than kMaxTimers timers is a deterministic frontend error, not a

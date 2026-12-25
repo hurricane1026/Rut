@@ -7793,6 +7793,21 @@ reason-phrase body for HEAD while retaining the representation Content-Length.
 
 Compile-time built **radix trie**. The JIT compiler can compile the trie traversal into a series of switch/jump instructions.
 
+A compiled program admits at most 128 HTTP routes in total across global and
+Host-scoped routes, plus up to 16 independent timers. For example, 16 API
+versions with eight resource routes each fill the HTTP route table. Token,
+response-body, policy, upstream, Host-scope and other limits remain independent
+and can be reached first. Routes are configured statically. Dynamic version
+management and unbounded route counts remain unsupported.
+
+Compiler storage has fixed capacity. The additional route and MIR slots increase
+memory use even for small programs. On Linux x86_64 Release `rut-compile` at O2,
+peak RSS for one HTTP route and one timer measured 362,360 KiB before and
+407,576 KiB after this change. The `examples/browser-session-exchange.rut` workload
+measured 2,976,048 KiB before and 3,176,372 KiB after. Results vary with workload
+and platform. Imports also allocate compiler modules. Runtime configuration and
+native artifact layout are unchanged.
+
 ```
 /api/v1/users       → handler_1
 /api/v1/users/:id   → handler_2  (captures req.params.id)
