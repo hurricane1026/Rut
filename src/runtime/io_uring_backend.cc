@@ -2386,9 +2386,12 @@ IoUringBackend::EventCount IoUringBackend::harvest(IoEvent* events,
             event.result = cqe->res;
             if (type == IoEventType::L4Ready && cqe->res >= 0) {
                 const auto bits = range_int{cqe->res}.max(range_constant<0>()).to_u64();
-                event.result = ((bits & POLLIN) ? kL4Read : 0) | ((bits & POLLOUT) ? kL4Write : 0) |
-                               ((bits & (POLLHUP | POLLRDHUP)) ? kL4Hangup : 0) |
-                               ((bits & (POLLERR | POLLNVAL)) ? kL4Error : 0);
+                const IoL4Mask mask =
+                    ((bits & POLLIN) ? kL4Read : IoL4Mask::None) |
+                    ((bits & POLLOUT) ? kL4Write : IoL4Mask::None) |
+                    ((bits & (POLLHUP | POLLRDHUP)) ? kL4Hangup : IoL4Mask::None) |
+                    ((bits & (POLLERR | POLLNVAL)) ? kL4Error : IoL4Mask::None);
+                event.result = static_cast<IoEvent::Result>(std::to_underlying(mask));
             }
             ++head;
             count = next_count;

@@ -49,11 +49,22 @@ enum class IoEventType : u8 {
 static_assert(std::to_underlying(IoEventType::Count) == 13u,
               "IoEventType should keep all runtime event tags and remain small");
 
-using IoL4Mask = u64;
-inline constexpr IoL4Mask kL4Read = 1;
-inline constexpr IoL4Mask kL4Write = 2;
-inline constexpr IoL4Mask kL4Hangup = 4;
-inline constexpr IoL4Mask kL4Error = 8;
+enum class IoL4Mask : u64 {
+    None = 0,
+    Read = 1,
+    Write = 2,
+    Hangup = 4,
+    Error = 8,
+};
+
+[[nodiscard]] constexpr IoL4Mask operator|(IoL4Mask left, IoL4Mask right) {
+    return static_cast<IoL4Mask>(std::to_underlying(left) | std::to_underlying(right));
+}
+
+inline constexpr IoL4Mask kL4Read = IoL4Mask::Read;
+inline constexpr IoL4Mask kL4Write = IoL4Mask::Write;
+inline constexpr IoL4Mask kL4Hangup = IoL4Mask::Hangup;
+inline constexpr IoL4Mask kL4Error = IoL4Mask::Error;
 
 // Future upstream-event token layout in the existing 64-bit user_data budget:
 // [63:56] aux (8 bits) | [55:32] upstream episode (24 bits) |

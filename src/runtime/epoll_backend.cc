@@ -1443,8 +1443,8 @@ void EpollBackend::cancel_accept() {
             auto& entry = l4_fds[index.to<decltype(connection_capacity)>()];
             if (entry.fd < 0 || entry.epoch != token.generation) continue;
             const auto flags = ep_event.events;
-            const IoL4Mask common = (flags & (EPOLLHUP | EPOLLRDHUP) ? kL4Hangup : 0u) |
-                                    (flags & EPOLLERR ? kL4Error : 0u);
+            const IoL4Mask common = (flags & (EPOLLHUP | EPOLLRDHUP) ? kL4Hangup : IoL4Mask::None) |
+                                    (flags & EPOLLERR ? kL4Error : IoL4Mask::None);
             bool read = entry.read.armed && (flags & (EPOLLIN | EPOLLRDHUP | EPOLLHUP | EPOLLERR));
             bool write = entry.write.armed && (flags & (EPOLLOUT | EPOLLHUP | EPOLLERR));
             const auto read_watch = entry.read;
@@ -1463,9 +1463,10 @@ void EpollBackend::cancel_accept() {
                     event.conn_id = read_watch.id;
                     event.type = IoEventType::L4Ready;
                     event.non_upstream_generation = read_watch.generation;
-                    event.result = installed ? static_cast<IoEvent::Result>(
-                                                   common | ((flags & EPOLLIN) ? kL4Read : 0u))
-                                             : -EIO;
+                    event.result =
+                        installed ? static_cast<IoEvent::Result>(std::to_underlying(
+                                        common | ((flags & EPOLLIN) ? kL4Read : IoL4Mask::None)))
+                                  : -EIO;
                 });
             if (write) {
                 if (out < out_limit.value())
@@ -1473,19 +1474,21 @@ void EpollBackend::cancel_accept() {
                         event.conn_id = write_watch.id;
                         event.type = IoEventType::L4Ready;
                         event.non_upstream_generation = write_watch.generation;
-                        event.result = installed
-                                           ? static_cast<IoEvent::Result>(
-                                                 common | ((flags & EPOLLOUT) ? kL4Write : 0u))
-                                           : -EIO;
+                        event.result =
+                            installed
+                                ? static_cast<IoEvent::Result>(std::to_underlying(
+                                      common | ((flags & EPOLLOUT) ? kL4Write : IoL4Mask::None)))
+                                : -EIO;
                     });
                 else {
                     range_int<0, kPendingCap> pending;
                     if (!pending.try_set(pending_count)) RUT_TRAP("L4 completion queue full");
                     auto& event = pending_completions[pending.index()];
                     event = {write_watch.id,
-                             installed ? static_cast<IoEvent::Result>(
-                                             common | ((flags & EPOLLOUT) ? kL4Write : 0u))
-                                       : -EIO,
+                             installed
+                                 ? static_cast<IoEvent::Result>(std::to_underlying(
+                                       common | ((flags & EPOLLOUT) ? kL4Write : IoL4Mask::None)))
+                                 : -EIO,
                              0,
                              0,
                              IoEventType::L4Ready,
