@@ -5934,6 +5934,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter
             set_tests_properties(test_redis_pipeline_live_${backend}_${pipeline_tls} PROPERTIES
                 LABELS "integration;network;docker" TIMEOUT 300 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
         endforeach()
+        foreach(usage_opt 0 2)
+            add_test(NAME test_usage_metering_${backend}_opt${usage_opt}
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_usage_metering.py
+                    --server $<TARGET_FILE:rut>
+                    --source ${PROJECT_SOURCE_DIR}/examples/usage-metering.rut
+                    --fixtures ${CMAKE_CURRENT_SOURCE_DIR}/fixtures
+                    --backend ${backend} --opt ${usage_opt})
+            set_tests_properties(test_usage_metering_${backend}_opt${usage_opt} PROPERTIES
+                LABELS "integration;network;docker;kong-core" TIMEOUT 120 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+        endforeach()
         add_test(NAME test_redis_commands_live_${backend}
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_redis_commands.py
                 --server $<TARGET_FILE:rut> --library ${PROJECT_SOURCE_DIR}/examples/clients

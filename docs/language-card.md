@@ -5307,3 +5307,11 @@ HTTPS POST access-check. A successful response must bind its identity to the
 verified token. Sharing the Wolf signing key grants token-signing authority;
 clientIP is omitted, so Wolf cannot audit the original client. This does not add
 Rut syntax or a Wolf runtime library. See [the contract](wolf-authorization.md).
+
+
+### Fixed usage metering example
+
+The [usage metering example](usage-metering.md) combines the consumer registry
+and Redis client for atomic idempotent report-call counting in one configured
+period. The contract defines its capacity, authorization, failure behavior and
+persistence responsibilities. It adds no language syntax.
