@@ -6593,6 +6593,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter
     endforeach()
 endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter_FOUND)
+    add_test(NAME test_site_release
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_site_release.py
+            --server $<TARGET_FILE:rut> --compiler $<TARGET_FILE:rut-compile>
+            --config-cli ${PROJECT_SOURCE_DIR}/helpers/config/config.py
+            --release-cli ${PROJECT_SOURCE_DIR}/helpers/config/release.py)
+    set_tests_properties(test_site_release PROPERTIES
+        LABELS "integration;network;kong-core" TIMEOUT 120 RUN_SERIAL TRUE)
+
     add_test(NAME test_offline_gitops
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_gitops.py
             --compiler $<TARGET_FILE:rut-compile>
