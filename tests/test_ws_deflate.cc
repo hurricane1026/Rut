@@ -547,6 +547,145 @@ TEST(ws_deflate, inspector_rejects_decoded_limit_and_invalid_utf8_before_applica
     }
 }
 
+TEST(ws_deflate, split_compressed_utf8_ping_and_empty_final_flush) {
+    for (bool masked : {false, true}) {
+        Owner sender, local;
+        REQUIRE(sender.init());
+        REQUIRE(local.init());
+        const std::vector<u8> expected = {0xf0, 0x9f, 0x98, 0x80, 0xe2, 0x82, 0xac};
+        u8 compressed[128]{};
+        i64 length = 0;
+        REQUIRE_EQ(
+            ws_deflate_payload(
+                *sender.codec(), expected.data(), 7, compressed, sizeof(compressed), &length),
+            WsDeflateStatus::Ok);
+        range_int<1, 129> bounded;
+        REQUIRE(bounded.try_set(length));
+        WsInspector inspector{};
+        inspector.masked = masked;
+        inspector.from_client = masked;
+        inspector.max_message_size = 32;
+        MessageProbe probe{&expected};
+        u8 message[32]{}, output[256]{};
+        i64 consumed = 0, produced = 0;
+        range_int<0, 128> cursor;
+        do {
+            const auto wire = frame(cursor.value() == 0 ? WsOpcode::Text : WsOpcode::Continuation,
+                                    false,
+                                    masked,
+                                    cursor.value() == 0,
+                                    compressed + cursor.index(),
+                                    1);
+            range_int<0, 256> wire_size;
+            REQUIRE(wire_size.try_set(wire.size()));
+            REQUIRE_EQ(ws_inspect(inspector,
+                                  wire.data(),
+                                  wire_size.value(),
+                                  output,
+                                  sizeof(output),
+                                  message,
+                                  sizeof(message),
+                                  observe_message,
+                                  &probe,
+                                  &consumed,
+                                  &produced,
+                                  nullptr,
+                                  0,
+                                  nullptr,
+                                  0,
+                                  local.codec()),
+                       WsInspectStatus::Ok);
+            CHECK_EQ(probe.calls, 0);
+            if (cursor.value() == 0) {
+                const u8 ping[] = {'p'};
+                const auto control = frame(WsOpcode::Ping, true, masked, false, ping, 1);
+                REQUIRE(wire_size.try_set(control.size()));
+                REQUIRE_EQ(ws_inspect(inspector,
+                                      control.data(),
+                                      wire_size.value(),
+                                      output,
+                                      sizeof(output),
+                                      message,
+                                      sizeof(message),
+                                      observe_message,
+                                      &probe,
+                                      &consumed,
+                                      &produced,
+                                      nullptr,
+                                      0,
+                                      nullptr,
+                                      0,
+                                      local.codec()),
+                           WsInspectStatus::Ok);
+                CHECK_EQ(probe.calls, 0);
+            }
+            const auto next = cursor + range_constant<1>();
+            if (next == bounded.value()) break;
+            REQUIRE(cursor.try_set(next.value()));
+        } while (true);
+        const auto final = frame(WsOpcode::Continuation, true, masked, false, nullptr, 0);
+        range_int<0, 256> final_size;
+        REQUIRE(final_size.try_set(final.size()));
+        REQUIRE_EQ(ws_inspect(inspector,
+                              final.data(),
+                              final_size.value(),
+                              output,
+                              sizeof(output),
+                              message,
+                              sizeof(message),
+                              observe_message,
+                              &probe,
+                              &consumed,
+                              &produced,
+                              nullptr,
+                              0,
+                              nullptr,
+                              0,
+                              local.codec()),
+                   WsInspectStatus::Ok);
+        CHECK_EQ(probe.calls, 1);
+        CHECK(probe.valid);
+    }
+}
+
+TEST(ws_deflate, invalid_decoded_prefix_rejected_before_fin) {
+    Owner sender, local;
+    REQUIRE(sender.init());
+    REQUIRE(local.init());
+    const u8 input[] = {0xff, 'x', 'x', 'x'};
+    u8 compressed[128]{};
+    i64 length = 0;
+    REQUIRE_EQ(ws_deflate_payload(
+                   *sender.codec(), input, sizeof(input), compressed, sizeof(compressed), &length),
+               WsDeflateStatus::Ok);
+    const auto wire = frame(WsOpcode::Text, false, false, true, compressed, length);
+    WsInspector inspector{};
+    inspector.max_message_size = 32;
+    const std::vector<u8> expected(input, input + sizeof(input));
+    MessageProbe probe{&expected};
+    u8 message[32]{}, output[256]{};
+    i64 consumed = 0, produced = 0;
+    CHECK_EQ(ws_inspect(inspector,
+                        wire.data(),
+                        wire.size(),
+                        output,
+                        sizeof(output),
+                        message,
+                        sizeof(message),
+                        observe_message,
+                        &probe,
+                        &consumed,
+                        &produced,
+                        nullptr,
+                        0,
+                        nullptr,
+                        0,
+                        local.codec()),
+             WsInspectStatus::Error);
+    CHECK_EQ(probe.calls, 0);
+    CHECK_EQ(produced, 0);
+}
+
 TEST(ws_deflate, inspector_incompressible_maximum_falls_back_without_losing_owned_output) {
     for (bool masked : {false, true}) {
         Owner destination;

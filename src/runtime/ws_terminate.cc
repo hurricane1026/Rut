@@ -842,6 +842,63 @@ namespace {
 }
 }  // namespace
 
+// Accept valid UTF-8 prefixes, retaining only the next-byte constraint. An
+// incomplete scalar remains valid until the caller reaches message FIN.
+[[nodiscard]] static bool ws_utf8_feed(WsUtf8State& state, const u8* bytes, i64 size) {
+    WsBufferedBytes length;
+    if (!length.try_set(size) || (!bytes && size != 0)) return false;
+    for (WsBufferedBytes i; i < length.value();) {
+        const u8 byte = bytes[i.index()];
+        switch (state) {
+            case WsUtf8State::Ready:
+                if (byte < 0x80) break;
+                if (byte >= 0xc2 && byte <= 0xdf)
+                    state = WsUtf8State::Need1;
+                else if (byte == 0xe0)
+                    state = WsUtf8State::AfterE0;
+                else if ((byte >= 0xe1 && byte <= 0xec) || (byte >= 0xee && byte <= 0xef))
+                    state = WsUtf8State::Need2;
+                else if (byte == 0xed)
+                    state = WsUtf8State::AfterED;
+                else if (byte == 0xf0)
+                    state = WsUtf8State::AfterF0;
+                else if (byte >= 0xf1 && byte <= 0xf3)
+                    state = WsUtf8State::Need3;
+                else if (byte == 0xf4)
+                    state = WsUtf8State::AfterF4;
+                else
+                    return false;
+                break;
+            case WsUtf8State::Need1:
+            case WsUtf8State::Need2:
+            case WsUtf8State::Need3:
+                if (byte < 0x80 || byte > 0xbf) return false;
+                state = state == WsUtf8State::Need1   ? WsUtf8State::Ready
+                        : state == WsUtf8State::Need2 ? WsUtf8State::Need1
+                                                      : WsUtf8State::Need2;
+                break;
+            case WsUtf8State::AfterE0:
+                if (byte < 0xa0 || byte > 0xbf) return false;
+                state = WsUtf8State::Need1;
+                break;
+            case WsUtf8State::AfterED:
+                if (byte < 0x80 || byte > 0x9f) return false;
+                state = WsUtf8State::Need1;
+                break;
+            case WsUtf8State::AfterF0:
+                if (byte < 0x90 || byte > 0xbf) return false;
+                state = WsUtf8State::Need2;
+                break;
+            case WsUtf8State::AfterF4:
+                if (byte < 0x80 || byte > 0x8f) return false;
+                state = WsUtf8State::Need2;
+                break;
+        }
+        if (!i.try_set((i + range_constant<1>()).value())) return false;
+    }
+    return true;
+}
+
 WsInspectStatus ws_inspect(WsInspector& st,
                            const u8* in,
                            i64 in_len,
@@ -1046,8 +1103,11 @@ WsInspectStatus ws_inspect(WsInspector& st,
         // Data frame (Text/Binary or continuation).
         // Accumulate the (unmasked) payload into the reassembly buffer (bound already
         // checked above), then ask the reassembler whether the message is complete.
+        const WsOpcode input_opcode =
+            h.opcode == WsOpcode::Continuation ? st.assembler.message_opcode : h.opcode;
         if (!st.partial_data_frame && h.opcode != WsOpcode::Continuation) {
             st.compressed_message = kCompressed;
+            st.utf8_state = WsUtf8State::Ready;
 #if RUT_ENABLE_WEBSOCKET
             if (kCompressed && !ws_inflate_begin(*decoder, kDecodedLimit))
                 return WsInspectStatus::Error;
@@ -1055,6 +1115,7 @@ WsInspectStatus ws_inspect(WsInspector& st,
         }
         if (kCompressed) {
 #if RUT_ENABLE_WEBSOCKET
+            const WsBufferedBytes previous = st.message_len;
             i64 decoded = 0;
             if (ws_inflate_chunk(*decoder,
                                  payload,
@@ -1066,16 +1127,28 @@ WsInspectStatus ws_inspect(WsInspector& st,
                                  st.masked ? h.mask_key : nullptr,
                                  st.partial_payload_len.to_u64()) != WsDeflateStatus::Ok)
                 return WsInspectStatus::Error;
-            if (!st.message_len.try_set(decoded)) return WsInspectStatus::Error;
+            WsBufferedBytes next;
+            if (!next.try_set(decoded) || next < previous.value() || next.value() > msg_cap)
+                return WsInspectStatus::Error;
+            const auto added = next - previous;
+            if (input_opcode == WsOpcode::Text && added.value() != 0 &&
+                !ws_utf8_feed(st.utf8_state, msg_buf + previous.index(), added.value()))
+                return WsInspectStatus::Error;
+            st.message_len = next;
 #endif
         } else {
             // The uncompressed cursor is the previous complete frames plus this
             // frame's already buffered prefix.
-            u8* dst = msg_buf + (st.message_len + st.partial_payload_len).index();
-            if (read.chunk != 0) memmove(dst, payload, read.chunk.to_u64());
-            if (st.masked)
-                ws_unmask_chunk(
-                    dst, read.chunk.to_u64(), h.mask_key, st.partial_payload_len.to_u64());
+            if (read.chunk != 0) {
+                u8* dst = msg_buf + (st.message_len + st.partial_payload_len).index();
+                memmove(dst, payload, read.chunk.to_u64());
+                if (st.masked)
+                    ws_unmask_chunk(
+                        dst, read.chunk.to_u64(), h.mask_key, st.partial_payload_len.to_u64());
+                if (input_opcode == WsOpcode::Text &&
+                    !ws_utf8_feed(st.utf8_state, dst, read.chunk.value()))
+                    return WsInspectStatus::Error;
+            }
         }
         st.partial_payload_len = read.received;
         *consumed = read.next.value();
@@ -1104,8 +1177,8 @@ WsInspectStatus ws_inspect(WsInspector& st,
         if (!completed_length.try_set(total)) return WsInspectStatus::Error;
         const u64 kMessageLength = completed_length.to_u64();
 
-        // §8.1: a complete Text message must be valid UTF-8, or the connection fails.
-        if (msg_op == WsOpcode::Text && !utf8_valid(msg_buf, kMessageLength)) {
+        // A prefix can remain incomplete until the message's final fragment.
+        if (msg_op == WsOpcode::Text && st.utf8_state != WsUtf8State::Ready) {
             return WsInspectStatus::Error;
         }
 
@@ -1294,6 +1367,7 @@ WsInspectStatus ws_inspect(WsInspector& st,
         // Drop: emit nothing. All continuing verdicts reset for the next message.
         st.message_len = {};
         st.compressed_message = false;
+        st.utf8_state = WsUtf8State::Ready;
     }
 
     return WsInspectStatus::Ok;
