@@ -35,6 +35,7 @@ struct GrpcExchange {
     u8 response_status;
     bool observed;
     bool grpc_web;
+    bool grpc_json;
     bool web_default_content_type;
     bool web_response_headers_seen;
     i64 web_upload_len;
@@ -90,7 +91,7 @@ struct GrpcExchange {
         log_entry = {};
         response_status = 2;
         observed = false;
-        grpc_web = web_default_content_type = web_response_headers_seen = false;
+        grpc_json = grpc_web = web_default_content_type = web_response_headers_seen = false;
         web_upload_len = web_upload_offset = web_result_len = web_result_offset = 0;
         websocket = false;
         ws_accepted = false;

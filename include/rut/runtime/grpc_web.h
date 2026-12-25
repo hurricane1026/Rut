@@ -104,22 +104,25 @@ struct GrpcWebFrame {
     return true;
 }
 
-// status/message are decoded HPACK fields; unrelated fields are ignored. For status 0,
-// response must be exactly one uncompressed data frame. Other statuses require no
-// response frame. Input and output ranges must not overlap. On failure no bytes or
-// output length are changed.
-[[nodiscard]] inline GrpcWebError grpc_web_write_response(const hpack::Header* headers,
-                                                          i64 count,
-                                                          const u8* response,
-                                                          i64 response_len,
-                                                          u8* out,
-                                                          i64 capacity,
-                                                          i64* written) {
+struct GrpcWebTrailers {
+    i64 status_index = -1;
+    i64 message_index = -1;
+    bool have_message = false;
+    i64 code = 0;
+};
+
+[[nodiscard]] inline GrpcWebError grpc_web_validate_response(const hpack::Header* headers,
+                                                             i64 count,
+                                                             const u8* response,
+                                                             i64 response_len,
+                                                             GrpcWebTrailers* trailers) {
     if (count < 0 || count > kGrpcWebMaxHeaders || (!headers && count) || response_len < 0 ||
-        (!response && response_len) || capacity < 0 || !written || (!out && capacity))
+        (!response && response_len) || !trailers)
         return GrpcWebError::InvalidArgument;
     Str status{};
     Str message{};
+    i64 status_index = -1;
+    i64 message_index = -1;
     bool have_status = false;
     bool have_message = false;
     range_int<0, kGrpcWebMaxHeaders + 1> i;
@@ -129,10 +132,12 @@ struct GrpcWebFrame {
             if (have_status) return GrpcWebError::InvalidTrailers;
             have_status = true;
             status = h.value;
+            status_index = i.value();
         } else if (grpc_web_equal(h.name, "grpc-message", 12)) {
             if (have_message) return GrpcWebError::InvalidTrailers;
             have_message = true;
             message = h.value;
+            message_index = i.value();
         }
         if (!i.try_set((i + range_constant<1>()).value())) return GrpcWebError::InvalidArgument;
     }
@@ -149,6 +154,46 @@ struct GrpcWebFrame {
     } else if (response_len != 0) {
         return GrpcWebError::InvalidTrailers;
     }
+    trailers->status_index = status_index;
+    trailers->message_index = message_index;
+    trailers->have_message = have_message;
+    range_int<'0', '9' + 1> digit;
+    if (!digit.try_set(byte_value(status.ptr[slen == 1 ? 0 : 1])))
+        return GrpcWebError::InvalidTrailers;
+    const auto numeric = digit - range_int<'0', '0' + 1>{};
+    trailers->code = slen == 1 ? numeric.value() : (numeric + range_constant<10>()).value();
+    return GrpcWebError::None;
+}
+
+// status/message are decoded HPACK fields; unrelated fields are ignored. For status 0,
+// response must be exactly one uncompressed data frame. Other statuses require no
+// response frame. Input and output ranges must not overlap. On failure no bytes or
+// output length are changed.
+[[nodiscard]] inline GrpcWebError grpc_web_write_response(const hpack::Header* headers,
+                                                          i64 count,
+                                                          const u8* response,
+                                                          i64 response_len,
+                                                          u8* out,
+                                                          i64 capacity,
+                                                          i64* written) {
+    if (count < 0 || count > kGrpcWebMaxHeaders || (!headers && count) || response_len < 0 ||
+        (!response && response_len) || capacity < 0 || !written || (!out && capacity))
+        return GrpcWebError::InvalidArgument;
+    GrpcWebTrailers trailers;
+    const auto validation =
+        grpc_web_validate_response(headers, count, response, response_len, &trailers);
+    if (validation != GrpcWebError::None) return validation;
+    range_int<0, kGrpcWebMaxHeaders> status_slot;
+    if (!status_slot.try_set(trailers.status_index)) return GrpcWebError::InvalidArgument;
+    const Str status = headers[status_slot.index()].value;
+    Str message{};
+    const bool have_message = trailers.have_message;
+    if (have_message) {
+        range_int<0, kGrpcWebMaxHeaders> message_slot;
+        if (!message_slot.try_set(trailers.message_index)) return GrpcWebError::InvalidArgument;
+        message = headers[message_slot.index()].value;
+    }
+    const i64 slen = status.len.value();
     range_int<0, kGrpcWebMaxMessage + 1> message_len;
     range_int<0, 3> status_len;
     range_int<0, kGrpcWebMaxPayload + 6> response_size;
