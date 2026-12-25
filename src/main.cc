@@ -287,14 +287,14 @@ static bool parse_tcp_endpoint(const char* text, sockaddr_in& endpoint, bool lis
     endpoint.sin_family = AF_INET;
     endpoint.sin_port = htons(port);
     if (inet_pton(AF_INET, host, &endpoint.sin_addr) != 1) return false;
-    const u32 address = ntohl(endpoint.sin_addr.s_addr);
+    const auto address = ntohl(endpoint.sin_addr.s_addr);
     if (listener && address == 0) return true;
     return address >= 0x01000000U && address < 0xe0000000U && address != 0xffffffffU;
 }
 
 static bool tcp_target_is_local_ipv4(const sockaddr_in& target, bool* is_local) {
     *is_local = false;
-    const u32 target_address = ntohl(target.sin_addr.s_addr);
+    const auto target_address = ntohl(target.sin_addr.s_addr);
     struct ifaddrs* interfaces = nullptr;
     if (getifaddrs(&interfaces) < 0) return false;
     for (const struct ifaddrs* item = interfaces; item; item = item->ifa_next) {
@@ -314,8 +314,8 @@ static bool tcp_target_is_local_ipv4(const sockaddr_in& target, bool* is_local) 
 
 static bool tcp_endpoint_loops(const sockaddr_in& listener, const sockaddr_in& target) {
     if (listener.sin_port != target.sin_port) return false;
-    const u32 local = ntohl(listener.sin_addr.s_addr);
-    const u32 remote = ntohl(target.sin_addr.s_addr);
+    const auto local = ntohl(listener.sin_addr.s_addr);
+    const auto remote = ntohl(target.sin_addr.s_addr);
     if (local == remote) return true;
     if (local != INADDR_ANY) return false;
     bool target_is_local = false;
