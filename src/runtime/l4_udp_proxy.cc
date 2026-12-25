@@ -31,7 +31,7 @@ u64 now_us() {
 }
 struct Watch {
     int fd = -1;
-    u32 generation = 0;
+    IoWatchGeneration generation = 0;
     bool armed = false;
     bool cancelling = false;
     bool cancel_done = false;
@@ -128,20 +128,21 @@ class Proxy {
     bool stopping_ = false;
     bool failed_ = false;
 
-    Peer& peer(PeerSlot slot) { return peers_[slot.to<u32>()]; }
+    Peer& peer(PeerSlot slot) { return peers_.data()[slot.index()]; }
     static auto id(PeerSlot slot, Direction direction) {
         return slot.scaled_by<2>() + direction + range_constant<2>();
     }
-    bool arm(WatchId id_value, int fd, u32 mask) {
+    bool arm(WatchId id_value, int fd, IoL4Mask mask) {
         Watch& w = watches_[id_value.index()];
         if (w.armed || w.cancelling) return true;
-        u32 next = 0;
-        u32 counter = w.generation;
+        IoWatchGeneration next = 0;
+        IoWatchGeneration counter = w.generation;
         if (!allocate_io_generation(counter, next, UINT32_MAX)) {
             failed_ = true;
             return false;
         }
-        if (!backend_.l4_arm(fd, id_value.to<u32>(), next, mask)) {
+        const IoWatchId watch_id = id_value.to<IoWatchId>();
+        if (!backend_.l4_arm(fd, watch_id, next, mask)) {
             if (backend_failed(backend_) || permanent_arm_failure(backend_)) failed_ = true;
             return false;
         }
@@ -152,7 +153,8 @@ class Proxy {
     }
     void cancel(WatchId id_value) {
         Watch& w = watches_[id_value.index()];
-        if (w.armed && !w.cancelling && backend_.l4_cancel(w.fd, id_value.to<u32>(), w.generation))
+        const IoWatchId watch_id = id_value.to<IoWatchId>();
+        if (w.armed && !w.cancelling && backend_.l4_cancel(w.fd, watch_id, w.generation))
             w.cancelling = true;
         if (backend_failed(backend_)) failed_ = true;
     }
