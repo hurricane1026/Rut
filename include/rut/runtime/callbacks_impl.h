@@ -3902,7 +3902,16 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
     conn.send_progress = 0;
     if (conn.pipeline_depth == 0) conn.http1_pipeline_boundary_owners_settled = false;
 
-    if (ev.result <= 0) {
+    // A selected-buffer copy can retain a complete H1 header while losing the
+    // body suffix.  Keep that one proven lossy event on the normal admission
+    // path so it can resolve the route and reject an eligible bounded chunked
+    // request with 413 before any handler sees the retained prefix.  EOF,
+    // ring exhaustion, TLS ciphertext, H2, and unproven errors still close as
+    // before.
+    const bool lossy_header_probe = ev.result == -ENOBUFS && !ev.provided_ring_empty &&
+                                    conn.req_body_lossy_batch && !conn.tls_active &&
+                                    conn.protocol != ConnProtocol::Http2;
+    if (ev.result <= 0 && !lossy_header_probe) {
         loop->close_conn(conn);
         return;
     }
@@ -3918,11 +3927,19 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
     if (!conn.tls_active && conn.pipeline_depth == 0) {
         const ParseStatus kPf = match_client_preface(conn.recv_buf.data(), conn.recv_buf.len());
         if (kPf == ParseStatus::Complete) {
+            if (lossy_header_probe) {
+                loop->close_conn(conn);
+                return;
+            }
             conn.protocol = ConnProtocol::Http2;
             enter_h2<Loop>(loop, conn, ev);
             return;
         }
         if (kPf == ParseStatus::Incomplete) {
+            if (lossy_header_probe) {
+                loop->close_conn(conn);
+                return;
+            }
             // A strict prefix of the preface so far — wait for the full 24 bytes
             // before committing to h2c.
             conn.continue_reading_header(&on_header_received<Loop>);
@@ -3967,6 +3984,11 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
     }
     const auto raw_header_end = bounded_header_end.to<decltype(pre_parser.header_end)>();
     const bool raw_header_complete = raw_header_end != 0;
+    if (lossy_header_probe && pre_status != ParseStatus::Complete) {
+        if (h1_admission) h1_admission.dismiss();
+        loop->close_conn(conn);
+        return;
+    }
     if (pre_status == ParseStatus::Incomplete ||
         (pre_status == ParseStatus::Error && !raw_header_complete)) {
         // Keep pipeline_depth unchanged so fragmented successors retain their
@@ -4006,6 +4028,31 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
     }
     conn.clear_response_accounting();
     capture_request_metadata(conn);
+    bool allow_chunked = false;
+    if constexpr (requires { loop->allow_limited_chunked_requests; })
+        allow_chunked = loop->allow_limited_chunked_requests;
+    const auto limited_chunked_request_syntax = [&] {
+        return allow_chunked && conn.req_client_single_chunked &&
+               conn.req_http_version == std::to_underlying(HttpVersion::Http11) &&
+               conn.req_body_mode == BodyMode::Chunked && !conn.req_client_has_expect &&
+               !conn.req_client_has_upgrade_header && !conn.req_client_upgrade_token;
+    };
+    if (lossy_header_probe) {
+        if (!limited_chunked_request_syntax()) {
+            if (h1_admission) h1_admission.dismiss();
+            loop->close_conn(conn);
+            return;
+        }
+        if constexpr (requires { loop->all_shard_metrics; }) {
+            if (loop->all_shard_metrics != nullptr &&
+                conn.req_method == std::to_underlying(LogHttpMethod::Get) &&
+                conn.req_path_canon.eq(Str{"metrics", 7})) {
+                if (h1_admission) h1_admission.dismiss();
+                loop->close_conn(conn);
+                return;
+            }
+        }
+    }
     if ((loop->access_log != nullptr) != (loop->live_access_log != nullptr))
         conn.capture_access_log_target_snapshot(loop->access_log && loop->access_log->path_only);
     if (loop->live_access_log != nullptr && loop->live_access_log->captures_downstream_host()) {
@@ -4380,18 +4427,27 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
                                         conn.routing_host());
     }
 
+    const auto limited_chunked_eligible = [&](const RouteEntry* candidate) {
+        return candidate != nullptr && candidate->request_body_limit != 0 &&
+               limited_chunked_request_syntax() && !candidate->ws_terminate &&
+               !candidate->needs_req_body &&
+               (candidate->action == RouteAction::Proxy ||
+                candidate->action == RouteAction::Static ||
+                candidate->action == RouteAction::JitHandler);
+    };
+    if (lossy_header_probe) {
+        if (!limited_chunked_eligible(route)) {
+            loop->close_conn(conn);
+            return;
+        }
+        conn.req_body_lossy_batch = false;
+        conn.req_body_overflow_rejected = true;
+        reject_limited_chunked(loop, conn, 413);
+        return;
+    }
+
     if (route && route->request_body_limit != 0) {
-        bool allow_chunked = false;
-        if constexpr (requires { loop->allow_limited_chunked_requests; })
-            allow_chunked = loop->allow_limited_chunked_requests;
-        const bool chunked_eligible =
-            allow_chunked && conn.req_client_single_chunked &&
-            conn.req_http_version == std::to_underlying(HttpVersion::Http11) &&
-            conn.req_body_mode == BodyMode::Chunked && !conn.req_client_has_expect &&
-            !conn.req_client_has_upgrade_header && !conn.req_client_upgrade_token &&
-            !route->ws_terminate && !route->needs_req_body &&
-            (route->action == RouteAction::Proxy || route->action == RouteAction::Static ||
-             route->action == RouteAction::JitHandler);
+        const bool chunked_eligible = limited_chunked_eligible(route);
         const u16 status =
             conn.req_client_has_transfer_encoding
                 ? (!chunked_eligible ? 411
