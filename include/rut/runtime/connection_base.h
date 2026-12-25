@@ -528,11 +528,6 @@ struct RUT_POOLED_OBJECT ConnectionBase {
     // io_uring: a request-body CQE overflowed recv_buf and the client was refused with
     // 413 (respond_request_body_overflow); later recv errors must not cut that response.
     bool req_body_overflow_rejected;
-    // A lossy receive was harvested in the current io_uring wait batch.  The
-    // backend appends all selected-buffer payloads before dispatch, so a
-    // preceding positive CQE must not parse or forward bytes before this later
-    // loss is accounted for.
-    bool req_body_lossy_batch;
     // A lossy downstream CQE discarded bytes after the complete current body.
     // Only this provenance permits dropping a pipelined successor on completion.
     bool req_body_lossy_successor;
@@ -564,6 +559,12 @@ struct RUT_POOLED_OBJECT ConnectionBase {
     i32 idle_return_fd;
     u16 idle_return_uid;
     u8 idle_return_bidx;
+    // A lossy receive was harvested in the current io_uring wait batch. The
+    // backend appends all selected-buffer payloads before dispatch, so a
+    // preceding positive CQE must not parse or forward bytes before this later
+    // loss is accounted for. Kept beside the idle-return byte fields to reuse
+    // their existing alignment slot.
+    bool req_body_lossy_batch;
     // Active RouteConfig pinned when idle_return_fd was parked (return_idle_upstream).
     // A hot reload can land while the cancelled recv is still draining; poll_command
     // only drains sockets ALREADY in the pool, so the deferred fd would escape that
