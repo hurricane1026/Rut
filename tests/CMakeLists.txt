@@ -6389,6 +6389,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter
             set_tests_properties(test_cloud_logging_${backend}_O${cloud_logging_opt} PROPERTIES
                 LABELS "integration;network" TIMEOUT 120 SKIP_RETURN_CODE 77)
         endforeach()
+        foreach(azure_function_opt 0 2)
+            add_test(NAME test_azure_function_${backend}_O${azure_function_opt}
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_azure_function.py
+                    --server $<TARGET_FILE:rut> --testdata ${RUT_TLS_TESTDATA_DIR}
+                    --backend ${backend} --opt ${azure_function_opt})
+            set_tests_properties(test_azure_function_${backend}_O${azure_function_opt} PROPERTIES
+                LABELS "integration;network" TIMEOUT 120 SKIP_RETURN_CODE 77)
+        endforeach()
         add_test(NAME test_wolf_auth_${backend}
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_wolf_auth.py
                 --server $<TARGET_FILE:rut> --testdata ${RUT_TLS_TESTDATA_DIR} --backend ${backend})
