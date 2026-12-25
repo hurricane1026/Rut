@@ -84,6 +84,28 @@ def stop_proxy(proc):
         raise AssertionError('proxy shutdown timed out')
     assert proc.returncode == 0, proc.returncode
 
+def wait_for_broker(probe, clock=time.monotonic, sleep=time.sleep):
+    deadline = clock() + 120
+    diagnostic = 'readiness probe did not complete'
+    while True:
+        remaining = deadline - clock()
+        if remaining <= 0:
+            raise AssertionError('broker readiness failed: ' + diagnostic)
+        try:
+            result = probe(timeout=min(15, remaining))
+        except subprocess.TimeoutExpired as exc:
+            detail = exc.stderr or exc.output
+            diagnostic = (detail.decode(errors='replace') if isinstance(detail, bytes)
+                          else detail) or f'readiness probe timed out after {min(15, remaining):.1f}s'
+        else:
+            if result.returncode == 0 and re.search(r'\(id: 1\s+rack:', result.stdout):
+                return result
+            diagnostic = result.stderr or result.stdout or f'readiness probe exited {result.returncode}'
+        remaining = deadline - clock()
+        if remaining <= 0:
+            raise AssertionError('broker readiness failed: ' + diagnostic)
+        sleep(min(1, remaining))
+
 def mock(binary, backend):
     with socket.socket() as broker, tempfile.NamedTemporaryFile(mode='w+') as log:
         broker.bind(('127.0.0.1', 0))
@@ -184,14 +206,9 @@ def live(binary, backend):
             def cli(script, args, data=None, timeout=30):
                 return subprocess.run(base[:-1] + [base[-1] + script] + args, input=data,
                                       text=True, capture_output=True, timeout=timeout)
-            until = time.monotonic() + 120
-            while time.monotonic() < until:
-                versions_result = cli('kafka-broker-api-versions.sh', ['--bootstrap-server', endpoint], timeout=15)
-                if versions_result.returncode == 0 and re.search(r'\(id: 1\s+rack:', versions_result.stdout):
-                    break
-                time.sleep(1)
-            else:
-                raise AssertionError('broker readiness failed: ' + versions_result.stderr)
+            versions_result = wait_for_broker(
+                lambda timeout: cli('kafka-broker-api-versions.sh', ['--bootstrap-server', endpoint],
+                                    timeout=timeout))
             output = versions_result.stdout
             assert re.search(rf'127\.0\.0\.1:{port}\s+\(id: 1\b', output), output
             assert f'127.0.0.1:{broker} ' not in output and f'127.0.0.1:{internal} ' not in output
