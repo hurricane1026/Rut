@@ -1048,6 +1048,12 @@ target_include_directories(test_hpack PRIVATE
 add_test(NAME test_hpack COMMAND test_hpack)
 set_tests_properties(test_hpack PROPERTIES LABELS "unit")
 
+# Independent gRPC-Web binary unary wire codec.
+add_executable(test_grpc_web test_grpc_web.cc)
+target_include_directories(test_grpc_web PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/testing)
+add_test(NAME test_grpc_web COMMAND test_grpc_web)
+set_tests_properties(test_grpc_web PROPERTIES LABELS "unit")
+
 # RFC 6455 WebSocket frame codec (src/runtime/ws_frame.cc).
 add_executable(test_ws_frame test_ws_frame.cc)
 target_link_libraries(test_ws_frame rut_runtime)
