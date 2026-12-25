@@ -1,0 +1,132 @@
+#include "rut/runtime/jwe_dir.h"
+
+#include "base64url_decode.h"
+
+#include <openssl/crypto.h>
+#include <openssl/err.h>
+#include <string.h>
+
+namespace rut {
+namespace {
+constexpr i64 kMaxEncoded = 5600;
+constexpr char kHeader[] = "eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0";
+constexpr i64 kHeaderLength = sizeof(kHeader) - 1;
+
+bool overlap(const void* a, i64 alen, const void* b, i64 blen) {
+    if (!a || !b || alen == 0 || blen == 0) return false;
+    if (alen < 0 || blen < 0) return true;
+    const uintptr_t a_start = reinterpret_cast<uintptr_t>(a);
+    const uintptr_t b_start = reinterpret_cast<uintptr_t>(b);
+    uintptr_t ae = 0, be = 0;
+    if (__builtin_add_overflow(a_start, static_cast<uintptr_t>(alen), &ae) ||
+        __builtin_add_overflow(b_start, static_cast<uintptr_t>(blen), &be))
+        return true;
+    return a_start < be && b_start < ae;
+}
+
+struct Wipe {
+    void* ptr;
+    size_t size;
+    ~Wipe() { OPENSSL_cleanse(ptr, size); }
+};
+}  // namespace
+
+JweDirKey::~JweDirKey() {
+    clear();
+}
+void JweDirKey::clear() {
+    EVP_AEAD_CTX_cleanup(&ctx_);
+    OPENSSL_cleanse(&ctx_, sizeof(ctx_));
+    OPENSSL_cleanse(scratch_, sizeof(scratch_));
+    initialized_ = false;
+}
+bool JweDirKey::init(Str key) {
+    if (overlap(key.ptr, key.len.value(), this, sizeof(*this))) return false;
+    clear();
+    if (!key.ptr || key.len.value() != 32) return false;
+    // Allocate and check this thread's library error queue before requests.
+    ERR_clear_error();
+    ERR_put_error(ERR_LIB_USER, 0, 1, __FILE__, __LINE__);
+    const bool queue_ready = ERR_peek_error() != 0;
+    ERR_clear_error();
+    if (!queue_ready) return false;
+    EVP_AEAD_CTX_zero(&ctx_);
+    const bool ok =
+        EVP_AEAD_CTX_init(
+            &ctx_, EVP_aead_aes_256_gcm(), reinterpret_cast<const u8*>(key.ptr), 32, 16, nullptr) ==
+        1;
+    ERR_clear_error();
+    if (!ok) {
+        clear();
+        return false;
+    }
+    initialized_ = true;
+    return true;
+}
+bool JweDirKey::open_compact(Str compact, char* output, i64 capacity, i64* length) {
+    if (!length) return false;
+    // An aliased length cannot safely be zeroed on rejection.
+    if (overlap(length, sizeof(*length), this, sizeof(*this)) ||
+        overlap(length, sizeof(*length), compact.ptr, compact.len.value()) ||
+        (output == reinterpret_cast<char*>(length)) ||
+        (capacity > 0 && overlap(length, sizeof(*length), output, capacity)))
+        return false;
+    *length = 0;
+    if (!initialized_ || !compact.ptr || compact.len.value() > kMaxEncoded || capacity < 0 ||
+        (capacity && !output) || overlap(output, capacity, this, sizeof(*this)) ||
+        overlap(output, capacity, compact.ptr, compact.len.value()) ||
+        overlap(compact.ptr, compact.len.value(), this, sizeof(*this)))
+        return false;
+    Wipe wipe{scratch_, sizeof(scratch_)};
+    unsigned char iv[12]{}, tag[16]{};
+    Wipe wipe_iv{iv, sizeof(iv)}, wipe_tag{tag, sizeof(tag)};
+    // The first two separators and fixed-size nonce have known positions.
+    constexpr i64 start = kHeaderLength + 2;
+    constexpr i64 cipher_start = start + 16 + 1;
+    if (compact.len.value() < cipher_start + 1 + 22 ||
+        memcmp(compact.ptr, kHeader, kHeaderLength) != 0 || compact.ptr[kHeaderLength] != '.' ||
+        compact.ptr[kHeaderLength + 1] != '.' || compact.ptr[start + 16] != '.')
+        return false;
+    range_int<cipher_start, kMaxEncoded + 1> end;
+    if (!end.try_set(cipher_start)) return false;
+    while (end.value() < compact.len.value() && compact.ptr[end.index()] != '.') {
+        if (!end.try_set((end + range_constant<1>()).value())) return false;
+    }
+    if (end.value() >= compact.len.value()) return false;
+    const auto tag_start = end + range_constant<1>();
+    if ((tag_start + range_constant<22>()).value() != compact.len.value()) return false;
+    const auto cipher_len = end - range_constant<cipher_start>();
+    if (cipher_len.value() > 5462) return false;
+    i64 iv_len = 0, tag_len = 0, plain_len = 0;
+    if (!base64url_internal::decode(
+            {compact.ptr + start, 16}, reinterpret_cast<char*>(iv), sizeof(iv), &iv_len) ||
+        iv_len != 12 ||
+        !base64url_internal::decode({compact.ptr + tag_start.index(), 22},
+                                    reinterpret_cast<char*>(tag),
+                                    sizeof(tag),
+                                    &tag_len) ||
+        tag_len != 16 ||
+        !base64url_internal::decode({compact.ptr + cipher_start, cipher_len.value()},
+                                    reinterpret_cast<char*>(scratch_),
+                                    sizeof(scratch_),
+                                    &plain_len) ||
+        plain_len > capacity)
+        return false;
+    ERR_clear_error();
+    const bool ok = EVP_AEAD_CTX_open_gather(&ctx_,
+                                             scratch_,
+                                             iv,
+                                             sizeof(iv),
+                                             scratch_,
+                                             static_cast<size_t>(plain_len),
+                                             tag,
+                                             sizeof(tag),
+                                             reinterpret_cast<const u8*>(compact.ptr),
+                                             kHeaderLength) == 1;
+    ERR_clear_error();
+    if (!ok) return false;
+    if (plain_len) memcpy(output, scratch_, static_cast<size_t>(plain_len));
+    *length = plain_len;
+    return true;
+}
+}  // namespace rut

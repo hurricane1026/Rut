@@ -1,5 +1,6 @@
 #include "rut/runtime/jwt_rs256.h"
 
+#include "base64url_decode.h"
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/crypto_c.h"
@@ -11,60 +12,6 @@ namespace rut {
 namespace {
 constexpr i64 kMaxEncodedTokenBytes = 3LL * json::kMaxBytes;
 
-[[nodiscard]] bool decode(Str in, char* out, i64 capacity, i64* result_length) {
-    if (!result_length) return false;
-    *result_length = 0;
-    if (capacity < 0 || (capacity && !out)) return false;
-    range_int<0, kMaxEncodedTokenBytes + 1> length;
-    range_int<0, __int128_t{kMaxEncodedTokenBytes} + 1> input_size;
-    if (!input_size.try_set(in.len.value()) || (in.len.value() != 0 && in.ptr == nullptr) ||
-        in.len.value() % 4 == 1)
-        return false;
-    const i64 input_len = input_size.value();
-    range_int<0, __int128_t{UINT32_MAX} + 1> accumulator;
-    range_int<0, 8> bits;
-    for (i64 i = 0; i < input_len; ++i) {
-        const char c = in.ptr[i];
-        range_int<0, 64> value;
-        const i64 ch = range_int{c}.value();
-        range_int<'A', 'Z' + 1> upper;
-        range_int<'a', 'z' + 1> lower;
-        range_int<'0', '9' + 1> digit;
-        if (upper.try_set(ch))
-            value = (upper - range_constant<'A'>());
-        else if (lower.try_set(ch))
-            value = (lower - range_constant<'a'>() + range_constant<26>());
-        else if (digit.try_set(ch))
-            value = (digit - range_constant<'0'>() + range_constant<52>());
-        else if (c == '-')
-            value = range_constant<62>();
-        else if (c == '_')
-            value = range_constant<63>();
-        else
-            return false;
-        accumulator =
-            bounded_remainder<(1ULL << 32u)>(accumulator.scaled_by<64>().to_u64() | value.to_u64());
-        const auto incoming_bits = bits + range_constant<6>();
-        bits = bounded_remainder<8>(incoming_bits.to_u64());
-        if (incoming_bits >= 8) {
-            if (length == capacity) return false;
-            reinterpret_cast<u8*>(out)[(length++).index()] =
-                bounded_remainder<256>(accumulator.to_u64() >> bits.to_u64()).to<u8>();
-        }
-    }
-    if (bits == 0) {
-        *result_length = length.value();
-        return true;
-    }
-    range_int<0, 8> tail_bits;
-    if (!tail_bits.try_set(bits.value())) return false;
-    range_int<1, 129> mask_limit;
-    if (!mask_limit.try_set(u64{1} << tail_bits.to_u64())) return false;
-    const u32 mask = (mask_limit - range_int<1, 2>{}).to<u32>();
-    if ((accumulator.to_u64() & mask) != 0) return false;
-    *result_length = length.value();
-    return true;
-}
 struct Publication {
     json::Document& document;
     bool committed = false;
@@ -119,7 +66,7 @@ struct Publication {
         return false;
     char header[1024];
     i64 length = 0;
-    if (!decode({token.ptr, first}, header, sizeof(header), &length) ||
+    if (!base64url_internal::decode({token.ptr, first}, header, sizeof(header), &length) ||
         !document.parse({header, length}) || document.nodes[0].kind != json::Kind::Object)
         return false;
     bool has_algorithm = false;
@@ -174,10 +121,11 @@ struct Publication {
         candidate_id = {reinterpret_cast<const char*>(canonical_id), canonical_len};
     }
     char signature[512];
-    if (!decode(token.slice((second + range_constant<1>()).value(), checked_token.value()),
-                signature,
-                sizeof(signature),
-                &length))
+    if (!base64url_internal::decode(
+            token.slice((second + range_constant<1>()).value(), checked_token.value()),
+            signature,
+            sizeof(signature),
+            &length))
         return false;
     u32 physical_signature_length;
     u32 physical_message_length;
@@ -190,10 +138,11 @@ struct Publication {
                                          physical_signature_length))
         return false;
     const i64 limit = capacity < json::kMaxBytes ? capacity : json::kMaxBytes;
-    if (!decode(token.slice((first + range_constant<1>()).value(), second.value()),
-                payload_out,
-                limit,
-                &length) ||
+    if (!base64url_internal::decode(
+            token.slice((first + range_constant<1>()).value(), second.value()),
+            payload_out,
+            limit,
+            &length) ||
         !document.parse({payload_out, length}) || document.nodes[0].kind != json::Kind::Object)
         return false;
     *payload_len = length;

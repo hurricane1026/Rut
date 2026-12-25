@@ -170,6 +170,7 @@ add_library(rut_runtime STATIC
     runtime/net_client.cc
     runtime/http_call.cc
     runtime/oauth_introspection.cc
+    runtime/jwe_dir.cc
     runtime/jwt_rs256.cc
     runtime/jwt_es256.cc
     runtime/jwt_claims.cc
