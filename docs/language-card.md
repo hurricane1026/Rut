@@ -5474,3 +5474,10 @@ The [traffic mirror example](../examples/traffic-mirror.rut) uses a bounded
 parallel HTTPS fanout with a primary-selected response. Its
 [contract](traffic-mirror.md) explains waiting, cancellation and resource cost.
 This adds no language syntax.
+
+### Fixed W3C and Zipkin tracing
+
+The [Zipkin tracing example](../examples/zipkin-trace.rut) propagates a bounded
+version 00 traceparent and can send a single span to a fixed verified HTTPS
+collector. Its [contract](zipkin-trace.md) defines sampling trust and costs.
+This adds no language syntax.
