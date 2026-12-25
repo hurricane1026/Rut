@@ -22261,14 +22261,15 @@ TEST(slice_conn, real_eventloop_idle_slots_hold_no_buffers) {
     CHECK_EQ(loop->active_count(), 0u);
     CHECK_EQ(loop->pool.in_use(), 0u);
     CHECK_EQ(loop->pool.count, 0u);
+    Connection* conns = loop->conns;
     for (::safecpp::range_int<0, __int128_t{RealLoop::kMaxConns} + 1> i; i < RealLoop::kMaxConns;
          ++i) {
-        CHECK_EQ(loop->conns.data()[i.index()].recv_slice.data(), nullptr);
-        CHECK_EQ(loop->conns.data()[i.index()].send_slice.data(), nullptr);
-        CHECK_EQ(loop->conns.data()[i.index()].upstream_recv_slice.data(), nullptr);
-        CHECK_EQ(loop->conns.data()[i.index()].recv_buf.write_avail(), 0u);
-        CHECK_EQ(loop->conns.data()[i.index()].send_buf.write_avail(), 0u);
-        CHECK_EQ(loop->conns.data()[i.index()].upstream_recv_buf.write_avail(), 0u);
+        CHECK_EQ(conns[i.index()].recv_slice.data(), nullptr);
+        CHECK_EQ(conns[i.index()].send_slice.data(), nullptr);
+        CHECK_EQ(conns[i.index()].upstream_recv_slice.data(), nullptr);
+        CHECK_EQ(conns[i.index()].recv_buf.write_avail(), 0u);
+        CHECK_EQ(conns[i.index()].send_buf.write_avail(), 0u);
+        CHECK_EQ(conns[i.index()].upstream_recv_buf.write_avail(), 0u);
     }
 
     Connection* c = loop->alloc_conn();
