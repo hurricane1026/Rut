@@ -1,0 +1,15 @@
+import "../lib/clients/kafka_rest.rut"
+
+@requestBodyLimit(max: 2kb)
+route POST "/produce" {
+    guard req.path == "/produce" && req.headerCount("Content-Type") == 1 && req.headerCount("Content-Encoding") == 0 && req.uniqueHeader("Content-Type").or("") == "application/json" else { return 415 }
+    guard let doc = json.parse(req.body) else { return 400 }
+    guard kafka_rest.shape(doc,1) else { return 422 }
+    guard let key = kafka_rest.field(doc,"/id") else { return 422 }
+    guard key.matches(re"^[0-9]{1,4}$") else { return 422 }
+    let delivered = kafka_rest.produce(doc)
+    guard delivered else { return 502 }
+    return 204
+}
+
+route "/" { return 404 }

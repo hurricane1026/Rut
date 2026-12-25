@@ -5487,3 +5487,10 @@ This adds no language syntax.
 The [Splunk audit example](../examples/splunk-audit.rut) sends one fixed event
 after a validated read-only lookup. Its [contract](splunk-audit.md) describes
 acknowledgement, failure and secret handling. This adds no language syntax.
+
+### Fixed Kafka REST produce
+
+The [Kafka REST produce example](../examples/kafka-produce.rut) uses the
+[reusable source module](../lib/clients/kafka_rest.rut) to submit one JSON
+record to a fixed verified HTTPS endpoint. The [contract](kafka-rest-produce.md)
+defines record-level validation and delivery uncertainty. This adds no syntax.
