@@ -42,20 +42,20 @@ struct IdentityBuffer {
     ~IdentityBuffer() { OPENSSL_cleanse(data, sizeof(data)); }
 };
 
-bool identity_space(char c) {
+[[nodiscard]] bool identity_space(char c) {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r';
 }
 
 // Validate the complete text before PEM_read_bio, which otherwise scans ahead.
 using IdentityOffset = range_int<0, 65537>;
 
-bool identity_block(const char* text,
-                    IdentityOffset length,
-                    IdentityOffset& pos,
-                    const char* begin,
-                    const char* end,
-                    IdentityOffset& start,
-                    IdentityOffset& block_length) {
+[[nodiscard]] bool identity_block(const char* text,
+                                  IdentityOffset length,
+                                  IdentityOffset& pos,
+                                  const char* begin,
+                                  const char* end,
+                                  IdentityOffset& start,
+                                  IdentityOffset& block_length) {
     constexpr auto one = range_constant<1>();
     while (pos < length.value() && identity_space(text[pos.index()]))
         if (!pos.try_set((pos + one).value())) return false;
@@ -93,7 +93,7 @@ bool identity_block(const char* text,
     return false;
 }
 
-bool identity_pem(
+[[nodiscard]] bool identity_pem(
     const char* text, i64 length, const char* expected, unsigned char** data, long* data_length) {
     int size = 0;
     if (!range_int{length}.to(&size)) return false;
@@ -109,7 +109,7 @@ bool identity_pem(
     return ok;
 }
 
-bool install_identity(SSL_CTX* ctx, const char* path) {
+[[nodiscard]] bool install_identity(SSL_CTX* ctx, const char* path) {
     if (!path || !path[0]) return false;
     const int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0) return false;
@@ -526,13 +526,14 @@ void TlsServerContext::free_context(SSL_CTX* context) noexcept {
     SSL_CTX_free(context);
 }
 
-static core::Expected<TlsServerOwner, Error> create_server_context(const char* identity_path,
-                                                                   const char* cert_path,
-                                                                   const char* key_path,
-                                                                   bool offer_h2,
-                                                                   const char* client_ca_path,
-                                                                   const char* client_crl_path,
-                                                                   bool verify_crl_issuer) {
+[[nodiscard]] static core::Expected<TlsServerOwner, Error> create_server_context(
+    const char* identity_path,
+    const char* cert_path,
+    const char* key_path,
+    bool offer_h2,
+    const char* client_ca_path,
+    const char* client_crl_path,
+    bool verify_crl_issuer) {
     if ((client_crl_path && !client_ca_path) || (verify_crl_issuer && !client_crl_path))
         return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
     if (OPENSSL_init_ssl(OPENSSL_INIT_NO_LOAD_CONFIG, nullptr) != 1)
