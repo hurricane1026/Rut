@@ -5307,3 +5307,9 @@ HTTPS POST access-check. A successful response must bind its identity to the
 verified token. Sharing the Wolf signing key grants token-signing authority;
 clientIP is omitted, so Wolf cannot audit the original client. This does not add
 Rut syntax or a Wolf runtime library. See [the contract](wolf-authorization.md).
+
+### Single-shard configuration receipts
+
+The runtime's internal [single-shard installation receipt](shard-config-receipts.md)
+tracks one borrowed configuration with a monotonic ticket and explicit terminal
+result. It is not a Rut language feature or a process-wide reload API.

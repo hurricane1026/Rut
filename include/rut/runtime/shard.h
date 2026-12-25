@@ -512,6 +512,9 @@ struct Shard {
     // or rate-limit namespaces fail full validation is still refused (returns
     // false, nothing installed).
     bool reload_config_unchecked(const RouteConfig* cfg) {
+        if ((control.tracked_state.load(std::memory_order_acquire) &
+             ShardControlBlock::kTrackedPhaseMask) != 0)
+            return false;
         if (cfg != nullptr &&
             (!cfg->rate_limit_ids_valid() || !cfg->forward_policy_tables_valid() ||
              !cfg->password_gateway_metadata_valid()))
@@ -545,6 +548,18 @@ struct Shard {
         return true;
     }
 
+    // Borrowed configuration must remain alive through result consumption and
+    // any later request pins. This API does not grant reclamation rights.
+    bool queue_tracked_config(const RouteConfig* cfg, u32 shard_count, u64 ticket) {
+        if (!thread_spawned || !cfg ||
+            control.pending_config.load(std::memory_order_acquire) != nullptr ||
+            cfg->first_out_of_range_timer_shard(shard_count) >= 0 || !cfg->rate_limit_ids_valid() ||
+            !cfg->forward_policy_tables_valid() || !cfg->password_gateway_metadata_valid() ||
+            cfg->requires_password_gateway())
+            return false;
+        return control.queue_tracked(cfg, ticket);
+    }
+
     // Send a JIT swap to the shard (fire-and-forget).
     void swap_jit(OpaqueJitCode* code) {
         if (!thread_spawned) {
@@ -559,6 +574,7 @@ struct Shard {
         if (thread_spawned) {
             pthread_join(thread, nullptr);
             thread_spawned = false;
+            control.stop_queued_tracked();
             // Apply any pending updates the thread didn't consume.
             // Thread is guaranteed gone — no race.
             auto* cfg = control.pending_config.exchange(nullptr, std::memory_order_acq_rel);

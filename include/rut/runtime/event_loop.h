@@ -1733,6 +1733,8 @@ public:
         // Single atomic exchange per slot: read + clear in one op.
         // nullptr = no update; non-null = apply.
         auto* cfg = control->pending_config.exchange(nullptr, std::memory_order_acq_rel);
+        u64 tracked_ticket = 0;
+        if (!cfg) cfg = control->claim_tracked(tracked_ticket);
         // A prepared worker is published before its requiring config. Acquire
         // config FIRST, then service, so config adoption cannot outrun binding.
         if (auto* passwords =
@@ -1746,6 +1748,7 @@ public:
             config_ptr->set_borrowed(cfg);
         }
 
+        if (tracked_ticket) control->finish_tracked(tracked_ticket, cfg && config_ptr);
         auto* jit = control->pending_jit.exchange(nullptr, std::memory_order_acq_rel);
         if (jit && jit_code_ptr) *jit_code_ptr = jit;
 
