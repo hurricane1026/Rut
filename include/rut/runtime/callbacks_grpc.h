@@ -365,6 +365,10 @@ inline void grpc_discard_receive_data(Http2Conn& h, u32 stream_id, i64 len) {
     if (!h.consume_data(stream_id, len)) h.recv_credit_failed = true;
 }
 
+inline void grpc_discard_buffered_response_data(Http2Conn& h, const GrpcExchange& x) {
+    if (!x.grpc_web) grpc_discard_receive_data(h, x.upstream_stream, x.download_len);
+}
+
 // Return all buffered credit on retirement (including cancellation), so one
 // cancelled RPC cannot exhaust the connection window for unrelated RPCs.
 template <typename Loop>
@@ -390,7 +394,7 @@ void grpc_release(Loop* loop, GrpcExchange* x, bool cancel) {
     }
     if (Http2Conn* up_h2 = up ? grpc_resolve_h2(loop, *up) : nullptr) {
         auto& h = *up_h2;
-        grpc_discard_receive_data(h, x->upstream_stream, x->download_len);
+        grpc_discard_buffered_response_data(h, *x);
         if (auto* s = h.find_stream(x->upstream_stream)) {
             if (cancel && x->request_headers_sent) grpc_queue_cancel(h, x->upstream_stream);
             s->state = Http2StreamState::Closed;
@@ -723,7 +727,7 @@ inline void grpc_record_rpc_success(Loop* loop, Connection& conn, u64 now_us) {
 }
 template <typename Loop>
 inline void grpc_detach_upstream_exchange(Loop* loop, Http2Conn& h, GrpcExchange& x) {
-    grpc_discard_receive_data(h, x.upstream_stream, x.download_len);
+    grpc_discard_buffered_response_data(h, x);
     if (x.grpc_web) x.download_len = 0;
     if (x.request_headers_sent) grpc_queue_cancel(h, x.upstream_stream);
     if (auto* stream = h.find_stream(x.upstream_stream)) stream->state = Http2StreamState::Closed;
@@ -773,7 +777,7 @@ void grpc_web_finish(Loop* loop, Http2Conn& h, GrpcExchange& x, const hpack::Hea
     } else {
         x.failure = 13;
     }
-    grpc_discard_receive_data(h, x.upstream_stream, x.download_len);
+    grpc_discard_buffered_response_data(h, x);
     x.download_len = 0;
     x.response_end = true;
     x.deadline_us = 0;
@@ -1184,6 +1188,7 @@ void grpc_response_data(
     }
     if (len) __builtin_memcpy(x->download + previous.index(), data, length.to_u64());
     x->download_len = kBuffered.value();
+    if (x->grpc_web) grpc_discard_receive_data(h, sid, length.value());
     if (x->ws() && x->ws_accepted) {
         Connection* up = grpc_resolve_conn(dispatch->loop, x->upstream);
         Http2Conn* up_h2 = up ? grpc_resolve_h2(dispatch->loop, *up) : nullptr;
@@ -1234,7 +1239,7 @@ void grpc_response_reset(void* ctx, Http2Conn& h, u32 sid, Http2Error error) {
                 break;
         }
         x->response_end = true;
-        grpc_discard_receive_data(h, x->upstream_stream, x->download_len);
+        grpc_discard_buffered_response_data(h, *x);
         if (x->grpc_web) x->download_len = 0;
         const ConnHandle down_handle = x->downstream;
         if (auto* stream = h.find_stream(x->upstream_stream))
@@ -2505,7 +2510,7 @@ void grpc_refresh_timer(Loop* loop, Connection& conn) {
             Http2Conn* up_h2 = up ? grpc_resolve_h2(loop, *up) : nullptr;
             if (!up || !up_h2) continue;
             auto& uh = *up_h2;
-            grpc_discard_receive_data(uh, x->upstream_stream, x->download_len);
+            grpc_discard_buffered_response_data(uh, *x);
             if (x->grpc_web) x->download_len = 0;
             if (auto* stream = uh.find_stream(x->upstream_stream)) {
                 if (x->request_headers_sent) grpc_queue_cancel(uh, x->upstream_stream);
@@ -2584,7 +2589,7 @@ void grpc_deadline_fired(Loop* loop, Connection& conn) {
         Http2Conn* up_h2 = up ? grpc_resolve_h2(loop, *up) : nullptr;
         if (!up || !up_h2) continue;
         auto& uh = *up_h2;
-        grpc_discard_receive_data(uh, x->upstream_stream, x->download_len);
+        grpc_discard_buffered_response_data(uh, *x);
         if (x->grpc_web) x->download_len = 0;
         if (auto* stream = uh.find_stream(x->upstream_stream)) {
             if (x->request_headers_sent) grpc_queue_cancel(uh, x->upstream_stream);
