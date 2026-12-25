@@ -5467,3 +5467,10 @@ The [A2A agent example](../examples/a2a-agent.rut) composes the existing
 Consumer registry with a verified HTTPS agent call. Its
 [contract](a2a-agent.md) defines the public card, bounded messages and policy.
 This adds no language syntax.
+
+### Fixed read-only traffic mirror
+
+The [traffic mirror example](../examples/traffic-mirror.rut) uses a bounded
+parallel HTTPS fanout with a primary-selected response. Its
+[contract](traffic-mirror.md) explains waiting, cancellation and resource cost.
+This adds no language syntax.

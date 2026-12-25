@@ -56,7 +56,7 @@
 | K022 | 注册中心发现（Consul/Nacos/Eureka/K8s） | 缺失 | 无 | `P1`（`httpCall`）+ `timer` + RCU 上游刷新（`P5`）+ `.rut` | S4.2 |
 | K023 | 蓝绿、金丝雀发布 | 部分支持 | 可在 handler 内按头/哈希/比例分支到不同 `forward` | 缺通用 `forward(backend: idx)`（`P5`）与动态配置发布 | S3.2 |
 | K024 | 按用户或请求条件灰度 | 部分支持 | 可基于头/方法/`ReqSetHash` 分支转发 | 完整流量标签与动态策略依赖 `P1`/`P5` | S3.2 |
-| K025 | 镜像与影子流量 | 缺失 | `DESIGN` 中的 `fire` 未接入 codegen | 非阻塞 `fire`（独立配额/超时/丢弃计数，`P1`）+ `.rut` | S2.2 |
+| K025 | 镜像与影子流量 | 部分支持 | 固定只读双调用，见 [traffic mirror](traffic-mirror.md) | 非阻塞镜像、独立配额和丢弃计数未提供 | S2.2 |
 | K026 | 健康熔断与 API 熔断 | 部分支持 | 主动/被动健康摘除（`PassiveHealthPolicy`） | 缺 `P4`（精确计数）+ `P5`（`upstream.setHealthy`）+ `.rut` | S3.1 / S3.2 |
 
 ## 3. 身份认证与授权（K027–K042，详见 [auth-coverage.md](auth-coverage.md)）
