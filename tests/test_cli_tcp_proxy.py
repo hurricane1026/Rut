@@ -20,6 +20,17 @@ def receive_all(sock):
         parts.append(data)
 
 
+def receive_exact(sock, length):
+    parts = []
+    received = 0
+    while received < length:
+        part = sock.recv(length - received)
+        assert part, f'EOF after {received} of {length} bytes'
+        parts.append(part)
+        received += len(part)
+    return b''.join(parts)
+
+
 def main():
     binary, backend = sys.argv[1:]
     for args in [('--tcp-proxy',), ('--tcp-proxy', 'localhost:0', '127.0.0.1:1234'),
@@ -40,6 +51,7 @@ def main():
                             f'127.0.0.2:{same_port}'], stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, timeout=10)
     assert local.returncode != 0, local.stdout
+
     with tempfile.TemporaryDirectory(prefix='rut-tcp-wildcard-') as tmp:
         log_path = Path(tmp) / 'log'
         with log_path.open('w+') as log:
@@ -68,6 +80,68 @@ def main():
                     proc.wait()
                     raise AssertionError('wildcard proxy failed to stop')
             assert proc.returncode == 0, log_path.read_text()
+    # Distinct loopback addresses may safely use the same port. Exercise both
+    # relay directions so this proves the listener and target really coexist.
+    alias_listener = socket.socket()
+    alias_listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    alias_listener.bind(('127.0.0.2', 0))
+    alias_listener.listen(1)
+    alias_listener.settimeout(10)
+    alias_port = alias_listener.getsockname()[1]
+    alias_errors = []
+
+    def alias_server():
+        try:
+            conn, _ = alias_listener.accept()
+            with conn:
+                conn.settimeout(10)
+                assert receive_exact(conn, 5) == b'hello'
+                conn.sendall(b'reply')
+                assert receive_exact(conn, 6) == b'second'
+                conn.sendall(b'done')
+        except BaseException as exc:
+            alias_errors.append(exc)
+
+    alias_thread = threading.Thread(target=alias_server, daemon=True)
+    alias_thread.start()
+    with tempfile.TemporaryDirectory(prefix='rut-tcp-alias-') as tmp:
+        log_path = Path(tmp) / 'log'
+        with log_path.open('w+') as log:
+            proc = subprocess.Popen([binary, '--tcp-proxy', f'127.0.0.1:{alias_port}',
+                                     f'127.0.0.2:{alias_port}', '--backend', backend],
+                                    stdout=log, stderr=log)
+            try:
+                deadline = time.monotonic() + 20
+                while time.monotonic() < deadline:
+                    text = log_path.read_text()
+                    if proc.poll() is not None:
+                        if backend == 'io_uring' and 'io_uring is unavailable' in text:
+                            return 77
+                        raise RuntimeError(text)
+                    if (f'TCP proxy listening on 127.0.0.1:{alias_port}' in text and
+                            f'Backend: {backend}' in text):
+                        break
+                    time.sleep(.05)
+                else:
+                    raise RuntimeError('loopback alias startup timeout: ' + log_path.read_text())
+                with socket.create_connection(('127.0.0.1', alias_port), timeout=10) as conn:
+                    conn.settimeout(10)
+                    conn.sendall(b'hello')
+                    assert receive_exact(conn, 5) == b'reply'
+                    conn.sendall(b'second')
+                    assert receive_exact(conn, 4) == b'done'
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+                    raise AssertionError('loopback alias proxy failed to stop')
+                alias_listener.close()
+                alias_thread.join(10)
+            assert proc.returncode == 0, log_path.read_text()
+            assert not alias_thread.is_alive() and not alias_errors, alias_errors
     listener = socket.socket()
     listener.bind(('127.0.0.1', 0))
     listener.listen(8)
