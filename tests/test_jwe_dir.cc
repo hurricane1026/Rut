@@ -28,7 +28,7 @@ extern "C" void* __wrap_realloc(void* p, size_t n) {
 #endif
 namespace {
 thread_local bool tracking = false;
-thread_local u32 allocations = 0;
+thread_local unsigned allocations = 0;
 void* counted_malloc(size_t n, const char*, int) {
     if (tracking) test::add_test_count(allocations);
     return malloc(n);
@@ -124,7 +124,7 @@ TEST(jwe_dir, initialized_opens_do_not_allocate_via_crypto_hooks) {
 namespace {
 struct ThreadResult {
     bool ok = false;
-    u32 allocations = 0;
+    unsigned allocations = 0;
     unsigned heap = 0;
 };
 void* thread_check(void* arg) {

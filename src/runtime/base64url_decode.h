@@ -54,8 +54,8 @@ constexpr i64 kBase64InputLimit = 3LL * json::kMaxBytes;
     if (!tail_bits.try_set(bits.value())) return false;
     range_int<1, 129> mask_limit;
     if (!mask_limit.try_set(bit_mask_at<u64>(tail_bits))) return false;
-    const u32 mask = (mask_limit - range_int<1, 2>{}).to<u32>();
-    if ((accumulator.to_u64() & mask) != 0) return false;
+    const auto mask = mask_limit - range_int<1, 2>{};
+    if ((accumulator.to_u64() & mask.to_u64()) != 0) return false;
     *result_length = length.value();
     return true;
 }
