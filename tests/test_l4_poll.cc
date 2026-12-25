@@ -10,8 +10,8 @@
 using namespace rut;
 
 namespace {
-constexpr u32 kRead = 1;
-constexpr u32 kWrite = 2;
+constexpr IoL4Mask kRead = kL4Read;
+constexpr IoL4Mask kWrite = kL4Write;
 
 struct Pair {
     int fd[2] = {-1, -1};
@@ -32,7 +32,11 @@ i64 poll_one(IoUringBackend& backend, IoEvent* events) {
 }
 
 template <typename Backend>
-bool find_event(Backend& backend, IoEventType type, u32 id, u32 generation, i64* result) {
+bool find_event(Backend& backend,
+                IoEventType type,
+                IoWatchId id,
+                IoWatchGeneration generation,
+                IoEvent::Result* result) {
     for (auto i = range_int<0, 200>::constant<0>();;) {
         IoEvent events[8]{};
         const i64 n = poll_one(backend, events);
@@ -56,9 +60,10 @@ void exercise(rut::test::TestCase* _tc, Backend& backend) {
     Pair pair;
     REQUIRE(pair.init());
     REQUIRE_FALSE(backend.l4_arm(pair.fd[0], 1, 0, kRead));
+    REQUIRE_FALSE(backend.l4_arm(pair.fd[0], 1, 1, 0x101));
     REQUIRE(backend.l4_arm(pair.fd[0], 1, 0xfedcba98u, kRead));
     REQUIRE(backend.l4_arm(pair.fd[0], 2, 7, kWrite));
-    i64 result = 0;
+    IoEvent::Result result = 0;
     REQUIRE(find_event(backend, IoEventType::L4Ready, 2, 7, &result));
     CHECK(result & kWrite);
     const char byte = 'x';
@@ -164,7 +169,7 @@ TEST(l4_poll, epoll_capacity) {
         int& fd = descriptors.values[i.index()];
         fd = dup(pair.fd[0]);
         REQUIRE(fd >= 0);
-        const bool armed = backend.l4_arm(fd, i.to<u32>(), 1, kRead);
+        const bool armed = backend.l4_arm(fd, i.to<IoWatchId>(), 1, kRead);
         if (i.value() == EpollBackend::kL4Slots)
             CHECK_FALSE(armed);
         else

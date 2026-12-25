@@ -49,10 +49,11 @@ enum class IoEventType : u8 {
 static_assert(std::to_underlying(IoEventType::Count) == 13u,
               "IoEventType should keep all runtime event tags and remain small");
 
-inline constexpr u32 kL4Read = 1;
-inline constexpr u32 kL4Write = 2;
-inline constexpr u32 kL4Hangup = 4;
-inline constexpr u32 kL4Error = 8;
+using IoL4Mask = u64;
+inline constexpr IoL4Mask kL4Read = 1;
+inline constexpr IoL4Mask kL4Write = 2;
+inline constexpr IoL4Mask kL4Hangup = 4;
+inline constexpr IoL4Mask kL4Error = 8;
 
 // Future upstream-event token layout in the existing 64-bit user_data budget:
 // [63:56] aux (8 bits) | [55:32] upstream episode (24 bits) |
@@ -117,6 +118,9 @@ struct NonUpstreamUserData {
     IoEventType type = IoEventType::Count;
     u32 generation = 0;
 };
+
+using IoWatchId = decltype(NonUpstreamUserData::conn_id);
+using IoWatchGeneration = decltype(NonUpstreamUserData::generation);
 
 using HandlerTimerGeneration =
     decltype(NonUpstreamUserData::generation);  // RUT_32BIT: PROTOCOL timeout generation.
