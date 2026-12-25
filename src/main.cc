@@ -15,6 +15,7 @@
 #include "rut/runtime/io_backend.h"
 #include "rut/runtime/io_uring_memlock.h"
 #include "rut/runtime/iouring_event_loop.h"
+#include "rut/runtime/l4_proxy.h"
 #else
 #include "rut/runtime/kqueue_event_loop.h"
 #endif
@@ -250,6 +251,146 @@ static bool detect_io_uring() {
     return false;
 }
 
+#endif
+
+#ifdef __linux__
+static volatile sig_atomic_t tcp_proxy_stop = 0;
+static char tcp_proxy_host[INET_ADDRSTRLEN]{};
+static u16 tcp_proxy_port = 0;
+
+static void tcp_proxy_ready(int, bool use_uring) {
+    write_str("TCP proxy listening on ");
+    write_str(tcp_proxy_host);
+    write_str(":");
+    write_u32(tcp_proxy_port);
+    write_str("\n");
+    write_str(use_uring ? "Backend: io_uring\n" : "Backend: epoll\n");
+}
+
+static void stop_tcp_proxy(int) {
+    tcp_proxy_stop = 1;
+}
+
+static bool parse_tcp_endpoint(const char* text, sockaddr_in& endpoint, bool listener) {
+    const char* colon = strrchr(text, ':');
+    char host[INET_ADDRSTRLEN]{};
+    range_int<1, INET_ADDRSTRLEN> length;
+    uintptr_t distance;
+    u16 port = 0;
+    if (!colon ||
+        sub_overflow(
+            reinterpret_cast<uintptr_t>(colon), reinterpret_cast<uintptr_t>(text), &distance) ||
+        !length.try_set(distance) || !parse_cli_port(colon + 1, port) || (!listener && port == 0))
+        return false;
+    memcpy(host, text, length.to_u64());
+    endpoint.sin_family = AF_INET;
+    endpoint.sin_port = htons(port);
+    if (inet_pton(AF_INET, host, &endpoint.sin_addr) != 1) return false;
+    const u32 address = ntohl(endpoint.sin_addr.s_addr);
+    if (listener && address == 0) return true;
+    return address >= 0x01000000U && address < 0xe0000000U && address != 0xffffffffU;
+}
+
+static bool tcp_endpoint_loops(const sockaddr_in& listener, const sockaddr_in& target) {
+    if (listener.sin_port != target.sin_port) return false;
+    const u32 local = ntohl(listener.sin_addr.s_addr);
+    const u32 remote = ntohl(target.sin_addr.s_addr);
+    return local == 0 || local == remote ||
+           ((local & 0xff000000U) == 0x7f000000U && (remote & 0xff000000U) == 0x7f000000U);
+}
+
+static int run_tcp_proxy_cli(int argc, char** argv) {
+    using Index = range_int<1, __int128_t{INT_MAX} + 1>;
+    const auto next = [](Index i) -> Index {
+        range_int<1, INT_MAX> body;
+        if (!body.try_set(i.value())) RUT_TRAP("CLI argument cursor is terminal");
+        return body + range_constant<1>();
+    };
+    const char* listen_text = nullptr;
+    const char* target_text = nullptr;
+    bool backend_seen = false;
+    bool force_uring = false;
+    bool force_epoll = false;
+    for (auto i = Index::constant<1>(); i < argc; i = next(i)) {
+        if (str_eq(argv[i.index()], "--tcp-proxy") && !listen_text) {
+            i = next(i);
+            if (i >= argc) {
+                write_str("--tcp-proxy requires two IPv4:port endpoints\n");
+                return 1;
+            }
+            listen_text = argv[i.index()];
+            i = next(i);
+            if (i >= argc) {
+                write_str("--tcp-proxy requires two IPv4:port endpoints\n");
+                return 1;
+            }
+            target_text = argv[i.index()];
+        } else if (str_eq(argv[i.index()], "--backend") && !backend_seen) {
+            i = next(i);
+            if (i >= argc) {
+                write_str("--backend requires auto, epoll or io_uring\n");
+                return 1;
+            }
+            force_uring = str_eq(argv[i.index()], "io_uring");
+            force_epoll = str_eq(argv[i.index()], "epoll");
+            if (!force_uring && !force_epoll && !str_eq(argv[i.index()], "auto")) {
+                write_str("--backend must be auto, epoll or io_uring\n");
+                return 1;
+            }
+            backend_seen = true;
+        } else {
+            write_str("--tcp-proxy cannot be mixed with other options or arguments\n");
+            return 1;
+        }
+    }
+    sockaddr_in listener{};
+    sockaddr_in target{};
+    if (!listen_text || !target_text || !parse_tcp_endpoint(listen_text, listener, true) ||
+        !parse_tcp_endpoint(target_text, target, false) || tcp_endpoint_loops(listener, target)) {
+        write_str("invalid TCP proxy endpoints or self-loop\n");
+        return 1;
+    }
+    const bool use_uring = !force_epoll && detect_io_uring();
+    if (force_uring && !use_uring) {
+        write_str("--backend io_uring requested, but io_uring is unavailable\n");
+        return 1;
+    }
+    const int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) {
+        write_str("TCP proxy socket failed\n");
+        return 1;
+    }
+    const int reuse = 1;
+    if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) < 0 ||
+        bind(fd, reinterpret_cast<const sockaddr*>(&listener), sizeof(listener)) < 0 ||
+        listen(fd, SOMAXCONN) < 0) {
+        write_str("TCP proxy bind/listen failed\n");
+        close(fd);
+        return 1;
+    }
+    socklen_t size = sizeof(listener);
+    if (getsockname(fd, reinterpret_cast<sockaddr*>(&listener), &size) < 0 ||
+        size != sizeof(listener) || tcp_endpoint_loops(listener, target)) {
+        write_str("TCP proxy listener invalid or self-loop\n");
+        close(fd);
+        return 1;
+    }
+    struct sigaction action{};
+    action.sa_handler = stop_tcp_proxy;
+    sigemptyset(&action.sa_mask);
+    if (sigaction(SIGINT, &action, nullptr) < 0 || sigaction(SIGTERM, &action, nullptr) < 0) {
+        write_str("TCP proxy signal setup failed\n");
+        close(fd);
+        return 1;
+    }
+    if (!inet_ntop(AF_INET, &listener.sin_addr, tcp_proxy_host, sizeof(tcp_proxy_host))) {
+        write_str("TCP proxy listener address invalid\n");
+        close(fd);
+        return 1;
+    }
+    tcp_proxy_port = ntohs(listener.sin_port);
+    return rut::run_tcp_proxy(fd, target, use_uring, &tcp_proxy_stop, tcp_proxy_ready);
+}
 #endif
 
 // --- Signal handling for graceful shutdown ---
@@ -1287,6 +1428,21 @@ int main(int argc, char** argv) {
     if (!rut::platform::ignore_sigpipe()) {
         write_str("Failed to ignore SIGPIPE\n");
         return 1;
+    }
+    // TCP proxy is an isolated process mode; reject every HTTP option in its parser.
+    using ModeArgumentIndex = range_int<1, __int128_t{INT_MAX} + 1>;
+    for (auto i = ModeArgumentIndex::constant<1>(); i < argc;) {
+        if (str_eq(argv[i.index()], "--tcp-proxy")) {
+#ifdef __linux__
+            return run_tcp_proxy_cli(argc, argv);
+#else
+            write_str("--tcp-proxy requires Linux\n");
+            return 1;
+#endif
+        }
+        range_int<1, INT_MAX> body;
+        if (!body.try_set(i.value())) RUT_TRAP("CLI argument cursor is terminal");
+        i = body + range_constant<1>();
     }
     bool cli_port_present = false;
     u16 cli_port = 0;

@@ -80,7 +80,7 @@ This file currently remains the umbrella design doc until that split happens.
 ### 1.2 Non-Goals
 
 - General-purpose programming language
-- L4 load balancer (this is L7 HTTP only)
+- General L4 load balancing (the fixed-endpoint TCP proxy below is the limited exception)
 - DPDK / kernel bypass networking (not worth the trade-off in cloud environments)
 - Compatibility with nginx configuration format
 - Multiple equivalent language surfaces for the same operation
@@ -6718,7 +6718,7 @@ For the audited 140-item mapping against actual compiler/codegen/runtime evidenc
 | Redirect boundary | H1 cleartext redirects can derive `authority: .requestHost`, `port: .actualListener` and preserve `query: .preserveRaw`; arbitrary expression targets, HTTPS upgrade policy and H2 redirect coverage remain pending (`S2.3`) |
 | Exact state & distributed limits | Lossy `Cache<IP, i64>`, strict non-evicting per-shard `Hash<IP | i64 | str, i64>`, exact per-shard `Gauge(capacity:)` with auto-released leases, exact per-shard `Set<CIDR>` / `Set<IP>` IPv4 LPM radix trie tables, and fixed `@rateLimit` are implemented; bounded Redis client/session/replay profiles exist, while `LRU`, `Set<string>`, and gateway-cache integration remain pending (`S3.1`) |
 | Upstream H1 TLS & full mTLS/SNI | Basic HTTP/1 upstream TLS and Host scopes are implemented; SNI multi-cert, SAN/Issuer mapping, connection-reuse gaps, and programmable `forward(backend: idx)` remain pending (`S3.2`) |
-| Enterprise auth & protocols | Bounded Forward Auth/OPA/OAuth/OIDC/LDAPS/Casbin/Wolf/CAS/JWT-session/replay profiles exist; dynamic OIDC discovery, LDAP search/directory profiles, SAML, JWE, Protobuf/GraphQL, AI/MCP, L4 TCP/UDP, and Admin/Control Plane remain pending (`S2.4`–`S4.2`) |
+| Enterprise auth & protocols | Bounded Forward Auth/OPA/OAuth/OIDC/LDAPS/Casbin/Wolf/CAS/JWT-session/replay profiles exist; dynamic OIDC discovery, LDAP search/directory profiles, SAML, JWE, Protobuf/GraphQL, AI/MCP, general L4 TCP/UDP routing, and Admin/Control Plane remain pending (`S2.4`–`S4.2`) |
 
 #### Out of Scope (permanently replaced by Rut modules)
 
@@ -13741,3 +13741,13 @@ successful returned identity to the verified token. The signing key is shared
 only within one Wolf trust domain; nonmatching and failed checks deny. The
 profile omits clientIP rather than inventing an address, so Wolf cannot audit
 the original client. See [the Wolf contract](docs/wolf-authorization.md).
+
+
+### Fixed-endpoint TCP proxy
+
+Linux also provides a dedicated single-shard `--tcp-proxy` process mode. It
+relays a TCP stream between one IPv4 listener and one fixed numeric IPv4
+target using the selected epoll or io_uring backend. It is independent of the
+`.rut` HTTP server and cannot be combined with its configuration, TLS or HTTP
+options. It does not implement UDP, dynamic target selection, SNI routing,
+protocol inspection or general L4 load balancing. See [usage](docs/usage.md).

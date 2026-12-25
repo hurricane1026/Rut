@@ -1084,6 +1084,42 @@ void IoUringBackend::WaitSubmission::record(Connection& conn) {
     type = IoEventType::Count;
 }
 
+bool IoUringBackend::enable_l4() {
+    require_no_reader();
+    // init leaves exactly one unpublished timer read. L4 uses deadline-based
+    // waits instead, so discard it before the ring can see its user pointer.
+    if (l4_mode || !ring_attached || failure_code() || needs_drain || !timer_read_armed ||
+        pending != 1 || !sq_head || !sq_tail)
+        return false;
+    const auto submitted = __atomic_load_n(sq_head, __ATOMIC_ACQUIRE);
+    __atomic_store_n(sq_tail, submitted, __ATOMIC_RELEASE);
+    pending = 0;
+    timer_read_armed = false;
+    if (timer_fd >= 0) close(timer_fd);
+    timer_fd = -1;
+    l4_mode = true;
+    return true;
+}
+
+void IoUringBackend::shutdown_l4_force() {
+    require_no_reader();
+    if (!l4_mode) RUT_TRAP("forced shutdown requires L4 mode");
+    // L4 has no kernel-owned user pointers. Release every ring reference
+    // before the owner closes or reuses any watched descriptor.
+    if (ring_fd >= 0) close(ring_fd);
+    ring_fd = -1;
+    if (sqes_ptr) munmap(sqes_ptr, sqes_sz);
+    if (cq_ring_ptr) munmap(cq_ring_ptr, cq_ring_sz);
+    if (sq_ring_ptr) munmap(sq_ring_ptr, sq_ring_sz);
+    sqes_ptr = nullptr;
+    cq_ring_ptr = nullptr;
+    sq_ring_ptr = nullptr;
+    ring_attached = false;
+    needs_drain = false;
+    pending = 0;
+    shutdown();
+}
+
 bool IoUringBackend::l4_arm(int fd,
                             IoWatchId watch_id,
                             IoWatchGeneration generation,

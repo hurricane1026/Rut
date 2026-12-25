@@ -34,7 +34,7 @@
 | K005 | WebSocket 长连接代理 | 已支持 | `websocket(up)` 透传与 [websocket-terminate.md](websocket-terminate.md) | 高阶帧改写见 K006 | — |
 | K006 | WebSocket 逐消息大小限制与内容校验 | 部分支持 | 分片检查（`WsForward`/`WsClose`/`WsMessageField`）与 `message.forward(text)`、`message.forward(bytes)` 消息级替换 | 缺主动帧注入与大消息流式校验（`P2`） | S4.1 |
 | K007 | SSE、流式接口 | 部分支持 | 透明 `forward` 可流式透传 | 缺流式分块钩子、背压与取消控制（`P2`） | S4.1 |
-| K008 | TCP/UDP 四层代理 | 缺失 | 仅 L7 入口；出站已有固定端点 [net-clients.md](net-clients.md) | 修订 L7-only 范围，补 L4 TCP/UDP 入口（`P5`） | S4.2 |
+| K008 | TCP/UDP 四层代理 | 部分支持 | Linux 单 shard 固定 IPv4 TCP 入口 [usage.md](usage.md#fixed-endpoint-tcp-proxy-linux)；出站已有固定端点 [net-clients.md](net-clients.md) | 缺 UDP、动态目标及通用 L4 负载均衡（`P5`） | S4.2 |
 | K009 | TLS 终止、SNI 分流及 TLS 透传 | 部分支持 | 下游单 `TlsServerContext`（[tls.h](../include/rut/runtime/tls.h)） | 缺 SNI 多证书（`P5`）与 L4 SNI 透传（`P5`） | S3.2 / S4.2 |
 | K010 | HTTP/3/QUIC | 待评估 | 无 | 需独立评估底座与无 stdlib/静态加密约束（`P5`） | S4.2 |
 | K011 | MQTT 按 client_id 分流 | 缺失 | 无 | 依赖 L4 入口（`P5`）+ `.rut` 字节解析模块 | S4.2 |
