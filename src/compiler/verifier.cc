@@ -14,6 +14,7 @@
 #include "rut/common/types.h"
 #include "rut/common/ws_message.h"
 #include "rut/compiler/http_call_profile.h"
+#include "rut/compiler/jwe_profile.h"
 #include "rut/compiler/password_profile.h"
 #include "rut/compiler/rir.h"
 #include "rut/runtime/route_method.h"
@@ -423,6 +424,8 @@ VerifyResult verify_function(const Function* fn, u32 function_index, VerifyOptio
             summary, VerifyIssueCode::TooManyYieldStates, function_index, 0, 0, fn->yield_count);
     }
 
+    if (!jwe_profile_valid(*fn))
+        return verify_fail(summary, VerifyIssueCode::InvalidJweProfile, function_index);
     if (!password_prefix_valid(*fn))
         return verify_fail(summary, VerifyIssueCode::InvalidPasswordPrefix, function_index);
     if (!http_call_profile_valid(*fn))

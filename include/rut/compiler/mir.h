@@ -160,6 +160,7 @@ enum class MirValueKind : u8 {
     ConstantTimeEqual,
     Uuid,
     RandomBytes,
+    JweDecryptDirA256Gcm,
     JsonOp,
     JsonDecode,
     HttpCallFanout,

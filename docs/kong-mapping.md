@@ -74,7 +74,7 @@
 | K035 | OPA 策略授权 | 部分支持 | [examples/middleware/opa.rut](../examples/middleware/opa.rut) 以固定 `httpCall` 组合 OPA 授权 | 缺可消费响应的完整异步编排与生产策略缓存边界 | S2.4 |
 | K036 | Casbin/Wolf RBAC | 部分支持 | 独立的 Casbin domain 与 Wolf 访问检查适配器（[#1417](https://github.com/hurricane1026/Rut/pull/1417)） | 缺本地精确策略表缓存与动态策略下发（`P4`） | S2.4 / S3.1 |
 | K037 | 外部认证委托（Forward Auth） | 部分支持 | `forwardAuthHeader` codegen profile、`test_forward_auth.py` 双后端覆盖 | 缺通用响应消费、动态策略和失败/取消组合 | S2.4 |
-| K038 | JWE 解密 | 缺失 | 无 | `P3`（`aesGcm`、RSA-OAEP）+ `.rut` 模块 | S2.4 |
+| K038 | JWE 解密 | 部分支持 | 同步 HTTP 路由提供固定 `dir` / `A256GCM` 解密，使用启动期私有密钥文件，详见 [JWE 契约](jwe-dir.md) | 通用 JOSE、RSA-OAEP、多接收方和动态选钥仍缺失 | S2.4 |
 | K039 | JWT 验签与重新签发 | 部分支持 | HS/RS256/ES256 验签、固定-profile HS256 签发及有界 scope 的 RS256 签发/重签（[#1427](https://github.com/hurricane1026/Rut/pull/1427)） | 缺任意动态 claims、ES256 签发和通用 HSM/Vault 密钥生命周期 | S2.4 |
 | K040 | 获取访问上游所需 OAuth Token | 部分支持 | `examples/middleware/oauth_client.rut`、`examples/upstream-oauth.rut` 支持 client-credentials/token exchange 与 Bearer 头 | 缺 token cache/refresh、动态地址与完整故障降级 | S3.3 |
 | K041 | 客户端证书认证（mTLS） | 部分支持 | `ReqTlsClientCertSha256` 已接入 codegen | 缺完整 SAN/Issuer 映射与客户端 CA 授权编排（`P5`） | S3.2 |

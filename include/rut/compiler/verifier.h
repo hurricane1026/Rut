@@ -60,6 +60,7 @@ enum class VerifyIssueCode : u8 {
     InvalidHttpCachePolicy,
     InvalidPreRoutePolicyId,
     InvalidJwtClaimsLifetime,
+    InvalidJweProfile,
     InvalidPasswordPrefix,
     InvalidHttpCallProfile,
     InvalidStrLength,
@@ -331,11 +332,12 @@ inline bool valid_string_instruction(const Function& fn, const Instruction& inst
                !type->inner->struct_def;
     }
     if (inst.op != Opcode::IpParse && inst.op != Opcode::IpInCidr &&
-        inst.op != Opcode::RandomBytes && inst.op != Opcode::TimeNowUnix &&
-        inst.op != Opcode::StrPredicate && inst.op != Opcode::StrInterpolate &&
-        inst.op != Opcode::StrTrimPrefix && inst.op != Opcode::StrTrimSuffix &&
-        inst.op != Opcode::StrTrimAscii && inst.op != Opcode::ReqSetPath &&
-        inst.op != Opcode::ReqSetBody && inst.op != Opcode::ReqSetHash)
+        inst.op != Opcode::RandomBytes && inst.op != Opcode::JweDecryptDirA256Gcm &&
+        inst.op != Opcode::TimeNowUnix && inst.op != Opcode::StrPredicate &&
+        inst.op != Opcode::StrInterpolate && inst.op != Opcode::StrTrimPrefix &&
+        inst.op != Opcode::StrTrimSuffix && inst.op != Opcode::StrTrimAscii &&
+        inst.op != Opcode::ReqSetPath && inst.op != Opcode::ReqSetBody &&
+        inst.op != Opcode::ReqSetHash)
         return true;
     if (inst.operand_count <= kMaxInlineOperands && inst.extra_operands) return false;
     const auto kExact = [&](ValueId id, TypeKind kind) {
@@ -368,8 +370,10 @@ inline bool valid_string_instruction(const Function& fn, const Instruction& inst
         return inst.operand_count == 1 && kExact(inst.operand(0), TypeKind::IP) &&
                inst.imm.str_val.ptr != nullptr;
     }
-    if (inst.op == Opcode::RandomBytes) {
-        if (inst.operand_count != 1 || !kExact(inst.operand(0), TypeKind::I32) ||
+    if (inst.op == Opcode::RandomBytes || inst.op == Opcode::JweDecryptDirA256Gcm) {
+        if (inst.operand_count != 1 ||
+            !kExact(inst.operand(0),
+                    inst.op == Opcode::RandomBytes ? TypeKind::I32 : TypeKind::Str) ||
             inst.result == kNoValue || inst.result.id >= fn.value_count || !fn.values)
             return false;
         const Type* result = fn.values[inst.result.id].type;
@@ -1719,6 +1723,8 @@ inline const char* verify_issue_code_name(VerifyIssueCode code) {
             return "UnreachableBlock";
         case VerifyIssueCode::InvalidForwardPreflight:
             return "InvalidForwardPreflight";
+        case VerifyIssueCode::InvalidJweProfile:
+            return "InvalidJweProfile";
         case VerifyIssueCode::InvalidPasswordPrefix:
             return "InvalidPasswordPrefix";
         case VerifyIssueCode::InvalidHttpCallProfile:

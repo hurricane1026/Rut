@@ -2023,6 +2023,30 @@ static FrontendResult<rir::ValueId> materialize_value(const MirValue& value,
         if (!result) return frontend_error(FrontendError::OutOfMemory, span);
         return result.value();
     }
+    if (value.kind == MirValueKind::JweDecryptDirA256Gcm) {
+        if (!value.lhs || value.lhs->type != MirTypeKind::Str || value.lhs->may_nil ||
+            value.lhs->may_error || value.type != MirTypeKind::Str || !value.may_nil ||
+            value.may_error)
+            return frontend_error(FrontendError::UnsupportedSyntax, span);
+        auto count = materialize_value(*value.lhs,
+                                       mir,
+                                       variant_infos,
+                                       tuple_infos,
+                                       tuple_info_count,
+                                       error_scalar_infos,
+                                       error_variant_infos,
+                                       error_struct_infos,
+                                       user_struct_defs,
+                                       b,
+                                       locals,
+                                       local_count,
+                                       span,
+                                       race_ctx);
+        if (!count) return core::make_unexpected(count.error());
+        auto result = b.emit_jwe_decrypt_dir_a256gcm(count.value(), {span.line, span.col});
+        if (!result) return frontend_error(FrontendError::OutOfMemory, span);
+        return result.value();
+    }
     if (value.kind == MirValueKind::RandomBytes) {
         if (!value.lhs || value.lhs->type != MirTypeKind::I32 || value.lhs->may_nil ||
             value.lhs->may_error || value.type != MirTypeKind::Str || !value.may_nil ||
@@ -6845,6 +6869,20 @@ template <typename Predicate>
          function_index < mir.functions.len;
          ++function_index) {
         const auto i = function_index.to<decltype(mir.functions.len)>();
+        if (mir.functions[i].is_ws_callback) {
+            const auto& fn = mir.functions[i];
+            checked_index_range<UINT32_MAX> values;
+            checked_index_range<MirFunction::kMaxLocals> locals;
+            if (!decltype(values)::try_make(fn.values.len, &values) ||
+                !decltype(locals)::try_make(fn.locals.len, &locals))
+                return frontend_error(FrontendError::UnsupportedSyntax, fn.span);
+            for (const auto index : values)
+                if (fn.values[index.index()].kind == MirValueKind::JweDecryptDirA256Gcm)
+                    return frontend_error(FrontendError::UnsupportedSyntax, fn.span);
+            for (const auto index : locals)
+                if (fn.locals[index.index()].init.kind == MirValueKind::JweDecryptDirA256Gcm)
+                    return frontend_error(FrontendError::UnsupportedSyntax, fn.span);
+        }
         if (mir.functions[i].is_ws_callback &&
             (mir.functions[i].blocks.len != 1 || mir.functions[i].waits.len != 0 ||
              mir.functions[i].is_timer || mir.functions[i].has_explicit_resume_blocks))

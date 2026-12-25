@@ -388,13 +388,14 @@ enum class Opcode : u8 {
     SextI64,  // %r = sext.i64 %a → i64 (sign-extend i32; the `i64(x)` builtin)
 
     // ── Domain operations ──
-    Uuid,            // %r = uuid -> Optional(str), request-owned CSPRNG result
-    RandomBytes,     // %r = random_bytes %n -> Optional(str), request-owned CSPRNG bytes
-    TimeNowMicros,   // %r = time.now_micros        → i64 (monotonic µs; fresh clock read)
-    TimeNowUnix,     // %r = time.now_unix          → Optional(i64) (wall-clock Unix seconds)
-    IpInCidr,        // %r = ip.in_cidr %ip, cidr   → bool
-    HashHmacSha256,  // %r = hash.hmac_sha256 %k,%d → Bytes
-    BytesHex,        // %r = bytes.hex %b            → str
+    Uuid,                  // %r = uuid -> Optional(str), request-owned CSPRNG result
+    JweDecryptDirA256Gcm,  // fixed-profile synchronous authenticated decryption
+    RandomBytes,           // %r = random_bytes %n -> Optional(str), request-owned CSPRNG bytes
+    TimeNowMicros,         // %r = time.now_micros        → i64 (monotonic µs; fresh clock read)
+    TimeNowUnix,           // %r = time.now_unix          → Optional(i64) (wall-clock Unix seconds)
+    IpInCidr,              // %r = ip.in_cidr %ip, cidr   → bool
+    HashHmacSha256,        // %r = hash.hmac_sha256 %k,%d → Bytes
+    BytesHex,              // %r = bytes.hex %b            → str
 
     // ── Cache state (per-shard lossy slots; docs/language-card.md, Cache section) ──
     CacheGet,     // %r = cache.get %key, inst=N        → Optional(i64)  (imm.i32_val = instance)

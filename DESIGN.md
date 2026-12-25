@@ -6714,11 +6714,11 @@ For the audited 140-item mapping against actual compiler/codegen/runtime evidenc
 |---|---|
 | Buffered response / body rewrite | Existing `httpCall` binds status/headers/body and streaming response compression is implemented (`#1467`); generalized stream-owned response handles, `forward(..., buffered: true)`, `resp.body` / status mutation, and request/response decompression remain pending (`S2.3`) |
 | Async outbound HTTP / `fire` / dynamic `tcp` | Sequential `httpCall` (`#1395`) and bounded two-arm `wait any` races (`#1396`) exist in codegen/runtime; general multi-handle `submit`/fanout, non-blocking `fire`, and arbitrary runtime-address `tcp`/`udp` remain pending (`S2.1`–`S2.2`) |
-| Remaining scalar / crypto primitives | `aesGcm`, RSA-OAEP, and JWE remain pending (`S2.4`); `IpInCidr`, handler-local `var`, bounded loops, `time.nowUnix()`, `randomBytes(n)`, RS256 issuance, and configurable JSON/AST limits are merged |
+| Remaining scalar / crypto primitives | Generic `aesGcm` and RSA-OAEP remain pending (`S2.4`). Fixed direct-key JWE decryption is available in synchronous HTTP routes. See [JWE decryption](docs/jwe-dir.md). `IpInCidr`, handler-local `var`, bounded loops, `time.nowUnix()`, `randomBytes(n)`, RS256 issuance, and configurable JSON/AST limits are merged |
 | Redirect boundary | H1 cleartext redirects can derive `authority: .requestHost`, `port: .actualListener` and preserve `query: .preserveRaw`; arbitrary expression targets, HTTPS upgrade policy and H2 redirect coverage remain pending (`S2.3`) |
 | Exact state & distributed limits | Lossy `Cache<IP, i64>`, strict non-evicting per-shard `Hash<IP | i64 | str, i64>`, exact per-shard `Gauge(capacity:)` with auto-released leases, exact per-shard `Set<CIDR>` / `Set<IP>` IPv4 LPM radix trie tables, and fixed `@rateLimit` are implemented; bounded Redis client/session/replay profiles exist, while `LRU`, `Set<string>`, and gateway-cache integration remain pending (`S3.1`) |
 | Upstream H1 TLS & full mTLS/SNI | Basic HTTP/1 upstream TLS and Host scopes are implemented; SNI multi-cert, SAN/Issuer mapping, connection-reuse gaps, and programmable `forward(backend: idx)` remain pending (`S3.2`) |
-| Enterprise auth & protocols | Bounded Forward Auth/OPA/OAuth/OIDC/LDAPS/Casbin/Wolf/CAS/JWT-session/replay profiles exist; dynamic OIDC discovery, LDAP search/directory profiles, SAML, JWE, Protobuf/GraphQL, AI/MCP, L4 TCP/UDP, and Admin/Control Plane remain pending (`S2.4`–`S4.2`) |
+| Enterprise auth & protocols | Bounded Forward Auth/OPA/OAuth/OIDC/LDAPS/Casbin/Wolf/CAS/JWT-session/replay profiles exist; dynamic OIDC discovery, LDAP search/directory profiles, SAML, generic JWE profiles, Protobuf/GraphQL, AI/MCP, L4 TCP/UDP, and Admin/Control Plane remain pending (`S2.4`–`S4.2`) |
 
 #### Out of Scope (permanently replaced by Rut modules)
 
@@ -13741,3 +13741,16 @@ successful returned identity to the verified token. The signing key is shared
 only within one Wolf trust domain; nonmatching and failed checks deny. The
 profile omits clientIP rather than inventing an address, so Wolf cannot audit
 the original client. See [the Wolf contract](docs/wolf-authorization.md).
+
+
+### Fixed JWE direct decryption
+
+`jweDecryptDirA256Gcm(compact)` returns request-owned `Bytes?` for the fixed
+`dir` and `A256GCM` profile. A synchronous HTTP route must bind the call
+directly to a top-level `let` before unwrapping its result. Routes using this
+builtin require a startup `--jwe-key-file` and cannot contain waits, HTTP
+callouts or asynchronous authentication helpers. Timers, helpers and WebSocket
+callbacks cannot invoke it. Authenticated empty plaintext is present and empty.
+Sensitive request storage is erased on reset or destruction. Decryption does
+not establish sender identity, authorization, freshness or replay protection.
+See [the profile](docs/jwe-dir.md) and [fixture example](examples/jwe-fixture-check.rut).
