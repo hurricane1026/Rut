@@ -7,9 +7,12 @@
 #include "rut/runtime/route_table.h"
 #include "rut/runtime/slice_pool.h"
 #include "rut/runtime/tls_iouring.h"
+#include "rut/runtime/upstream_pool.h"
 
 #include <errno.h>
 #include <openssl/ssl.h>
+#include <poll.h>
+#include <sys/socket.h>
 
 namespace rut {
 
@@ -17,6 +20,183 @@ template <typename Loop>
 void h1_tls_read(void*, Connection&, IoEvent);
 template <typename Loop>
 void h1_tls_sent(void*, Connection&, IoEvent);
+
+// The idle slot owns a connection handle, never a detached fd or borrowed view.
+// A clean socket probe is deliberately repeated when the handle is borrowed.
+template <typename Loop>
+bool h1_tls_idle_child_clean(Loop* loop, Connection& child, ConnHandle handle) {
+    auto* state = h1_tls_transport_state(child);
+    if (!state || state->transport_handle != handle ||
+        h1_tls_conn_handle_of(loop, child) != handle || !state->ready || state->eof ||
+        state->socket_timeout || state->local_setup_failure || state->receiving || state->driving ||
+        child.fd < 0 || !child.tls_active || child.recv_buf.len() != 0 ||
+        child.tls_in_buf.len() != 0 || child.tls_out_buf.len() != 0 || child.tls_out_inflight ||
+        !child.tls_single_shot_send_owner_is_neutral() || !child.tls_raw_send_owner_is_neutral() ||
+        child.on_send || child.tls_pending_on_send || child.pending_ops != 0 || child.recv_armed ||
+        child.send_armed || child.recv_pause_cancel_pending || child.recv_close_cancel_owned ||
+        child.recv_pause_target_inflight || child.recv_pause_rearm_pending ||
+        child.recv_terminal_harvested || child.upstream_recv_armed || child.upstream_send_armed ||
+        child.upstream_recv_pause_cancel_pending || child.upstream_recv_pause_rearm_pending ||
+        child.upstream_recv_cancel_inflight || child.upstream_recv_terminal_stale ||
+        child.upstream_recv_close_quarantine || child.upstream_episode_quarantined ||
+        child.upstream_retirement_active || child.upstream_close_target_owned ||
+        child.upstream_close_cancel_owned || child.upstream_close_pause_cancel_owned)
+        return false;
+    SSL* ssl = child.tls_engine.ssl ? child.tls_engine.ssl : child.tls;
+    if (!ssl || SSL_pending(ssl) || SSL_has_pending(ssl) || SSL_get_shutdown(ssl) ||
+        BIO_ctrl_pending(SSL_get_rbio(ssl)) || BIO_ctrl_pending(SSL_get_wbio(ssl)))
+        return false;
+    if constexpr (requires {
+                      loop->backend.send_state[child.id];
+                      loop->backend.quiesce_recv(child.id, false, 0);
+                  }) {
+        if (loop->backend.send_state[child.id].remaining != 0 ||
+            !loop->backend.quiesce_recv(child.id, false, 0))
+            return false;
+        decltype(child.id) interest_slot = 0;
+        if (!loop->backend.fd_interest_slot(child.id, IoEventType::Recv, &interest_slot) ||
+            loop->backend.fd_interest[interest_slot].events != 0)
+            return false;
+        checked_index_range<decltype(loop->backend)::kPendingCap> pending;
+        if (!decltype(pending)::try_make(loop->backend.pending_count, &pending)) return false;
+        for (const auto i : pending)
+            if (i.at(loop->backend.pending_completions).conn_id == child.id) return false;
+    } else if constexpr (requires {
+                             loop->recv_rearm_count;
+                             loop->submit_tls_ciphertext_send(
+                                 child, child.send_buf.data(), child.send_buf.len());
+                         }) {
+        if (loop->recv_rearm_count != 0) return false;
+    } else {
+        return false;
+    }
+    pollfd probe{child.fd, POLLIN, 0};
+    if (poll(&probe, 1, 0) != 0) return false;
+    char byte;
+    const auto result = recv(child.fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT);
+    return result < 0 && (errno == EAGAIN || errno == EWOULDBLOCK);
+}
+
+template <typename Loop>
+bool h1_tls_reuse_request_allowed(Loop* loop, const Connection& owner) {
+    if constexpr (!requires {
+                      loop->h1_tls_reuse_enabled;
+                      loop->upstream;
+                      loop->config_ptr;
+                  }) {
+        return false;
+    } else {
+        const auto* cfg = owner.request_config.config_ptr();
+        if (!loop->h1_tls_reuse_enabled || loop->is_draining() || !loop->upstream ||
+            loop->upstream->endpoint_capacity == 0 || loop->upstream->max_requests < 0 ||
+            loop->upstream->max_requests == 1 || !cfg ||
+            cfg != pinned_config_ptr(loop->config_ptr) ||
+            owner.upstream_idx >= cfg->upstream_count || owner.tls_active ||
+            owner.protocol != ConnProtocol::Http11 || !owner.h2.empty() || owner.is_health_probe ||
+            owner.is_ws_tunnel || owner.is_ws_terminate_route || owner.req_wants_upgrade ||
+            owner.req_malformed ||
+            owner.req_http_version != std::to_underlying(HttpVersion::Http11) ||
+            owner.req_method != std::to_underlying(LogHttpMethod::Get) ||
+            owner.req_body_mode != BodyMode::None || owner.req_body_remaining != 0 ||
+            owner.req_content_length != 0 || owner.request_body_incomplete() ||
+            owner.request_policy_id != 0 || owner.response_policy_id != 0 ||
+            owner.failure_policy_suppress_body ||
+            owner.response_read_deadline_state != ResponseReadDeadlineState::None ||
+            owner.connect_retry_pending)
+            return false;
+        const auto& target = cfg->upstreams[owner.upstream_idx];
+        return !loop->upstream->disabled_upstreams[owner.upstream_idx] && target.tls.enabled &&
+               !target.http2 && target.addr_count == 1 && target.dns_host[0] == 0 &&
+               target.tls.cert[0] == 0 && target.tls.key[0] == 0 && target.failover_mask == 0 &&
+               target.minimum_healthy_weight_percent == 0 && !target.hc_require_initial_success &&
+               target.connect_timeout_seconds == 0 && target.response_header_timeout_seconds == 0 &&
+               target.response_body_idle_timeout_seconds == 0 &&
+               target.write_timeout_seconds == 0 && owner.upstream_backend_idx == 0;
+    }
+}
+
+template <typename Loop>
+bool h1_tls_park(Loop* loop, Connection& owner, bool exact_buffer) {
+    if constexpr (!requires {
+                      loop->h1_tls_idle;
+                      loop->free_conn_slots();
+                  })
+        return false;
+    else {
+        if (!h1_tls_reuse_request_allowed(loop, owner) || loop->h1_tls_idle.valid() ||
+            loop->free_conn_slots() == 0 || owner.upstream_reused || !owner.keep_alive ||
+            !owner.upstream_keep_alive || owner.upstream_abandoned || !exact_buffer ||
+            owner.resp_status != 200 || owner.resp_body_mode != BodyMode::ContentLength ||
+            owner.resp_body_remaining != 0 || owner.upstream_request_incomplete ||
+            owner.upstream_connect_armed || owner.upstream_send_armed ||
+            owner.upstream_recv_close_quarantine || owner.upstream_episode_quarantined ||
+            owner.idle_return_fd >= 0)
+            return false;
+        const ConnHandle handle = owner.h1_tls_upstream;
+        Connection* child = h1_tls_resolve_conn(loop, handle);
+        auto* state = child ? h1_tls_transport_state(*child) : nullptr;
+        if (!state || state->borrowed_once || !state->response_framing_valid ||
+            state->owner_handle != h1_tls_conn_handle_of(loop, owner) ||
+            state->owner_upstream_episode != owner.upstream_episode ||
+            child->fd != owner.upstream_fd || !h1_tls_idle_child_clean(loop, *child, handle))
+            return false;
+        const u64 now = monotonic_us();
+        if (!now || now == UINT64_MAX) return false;
+        child->send_buf.reset();
+        if (!child->uses_iouring_tls()) child->on_recv = nullptr;
+        child->tls_pending_on_recv = nullptr;
+        child->request_config = {};
+        child->upstream_backend_idx = owner.upstream_backend_idx;
+        state->owner_handle = ConnHandle::invalid();
+        state->owner_upstream_episode = 0;
+        state->parked_at_us = now;
+        owner.h1_tls_upstream = ConnHandle::invalid();
+        owner.upstream_fd = -1;
+        loop->h1_tls_idle_borrowable = false;
+        loop->h1_tls_idle = handle;
+        return true;
+    }
+}
+
+template <typename Loop>
+bool h1_tls_take(Loop* loop, Connection& owner) {
+    if constexpr (!requires { loop->h1_tls_idle; })
+        return false;
+    else {
+        if (!h1_tls_reuse_request_allowed(loop, owner) || !loop->h1_tls_idle_borrowable ||
+            !loop->h1_tls_idle.valid())
+            return false;
+        const ConnHandle handle = loop->h1_tls_idle;
+        loop->forget_h1_tls_idle(handle);
+        Connection* child = h1_tls_resolve_conn(loop, handle);
+        auto* state = child ? h1_tls_transport_state(*child) : nullptr;
+        const u64 now = monotonic_us();
+        if (!state || state->owner_handle.valid() || state->owner_upstream_episode != 0 ||
+            child->upstream_idx != owner.upstream_idx ||
+            child->upstream_backend_idx != owner.upstream_backend_idx ||
+            h1_tls_idle_expired(now, state->parked_at_us) ||
+            !h1_tls_idle_child_clean(loop, *child, handle)) {
+            if (child) loop->close_conn(*child);
+            return false;
+        }
+        const ConnHandle owner_handle = h1_tls_conn_handle_of(loop, owner);
+        if (!owner_handle.valid()) {
+            loop->close_conn(*child);
+            return false;
+        }
+        state->response_framing_valid = false;
+        state->borrowed_once = true;
+        state->owner_handle = owner_handle;
+        state->owner_upstream_episode = owner.upstream_episode;
+        child->request_config = owner.request_config;
+        owner.h1_tls_upstream = handle;
+        owner.upstream_fd = child->fd;
+        owner.upstream_completed_requests = 1;
+        owner.reset_passive_health_observations();
+        owner.upstream_reused = true;
+        return true;
+    }
+}
 
 template <typename Loop>
 bool h1_tls_dispatch_owner_event(Loop* loop, Connection& owner, IoEvent ev) {
@@ -48,6 +228,13 @@ bool h1_tls_pause(Loop* loop, Connection& owner) {
     if (!state || state->transport_handle != owner.h1_tls_upstream) return false;
     state->receiving = false;
     auto& transport = *transport_ptr;
+    if constexpr (requires {
+                      loop->tls_setup(transport);
+                      loop->h1_tls_reuse_enabled;
+                  }) {
+        if (loop->h1_tls_reuse_enabled && transport.tls_pending_on_recv == &h1_tls_read<Loop>)
+            transport.tls_pending_on_recv = nullptr;
+    }
     if constexpr (requires { loop->pause_recv(transport); })
         return loop->pause_recv(transport);
     else if constexpr (requires {
@@ -97,6 +284,8 @@ void h1_tls_closed(void* lp, Connection& transport) {
     if (!state) return;
     const ConnHandle transport_handle = state->transport_handle;
     const ConnHandle owner_handle = state->owner_handle;
+    if constexpr (requires { loop->forget_h1_tls_idle(transport_handle); })
+        loop->forget_h1_tls_idle(transport_handle);
     Connection* owner = h1_tls_resolve_conn(loop, owner_handle);
     if (owner) h1_tls_transfer_probe_guard(*owner, transport);
     SSL* ssl = transport.tls_engine.ssl ? transport.tls_engine.ssl : transport.tls;

@@ -42,6 +42,9 @@ using NativeReactorEventLoop = EpollEventLoop;
 // EventLoopCRTP calls h1_tls_detach directly from headers that are also used
 // by no-JIT rut builds. Emit the backend instances here, where the callback
 // implementation is visible, so those builds do not rely on JIT-only users.
+template bool h1_tls_idle_child_clean<NativeReactorEventLoop>(NativeReactorEventLoop*,
+                                                              Connection&,
+                                                              ConnHandle);
 template void h1_tls_detach<NativeReactorEventLoop>(NativeReactorEventLoop*, Connection&);
 template bool h1_tls_dispatch_owner_event<NativeReactorEventLoop>(NativeReactorEventLoop*,
                                                                   Connection&,
@@ -1452,6 +1455,7 @@ template void record_probe_if_current<NativeReactorEventLoop>(NativeReactorEvent
                                                               u64);
 
 #ifdef __linux__
+template bool h1_tls_idle_child_clean<IoUringEventLoop>(IoUringEventLoop*, Connection&, ConnHandle);
 template void h1_tls_detach<IoUringEventLoop>(IoUringEventLoop*, Connection&);
 template bool h1_tls_dispatch_owner_event<IoUringEventLoop>(IoUringEventLoop*,
                                                             Connection&,

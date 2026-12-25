@@ -3445,10 +3445,13 @@ void arm_connect_timeout(Loop* loop, Connection& conn, const UpstreamTarget& tar
 template <typename Loop>
 bool retry_reused_upstream(Loop* loop, Connection& conn) {
     detail::BackendSlot reused_slot;
-    if (!conn.upstream_reused || !reused_slot.try_set(conn.upstream_backend_idx)) return false;
-    if (conn.request_config.config_ptr() &&
-        conn.upstream_idx < conn.request_config.config_ptr()->upstream_count) {
+    if (!conn.upstream_reused || !reused_slot.try_set(conn.upstream_backend_idx) ||
+        !conn.request_config.config_ptr() ||
+        conn.upstream_idx >= conn.request_config.config_ptr()->upstream_count)
+        return false;
+    {
         const auto& target = conn.request_config.config_ptr()->upstreams[conn.upstream_idx];
+        if (target.tls.enabled) return false;
         const u64 now = monotonic_us();
         if ((target.minimum_healthy_weight_percent != 0 || target.hc_require_initial_success ||
              target.failover_mask != 0) &&
@@ -4556,7 +4559,8 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
                           loop->reuse_idle_upstream(
                               conn, route->upstream_id, selected_backend.to<u8>());
                       }) {
-            if (loop->reuse_idle_upstream(conn, route->upstream_id, selected_backend.to<u8>())) {
+            if (h1_tls_take(loop, conn) ||
+                loop->reuse_idle_upstream(conn, route->upstream_id, selected_backend.to<u8>())) {
                 conn.upstream_reused = true;
                 // Driving on_upstream_connected inline skips the UpstreamConnect
                 // dispatch that refreshes the wheel to upstream_timeout, so refresh
@@ -7124,7 +7128,8 @@ void handle_jit_outcome(Loop* loop,
                     !conn.failure_policy_suppress_body &&
                     !(conn.response_policy_id != 0 && request_policy_body_response_domain(conn) &&
                       !bounded_get_upstream_reuse_is_admitted(conn)) &&
-                    loop->reuse_idle_upstream(conn, kUpstreamId, selected_backend.to<u8>())) {
+                    (h1_tls_take(loop, conn) ||
+                     loop->reuse_idle_upstream(conn, kUpstreamId, selected_backend.to<u8>()))) {
                     conn.upstream_reused = true;
                     conn.set_slots(nullptr, nullptr, nullptr, &on_upstream_connected<Loop>);
                     if constexpr (requires {
@@ -12730,12 +12735,14 @@ void proxy_stream_complete(Loop* loop, Connection& conn) {
     // declared body are discarded after the downstream response completed;
     // bytes observed before completion are still rejected by the body pump.
     if (conn.response_policy_id != 0) conn.upstream_keep_alive = false;
+    const bool exact_tls_buffer = conn.upstream_recv_buf.len() == 0;
     conn.upstream_recv_buf.reset();
     if constexpr (requires { loop->release_upstream_relay_slice(conn); })
         loop->release_upstream_relay_slice(conn);
     release_upstream_slot(loop, conn);  // free the backend slot promptly
 
     on_request_complete(loop, conn, conn.resp_status, conn.resp_body_sent);
+    const bool tls_parked = h1_tls_park(loop, conn, exact_tls_buffer);
     loop->epoch_leave();
     drop_response_mutation_snapshot(conn);
 
@@ -12750,7 +12757,7 @@ void proxy_stream_complete(Loop* loop, Connection& conn) {
         return;
     }
 
-    release_upstream_conn(loop, conn);  // pool for reuse if keep-alive, else close
+    if (!tls_parked) release_upstream_conn(loop, conn);
 
     if (!conn.keep_alive) {
         close_conn_after_complete_response(loop, conn);
@@ -18265,6 +18272,12 @@ parse_next_response:
         return;
     }
 
+    if (auto* tls_state = h1_tls_owner_state(loop, conn)) {
+        tls_state->response_framing_valid =
+            resp.status_code == 200 && resp.version == HttpVersion::Http11 &&
+            resp.has_content_length && resp.content_length_count == 1 && !resp.chunked &&
+            resp.keep_alive && !resp.connection_close;
+    }
     if (conn.req_client_connection_close) conn.keep_alive = false;
 
     const bool kIsHead = (conn.req_method == std::to_underlying(LogHttpMethod::Head));
@@ -18686,6 +18699,8 @@ void on_proxy_response_sent(void* lp, Connection& conn, IoEvent ev) {
     release_upstream_slot(loop, conn);
 
     on_request_complete(loop, conn, conn.resp_status, conn.resp_body_sent);
+    const bool tls_parked =
+        h1_tls_park(loop, conn, conn.upstream_recv_buf.len() == conn.upstream_send_len);
     loop->epoch_leave();
     drop_response_mutation_snapshot(conn);
 
@@ -18707,7 +18722,7 @@ void on_proxy_response_sent(void* lp, Connection& conn, IoEvent ev) {
     if constexpr (requires { loop->release_completed_proxy_receive_buffer(conn); })
         loop->release_completed_proxy_receive_buffer(conn);
 
-    release_upstream_conn(loop, conn);  // pool for reuse if keep-alive, else close
+    if (!tls_parked) release_upstream_conn(loop, conn);
 
     if (!conn.keep_alive) {
         close_conn_after_complete_response(loop, conn);

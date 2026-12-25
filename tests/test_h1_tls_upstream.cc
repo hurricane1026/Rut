@@ -239,7 +239,8 @@ void exercise(rut::test::TestCase* _tc,
               bool response_timeout = false,
               bool hold_after_response = false,
               bool slow_client = false,
-              bool reject_early = false) {
+              bool reject_early = false,
+              bool tls_reuse = false) {
     signal(SIGPIPE, SIG_IGN);
     Origin origin;
     origin.mtls = mtls;
@@ -262,6 +263,7 @@ void exercise(rut::test::TestCase* _tc,
         close(listener);
         SKIP("backend unavailable");
     }
+    shard->loop->h1_tls_reuse_enabled = tls_reuse;
     REQUIRE(cfg->add_upstream("origin", 0x7f000001, origin.port).has_value());
     auto& spec = cfg->upstreams[0].tls;
     spec.enabled = true;
@@ -749,6 +751,97 @@ TEST(h1_tls_upstream, stale_handles_rejected_after_slot_reallocation) {
     loop.shutdown();
 }
 
+TEST(h1_tls_upstream, idle_expiration_rejects_clock_errors_and_boundary) {
+    CHECK(h1_tls_idle_expired(0, 1));
+    CHECK(h1_tls_idle_expired(UINT64_MAX, 1));
+    CHECK(h1_tls_idle_expired(1, 0));
+    CHECK(h1_tls_idle_expired(1, 2));
+    CHECK_FALSE(h1_tls_idle_expired(1'000'000, 1));
+    CHECK(h1_tls_idle_expired(1'000'001, 1));
+}
+
+TEST(h1_tls_upstream, stale_idle_handle_does_not_close_reallocated_connection) {
+    auto mapped = make_mapped<EpollEventLoop>();
+    REQUIRE(mapped != nullptr);
+    EpollEventLoop& loop = *mapped;
+    REQUIRE(loop.init(0, -1, 4, 8).has_value());
+    Connection* child = loop.alloc_conn();
+    REQUIRE(child != nullptr);
+    const ConnHandle stale = loop.conn_handle_of(*child);
+    loop.free_conn(*child);
+    Connection* replacement = loop.alloc_conn();
+    REQUIRE(replacement != nullptr);
+    const ConnHandle current = loop.conn_handle_of(*replacement);
+    REQUIRE(current.valid());
+    loop.h1_tls_idle = stale;
+    loop.h1_tls_idle_borrowable = true;
+    loop.clear_h1_tls_idle();
+    CHECK_FALSE(loop.h1_tls_idle.valid());
+    CHECK_FALSE(loop.h1_tls_idle_borrowable);
+    CHECK(loop.resolve_conn(current) == replacement);
+    loop.free_conn(*replacement);
+    loop.shutdown();
+}
+
+template <typename Loop>
+void exercise_idle_lifecycle(rut::test::TestCase* _tc, bool reload, bool drain) {
+    auto shard = make_mapped<Shard<Loop>>();
+    auto config = make_mapped<RouteConfig>();
+    REQUIRE(shard && config);
+    const auto listener = create_listen_socket(0).value_or(-1);
+    REQUIRE(listener >= 0);
+    if (!shard->init(0, listener, 8, 8).has_value()) {
+        close(listener);
+        SKIP("backend unavailable");
+    }
+    decltype(pollfd::fd) sockets[2] = {-1, -1};
+    REQUIRE(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets) == 0);
+    auto& loop = *shard->loop;
+    Connection* child = loop.alloc_conn();
+    REQUIRE(child != nullptr);
+    const ConnHandle handle = loop.conn_handle_of(*child);
+    SliceLease lease = loop.pool.alloc_lease();
+    REQUIRE(lease);
+    auto* state = lease.as<H1TlsUpstream>();
+    ::new (state) H1TlsUpstream{};
+    state->transport_handle = handle;
+    state->parked_at_us = monotonic_us();
+    child->fd = sockets[0];
+    child->on_close = &h1_tls_closed<Loop>;
+    child->h1_tls_transport.store_into_empty(lease.transfer());
+    loop.h1_tls_idle = handle;
+    loop.h1_tls_idle_borrowable = true;
+    if (reload) {
+        REQUIRE(shard->reload_config(config.get(), 1));
+    } else if (drain) {
+        shard->drain(0);
+        // The control thread must leave the shard-owned connection intact.
+        CHECK(loop.h1_tls_idle.valid());
+        REQUIRE(shard->spawn(-1).has_value());
+        shard->join();
+    } else {
+        loop.close_conn(*child);
+    }
+    CHECK_FALSE(loop.h1_tls_idle.valid());
+    CHECK_FALSE(loop.h1_tls_idle_borrowable);
+    CHECK(loop.resolve_conn(handle) == nullptr);
+    char byte = 0;
+    CHECK_EQ(recv(sockets[1], &byte, 1, MSG_DONTWAIT), 0);
+    close(sockets[1]);
+    shard->shutdown();
+}
+
+TEST(h1_tls_upstream, epoll_idle_reload_close_and_drain) {
+    exercise_idle_lifecycle<EpollEventLoop>(_tc, true, false);
+    exercise_idle_lifecycle<EpollEventLoop>(_tc, false, false);
+    exercise_idle_lifecycle<EpollEventLoop>(_tc, false, true);
+}
+TEST(h1_tls_upstream, iouring_idle_reload_close_and_drain) {
+    exercise_idle_lifecycle<IoUringEventLoop>(_tc, true, false);
+    exercise_idle_lifecycle<IoUringEventLoop>(_tc, false, false);
+    exercise_idle_lifecycle<IoUringEventLoop>(_tc, false, true);
+}
+
 TEST(h1_tls_upstream, reentrant_close_conn_in_on_close_does_not_double_free) {
     auto mapped = make_mapped<EpollEventLoop>();
     REQUIRE(mapped != nullptr);
@@ -917,6 +1010,23 @@ TEST(h1_tls_upstream, epoll_cancel) {
 }
 TEST(h1_tls_upstream, iouring_cancel) {
     exercise<IoUringEventLoop>(_tc, false, false, false, true);
+}
+
+TEST(h1_tls_upstream, epoll_cancel_with_reuse_enabled) {
+    exercise<EpollEventLoop>(
+        _tc, false, false, false, true, 0, false, false, false, false, false, true);
+}
+TEST(h1_tls_upstream, iouring_cancel_with_reuse_enabled) {
+    exercise<IoUringEventLoop>(
+        _tc, false, false, false, true, 0, false, false, false, false, false, true);
+}
+TEST(h1_tls_upstream, epoll_backpressure_with_reuse_enabled) {
+    exercise<EpollEventLoop>(
+        _tc, false, false, false, false, 0, false, false, false, true, false, true);
+}
+TEST(h1_tls_upstream, iouring_backpressure_with_reuse_enabled) {
+    exercise<IoUringEventLoop>(
+        _tc, false, false, false, false, 0, false, false, false, true, false, true);
 }
 
 TEST(h1_tls_upstream, epoll_post_upload) {

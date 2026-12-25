@@ -1367,12 +1367,17 @@ is unchanged; the existing H2 WebSocket bridge keeps its separate transport.
 Files are loaded for each new TLS session, and its context outlives its SSL
 object. HTTP/2 TLS/configuration-file failures retain gRPC UNAVAILABLE.
 
-The [H1 source integration test](../tests/test_h1_tls_source.py) verifies on
-both Linux backends that repeated requests on one downstream connection use
-separate upstream TLS connections, including consecutive GETs, with upstream
-keepalive pool sizes zero and eight. An origin `Connection: close` response and
-a hostname-mismatch failure also require fresh connections. These observations
-do not claim reuse of an authenticated HTTPS upstream connection.
+The optional Linux `--h1-tls-reuse` startup switch enables a bounded HTTPS
+connection reuse profile; it is off by default. It can retain at most one idle
+TLS connection per shard and lend it once for an eligible bodyless HTTP/1 GET
+with a complete 200 Content-Length response. The idle lifetime is at most one
+second. Pool size zero or an upstream keepalive maximum of one disables reuse.
+Other traffic and any uncertain connection state use the existing close path.
+The connection remains owned by its TLS transport and is never placed in the
+plaintext socket pool. Fixed upstream identity and trust material must remain
+unchanged for the configuration generation; replace the generation or restart
+when changing CA material. See the [H1 integration test](../tests/test_h1_tls_source.py)
+for the opt-in profile and its default-off controls.
 
 ### Runtime forwarding targets
 
