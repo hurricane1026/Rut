@@ -97,7 +97,7 @@ bool tls_handshake_finished(SSL* ssl);
     TlsServerContext& ctx, const char* path);
 bool publish_tls_identity_context(TlsServerContext& ctx, TlsServerContext::Context candidate);
 SSL* new_tls_server_ssl(TlsServerContext* ctx);
-core::Expected<SSL*, Error> create_tls_server_ssl(TlsServerContext* ctx, i32 fd);
+core::Expected<SSL*, Error> create_tls_server_ssl(TlsServerContext* ctx, int fd);
 void destroy_tls_session(SSL* ssl) noexcept;
 // Pooled connections release sessions explicitly before slot reuse. Standalone
 // clients transfer ownership with take() and reset before freeing the context.
