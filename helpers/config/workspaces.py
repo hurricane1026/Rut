@@ -94,6 +94,9 @@ def read_manifest(path):
 
 
 def load_catalog(path, instances):
+    if (type(path) is not str or '\0' in path or not os.path.isabs(path)
+            or os.path.normpath(path) != path or path == '/'):
+        raise StoreError('invalid catalog path')
     checked_path(path)
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
@@ -126,10 +129,9 @@ def load_catalog(path, instances):
         if agent is None or agent.team != item['team']:
             raise StoreError('invalid catalog workspace')
         observation = item['observation']
-        if (type(observation) is not str or not os.path.isabs(observation)
-                or os.path.normpath(observation) != observation):
+        if (type(observation) is not str or '\0' in observation or not os.path.isabs(observation)
+                or os.path.normpath(observation) != observation or observation == '/'):
             raise StoreError('invalid observation path')
-        checked_path(str(Path(observation).parent))
         key = tuple(item[field] for field in ('team', 'workspace', 'environment', 'cluster', 'apiId', 'apiVersion'))
         if key in keys:
             raise StoreError('duplicate catalog entry')
@@ -210,17 +212,21 @@ class Workspaces:
         return admin.handle(uid, json.dumps(doc, separators=(',', ':')).encode())
 
     def catalog_request(self, admin, uid, workspace, doc):
-        if (set(doc) != {'action', 'team', 'requestId'} or type(doc['team']) is not str
-                or type(doc['requestId']) is not str or not TEAM.fullmatch(doc['team'])
-                or not re.fullmatch('[A-Za-z0-9_-]{8,64}', doc['requestId'])):
-            return {'status': 'invalid'}
-        common = {'uid': uid, 'workspace': workspace, 'team': doc['team'], 'action': 'catalog',
-                  'requestId': doc['requestId'], 'eventId': uuid.uuid4().hex,
+        common = {'uid': uid, 'workspace': workspace, 'team': None, 'action': 'catalog',
+                  'requestId': uuid.uuid4().hex, 'eventId': uuid.uuid4().hex,
                   'expectedRevision': None, 'expectedId': None, 'target': None}
+
         def finish(status, **fields):
             if not admin.record(common, 'result', status):
                 return {'status': 'audit-unavailable'}
             return dict(status=status, **fields)
+
+        if (set(doc) != {'action', 'team', 'requestId'} or type(doc['team']) is not str
+                or type(doc['requestId']) is not str or not TEAM.fullmatch(doc['team'])
+                or not re.fullmatch('[A-Za-z0-9_-]{8,64}', doc['requestId'])):
+            return finish('invalid')
+        common['team'] = doc['team']
+        common['requestId'] = doc['requestId']
         roles = admin.policy.get((uid, doc['team']), set())
         if 'blocked' in roles or not roles:
             return finish('denied')
