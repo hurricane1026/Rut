@@ -5569,3 +5569,9 @@ The [usage metering example](usage-metering.md) combines the consumer registry
 and Redis client for atomic idempotent report-call counting in one configured
 period. The contract defines its capacity, authorization, failure behavior and
 persistence responsibilities. It adds no language syntax.
+
+### Single-shard configuration receipts
+
+The runtime's internal [single-shard installation receipt](shard-config-receipts.md)
+tracks one borrowed configuration with a monotonic ticket and explicit terminal
+result. It is not a Rut language feature or a process-wide reload API.
