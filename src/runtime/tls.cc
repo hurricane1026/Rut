@@ -639,20 +639,21 @@ core::Expected<TlsServerContext::Context, Error> prepare_tls_identity_context(Tl
     return candidate;
 }
 
-bool publish_tls_identity_context(TlsServerContext& ctx, TlsServerContext::Context candidate) {
+[[nodiscard]] bool publish_tls_identity_context(TlsServerContext& ctx,
+                                                TlsServerContext::Context candidate) {
     if (!ctx.identity_file_mode || !candidate || !ctx.ssl_ctx || ctx.retired_ctx) return false;
-    ctx.retired_ctx = static_cast<TlsServerContext::Context&&>(ctx.ssl_ctx);
-    ctx.ssl_ctx = static_cast<TlsServerContext::Context&&>(candidate);
+    ctx.retired_ctx = ctx.ssl_ctx.take();
+    ctx.ssl_ctx = candidate.take();
     ctx.active_ctx.store(ctx.ssl_ctx.get(), std::memory_order_release);
     return true;
 }
 
-SSL* new_tls_server_ssl(TlsServerContext* ctx) {
+[[nodiscard]] SSL* new_tls_server_ssl(TlsServerContext* ctx) {
     SSL_CTX* active = ctx ? ctx->active_ctx.load(std::memory_order_acquire) : nullptr;
     return active ? SSL_new(active) : nullptr;
 }
 
-core::Expected<SSL*, Error> create_tls_server_ssl(TlsServerContext* ctx, int fd) {
+[[nodiscard]] core::Expected<SSL*, Error> create_tls_server_ssl(TlsServerContext* ctx, int fd) {
     if (!ctx) return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
     SSL* ssl = new_tls_server_ssl(ctx);
     if (!ssl) return core::make_unexpected(Error::make(EIO, Error::Source::Socket));
