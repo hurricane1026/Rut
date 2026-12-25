@@ -1322,8 +1322,9 @@ trailers including `grpc-status` are preserved. Header-only middleware may run
 before forwarding; body-reading handlers and HTTP/1-specific forward policies
 are outside this streaming path. HTTP/1 requests cannot use an HTTP/2 upstream.
 No `.proto`, protobuf dependency, new route keyword or streaming modifier is
-needed. gRPC-Web, JSON transcoding and gRPC health probes are
-not implemented by this option; HTTP probes with `.http2` are rejected; `health_check: { type: .tcp, interval: 1s }` is supported.
+needed. The separate `--grpc-json-unary` listener option provides a fixed-schema
+unary JSON bridge; see [usage](usage.md#fixed-schema-json-to-grpc-unary-bridge).
+gRPC-Web and gRPC health probes are not implemented by this forwarding option; HTTP probes with `.http2` are rejected; `health_check: { type: .tcp, interval: 1s }` is supported.
 
 For a TLS upstream, add a `tls` field with explicit trust and identity:
 

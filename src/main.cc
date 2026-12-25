@@ -579,6 +579,7 @@ template <typename EventLoopType>
                                                  i32 upstream_max_requests,
                                                  TlsServerContext* tls_server,
                                                  const char* grpc_web_path,
+                                                 const char* grpc_json_path,
                                                  bool allow_io_uring_fallback,
                                                  const char* access_log_path,
                                                  bool access_log_compress,
@@ -729,6 +730,7 @@ template <typename EventLoopType>
         }
         shard.loop->listener_context = bound_listener_context;
         shard.loop->grpc_web_path = grpc_web_path;
+        shard.loop->grpc_json_path = grpc_json_path;
 
         // Hand the compiled routes to the shard. Read-only and shared by
         // every shard (share-nothing applies to mutable per-request
@@ -1358,6 +1360,7 @@ int main(int argc, char** argv) {
     // routes; JIT-handler and proxy routes answer 503 over h2 (follow-up).
     bool offer_h2 = false;
     const char* grpc_web_path = nullptr;
+    const char* grpc_json_path = nullptr;
     // Serve an aggregated Prometheus exposition at GET /metrics on the data
     // listener. Opt-in (internal metrics shouldn't be public by default).
     bool serve_metrics = false;
@@ -1717,6 +1720,14 @@ int main(int argc, char** argv) {
                 }
                 i = next;
                 grpc_web_path = argv[i.index()];
+            } else if (str_eq(argv[i.index()], "--grpc-json-unary")) {
+                if (grpc_json_path || next >= argc || !valid_grpc_web_path(argv[next.index()])) {
+                    write_str(
+                        "--grpc-json-unary requires one valid /package.Service/Method path\n");
+                    return 1;
+                }
+                i = next;
+                grpc_json_path = argv[i.index()];
             } else if (str_eq(argv[i.index()], "--tls-cert")) {
                 if (next >= argc || starts_with_dash_dash(argv[next.index()])) {
                     write_str("--tls-cert requires a path argument\n");
@@ -1791,6 +1802,7 @@ int main(int argc, char** argv) {
             if (str_eq(argv[i.index()], "--compile") || str_eq(argv[i.index()], "--shards") ||
                 str_eq(argv[i.index()], "--drain") || str_eq(argv[i.index()], "--pool-prealloc") ||
                 str_eq(argv[i.index()], "--grpc-web-unary") ||
+                str_eq(argv[i.index()], "--grpc-json-unary") ||
                 str_eq(argv[i.index()], "--tls-cert") || str_eq(argv[i.index()], "--tls-key") ||
                 str_eq(argv[i.index()], "--jwt-signing-key-file") ||
                 str_eq(argv[i.index()], "--jwt-signing-key-id") ||
@@ -1829,7 +1841,7 @@ int main(int argc, char** argv) {
             return 1;
         }
         if (tls_cert_path || tls_key_path || tls_client_ca_path || tls_client_crl_path ||
-            tls_client_crl_verify_issuer || offer_h2 || grpc_web_path) {
+            tls_client_crl_verify_issuer || offer_h2 || grpc_web_path || grpc_json_path) {
             write_str(
                 "eBPF plan diagnostics use source listener metadata; TLS/h2 CLI options are "
                 "unsupported\n");
@@ -1908,6 +1920,14 @@ int main(int argc, char** argv) {
         signing_id = {jwt_signing_key_id, size};
     }
 
+    if (grpc_web_path && grpc_json_path) {
+        write_str("--grpc-web-unary and --grpc-json-unary are mutually exclusive\n");
+        return 1;
+    }
+    if (grpc_json_path && (!tls_cert_path || !tls_key_path || !offer_h2)) {
+        write_str("--grpc-json-unary requires TLS and --h2\n");
+        return 1;
+    }
     if (grpc_web_path && (!tls_cert_path || !tls_key_path || !offer_h2)) {
         write_str("--grpc-web-unary requires TLS and --h2\n");
         return 1;
@@ -2241,6 +2261,7 @@ int main(int argc, char** argv) {
                                           upstream_max_requests,
                                           tls_server.get(),
                                           grpc_web_path,
+                                          grpc_json_path,
                                           false,
                                           access_log_path,
                                           access_log_compress,
@@ -2279,6 +2300,7 @@ int main(int argc, char** argv) {
             upstream_max_requests,
             tls_server.get(),
             grpc_web_path,
+            grpc_json_path,
             tls_server != nullptr && backend_selection == BackendSelection::Auto,
             access_log_path,
             access_log_compress,
@@ -2306,6 +2328,7 @@ int main(int argc, char** argv) {
                                                  upstream_max_requests,
                                                  tls_server.get(),
                                                  grpc_web_path,
+                                                 grpc_json_path,
                                                  false,
                                                  access_log_path,
                                                  access_log_compress,
@@ -2333,6 +2356,7 @@ int main(int argc, char** argv) {
                                              upstream_max_requests,
                                              tls_server.get(),
                                              grpc_web_path,
+                                             grpc_json_path,
                                              false,
                                              access_log_path,
                                              access_log_compress,

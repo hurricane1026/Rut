@@ -338,6 +338,35 @@ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8080/   # 200
 For what is and isn't implemented across the language and runtime, see
 `docs/core-capabilities.md`.
 
+### Fixed-schema JSON to gRPC unary bridge
+
+A dedicated TLS HTTP/2 listener can accept JSON and call one fixed native
+h2c unary method. Start the Echo server described in
+[examples/grpc](../examples/grpc/README.md), then run
+
+```sh
+build/src/rut 8443 examples/grpc-json.rut --backend epoll --shards 1 --h2 \
+  --tls-cert tests/fixtures/localhost_cert.pem --tls-key tests/fixtures/localhost_key.pem \
+  --grpc-json-unary /example.Echo/Unary
+```
+
+POST `application/json` to the exact method path with a JSON object containing
+only a string `text`, for example `{"text":"hello"}`. Both request and
+response use the fixed proto3 schema `message Message { string text = 1; }`.
+The operator must ensure the configured upstream method uses this schema. The
+input JSON is limited to 4096 bytes and the decoded text to 1024 bytes. Empty
+strings, JSON whitespace and valid escapes are supported; duplicate, missing,
+unknown, non-string or malformed fields are rejected. A successful unary reply
+is returned as JSON with `Cache-Control: no-store`.
+
+Only one exact path and one message are supported. HTTP/1, query strings,
+streaming, compression, request trailers, arbitrary descriptors,
+`google.api.http` mappings, generic ProtoJSON and upstream TLS are outside
+this profile. The `--grpc-json-unary` and `--grpc-web-unary` options are
+mutually exclusive. Client credentials and arbitrary metadata are not forwarded
+to the gRPC server. The gateway maps gRPC errors to HTTP status and a fixed
+JSON error, without exposing upstream messages or metadata.
+
 ### Binary gRPC-Web unary bridge
 
 A dedicated TLS HTTP/2 listener can translate one fixed gRPC-Web unary method
