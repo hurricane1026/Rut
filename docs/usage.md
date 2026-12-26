@@ -348,3 +348,18 @@ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8080/   # 200
 
 For what is and isn't implemented across the language and runtime, see
 `docs/core-capabilities.md`.
+
+### Rewriting a catalog request
+
+[The catalog rewrite example](../examples/catalog-rewrite.rut) forwards to a
+fixed IPv4 backend and sets `Host` to `catalog.internal:8080`. It accepts a
+single resource ID containing up to 64 letters, digits, underscores or hyphens.
+`/catalog/42?old=1&old=2` becomes `/items/42?view=compact`, while
+`/catalog-plain/42?old=1` becomes `/items/42`. `set_path` replaces the entire
+origin-form target, so it does not retain the original query. The Host header
+does not select the backend address or its TLS identity. The method and body
+remain unchanged. Dynamic method rewriting is not available.
+
+Invalid Host overrides fail with 500. For ordinary H1 forwarding, they are
+validated before selecting or connecting to the upstream. An invalid target
+takes precedence and returns 400. H2 validates the rewritten request per stream.

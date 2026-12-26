@@ -60,6 +60,49 @@ def h2_body_abort_then_probe(port, context, cancel):
         raise AssertionError('H2 abort/probe did not complete')
 
 
+def h2_invalid_host_then_probe(port, context):
+    transport = socket.create_connection(('127.0.0.1', port), timeout=5)
+    if context:
+        transport = context.wrap_socket(transport, server_hostname='localhost')
+    def headers(path, fields=()):
+        block = b'\x82' + (b'\x87' if context else b'\x86') + b'\x04' + string(path)
+        block += b'\x01' + string('localhost')
+        for name, value in fields:
+            block += b'\x00' + string(name) + string(value)
+        return block
+    with transport as peer:
+        peer.sendall(b'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n' + frame(4, 0, 0) +
+                     frame(1, 5, 1, headers('/rewrite-host', [('x-target-host', 'bad host')])) +
+                     frame(1, 5, 3, headers('/plain')))
+        codes, bodies, ended = {}, {}, set()
+        def exact(length):
+            data = b''
+            while len(data) < length:
+                chunk = peer.recv(length - len(data))
+                assert chunk, 'H2 connection closed during stream isolation check'
+                data += chunk
+            return data
+        for _ in range(64):
+            head = exact(9)
+            payload = exact(int.from_bytes(head[:3], 'big'))
+            kind, flags = head[3:5]
+            stream = int.from_bytes(head[5:], 'big') & 0x7fffffff
+            assert kind != 7, payload
+            if kind == 4 and not flags & 1:
+                peer.sendall(frame(4, 1, 0))
+            if kind == 1 and stream in (1, 3):
+                codes[stream] = status(payload)
+            if kind == 0 and stream in (1, 3):
+                bodies[stream] = bodies.get(stream, b'') + payload
+            if kind in (0, 1) and flags & 1:
+                ended.add(stream)
+            if 1 in ended and 3 in ended:
+                assert codes == {1: 500, 3: 200}, codes
+                assert bodies.get(3) == b'/plain|', bodies
+                return
+        raise AssertionError('H2 stream isolation check did not complete')
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--server', required=True)
@@ -81,6 +124,7 @@ def main():
     seen = []
     lock = threading.Lock()
     stream_headers_seen = threading.Event()
+    accepted = []
 
     class Origin(BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.1'
@@ -91,10 +135,13 @@ def main():
             size = int(self.headers.get('Content-Length', '0'))
             body = self.rfile.read(size)
             with lock:
-                seen.append((self.command, self.path, self.headers.get('Host'), body))
+                seen.append((self.command, self.path, self.headers.get('Host'), body,
+                             self.headers.get_all('Host', [])))
             response = self.path.encode() + b'|' + body
             self.send_response(200)
             self.send_header('Content-Length', str(len(response)))
+            self.send_header('Connection', 'close')
+            self.close_connection = True
             self.end_headers()
             self.wfile.write(response)
 
@@ -103,7 +150,14 @@ def main():
         def log_message(self, *_):
             pass
 
-    origin = ThreadingHTTPServer(('127.0.0.1', 0), Origin)
+    class CountingOrigin(ThreadingHTTPServer):
+        def get_request(self):
+            result = super().get_request()
+            with lock:
+                accepted.append(result[1])
+            return result
+
+    origin = CountingOrigin(('127.0.0.1', 0), Origin)
     worker = threading.Thread(target=origin.serve_forever, daemon=True)
     worker.start()
     try:
@@ -129,6 +183,26 @@ route GET "/capture-limit" {{
     guard let subject = req.header("X-Subject") else {{ return 400 }}
     guard let captured = regexCapture(subject, re"^(a+)+$", 1) else {{ return 200 }}
     return response(200, body: captured)
+}}
+route "/rewrite-host" {{
+    let host = req.header("X-Target-Host").or("")
+    let target = req.header("X-Target-Path").or("/items?view=compact")
+    req.set("Host", host)
+    return forward(backend, load_balance: .roundRobin, set_path: target)
+}}
+route GET "/wait-host" {{
+    let host = req.header("X-Target-Host").or("")
+    req.set("Host", host)
+    wait(1ms)
+    return forward(backend, load_balance: .roundRobin)
+}}
+route GET "/remove-host" {{
+    req.remove("Host")
+    return forward(backend, load_balance: .roundRobin)
+}}
+route GET "/append-host" {{
+    req.add("Host", "extra.example")
+    return forward(backend, load_balance: .roundRobin)
 }}
 route GET "/plain" {{ return forward(backend, load_balance: .roundRobin) }}
 ''' + r'''
@@ -251,6 +325,138 @@ route "/" {
                         raise AssertionError(data.decode(errors='replace'))
                     time.sleep(.02)
                 assert port, log.read_text(errors='replace')
+                # Count accepted TCP connections, not merely parsed requests: a
+                # failed preflight must not establish an origin connection.
+                for route, value in [('/rewrite-host', ''),
+                                     ('/rewrite-host', 'bad host'),
+                                     ('/rewrite-host', 'example.test:99999'),
+                                     ('/rewrite-host', 'user@example.test'),
+                                     ('/wait-host', 'bad host'),
+                                     ('/remove-host', 'unused'),
+                                     ('/append-host', 'unused')]:
+                    with lock:
+                        before_accepts, before_requests = len(accepted), len(seen)
+                    fields = [('X-Target-Host', value)]
+                    if args.h2:
+                        result = h2_request(port, route, fields, tls_context=context)
+                    else:
+                        probe = connection(port)
+                        try:
+                            probe.request('GET', route, headers=dict(fields))
+                            reply = probe.getresponse()
+                            result = (reply.status, reply.read())
+                        finally:
+                            probe.close()
+                    assert result[0] == 500, (route, value, result)
+                    with lock:
+                        assert len(accepted) == before_accepts, (route, value, accepted[before_accepts:])
+                        assert len(seen) == before_requests, (route, value, seen[before_requests:])
+                if args.h2:
+                    with lock:
+                        before_accepts = len(accepted)
+                    h2_invalid_host_then_probe(port, context)
+                    with lock:
+                        assert len(accepted) == 1, accepted
+                    # The successful probe is a barrier for the failed stream.
+                    with lock:
+                        accepted.clear()
+                        seen.clear()
+                if not args.h2:
+                    with lock:
+                        before_accepts = len(accepted)
+                    peer = socket.create_connection(('127.0.0.1', port), timeout=5)
+                    if context:
+                        peer = context.wrap_socket(peer, server_hostname='localhost')
+                    with peer:
+                        peer.sendall(b'POST /rewrite-host HTTP/1.1\r\nHost: localhost\r\n'
+                                     b'X-Target-Host: bad host\r\nContent-Length: 7\r\n\r\npayload'
+                                     b'GET /plain HTTP/1.1\r\nHost: localhost\r\n\r\n')
+                        response = b''
+                        while True:
+                            chunk = peer.recv(4096)
+                            if not chunk:
+                                break
+                            response += chunk
+                        assert response.startswith(b'HTTP/1.1 500 '), response
+                        assert b'HTTP/1.1 200 ' not in response, response
+                    probe = connection(port)
+                    try:
+                        probe.request('GET', '/plain')
+                        reply = probe.getresponse()
+                        assert (reply.status, reply.read()) == (200, b'/plain|')
+                    finally:
+                        probe.close()
+                    with lock:
+                        assert len(accepted) == 1, accepted
+                        accepted.clear()
+                        seen.clear()
+                # Invalid targets take priority over invalid Host values.
+                fields = [('X-Target-Host', 'bad host'), ('X-Target-Path', 'relative')]
+                with lock:
+                    before_accepts = len(accepted)
+                if args.h2:
+                    result = h2_request(port, '/rewrite-host', fields, tls_context=context)
+                else:
+                    probe = connection(port)
+                    try:
+                        probe.request('GET', '/rewrite-host', headers=dict(fields))
+                        reply = probe.getresponse()
+                        result = (reply.status, reply.read())
+                    finally:
+                        probe.close()
+                assert result[0] == 400, result
+                with lock:
+                    assert len(accepted) == before_accepts
+                fields = [('X-Target-Host', 'catalog.internal:8080')]
+                if args.h2:
+                    result = h2_request(port, '/rewrite-host?old=1&old=2', fields,
+                                        body=b'payload', method='POST', tls_context=context)
+                else:
+                    probe = connection(port)
+                    try:
+                        probe.request('POST', '/rewrite-host?old=1&old=2', body=b'payload', headers=dict(fields))
+                        reply = probe.getresponse()
+                        result = (reply.status, reply.read())
+                        assert result == (200, b'/items?view=compact|payload'), result
+                        with lock:
+                            assert len(accepted) == 1, accepted
+                        probe.request('GET', '/plain')
+                        reply = probe.getresponse()
+                        assert (reply.status, reply.read()) == (200, b'/plain|')
+                    finally:
+                        probe.close()
+                assert result == (200, b'/items?view=compact|payload'), result
+                with lock:
+                    if args.h2:
+                        assert len(accepted) == 1, accepted
+                    rewritten = next(item for item in seen if item[1] == '/items?view=compact')
+                    assert rewritten == ('POST', '/items?view=compact', 'catalog.internal:8080',
+                                         b'payload', ['catalog.internal:8080']), rewritten
+                    if not args.h2:
+                        assert seen[-1][2] != 'catalog.internal:8080', seen[-1]
+                    seen.clear()
+                # Wait continuation preserves the override; an explicit target
+                # without a query removes the original query completely.
+                for path, fields, expected in [
+                    ('/wait-host', [('X-Target-Host', 'catalog.internal:8080')], b'/wait-host|'),
+                    ('/rewrite-host?old=1&old=2', [('X-Target-Host', 'catalog.internal:8080'),
+                                                   ('X-Target-Path', '/items/42')], b'/items/42|'),
+                ]:
+                    if args.h2:
+                        result = h2_request(port, path, fields, tls_context=context)
+                    else:
+                        probe = connection(port)
+                        try:
+                            probe.request('GET', path, headers=dict(fields))
+                            reply = probe.getresponse()
+                            result = (reply.status, reply.read())
+                        finally:
+                            probe.close()
+                    assert result == (200, expected), (path, result)
+                    with lock:
+                        assert seen[-1][4] == ['catalog.internal:8080'], seen[-1]
+                with lock:
+                    seen.clear()
                 for authority, expected in [('a.example', b'a'), ('b.example', b'b'),
                                             ('A.EXAMPLE:8000', b'a'), ('other.example', b'wildcard'),
                                             ('localhost', b'global'), ('service~name', b'global'),

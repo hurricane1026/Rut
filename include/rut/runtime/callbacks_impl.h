@@ -2044,6 +2044,9 @@ template <typename Loop>
 inline void reject_request_policy(Loop* loop, Connection& conn);
 template <typename Loop>
 inline void reject_response_policy(Loop* loop, Connection& conn);
+namespace detail {
+[[nodiscard]] inline bool request_host_override_preflight(const Connection& conn);
+}
 template <typename Loop>
 inline void respond_upstream_connect_failure(Loop* loop,
                                              Connection& conn,
@@ -3365,6 +3368,31 @@ bool detach_upstream_close(Loop* loop, Connection& conn) {
         conn.upstream_send_armed = false;
         return true;
     }
+}
+
+template <typename Loop>
+void reject_request_rewrite_failure(Loop* loop, Connection& conn) {
+    if (conn.failure_policy_suppress_body) {
+        loop->close_conn(conn);
+        return;
+    }
+    if (conn.upstream_fd >= 0 || conn.h1_tls_upstream) detach_upstream_close(loop, conn);
+    release_upstream_slot(loop, conn);
+    static constexpr char k500[] =
+        "HTTP/1.1 500 Internal Server Error\r\n"
+        "Content-Length: 21\r\n"
+        "Connection: close\r\n"
+        "\r\n"
+        "Internal Server Error";
+    conn.send_buf.reset();
+    if (http1_request_is_head(conn))
+        format_static_response(conn, 500, /*keep_alive=*/false, /*headers_only=*/true);
+    else
+        conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(k500), sizeof(k500) - 1);
+    conn.keep_alive = false;
+    conn.resp_status = kStatusInternalServerError;
+    conn.transition_to_sending(&on_response_sent<Loop>);
+    send_terminal_response(loop, conn);
 }
 
 // Close-only fallback for malformed response paths that can run while an
@@ -7085,6 +7113,17 @@ void handle_jit_outcome(Loop* loop,
                     return;
                 }
             }
+            const bool ordinary_override_preflight =
+                forward_response_policy_id == 0 && forward_failure_policy_id == 0 &&
+                forward_timeout_failure_policy_id == 0 &&
+                outcome.response_read_timeout_seconds == 0 &&
+                conn.response_read_deadline_state == ResponseReadDeadlineState::None;
+            if (ordinary_override_preflight && outcome.request_policy_id == 0 &&
+                (conn.req_header_override_count != 0 || conn.req_header_override_overflow) &&
+                !detail::request_host_override_preflight(conn)) {
+                reject_request_rewrite_failure(loop, conn);
+                return;
+            }
             const auto kBackend =
                 live_dns_target ? 0
                 : (target.hc_require_initial_success || target.failover_mask != 0) &&
@@ -7308,6 +7347,15 @@ void handle_jit_outcome(Loop* loop,
             conn.failure_policy_id = forward_failure_policy_id;
             conn.timeout_failure_policy_id = forward_timeout_failure_policy_id;
             conn.failure_policy_suppress_body = suppress_failure_head;
+            if (!ordinary_override_preflight && outcome.request_policy_id == 0 &&
+                (conn.req_header_override_count != 0 || conn.req_header_override_overflow) &&
+                !detail::request_host_override_preflight(conn)) {
+                if (conn.response_read_deadline_state != ResponseReadDeadlineState::None)
+                    loop->close_conn(conn);
+                else
+                    reject_request_rewrite_failure(loop, conn);
+                return;
+            }
             if (conn.resp_header_mutation_count != 0 && !loop->alloc_response_header_buf(conn)) {
                 if (conn.response_read_deadline_state != ResponseReadDeadlineState::None) {
                     loop->close_conn(conn);
@@ -8775,6 +8823,47 @@ inline bool rewrite_request_line_path(Connection& conn) {
     return true;
 }
 
+namespace detail {
+[[nodiscard]] inline bool request_host_override_valid(
+    const Connection& conn, Str name, Str value, bool append, bool remove) {
+    i64 line_size = 0;
+    Http1BufferExtent line_length;
+    return !append && !remove && name.ptr && value.len.value() != 0 &&
+           request_header_override_line_length(name.len.value(), value.len.value(), &line_size) &&
+           line_length.try_set(line_size) && request_edit_source_stable(conn, name) &&
+           request_edit_source_stable(conn, value) &&
+           validate_response_header(name.ptr, name.len, value.ptr, value.len) ==
+               HttpHeaderValidation::Ok &&
+           http_outbound_authority_valid(value.ptr, value.len.value());
+}
+
+// Only Host is checked early. Other invalid fields retain their existing
+// policy and upstream-selection precedence and are revalidated at the writer.
+[[nodiscard]] inline bool request_host_override_preflight(const Connection& conn) {
+    if (conn.req_header_override_overflow ||
+        conn.req_header_override_count > Connection::kMaxReqHeaderOverrides)
+        return false;
+    checked_index_range<Connection::kMaxReqHeaderOverrides> slots;
+    if (!decltype(slots)::try_make(conn.req_header_override_count, &slots)) return false;
+    for (const auto slot : slots) {
+        const auto& field = slot.at(conn.req_header_overrides);
+        if (field.name.len.value() == 4 && !request_edit_source_stable(conn, field.name))
+            return false;
+        if (field.name.ptr && field.name.len.value() == 4 &&
+            http_header_name_eq_ci(field.name.ptr, field.name.len.value(), "host", 4)) {
+            const auto mask = u64{1} << slot.to_u64();
+            if (!request_host_override_valid(conn,
+                                             field.name,
+                                             field.value,
+                                             (conn.req_header_append_mask & mask) != 0,
+                                             (conn.req_header_remove_mask & mask) != 0))
+                return false;
+        }
+    }
+    return true;
+}
+}  // namespace detail
+
 inline bool apply_request_header_overrides(Connection& conn) {
     if (conn.req_body_override_failed) return false;
     if (conn.req_header_override_count == 0 && !conn.req_header_override_overflow) return true;
@@ -8822,8 +8911,7 @@ inline bool apply_request_header_overrides(Connection& conn) {
         // invalid authority syntax (set) so .rut mutations cannot produce hostless,
         // dual-Host, or malformed-authority upstream HTTP/1.1 requests.
         if (http_header_name_eq_ci(name.ptr, name.len.value(), "host", 4)) {
-            if (remove || append || val.len.value() == 0 ||
-                !http_outbound_authority_valid(val.ptr, val.len.value())) {
+            if (!detail::request_host_override_valid(conn, name, val, append, remove)) {
                 return false;
             }
         }
@@ -10865,33 +10953,7 @@ void on_upstream_connected(void* lp, Connection& conn, IoEvent ev) {
         // (oversized / no headroom) rather than forwarding the request with a
         // security-sensitive header silently dropped.
         if (!path_rewritten || !apply_request_header_overrides(conn)) {
-            if (conn.failure_policy_suppress_body) {
-                loop->close_conn(conn);
-                return;
-            }
-            // The upstream connected but no request will be sent. Release it now so a
-            // client that stalls reading the 500 can't pin an idle upstream fd /
-            // concurrency slot until keepalive/timeout (close_conn would otherwise only
-            // reap it once the downstream connection finally goes away).
-            detach_upstream_close(loop, conn);
-            release_upstream_slot(loop, conn);
-            static const char k500[] =
-                "HTTP/1.1 500 Internal Server Error\r\n"
-                "Content-Length: 21\r\n"
-                "Connection: close\r\n"
-                "\r\n"
-                "Internal Server Error";
-            conn.send_buf.reset();
-            if (http1_request_is_head(conn)) {
-                format_static_response(conn, 500, /*keep_alive=*/false, /*headers_only=*/true);
-            } else {
-                conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(k500),
-                                                    sizeof(k500) - 1);
-            }
-            conn.keep_alive = false;
-            conn.resp_status = kStatusInternalServerError;
-            conn.transition_to_sending(&on_response_sent<Loop>);
-            send_terminal_response(loop, conn);
+            reject_request_rewrite_failure(loop, conn);
             return;
         }
     }

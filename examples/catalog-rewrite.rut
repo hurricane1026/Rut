@@ -1,0 +1,17 @@
+// The upstream socket destination stays fixed; Host is application metadata.
+upstream catalog at "127.0.0.1:8080"
+
+route "/catalog/:id" {
+    req.set("Host", "catalog.internal:8080")
+    let id = req.params.id
+    guard id.matches(re"^[A-Za-z0-9_-]{1,64}$") else { return 400 }
+    return forward(catalog, load_balance: .roundRobin,
+        set_path: "/items/" + id + "?view=compact")
+}
+
+route "/catalog-plain/:id" {
+    req.set("Host", "catalog.internal:8080")
+    let id = req.params.id
+    guard id.matches(re"^[A-Za-z0-9_-]{1,64}$") else { return 400 }
+    return forward(catalog, load_balance: .roundRobin, set_path: "/items/" + id)
+}
