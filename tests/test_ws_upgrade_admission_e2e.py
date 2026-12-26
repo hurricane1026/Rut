@@ -1662,6 +1662,72 @@ def typed_message_exchange(client, peer):
     expect(peer, (8, b"\x03\xe8", True))
 
 
+def incremental_utf8_scenario(server, backend_kind):
+    with socket.socket() as upstream, tempfile.TemporaryDirectory(prefix="rut-ws-utf8-") as temp:
+        upstream.bind(("127.0.0.1", 0))
+        upstream.listen(2)
+        upstream.settimeout(3)
+        path = os.path.join(temp, "route.rut")
+        with open(path, "w", encoding="utf-8") as route_file:
+            route_file.write('listen 127.0.0.1:0\n' +
+                             f'upstream ws at "127.0.0.1:{upstream.getsockname()[1]}"\n' +
+                             'route GET "/ws" { return websocket(ws) { msg in msg.forward() } }\n')
+        process, port, diagnostic = launch(server, path, backend_kind)
+        if process is None:
+            text = diagnostic.decode(errors="replace")
+            if backend_kind == "io_uring" and "--backend io_uring requested, but io_uring is unavailable" in text:
+                return "skip", text
+            raise AssertionError(f"{backend_kind} startup failed: {text}")
+        try:
+            def open_pair():
+                client = socket.create_connection(("127.0.0.1", port), timeout=3)
+                client.sendall(REQUEST)
+                peer = upstream.accept()[0]
+                peer.settimeout(3)
+                recv_until(peer, b"\r\n\r\n")
+                peer.sendall(WS_RESPONSE_HEADERS)
+                if not recv_http_response(client).startswith(b"HTTP/1.1 101"):
+                    raise AssertionError("upgrade failed")
+                return client, peer
+
+            client, peer = open_pair()
+            with client, peer:
+                # An invalid scalar prefix is already unrecoverable; no continuation follows.
+                client.sendall(wire_frame(1, b"\xff", masked=True, fin=False))
+                for sock, role in ((client, "client"), (peer, "upstream")):
+                    sock.settimeout(2)
+                    received = bytearray()
+                    try:
+                        while True:
+                            chunk = sock.recv(4096)
+                            if not chunk:
+                                break
+                            received.extend(chunk)
+                    except ConnectionResetError:
+                        pass
+                    except socket.timeout as exc:
+                        raise AssertionError(f"{role} tunnel remained open after invalid UTF-8") from exc
+                    if received and (received[0] & 15) != 8:
+                        raise AssertionError(f"{role} received a message before rejection: {bytes(received)!r}")
+
+            client, peer = open_pair()
+            with client, peer:
+                client.sendall(wire_frame(1, b"\xe2", masked=True, fin=False) +
+                               masked_frame(9, b"p") + masked_frame(0, b"\x82\xac"))
+                if recv_client_frame(peer) != (9, b"p", True):
+                    raise AssertionError("control frame was not forwarded")
+                if recv_client_frame(peer) != (1, b"\xe2\x82\xac", True):
+                    raise AssertionError("valid fragmented UTF-8 was not forwarded")
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+    return "pass", ""
+
+
 def binary_replacement_scenario(server, backend_kind, handler=BINARY_HANDLER,
                                 exchange=binary_exchange, declarations="", request=REQUEST, response=WS_RESPONSE_HEADERS,
                                 tls=False, validate_request=None, validate_response=None):
@@ -3244,6 +3310,8 @@ def main():
     test_launch_waits_for_complete_readiness_line()
     print("PASS launch waits for complete readiness line")
     for backend in ("epoll", "io_uring"):
+        status, details = incremental_utf8_scenario(args.server, backend)
+        print(f"{status.upper()} {backend} incremental UTF-8: {details}")
         for native in (False, True):
             for tls in (False, True):
                 for downstream in (False, True):

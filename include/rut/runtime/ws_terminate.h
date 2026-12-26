@@ -193,11 +193,10 @@ using WsBufferedBytes = range_int<0, __int128_t{UINT32_MAX} + 1>;
 // Per-direction inspection state. One instance per tunnel direction; persists across
 // recv chunks because frames and messages span reads.
 //
-// Extension contract: ws_parse_header rejects any RSV bit, so this engine assumes NO
-// per-message extension (e.g. permessage-deflate) is in effect. A terminating tunnel
-// MUST therefore strip `Sec-WebSocket-Extensions` from the relayed upgrade handshake
-// (enforced at the handshake by the tunnel-wiring slice) so client and backend never
-// negotiate one — otherwise valid compressed frames carry RSV1 and are failed here.
+// UTF-8 validation retains only the next-byte constraint across reads.
+enum class WsUtf8State : u8 { Ready, Need1, Need2, Need3, AfterE0, AfterED, AfterF0, AfterF4 };
+
+// Negotiated permessage-deflate is decoded before message inspection.
 struct WsInspector {
     bool masked = false;  // this direction's frames are masked (client->upstream)
     // The leg this inspector handles, passed to the handler as `message.fromClient`. Kept
@@ -206,6 +205,7 @@ struct WsInspector {
     // conflating them would break the day they diverge. The caller sets it at arm time.
     bool from_client = false;
     bool compressed_message = false;
+    WsUtf8State utf8_state = WsUtf8State::Ready;
     // Immutable route-owned default text. The pinned route
     // configuration must remain alive until this connection retires.
     WsHandlerOutput* dynamic_output = nullptr;
@@ -248,6 +248,7 @@ struct WsInspector {
         assembler.reset();
         message_len = {};
         compressed_message = false;
+        utf8_state = WsUtf8State::Ready;
         partial_data_frame = false;
         partial_payload_len = {};
     }
@@ -257,7 +258,7 @@ struct WsInspector {
 //   - data frames: unmask, accumulate into `msg_buf[0..msg_cap)`, and on message
 //     completion invoke `handler`; on Forward, re-serialize the message into
 //     `out[0..out_cap)`; on Drop, emit nothing; on Close, emit a Close frame and stop.
-//     Text messages are rejected (Error) unless the reassembled payload is valid UTF-8.
+//     Text messages are validated incrementally and rejected (Error) on invalid UTF-8.
 //   - control frames (Ping/Pong/Close): passed through verbatim into `out`; a Close
 //     additionally ends the stream.
 // A partial data payload is consumed incrementally into the stable message buffer;

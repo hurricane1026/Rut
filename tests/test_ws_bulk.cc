@@ -202,6 +202,44 @@ TEST(ws_bulk, complete_payloads_span_io_slices_in_both_directions_without_trunca
     }
 }
 
+TEST(ws_bulk, invalid_utf8_at_slice_boundary_fails_before_remaining_message) {
+    for (bool client : {false, true}) {
+        Buffers owner;
+        REQUIRE(owner.pool.init(16, 0, 0, 4));
+        owner.conn.ws_max_message_size = kWsMaxMessageCapacity;
+        REQUIRE(owner.conn.alloc_ws_buffers(owner.pool));
+        std::vector<u8> payload(kWsMaxMessageCapacity, 'a');
+        payload[16383] = 0xff;
+        std::vector<u8> wire(kWsMaxMessageCapacity + kWsMaxHeaderSize);
+        const u8 key[] = {1, 2, 3, 4};
+        const auto header =
+            ws_write_header(wire.data(), WsOpcode::Text, true, client, key, kWsMaxMessageCapacity);
+        REQUIRE(header != 0);
+        memcpy(wire.data() + header, payload.data(), payload.size());
+        if (client) ws_unmask(wire.data() + header, kWsMaxMessageCapacity, key);
+        WsInspector inspector{};
+        inspector.masked = client;
+        inspector.from_client = client;
+        inspector.max_message_size = kWsMaxMessageCapacity;
+        Probe probe{&owner.conn, &payload, WsOpcode::Text, client, false};
+        i64 consumed = 0, produced = 0;
+        const auto partial = range_int{header} + range_constant<16384>();
+        CHECK(ws_inspect(inspector,
+                         wire.data(),
+                         partial.value(),
+                         owner.conn.ws_c2u_out.data(),
+                         owner.conn.ws_buffer_capacity(),
+                         owner.conn.ws_c2u_msg.data(),
+                         kWsMaxMessageCapacity,
+                         inspect_payload,
+                         &probe,
+                         &consumed,
+                         &produced) == WsInspectStatus::Error);
+        CHECK_EQ(probe.calls, 0);
+        CHECK_EQ(produced, 0);
+    }
+}
+
 TEST(ws_bulk, compiler_accepts_bulk_limits_and_keeps_the_default_output_limit) {
     for (const char* limit : {"16371b", "16kb", "64kb", "262130b"}) {
         std::string source =

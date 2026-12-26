@@ -1782,6 +1782,44 @@ TEST(ws_terminate, flushes_output_before_large_fragment_completion) {
 
 // === Forward (client->upstream, masked both ways) ===
 
+TEST(ws_terminate, utf8_backpressure_retry_keeps_fragment_state) {
+    for (bool masked : kMaskDirections) {
+        WsInspector st = make_state(masked);
+        Recorder r;
+        u8 in[128], out[128], msg[128];
+        const u8 first[] = {'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 0xe2};
+        const u8 last[] = {0x82, 0xac, 'b', 'b', 'b', 'b', 'b', 'b', 'b'};
+        const u8 ping[] = {'p', 'i', 'n', 'g'};
+        auto n = build(in, WsOpcode::Text, false, masked, first, sizeof(first));
+        i64 consumed = 0, produced = 0;
+        REQUIRE(
+            ws_inspect(
+                st, in, n, out, sizeof(out), msg, sizeof(msg), record, &r, &consumed, &produced) ==
+            WsInspectStatus::Ok);
+        n = build(in, WsOpcode::Ping, true, masked, ping, sizeof(ping));
+        const auto ping_len = n;
+        append_ws_frame(in, n, WsOpcode::Continuation, true, masked, last, sizeof(last));
+        REQUIRE(
+            ws_inspect(st, in, n, out, 24, msg, sizeof(msg), record, &r, &consumed, &produced) ==
+            WsInspectStatus::Ok);
+        CHECK_EQ(consumed, ping_len);
+        CHECK_EQ(r.calls, 0);
+        REQUIRE(ws_inspect(st,
+                           in + consumed,
+                           remaining_ws_fixture_bytes(n, consumed),
+                           out,
+                           sizeof(out),
+                           msg,
+                           sizeof(msg),
+                           record,
+                           &r,
+                           &consumed,
+                           &produced) == WsInspectStatus::Ok);
+        CHECK_EQ(r.calls, 1);
+        CHECK_EQ(r.last_len, 18);
+    }
+}
+
 TEST(ws_terminate, forward_masked_reframes_with_out_key) {
     WsInspector st = make_state(/*masked=*/true);
     Recorder r;
@@ -1898,6 +1936,182 @@ TEST(ws_terminate, invalid_utf8_text_errors) {
         st, in, in_len, out, sizeof(out), mbuf, sizeof(mbuf), record, &r, &consumed, &produced);
     CHECK(s == WsInspectStatus::Error);
     CHECK_EQ(r.calls, 0);  // failed before reaching the handler
+}
+
+TEST(ws_terminate, invalid_utf8_rejected_before_fin_or_remaining_payload) {
+    for (bool masked : kMaskDirections) {
+        for (bool partial : kMaskDirections) {
+            WsInspector st = make_state(masked);
+            Recorder r;
+            u8 in[32], out[64], msg[64];
+            const u8 bytes[] = {0xff, 'x'};
+            const auto length = build(in, WsOpcode::Text, partial, masked, bytes, sizeof(bytes));
+            range_int<0, 32> visible;
+            REQUIRE(visible.try_set(length));
+            if (partial) REQUIRE(visible.try_set((visible - range_constant<1>()).value()));
+            i64 consumed = 0, produced = 0;
+            CHECK(ws_inspect(st,
+                             in,
+                             visible.value(),
+                             out,
+                             sizeof(out),
+                             msg,
+                             sizeof(msg),
+                             record,
+                             &r,
+                             &consumed,
+                             &produced) == WsInspectStatus::Error);
+            CHECK_EQ(r.calls, 0);
+            CHECK_EQ(produced, 0);
+        }
+    }
+}
+
+TEST(ws_terminate, utf8_scalar_split_between_fragments_and_empty_final) {
+    const u8 samples[][4] = {{0xc2, 0xa2, 0, 0}, {0xe2, 0x82, 0xac, 0}, {0xf0, 0x9f, 0x98, 0x80}};
+    const i64 lengths[] = {2, 3, 4};
+    for (bool masked : kMaskDirections) {
+        range_int<0, 3> which;
+        do {
+            range_int<1, 4> split{range_constant<1>()};
+            do {
+                if (split >= lengths[which.index()]) break;
+                WsInspector st = make_state(masked);
+                Recorder r;
+                u8 in[64], out[128], msg[64];
+                auto n = build(
+                    in, WsOpcode::Text, false, masked, samples[which.index()], split.to_u64());
+                range_int<0, 5> count;
+                REQUIRE(count.try_set(lengths[which.index()]));
+                range_int<1, 4> tail;
+                REQUIRE(tail.try_set((count - split).value()));
+                append_ws_frame(in,
+                                n,
+                                WsOpcode::Continuation,
+                                false,
+                                masked,
+                                samples[which.index()] + split.index(),
+                                tail.to_u64());
+                append_ws_frame(in, n, WsOpcode::Continuation, true, masked, nullptr, 0);
+                i64 consumed = 0, produced = 0;
+                CHECK(ws_inspect(st,
+                                 in,
+                                 n,
+                                 out,
+                                 sizeof(out),
+                                 msg,
+                                 sizeof(msg),
+                                 record,
+                                 &r,
+                                 &consumed,
+                                 &produced) == WsInspectStatus::Ok);
+                CHECK_EQ(r.calls, 1);
+            } while (split.try_set((split + range_constant<1>()).value()));
+        } while (which.try_set((which + range_constant<1>()).value()));
+    }
+}
+
+TEST(ws_terminate, incomplete_and_invalid_continuations_fail_at_consumption) {
+    for (bool masked : kMaskDirections) {
+        for (bool truncated : kMaskDirections) {
+            WsInspector st = make_state(masked);
+            Recorder r;
+            u8 in[64], out[64], msg[64];
+            const u8 lead[] = {0xe0};
+            const u8 bad[] = {0x9f};
+            auto n = build(in, WsOpcode::Text, false, masked, lead, sizeof(lead));
+            i64 consumed = 0, produced = 0;
+            REQUIRE(ws_inspect(st,
+                               in,
+                               n,
+                               out,
+                               sizeof(out),
+                               msg,
+                               sizeof(msg),
+                               record,
+                               &r,
+                               &consumed,
+                               &produced) == WsInspectStatus::Ok);
+            CHECK_EQ(r.calls, 0);
+            n = build(in,
+                      WsOpcode::Continuation,
+                      truncated,
+                      masked,
+                      truncated ? nullptr : bad,
+                      truncated ? 0 : sizeof(bad));
+            CHECK(ws_inspect(st,
+                             in,
+                             n,
+                             out,
+                             sizeof(out),
+                             msg,
+                             sizeof(msg),
+                             record,
+                             &r,
+                             &consumed,
+                             &produced) == WsInspectStatus::Error);
+            CHECK_EQ(r.calls, 0);
+            CHECK_EQ(produced, 0);
+        }
+    }
+}
+
+TEST(ws_terminate, utf8_restricted_lead_second_byte_bounds) {
+    const u8 valid[][4] = {{0xe0, 0xa0, 0x80, 0},
+                           {0xed, 0x9f, 0xbf, 0},
+                           {0xf0, 0x90, 0x80, 0x80},
+                           {0xf4, 0x8f, 0xbf, 0xbf}};
+    const u8 invalid[][2] = {{0xe0, 0x9f}, {0xed, 0xa0}, {0xf0, 0x8f}, {0xf4, 0x90}};
+    for (bool masked : kMaskDirections) {
+        range_int<0, 4> i;
+        do {
+            WsInspector st = make_state(masked);
+            Recorder r;
+            u8 in[32], out[64], msg[64];
+            auto n = build(in, WsOpcode::Text, false, masked, valid[i.index()], 2);
+            i64 consumed = 0, produced = 0;
+            REQUIRE(ws_inspect(st,
+                               in,
+                               n,
+                               out,
+                               sizeof(out),
+                               msg,
+                               sizeof(msg),
+                               record,
+                               &r,
+                               &consumed,
+                               &produced) == WsInspectStatus::Ok);
+            const size_t tail = i.value() < 2 ? 1 : 2;
+            n = build(in, WsOpcode::Continuation, true, masked, valid[i.index()] + 2, tail);
+            CHECK(ws_inspect(st,
+                             in,
+                             n,
+                             out,
+                             sizeof(out),
+                             msg,
+                             sizeof(msg),
+                             record,
+                             &r,
+                             &consumed,
+                             &produced) == WsInspectStatus::Ok);
+            CHECK_EQ(r.calls, 1);
+            WsInspector bad = make_state(masked);
+            Recorder rejected;
+            n = build(in, WsOpcode::Text, false, masked, invalid[i.index()], 2);
+            CHECK(ws_inspect(bad,
+                             in,
+                             n,
+                             out,
+                             sizeof(out),
+                             msg,
+                             sizeof(msg),
+                             record,
+                             &rejected,
+                             &consumed,
+                             &produced) == WsInspectStatus::Error);
+            CHECK_EQ(rejected.calls, 0);
+        } while (i.try_set((i + range_constant<1>()).value()));
+    }
 }
 
 TEST(ws_terminate, invalid_utf8_only_rejects_text_not_binary) {
